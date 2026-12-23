@@ -14,6 +14,7 @@ import test_columns_by_mark as G  # noqa: E402
 import test_plan_model3d as M3  # noqa: E402
 from lib import plan_clash_concrete as X  # noqa: E402
 from lib import plan_columns_by_mark as CM  # noqa: E402
+from lib import plan_model3d as M  # noqa: E402
 from lib import plan_structural as S  # noqa: E402
 from lib import plan_takeoff_export as TX  # noqa: E402
 from lib import plan_takeoff_plain as PL  # noqa: E402
@@ -63,6 +64,7 @@ def test_the_takeoff_shows_columns_by_size_and_floor_at_least_and_the_disagreeme
     row = S.track_row("filed", {"summary": {"columns_by_mark": CM.report(cs)}, "rows": []}, project_id="p", company_id="c")
     # a column the structure step also placed as an element is not counted a second time
     placed = {"record_type": "structure", "track": "filed", "element": "column", "tag": bad, "placement": "placed",
+              "level": "FLOOR_2",
               "attrs": {"system": "concrete_column"}, "registration": {}}
     result, plain = _takeoff(row, [placed])
     assert not any(l.item == "column" for l in result.lines + result.refused)
@@ -140,3 +142,26 @@ def test_a_column_is_drawn_in_the_3d_model():
     after = M3.build(mutate=lambda W, St, K, A: St.append(row))
     cols = lambda m: [e for e in m["elements"] if e["level"] == "FLOOR_2" and e["kind"] == "column"]  # noqa: E731
     assert len(cols(after)) == len(cols(before)) + 1
+
+
+def test_a_column_drawn_broken_is_not_drawn_above_the_slab():
+    row = _column_row()
+    row["attrs"] = dict(row["attrs"], drawn_as="below")
+    before = M3.build()
+    after = M3.build(mutate=lambda W, St, K, A: St.append(row))
+    cols = lambda m: [e for e in m["elements"] if e["level"] == "FLOOR_2" and e["kind"] == "column"]  # noqa: E731
+    assert len(cols(after)) == len(cols(before))
+    assert any("ends below this floor" in str(r) for r in after["refused_detail"])
+
+
+def test_a_column_standing_in_a_wall_shares_no_face_with_it_and_nothing_is_cut():
+    els = [{"kind": "wall", "level": "FLOOR_2", "shapes": [("rect", 0, 9, 100, 27)], "z0": 0.0, "z1": 10.0},
+           {"kind": "column", "level": "FLOOR_2", "shapes": [("rect", 20, 9, 38, 45)], "z0": 0.0, "z1": 10.0},
+           {"kind": "column", "level": "FLOOR_2", "shapes": [("rect", 200, 9, 218, 45)], "z0": 0.0, "z1": 10.0}]
+    M._columns_proud(els)
+    wall, inside, clear = els
+    assert wall["shapes"] == [("rect", 0, 9, 100, 27)]
+    _k, x0, y0, x1, y1 = inside["shapes"][0]
+    assert x0 < 20 and y0 < 9 and x1 > 38 and y1 > 45 and inside["z0"] < 0.0 and inside["z1"] > 10.0
+    assert x1 - x0 < 18.5 and inside["z1"] - inside["z0"] < 10.02
+    assert clear["shapes"] == [("rect", 200, 9, 218, 45)] and (clear["z0"], clear["z1"]) == (0.0, 10.0)

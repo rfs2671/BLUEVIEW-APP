@@ -1,0 +1,313 @@
+"""The ledger: every sheet that could be a plan, every column-sized outline, every mark and every schedule cell ends counted or
+named. Generated sheets only; the truth is the generator's."""
+from __future__ import annotations
+
+import math
+import random
+from collections import Counter
+
+import pytest
+
+fitz = pytest.importorskip("fitz")
+
+from tests import test_columns_by_mark as G  # noqa: E402
+from lib import plan_columns_by_mark as CM  # noqa: E402
+from lib import plan_takeoff_trades as T  # noqa: E402
+from lib.plan_page import open_page  # noqa: E402
+
+M = ["C1", "C2", "C3", "C4"]
+ALL = {m: {f: (12, 24) for f in range(4)} for m in M}
+SPOTS = [(300 + 130 * i, 300 + 140 * j) for j in range(4) for i in range(8)]
+SCALE = '3/16" = 1\'-0"'
+
+
+def column(sh, x, y, mark, rng, fill=None, speckled=False, size=(12, 24)):
+    r = G.outline(sh, x, y, size, False)
+    sh.rect(*r, fill=fill)
+    if speckled:
+        G.speckle(sh, *r, rng)
+    if mark:
+        sh.text(x, y, mark)
+    return r
+
+
+def build(tmp_path, plans, marks=M, cells=ALL, scale=True, extra_schedule=None, name="s"):
+    """plans: [(sheet number, title, draw(sheet))]; a sheet number "SCHED" draws on the schedule's own sheet."""
+    doc = fitz.open()
+    sched = G.Sheet(doc, 0, False)
+    G.draw_schedule(sched, marks, cells, (True, False), random.Random(0))
+    if extra_schedule:
+        extra_schedule(sched)
+    pages = [{"page_id": "s", "page_number": 1, "sheet_number": "S-301", "sheet_title": "COLUMN SCHEDULE", "discipline": "S"}]
+    for sn, title, draw in plans:
+        same = sn == "SCHED"
+        sh = sched if same else G.Sheet(doc, 0, False)
+        draw(sh)
+        if scale:
+            sh.text(700, 1040, SCALE, size=10)
+        if same:
+            pages[0] = dict(pages[0], sheet_number="S-101", sheet_title=title)
+        else:
+            pages.append({"page_id": sn, "page_number": len(doc), "sheet_number": sn, "sheet_title": title, "discipline": "S"})
+    path = str(tmp_path / f"{name}.pdf")
+    doc.save(path)
+    return CM.read_set(pages, lambda p: open_page(path, p["page_number"]))
+
+
+def takeoff(res):
+    return T.column_lines([{"record_type": "structure_track", "track": "filed", "columns_by_mark": CM.report(res)}])
+
+
+def four(rng, **kw):
+    def draw(sh):
+        for i, m in enumerate(M):
+            column(sh, 300 + 200 * i, 300, m, rng, **dict({"speckled": True}, **kw))
+    return draw
+
+
+def open_kinds(res, level="FLOOR_2"):
+    return Counter(n["kind"] for n in res["floors"][level]["named"] if n["open"])
+
+
+@pytest.mark.parametrize("title", ["2ND FLOOR FRAMING PLAN AND DETAILS", "2ND FLOOR FRAMING PLAN - PART A",
+                                   "LOWER LEVEL FRAMING PLAN", "FOUNDATION PLAN"])
+def test_a_plan_sheet_that_is_not_read_makes_the_total_at_least(tmp_path, title):
+    rng = random.Random(1)
+    res = build(tmp_path, [("S-101", "1ST FLOOR FRAMING PLAN", four(rng)), ("S-102", title, four(rng))])
+    got = takeoff(res)
+    assert [t.qty for t in got.totals] == [4.0]
+    assert "S-102" in got.totals[0].missing
+    assert any("S-102" in r.reason and title in r.reason for r in got.refused)
+
+
+def test_a_plan_printed_on_the_schedule_sheet_is_still_read(tmp_path):
+    rng = random.Random(2)
+
+    def on_schedule(sh):
+        for i, m in enumerate(M):
+            column(sh, 300 + 200 * i, 850, m, rng, speckled=True)
+    res = build(tmp_path, [("SCHED", "1ST FLOOR FRAMING PLAN", on_schedule), ("S-102", "2ND FLOOR FRAMING PLAN", four(rng))])
+    assert res["floors"]["FLOOR_1"]["by_mark"] == {m: 1 for m in M}
+    assert not open_kinds(res, "FLOOR_1"), "the schedule's own cells are not columns of the plan"
+
+
+def test_the_older_readers_rows_stay_on_floors_this_count_does_not_hold():
+    def row(level):
+        return {"record_type": "structure", "track": "filed", "level": level, "element": "column", "tag": None,
+                "attrs": {"system": "concrete_column", "size_in": "12x24"}, "evidence": {}, "s_sheet": {"sheet_number": "S-103"},
+                "placement": "placed", "label": "col"}
+    track = {"record_type": "structure_track", "track": "filed", "columns_by_mark": {"schedule_sheets": ["S-301"], "floors": {
+        "FLOOR_1": {"count": 1, "by_size": {"12X24": 1}, "named": [], "sheet": "S-101"},
+        "FLOOR_2": {"count": None, "by_size": {}, "named": [], "sheet": "S-102"}}}}
+    for level, kept in (("FLOOR_1", False), ("FLOOR_2", True), ("FLOOR_3", True)):
+        got = T.structure_lines([row(level), track], {})
+        assert any(x.item == "column" for x in got.lines + got.refused) is kept, level
+
+
+def test_a_round_column_with_a_beam_into_its_face_is_counted(tmp_path):
+    rng = random.Random(3)
+
+    def draw(sh):
+        four(rng)(sh)
+        r = 12 * G.PPI
+        for x in (300, 500, 700, 900):
+            sh.circle(x, 600, r)
+            G.speckle(sh, x - r, 600 - r, x + r, 600 + r, rng)
+            sh.text(x, 600, "C5")
+            sh.line((x + r, 600), (x + r + 80, 600), width=0.6)
+        sh.circle(300, 800, r)                                          # a plain circle with a long line: may be a bubble
+        sh.line((300 + r, 800), (300 + r + 120, 800), width=0.6)
+        sh.text(300, 800, "C5")
+
+    def rounds(s):
+        for k in range(4):
+            s.text(150 + 62 * 4 + 31, 130 + 58 * k + 23, '24" DIA', size=8)
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)], marks=M + ["C5"], cells=dict(ALL, C5={}),
+                extra_schedule=rounds)
+    assert res["floors"]["FLOOR_2"]["by_mark"]["C5"] == 4
+    assert open_kinds(res) == {"bubble_or_column": 1}
+
+
+@pytest.mark.parametrize("note", ["4 #5T AT TOP", "SEE NOTE 3 TYP", "#3@8 TIES"])
+def test_a_mark_that_touches_a_note_does_not_drop_its_column(tmp_path, note):
+    rng = random.Random(4)
+
+    def draw(sh):
+        four(rng, speckled=False)(sh)
+        column(sh, 300, 700, "C1", rng)
+        sh.text(304 + fitz.get_text_length(note, fontsize=9) / 2 + 3, 700, note, size=9)
+        column(sh, 700, 700, "C2", rng)
+        sh.text(712 + fitz.get_text_length(note, fontsize=9) / 2 + 6, 700, note, size=9)
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
+    floor = res["floors"]["FLOOR_2"]
+    assert floor["count"] + sum(open_kinds(res).values()) >= 6
+    assert floor["by_mark"]["C2"] == 2
+
+
+def test_plain_outlines_and_unknown_marks_are_named(tmp_path):
+    rng = random.Random(5)
+
+    def draw(sh):
+        four(rng, speckled=False)(sh)
+        column(sh, 300, 700, None, rng)
+        column(sh, 500, 700, "C9", rng)
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
+    assert res["floors"]["FLOOR_2"]["count"] == 4
+    assert open_kinds(res) == {"plain_outline": 1, "mark_not_in_schedule": 1}
+    assert "at least" in takeoff(res).totals[0].missing
+
+
+def test_a_schedule_in_two_bands_on_one_sheet_is_read_whole(tmp_path):
+    rng = random.Random(6)
+
+    def second_band(s):
+        for i in range(4):
+            x = 150 + 62 * i + 31
+            s.text(x, 486, f"C{5 + i}")
+            for f in range(4):
+                s.text(x, 500 + 58 * (3 - f) + 23, "12X24", size=8)
+        for i in range(5):
+            s.line((150 + 62 * i, 474), (150 + 62 * i, 732), width=0.4)
+        for k in range(5):
+            s.line((40, 500 + 58 * k), (398, 500 + 58 * k), width=0.4)
+        for f, name in enumerate(G.FLOORS):
+            s.text(95, 500 + 58 * (3 - f) + 29, name, size=8)
+
+    def draw(sh):
+        for i in range(8):
+            column(sh, 300 + 110 * i, 850, f"C{i + 1}", rng)
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)], extra_schedule=second_band)
+    assert res["schedule"]["marks"] == [f"C{i}" for i in range(1, 9)]
+    assert res["floors"]["FLOOR_2"]["by_mark"] == {f"C{i}": 1 for i in range(1, 9)}
+
+
+def test_with_no_scale_a_bare_number_confirms_nothing(tmp_path):
+    rng = random.Random(7)
+
+    def draw(sh):
+        for i, m in enumerate(M):
+            column(sh, 300 + 200 * i, 300, m[1:], rng, speckled=True)
+        for i in range(3):
+            sh.rect(300 + 90 * i, 700, 318 + 90 * i, 718)
+            sh.text(309 + 90 * i, 709, str(i + 1))
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)], scale=False)
+    floor = res["floors"]["FLOOR_2"]
+    assert floor["count"] == 0
+    assert open_kinds(res)["no_scale"] == 7
+    assert all("scale could not be read" in n["why"] for n in floor["named"] if n["kind"] == "no_scale")
+
+
+def test_a_cell_that_repeats_the_one_above_reads_its_size(tmp_path):
+    rng = random.Random(8)
+    top_only = {m: {3: (12, 24)} for m in M}
+
+    def ditto(s):
+        for i, word in enumerate(("DO", "DITTO", '"', "DO")):
+            for f in (0, 1, 2):
+                s.text(150 + 62 * i + 31, 130 + 58 * (3 - f) + 29, word, size=8)
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", four(rng))], cells=top_only, extra_schedule=ditto)
+    assert res["schedule"]["cells"] == {m: {f"FLOOR_{n}": ("rect", 12.0, 24.0) for n in (1, 2, 3, 4)} for m in M}
+    assert res["floors"]["FLOOR_2"]["by_size"] == {"12X24": 4}
+
+
+@pytest.mark.parametrize("word", ["SAME", "CONT.", "DO"])
+def test_a_cell_in_words_that_are_not_read_is_asked(tmp_path, word):
+    rng = random.Random(9)
+    bottom_only = {m: {0: (12, 24)} for m in M}
+
+    def words(s):
+        for i in range(4):
+            for f in (1, 2, 3):
+                s.text(150 + 62 * i + 31, 130 + 58 * (3 - f) + 29, word, size=8)
+    res = build(tmp_path, [("S-102", "3RD FLOOR FRAMING PLAN", four(rng))], cells=bottom_only, extra_schedule=words)
+    assert {(g["mark"], g["level"]) for g in res["schedule"]["gaps"]} == {(m, f"FLOOR_{n}") for m in M for n in (2, 3, 4)}
+    assert res["floors"]["FLOOR_3"]["by_size"] == {CM.SIZE_OPEN: 4}
+
+
+def test_a_solid_column_under_a_dashed_outline_of_its_size_counts(tmp_path):
+    rng = random.Random(10)
+
+    def draw(sh):
+        for i, m in enumerate(M):
+            r = column(sh, 300 + 200 * i, 600, m, rng, fill=(0, 0, 0) if i < 2 else None, speckled=i >= 2)
+            sh.rect(*r, dashes="[3 2] 0")
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
+    assert res["floors"]["FLOOR_2"]["by_mark"] == {m: 1 for m in M}
+
+
+def test_a_column_drawn_solid_where_the_schedule_has_ended_it_is_a_named_disagreement(tmp_path):
+    rng = random.Random(11)
+    cells = dict(ALL, C3={0: (12, 24)}, C4={0: (12, 24)})
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", four(rng))], cells=cells)
+    assert res["floors"]["FLOOR_2"]["by_mark"] == {"C1": 1, "C2": 1}
+    assert open_kinds(res) == {"ends_here": 2}
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_every_planted_thing_is_counted_or_named(tmp_path, seed):
+    """Random sheets of columns, solid and plain, with and without marks, unknown marks, broken ones and notes beside them:
+    at every place something was drawn, the ledger has an entry that is counted, named, or set aside with its reason."""
+    rng = random.Random(seed)
+    spots = list(SPOTS)
+    rng.shuffle(spots)
+    planted = []                                                    # (x, y, what)
+    scale = rng.random() < 0.8
+    bare = rng.random() < 0.3
+
+    def draw(sh):
+        for _ in range(rng.randint(4, 12)):
+            x, y = spots.pop()
+            what = rng.choice(["column", "column", "unmarked", "unknown", "dashed", "note", "wrong_size", "mark_only"])
+            mark = rng.choice(M)
+            shown = mark[1:] if bare else mark
+            fill = rng.choice([None, None, (0, 0, 0), (0.6, 0.6, 0.6)])
+            speck = rng.random() < 0.5
+            if what == "column":
+                column(sh, x, y, shown, rng, fill=fill, speckled=speck)
+            elif what == "unmarked":
+                column(sh, x, y, None, rng, fill=fill, speckled=speck)
+            elif what == "unknown":
+                column(sh, x, y, "9" if bare else "C9", rng, fill=fill, speckled=speck)
+            elif what == "dashed":
+                r = G.outline(sh, x, y, (12, 24), False)
+                sh.rect(*r, dashes="[3 2] 0")
+                sh.text(x, y, shown)
+            elif what == "note":
+                column(sh, x, y, shown, rng, speckled=speck)
+                sh.text(x + 40, y, "4 #5T AT TOP")
+            elif what == "wrong_size":
+                column(sh, x, y, shown, rng, fill=fill, speckled=speck, size=(18, 30))
+            else:
+                sh.text(x, y, shown)
+            planted.append((x, y, what))
+
+    captured = {}
+    real = CM.read_plan
+
+    def spy(*a, **k):
+        captured.update(real(*a, **k))
+        return captured
+    CM.read_plan = spy
+    try:
+        res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)], scale=scale)
+    finally:
+        CM.read_plan = real
+    floor = res["floors"]["FLOOR_2"]
+    counted = [c["at"] for c in floor["columns"]]
+    named = [n["at"] for n in floor["named"] if n["at"]]
+    ledger = captured["ledger"]
+    assert all(e["state"] in ("counted", "named", "set_aside") and (e["state"] == "counted" or e["why"]) for e in ledger)
+    near = lambda pts, x, y: any(math.hypot(p[0] - x, p[1] - y) <= 45 for p in pts)          # noqa: E731
+    for x, y, what in planted:
+        assert near([e["at"] for e in ledger], x, y), (what, x, y)
+        # a column of any kind is in the count or has its name; the only silent ends are a lone number in a run of text
+        # and a column drawn broken with no schedule mark
+        if what in ("column", "note", "unmarked", "unknown", "wrong_size"):
+            assert near(counted, x, y) or near(named, x, y), (what, x, y, scale, bare,
+                                                               [e for e in ledger if near([e["at"]], x, y)])
+        # with no scale there is no size to hold a column to
+        assert not (what in ("unmarked", "unknown", "dashed", "mark_only") and near(counted, x, y)), (what, x, y)
+    for x, y in counted:
+        assert any(math.hypot(x - a, y - b) <= 45 and (w in ("column", "note") or w == "wrong_size" and not scale)
+                   for a, b, w in planted)
+    assert floor["count"] == len(counted)

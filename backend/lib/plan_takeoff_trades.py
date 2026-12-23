@@ -874,6 +874,14 @@ COLUMN_ITEM = "Concrete column"
 _COLUMN_METHOD = "columns counted by their schedule mark on the structural plan; size from the column schedule"
 
 
+_ALIKE = {"outline_without_mark": ("outline on {sheet} is drawn like a column and carries no mark",
+                                   "outlines on {sheet} are drawn like columns and carry no mark"),
+          "plain_outline": ("plain outline of a column's size on {sheet} carries no mark",
+                            "plain outlines of a column's size on {sheet} carry no mark"),
+          "outline_other_size": ("outline on {sheet} is drawn like a column of no scheduled size and carries no mark",
+                                 "outlines on {sheet} are drawn like columns of no scheduled size and carry no mark")}
+
+
 def floor_words(level: str) -> str:
     """"FLOOR_4" -> "4th floor", "ELEVATOR_BULKHEAD" -> "Elevator bulkhead"."""
     m = re.fullmatch(r"FLOOR_(\d+)", str(level))
@@ -906,6 +914,14 @@ def column_lines(track_rows: Sequence[dict]) -> Result:
         sched = ", ".join(str(x) for x in col.get("schedule_sheets") or [])
         by_item: Dict[str, List[TLine]] = defaultdict(list)
         unfinished: List[str] = []
+        # a sheet that could be a plan, was not read and names no floor: it stands against the whole count
+        unread = [u for u in col.get("skipped_sheets") or [] if u.get("open") and not u.get("levels")]
+        for u in unread:
+            sn = str(u.get("sheet") or "a sheet")
+            refused.append(TLine(STRUCTURE, COLUMN_ITEM, "", "Count", str(u.get("title") or sn), sn, label, None, "ea",
+                                 _COLUMN_METHOD, sn, "", REFUSED, "",
+                                 f"Columns, sheet {sn} ({u.get('title') or 'no title'}): not read - {u.get('why')}."))
+            unfinished.append(f"sheet {sn}")
         for lv in sorted(col.get("floors") or {}, key=_level_order):
             f = col["floors"][lv]
             words = floor_words(lv)
@@ -924,14 +940,20 @@ def column_lines(track_rows: Sequence[dict]) -> Result:
                            "at least this many on this floor" if open_ else "")
                 lines.append(ln)
                 by_item[item].append(ln)
+            # outlines with no mark are many and alike: one line a kind, with the number
+            alike: Dict[str, int] = defaultdict(int)
             for n in open_:
+                if n["kind"] in _ALIKE:
+                    alike[n["kind"]] += 1
+            for kind, count in alike.items():
+                left("", f"Columns, {words}: {count} {_ALIKE[kind][0 if count == 1 else 1].format(sheet=sheet)}.",
+                     f"{sheet}, {sched}" if sheet else sched)
+            for n in [x for x in open_ if x["kind"] not in _ALIKE]:
                 mark = f"Column {n['mark']}" if n.get("mark") else "Columns"
                 why = str(n.get("why") or "")
                 if n["kind"] == "contradiction":
                     why = why.replace("contradiction: ", "").replace(" in, scheduled", f" in on {sheet}, scheduled") + f" on {sched}"
-                elif n["kind"] == "outline_without_mark":
-                    why = f"an outline on {sheet} is drawn like a column and carries no mark"
-                elif n["kind"] == "two_plans":
+                elif n["kind"] in ("two_plans", "unread_sheet"):
                     why = why.replace("not counted: ", "")
                 else:
                     why = f"{why} ({sheet}, schedule {sched})"
@@ -949,12 +971,13 @@ def column_lines(track_rows: Sequence[dict]) -> Result:
 
 def _counted_by_mark(row: dict, by_mark: set) -> bool:
     return (row.get("element") == "column" and (row.get("attrs") or {}).get("system") == "concrete_column"
-            and str(row.get("track") or "filed") in by_mark)
+            and (str(row.get("track") or "filed"), str(row.get("level") or "")) in by_mark)
 
 
 def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict]) -> Result:
-    by_mark = {str(r.get("track") or "filed") for r in rows_in
-               if r.get("record_type") == "structure_track" and r.get("columns_by_mark")}
+    by_mark = {(str(r.get("track") or "filed"), lv) for r in rows_in
+               if r.get("record_type") == "structure_track"
+               for lv, f in ((r.get("columns_by_mark") or {}).get("floors") or {}).items() if f.get("count")}
     cols = column_lines(rows_in)
     # a column counted from the track's column schedule is not counted again from its placed outline
     rows = [r for r in rows_in if r.get("record_type") == "structure" and not _counted_by_mark(r, by_mark)]

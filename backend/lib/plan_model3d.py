@@ -702,6 +702,43 @@ def _rect_minus(r, b):
     return out
 
 
+#: how far a column that stands in a wall is drawn proud of it: about a sixteenth of an inch, never seen, never measured
+_PROUD_PT, _PROUD_FT = 0.08, 0.005
+
+
+def _columns_proud(elements: List[dict]) -> None:
+    """A column standing in a wall or another solid shares its faces (the floor and the top at least), and two faces in one
+    place flicker. The column is drawn whole and nothing is cut: it is only drawn a hair proud on every side."""
+    def box(sh):
+        if sh[0] == "rect":
+            return (min(sh[1], sh[3]), min(sh[2], sh[4]), max(sh[1], sh[3]), max(sh[2], sh[4]))
+        if sh[0] == "prism":
+            return (min(x for x, _y in sh[1]), min(y for _x, y in sh[1]), max(x for x, _y in sh[1]), max(y for _x, y in sh[1]))
+        return None
+    solid = [(e, box(sh)) for e in elements if e["kind"] in ("wall", "shear_wall", "braced_frame", "bearing_wall")
+             for sh in e["shapes"] if box(sh)]
+    for e in elements:
+        if e["kind"] != "column":
+            continue
+        mine = [box(sh) for sh in e["shapes"] if box(sh)]
+        if not any(o["level"] == e["level"] and a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+                   for a in mine for o, b in solid):
+            continue
+        out = []
+        for sh in e["shapes"]:
+            if sh[0] == "rect":
+                x0, y0, x1, y1 = box(sh)
+                out.append(("rect", x0 - _PROUD_PT, y0 - _PROUD_PT, x1 + _PROUD_PT, y1 + _PROUD_PT))
+            elif sh[0] == "prism":
+                cx = sum(x for x, _y in sh[1]) / len(sh[1])
+                cy = sum(y for _x, y in sh[1]) / len(sh[1])
+                out.append(("prism", [(x + math.copysign(_PROUD_PT, x - cx), y + math.copysign(_PROUD_PT, y - cy))
+                                      for x, y in sh[1]]))
+            else:
+                out.append(sh)
+        e["shapes"], e["z0"], e["z1"] = out, e["z0"] - _PROUD_FT, e["z1"] + _PROUD_FT
+
+
 def _trim_walls(elements: List[dict], refused: "_Refusals") -> None:
     """Walls overlap where they meet (a corner is two pieces that both cover it, a run is read in pieces): drawn
     as they are, two boxes share the same faces and flicker. Each level's walls are placed in the order typed,
@@ -944,6 +981,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             refused.add(str(kind), _rid(s), _sheet_of(s), s.get("level"),
                         "no model of this kind of element exists", str(kind))
             continue
+        if kind == "column" and (s.get("attrs") or {}).get("drawn_as") == "below":
+            refused.add(kind, _rid(s), _sheet_of(s), s.get("level"),
+                        "drawn broken: it ends below this floor's slab and is not drawn above it", kind)
+            continue
         if s.get("placement") != "placed" or not s.get("polygon_a"):
             refused.add(kind, _rid(s), _sheet_of(s), s.get("level"),
                         "not placed on the architectural plan: " + str(s.get("refused") or "no registered polygon"), kind)
@@ -1035,6 +1076,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # doors and openings: read off each plan's drawn swings (door_rows), drawn where the walls have a gap --------------
     _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h)
     _spread_typical(elements, lv)
+    _columns_proud(elements)
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(
             f"{g['what']}: {g['why']}" for g in refused.grouped()[:3]),

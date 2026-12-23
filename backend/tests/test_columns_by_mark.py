@@ -406,8 +406,10 @@ def test_a_column_that_ends_at_a_floor_is_not_counted_again_where_the_plans_show
     ending = dict(col(None), mark="C2")
     assert CM.rising_plans({"FLOOR_2": {"named": [dashed, dashed], "columns": [ending]}}, s)
     assert not CM.rising_plans({"FLOOR_2": {"named": [], "columns": [ending]}}, s)
-    assert CM.resolve(ending, s, "FLOOR_2", rising=True)["ends_here"]
-    assert CM.resolve(ending, s, "FLOOR_2")["confirmed"]
+    # drawn solid where the schedule has ended it: a named disagreement either way, never counted
+    for rising in (True, False):
+        got = CM.resolve(ending, s, "FLOOR_2", rising=rising)
+        assert got["ends_here"] and not got["confirmed"]
 
 
 @pytest.mark.parametrize("text,want", [("12X24", ("rect", 12, 24)), ('12"x24"', ("rect", 12, 24)), ('24" DIA.', ("round", 24)),
