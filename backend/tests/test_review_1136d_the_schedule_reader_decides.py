@@ -346,7 +346,7 @@ F2 = {"DOOR SCHEDULE": {"tags": ["D3", "D4"], "shapes": {"D3": "hexagon", "D4": 
 
 def _runall(page, fams):
     with patch.object(op, "ocr_symbols_of", lambda p_, f_: {"symbols": [], "unread": [], "other": []}):
-        res = op.layerless_records(page, fams, {t: n for n, f in fams.items() for t in f["tags"]}, None, None)
+        res = op._stated(op.layerless_records(page, fams, {t: n for n, f in fams.items() for t in f["tags"]}, None, None))
     counted = {}
     for rs in res["records"].values():
         for r in rs:

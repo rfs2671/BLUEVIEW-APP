@@ -279,7 +279,7 @@ FAMS = {"DOOR SCHEDULE": {"tags": ["S36"], "shapes": {"S36": "rect"}, "sizes": {
 def _run(page, fams=FAMS):
     with mock.patch.object(C, "page_ppi", return_value=PPI), \
             mock.patch.object(O, "ocr_symbols_of", return_value={"symbols": [], "unread": [], "other": []}):
-        return O.layerless_records(page, fams, {"S36": "DOOR SCHEDULE"}, None, "not placed")
+        return O._stated(O.layerless_records(page, fams, {"S36": "DOOR SCHEDULE"}, None, "not placed"))
 
 
 class ThePassCountsAProvenTagAndNeverPrintsAShortTotal(unittest.TestCase):

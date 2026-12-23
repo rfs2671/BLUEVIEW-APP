@@ -178,7 +178,7 @@ def test_r6_symbols_in_another_shape_than_the_schedules_are_never_counted_by_the
     fams = {"DOOR SCHEDULE": {"tags": ["F1"], "shapes": {"F1": "hex"}, "form": "panels_text"}}
     with patch.object(op, "tag_symbols_of", lambda pg: {"symbols": [dict(s) for s in syms], "why": None}), \
             patch.object(op, "ocr_symbols_of", lambda pg, f: {"symbols": [], "unread": [], "other": []}):
-        got = op.layerless_records(page, fams, {"F1": "DOOR SCHEDULE"}, None, None)
+        got = op._stated(op.layerless_records(page, fams, {"F1": "DOOR SCHEDULE"}, None, None))
     item = dict(op._count_refused_health(got, "A-103.00", "filed")[0])
     with patch("lib.plan_page.open_page", lambda *a, **k: page), \
             patch.object(pts, "tag_symbols", lambda pg, **k: {"symbols": [dict(s) for s in syms], "why": None}):
@@ -378,7 +378,7 @@ def test_baily_a106_the_roof_is_asked_not_confirmed_at_two():
     fams = {"WINDOW SCHEDULE": {"tags": ["W0", "W1"], "shapes": {"W0": "hex", "W1": "hex"}, "form": "panels_text"}}
     with patch.object(op, "tag_symbols_of", lambda pg: {"symbols": [dict(s) for s in syms], "why": None}), \
             patch.object(op, "ocr_symbols_of", lambda pg, f: {"symbols": [], "unread": [], "other": []}):
-        got = op.layerless_records(page, fams, {"W0": "WINDOW SCHEDULE", "W1": "WINDOW SCHEDULE"}, None, None)
+        got = op._stated(op.layerless_records(page, fams, {"W0": "WINDOW SCHEDULE", "W1": "WINDOW SCHEDULE"}, None, None))
     assert "W0" in {c["tag"] for c in got.get("count_refused") or []}, got.get("count_numbers")
     assert got["count_numbers"]["W0"]["printed"] == 4 and got["count_numbers"]["W0"]["symbols_read"] == 2
     assert not got["records"]["WINDOW SCHEDULE"] or all(r["tag"] != "W0" for r in got["records"]["WINDOW SCHEDULE"])

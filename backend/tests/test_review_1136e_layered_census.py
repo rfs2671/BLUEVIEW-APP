@@ -48,7 +48,7 @@ def page(words, draws):
 
 def run(pg, fams=FAMS):
     fam_of = {t: n for n, f in fams.items() for t in f["tags"]}
-    got = op.floor_records(pg, fams, None, "t")
+    got = op._stated(op.floor_records(pg, fams, None, "t"))
     n = {t: sum(1 for rs in got["records"].values() for r in rs if r.get("tag") == t) for t in fam_of}
     return n, {c["tag"] for c in got.get("count_refused") or []}, got
 
@@ -152,7 +152,7 @@ def test_the_question_flow_reads_a_layered_page_the_passs_way_so_the_refusal_is_
     tw, td, _ys = schedule(head="TAG", rows=3, ruled=False, title="DOOR SCHEDULE")
     pg = page(ws + tw, dr + td)
     assert op.is_layered(pg)
-    got = op.floor_records(pg, FAMS, None, "t")
+    got = op._stated(op.floor_records(pg, FAMS, None, "t"))
     row = op.layered_places(pg, FAMS)["D3"]
     n = got["count_numbers"]["D3"]
     assert len(row["read_at"]) == n["symbols_read"] and len(row["read_at"]) + len(row["uncounted_at"]) == n["printed"]
