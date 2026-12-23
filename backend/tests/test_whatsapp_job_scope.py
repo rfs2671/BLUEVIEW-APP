@@ -174,6 +174,9 @@ class _Base(unittest.IsolatedAsyncioTestCase):
             "linked_at": when or self.now - timedelta(days=30),
             "bot_config": server._default_bot_config(), **extra})
 
+    def held_by(self):
+        return self.db.whatsapp_link_codes.docs[0]["group_id"]
+
     async def say(self, gid, body):
         self.n += 1
         mid = "m%d" % self.n
@@ -705,6 +708,29 @@ class DirectChatHistory(_Base):
         self.assertNotIn("Name 39", await self.ask_for_the_rest())
 
 
+class CodeInASentence(_Base):
+    """A person may write the code among other words: it still links."""
+
+    async def test_a_word_in_front(self):
+        code = await self.code_for(A1)
+        await self.say(G1, f"code {code}")
+        self.assertEqual(self.held_by(), G1)
+        st, body = await self.verify(code, A1, confirm_by_name=True)
+        self.assertEqual(st, 200, body)
+
+    async def test_every_number_is_offered_not_only_the_first(self):
+        code = await self.code_for(A1)
+        other = "447102" if code != "447102" else "447103"
+        await self.say(G1, f"job {other} code {code}")
+        self.assertEqual(self.held_by(), G1)
+
+    async def test_a_longer_number_is_not_a_code(self):
+        code = await self.code_for(A1)
+        await self.say(G1, f"call 1{code}4475")
+        self.assertIsNone(self.held_by())
+        self.assertEqual(self.db.whatsapp_link_attempts.docs, [])
+
+
 class TriesAtACode(_Base):
     LIMITED = ("Too many numbers were posted in this group. Wait 15 minutes "
                "and post the code again.")
@@ -713,9 +739,6 @@ class TriesAtACode(_Base):
 
     def numbers(self, n, start=300000):
         return ["%06d" % i for i in range(start, start + n)]
-
-    def held_by(self):
-        return self.db.whatsapp_link_codes.docs[0]["group_id"]
 
     async def test_numbers_alone_and_in_sentences_are_counted_apart(self):
         for body in self.numbers(8):

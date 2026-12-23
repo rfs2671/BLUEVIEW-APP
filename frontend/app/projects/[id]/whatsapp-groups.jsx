@@ -786,6 +786,7 @@ function buildStyles(colors, isDark) {
       fontWeight: '600',
       color: colors.text.primary,
       flex: 1,
+      minWidth: 0,       // the title wraps rather than widening the dialog
     },
     modalBody: {
       gap: spacing.lg,
