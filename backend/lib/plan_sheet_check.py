@@ -21,7 +21,9 @@ SAME_PLACE_PT = 8.0
 
 def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, Any]], reads: Sequence[Dict[str, Any]],
                 marks: Dict[str, str], unlearned: Sequence[str], shapes: Dict[str, List[Dict[str, Any]]],
-                reconciled: Sequence[str]) -> Dict[str, Any]:
+                reconciled: Sequence[str], excused: Sequence[Dict[str, Any]] = (),
+                reach: Optional[Dict[str, float]] = None, covered: Sequence[Dict[str, Any]] = (),
+                drawing: str = "") -> Dict[str, Any]:
     n = len(places)
     detail = (f"{sheet} ({track} set): {n} tag outline{'s' if n != 1 else ''} hold{'' if n != 1 else 's'} no readable tag; "
               f"the door and window counts on this sheet are not confirmed until a person has looked"
@@ -32,9 +34,16 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                         "words": " ".join(p.get("words") or []), "plain": bool(p.get("plain"))} for p in places],
             "reads": [{"x": round(float(r["x"]), 2), "y": round(float(r["y"]), 2), "mark": r["mark"],
                        "noun": r["noun"]} for r in reads],
+            "excused": [{"x": round(float(p["x"]), 2), "y": round(float(p["y"]), 2), "families": [p["family"]],
+                         "words": p["mark"], "plain": False, "excused": p["why"], "proof": p["kind"], "mark_read": p["mark"]}
+                        for p in excused],
+            "reach": dict(reach or {}), "drawing": drawing,
+            "covered": [{"x": round(float(r["x"]), 2), "y": round(float(r["y"]), 2), "families": [r["family"]],
+                         "words": r["mark"], "plain": False, "read": True, "mark_read": r["mark"]} for r in covered],
             "marks": dict(marks), "unlearned": sorted(unlearned), "reconciled_families": sorted(reconciled),
             "shapes": {f: [{"corners": list(s["shape"]["corners"]), "long": round(s["shape"]["long"], 2),
-                            "short": round(s["shape"]["short"], 2), "fill": round(s["shape"]["fill"], 3)} for s in ss]
+                            "short": round(s["shape"]["short"], 2), "fill": round(s["shape"]["fill"], 3),
+                            "sym": s["shape"].get("sym", 1.0)} for s in ss]
                        for f, ss in shapes.items()},
             "detail": detail}
 
@@ -68,12 +77,16 @@ def build(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], old: Opti
     for p in item.get("places") or []:
         prev = next((h for h in had if _near(h, p)), None)
         places.append(dict(p, **_place_id(cid, p), **_answer_of(prev)))
+    for p in list(item.get("covered") or []) + list(item.get("excused") or []):
+        if not any(_near(p, h) for h in places):
+            prev = next((h for h in had if _near(h, p)), None)
+            places.append(dict(p, **_place_id(cid, p), **_answer_of(prev)))
     places += [h for h in had if h.get("tapped") and not any(_near(h, p) for p in places)]
     return {"_id": cid, "project_id": str(project_id), "company_id": company_id, "track": track,
             "sheet_number": str(item["sheet"]), "sheet_title": page.get("sheet_title") or item.get("sheet_title"),
             "file_id": page.get("file_id"), "file_hash": page.get("file_hash"), "page_number": page.get("page_number"),
             "page_hash": ph, "places": places, "reads": item.get("reads") or [], "marks": item.get("marks") or {},
-            "unlearned": item.get("unlearned") or [], "completeness": (old or {}).get("completeness"),
+            "unlearned": item.get("unlearned") or [], "drawing": item.get("drawing") or "", "completeness": (old or {}).get("completeness"),
             "updated_at": now}
 
 
@@ -96,7 +109,18 @@ def tapped(doc: Dict[str, Any], x: float, y: float) -> Optional[Dict[str, Any]]:
 
 
 def open_places(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return [p for p in doc.get("places") or [] if p.get("answer") not in (psq.YES, psq.NO)]
+    """Places still waiting for a person. A place proven not to be a tag waits for nobody (not_counted)."""
+    return [p for p in doc.get("places") or [] if p.get("answer") not in (psq.YES, psq.NO) and not p.get("excused")]
+
+
+def not_counted(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """NOT SILENT: every excused place, with its reason, its picture (group and spot) and the mark a person gives it by
+    saying it is a door or window after all. One they took back shows as not counted again."""
+    return [{"group_id": d["_id"], "spot_id": p["id"], "sheet": d.get("sheet_number"), "floor": _where(d),
+             "mark": p.get("mark_read"), "why": p["excused"], "counted": p.get("answer") == psq.YES,
+             "seen": stamp(d, p["id"]), "shown": psq.shown_hash("outline", [(d["_id"], p["id"])])}
+            for d in sorted(docs, key=lambda d: psq.floor_order_key(_where(d)))
+            for p in d.get("places") or [] if p.get("excused")]
 
 
 def current(doc: Dict[str, Any], page: Optional[Dict[str, Any]]) -> bool:
@@ -125,6 +149,15 @@ def _where(doc: Dict[str, Any]) -> str:
 
 def single_question(doc: Dict[str, Any], p: Dict[str, Any]) -> Dict[str, Any]:
     floor = _where(doc)
+    if p.get("read"):
+        q = {"kind": "spot", "group_id": doc["_id"], "spot_id": p["id"], "tag": p["mark_read"],
+             "sheet": doc.get("sheet_number"), "floor": floor, "question": f"Is this a {p['mark_read']} tag?",
+             "where": f"{floor} (sheet {doc.get('sheet_number')})",
+             "help": "The app read and counted the tag in the yellow box, but something else is drawn over it.",
+             "callout": "", "hidden": False, "answer": p.get("answer"), "seen": stamp(doc, p["id"]),
+             "buttons": {"yes": "Yes, it is that tag", "no": "No, it is not a tag", "not_sure": "Not sure"},
+             "finishes": "A sheet is not confirmed until every one of these is answered.", "building_blocked_by": []}
+        return psq._stamp(q, "outline", [(doc["_id"], p["id"])])
     q = {"kind": "spot", "group_id": doc["_id"], "spot_id": p["id"], "tag": "", "sheet": doc.get("sheet_number"),
          "floor": floor, "question": "Is this a door or window tag?",
          "where": f"{floor} (sheet {doc.get('sheet_number')})",
@@ -141,11 +174,18 @@ def single_question(doc: Dict[str, Any], p: Dict[str, Any]) -> Dict[str, Any]:
 def questions(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Each open place as its own question; the plain rectangles and circles of the whole set as ONE (look-alikes are
     common when that is what a tag is)."""
-    out, plain = [], []
+    out, plain, read = [], [], []
     for doc in sorted(docs, key=lambda d: psq.floor_order_key(_where(d))):
         for p in open_places(doc):
+            if p.get("read") and p.get("answer") is None:
+                read.append((doc, p))
+                continue
             (plain if p.get("plain") and not p.get("tapped") and p.get("answer") is None else out).append((doc, p))
     qs = [single_question(d, p) for d, p in out]
+    if len(read) == 1:
+        qs.append(single_question(*read[0]))
+    elif read:
+        qs.append(covered_question(read))
     if len(plain) == 1:
         qs.append(single_question(*plain[0]))
     elif plain:
@@ -168,9 +208,30 @@ def questions(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return qs
 
 
+def covered_question(read) -> Dict[str, Any]:
+    """The tags the app read and counted though something is drawn over them, as ONE question."""
+    floors = list(dict.fromkeys(_where(d) for d, _p in read))
+    marks = ", ".join(dict.fromkeys(p["mark_read"] for _d, p in read))
+    key = "sc-read-" + hashlib.sha1("|".join(sorted(p["id"] for _d, p in read)).encode()).hexdigest()[:16]
+    q = {"kind": "spot_group", "group_id": key, "spot_id": key, "tag": "", "sheet": None, "floor": ", ".join(floors),
+         "question": f"Are these {len(read)} places tags ({marks})?",
+         "where": f"{len(read)} counted tags with something drawn over them: " + ", ".join(floors),
+         "help": ("The app read and counted each of these tags, but something else is drawn over it. Look at every picture."),
+         "callout": "", "hidden": False, "answer": None, "not_sure_opens_singles": True,
+         "buttons": {"yes": "Yes, each one is that tag", "no": "No, or not all: show them one at a time",
+                     "not_sure": "Not sure: show me one at a time"},
+         "members": [{"group_id": d["_id"], "spot_id": p["id"], "seen": stamp(d, p["id"]), "floor": _where(d),
+                      "sheet": d.get("sheet_number"), "label": f"{_where(d)}, {p['mark_read']}"} for d, p in read],
+         "singles": [single_question(d, p) for d, p in read],
+         "finishes": f"One answer settles {len(read)} places.", "building_blocked_by": []}
+    return psq._stamp(q, "same", [(d["_id"], p["id"]) for d, p in read])
+
+
 def floor_questions(docs: Sequence[Dict[str, Any]], with_group: Sequence[Tuple[str, str]]) -> List[Dict[str, Any]]:
-    """The one completeness question of a sheet whose tag shape could not be learned and that no group's question covers."""
+    """The one completeness question of a sheet whose tag shape could not be learned and that no group's question covers.
+    Plans that are the same drawing with the same tags (typical floors) are one question."""
     out = []
+    same: Dict[Any, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
     for doc in sorted(docs, key=lambda d: psq.floor_order_key(_where(d))):
         done = (doc.get("completeness") or {}).get("answer")
         if not doc.get("unlearned") or not doc.get("reads") or open_places(doc) \
@@ -182,8 +243,30 @@ def floor_questions(docs: Sequence[Dict[str, Any]], with_group: Sequence[Tuple[s
              "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]}, "tap": True,
              "answer": done, "seen": stamp(doc, psq.COMPLETE),
              "finishes": "This last look is what lets this floor's counts be confirmed.", "building_blocked_by": []}
-        out.append(psq._stamp(q, "floor", [(doc["_id"], psq.COMPLETE)]))
+        q = psq._stamp(q, "floor", [(doc["_id"], psq.COMPLETE)])
+        key = doc["_id"] if done is not None or not doc.get("drawing") else (
+            doc.get("track"), doc["drawing"],
+            tuple(sorted((r["mark"], round(r["x"]), round(r["y"])) for r in doc.get("reads") or [])))
+        same.setdefault(key, []).append((doc, q))
+    for got in same.values():
+        out.append(got[0][1] if len(got) == 1 else _same_floors(got))
     return out
+
+
+def _same_floors(got) -> Dict[str, Any]:
+    floors = [_where(d) for d, _q in got]
+    key = "sc-floors-" + hashlib.sha1("|".join(sorted(d["_id"] for d, _q in got)).encode()).hexdigest()[:16]
+    q = {"kind": "complete_group", "group_id": key, "spot_id": key, "tag": "", "sheet": None, "floor": ", ".join(floors),
+         "question": "Are all the door and window tags circled on each of these floors?",
+         "where": "The same drawing on " + ", ".join(floors), "callout": "", "hidden": False, "answer": None,
+         "help": "These floors are one drawing with the same tags. Look at every picture.", "not_sure_opens_singles": True,
+         "buttons": {"yes": "Yes, every one has a circle", "no": "No: let me look floor by floor",
+                     "not_sure": "Not sure: show me floor by floor"},
+         "members": [{"group_id": d["_id"], "spot_id": psq.COMPLETE, "seen": stamp(d, psq.COMPLETE), "floor": _where(d),
+                      "sheet": d.get("sheet_number"), "label": _where(d)} for d, _q in got],
+         "singles": [s for _d, s in got], "finishes": f"One answer confirms {len(got)} floors.",
+         "building_blocked_by": []}
+    return psq._stamp(q, "floorset", [(d["_id"], psq.COMPLETE) for d, _q in got])
 
 
 # ── the takeoff ────────────────────────────────────────────────────────────
@@ -205,9 +288,13 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
             continue
         unlooked = bool(doc.get("unlearned")) and (doc.get("completeness") or {}).get("answer") != psq.YES
         recs[i] = dict(h, open=len(open_places(doc)), unlooked=unlooked)
+        for p in doc.get("places") or []:
+            if p.get("read") and p.get("answer") == psq.NO:
+                # a counted tag a person says is not one: its row is taken out
+                recs, _n = psq.withdraw_row(recs, str(doc.get("track")), str(doc.get("sheet_number")), p["mark_read"], p)
         named: Dict[str, List[Dict[str, Any]]] = {}
         for p in doc.get("places") or []:
-            if p.get("answer") == psq.YES and p.get("mark"):
+            if p.get("answer") == psq.YES and p.get("mark") and not p.get("read"):
                 named.setdefault(p["mark"], []).append(p)
         for mark, ps in sorted(named.items()):
             detail = f"{mark} on {doc['sheet_number']}: {len(ps)} added from outlines a person named"
@@ -221,3 +308,39 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
         out, _applied = psq.apply_to_records(recs + markers, pseudo, pages)
         recs = [r for r in out if not any(r is m for m in markers)]
     return recs
+
+
+# ── A DOUBTFUL PLACE IS OPEN: the count is "at least N" wherever it is said ──
+OPEN_WHY = "places on the drawings that may be this tag are waiting for an answer"
+
+
+def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """THE ONE PLACE A ROW IS TOLD ITS COUNT IS NOT CONFIRMED (called after every answer is applied). A tag printed more
+    often than it was read (`tag_count_refused`) or a sheet with an unanswered tag outline: the tag's rows on that sheet
+    say `open`, and every row of that tag in that drawing set says `open_any` (a building total holds that sheet). No row
+    is removed: what was read is counted, as at least that many."""
+    sheets, tags, sets, everywhere = set(), set(), set(), set()
+    for h in records:
+        if h.get("record_type") != "set_health":
+            continue
+        track, sheet = str(h.get("track") or "filed"), str(h.get("sheet"))
+        if h.get("kind") == psq.KIND:
+            sheets.add((track, sheet, str(h.get("subject"))))
+            tags.add((track, str(h.get("subject"))))
+        elif h.get("kind") == HEALTH and h.get("open", len(h.get("places") or [])):
+            sets.add((track, sheet))
+            everywhere.add(track)
+    if not sheets and not sets:
+        return list(records)
+    out = []
+    for r in records:
+        px = r.get("payload")
+        if r.get("record_type") != "glyph" or not isinstance(px, dict) or px.get("kind") != "opening":
+            out.append(r)
+            continue
+        track = str(px.get("track") or "filed")
+        key = (track, str(r.get("sheet_number")))
+        here = key in sets or (*key, str(r.get("label"))) in sheets
+        any_ = track in everywhere or (track, str(r.get("label"))) in tags
+        out.append(dict(r, payload=dict(px, open=here, open_any=any_)) if here or any_ else r)
+    return out

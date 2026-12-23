@@ -88202,10 +88202,10 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
         from lib import plan_sheet_check as sc
         checks = await db[sc.COLLECTION].find({"project_id": str(pid)}).to_list(2000)
         if not groups and not sc.items_of(records):
-            return records
+            return sc.mark_open(records)
         pages = await _spot_pages_now(str(pid), page_ids)
         out = psq.apply_to_records(records, groups, pages)[0] if groups else records
-        return sc.apply(out, checks, pages)
+        return sc.mark_open(sc.apply(out, checks, pages))
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
         return records
@@ -88326,7 +88326,7 @@ def _table_places(pts, pg, mark: str, places, words, all_marks=None) -> list:
 
 
 def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional[dict] = None,
-                    shapes: Optional[dict] = None) -> Dict[str, dict]:
+                    shapes: Optional[dict] = None, reach: Optional[dict] = None) -> Dict[str, dict]:
     """A new read of one page: per tag, the symbols that read as it and the
     places the text layer prints it with no symbol round them. `fams`: the
     schedules' families, which give the sizes a covered tag is proven by (the
@@ -88345,7 +88345,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
             # the pass's records, the places to ask about are every printed place nothing counted. Nothing is excused here;
             # `aside` only says which places to ask about together and why.
             words, _note = pts.word_frame(pg)
-            cen = _openings.layered_places(pg, fams)
+            cen = _openings.layered_places(pg, fams, shapes, reach)
             out: Dict[str, dict] = {}
             for t in tags:
                 row = cen.get(t) or {}
@@ -88468,7 +88468,7 @@ async def _spot_prepare(pid: str) -> dict:
             page = work[0][1]
             path = await _spot_pdf(files, fid, page.get("file_hash"))
             live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(w[0]["subject"]) for w in work}), ofams,
-                                           shapes)
+                                           shapes, sheet_item.get("reach"))
         except Exception as e:
             logger.warning("spot questions: page %s p%s not read: %r", fid, pno, e)
             live = {}
@@ -88718,6 +88718,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     banner = psq.banner(open_n, finish)
     return {"state": st, "questions": questions,
             "progress": _spot_eta(groups, now) if (pending or pid in _SPOT_RUNNING) else None,
+            "not_counted": sc.not_counted(checks),
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
@@ -88888,7 +88889,7 @@ async def _sheet_checks_now(pid: str, health: List[dict]) -> Tuple[List[dict], b
         cid = sc.check_id(pid, key[0], key[1], psq.page_hash(page.get("file_hash"), page.get("page_number")))
         if cid in docs:
             out.append(docs[cid])
-        elif h.get("places") or h.get("unlearned"):
+        elif h.get("places") or h.get("unlearned") or h.get("excused"):
             unbuilt = True
     return out, unbuilt
 
@@ -88917,8 +88918,11 @@ async def _sheet_write_answers(pid: str, members: List[Dict[str, Any]], current_
     if not shown or any(not m.get("verdict") for m in members):
         raise HTTPException(status_code=409, detail=_SPOT_STALE_SCREEN)
     floor = all(m["spot_id"] == psq.COMPLETE for m in members)
-    kind = "floor" if floor else "aside" if many else "outline"
-    if psq.shown_hash(kind, [(m["group_id"], m["spot_id"]) for m in members]) != shown:
+    places_ = [(m["group_id"], m["spot_id"]) for m in members]
+    # several places at once: look-alikes ("none of them is a tag") or counted tags drawn over ("each one is")
+    kind = ("floorset" if many else "floor") if floor else "outline" if not many else next(
+        (k for k in ("aside", "same") if psq.shown_hash(k, places_) == shown), "aside")
+    if psq.shown_hash(kind, places_) != shown:
         raise HTTPException(status_code=409, detail=_SPOT_CHANGED)
     _i, page_of, _f = await _spot_current_items(pid)
     now = datetime.now(timezone.utc)
@@ -88946,9 +88950,11 @@ async def _sheet_write_answers(pid: str, members: List[Dict[str, Any]], current_
             continue
         place = next(p for p in d["places"] if p["id"] == m["spot_id"])
         if m["verdict"] == psq.V_TAG:
-            if m.get("mark") not in sc.marks_for(d, place):
+            # a place whose mark the drawing prints needs no choosing
+            mark_ = m.get("mark") or place.get("mark_read")
+            if mark_ not in sc.marks_for(d, place):
                 raise HTTPException(status_code=422, detail="choose the mark from the schedule")
-            stamped["mark"] = m["mark"]
+            stamped["mark"] = mark_
         place.pop("mark", None)
         place.update(stamped)
     for cid, d in docs.items():

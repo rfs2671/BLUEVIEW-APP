@@ -24,7 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
-  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany,
+  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedTitle, notCountedLine, notCountedButton, notCountedVerdict,
   isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
 
@@ -133,6 +133,48 @@ function ReadByApp({ summary, sub, colors }) {
             </Pressable>) : null}
           {open[l.tag] ? l.details.map((d) => <Text key={d} style={[styles.small, sub]}>{d}</Text>) : null}
         </View>))}
+    </View>);
+}
+
+// NOT COUNTED, AND WHY: closed until asked for (a picture is fetched per place), one place under another.
+function NotCounted({ rows, loadPic, onSay, busy, sub, text }) {
+  const [open, setOpen] = useState(false);
+  const [pics, setPics] = useState({});
+  const list = rows || [];
+  useEffect(() => {
+    let live = true;
+    if (!open) return undefined;
+    let at = 0;
+    const next = () => {
+      if (!live || at >= list.length) return;
+      const r = list[at]; at += 1;
+      loadPic(r)
+        .then((x) => { if (live) setPics((p) => ({ ...p, [r.spot_id]: { uri: x.image, w: x.width, h: x.height, state: 'ok' } })); })
+        .catch(() => { if (live) setPics((p) => ({ ...p, [r.spot_id]: { uri: '', w: 0, h: 0, state: 'failed' } })); })
+        .then(next);
+    };
+    for (let k = 0; k < 4; k += 1) next();
+    return () => { live = false; };
+  }, [open, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!list.length) return null;
+  return (
+    <View>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen((o) => !o)}
+        style={{ minHeight: 44, justifyContent: 'center' }}>
+        <Text style={[styles.label, text]}>{notCountedTitle(list)}</Text>
+      </Pressable>
+      {open ? list.map((r) => {
+        const pic = pics[r.spot_id] || { state: 'loading', uri: '', w: 0, h: 0 };
+        return (
+          <View key={`${r.group_id}/${r.spot_id}`} style={{ marginBottom: 14 }}>
+            <Text style={[styles.small, sub]}>{notCountedLine(r)}</Text>
+            <View style={{ maxWidth: 320 }}>
+              <ZoomPicture uri={pic.uri} state={pic.state} width={pic.w || 0} height={pic.h || 0}
+                bigName="Make the picture bigger" noBigButton label={`${r.floor}: the place not counted`} />
+            </View>
+            <PlanButton variant="plain" title={notCountedButton(r)} disabled={busy} onPress={() => onSay(r)} />
+          </View>);
+      }) : null}
     </View>);
 }
 
@@ -502,6 +544,22 @@ export default function PlanQuestionsScreen() {
       </GlassCard>);
   }
 
+  const notCounted = (
+    <NotCounted rows={data.not_counted} sub={sub} text={text} busy={saving}
+      loadPic={(r) => planToolsAPI.spotCrop(projectId, r.group_id, r.spot_id, true)}
+      onSay={async (r) => {
+        setSaving(true);
+        try {
+          await planToolsAPI.spotAnswer(projectId, r.group_id, r.spot_id, notCountedVerdict(r), r.shown, r.seen);
+          await load();
+        } catch (e) {
+          setNoteFor('');
+          await load();
+        } finally {
+          setSaving(false);
+        }
+      }} />);
+
   // ── nothing to ask / all answered ─────────────────────────────────────────
   if (data.state === 'none' || data.state === 'done' || !q) {
     const words = data.state === 'none' ? { ...NOTHING_TO_ASK, extra: '' } : doneWords(data);
@@ -514,6 +572,7 @@ export default function PlanQuestionsScreen() {
         <Text style={[styles.body2, sub]}>{words.body}</Text>
         {words.extra ? <Text style={[styles.body2, sub]}>{words.extra}</Text> : null}
         <ReadByApp summary={data.summary} sub={sub} colors={colors} />
+        {notCounted}
         <PlanButton big variant="primary" title="Back to Takeoff & Model" onPress={() => router.back()} />
       </GlassCard>);
   }
@@ -709,6 +768,7 @@ export default function PlanQuestionsScreen() {
                   {deckBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
+                  {notCounted}
                 </View>
               )}
             </ScrollView>
@@ -765,6 +825,7 @@ export default function PlanQuestionsScreen() {
           <View style={styles.sideAsk}>{asking}</View>
         </View>
       ) : group ? (<View>{asking}{pictureCard}</View>) : (<View>{pictureCard}{asking}</View>)}
+      {notCounted}
     </View>);
 }
 

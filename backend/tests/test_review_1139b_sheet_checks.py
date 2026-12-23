@@ -74,7 +74,7 @@ def _outline_q(w):
 def test_an_unanswered_outline_leaves_the_floor_a_minimum_and_says_why():
     w = World(_item())
     lines = w.lines()
-    assert lines and all(ln.minimum and "hold" in ln.check and "not confirmed" in ln.check for ln in lines), lines
+    assert lines and all(ln.minimum and "waiting for an answer" in ln.check and "at least" in ln.sentence for ln in lines), lines
 
 
 def test_the_question_offers_the_schedules_marks_and_a_named_mark_is_counted():
@@ -87,7 +87,7 @@ def test_the_question_offers_the_schedules_marks_and_a_named_mark_is_counted():
     after = w.lines()
     name = next(k for k in before if k.replace("Type ", "") == mark)
     assert {ln.tag: ln.qty for ln in after}[name] == before[name] + 1, (before, after)
-    assert not any("tag outline" in ln.check for ln in after)
+    assert not any(ln.minimum or "waiting for" in ln.check for ln in after)
 
 
 def test_not_a_tag_clears_the_floor_and_counts_nothing():
@@ -95,7 +95,7 @@ def test_not_a_tag_clears_the_floor_and_counts_nothing():
     before = {ln.tag: ln.qty for ln in w.lines()}
     w.answer(_outline_q(w), "not_a_tag")
     after = w.lines()
-    assert {ln.tag: ln.qty for ln in after} == before and not any(ln.minimum or "tag outline" in ln.check for ln in after)
+    assert {ln.tag: ln.qty for ln in after} == before and not any(ln.minimum or "waiting for" in ln.check for ln in after)
 
 
 def test_not_sure_keeps_the_floor_unconfirmed():
@@ -175,7 +175,7 @@ def test_every_sheet_is_checked_with_the_shapes_of_the_whole_set():
     clean, got = _sheet()
     lone, got2 = _sheet(n=1, extra=[O.outline("pill", 400, 300)])       # one tag: the shape is learned from the other sheet
     bare, got3 = O.page([], [O.outline("pill", 400, 300)]), {"census": {}, "legend": []}
-    items = op.sheet_checks([("A1", "1", clean, got), ("A2", "2", lone, got2), ("A3", "3", bare, got3)], FAMS, "filed")
+    items, _excused = op.sheet_checks([("A1", "1", clean, got), ("A2", "2", lone, got2), ("A3", "3", bare, got3)], FAMS, "filed")
     assert [len(i["places"]) for i in items] == [0, 1, 1]
     assert [i["unlearned"] for i in items] == [[], [], []]
     assert items[0]["reconciled_families"] == ["DOOR SCHEDULE"] and len(items[0]["reads"]) == 4
@@ -183,24 +183,71 @@ def test_every_sheet_is_checked_with_the_shapes_of_the_whole_set():
 
 def test_two_tags_in_a_set_leave_the_floor_to_be_looked_at():
     pg, got = _sheet(n=2)
-    item = op.sheet_checks([("A1", "1", pg, got)], FAMS, "filed")[0]
+    item = op.sheet_checks([("A1", "1", pg, got)], FAMS, "filed")[0][0]
     assert item["places"] == [] and item["unlearned"] == ["DOOR SCHEDULE"] and item["reconciled_families"] == []
 
 
-# ── a tag that was read is never thrown away because other places print the same letters ──
 
-def test_a_mark_with_unsettled_places_keeps_its_read_tags_held_and_states_no_row():
-    got = {"records": {"DOOR SCHEDULE": [{"tag": "D1", "held": True}, {"tag": "B"}]}}
-    assert [r["tag"] for r in op._stated(got)["records"]["DOOR SCHEDULE"]] == ["B"]
+# ── a tag that was read is counted and said, "at least", everywhere while a place is open ──
 
-
-def test_the_takeoff_says_at_least_the_tags_read_on_a_floor_that_is_waiting():
+def _open_world(open_):
+    """the evidence world with its rows counted by the pass as they are now: a refused mark keeps its rows"""
     db, page_ids = T._evidence()
-    health = next(h for h in db.plan_set_health.docs if h["subject"] == "D36")
-    health["counted"] = 3
+    for h in db.plan_set_health.docs:
+        h["counted"] = 1
+    if not open_:
+        db.plan_set_health.docs[:] = [h for h in db.plan_set_health.docs if h["kind"] != psq.KIND]
     with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids):
-        records = asyncio.run(server._glyph_evidence(T.PID, "", everything=True))
-    t = T.TX.build(records, [], {})
-    mine = [ln for ln in T._dw(t.lines) if ln.tag.replace("Type ", "") == "D36" and ln.minimum and ln.qty == 3]
-    assert mine and "other places" in mine[0].check, T._dw(t.lines)
-    assert not any(ln.tag.replace("Type ", "") == "D36" and ln.scope == "Building" for ln in T._dw(t.lines))
+        return asyncio.run(server._glyph_evidence(T.PID, "", everything=True))
+
+
+def test_no_door_line_disappears_and_an_open_one_says_at_least_in_takeoff_and_chat():
+    from lib import plan_search as S
+    shut, opened = _open_world(False), _open_world(True)
+    a = {(ln.tag, ln.scope, ln.level): ln for ln in T._dw(T.TX.build(shut, [], {}).lines)}
+    b = {(ln.tag, ln.scope, ln.level): ln for ln in T._dw(T.TX.build(opened, [], {}).lines)}
+    assert a and set(a) <= set(b), sorted(set(a) - set(b))
+    assert all(b[k].qty == a[k].qty for k in a)
+    # the building total, and each floor whose sheet is waiting; a floor with nothing open stays confirmed
+    waiting = {T.FLOORS[lv][1] for lv, tag, *_ in T.REFUSED if tag == "D36"}
+    d36 = [ln for k, ln in b.items() if "D36" in k[0]]
+    assert d36 and all(ln.minimum == (ln.scope == "Building" or ln.level in waiting) for ln in d36), d36
+    assert all("at least" in ln.sentence for ln in d36 if ln.minimum)
+    assert not any(ln.minimum for ln in a.values())
+    said = S.render_opening_evidence(opened)
+    assert "D36 at least " in said and "at least" not in S.render_opening_evidence(shut), said
+
+
+def test_the_chat_gate_binds_an_open_figure_only_when_it_is_said_as_at_least():
+    from lib import plan_search as S
+    opened = _open_world(True)
+    books = S.opening_books(opened)
+    n = S._building_count(books.tracks["filed"], next(iter(books.tracks["filed"].families.values())), ["D36"])
+    assert n
+    assert str(n) not in S.opening_values(f"The building has {n} D36 doors.", books)
+    assert str(n) in S.opening_values(f"The building has at least {n} D36 doors.", books)
+
+
+def test_with_stored_rows_a_person_adds_only_their_own_and_takes_out_what_they_say_is_not_a_tag():
+    """The pass stores a row for every tag it read (`counted` on the refusal). Answering must not count a read tag twice,
+    and a "no" to a read one takes that one row out."""
+    from lib import plan_spot_questions as Q
+    g = T._answer_all(T._groups({(2, "D36")})[0], ["yes", "yes", "no", "yes", "yes"])
+    db, page_ids = T._evidence(groups=[g])
+    sheet, title, _n = T.FLOORS[2]
+    for h in db.plan_set_health.docs:
+        if h["sheet"] == sheet and h["subject"] == "D36":
+            h["counted"] = len(g["read_symbols"])
+    for i, (row, sym) in enumerate(zip(T._rows(2, {"D36": len(g["read_symbols"])}), [s for s in g["read_symbols"]] + [None])):
+        db.plan_records.docs.append(dict(row, project_id=T.PID, page_id=T.OIDS[2], ordinal=500 + i,
+                                         payload=dict(row["payload"], label_at=[sym["x"], sym["y"]])))
+    on_page = [r for r in db.plan_records.docs if r.get("page_id") == T.OIDS[2] and r.get("record_type") == "glyph"]
+    for r in on_page:                                   # one number per sheet and family: every located row there
+        r["payload"] = dict(r["payload"], mech_count=len(on_page))
+    with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids):
+        recs = asyncio.run(server._glyph_evidence(T.PID, "", everything=True))
+    on = [r for r in recs if r.get("record_type") == "glyph" and r.get("sheet_number") == sheet and r.get("label") == "D36"]
+    assert len(on) == len(g["read_symbols"]) - len(Q.withdrawn_reads(g)) + 4, len(on)
+    assert {r["payload"]["mech_count"] for r in on} == {len(on_page) - len(g["read_symbols"]) + len(on)}
+    ln = T._line(T.TX.build(recs, [], {}).lines, "D36", "Floor", "2ND")
+    assert ln is not None and ln.qty == len(on) and not ln.minimum, ln

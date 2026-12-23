@@ -265,6 +265,14 @@ def _dw(lines):
     return [ln for ln in lines if ln.trade == TX.DOORS_WINDOWS]
 
 
+def _at_least(case, t, tag):
+    """While a floor is open the building total is "at least" what is counted, never a bare number and never nothing."""
+    b = _line(t.lines, tag, "Building")
+    if b is not None:
+        case.assertTrue(b.minimum, b)
+        case.assertIn("waiting for an answer", b.check)
+
+
 def _line(lines, tag, scope, level=""):
     got = [ln for ln in _dw(lines) if ln.tag.replace("Type ", "") == tag and ln.scope == scope
            and (not level or re.search(level, ln.level))]
@@ -282,7 +290,7 @@ class OnMainTheShortCountIsRefusedAndNothingAsksAPerson(unittest.TestCase):
         self.assertIsNotNone(ln)
         self.assertIn("9 tag symbol(s) read, 14 printed", ln.reason)
         self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
-        self.assertIsNone(_line(t.lines, "D36", "Building"))
+        _at_least(self, t, "D36")
 
 
 class TheQuestionsAreOnlyWhatAPersonCanSettle(unittest.TestCase):
@@ -391,7 +399,7 @@ class AnAnsweredFloorIsAFigureWithItsProvenance(unittest.TestCase):
         self.assertIsNone(_line(t.refused, "D36", "Floor", "2ND"), "no longer refused")
         # the other floors stay refused: nobody has answered them
         self.assertIsNotNone(_line(t.refused, "D36", "Floor", "A-103|3RD"))
-        self.assertIsNone(_line(t.lines, "D36", "Building"))
+        _at_least(self, t, "D36")
 
     def test_not_sure_leaves_the_floor_refused(self):
         g = _answer_all(_groups({(2, "D36")})[0], ["yes", "yes", "no", "not_sure", "yes"])
@@ -492,7 +500,7 @@ class AWholeBuildingTotalNeedsEveryFloorAndSaysWhich(unittest.TestCase):
     def test_one_floor_unanswered_keeps_the_building_total_refused(self):
         part = [g for g in self.done if not (g["tag"] == "D36" and g["sheet_number"] == "A-104.00")]
         t = TX.build(_records(groups=part), [], {})
-        self.assertIsNone(_line(t.lines, "D36", "Building"))
+        _at_least(self, t, "D36")
         self.assertIsNotNone(_line(t.lines, "D36", "Floor", "2ND"))
         self.assertIsNotNone(_line(t.refused, "D36", "Floor", "A-104|4TH"))
 
@@ -501,7 +509,7 @@ class AWholeBuildingTotalNeedsEveryFloorAndSaysWhich(unittest.TestCase):
         i = next(k for k, g in enumerate(part) if g["tag"] == "G2" and g["sheet_number"] == "A-104.00")
         part[i] = _answer_all(_groups({(4, "G2")})[0], ["yes", "yes", "not_sure", "yes"])
         t = TX.build(_records(groups=part), [], {})
-        self.assertIsNone(_line(t.lines, "G2", "Building"))
+        _at_least(self, t, "G2")
 
     def test_a_sheet_nobody_has_read_still_blocks_the_building_total(self):
         t = TX.build(_records(groups=self.done, a105=True), [], {})
@@ -1062,7 +1070,7 @@ class NeverAQuestionThePictureCannotSettle(unittest.TestCase):
         self.assertIsNotNone(ln)
         self.assertIn("1 tag is printed under other text, so it cannot be checked from a picture. Count it on the drawing", ln.reason)
         self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
-        self.assertIsNone(_line(t.lines, "D36", "Building"))
+        _at_least(self, t, "D36")
 
     def test_the_banner_never_claims_a_tag_whose_every_sheet_is_unaskable(self):
         D = self._group("other text")
