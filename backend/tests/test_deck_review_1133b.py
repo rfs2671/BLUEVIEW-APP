@@ -244,7 +244,7 @@ def test_p6_the_picture_caption_follows_the_figure_through_every_copy(kw):
     assert not any("picture" in o["detail"] for o in p["options"])
     assert "from a picture of the sheet" in p["why"] and "S-103" in p["why"], p["why"]
     # a stored pick that differs from it: the conflict question keeps the caption
-    pick = {"picked_inches": 100.0, "picked_text": "8'-4\"", "picked_cite": "x", "answered_by_name": "A", "answered_by_role": "PM", "answered_at": "2026-12-01"}
+    pick = {"height_in": 100.0, "height_text": "8'-4\"", "cite": "x", "slab_in": 24.0, "answered_by_name": "A", "answered_by_role": "PM", "answered_at": "2026-12-01"}
     c = dh.conflict_question("P", built2["questions"][0], pick)
     assert any("read from the picture" in o["cite"] for o in c["options"] if "S-103" in o["sheets"])
 
@@ -287,7 +287,7 @@ def test_p5_a_one_figure_question_reads_as_a_confirmation_on_the_production_path
     for lv in (levels(iv(3, 4)), levels(iv(3, 4), iv(4, 5))):
         built = dh.build_questions("P", lv, dh.slab_facts(recs), TYPES)
         asks = dh.plan_asks("P", built["questions"], {})["asks"]
-        assert len(asks) == 1
+        assert len(asks) == len(built["questions"])        # ruled 2026-12-22: floors never share a question because options match
         p = dh.person_question(asks[0], {})
         assert p["confirm"] is True and p["question"].endswith("Correct?"), p["question"]
         assert len(p["options"]) == 1 and p["options"][0]["label"] == p["options"][0]["label"].strip()

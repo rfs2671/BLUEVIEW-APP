@@ -68,7 +68,7 @@ def test_an_entered_thickness_is_the_persons_own_answer(choice, deck, words):
     j = J().build([head()])
     j.answer(j.ask(), choice, name="Ann")
     got = j.applied()[0]
-    assert got["picked_inches"] == deck and got["provenance" if "provenance" in got else "answer"]
+    assert got["height_in"] == deck and got["provenance" if "provenance" in got else "answer"]
     said = dh.provenance(got)
     assert f"Ann entered {words}" in said and "drawings' options" not in said, said
     assert not j.plan()["asks"]
@@ -93,7 +93,7 @@ def test_a_thickness_that_leaves_no_wall_height_is_refused():
 def test_an_entered_thickness_against_the_structural_plan_stands_and_is_listed():
     j = J().build([plan(8)])
     j.answer(j.ask(), "slab:10", name="Ann")
-    assert j.applied()[0]["picked_inches"] == 114 and "contradicts" in j.applied()[0]["provenance"]
+    assert j.applied()[0]["height_in"] == 114 and "contradicts" in j.applied()[0]["provenance"]
     said = " ".join(i["sentence"] for i in j.listed())
     assert 'Ann entered a 10" slab on floor 3' in said and '8" (S-203)' in said, said
 
@@ -149,7 +149,7 @@ def _kept():
     j.build([plan(10)])
     keep = next(o for o in dh.person_question(j.ask(), j.a)["options"] if o["keep"])
     j.answer(j.ask(), keep["id"], name="Bob")
-    assert j.applied()[0]["picked_inches"] == 116
+    assert j.applied()[0]["height_in"] == 116
     return j
 
 
@@ -163,7 +163,7 @@ def test_a_kept_answer_the_drawings_change_under_comes_back_with_keep(recs, ivs)
     assert pq["conflict"] and [o["label"] for o in pq["options"] if o["keep"]] == ['No, keep 8"'], (pq["question"], pq["options"])
     keep = next(o for o in pq["options"] if o["keep"])
     j.answer(j.ask(), keep["id"], name="Cy")
-    assert j.applied()[0]["picked_inches"] == float(j.qs[0]["floor_to_floor_in"]) - 8
+    assert j.applied()[0]["height_in"] == float(j.qs[0]["floor_to_floor_in"]) - 8
 
 
 def test_the_architects_other_figure_prefills_another_thickness_and_is_named():
@@ -230,4 +230,4 @@ def test_property_every_floor_with_a_head_is_asked_can_be_settled_and_nothing_ap
         assert not any("It could be" in o["label"] for o in pq["options"] if pq["one_figure"]), (seed, pq["options"])
         j.answer(ask, f"slab:{true}")
         got = j.applied()[0]
-        assert got and got["picked_inches"] == 124 - true and not j.plan()["asks"], (seed, [r["quote"] for r in rs], got)
+        assert got and got["height_in"] == 124 - true and not j.plan()["asks"], (seed, [r["quote"] for r in rs], got)

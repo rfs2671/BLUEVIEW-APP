@@ -788,6 +788,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
     groups: Dict[tuple, dict] = {}
     names: Dict[str, str] = {}
     kept: Dict[tuple, dict] = {}          # floors counted with a person's figure that no structural plan prints
+    typed: Dict[tuple, dict] = {}         # floors counted with an ENTERED figure the architect does not print
     for iv, key in dh.keyed_storeys(levels):     # the same storeys build_questions asks about (a BASE PLANE is the first)
         tok = str(iv.get("to_token") or iv.get("to") or "")
         names[tok] = "bulkhead roof" if dh._above_kind(iv) == "bulkhead" else ("roof" if dh._above_kind(iv) == "roof" else str(iv.get("to") or tok))
@@ -796,12 +797,21 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
         own_q = qmap.get(key)
         if sv and own_q is not None and answers is not None:
             ap = dh.resolve(own_q, answers)["answer"]
-            if ap and not ap.get("settled") and all(abs(float(ap["picked_inches"]) - x["deck_in"]) >= 0.01 for x in sv):
-                slab = float(own_q["floor_to_floor_in"]) - float(ap["picked_inches"])
+            if ap and not ap.get("settled") and all(abs(float(ap["picked_slab_in"]) - x["slab_in"]) >= 0.01 for x in sv):
+                slab = float(ap["picked_slab_in"])
                 who = ap.get("answered_by_name") or "Someone"
                 did = "entered" if ap.get("entered") and ap.get("entered_by") in (None, who) else "answered"
-                k_ = (kind, slab, tuple(x["slab_in"] for x in sv), who, dh.when(ap.get("answered_at")), str(ap["picked_text"]), did)
+                k_ = (kind, slab, tuple(x["slab_in"] for x in sv), who, dh.when(ap.get("answered_at")), str(ap["height_text"]), did)
                 kept.setdefault(k_, {"tokens": [], "sv": sv})["tokens"].append(tok)
+        if arch and own_q is not None and answers is not None:
+            ap = dh.resolve(own_q, answers)["answer"]
+            off = [a for a in arch if ap and ap.get("entered") and abs(float(ap["picked_slab_in"]) - a["slab_in"]) >= 0.001]
+            if off:
+                who = ap.get("answered_by_name") or "Someone"
+                did = "entered" if ap.get("entered_by") in (None, who) else "kept"
+                k_ = (kind, float(ap["picked_slab_in"]), tuple(a["slab_in"] for a in off), who, dh.when(ap.get("answered_at")),
+                      str(ap["height_text"]), did)
+                typed.setdefault(k_, {"tokens": [], "off": off})["tokens"].append(tok)
         for x in sv:
             diff = [a for a in arch if abs(a["slab_in"] - x["slab_in"]) > 1e-6]
             if diff:
@@ -816,9 +826,9 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 elif q is not None and answers is not None:
                     r = dh.resolve(q, answers)
                     ap = r["answer"]
-                    used = bool(ap) and abs(float(ap["picked_inches"]) - x["deck_in"]) < 0.01
+                    used = bool(ap) and abs(float(ap["picked_slab_in"]) - x["slab_in"]) < 0.01
                     own = ap if (ap and not used) else None
-                    state = "used" if used else ("own:" + str(ap["picked_text"]) if own else ("conflict" if r["state"] == "conflict" else "asked"))
+                    state = "used" if used else ("own:" + str(ap["height_text"]) if own else ("conflict" if r["state"] == "conflict" else "asked"))
                 else:
                     used = False          # no answers given: a proposal is not "used" until a person confirms it (Roy, 2026-12-22)
                     state = "asked"
@@ -841,7 +851,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
             q = qmap.get(key)
             if q is not None and answers is not None:
                 ap = dh.resolve(q, answers)["answer"]
-                used_in = next((x["slab_in"] for x in sv if ap and abs(float(ap["picked_inches"]) - x["deck_in"]) < 0.01), None)
+                used_in = next((x["slab_in"] for x in sv if ap and abs(float(ap["picked_slab_in"]) - x["slab_in"]) < 0.01), None)
             who = (ap.get("answered_by_name") or "") if used_in is not None else ""
             k = ("struct", kind, tuple(x["slab_in"] for x in sv), used_in, who)
             g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind, "used_in": used_in, "who": who})
@@ -861,6 +871,15 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
         places = [_slab_place(f, "flagged") for x in sv for f in first_per_sheet(x["facts"])][:MAX_SLAB_PLACES]
         subject = f"{kind}:{_fraction_text(sv[0]['slab_in'])}:K{_fraction_text(slab)}:{','.join(tokens)}"
         items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
+    for (kind, slab, _a, who, day, height, did), g in typed.items():
+        tokens, off = list(dict.fromkeys(g["tokens"])), g["off"]
+        where = _slab_level_words(tokens, names)
+        printed = " and ".join(f'{_fraction_text(a["slab_in"])}" ({sheets_phrase(a["sheets"])})' for a in off)
+        sentence = (f'{who} {did} {dh._a(_fraction_text(slab) + chr(34))} slab on {where} on {day}. The architect prints {printed}. '
+                    f"The walls are counted {height} high, as {who} {did}. Check with the engineer before you order.")
+        places = [_slab_place(f, "flagged") for a in off for f in first_per_sheet(a["facts"])][:MAX_SLAB_PLACES]
+        subject = f"{kind}:A:{_fraction_text(off[0]['slab_in'])}:K{_fraction_text(slab)}:{','.join(tokens)}"
+        items.append(_item(KIND_SLAB, off[0]["sheets"][0], subject, "", sentence, places))
     for k, g in groups.items():
         tokens = list(dict.fromkeys(g["tokens"]))
         where = _slab_level_words(tokens, names)
@@ -897,7 +916,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
             line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}), but a different height was picked '
                      f"earlier, so neither is used until a person chooses.")
         elif g["own"]:
-            line1 = (f'Not used: the structural plans say {S}" on {where} ({who}); the height {g["own"]["picked_text"]} that '
+            line1 = (f'Not used: the structural plans say {S}" on {where} ({who}); the height {g["own"]["height_text"]} that '
                      f"a person picked is used instead.")
         else:
             line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}' + ("" if x["proof"] else ", read from the picture")

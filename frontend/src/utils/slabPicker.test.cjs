@@ -21,6 +21,11 @@ assert.strictEqual(P.wallHeight(124, 10, 0), '9\'-6"');
 assert.strictEqual(P.wallHeight(124, 10, 0.25), '9\'-5 3/4"');
 assert.strictEqual(P.wallHeight(30, 30, 0), null);
 assert.strictEqual(P.wallHeight(30, 36, 0), null);
+// the picker never opens showing a number it would not send
+assert.deepStrictEqual(P.prefillParts(10), { whole: 10, frac: 0 });
+assert.deepStrictEqual(P.prefillParts(10.75), { whole: 10, frac: 0.75 });
+for (const bad of [8.625, 8.1, 3.75, 36.25, 40, 0, -8, null, undefined, '', 'x', NaN]) assert.deepStrictEqual(P.prefillParts(bad), { whole: null, frac: 0 }, String(bad));
+assert.ok(fs.readFileSync(path.join(__dirname, '..', 'components', 'ThicknessPicker.jsx'), 'utf8').includes('prefillParts(prefill)'));
 // the server accepts exactly what the picker sends
 const server = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'backend', 'lib', 'plan_deck_height.py'), 'utf8');
 assert.ok(server.includes('ENTERED_MIN') && /ENTERED_MIN, ENTERED_MAX = 4, 36/.test(server), 'the server range differs from the picker');

@@ -8,6 +8,12 @@ const part = (v) => (PARTS.find((p) => p.v === v && v) || { label: '' }).label;
 export const slabWords = (whole, frac) => `${whole}${part(frac) ? ` ${part(frac)}` : ''}"`;
 export const slabChoice = (whole, frac) => `slab:${whole + frac}`;
 
+/** The inches and the part to open the picker on. Only a figure the picker can SEND is shown: 8 5/8" would open as 8". */
+export const prefillParts = (prefill) => {
+  const n = Number(prefill);
+  return n >= 4 && n <= 36 && Number.isInteger(n * 4) ? { whole: Math.floor(n), frac: n - Math.floor(n) } : { whole: null, frac: 0 };
+};
+
 /** 114 -> 9'-6" ; 113.75 -> 9'-5 3/4" (to the quarter inch) */
 export function feetInches(inches) {
   const q = Math.round(inches * 4) / 4;

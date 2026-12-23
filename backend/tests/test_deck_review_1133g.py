@@ -133,13 +133,14 @@ def test_a5_an_answer_stored_before_this_change_is_asked_once_more_prefilled_and
     j = Job().build([note("S-202", 2, 8)])
     old = dh.make_answer("p", "c", j.plan()["asks"][0], "o1", user_id="u", name="Ann", role="admin", now=T0)
     old.pop("evidence"), old.pop("picked_slab_in")
+    old.update(picked_inches=116.0, floor_to_floor_in=124.0)                  # as such a row really was stored: a height
     j.a = {old["_id"]: dict(old)}
     assert j.applied() == [None]
     pq = j.screen()[0]
     assert pq["answer"] is None and pq["changed"] == 'Ann said 8". Please check it again.'
     assert pq["earlier_option"] == "o1"
     j.answer(j.plan()["asks"][0], "o1")
-    assert j.applied()[0]["picked_inches"] == 116.0 and j.screen() == []
+    assert j.applied()[0]["height_in"] == 116.0 and j.screen() == []
     assert j.a[old["_id"]] == old and len(j.a) == 2          # the old row is read, never written or deleted
 
 
@@ -188,15 +189,11 @@ def test_b3_anchored_non_figures_are_not_counted_and_can_still_be_opened():
 
 def test_b4_no_thickness_is_printed_only_when_nothing_was_left_unread():
     pages = [{"sheet_number": "S-203", "sheet_title": S3[1], "_id": "p3", "discipline": "ST"}]
-    said = lambda j: j.built["not_asked"][0]["why"]
-
-    def asked(j):                                        # ruled 2026-12-22: such a floor is asked, with the sheet named
-        assert not j.built["not_asked"] and j.qs[0]["options"] == [], j.built["not_asked"]
-        return str(j.screen()[0]["where"])
-    assert "could not read" in asked(Job().build([], [iv(2, 3)], pages=pages)) and "S-203" in asked(Job().build([], [iv(2, 3)], pages=pages))
+    said = lambda j: j.built["not_asked"][0]["why"]       # ruled 2026-12-22: no head and no figure: not asked, and it says why
+    assert "could not be read" in said(Job().build([], [iv(2, 3)], pages=pages)) and "S-203" in said(Job().build([], [iv(2, 3)], pages=pages))
     for t in SWALLOWED[:4] + ["SLAB ZONE 7"]:
         j = Job().build([rec(*S3[:2], t, "p3")], [iv(2, 3)], pages=pages)
-        assert not j.built["not_asked"], (t, j.built["not_asked"])
+        assert all("no slab thickness is printed" not in x["why"] for x in j.built["not_asked"]), (t, j.built["not_asked"])
     assert "no slab thickness is printed" in said(Job().build([], [iv(2, 3)]))
 
 
@@ -239,7 +236,7 @@ def test_c1_not_sure_after_a_no_keeps_the_rejection():
     assert j.states() == ["ask"]
     j.answer(j.plan()["asks"][0], dh.NOT_SURE)
     assert j.states() == ["ask"] and not any(a.get("proposal") for a in j.plan()["asks"])
-    assert all(e.get("rejected_proposal_in") == 116.0 for d in j.a.values() for e in d["floors"])
+    assert all(e.get("rejected_slab_in") == 8.0 for d in j.a.values() for e in d["floors"])
 
 
 def test_c2_property_a_rejection_stands_until_a_thickness_is_picked():

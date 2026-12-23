@@ -119,6 +119,6 @@ def test_property_a_note_without_numbers_never_re_asks_and_gaining_or_losing_one
 def test_a_conflict_opens_on_the_slab_note_never_on_the_wall_drawing():
     j = Job().build([note("S-202", 2, 8), arch(10)])
     q = j.qs[0]
-    pick = {"picked_inches": 114.0, "picked_text": "9'-6\"", "answered_by_name": "Ann", "answered_at": "2026-12-22"}
+    pick = {"height_in": 114.0, "height_text": "9'-6\"", "slab_in": 10.0, "answered_by_name": "Ann", "answered_at": "2026-12-22"}
     pq = dh.person_question(dh.conflict_question("p", q, pick), {})
     assert pq["pictures"] and pq["pictures"][0]["part"] == "slab" and pq["pictures"][0]["structural"]

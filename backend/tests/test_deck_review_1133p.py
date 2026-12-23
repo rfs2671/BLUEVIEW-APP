@@ -92,7 +92,7 @@ def test_not_sure_on_a_one_figure_screen_turns_nothing_down():
     for name, j in _one_figure_jobs():
         q = j.plan()["asks"][0]
         row = j.answer(q, dh.UNSURE)
-        assert row["answer"] == dh.NOT_SURE and row["rejected_slab_in"] is None and row["picked_inches"] is None, name
+        assert row["answer"] == dh.NOT_SURE and row["rejected_slab_in"] is None and row["picked_slab_in"] is None, name
         again = dh.person_question(j.plan()["asks"][0], j.a)
         assert again["one_figure"] and again["answer"] == "not_sure" and not again["rejected"], name
 
@@ -100,7 +100,7 @@ def test_not_sure_on_a_one_figure_screen_turns_nothing_down():
 def test_no_on_a_one_figure_screen_turns_the_floor_into_the_ask():
     for name, j in _one_figure_jobs():
         row = j.answer(j.plan()["asks"][0], dh.NOT_SURE)
-        assert row["rejected_slab_in"] == 8.0 and row["picked_inches"] is None, name
+        assert row["rejected_slab_in"] == 8.0 and row["picked_slab_in"] is None, name
         pq = dh.person_question(j.plan()["asks"][0], j.a)
         assert pq["question"] == "The 1st floor: how thick is the slab?" and 'You said 8" slab' not in pq["question"], name
         assert pq["slab_ask"] and not pq["one_figure"] and 'was not right' in pq["where"], (name, pq["where"])
@@ -156,7 +156,7 @@ def test_keeping_the_old_figure_is_a_named_answer_and_a_listed_contradiction():
     pq = dh.person_question(q, j.a)
     lv, facts = j.built.get("levels"), j.built.get("facts")
     row = j.answer(q, pq["options"][1]["id"], name="Bob")
-    assert row["answer"] == dh.PICK and row["answered_by_name"] == "Bob" and row["picked_inches"] == 114.0 and row["evidence"]
+    assert row["answer"] == dh.PICK and row["answered_by_name"] == "Bob" and row["picked_slab_in"] == 10.0 and row["evidence"]
     assert not j.plan()["asks"]
     ap = dh.resolve(j.qs[0], j.a)
     assert ap["state"] == "decided" and "which it contradicts" in ap["answer"]["provenance"]

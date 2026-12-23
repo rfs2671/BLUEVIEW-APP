@@ -74,7 +74,7 @@ def test_3_yes_applies_the_height_to_every_floor_of_the_group_and_only_those():
     ans = {y["_id"]: y}
     got = {q["floor"]: dh.resolve(q, ans)["state"] for q in qs}
     assert got["2nd floor"] == got["3rd floor"] == "confirmed" and got["5th floor"] == "propose"
-    assert dh.applied(next(q for q in qs if q["floor"] == "2nd floor"), ans)["picked_inches"] == 116.0
+    assert dh.applied(next(q for q in qs if q["floor"] == "2nd floor"), ans)["height_in"] == 116.0
     assert dh.applied(next(q for q in qs if q["floor"] == "5th floor"), ans) is None
     assert [a["floor_keys"] for a in dh.plan_asks("P", qs, ans)["asks"] if a.get("proposal")] == [["5TH FLOOR#1"]]
 
@@ -83,7 +83,7 @@ def test_4_a_no_becomes_the_ordinary_ask_showing_what_the_app_read():
     qs = built()
     two = next(a for a in dh.plan_asks("P", qs, {})["asks"] if a.get("proposal") and len(a["floor_keys"]) == 2)
     n = dh.make_answer("P", "c", two, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=NOW)
-    assert n["rejected_proposal_in"] == 116.0
+    assert n["rejected_slab_in"] == 8.0
     ans = {n["_id"]: n}
     assert dh.resolve(next(q for q in qs if q["floor"] == "2nd floor"), ans)["state"] == "ask"
     assert dh.applied(next(q for q in qs if q["floor"] == "2nd floor"), ans) is None
@@ -149,7 +149,7 @@ def test_8_shape_space_no_floor_is_ever_applied_without_a_person(seed):
             ans[y["_id"]] = y
             for k in a["floor_keys"]:
                 q = next(x for x in qs if dh.floor_key(x) == k)
-                assert dh.applied(q, ans)["picked_inches"] == a["options"][0]["inches"]
+                assert dh.applied(q, ans)["height_in"] == a["options"][0]["inches"]
     assert not [a for a in dh.plan_asks("P", qs, ans)["asks"] if a.get("proposal")]
 
 

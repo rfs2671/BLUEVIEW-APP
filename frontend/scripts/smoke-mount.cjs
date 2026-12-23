@@ -1235,26 +1235,26 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
           }
-          // the full-height wall questions come after the tag questions: answer those "Not sure" to reach them
+          // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
-            if (now.includes('How tall are the full-height walls')) break;
+            if (now.includes('Floors 3 and 8: how thick is the slab?')) break;
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
           const dt = await page.evaluate(() => document.body.innerText || '');
           await bannedWords(page, errors, 'wall height question');
-          for (const w of ['How tall are the full-height walls on the 3rd floor?', 'Same as the 2nd floor: 8" slab (A-501.00, S-202.00)', 'pick the one the engineer confirms', 'See it on sheet S-202.00', 'See it on sheet A-501.00',
+          for (const w of ['Floors 3 and 8: how thick is the slab?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00',
             'Already worked out from the structural plans', '4th floor: 9\'-8"', 'the structural plan prints (S-202)']) {
             if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-same-as-${theme}.png`), fullPage: true });
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-slab-ask-${theme}.png`), fullPage: true });
           }
           await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(600);
           const back = await page.evaluate(() => document.body.innerText || '');
-          if (!back.includes('How tall are the full-height walls on the 2nd floor?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
+          if (!back.includes('The 2nd floor: how thick is the slab?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
           }

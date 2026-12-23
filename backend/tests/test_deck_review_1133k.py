@@ -126,14 +126,14 @@ def test_k3_every_note_that_is_not_read_is_listed_on_the_question():
                                    "3RD FLOOR FRAMING PLAN", "LEVEL 3 FRAMING PLAN"])
 def test_k3_a_plan_the_app_cannot_tie_to_a_floor_is_named(title):
     pages = [{"sheet_number": "S-203", "sheet_title": title, "_id": "p3", "discipline": "ST"}]
-    j = Job().build([], [iv(2, 3)], pages)
-    assert not j.built["not_asked"] and "S-203" in j.screen()[0]["where"], (j.built["not_asked"], j.screen())
+    why = Job().build([], [iv(2, 3)], pages).built["not_asked"][0]["why"]     # ruled 2026-12-22: no head, no figure: named, not asked
+    assert "no slab thickness is printed" not in why and "S-203" in why, why
 
 
 def test_k3_the_words_for_an_untied_sheet():
     pages = [{"sheet_number": "S-203", "sheet_title": "FRAMING PLAN", "_id": "p3", "discipline": "ST"}]
-    where = Job().build([], [iv(2, 3)], pages).screen()[0]["where"]
-    assert "The app could not tell which floor sheet S-203 covers" in where, where
+    why = Job().build([], [iv(2, 3)], pages).built["not_asked"][0]["why"]
+    assert "The app could not tell which floor sheet S-203 covers" in why, why
 
 
 def test_k3_lost_keeps_every_note():
@@ -166,7 +166,7 @@ def _after(q, response):
 def _heights(R, h):
     built = R.run(h._build(str(R.PROJ)))[0]["questions"]
     answers = {str(d["_id"]): d for d in h.db[dh.COLLECTION].docs}
-    return {q["floor"]: (lambda a: a and a["picked_text"])(dh.applied(q, answers)) for q in built}
+    return {q["floor"]: (lambda a: a and a["height_text"])(dh.applied(q, answers)) for q in built}
 
 
 def _two_options(R):
@@ -179,6 +179,8 @@ def _two_options(R):
 def test_k4_an_answer_is_never_replaced_by_someone_who_did_not_see_it():
     R = _routes()
     h = _two_options(R)
+    # one READ structural figure for the 1st and 7th floors' slabs: they are one question (options alone never group floors)
+    h.slabs = h.slabs + [R.U.rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-206.00", "2ND FLOOR & ROOF FRAMING PLAN", page="s206")]
     g = next(q for q in _list(R, h) if len(q["floor_keys"]) > 1)
     first = _post(R, h, "admin", g, "o1")
     assert first.status_code == 200, first.text
@@ -271,7 +273,7 @@ def test_a_save_of_another_floor_in_between_is_retried_and_both_are_kept():
     R = _routes()
     h = R.Harness()
     qs = _list(R, h)
-    assert len(qs) == 2
+    assert len(qs) == 3
     col = h.db[dh.COLLECTION]
     find0, insert0 = col.find, col.insert_one
     other = {}
@@ -398,7 +400,7 @@ def _drawn():
 
 
 def _floors(doc):
-    return {e["key"]: (e["rev"], e["answer"], e.get("picked_inches"), e["answered_by"]) for e in (doc or {}).get("floors") or []}
+    return {e["key"]: (e["rev"], e["answer"], e.get("height_in"), e["answered_by"]) for e in (doc or {}).get("floors") or []}
 
 
 def _screen(j, answers):

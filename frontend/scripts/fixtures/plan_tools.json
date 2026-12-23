@@ -160,28 +160,30 @@
         "tag": "",
         "sheet": "A-401.00",
         "floor": "2nd floor",
-        "question": "How tall are the full-height walls on the 2nd floor?",
-        "where": "The drawings print the floor-to-floor (10'-4\") but no ceiling height. These walls run from the slab up to the underside of the deck.",
-        "help": "The drawings print these slab thicknesses for a typical floor; pick the one the engineer confirms. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
+        "question": "The 2nd floor: how thick is the slab?",
+        "where": "The app could not be sure from the drawings.",
+        "help": "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer.",
         "types": "P1A (2hr fire rated drywall assembly)",
         "layers": "2 layer(s) on side 1 + 2 on side 2",
         "options": [
           {
             "id": "o1",
-            "label": "8\" slab (A-501.00, S-202.00)",
+            "label": "8\" slab",
             "detail": "Walls would be 9'-8\" tall.",
             "sheets": [
               "A-501.00",
               "S-202.00"
-            ]
+            ],
+            "proposed": false
           },
           {
             "id": "o2",
-            "label": "8.5\" slab (A-401.00)",
+            "label": "8.5\" slab",
             "detail": "Walls would be 9'-7 1/2\" tall.",
             "sheets": [
               "A-401.00"
-            ]
+            ],
+            "proposed": false
           }
         ],
         "buttons": {
@@ -193,7 +195,34 @@
         "finishes": "This lets the wall square feet for the 2nd floor be worked out. Until somebody picks, they are not shown.",
         "number": 4,
         "of": 5,
-        "same_as": null
+        "same_as": null,
+        "slab_ask": true,
+        "rev": 0,
+        "pictures": [
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 0,
+            "sheet": "S-202.00",
+            "structural": true,
+            "label": "8\" slab"
+          },
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 1,
+            "sheet": "A-501.00",
+            "structural": false,
+            "label": "8\" slab"
+          }
+        ],
+        "why": "The structural and architect drawings print different slab thicknesses for these floors.",
+        "other": {
+          "label": "Another thickness",
+          "floor_to_floor_in": 124,
+          "prefill": null,
+          "note": ""
+        }
       },
       {
         "kind": "deck_height",
@@ -202,29 +231,31 @@
         "id": "dk1",
         "tag": "",
         "sheet": "A-401.00",
-        "floor": "3rd floor",
-        "question": "How tall are the full-height walls on the 3rd floor?",
-        "where": "The drawings print the floor-to-floor (10'-4\") but no ceiling height. These walls run from the slab up to the underside of the deck.",
-        "help": "The drawings print these slab thicknesses for a typical floor; pick the one the engineer confirms. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
+        "floor": "floors 3 and 8",
+        "question": "Floors 3 and 8: how thick is the slab?",
+        "where": "The app could not be sure from the drawings.",
+        "help": "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer.",
         "types": "P1A (2hr fire rated drywall assembly)",
         "layers": "2 layer(s) on side 1 + 2 on side 2",
         "options": [
           {
             "id": "o1",
-            "label": "8\" slab (A-501.00, S-202.00)",
+            "label": "8\" slab",
             "detail": "Walls would be 9'-8\" tall.",
             "sheets": [
               "A-501.00",
               "S-202.00"
-            ]
+            ],
+            "proposed": false
           },
           {
             "id": "o2",
-            "label": "8.5\" slab (A-401.00)",
+            "label": "8.5\" slab",
             "detail": "Walls would be 9'-7 1/2\" tall.",
             "sheets": [
               "A-401.00"
-            ]
+            ],
+            "proposed": false
           }
         ],
         "buttons": {
@@ -233,13 +264,43 @@
         "answer": null,
         "picked_option": null,
         "provenance": "",
-        "finishes": "This lets the wall square feet for the 3rd floor be worked out. Until somebody picks, they are not shown.",
+        "finishes": "Until you answer, no wall square feet are shown for floors 3 and 8.",
         "number": 5,
         "of": 5,
-        "same_as": {
-          "floor": "2nd floor",
-          "option_id": "o1",
-          "label": "Same as the 2nd floor (9'-8\")"
+        "same_as": null,
+        "slab_ask": true,
+        "rev": 0,
+        "pictures": [
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 0,
+            "sheet": "S-202.00",
+            "structural": true,
+            "label": "8\" slab"
+          },
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 1,
+            "sheet": "A-501.00",
+            "structural": false,
+            "label": "8\" slab"
+          }
+        ],
+        "why": "The structural and architect drawings print different slab thicknesses for these floors.",
+        "other": {
+          "label": "Another thickness",
+          "floor_to_floor_in": 124,
+          "prefill": null,
+          "note": ""
+        },
+        "floor_keys": [
+          "FLOOR_3",
+          "FLOOR_8"
+        ],
+        "split": {
+          "label": "These floors are different"
         }
       },
       {

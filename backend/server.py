@@ -88694,7 +88694,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 # ══════════════════════════════════════════════════════════════════════════
 
 class DeckHeightAnswer(BaseModel):
-    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept), "slab:<inches>" (a thickness they entered), "not_sure" or "unsure"
+    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept), "slab:<inches>" (a thickness they entered), "split", "not_sure" or "unsure"
     same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
     #: what the screen showed, echoed back (lib.plan_deck_height.person_question): a save without them is refused
     evidence: Optional[str] = None
@@ -88741,7 +88741,9 @@ async def _deck_inputs(pid: str) -> dict:
         built, types, facts = await _deck_build(pid)
         _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
     answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
-    return {"built": built, "types": types, "facts": facts, "answers": answers, "fingerprint": fp}
+    from lib import plan_deck_height as _dh
+    # a floor nothing asks about any more is still asked when somebody answered it: an answer never drops out silently
+    return {"built": _dh.with_answered(built, answers), "types": types, "facts": facts, "answers": answers, "fingerprint": fp}
 
 
 async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) -> bool:
@@ -88879,7 +88881,7 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     shown = plan["asks"] + [q for q, _r in plan["answered"]]
     out = [dh.person_question(q, inp["answers"], i, len(shown)) for i, q in enumerate(shown, 1)]
     # the floors the structural plans settle: nobody is asked; each says how its height was worked out
-    settled = [{"floor": q["floor"], "height": r["answer"]["picked_text"], "how": r["answer"]["provenance"]}
+    settled = [{"floor": q["floor"], "height": r["answer"]["height_text"], "how": r["answer"]["provenance"]}
                for q, r in plan["settled"]]
     return {"state": "ready" if out else ("none" if inp["built"].get("why_none") else "done"),
             "questions": out, "settled": settled, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
@@ -88927,8 +88929,8 @@ def _deck_rebuild_answered(pid, inp, question_id, dh):
         made.append(dh.confirm_question(str(pid), props))
     for q in members:
         if q.get("settled") or q.get("struct"):
-            made += [dh.conflict_question(str(pid), q, {"picked_inches": o["inches"], "picked_text": o["text"], "picked_cite": o.get("cite")})
-                     for o in q["options"]]
+            made += [dh.conflict_question(str(pid), q, {"height_in": o["inches"], "height_text": o["text"], "cite": o.get("cite"),
+                                                        "slab_in": o.get("slab_in")}) for o in q["options"]]
     return next((c for c in made if c["id"] == question_id), None)
 
 
@@ -89093,15 +89095,17 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     else:
         return refuse("answered_by_other", "Someone else just answered this. Look at the question again.")
     rows = [e for e in doc["floors"] if e["key"] in body.floor_revs]
-    row = rows[0]
-    picked = body.choice not in (dh.NOT_SURE, dh.UNSURE)
+    row = rows[0] if rows else {}
+    picked = body.choice not in (dh.NOT_SURE, dh.UNSURE, dh.SPLIT)
     if changed:
         await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
                         {"project_id": pid, "floors": sorted(body.floor_revs), "answer": dh.PICK if picked else dh.NOT_SURE,
-                         "against_structural_in": row.get("against_structural_in"),
-                         "picked_inches": row.get("picked_inches") if picked else None, "evidence": body.evidence})
-    return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows}, "answer": "yes" if picked else "not_sure",
-            "picked": row.get("picked_text") if picked else None, "provenance": dh.provenance(row) if picked else ""}
+                         "against_structural_slab_in": row.get("against_structural_slab_in"), "split": body.choice == dh.SPLIT,
+                         "picked_slab_in": row.get("picked_slab_in") if picked else None, "evidence": body.evidence})
+    at = next((q for q in inp["built"]["questions"] if picked and dh.floor_key(q) == row.get("key")), None)
+    return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows},
+            "answer": "split" if body.choice == dh.SPLIT else "yes" if picked else "not_sure",
+            "picked": dh.pick_of(row, at).get("height_text") if at else None, "provenance": dh.provenance(row) if picked else ""}
 
 
 async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:

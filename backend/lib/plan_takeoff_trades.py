@@ -687,6 +687,7 @@ def _deck_lines(deck_height: dict, k, a) -> List[TLine]:
                          sheet=sheet, track=_lab, qty=g["qty"], unit="SF",
                          method=("wall LF (wall-layer faces + wall-type tag) x the height "
                                  + ("worked out from the drawings (floor to floor less the structural slab)" if g.get("settled")
+                                    else "entered by a person" if g.get("entered")
                                     else "a person picked from the drawings' options"))
                                 + (" x board layers on side 1 + side 2 as printed" if "Sheetrock" in g["basis"] else ""),
                          source=_src(sheet, a["file"], a["page"]),

@@ -75,7 +75,7 @@ def test_the_structural_plan_PROPOSES_the_slab_and_a_person_confirms_it():
     conf = [a for a in plan["asks"] if a.get("proposal")]
     assert [a["floor"] for a in conf] == ["the 2nd floor"] and dh.applied(second, {}) is None
     y = dh.make_answer("p", "c", conf[0], "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
-    assert dh.applied(second, {y["_id"]: y})["picked_inches"] == 116.0 and dh.resolve(second, {y["_id"]: y})["state"] == "confirmed"
+    assert dh.applied(second, {y["_id"]: y})["height_in"] == 116.0 and dh.resolve(second, {y["_id"]: y})["state"] == "confirmed"
 
 
 def test_a_structural_note_read_from_a_picture_never_settles_by_itself():
@@ -124,8 +124,9 @@ def test_two_structural_sheets_that_differ_settle_nothing():
 def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_same_heights():
     qs = _qs()
     plan = dh.plan_asks("p", list(qs.values()), {})
-    assert len([a for a in plan["asks"] if not a.get("proposal")]) == 1     # 1st floor and 7th floor offer the same heights: one question
-    g = next(a for a in plan["asks"] if not a.get("proposal"))
+    # ruled 2026-12-22: nothing was read for either floor, so they are never one question because their options match
+    assert [a["floor_keys"] for a in plan["asks"] if not a.get("proposal")] == [["1ST FLOOR#1"], ["7TH FLOOR#1"]]
+    g = dh.group_question("p", [qs["1st floor"], qs["7th floor"]])
     assert g["group"] and g["floor_keys"] == ["1ST FLOOR#1", "7TH FLOOR#1"] and g["floor"] == "floors 1 and 7"
     pq = dh.person_question(g, {}, 1, 1)
     # ONE height is all the drawings give for them: a confirmation, not a pick (on the production path, through plan_asks)
@@ -135,7 +136,7 @@ def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_
     a = dh.make_answer("p", "c", g, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 21, 12, tzinfo=timezone.utc))
     assert a["floor_keys"] == ["1ST FLOOR#1", "7TH FLOOR#1"] and a["group"]
     ans = {a["_id"]: a}
-    assert dh.applied(qs["1st floor"], ans)["picked_inches"] == 115.5 and dh.applied(qs["7th floor"], ans)["picked_inches"] == 115.5
+    assert dh.applied(qs["1st floor"], ans)["height_in"] == 115.5 and dh.applied(qs["7th floor"], ans)["height_in"] == 115.5
     assert [a["floor"] for a in dh.plan_asks("p", list(qs.values()), ans)["asks"]] == ["the 2nd floor"]   # one answer covered both; the proposal remains
 
 
@@ -143,7 +144,7 @@ def test_a_stored_pick_equal_to_the_structural_result_is_kept_and_the_structural
     second = _qs()["2nd floor"]
     a = _pick_doc(second, 116.0)
     r = dh.resolve(second, {a["_id"]: a})
-    assert r["state"] == "confirmed" and r["pick"] is a and a["picked_inches"] == 116.0
+    assert r["state"] == "confirmed" and r["pick"]["raw"] is a and r["pick"]["height_in"] == 116.0
     assert "the 9'-8\" that Roy picked on Dec 20, 2026 is the same, and stays on record" in r["answer"]["provenance"]
 
 
@@ -160,14 +161,14 @@ def test_a_stored_pick_that_differs_is_never_overridden_silently_both_are_shown_
     assert pq["one_figure"] and pq["where"].startswith('Roy answered 8.5" on Dec 20.') and "Roy's answer: 8.5\"" in pq["read_note"]
     assert [(o["label"], o["proposed"], o["keep"]) for o in pq["options"]] == [('Yes, 8" slab', True, False), ('No, keep 8.5"', False, True)]
     assert pq["buttons"] == {"not_sure": "Not sure"}
-    assert a["picked_inches"] == 115.5                  # the stored pick is untouched
+    assert a["picked_inches"] == 115.5              # the stored row is untouched
     # choosing the structural height settles it; choosing the earlier pick AFTER seeing both is kept, not asked again
     now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
     s_ = dh.make_answer("p", "c", c, "o1", user_id="u", name="Ann", role="pm", now=now)
     assert dh.resolve(second, {**ans, s_["_id"]: s_})["state"] == "confirmed"
     k_ = dh.make_answer("p", "c", c, "o2", user_id="u", name="Ann", role="pm", now=now)
     r = dh.resolve(second, {**ans, k_["_id"]: k_})
-    assert r["state"] == "decided" and r["answer"]["picked_inches"] == 115.5 and "after being shown the structural plan" in r["answer"]["provenance"]
+    assert r["state"] == "decided" and r["answer"]["height_in"] == 115.5 and "after being shown the structural plan" in r["answer"]["provenance"]
     assert dh.plan_asks("p", [second], {**ans, k_["_id"]: k_})["asks"] == []
     n_ = dh.make_answer("p", "c", c, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=now)
     assert dh.resolve(second, {**ans, n_["_id"]: n_})["state"] == "conflict"
@@ -205,7 +206,7 @@ def test_floor_without_a_printed_slab_is_not_asked_and_says_why():
 
 
 def test_nothing_is_picked_by_default_and_a_typed_height_is_refused():
-    g = dh.plan_asks("p", list(_qs().values()), {})["asks"][0]
+    g = dh.group_question("p", [_qs()["1st floor"], _qs()["7th floor"]])
     pq = dh.person_question(g, {})
     assert pq["answer"] is None and pq["picked_option"] is None
     now = datetime.now(timezone.utc)
@@ -364,7 +365,7 @@ def test_a_different_earlier_pick_is_never_overridden_even_when_two_sheets_agree
     a = _pick_doc(q, 115.5)                                     # 9'-7 1/2"
     before = dict(a)
     r = dh.resolve(q, {a["_id"]: a})
-    assert r["state"] == "conflict" and r["answer"] is None and r["pick"] is a and a == before     # a person's answer is never silently replaced
+    assert r["state"] == "conflict" and r["answer"] is None and r["pick"]["raw"] is a and a == before     # a person's answer is never silently replaced
 
 
 def test_a_picture_read_figure_with_no_second_source_and_a_different_pick_still_asks():
@@ -435,33 +436,33 @@ def test_a_newer_not_sure_on_one_floor_withdraws_the_older_group_pick_for_that_f
     for it; the other floor of the group keeps the group pick. A Not sure on a conflict question is not a withdrawal
     (neither height was applied)."""
     qs = _qs()
-    g = dh.plan_asks("p", list(qs.values()), {})["asks"][0]
+    g = dh.group_question("p", [qs["1st floor"], qs["7th floor"]])
     t0, t1 = datetime(2026, 12, 20, 12, tzinfo=timezone.utc), datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
     grp = dh.make_answer("p", "c", g, "o1", user_id="u", name="Ann", role="pm", now=t0)
     first = qs["1st floor"]
     seventh = next((v for k, v in qs.items() if k.startswith("7th")), None)
     answers = {grp["_id"]: grp}
-    assert dh.applied(first, answers)["picked_inches"] == 115.5
+    assert dh.applied(first, answers)["height_in"] == 115.5
     ns = dh.make_answer("p", "c", first, dh.NOT_SURE, user_id="u", name="Bob", role="pm", now=t1)
     answers[ns["_id"]] = ns
     assert dh.applied(first, answers) is None and dh.resolve(first, answers)["state"] == "ask"
     pq = dh.person_question(first, answers)
     assert pq["answer"] == "not_sure"
     if seventh is not None:
-        assert dh.applied(seventh, answers)["picked_inches"] == 115.5          # the other floor is untouched
+        assert dh.applied(seventh, answers)["height_in"] == 115.5          # the other floor is untouched
     # and a newer PICK on the floor beats an older Not sure
     back = dh.make_answer("p", "c", first, "o1", user_id="u", name="Bob", role="pm", now=datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
     answers[back["_id"]] = back
-    assert dh.applied(first, answers)["picked_inches"] == 115.5
+    assert dh.applied(first, answers)["height_in"] == 115.5
 
 
 def test_a_group_answered_not_sure_comes_back_as_not_sure_after_a_reload():
     """Codex 5: plan_asks rebuilds the same group; its saved Not sure must fill `answer` (the screen counts it as unsure)."""
-    g = dh.plan_asks("p", list(_qs().values()), {})["asks"][0]
+    g = dh.group_question("p", [_qs()["1st floor"], _qs()["7th floor"]])
     assert g["group"]
     ns = dh.make_answer("p", "c", g, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 21, 12, tzinfo=timezone.utc))
     answers = {ns["_id"]: ns}
-    g2 = dh.plan_asks("p", list(_qs().values()), answers)["asks"][0]
+    g2 = dh.group_question("p", [_qs()["1st floor"], _qs()["7th floor"]])
     assert g2["id"] == g["id"]
     assert dh.person_question(g2, answers)["answer"] == "not_sure"
     assert dh.person_question(g2, {})["answer"] is None
@@ -473,9 +474,9 @@ def test_a_resaved_decided_floor_keeps_its_acknowledgement_until_the_structural_
     answers = {kept["_id"]: kept}
     assert dh.resolve(second, answers)["state"] == "decided"
     # re-save the same height from the plain floor question: pick the option that is 115.5 (a stored copy stands in for it)
-    resaved = dict(kept, _id=second["id"], against_structural_in=dh.carry_acknowledgement(second, answers)["against_structural_in"],
+    resaved = dict(kept, _id=second["id"], against_structural_slab_in=dh.carry_acknowledgement(second, answers)["against_slab"],
                    answered_at=datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
-    assert resaved["against_structural_in"] == 116.0
+    assert resaved["against_structural_slab_in"] == 8.0
     both = {kept["_id"]: kept, resaved["_id"]: resaved}
     assert dh.resolve(second, both)["state"] == "decided"
     # the structural figure changes (7"): the acknowledgement no longer matches, the conflict returns
@@ -529,8 +530,8 @@ def _identity(rows, lv, answers):
             if str(iv.get("to_token")) not in toks or iv.get("from_token") not in by_tok:
                 continue
             ans = dh.resolve(by_tok[iv["from_token"]], answers)["answer"]
-            used = bool(ans) and abs(float(ans["picked_inches"]) - (float(iv["inches"]) - slab)) < 0.01
-            assert it["sentence"].startswith("Used:") == used, (iv["from_token"], it["sentence"][:90], ans and ans["picked_inches"])
+            used = bool(ans) and abs(float(ans["height_in"]) - (float(iv["inches"]) - slab)) < 0.01
+            assert it["sentence"].startswith("Used:") == used, (iv["from_token"], it["sentence"][:90], ans and ans["height_in"])
             n += 1
     return n
 
@@ -543,7 +544,7 @@ def test_the_disagreement_list_matches_resolve_in_every_answer_state_and_record_
     base = [arch, text8, pic8]
     second = _qs(base)["2nd floor"]
     now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
-    conflict = dh.conflict_question("p", second, _pick_doc(second, 115.5))
+    conflict = dh.conflict_question("p", second, dh.pick_of(_pick_doc(second, 115.5), second))
     states = {
         "none": {},
         "settled (the stored pick equals it)": {"a": _pick_doc(second, 116.0)},
@@ -625,7 +626,7 @@ def _check(rows, answers_kind, lv=LEVELS, tok="FLOOR_2"):
     _every_button_opens_its_own_sheet(shown_qs + s["built"]["questions"])
     fq, answers = s["fq"], s["answers"]
     applied = dh.resolve(fq, answers)["answer"] if fq else None
-    H = float(applied["picked_inches"]) if applied else None
+    H = float(applied["height_in"]) if applied else None
     iv = next(i for i in dh.storey_intervals(lv) if i.get("from_token") == tok)
     figs = [float(iv["inches"]) - x["slab_in"] for x in dh.structural_view(iv, s["facts"])]
     used_lines = []
@@ -676,9 +677,9 @@ def _reload_cases():
     qs = _qs()
     first, second, seventh = qs["1st floor"], qs["2nd floor"], qs["7th floor"]
     now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
-    group = dh.plan_asks("p", list(qs.values()), {})["asks"][0]
+    group = dh.group_question("p", [first, seventh])
     pick2 = _pick_doc(second, 115.5)
-    conflict = dh.conflict_question("p", second, pick2)
+    conflict = dh.conflict_question("p", second, dh.pick_of(pick2, second))
     both = {**{d["_id"]: d for d in (_pick_doc(first, 115.5), _pick_doc(seventh, 115.5))}}
     kept = _pick_doc(second, 117.0, against=116.0)
     cases = []
@@ -722,8 +723,8 @@ def test_a_saved_answer_comes_back_as_saved_after_a_reload_for_every_kind_of_que
                 if fq["floor"] not in floors and fq["floor"] != q["floor"]:
                     continue
                 ap = dh.resolve(fq, answers)["answer"]
-                if not ap or abs(float(ap["picked_inches"]) - inches) > 0.01:
-                    bad.append((label, "applied", fq["floor"], ap and ap["picked_inches"]))
+                if not ap or abs(float(ap["height_in"]) - inches) > 0.01:
+                    bad.append((label, "applied", fq["floor"], ap and ap["height_in"]))
             for fq, pq in shown:
                 if fq.get("group") or fq.get("conflict") or fq["floor"] not in floors:
                     continue
@@ -880,7 +881,7 @@ def _floor_view(rows):
     q = next((x for x in built["questions"] if x["level_token"] == "FLOOR_2"), None)
     res = dh.resolve(q, {}) if q else None
     view = (q and (q["state"], [(o["text"], tuple(o["sheets"])) for o in q["options"]], [x["sheets"] for x in q["struct"]],
-                   res["state"], res["answer"] and res["answer"]["picked_text"]))
+                   res["state"], res["answer"] and res["answer"]["height_text"]))
     items = D.slab_findings(LEVELS, facts, built["questions"], {})
     return view, items
 

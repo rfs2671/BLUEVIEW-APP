@@ -7,7 +7,7 @@ import Text from './PlanText';
 import { PlanButton } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
-import { WHOLE_INCHES, PARTS, slabWords, slabChoice, wallHeight } from '../utils/slabPicker';
+import { WHOLE_INCHES, PARTS, slabWords, slabChoice, wallHeight, prefillParts } from '../utils/slabPicker';
 
 export default function ThicknessPicker({ visible, floor, floorToFloor, floorToFloorIn, prefill, note, saving, onUse, onClose }) {
   const { colors } = useTheme();
@@ -15,9 +15,9 @@ export default function ThicknessPicker({ visible, floor, floorToFloor, floorToF
   const [frac, setFrac] = useState(0);
   useEffect(() => {                                   // each opening starts from the figure it was given, else from nothing
     if (!visible) return;
-    const n = Number(prefill);
-    setWhole(n >= 4 ? Math.floor(n) : null);
-    setFrac(n >= 4 ? n - Math.floor(n) : 0);
+    const start = prefillParts(prefill);
+    setWhole(start.whole);
+    setFrac(start.frac);
   }, [visible, prefill]);
   const text = { color: colors.text.primary };
   const sub = { color: colors.text.secondary };

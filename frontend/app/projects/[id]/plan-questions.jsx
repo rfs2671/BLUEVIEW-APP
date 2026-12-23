@@ -272,6 +272,16 @@ export default function PlanQuestionsScreen() {
         setSaved({ text: 'Saved. Now: how thick is it?', n: Date.now() });
         return;
       }
+      if (choice === 'split') {                        // "These floors are different": nothing is answered; now one floor each
+        const d = await load();
+        const list = (d && d.questions) || [];
+        startedFor.current = list.map((x) => x.spot_id).join(',');
+        const mine = q.floor_keys || [];
+        const to = list.findIndex((x) => isDeckQuestion(x) && (x.floor_keys || []).some((k) => mine.includes(k)));
+        setIndex(to >= 0 ? to : Math.max(0, nextToAnswer(list, 0)));
+        setSaved({ text: 'Now one floor at a time.', n: Date.now() });
+        return;
+      }
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
@@ -602,6 +612,9 @@ export default function PlanQuestionsScreen() {
   // the last choice on every slab question: any thickness
   const anotherButton = deck && q.other ? (
     <PlanButton big variant="tonal" title={q.other.label} disabled={saving} onPress={() => setPicking(q.id)} />) : null;
+  // one question that stands for several floors can always be taken apart
+  const splitButton = deck && q.split ? (
+    <PlanButton big variant="plain" title={q.split.label} busy={saving && savingKey === 'split'} disabled={saving} onPress={() => answer('split')} />) : null;
   const picker = deck && q.other ? (
     <ThicknessPicker visible={picking === q.id} floor={q.floor ? `${q.floor[0].toUpperCase()}${q.floor.slice(1)}` : ''}
                      floorToFloorIn={q.other.floor_to_floor_in} floorToFloor={feetInches(q.other.floor_to_floor_in)}
@@ -627,6 +640,7 @@ export default function PlanQuestionsScreen() {
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
             </View>))}
           {anotherButton}
+          {splitButton}
         </View>) : (
         <View style={styles.buttons}>
           {q.options.map((o) => (
@@ -636,6 +650,7 @@ export default function PlanQuestionsScreen() {
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
             </View>))}
           {anotherButton}
+          {splitButton}
           <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer(q.answer === 'yes' ? 'unsure' : 'not_sure')} />
         </View>)}
       {phone ? notesBlock : null}
