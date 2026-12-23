@@ -761,6 +761,14 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
     # wall mark is never offered a type: the structural rule settles it.
     cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
     tags = sorted(idx.get("by_tag") or {}, key=_tag_order)
+    # the types the set's own tags put on walls drawn at a thickness (a tag the legend draws at another thickness is
+    # not evidence of it): offered where the legend draws no type within OPTION_IN
+    seen: List[Tuple[str, float, float]] = []
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") == "wall" and r.get("status") == "typed" and p.get("tags") and p.get("wall_type") \
+                and p.get("thick_in") is not None and not p.get("legend_mismatch") and p.get("source") != "unlayered":
+            seen.append((str(p["wall_type"]), float(p["thick_in"]), float(p.get("lf") or 0)))
     for r in wall_rows:
         p = r.get("payload") or {}
         if p.get("kind") != "wall" or r.get("status") != "untyped" or p.get("source") == "unlayered" \
@@ -786,7 +794,28 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
                                    "says": f"{e['title']}, {_fi(e['thick_in'])}" + (f", {e['rating']} hour" if e.get("rating") else ""),
                                    "sheet": e.get("sheet")} for e in near]
         if not near:
-            p["options_why"] = f"no type of the legend is within {_fi(OPTION_IN)} of {_fi(float(p['thick_in']))}"
+            # NO LEGEND TYPE AT THIS THICKNESS (2026-12-23): the types the set's tags put on walls drawn within OPTION_IN
+            # of it (the nearest thickness only), and the type a corner tag suggests; never chosen, offered in the one
+            # question per thickness per set
+            t_in = float(p["thick_in"])
+            at_ = [(t, th, lf) for t, th, lf in seen if abs(th - t_in) <= OPTION_IN]
+            if at_:
+                best = min({round(th * 8) / 8 for _t, th, _l in at_}, key=lambda v: (abs(v - t_in), v))
+                at_ = [x for x in at_ if abs(round(x[1] * 8) / 8 - best) < 1e-9]
+            ft: Dict[str, float] = defaultdict(float)
+            for t, _th, lf in at_:
+                ft[t] += lf
+            if p.get("suggested_type"):
+                ft[str(p["suggested_type"])] += 0.0
+            if ft:
+                th_ = round((best if at_ else t_in) * 8) / 8
+                p["thickness_options"] = [{"tag": t, "thick_in": th_, "material": "",
+                                           "says": (f"type {t}, not in the legend's types at this thickness: tagged on "
+                                                    f"{ft[t]:,.0f} ft of walls drawn {_fi(th_)} on this set"
+                                                    if ft[t] else f"type {t}, suggested by the tag in this wall's corner"),
+                                           "sheet": None, "from_tags": True} for t in sorted(ft, key=_tag_order)]
+            else:
+                p["options_why"] = f"no type of the legend is within {_fi(OPTION_IN)} of {_fi(float(p['thick_in']))}"
     out = list(wall_rows)
     seen_fh = set()
     for e, pg in found:

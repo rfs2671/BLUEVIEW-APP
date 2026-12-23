@@ -8,7 +8,8 @@ The same rules as the layerless walls' type question (lib.plan_wall_confirm.type
      types offered (and so their materials) and the walls it shows (their place): an answer covers exactly those walls.
   2. IT HAS A PICTURE OF EVERY PLAN IT COVERS and says the feet that will move.
   3. ONE TYPE OF THAT THICKNESS: offered and pre-filled. TWO TYPES SHARE THE THICKNESS: both offered, neither pre-filled.
-     No type within 3/4": no question - the walls stay "type not shown".
+     No type within 3/4": the types the set's own tags put on walls of that thickness, and a corner tag's suggestion,
+     are offered; with none, no question - the walls stay "type not shown".
   4. A NO ("they are different types") TYPES NOTHING. Two people's different answers are a DISPUTE: nothing is typed until
      somebody answers from the screen that shows both.
   5. AN ANSWERED WALL IS COUNTED AS THE TYPE, said to be a person's answer, never as a tag; the "type not shown" line
@@ -128,6 +129,39 @@ class TheQuestion(unittest.TestCase):
         self.assertEqual(w["payload"]["thickness_options"], [])
         self.assertEqual(thick_units(rows), [])
         self.assertEqual(figures(takeoff(rows, {})), [("Walls, type not shown", 10.0)])
+
+
+class NoLegendTypeAtTheThickness(unittest.TestCase):
+    """Where the legend draws no type within 3/4" of a wall, the set's own tags on walls drawn at that thickness are
+    offered (and a corner tag's suggestion), in the same one question per thickness per set; never chosen. Layered set B
+    tags its 10" exterior wall 3, a type its legend does not draw: withdrawing "a tag at a corner names both its walls"
+    left 126-177 ft of it per floor "type not shown" and asked nowhere."""
+
+    def rows(self, tag_tall=True, suggest=None):
+        rs = floor([(100, 100, 120, 10.0), (300, 100, 240, 10.0), (700, 100, 60, 13.0)], "p2", "A-102", "SECOND FLOOR PLAN")
+        ws = sorted(walls_of(rs), key=lambda r: r["payload"]["rect"][1])
+        if tag_tall:
+            ws[0]["status"] = "typed"
+            ws[0]["payload"].update(wall_type="5", tags=["5"])
+        if suggest:
+            ws[1]["payload"]["suggested_type"] = suggest
+        return legend(rs), ws
+
+    def test_the_types_tagged_at_that_thickness_are_offered_and_the_suggestion_prefills(self):
+        rs, ws = self.rows(suggest="5")
+        self.assertEqual([o["tag"] for o in ws[1]["payload"]["thickness_options"]], ["5"])
+        u = next(u for u in thick_units(rs) if u["thickness_in"] == 10.0)
+        self.assertEqual((list(u["options"]), lq()._thick_prefill(u)), (["5"], "5"))
+        self.assertEqual(ws[2]["payload"]["thickness_options"], [])            # 13": nothing tagged there, not asked
+
+    def test_a_suggestion_alone_is_offered(self):
+        rs, ws = self.rows(tag_tall=False, suggest="7")
+        self.assertEqual([o["tag"] for o in ws[1]["payload"]["thickness_options"]], ["7"])
+        self.assertEqual(ws[0]["payload"]["thickness_options"], [])
+
+    def test_with_nothing_tagged_and_nothing_suggested_it_stays_type_not_shown(self):
+        rs, ws = self.rows(tag_tall=False)
+        self.assertEqual([w["payload"]["thickness_options"] for w in ws], [[], [], []])
 
 
 class TheAnswer(unittest.TestCase):
