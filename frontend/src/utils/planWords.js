@@ -43,31 +43,39 @@ export function downloadName(project, name, at = new Date()) {
   return `${clean} - ${what} - ${at.toISOString().slice(0, 10)}.${ext}`;
 }
 
-export const ASK_ORIGINAL_LINE = 'Ask your architect for the original PDF.';
 
-/** What to say about pages with no text of their own: { lines: [{ words, rows: [{ file, words }] }], ask }, or null.
- * A page the vision model saw is never called "not read": it is not FULLY read. A page read from its picture is its own
- * line. */
+/** What to say about pages with no text of their own: { lines: [{ words, more: { show, hide, rows } | null }] }, or
+ * null. A file with no readable page is named (nobody guesses from its name what it is); single pages of a read file are
+ * listed by number; pages read from their picture are their own line. */
 export function scanNotice(r) {
-  const unread = Number(r && r.unread) || 0;
+  const names = (r && r.unread_files) || [];
   const ocr = Number(r && r.ocr) || 0;
-  const pages = Number(r && r.pages) || 0;
-  if (!pages || !(unread || ocr)) return null;
-  const rows = (list) => (list || []).map((w) => ({ file: w.file, words: (w.pages || []).join(', ') }));
   const lines = [];
-  if (unread) {
+  if (names.length) {
+    const many = names.length > 3;
+    const said = many ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : nameList(names);
     lines.push({
-      words: `The app could not fully read ${unread} of ${pages} page${pages === 1 ? '' : 's'}. Check anything it shows from them against the drawing.`,
-      rows: rows(r.where),
+      words: `The app could not read ${names.length} file${names.length === 1 ? '' : 's'}: ${said}. `
+        + `If ${names.length === 1 ? 'it' : 'one of them'} is a drawing, upload the original PDF.`,
+      more: many ? { show: 'Show which files', hide: 'Hide the files', rows: names } : null,
     });
   }
+  ((r && r.partial) || []).forEach(({ file, pages }) => {
+    const one = pages.length === 1;
+    lines.push({
+      words: `${pages.length} page${one ? '' : 's'} of ${file} could not be fully read (page${one ? '' : 's'} ${pages.join(', ')}). `
+        + `Check anything the app shows from ${one ? 'it' : 'them'} against the drawing.`,
+      more: null,
+    });
+  });
   if (ocr) {
+    const rows = (r.where_ocr || []).map((w) => `${w.file}: ${(w.pages || []).join(', ')}`);
     lines.push({
       words: ocr === 1
         ? '1 page has no text of its own. The app read it from the picture, so check those numbers against the drawing.'
         : `${ocr} pages have no text of their own. The app read them from the picture, so check those numbers against the drawing.`,
-      rows: rows(r.where_ocr),
+      more: rows.length ? { show: 'Show which pages', hide: 'Hide the pages', rows } : null,
     });
   }
-  return { lines, ask: r.ask_for_original ? ASK_ORIGINAL_LINE : '' };
+  return lines.length ? { lines } : null;
 }

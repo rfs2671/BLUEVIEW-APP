@@ -70854,13 +70854,6 @@ async def _index_single_page(
             page_text, text_source = ocr_text, "ocr"
         else:
             text_source = "none" if not (page_text or "").strip() else "sparse"
-    # Is a page with no text of its own a picture (a scan), or lettering drawn as lines? Decided here, once, while the
-    # file is on disk; absent when it cannot be told (lib.plan_page_kind).
-    page_is_picture = None
-    if text_source != "vector" and pdf_path:
-        from lib import plan_page_kind as _page_kind
-        async with _PLAN_PAGE_PREP_SEMAPHORE:
-            page_is_picture = await asyncio.to_thread(_page_kind.is_picture, pdf_path, page_number)
 
     # 3. Four section calls — title block, schedules, notes, elements — each
     # with its own token budget, so a loop in one cannot null the others.
@@ -71091,7 +71084,6 @@ async def _index_single_page(
         "sections_lost":      _sections_lost(result["flags"]),
         "number_flags":       result["number_flags"],
         "text_source":        text_source,
-        **({"page_is_picture": page_is_picture} if page_is_picture is not None else {}),
         "text_flags":         text_flags,
         # ── WHAT THE TWO READS COULD NOT AGREE ON ────────────────────────
         #
@@ -89798,33 +89790,37 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
 @api_router.get("/projects/{project_id}/plan-scan-check",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_user)):
-    """Pages with no text of their own, from what the index stored. `unread`: nothing could be read off them as text
-    (`text_source` "none" / "sparse"; the vision model may still have read things off the picture). `ocr`: their text was
-    read from the picture. `ask_for_original` only when most pages are pictures (`page_is_picture`; an older row without
-    it is never called one). `where` / `where_ocr` name each group's pages, by file, when it is only some of the pages.
-    Read only; nothing is opened, and nothing is claimed until the drawings have been read."""
+    """Pages with no text of their own, from what the index stored. A file with no readable page is named in
+    `unread_files`; unreadable pages (`text_source` "none" / "sparse") of a file that was otherwise read are listed by
+    number in `partial`. `ocr` pages had their text read from the picture; `where_ocr` names them when they are only some
+    of the pages. Read only; nothing is opened, and nothing is claimed until the drawings have been read."""
     live = await _live_plan_file_ids(str(project_id))
     flt: Dict[str, Any] = {"project_id": str(project_id)}
     if live is not None:
         flt["file_id"] = {"$in": live}
-    rows = await db.document_page_index.find(flt, {"_id": 0, "text_source": 1, "page_is_picture": 1, "superseded_by": 1,
-                                                   "file_name": 1, "page_number": 1, "sheet_number": 1}).to_list(20000)
+    rows = await db.document_page_index.find(flt, {"_id": 0, "text_source": 1, "superseded_by": 1, "file_id": 1,
+                                                   "file_name": 1, "page_number": 1}).to_list(20000)
     pages = sorted((r for r in rows if r.get("text_source") and not r.get("superseded_by")),
-                   key=lambda r: (str(r.get("file_name") or ""), r.get("page_number") or 0))
-    unread = [r for r in pages if r["text_source"] in ("none", "sparse")]
+                   key=lambda r: (str(r.get("file_name") or ""), str(r.get("file_id")), r.get("page_number") or 0))
+    files: Dict[str, List[dict]] = {}
+    for r in pages:
+        files.setdefault(str(r.get("file_id")), []).append(r)
+    unread_files: List[str] = []
+    partial: List[dict] = []
+    for group in files.values():
+        unread = [r.get("page_number") for r in group if r["text_source"] in ("none", "sparse")]
+        name = str(group[0].get("file_name") or "")
+        if len(unread) == len(group):
+            unread_files.append(name)
+        elif unread:
+            partial.append({"file": name, "pages": unread})
     ocr = [r for r in pages if r["text_source"] == "ocr"]
-    pictures = sum(1 for r in unread + ocr if r.get("page_is_picture") is True)
-
-    def where(group):
-        out: Dict[str, List[str]] = {}
-        if len(group) < len(pages):
-            for r in group:
-                out.setdefault(str(r.get("file_name") or ""), []).append(
-                    str(r.get("sheet_number") or f"page {r.get('page_number')}"))
-        return [{"file": f, "pages": p} for f, p in out.items()]
-
-    return {"pages": len(pages), "unread": len(unread), "ocr": len(ocr), "ask_for_original": pictures * 2 > len(pages),
-            "where": where(unread), "where_ocr": where(ocr)}
+    where_ocr: Dict[str, List[str]] = {}
+    if len(ocr) < len(pages):
+        for r in ocr:
+            where_ocr.setdefault(str(r.get("file_name") or ""), []).append(f"page {r.get('page_number')}")
+    return {"unread_files": unread_files, "partial": partial, "ocr": len(ocr),
+            "where_ocr": [{"file": f, "pages": p} for f, p in where_ocr.items()]}
 
 
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",
