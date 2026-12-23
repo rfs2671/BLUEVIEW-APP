@@ -104,7 +104,7 @@ class OverTheLimit(_Limit):
 
 class TheSameBytesAgain(_Limit):
 
-    def test_a_re_upload_is_not_paid_for_twice(self):
+    def test_a_second_upload_is_not_paid_for_twice(self):
         first = self.file(b"three", 3, name="AR.pdf")
 
         async def go(_c):
