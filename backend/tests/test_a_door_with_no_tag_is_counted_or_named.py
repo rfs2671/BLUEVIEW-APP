@@ -247,7 +247,9 @@ def test_a_plan_whose_doors_cannot_be_read_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(importlib.import_module("lib.plan_plan_tags"), "page_tags", lambda p: ([], False))
     items = ppt.page_items(page, [], set(), [])                      # no door schedule at all
     assert [(i["subject"], i["counted"]) for i in items] == [("(all)", False)]
-    assert plain.short_reason("Doors", items[0]["detail"]) == "doors with no tag were not counted here"
+    assert plain.short_reason("Doors", items[0]["detail"]) == items[0]["detail"] \
+        and "were not counted here: most of what is drawn like a door" in items[0]["detail"] \
+        and "(4 drawn, " in items[0]["detail"]
 
 
 def test_a_set_with_no_door_schedule_still_counts_its_untagged_doors(tmp_path):

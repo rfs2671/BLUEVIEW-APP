@@ -300,7 +300,57 @@ def _own_why(book: S.GlyphBook, fam: S.GlyphFamily) -> Optional[str]:
     return fam.why
 
 
-def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str) -> str:
+_NO_TAG = re.compile(r"a door symbol no tag names(?: \(at the ([^()]+?) of the sheet\))?")
+
+
+def _no_tag_why(rows: Sequence[Dict[str, Any]], tag: str = "", tagged: int = 0) -> Optional[str]:
+    """Why a mark is not counted when what is open is doors drawn with no tag, or tags with no door beside them: nothing
+    failed to be read. `tagged`: the doors that do have the mark `tag`. None when something else is open too."""
+    loose: Dict[str, int] = {}
+    alone: Dict[str, int] = {}
+    for r in rows:
+        why = str((r.get("payload") or {}).get("reason") or (r.get("payload") or {}).get("how") or "")
+        by = loose if _NO_TAG.match(why) else alone if why.startswith("no door or window symbol beside the tag") else None
+        if by is None or r.get("record_type") not in (None, "glyph"):
+            return None
+        by[str(r.get("sheet_number"))] = by.get(str(r.get("sheet_number")), 0) + 1
+
+    def on(by):
+        return ", ".join(f"{k} on {s}" for s, k in sorted(by.items())) if len(by) > 1 else f"on {next(iter(by))}"
+    n, m, said = sum(loose.values()), sum(alone.values()), []
+    if n:
+        said.append(f"{n} door{'s' if n > 1 else ''} drawn with no tag may be of this type ({on(loose)})")
+    if m:
+        said.append(f"{m} tag{'s' if m > 1 else ''} of this schedule {'stand' if m > 1 else 'stands'} at no door or "
+                    f"window ({on(alone)})")
+    return (f"{tag}: at least {tagged}. " if tag and tagged else "") + ", and ".join(said) if said else None
+
+
+def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """THE DOORS NO TAG NAMES, one line a sheet: how many, where, and that no number holds them. (Each is stored as an
+    unread row of every door schedule, which is why no mark of those is counted.)"""
+    seen: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
+    for r in records:
+        p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        m = _NO_TAG.match(str(p.get("reason") or "")) if r.get("record_type") == "glyph" else None
+        if m:
+            at = p.get("symbol_at") or p.get("symbol_bbox") or [r.get("ordinal") or 0]
+            seen.setdefault((str(p.get("track") or S._FILED), str(r.get("sheet_number"))), {})[
+                tuple(round(float(v), 1) for v in at)] = m.group(1) or ""
+    for (t, sheet), here in sorted(seen.items()):
+        n, by = len(here), {}
+        for where in here.values():
+            by[where] = by.get(where, 0) + 1
+        said = "" if "" in by else " (" + (f"at the {next(iter(by))}" if n == 1 else
+                                           ", ".join(f"{k} at the {w}" for w, k in sorted(by.items()))) + " of the sheet)"
+        head = f"{n} doors have no tag and are" if n > 1 else "1 door has no tag and is"
+        ctx.refused.append(Line(DOORS_WINDOWS, "Doors with no tag", "type not known", FLOOR, sheet, None, "ea",
+                                ob.labels.get(t) or S._FILED_LABEL, sheet, "", "", "",
+                                f"{head} not in this count: nothing at {'them' if n > 1 else 'it'} says the type"
+                                f"{said} (sheet {sheet})"))
+
+
+def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str, tag: str = "", tagged: int = 0) -> str:
     if _own_why(book, fam):
         return fam.why
     if k in book.invariant:
@@ -308,8 +358,9 @@ def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str) -> str:
     ref = [r for r in S._blocking_refusals(book) if S._row_floor(r) == k]
     if ref:
         return "a sheet on this floor could not be read: " + _refusal_text(ref, book.opening)
-    if book.opening and any(S._unread(r) and S._row_floor(r) == k for r in fam.rows):
-        return "a tag or symbol on this floor could not be read"
+    unread = [r for r in fam.rows if S._unread(r) and S._row_floor(r) == k] if book.opening else []
+    if unread:
+        return _no_tag_why(unread, tag, tagged) or "a tag or symbol on this floor could not be read"
     return "nothing located"
 
 
@@ -327,8 +378,9 @@ def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
     if book.questions and book.reading is None:
         return ("a drawing-set question is open (which plans belong to the set): "
                 + ", ".join(sorted(book.questions.values())))
-    if book.opening and any(S._unread(r) for r in fam.rows):
-        return "a tag or symbol of this schedule could not be read"
+    unread = [r for r in fam.rows if S._unread(r)] if book.opening else []
+    if unread:
+        return _no_tag_why(unread, tags[0] if len(tags) == 1 else "", n) or "a tag or symbol of this schedule could not be read"
     if not n:
         q = fam.qty.get(tags[0]) if len(tags) == 1 else None
         return ("nothing located" + (f"; the schedule prints QTY {q}" if q else ""))
@@ -552,7 +604,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                     for lv in typ:
                         subject = _typical_subject(book, k, lv)
                         why = None if n and subject else (
-                            _floor_why(book, fam, k) if not n else "the floor has no name a check can read")
+                            _floor_why(book, fam, k, tag, len(on_k)) if not n else "the floor has no name a check can read")
                         _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                              scope=FLOOR, level=_floor_word(lv), n=n, unit="ea",
                              set_label=label_of(on_k), rows=on_k,
@@ -563,7 +615,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                     continue
                 subject = _floor_subject(book, k)
                 why = None if n and subject else (
-                    _floor_why(book, fam, k) if not n else "the floor has no name a check can read")
+                    _floor_why(book, fam, k, tag, len(on_k)) if not n else "the floor has no name a check can read")
                 _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                      scope=FLOOR, level=book.titles.get(k) or k, n=n, unit="ea",
                      set_label=label_of(on_k), rows=on_k,
@@ -957,6 +1009,12 @@ def _unread_page_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Glyph
                                 f"{h.get('detail')} (sheet {sheet})"))
 
 
+#: the lines lib.plan_plan_tags writes in its own words, by class: the item each is listed under
+_DOOR_WORDS = {"tag_no_door": "Door tags with no door drawn", "tag_unread_door": "Door tags whose door could not be read",
+               "width_differs": "Door tags that differ from the drawing", "unread_door": "Doors that could not be read",
+               "sliding": "Sliding doors", "not_seen": "Openings with no door drawn"}
+
+
 def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """Door and window tags counted off the plans that no schedule mark answers (set health
     `tags_counted_from_plans`, lib.plan_plan_tags): tags holding a WIDTH, and marks on a set with no readable
@@ -971,8 +1029,8 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("class") == "width":
             item, shown = "Door tags by width", tag if tag.endswith("doors") else f"{tag} doors"
             said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
-        elif h.get("class") == "tag_no_door":
-            item, shown = "Door tags with no door drawn", tag
+        elif h.get("class") in _DOOR_WORDS:
+            item, shown = _DOOR_WORDS[h["class"]], tag
             said = str(h.get("detail"))
         elif h.get("class") == "may_hold":
             item, shown = "Door symbols to check", tag
@@ -994,6 +1052,7 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
                                     n, "ea", label, sheet, sheet, said,
                                     f'{n} drawn on {sheet}' if h.get("kind_of") == "elevator door"
                                     else f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
+                                    else f'{n} drawn on {sheet}' if h.get("class") == "sliding"
                                     else f'{n} tags reading {tag} on {sheet}'))
         elif h.get("counted"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
@@ -1002,7 +1061,10 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         elif h.get("class") == "untagged" and str(h.get("detail")).startswith("Doors with no tag were not looked"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, "", "", "",
                                     "", str(h.get("detail"))))
-        elif h.get("class") in ("untagged", "tag_no_door", "elevator", "may_hold"):
+        elif h.get("class") == "not_seen":
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sheet, "", "",
+                                    "", str(h.get("detail"))))
+        elif h.get("class") in ("untagged", "elevator", "may_hold") or h.get("class") in _DOOR_WORDS:
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})"))
         else:
@@ -1218,6 +1280,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _opening_health_lines(ctx, records, ob)
     _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
+    _no_tag_lines(ctx, records, ob)
     _plan_tag_lines(ctx, records, ob)
     _unread_page_lines(ctx, records, ob)
     _size_notes(ctx, records)

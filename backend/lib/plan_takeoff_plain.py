@@ -193,6 +193,16 @@ def _named_levels(reason: str) -> List[int]:
     return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
 
 
+#: a door named with its number, the reason, and the sheet it is on (lib.plan_plan_tags)
+_DOOR_LINE = re.compile(
+    r"(?s)(?:\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|the doors? drawn at|the tag says) .*"
+    r"|(?:\d+ doors? (?:has|have)|\d+ drawings? on the door layer (?:has|have)) no tag and (?:is|are) not in this count.*"
+    r"|(?:A door symbol at this place may|\d+ door symbols on this sheet may each) hold another door\. .*"
+    r"|(?:\S+: at least \d+\. )?\d+ (?:doors? drawn with no tag may be of this type|tags? of this schedule stands? at no door) .*"
+    r"|doors with no tag were not counted here: most of .*"
+    r"|An opening with no tag, no door leaf and no swing drawn .*)")
+
+
 def short_reason(trade: str, reason: str, level: str = "") -> str:
     """A refused line's reason in the words a contractor reads. `level` (the line's floor title) lets a short
     count say which floor. Every wording here is true of the line it is for; none says "a tag could not be read"
@@ -203,21 +213,18 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     said = re.search(r"This page is too dense to read\. Its doors, windows and walls are not counted", raw)
     if said:
         return said.group(0)
-    said = re.search(r"(?:A door symbol at this place may|\d+ door symbols on this sheet may each) hold another door\. Check the plan\.", raw)
-    if said:
-        return said.group(0)
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)
-    said = re.search(r"\S+ \(\d+\): no door drawn beside the marks?\. (?:It may|They may|Check)[^.]*\.", raw)
-    if said:                        # it says what to do about the mark: kept whole
+    said = _DOOR_LINE.match(raw)
+    if said:                        # lib.plan_plan_tags writes these whole: how many, why, where on which sheet
         return said.group(0)
     said = re.search(r"Doors with no tag were not looked for on this set: (?:(?! \(sheet)[^;])+", raw)
     if said:
         return said.group(0)
-    said = re.search(r"\d+ doors? (?:has|have) no tag and (?:is|are) not in this count|doors with no tag are not read on this sheet|doors with no tag were not counted here", raw)
-    if said:                        # the number is the point: a door total is never shown as complete
-        return said.group(0)
+    said = re.search(r"doors with no tag are not read on this sheet|doors with no tag were not counted here", raw)
+    if said:
+        return said.group(0) + (f" ({where.group(1)})" if (where := re.search(r"\((sheet [^()]+)\)$", raw)) else "")
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
     if m:
         noun = m.group(1).lower()
@@ -347,6 +354,8 @@ def item_name(item: str, tag: str) -> str:
         noun = _NOUN.get(key, key.lower())
         t = tag[:1].upper() + tag[1:] if tag else ""
         return f"{t} {noun}".strip()
+    if tag.startswith("sliding door"):
+        return tag[:1].upper() + tag[1:]            # 'sliding door, two 36" panels' says what it is
     if tag and tag.lower() != item.lower():
         return f"{_title(item)} {tag}"
     return _title(item) or tag

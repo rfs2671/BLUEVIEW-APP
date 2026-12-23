@@ -113,9 +113,7 @@ def test_a_pair_the_schedule_words_as_a_pair_is_one_door(tmp_path, cell):
     sch["rows"][0][1] = cell
     fams = popen.families([sch])
     plan = Plan()
-    plan.door((300, 300), 36, turn=90, text="")
-    plan.leaf((405, 300), (405, 351), thick=-1.9)
-    plan.swing((405, 300), 36 * PPI, 180, -1)
+    plan.pair((300, 300), 36)
     plan.oval((325, 320), "D1")
     plan.oval((380, 320), "D1")
     plan.door((700, 300), 36)
@@ -129,9 +127,7 @@ def test_a_pair_the_schedule_words_as_a_pair_is_one_door(tmp_path, cell):
 @pytest.mark.parametrize("label,mark", [(None, None), ("BEDROOM", "7")])
 def test_a_row_that_names_a_place_needs_that_place(tmp_path, monkeypatch, label, mark):
     plan = Plan()
-    plan.door((300, 300), 36, turn=90, text="")
-    plan.leaf((405, 300), (405, 351), thick=-1.9)
-    plan.swing((405, 300), 36 * PPI, 180, -1)
+    plan.pair((300, 300), 36)
     if label:
         plan.text((355, 420), label)
     _tagged(monkeypatch, [_tag('36"', 325, 320), _tag('36"', 380, 320)], True)

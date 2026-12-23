@@ -86,6 +86,15 @@ class Plan:
             mid = _turn((at[0] + length / 2, at[1] + 10), at, turn)
             self.text((mid.x, mid.y), label)
 
+    def pair(self, at, width):
+        """A true pair: two leaves open square to the wall, hung at opposite jambs, each shutting toward the other."""
+        far = (at[0] + 2 * width * PPI, at[1])
+        length = (width - 2) * PPI
+        for hinge, thick, closed, way in ((at, 1.9, 0, 1), (far, -1.9, 180, -1)):
+            self.leaf(hinge, (hinge[0], hinge[1] + length), -thick)
+            self.swing(hinge, width * PPI, closed, way)
+        self.walls(at, 0, 2 * width * PPI)
+
     def bifold(self, at, width, turn=0, text=None):
         """Two leaves of `width` hinged the two widths apart, turned toward each other (no swing)."""
         length = (width - 0.5) * PPI
@@ -209,7 +218,8 @@ def test_doors_with_no_tag_become_lines_and_the_unsettled_ones_say_how_many(tmp_
                         dict(base, subject="width not read", count=4, counted=False,
                              detail="4 doors have no tag and are not in this count: no width is printed at this door (4)")])
     assert [(ln.item, ln.tag, ln.qty) for ln in out.lines] == [("Doors with no tag, by width", '36" doors', 3)]
-    assert plain.short_reason(out.refused[0].trade, out.refused[0].reason) == "4 doors have no tag and are not in this count"
+    assert plain.short_reason(out.refused[0].trade, out.refused[0].reason) \
+        == "4 doors have no tag and are not in this count: no width is printed at this door (4) (sheet A-101)"
 
 
 @pytest.mark.parametrize("seed", range(12))
@@ -372,9 +382,7 @@ def test_a_drawn_pair_is_the_type_whose_row_says_double_door_and_a_single_at_a_n
                                                                                                     monkeypatch):
     rows = [_row("3", 32.0), _row("4", None, "@ CLOSETS, W/D & HWH CLOSETS DOUBLE DOOR")]
     plan = Plan()
-    plan.door((300, 300), 32, turn=90, text="")                 # a pair: hinged at opposite jambs
-    plan.leaf((393, 300), (393, 345), thick=-1.9)
-    plan.swing((393, 300), 32 * PPI, 180, -1)
+    plan.pair((300, 300), 32)
     plan.door((600, 300), 32, text="")
     plan.text((640, 330), "HWH")
     page = plan.read(tmp_path)

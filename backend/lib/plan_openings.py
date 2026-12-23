@@ -911,6 +911,7 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     tags = split_stacked_tags(page, tags, family_of)
     unreadable = [t for t in tags if not t["text"]]
     orphans = [t for t in tags if t["text"] and t["text"] not in family_of]
+    unlisted_tags = _not_widths(page, orphans)
     named = [t for t in tags if t["text"] in family_of]
     # the symbol beside each tag
     for t in named:
@@ -950,10 +951,9 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     kinds = {t: fams[n]["kind"] for t, n in family_of.items()}
     while give_missed_symbols(named, no_tag_names(), objs, kinds, _pts(LABEL_SEARCH_IN)):
         pass                            # a tag that moves to its own opening frees the one it had picked up
-    # A DOOR COUNTED BY ITS WIDTH TAG is not also a symbol no tag names (lib.plan_plan_tags counts it)
-    by_width = doors_counted_by_width(page, named, [t for t, n in family_of.items() if fams[n]["kind"] == "door"])
-    untagged = [u for u in no_tag_names()
-                if u["kind"] != "door" or not any(_touch((*c, *c), u["box"], 1.0) for c in by_width)]
+    # EACH DOOR IS ONE LINE: a door lib.plan_plan_tags counts, by its tag or by the width printed at it, is not also a
+    # symbol no tag names, and a symbol drawn round several doors with no tag is a line for each
+    untagged = _symbols_left(page, no_tag_names(), tags, [t for t, n in family_of.items() if fams[n]["kind"] == "door"])
     recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
     for t in sorted(named, key=lambda t: (t["y"], t["x"])):
         fam = family_of[t["text"]]
@@ -990,31 +990,73 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
                 recs[n].append({"tag": None, "unit": None, "glyph_status": ptal.UNREAD,
                                 "placement": None,
                                 "how": f"a {u['kind']} symbol no tag names",
-                                "reason": f"a {u['kind']} symbol no tag names: its type is unknown",
+                                "reason": f"a {u['kind']} symbol no tag names{_at(page, u['box'])}: its type is unknown",
                                 "label_at": None, "label_box": None, "label_text": "",
                                 "symbol_at": ((u["box"][0] + u["box"][2]) / 2,
                                               (u["box"][1] + u["box"][3]) / 2),
                                 "symbol_bbox": tuple(u["box"]), "at_arch": None})
     census = layered_census(page, fams, family_of, recs, legend)
-    return {"records": recs, "orphans": orphans, "legend": legend,
-            "untagged": untagged, "unreadable": unreadable, "unlisted": unlisted_layered(page, orphans, named, fams),
+    return {"records": recs, "orphans": unlisted_tags, "legend": legend,
+            "untagged": untagged, "unreadable": unreadable,
+            "unlisted": unlisted_layered(page, unlisted_tags, named, fams),
             "count_refused": census["refused"], "count_numbers": census["numbers"], "census": census["table"]}
 
 
-def doors_counted_by_width(page, named: Sequence[Dict[str, Any]], marks: Sequence[str]) -> List[Tuple[float, float]]:
-    """The centres of the drawn doors a width tag on a door tag layer counts. A symbol drawn round one of them is that
-    door's: listed again as a symbol no tag names, a person sees a door the plan does not draw. An untagged door the
-    same symbol takes in is still counted, from the drawing (lib.plan_plan_tags)."""
+def _at(page, box: Sequence[float]) -> str:
+    """" (at the top left of the sheet)": where a door no tag names is, for the person who has to look."""
     from lib import plan_plan_tags as ppt
 
-    if not _has_word_boxes(page):
-        return []
-    widths = [t for t in ppt.page_tags(page)[0]
-              if t["layer_kind"] == "door" and ppt.width_of(t["text"]) is not None]
-    if not widths:
-        return []
-    found, _why = ppt.drawn_doors(page, widths + [t for t in named if t["text"] in marks], marks)
-    return [o["centre"] for o in found or [] if any(ppt.width_of(t["text"]) is not None for t in o["tags"])]
+    said = ppt.where_words([box], getattr(page, "width", 0), getattr(page, "height", 0))
+    return f" ({said})" if said else ""
+
+
+def _not_widths(page, orphans: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The tags no schedule lists, less those that hold a door's WIDTH on a door tag layer: lib.plan_plan_tags counts or
+    names those, and they are never also a mark left out of the list. Matched by place: a dimension crossing the tag
+    spoils the text read here (32"4")."""
+    from lib import plan_plan_tags as ppt
+
+    if not orphans or not _has_word_boxes(page):
+        return list(orphans)
+    widths = [u for u in ppt.page_tags(page)[0] if u["layer_kind"] == "door" and ppt.width_of(u["text"]) is not None]
+    return [t for t in orphans if not any(abs(u["x"] - t["x"]) <= 2 and abs(u["y"] - t["y"]) <= 2 for u in widths)]
+
+
+def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]],
+                  marks: Sequence[str]) -> List[Dict[str, Any]]:
+    """The symbols no tag names, less the doors that have a line elsewhere: a door a tag takes (a width, or a mark no
+    schedule lists), and a door counted by the width printed at it. A symbol with several doors left is one line for
+    each of them; one no door is read in stays as it is."""
+    from lib import plan_plan_tags as ppt
+
+    doors = [u for u in symbols if u["kind"] == "door"]
+    if not doors or not _has_word_boxes(page):
+        return list(symbols)
+    here = [dict(t, shape=None) for t in ppt.page_tags(page)[0]
+            if t["layer_kind"] == "door" or t["text"] in marks]
+    read = ppt.read_doors(page, here, marks)
+    found = read["found"]
+    if found is None:
+        return list(symbols)
+    out, used = [], set()
+    for u in symbols:
+        inside = [i for i, o in enumerate(found) if _touch(o["box"], u["box"], 1.0) and i not in used] \
+            if u["kind"] == "door" else []
+        if not inside:
+            # a door-sized symbol with no door in it is another door's own ink: its threshold, its track
+            size = max(u["box"][2] - u["box"][0], u["box"][3] - u["box"][1])
+            if u["kind"] != "door" or size < ppt.LEFT_OVER_IN * read["ppi"] \
+                    and not any(_touch(o["box"], u["box"], 1.0) for o in found):
+                out.append(u)
+            continue
+        used |= set(inside)
+        open_ = [i for i in inside if not found[i]["tags"] and found[i]["width_in"] is None
+                 and not found[i].get("elevator")]
+        if len(open_) == 1 and len(inside) == 1:
+            out.append(u)
+        else:
+            out += [{"kind": "door", "box": [round(v, 1) for v in found[i]["box"]]} for i in open_]
+    return out
 
 
 def give_missed_symbols(named: Sequence[Dict[str, Any]], spare: Sequence[Dict[str, Any]], objs, kinds: Dict[str, str],
@@ -2150,7 +2192,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                         f"({', '.join(c_['tag'] for c_ in got['count_refused'])} "
                                         "refused: printed more often than symbols were read); "
                                         "placement not proven. ")
-                                     + "An opening with no tag is not "
+                                     + "An opening with no tag, no door leaf and no swing drawn is not "
                                      f"seen, and no row is placed in an apartment"})
         health += _count_refused_health(got, a_sheet, track)
         floor.update(legend=len(got["legend"]), untagged=got["untagged"],

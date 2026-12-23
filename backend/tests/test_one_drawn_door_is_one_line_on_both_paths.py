@@ -101,11 +101,12 @@ def test_a_mark_with_no_door_beside_it_says_it_may_be_one_counted_by_its_width()
 
     mark = [{"text": "D-5", "x": 10.0, "y": 10.0}]
     said = ppt.tags_with_no_door(mark, True)[0]["detail"]
-    assert said == "D-5 (1): no door drawn beside the mark. It may be one of the doors counted by its width."
-    assert plain.short_reason("Doors & windows", said + " (sheet A-101.00)") == said     # kept whole, not "not confirmed"
+    assert said == "D-5 (1): no door is drawn at this mark. It may be one of the doors counted by its width."
+    assert plain.short_reason("Doors & windows", said + " (sheet A-101.00)") \
+        == said + " (sheet A-101.00)"                                       # kept whole, not "not confirmed"
     alone = ppt.tags_with_no_door(mark)[0]["detail"]
-    assert alone == "D-5 (1): no door drawn beside the mark. Check the plan at the mark."
-    assert plain.short_reason("Doors & windows", alone + " (sheet A-101.00)") == alone
+    assert alone == "D-5 (1): no door is drawn at this mark. Check the plan at the mark."
+    assert plain.short_reason("Doors & windows", alone + " (sheet A-101.00)") == alone + " (sheet A-101.00)"
 
 
 def test_the_mark_line_on_a_plan_that_also_tags_by_width(tmp_path):
@@ -116,7 +117,8 @@ def test_the_mark_line_on_a_plan_that_also_tags_by_width(tmp_path):
     page = plan.read(tmp_path)
     items = ppt.page_items(page, [], set(), [], [])
     assert [i["detail"] for i in items if i["class"] == "tag_no_door"] == [
-        "D-5 (1): no door drawn beside the mark. It may be one of the doors counted by its width."]
+        "D-5 (1): no door is drawn at this mark. It may be one of the doors counted by its width (at the middle of the "
+        "sheet)"]
     assert sum(i["count"] for i in items if i["class"] == "width") == 3
 
 
@@ -153,7 +155,7 @@ def test_drawn_doors_are_each_counted_or_their_symbol_is_named(seed, tmp_path):
     assert got["width"] + got["schedule"] == len(hidden), (seed, got)
     named = [p for i in items if i["class"] == "may_hold" for p in i["places"]]
     loose = [r["symbol_bbox"] for r in records if r["tag"] is None]
-    loose += [p for i in items if i["class"] == "untagged" for p in i["places"]]
+    loose += [p for i in items if i["class"] in ("untagged", "unread_door") for p in i["places"]]
     for i, others in enumerate(hidden):
         here = lambda b: 200 + 400 * i - 120 < (b[0] + b[2]) / 2 < 200 + 400 * i + 180  # noqa: E731
         names, read = sum(map(here, named)), sum(map(here, loose))
@@ -176,4 +178,5 @@ def test_the_symbol_to_check_is_said_whole_in_the_takeoff():
 
     for said in ("A door symbol at this place may hold another door. Check the plan.",
                  "3 door symbols on this sheet may each hold another door. Check the plan."):
-        assert plain.short_reason("Doors & windows", said + " (sheet A-101.00)") == said
+        said += " (sheet A-101.00)"
+        assert plain.short_reason("Doors & windows", said) == said

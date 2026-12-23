@@ -9,6 +9,9 @@ Two things a plan can tag a door or a window with that lib.plan_openings does no
   a MARK      D-3 or W-2 on a set with no readable schedule of that kind. Counted as an unlisted mark, size not
               shown, only when every printed place of it on the sheet is a read tag (the unlisted-mark rule).
 
+Every drawn door is in one place of these lists: counted by its tag, counted by its printed width, asked, or named
+as a door that could not be read. None is left out without a word (`read_doors`).
+
 A count here is a count of TAGS on one plan sheet. It is added to a floor only when the sheet's title says which
 floors it is (once for each, as a typical floor is), and nothing says where a door is.
 Pure of the database.
@@ -132,31 +135,59 @@ def _size_words(n: int, width) -> str:
     return f'pair of {width:g}" doors' if n == 2 else f'{width:g}" doors'
 
 
-def drawn_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
-                missed: Optional[List[Dict[str, Any]]] = None):
-    """(openings, why). The doors drawn on the page, each given the door tag that names it: a printed door mark, or a
-    width tag. `why` is set when they cannot be read (then nothing is said about how many there are)."""
+def _is_table_place(page, x: float, y: float) -> bool:
+    boxes = pts.word_frame(page)[0] or []
+    here = [w for w in boxes if w[1] <= x <= w[3] and w[2] <= y <= w[4]]
+    return bool(here) and pts.table_place(here[0], pts.proven_schedule_regions(page))
+
+
+def read_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
+               other: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    """Everything drawn like a door on the page, each given the door tag that names it: {"found" (the openings, those
+    with "unread" known by their swing or their ink only), "missed" (the tags no drawn door is in reach of), "hold"
+    (the symbols with more ink than their doors explain), "why"}. `other`: the tags of the page that are no door's (a
+    room's, in its own outline). `why` is set when the doors cannot be read."""
+    out: Dict[str, Any] = {"found": None, "missed": [], "hold": [], "why": None, "ppi": None}
     boxes = pts.word_frame(page)[0]
     if boxes is None:
-        return None, "its words and its drawing are in different frames"
+        return dict(out, why="its words and its drawing are in different frames")
     ppi = dl.sheet_scale(boxes)
     if not ppi:
-        return None, "the sheet prints no one scale to measure a door against"
-    found = dl.openings(page, boxes, ppi)
+        return dict(out, why="the sheet prints no one scale to measure a door against")
     # a door is tagged when a mark the schedule DECLARES stands at it, whatever the mark's shape
     named = [{"text": t["text"], "x": t["x"], "y": t["y"]} for t in tags
-             if width_of(t["text"]) is not None or _door_tag(t["text"], door_marks)]
-    # (by its printed text alone only where the text could be nothing else: a bare number is also a room number and a
-    # bare letter a grid line, so those take a door only from a tag symbol)
+             if width_of(t["text"]) is not None or _door_tag(t["text"], door_marks) or t.get("layer_kind") == "door"]
+    found = dl.openings(page, boxes, ppi, [t for t in named if width_of(t["text"]) is not None])
+    found += dl.unread_doors(page, found, ppi)
+    found += dl.panels_elsewhere(page, boxes, found, ppi)
+    alone, hold = ink_left(page, found, ppi)
+    found += alone
+    walls = dl._walls_of(page, ppi)
+    missed = dl.follow_leaders(page, found, dl.claim(found, named, ppi, walls), ppi)
+    # A MARK KNOWN ONLY BY ITS PRINTED TEXT, with no tag outline read round it: it may name a door no tag names (where
+    # the text could be nothing else: a bare number is also a room number and a bare letter a grid line), and is never
+    # said to be a tag with no door. On a plan with tag layers the tags are read off those layers, so such a text is a
+    # room's or a table's.
     worded = sorted(m for m in door_marks if re.search(r"\d", m) and re.search(r"[A-Z]", m))
-    for mark, places in pts.printed_places(page, worded).items() if worded else ():
-        named += [{"text": mark, "x": x, "y": y} for x, y in places
-                  if not any(n["text"] == mark and math.hypot(n["x"] - x, n["y"] - y) < 12 for n in named)]
-    loose = dl.claim(found, named, ppi)
-    _may_be(found, [t for t in loose if width_of(t["text"]) is None], ppi)
+    if worded and not any(t.get("layer_kind") for t in tags) and not popen.is_layered(page):
+        every = [(t["x"], t["y"]) for t in [*named, *other]]
+        extra = [{"text": mark, "x": x, "y": y} for mark, places in pts.printed_places(page, worded).items()
+                 for x, y in places if not any(math.hypot(a - x, b - y) < 12 for a, b in every)
+                 and not _is_table_place(page, x, y)]
+        open_ = [o for o in found if not o["tags"]]
+        if extra and open_:
+            dl.claim(open_, extra, ppi, walls)
+    _may_be(found, [t for t in missed if width_of(t["text"]) is None], ppi)
+    return dict(out, found=found, missed=missed, hold=hold, ppi=ppi)
+
+
+def drawn_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
+                missed: Optional[List[Dict[str, Any]]] = None):
+    """(openings, why): read_doors for a caller that wants the doors alone."""
+    got = read_doors(page, tags, door_marks)
     if missed is not None:
-        missed += loose
-    return found, None
+        missed += got["missed"]
+    return got["found"], got["why"]
 
 
 def _door_tag(text: str, door_marks: Sequence[str]) -> bool:
@@ -171,7 +202,7 @@ def _may_be(found: Sequence[Dict[str, Any]], loose: Sequence[Dict[str, Any]], pp
     taken: set = set()
     for t in loose:
         near = [(dl._opening_dist(o, (t["x"], t["y"])), i) for i, o in enumerate(found)
-                if not o["tags"] and o["width_in"] is None and i not in taken]
+                if not o["tags"] and o["width_in"] is None and i not in taken and not o.get("unread")]
         near = [x for x in near if x[0] <= 2 * dl.TAG_REACH_IN * ppi]
         if near:
             i = min(near)[1]
@@ -182,7 +213,8 @@ def _may_be(found: Sequence[Dict[str, Any]], loose: Sequence[Dict[str, Any]], pp
 def understood(found: Sequence[Dict[str, Any]]) -> bool:
     """At least half of what the reader takes for doors on the sheet is tied to something printed: a door tag, or a
     width that agrees with the drawn leaf. Below that it is reading some other linework as doors."""
-    return 2 * sum(bool(o["tags"]) or o["width_in"] is not None for o in found) >= len(found)
+    read = [o for o in found if not o.get("unread")]
+    return 2 * sum(bool(o["tags"]) or o["width_in"] is not None for o in read) >= len(read)
 
 
 #: the leaf widths doors are made in, inches
@@ -193,6 +225,30 @@ PROOF_DOORS = 3
 
 def _places(found: Sequence[Dict[str, Any]]) -> List[List[float]]:
     return [[round(v, 1) for v in o["box"]] for o in found]
+
+
+def where_words(places: Sequence[Sequence[float]], width: float, height: float) -> str:
+    """Where on the sheet, in words: "2 at the top left, 1 at the middle"."""
+    if not places or not width or not height:
+        return ""
+    by: Dict[Tuple[int, int], int] = defaultdict(int)
+    for p in places:
+        x, y = ((p[0] + p[2]) / 2, (p[1] + p[3]) / 2) if len(p) == 4 else (p[0], p[1])
+        by[(min(2, max(0, int(3 * y / height))), min(2, max(0, int(3 * x / width))))] += 1
+    name = {(r, c): " ".join(w for w in (("top", "middle", "bottom")[r], ("left", "", "right")[c]) if w)
+            for r in range(3) for c in range(3)}
+    one = len(places) == 1
+    return ", ".join(("" if one else f"{k} ") + f"at the {name[at]}" for at, k in sorted(by.items())) + " of the sheet"
+
+
+def with_places(items: Sequence[Dict[str, Any]], page) -> List[Dict[str, Any]]:
+    """Each line that sends a person to the plan says where on the sheet to look."""
+    out = []
+    for it in items:
+        said = where_words(it.get("places") or [], page.width, page.height) \
+            if not it.get("counted") and it.get("class") != "elevator" and it.get("subject") != "(all)" else ""
+        out.append(dict(it, detail=f"{it['detail'].rstrip('.')} ({said})") if said else it)
+    return out
 
 
 def _from_drawing(o: Dict[str, Any], proven: Sequence[Tuple[float, float]]):
@@ -210,6 +266,8 @@ def _from_drawing(o: Dict[str, Any], proven: Sequence[Tuple[float, float]]):
 def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The doors no tag names: a count for each settled width; one question for each width the drawing alone gives;
     the elevator doors, as elevator doors; and everything else that may be a door, named with its place."""
+    unread = [o for o in found if o.get("unread") and not o.get("elsewhere") and not o["tags"]]
+    found = [o for o in found if not o.get("unread") or o.get("elsewhere")]
     printed = [(o["drawn_in"], o["width_in"]) for o in found if o["width_in"] is not None]
     proven = len(printed) >= PROOF_DOORS
     by: Dict[Tuple[int, float], List[Dict[str, Any]]] = defaultdict(list)
@@ -258,47 +316,126 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         head = f"{n} doors have no tag and are not in this count" if n > 1 else "1 door has no tag and is not in this count"
         out.append(dict(base, subject="width not read", count=n, counted=False, places=_places(asked),
                         detail=head + ": " + "; ".join(f"{k} ({v})" for k, v in sorted(why.items()))))
+    for swing in (True, False):
+        here = [o for o in unread if bool(o.get("arcs")) == swing]
+        if here:
+            n = len(here)
+            what = ("a door swing is drawn and the door could not be read" if swing else
+                    "it is drawn on the door layer in a way that could not be read")
+            head = (f"{n} doors have no tag and are not in this count" if n > 1 else
+                    "1 door has no tag and is not in this count") if swing else \
+                   (f"{n} drawings on the door layer have no tag and are not in this count" if n > 1 else
+                    "1 drawing on the door layer has no tag and is not in this count")
+            out.append(dict(base, subject="not read" if swing else "drawn on the door layer", count=n, counted=False,
+                            places=_places(here), detail=f"{head}: {what}", **{"class": "unread_door"}))
     return out
 
 
 def _no_door_words(text: str, n: int, by_width: bool) -> str:
     """What the line says of a tag no drawn door is in reach of. A MARK on a sheet that also tags doors by width may be
     one of those doors, counted a second time: the line says so, and a mark with no width tags says where to look."""
-    if width_of(text) is not None:
-        return f"{n} tag(s) reading {text} have no door drawn beside them that could be read"
     one = n == 1
-    head = f"{text} ({n}): no door drawn beside the {'mark' if one else 'marks'}. "
+    if width_of(text) is not None:
+        return (f"{text} ({n}): no door is drawn at {'this width' if one else 'these widths'}, so "
+                f"{'it is' if one else 'they are'} not in the count. Check the plan there.")
+    head = f"{text} ({n}): no door is drawn at {'this mark' if one else 'these marks'}. "
     if not by_width:
         return head + f"Check the plan at the {'mark' if one else 'marks'}."
     return head + ("It may be one of the doors counted by its width." if one
                    else "They may be among the doors counted by their width.")
 
 
+def _by_text(tags: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[Dict[str, Any]]]]:
+    by: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for t in tags:
+        by[t["text"]].append(t)
+    return sorted(by.items())
+
+
 def tags_with_no_door(missed: Sequence[Dict[str, Any]], by_width: bool = False) -> List[Dict[str, Any]]:
     """The door tags no drawn opening is in reach of. `by_width`: the sheet also counts doors by width tags."""
-    by: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for t in missed:
-        by[t["text"]].append(t)
     return [{"subject": text, "class": "tag_no_door", "kind_of": "door", "count": len(ts), "counted": False,
              "mark": None, "places": [[round(t["x"], 1), round(t["y"], 1)] for t in ts],
              "detail": _no_door_words(text, len(ts), by_width)}
-            for text, ts in sorted(by.items())]
+            for text, ts in _by_text(missed)]
+
+
+def tags_of_unread_doors(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The door tags whose door is drawn and could not be read: they are counted by the tag, and the line says so."""
+    out = []
+    for text, ts in _by_text([t for o in found if o.get("unread") for t in o["tags"][:1]]):
+        n = len(ts)
+        what = "this width" if width_of(text) is not None else "this mark"
+        many = "these widths" if width_of(text) is not None else "these marks"
+        out.append({"subject": text, "class": "tag_unread_door", "kind_of": "door", "count": n, "counted": False,
+                    "mark": None, "places": [[round(t["x"], 1), round(t["y"], 1)] for t in ts],
+                    "detail": (f"{text} (1): the door drawn at {what} could not be read; it is counted by its tag."
+                               if n == 1 else
+                               f"{text} ({n}): the doors drawn at {many} could not be read; they are counted by their "
+                               f"tags.")})
+    return out
+
+
+def _is_drawn(o: Dict[str, Any], width: float) -> bool:
+    """The opening is drawn as wide as its tag says: its leaf, its wall gap, or its leaves together."""
+    if o.get("unread") and not o.get("arcs") or o.get("kind") or o["sliding"]:
+        return True                                     # nothing measured to hold against the tag
+    said = [o["drawn_in"], o["n"] * o["drawn_in"]]
+    return any(abs(v - width) <= dl.WIDTH_TOL_IN for v in said) \
+        or any(abs(v - width) <= dl.AGREE_IN for g in o["gaps"] for v in (g, o["n"] * g))
+
+
+def widths_that_differ(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A width tag and its own drawn leaf that do not agree: both are said. The door is counted once, by its tag."""
+    by: Dict[Tuple[str, int], List[Dict[str, Any]]] = defaultdict(list)
+    for o in found:
+        v = width_of(o["tags"][0]["text"]) if o["tags"] else None
+        if v is not None and not _is_drawn(o, v):
+            by[(o["tags"][0]["text"], round(o["drawn_in"]))].append(o)
+    out = []
+    for (text, drawn), os_ in sorted(by.items()):
+        n = len(os_)
+        out.append({"subject": text, "class": "width_differs", "kind_of": "door", "count": n, "counted": False,
+                    "mark": None, "places": _places(os_), "plan_width": drawn,
+                    "detail": f'{text} ({n}): the tag says {text} and the door is drawn {drawn}" wide. '
+                              f"{'It is counted once' if n == 1 else 'Each is counted once'}, by the tag. "
+                              f"Check which width is right."})
+    return out
 
 
 def settle_pairs(found: Sequence[Dict[str, Any]], text_width: float, places: Sequence[Tuple[float, float]]):
-    """{1: single doors, 2: pair doors} when every tag of this width has its own drawn leaf of that width, else None."""
-    mine = []
+    """{1: single doors, 2: pair doors} when every tag of this width has its own drawn leaf of that width, and "sliding"
+    ({panels tagged: doors}) when some are sliding doors; else None."""
+    mine: List[Tuple[Any, int]] = []
+    seen = 0
     for o in found:
         here = [t for t in o["tags"] if width_of(t["text"]) == text_width
                 and any(math.hypot(t["x"] - x, t["y"] - y) < 1 for x, y in places)]
         if not here:
             continue
-        if len(here) != o["n"] or abs(o["drawn_in"] - text_width) > dl.WIDTH_TOL_IN:
+        seen += len(here)
+        if o["sliding"] and not o.get("kind"):
+            mine.append(("sliding", len(here)))
+            continue
+        if o.get("kind") == "end to end" or o.get("unread") and not o.get("arcs"):
             return None
-        mine.append((o, len(here)))
-    if sum(k for _o, k in mine) != len(places):
+        if o["n"] == 2 and o.get("kind") is None and len(here) == 1:
+            # one tag at a pair says the leaves' width, or the whole doorway's
+            if abs(o["drawn_in"] - text_width) <= dl.WIDTH_TOL_IN:
+                mine.append((2, 1))
+            elif abs(2 * o["drawn_in"] - text_width) <= 2 * dl.WIDTH_TOL_IN:
+                mine.append((1, 1))
+            else:
+                return None
+            continue
+        mine.append((len(here), 1))
+    if seen != len(places):
         return None
-    return {k: sum(1 for _o, n in mine if n == k) for k in (1, 2)}
+    out: Dict[Any, Any] = {k: sum(1 for kind, _n in mine if kind == k) for k in (1, 2)}
+    slid = [n for kind, n in mine if kind == "sliding"]
+    if slid:
+        out["sliding"] = {n: slid.count(n) for n in sorted(set(slid))}
+    return out
 
 
 # ── the schedule against the plan ─────────────────────────────────────────
@@ -384,24 +521,32 @@ def disagreements(items: Sequence[Dict[str, Any]], track: str) -> List[Dict[str,
     return out
 
 
-def listed_already(found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, Any]]) -> set:
+def listed_already(found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, Any]],
+                   missed: Sequence[Dict[str, Any]] = ()) -> set:
     """The places in `found` of the doors with no tag that the layer path already lists, by a tag or as a symbol no
     tag names: none of them is listed again. One symbol lists one door: a symbol drawn round a tagged door is that
-    door's, so the untagged door whose frame touches it is not listed by it."""
-    def touching(r):
-        return [i for i, o in enumerate(found) if popen._touch(o["box"], r["symbol_bbox"], 1.0)]
+    door's, so the untagged door drawn against it is not listed by it. A tag of `missed` that has a wall between it and
+    the only door near it lists no door: that door is counted by its own width."""
+    def middle(b):
+        return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
 
     have = [r for r in records if r.get("symbol_bbox")]
     taken: set = set()
     for r in sorted(have, key=lambda r: not r.get("tag")):        # the named symbols first
-        here = touching(r)
-        if not r.get("tag") and any(found[i]["tags"] for i in here):
-            continue
+        at = r.get("label_at")
+        if r.get("tag") and at and any(t["text"] == r["tag"] and math.hypot(t["x"] - at[0], t["y"] - at[1]) < 3
+                                       for t in [t for o in found for t in o["tags"]]
+                                       + [t for t in missed if t.get("behind_wall")]):
+            continue                                              # its door is known, and has the tag; or it has none
         b = r["symbol_bbox"]
-        free = sorted((math.dist(found[i]["centre"], ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)), i)
-                      for i in here if i not in taken)
-        if free:
-            taken.add(free[0][1])
+        free = sorted((math.dist(middle(o["box"]), middle(b)), i) for i, o in enumerate(found)
+                      if i not in taken and popen._touch(o["box"], b, 1.0))
+        if not free:
+            continue
+        own = free[0][0] <= 3.0 and not found[free[0][1]]["tags"]                       # drawn round this door alone
+        if not own and not r.get("tag") and any(found[i]["tags"] for _d, i in free):
+            continue
+        taken.add(free[0][1])
     return {i for i in taken if not found[i]["tags"]}
 
 
@@ -409,6 +554,8 @@ def listed_already(found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, 
 LEFT_OVER_IN = 14.0
 #: how far off a door's own leaf, swing or closed position its ink may be drawn (frames, stops, a doubled arc)
 OWN_INK_IN = 5.0
+#: a sliding door's track or pocket is drawn this near its leaf; the lines of one door stand this near each other
+BESIDE_IN, APART_IN = 6.0, 4.0
 #: the thickest wall a door's threshold is drawn across
 WALL_IN = 16.0
 
@@ -441,7 +588,15 @@ def _own_ink(ink: Tuple[float, float, float, float], o: Dict[str, Any], ppi: flo
     """`p` is ink of this door: its leaf, the swing round a hinge, the closed position of a leaf, or between hinges."""
     near = OWN_INK_IN * ppi
     p = ink[:2]
-    if o.get("sliding") or o.get("elevator"):
+    for lf in o.get("strips") or []:
+        if dl._seg_dist(p, lf["a"], lf["b"]) <= near:
+            return True
+    for hinge, r, ends in o.get("arcs") or []:
+        off = math.dist(p, hinge)
+        if abs(off - r) <= near and min(math.dist(p, e) for e in ends) <= 1.5 * r \
+                or any(dl._seg_dist(p, hinge, e) <= near for e in ends):
+            return True
+    if o.get("sliding") or o.get("elevator") or o.get("kind"):
         x0, y0, x1, y1 = o["box"]
         return x0 - 2 * near <= p[0] <= x1 + 2 * near and y0 - 2 * near <= p[1] <= y1 + 2 * near
     for lf in o["leaves"]:
@@ -490,34 +645,62 @@ def _longest_piece(points: Sequence[Sequence[float]], link: float = 3.0) -> floa
     return longest
 
 
-def may_hold_another(page, found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, Any]],
-                     ppi: float) -> List[List[float]]:
-    """A DOOR SYMBOL IS EXPLAINED ONLY WHEN ALL OF ITS DOOR-LIKE INK IS. The symbols of the door layers in which, once
-    every read door's own ink is taken out, a door-sized piece is left: it may be a door the reader does not know, and
-    the symbol's one line would hide it. A symbol with no read door that is already listed as a symbol no tag names is
-    named by that line."""
+def ink_left(page, found: Sequence[Dict[str, Any]], ppi: float
+             ) -> Tuple[List[Dict[str, Any]], List[List[float]]]:
+    """A DOOR SYMBOL IS EXPLAINED ONLY WHEN ALL OF ITS DOOR-LIKE INK IS. Of the symbols on the page's door layers, once
+    every door's own ink is taken out: (those with no door in them, each as an opening known by its ink only; the
+    places of those with a door and a door-sized piece more: it may be a door the reader does not know)."""
+    names = set(dl.door_layers(page))
     draws = [d for d in page.drawings
-             if popen._symbol_kind(d.get("layer")) == "door" and not popen.is_removal_layer(d.get("layer"))]
+             if (popen._symbol_kind(d.get("layer")) == "door" or (d.get("layer") or "") in names)
+             and not popen.is_removal_layer(d.get("layer")) and dl._seen(d.get("colour"))]
     inks = [(d["rect"], _ink_points(d)) for d in draws]
     inks = [(r, ps) for r, ps in inks if ps]
     boxes = [(min(q[0] for q in ps), min(q[1] for q in ps), max(q[0] for q in ps), max(q[1] for q in ps))
              for _r, ps in inks]
-    out = []
+    alone: List[List[float]] = []
+    hold: List[List[float]] = []
+
+    def beside(ps) -> bool:
+        """Straight ink that runs along a read door's leaf, right beside it: its track, its pocket. Or its threshold."""
+        for o in found:
+            if any(all(dl._seg_dist(p[:2], lf["a"], lf["b"]) <= OWN_INK_IN * ppi for p in ps) for lf in o.get("strips") or []):
+                return True
+            for lf in o["leaves"]:
+                ux, uy = ((lf["b"][k] - lf["a"][k]) / lf["len"] for k in (0, 1))
+                if all(abs(p[2] * uy - p[3] * ux) <= 0.05
+                       and abs((p[1] - lf["a"][1]) * ux - (p[0] - lf["a"][0]) * uy) <= BESIDE_IN * ppi for p in ps) \
+                        and min(dl._seg_dist(p[:2], lf["a"], lf["b"]) for p in ps) <= BESIDE_IN * ppi:
+                    return True
+        return False
     for c in popen._clusters(boxes, popen.DOOR_LINK_PT):
         here = [o for o in found if popen._touch(o["box"], c, 1.0)]
-        if not here and any(not r.get("tag") and r.get("symbol_bbox") and popen._touch(r["symbol_bbox"], c, 0.5)
-                            for r in records):
-            continue
         left = [p for b, (_r, ps) in zip(boxes, inks) if popen._touch(b, c, 0.0) for p in ps
                 if not any(_own_ink(p, o, ppi) for o in here)]
-        if _longest_piece(left) >= LEFT_OVER_IN * ppi:
-            out.append([round(v, 1) for v in c])
-    return out
+        if _longest_piece(left) < LEFT_OVER_IN * ppi:
+            continue
+        if here:
+            hold.append([round(v, 1) for v in c])
+        elif not beside(left):
+            alone.append(list(c))
+    # the lines of one door drawn apart from each other (a track, a panel, its place overhead) are one door
+    out: List[Dict[str, Any]] = []
+    for c in popen._clusters([tuple(c) for c in alone], APART_IN * ppi):
+        a, b = (c[0], (c[1] + c[3]) / 2), (c[2], (c[1] + c[3]) / 2)
+        if c[3] - c[1] > c[2] - c[0]:
+            a, b = ((c[0] + c[2]) / 2, c[1]), ((c[0] + c[2]) / 2, c[3])
+        o = dl._opening([{"a": a, "b": b, "len": max(math.dist(a, b), 1.0), "hinge": None}], ppi)
+        o.update(unread=True, why="drawn on the door layer in a way that could not be read", gaps=[], on_layer=True,
+                 tags=[], doorways=[], box=tuple(c))
+        out.append(o)
+    return out, hold
 
 
 def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
-               door_marks: Sequence[str] = (), records: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
-    """[{"subject", "class": "width" | "mark" | "untagged", "count", "counted", "detail", ...}] for one plan page."""
+               door_marks: Sequence[str] = (), records: Sequence[Dict[str, Any]] = (),
+               shapes: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """[{"subject", "class": "width" | "mark" | "untagged", "count", "counted", "detail", ...}] for one plan page.
+    `shapes`: {mark: the outline its real tags are drawn in}; the same letters in another outline are a room's."""
     tags, layered = page_tags(page)
     widths: Dict[float, List[Tuple[float, float]]] = defaultdict(list)
     printed_as: Dict[float, str] = {}
@@ -539,15 +722,27 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     out: List[Dict[str, Any]] = []
     # THE DRAWN DOORS: to count what no tag names, and to say whether two width tags side by side are two doors or
     # one pair
-    found, unread = None, None
-    missed: List[Dict[str, Any]] = []
     doubles = _double_rows(rows)
     # only a tag that is counted as a door may take a drawn door: a printed length that is a dimension may not,
     # or the door beside it would be in neither list
     named = [{"text": printed_as[v], "x": x, "y": y} for v, places in widths.items() for x, y in places]
-    named += [t for t in tags if _door_tag(t["text"], door_marks)
-              and (t.get("shape") != "diamond" or t["text"] in door_marks)]
-    found, unread = drawn_doors(page, named, door_marks, missed)
+    legend = [t for t in popen.read_tags(page) if t["legend"]] if layered else []
+    other = {t for t, sh in (shapes or {}).items() if sh}
+    named += [t for t in tags if width_of(t["text"]) is None
+              and (_door_tag(t["text"], door_marks) or t.get("layer_kind") == "door")
+              and (t.get("shape") != "diamond" or t["text"] in door_marks)
+              and not (t["text"] in other and t.get("shape") and t["shape"] != shapes[t["text"]])
+              and not any(math.hypot(t["x"] - g["x"], t["y"] - g["y"]) < 3 for g in legend)]
+    mine = {(t["x"], t["y"]) for t in named}
+    doors = read_doors(page, named, door_marks, [t for t in tags if (t["x"], t["y"]) not in mine])
+    found, unread, missed = doors["found"], doors["why"], doors["missed"]
+    if found is not None:
+        # A WIDTH WITH NO DOOR AT IT is not a door: it is named, and is not in the count
+        gone = {(t["text"], t["x"], t["y"]) for t in missed}
+        for v in list(widths):
+            widths[v] = [(x, y) for x, y in widths[v] if (printed_as[v], x, y) not in gone]
+            if not widths[v]:
+                del widths[v]
     stated = sorted({r["width_in"] for r in rows if r.get("width_in")})
     words = (pts.word_frame(page)[0] or []) if found is not None else []
 
@@ -568,23 +763,46 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
         return not names or any(str(w[0]).upper().strip("().,:") in names for w in words)
 
     def closets(v: float) -> str:
-        """A single door drawn at a closet the schedule calls a double door."""
+        """A single door drawn at a closet the schedule calls a double door: the door nearest the closet's label, on
+        the label's side of every wall."""
         said = []
+        if not (doubles and found):
+            return ""
+        ppi = doors["ppi"]
+        walls = dl._walls_of(page, ppi)
         for r in doubles:
-            for o in found or []:
-                if o["n"] != 1 or not any(width_of(t["text"]) == v for t in o["tags"]):
-                    continue
-                for name in sorted(_closet_names(r)):
-                    if any(w[0].upper() == name and _near(o, w, LABEL_IN * dl.sheet_scale(words)) for w in words):
+            for name in sorted(_closet_names(r)):
+                for w in words:
+                    if w[0].upper() != name:
+                        continue
+                    at = ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)
+                    near = sorted((dl._opening_dist(o, at), i) for i, o in enumerate(found)
+                                  if not o.get("unread") and _near(o, w, LABEL_IN * ppi)
+                                  and not dl.wall_between(at, o, walls))
+                    o = found[near[0][1]] if near else None
+                    if o and o["n"] == 1 and any(width_of(t["text"]) == v for t in o["tags"]):
                         said.append(f". Schedule and plan disagree: {_on(r.get('sheet'))} calls {name} closets "
                                     f"double doors, this sheet draws a single {v:g}\" door at {name}. Counted as drawn")
         return "".join(dict.fromkeys(said))
+
+    def sliding(v: float, slid: Dict[int, int]) -> None:
+        """A SLIDING DOOR is its own kind: never a closet's double door, and no schedule row says it is this one."""
+        for panels, k in slid.items():
+            name = f'sliding door, two {v:g}" panels' if panels == 2 else f'sliding door, tagged {v:g}"'
+            out.append({"subject": name, "class": "sliding", "kind_of": "door", "width_in": v, "count": k,
+                        "counted": True, "mark": None,
+                        "detail": "two panels that slide past each other are drawn at the tag: one sliding door. "
+                                  "Which schedule row it is is not said"})
     for v, places in sorted(widths.items()):
         link = link_width(v, rows)
+        # two tags side by side are doubtful only where the drawing does not say
         pairs = _paired(places)
-        settled = settle_pairs(found, v, places) if found is not None and (pairs or doubles) else None
+        special = any(o["n"] == 2 or o["sliding"] for o in found or [] for t in o["tags"] if width_of(t["text"]) == v)
+        settled = settle_pairs(found, v, places) if found is not None and (pairs or doubles or special) else None
         if settled is not None:
-            for n, k in sorted(settled.items()):
+            sliding(v, settled.get("sliding") or {})
+            for n in (1, 2):
+                k = settled[n]
                 if k:
                     mark, said = link["mark"], link["words"] + against_schedule(v) + closets(v)
                     if n == 2:      # a drawn pair is the type whose own row says it is a double door
@@ -597,9 +815,9 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                                 "count": k, "counted": True, "mark": mark,
                                 "detail": f"settled by the door drawn at each tag; {said}"})
             continue
-        counted = not pairs
+        counted = not pairs and not special
         detail = link["words"] + against_schedule(v) + closets(v)
-        if pairs:
+        if not counted:
             detail = (f"{len(places)} tags read {printed_as[v]} and {pairs} of them stand side by side: whether two "
                       f"such tags are one door or two is not shown; {detail}")
         out.append({"subject": printed_as[v], "class": "width", "kind_of": "door", "width_in": v,
@@ -617,15 +835,18 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
             out.append({"subject": mark, "class": "mark", "kind_of": got[0]["kind"], "count": len(got),
                         "counted": why is None, "mark": None,
                         "detail": why or f"no {got[0]['kind']} schedule was read: size not shown"})
-    there = listed_already(found, records) if found is not None and records else set()
+    there = listed_already(found, records, missed) if found is not None and records else set()
     unlisted = [o for i, o in enumerate(found or []) if i not in there]
     if found is not None and not understood(found):
+        loose = [o for o in unlisted if not o["tags"] and not o.get("unread")]
+        said = where_words(_places(loose), page.width, page.height)
         out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
-                    "mark": None, "places": _places([o for o in unlisted if not o["tags"]]),
+                    "mark": None, "places": _places(loose),
                     "detail": "doors with no tag were not counted here: most of what is drawn like a door has "
-                              "neither a tag nor a printed width that agrees"})
+                              "neither a tag nor a printed width that agrees"
+                              + (f" ({len(loose)} drawn, {said})" if loose else "")})
     elif found is not None:
-        drawn = untagged_items(unlisted) + tags_with_no_door(missed, bool(widths))
+        drawn = untagged_items(unlisted)
         if any(found[i].get("elevator") for i in there):      # the layer path lists those: no count of them here
             drawn = [it for it in drawn if it["class"] != "elevator"]
         out += drawn
@@ -633,22 +854,27 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
         out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
                     "mark": None, "detail": f"doors with no tag were not counted here: {unread}"})
     if found is not None:
+        if not understood(found):           # the doors known by a swing alone are named on every sheet
+            out += [it for it in untagged_items([o for o in unlisted if o.get("unread")])]
+        out += tags_with_no_door(missed, bool(widths)) + tags_of_unread_doors(found) + widths_that_differ(found)
         out += _marked_widths(found, rows)
-        out += _symbols_to_check(page, found, records)
-    return out
+        out += _symbols_to_check(doors["hold"])
+    return with_places(out, page)
 
 
-def _symbols_to_check(page, found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, Any]]):
-    """One item for a sheet's door symbols whose ink the read doors do not explain (may_hold_another)."""
-    if not understood(found) or not dl.door_layers(page):
-        return []
-    places = may_hold_another(page, found, records, dl.sheet_scale(pts.word_frame(page)[0]))
+def _symbols_to_check(places: Sequence[Sequence[float]]) -> List[Dict[str, Any]]:
+    """One item for a sheet's door symbols whose ink the doors read in them do not explain (ink_left)."""
     if not places:
         return []
     said = ("A door symbol at this place may hold another door. Check the plan." if len(places) == 1 else
             f"{len(places)} door symbols on this sheet may each hold another door. Check the plan.")
     return [{"subject": "may hold another door", "class": "may_hold", "kind_of": "door", "count": len(places),
-             "counted": False, "mark": None, "places": places, "detail": said}]
+             "counted": False, "mark": None, "places": list(places), "detail": said}]
+
+
+#: true of every plan, and said once a set: what no reader of leaves and swings can see
+NO_LEAF_NOTE = ("An opening with no tag, no door leaf and no swing drawn (a garage door, a pocket door, a cased opening) "
+                "is not counted or named")
 
 
 def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
@@ -666,9 +892,10 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
     door_marks = sorted({t for f in doors_ if f.get("widths")
                          for t in list(f.get("tags") or []) + [u[0] for u in f.get("unproven") or []]
                          if _MARK.match(t)})
+    drawn_in = {t: sh for f in doors_ for t, sh in (f.get("shapes") or {}).items()}
     out: List[Dict[str, Any]] = []
     differ: List[Dict[str, Any]] = []
-    looked = False                      # whether any sheet could be read for doors with no tag
+    looked: List[Tuple[str, Dict[str, Any]]] = []       # the sheets read for doors with no tag
     listed_tags = {n: f for n, f in families.items() if f.get("kind") == "door" and f.get("tags")}
     seen: set = set()
     for f in floors or []:
@@ -680,11 +907,11 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
         try:
             page = open_page(p)
             records: List[Dict[str, Any]] = []
-            if listed_tags and page_tags(page)[1]:
+            if listed_tags and popen.is_layered(page):      # what the layer path stores for this sheet
                 got = popen.floor_records(page, families, None, "")["records"]
                 records = [r for n in listed_tags for r in got.get(n) or []]
-            items = page_items(page, rows, listed, declared, records)
-            looked = True
+            items = page_items(page, rows, listed, declared, records, drawn_in)
+            looked.append((sheet, p))
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("plan tags on %s not counted: %r", sheet, e)
             out.append({"kind": KIND, "sheet": sheet, "subject": "(all)", "track": track, "class": "unread",
@@ -699,6 +926,11 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
                 out.append(dict(it, kind=KIND, sheet=sheet, track=track, floor=str(p.get("sheet_title") or ""),
                             levels=levels))
     out += disagreements(differ, track)
+    if looked:
+        names = ", ".join(sheet for sheet, _p in looked)
+        out.append({"kind": KIND, "sheet": names, "track": track, "subject": "(all)", "class": "not_seen",
+                    "kind_of": "door", "count": 0, "counted": False, "mark": None, "floor": "", "levels": [],
+                    "detail": NO_LEAF_NOTE})
     if seen and not looked:                 # silence is an undercount nobody sees
         if not any(f.get("kind") == "door" for f in families.values()):
             why = "no door schedule was read"

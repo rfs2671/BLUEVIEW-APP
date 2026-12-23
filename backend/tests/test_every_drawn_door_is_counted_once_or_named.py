@@ -1,0 +1,287 @@
+"""Every drawn door is counted once, or named once with its sheet, its place and a true reason: on a PDF with no
+layers, on one with a door layer only, and on one with door tag layers. Each test reads the "What to order" page, not a
+step on the way to it. Synthetic drawings only.
+Run alone: python -m pytest tests/test_every_drawn_door_is_counted_once_or_named.py"""
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fitz")
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+from door_sheet import MODES, Read, Sheet, schedule  # noqa: E402
+
+D1 = {"D1": "3'-0\"", "D2": "2'-6\""}
+
+
+def _others(s, n=3, y=1300):
+    """Ordinary doors with a printed width, so that the sheet is one the reader knows its way in."""
+    for k in range(n):
+        s.cell(300 + 300 * k, y).door(28, text='28"')
+    return n
+
+
+def _read(s, tmp_path, *schedules):
+    return Read(s.read(tmp_path), schedules)
+
+
+# ── 1. two single doors in one wall are never a pair ──────────────────────
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("hands", [(1, 1), (-1, -1), (1, -1), (-1, 1)])
+@pytest.mark.parametrize("post", [4, 36])
+def test_two_doors_in_one_wall_are_two_doors(mode, hands, post, tmp_path):
+    s = Sheet(mode)
+    s.cell(500, 500)
+    s.wall(-30, 0)
+    s.wall(36, 36 + post)
+    s.wall(72 + post, 102 + post)
+    s.door(36, '36"', hand=hands[0], walls=False)
+    s.door(36, '36"', hand=hands[1], x=36 + post, walls=False)
+    _others(s)
+    got = _read(s, tmp_path)
+    assert got.order == {'Doors with no tag, by width 36" doors': 2, 'Doors with no tag, by width 28" doors': 3}, got.left
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_two_doors_either_side_of_a_partition_are_two_doors(mode, tmp_path):
+    s = Sheet(mode)
+    s.cell(500, 500)
+    s.wall(-30, 0)
+    s.wall(36, 41)
+    s.wall(36, 41, 0, 90)                                   # the partition runs off the wall between the two rooms
+    s.wall(77, 107)
+    s.door(36, '36"', hand=1, walls=False)
+    s.door(36, '36"', hand=-1, x=41, walls=False)
+    _others(s)
+    assert _read(s, tmp_path).order['Doors with no tag, by width 36" doors'] == 2
+
+
+# ── 2. a mark never reaches through a wall for a door that prints its own width ──
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_mark_leaves_the_door_behind_the_wall_to_its_printed_width(mode, tmp_path):
+    s = Sheet(mode)
+    s.cell(500, 500).door(36, '36"')
+    s.wall(-30, 90, 38, 43)                                 # the next room begins here
+    s.oval(20, 58, "D1")                                    # its mark, with no door drawn at it
+    s.cell(1100, 500).door(36, tag="D1")
+    _others(s)
+    got = _read(s, tmp_path, schedule(D1))
+    assert got.order['Doors with no tag, by width 36" doors'] == 1, (got.order, got.left)
+
+
+# ── 3. sliding doors ──────────────────────────────────────────────────────
+
+def test_two_panels_that_overlap_are_one_sliding_door(tmp_path):
+    s = Sheet("ncs")
+    s.cell(500, 500).sliding(36, tags=('36"', '36"'))
+    s.cell(1100, 500).door(36, tag='36"')
+    closet = schedule({"1": "3'-0\"", "7": ""}, **{"7": "BEDROOM CLOSET DOUBLE DOOR"})
+    got = _read(s, tmp_path, closet)
+    assert got.order == {'Sliding door, two 36" panels': 1, 'Door tags by width 36" doors': 1}, got.left
+    assert not any("7" in str(i.get("mark")) for i in got.items)
+
+
+# ── 4. a tag that is a width is never also a mark nothing lists ───────────
+
+def test_a_width_tag_is_one_line(tmp_path):
+    s = Sheet("ncs")
+    s.cell(500, 500).door(36, tag='36"')
+    s.cell(1100, 500).door(36, tag="D1")
+    got = _read(s, tmp_path, schedule(D1))
+    assert got.order == {"D1 door": 1, 'Door tags by width 36" doors': 1}, got.left
+    assert not any("not in the" in line and '36"' in line for line in got.left)
+
+
+# ── 5. no silent door ─────────────────────────────────────────────────────
+
+def _silent(s, kind):
+    if kind == "line and swing":
+        s.line_door(32)
+    elif kind == "pair of lines":
+        s.walls(60)
+        for x, a in ((0, 0), (60, 180)):
+            s.line((x, 0), (x, 30))
+            s.arc((x, 0), 30, a, 90)
+    elif kind == "gate":                                    # hung on a post, in no wall
+        s.line((0, 0), (0, 36), "other")
+        s.arc((0, 0), 36, 0, 90, "other")
+    else:                                                   # drawn on a layer no door is looked for on
+        s.walls(32)
+        s.leaf((0, 0), 90, 32, -1, "other")
+        s.arc((0, 0), 32, 0, 90, "other")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", ["line and swing", "pair of lines", "gate", "another layer"])
+def test_a_swing_no_leaf_explains_is_a_door_named(mode, kind, tmp_path):
+    s = Sheet(mode)
+    if mode:
+        s.layers["other"] = s.doc.add_ocg("A-MISC")
+    for k in range(2):
+        _silent(s.cell(500 + 600 * k, 500), kind)
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert got.confirmed + got.named == n + 2 and got.confirmed >= n, (got.order, got.left)
+    if got.named:
+        (line,) = [x for x in got.left if "no tag and" in x]    # one line for the sheet, with where to look
+        assert "sheet A-101.00" in line and "of the sheet" in line, line
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_doors_no_tag_names_are_said_with_their_number_and_place(mode, tmp_path):
+    s = Sheet(mode)
+    for k in range(4):
+        s.cell(300 + 400 * k, 500).door(36, tag="D1")
+    for k in range(2):
+        s.cell(300 + 400 * k, 900).door(36)
+    got = _read(s, tmp_path, schedule(D1))
+    assert got.confirmed + got.at_least == 4 and got.named == 2, (got.order, got.left)
+    assert not any("could not be read" in x for x in got.left), got.left
+
+
+def test_a_second_door_in_a_tagged_symbol_is_named(tmp_path):
+    s = Sheet("ncs")
+    s.cell(500, 500)
+    s.wall(-30, 0)
+    s.wall(72, 102)
+    s.door(36, tag="D1", walls=False)
+    s.line((36, 0), (36, 36))                               # touching it, a door drawn as one line
+    s.arc((36, 0), 36, 0, 90)
+    s.cell(1100, 500).door(36, tag="D1")
+    got = _read(s, tmp_path, schedule(D1))
+    assert got.confirmed + got.at_least == 2 and got.named == 1, (got.order, got.left)
+
+
+def test_sliding_panels_off_the_door_layer_are_asked(tmp_path):
+    s = Sheet("doors")
+    s.layers["other"] = s.doc.add_ocg("A-MISC")
+    s.cell(500, 500).sliding(36, 1.0, text='36"', layer="other")
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_sheet_note_says_what_is_not_looked_for(mode, tmp_path):
+    s = Sheet(mode)
+    s.cell(500, 500).walls(108)                             # a garage opening
+    _others(s)
+    got = _read(s, tmp_path, schedule(D1))
+    said = [x for x in got.left if x.startswith("An opening with no tag")]
+    assert said == ["An opening with no tag, no door leaf and no swing drawn (a garage door, a pocket door, a cased "
+                    "opening) is not counted or named"]
+    assert not any("An opening with no tag is not seen" in str(h) for h in got.health)
+
+
+# ── 6. true words ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_mark_with_an_unread_door_and_a_mark_with_none(mode, tmp_path):
+    s = Sheet(mode)
+    s.cell(300, 500).door(36, tag="D1")
+    s.cell(800, 500).line_door(36, tag="D1")
+    s.cell(1300, 500).oval(0, 0, "D1")
+    got = _read(s, tmp_path, schedule(D1))
+    said = [x for x in got.left if x.startswith("D1 (")]
+    assert len(said) == 2, got.left
+    assert any(x.startswith("D1 (1): the door drawn at this mark could not be read; it is counted by its tag") for x in said)
+    assert any(x.startswith("D1 (1): no door is drawn at this mark. Check the plan at the mark") for x in said)
+
+
+def test_a_width_tag_off_its_drawn_leaf_names_both(tmp_path):
+    s = Sheet("ncs")
+    s.cell(500, 500).door(30, tag='36"')
+    s.cell(1100, 500).door(36, tag='36"')
+    got = _read(s, tmp_path)
+    assert got.order == {'Door tags by width 36" doors': 2}
+    (said,) = [x for x in got.left if x.startswith('36" (')]
+    assert '36" and the door is drawn 30" wide' in said and "counted once" in said
+
+
+@pytest.mark.parametrize("words", ['36" MIN', '36" CLEAR', '36" SPACE'])
+def test_a_clearance_is_no_door_width(words, tmp_path):
+    s = Sheet("")
+    s.cell(500, 500).door(36)
+    s.text(18, 21, words)
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+def test_a_closet_label_does_not_reach_through_a_wall(tmp_path):
+    s = Sheet("ncs")
+    s.cell(500, 500).door(36, tag='36"')
+    s.wall(-30, 90, 38, 43)
+    s.text(18, 47, "CLOSET")                                # the closet of the next room
+    closet = schedule({"1": "3'-0\"", "7": ""}, **{"7": "CLOSET DOUBLE DOOR"})
+    got = _read(s, tmp_path, closet)
+    assert not any("disagree" in str(i.get("detail")) for i in got.items if i["class"] == "width"), got.items
+
+
+def test_a_row_of_a_table_is_no_door_tag(tmp_path):
+    s = Sheet("ncs")
+    for k in range(3):
+        s.cell(400 + 400 * k, 500).door(36, tag="D1")
+    s.cell(500, 900).door(36)
+    s.text(18, 24, "D1")                                    # printed text on a plan whose tags have a layer
+    got = _read(s, tmp_path, schedule(D1))
+    assert got.at_least == 3 and got.named == 1, (got.order, got.left)
+
+
+# ── 7. only a drawn door is in the number, and one opening is one ─────────
+
+def test_a_width_tag_with_no_door_is_not_in_the_number(tmp_path):
+    s = Sheet("ncs")
+    s.cell(500, 500).door(36, tag='36"')
+    s.cell(1100, 500).oval(0, 0, '36"')
+    got = _read(s, tmp_path)
+    assert got.order == {'Door tags by width 36" doors': 1}
+    assert any(x.startswith('36" (1): no door is drawn at this width, so it is not in the count') for x in got.left), got.left
+
+
+def test_the_far_tag_on_a_leader_is_its_doors(tmp_path):
+    s = Sheet("ncs")
+    s.cell(500, 500).door(36)
+    s.line((14, 34), (60, 110), "iden", 0.35)
+    s.oval(60, 115, '36"')
+    s.cell(1100, 500).door(36, tag='36"')
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (2, 0), (got.order, got.left)
+    assert not any("no door is drawn" in x for x in got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", ["threshold", "folding", "uneven", "egress"])
+def test_one_opening_is_one_door(mode, kind, tmp_path):
+    s = Sheet(mode)
+    s.cell(500, 500)
+    if kind == "threshold":
+        s.door(36, '36"')
+        s.leaf((0, -4), 0, 36, 1)                           # the strip in the doorway
+    elif kind == "folding":
+        s.folding(48)
+    elif kind == "uneven":
+        s.pair(36, other=18)
+    else:
+        s.pair(32, egress=True)
+    n = _others(s)
+    got = _read(s, tmp_path)
+    want = (n + 1, 0) if kind == "threshold" else (n, 1)
+    assert (got.confirmed, got.named) == want, (got.order, got.left)
+
+
+@pytest.mark.parametrize("printed", [True, False])
+def test_a_layered_floor_with_no_tag_stores_each_door_once(printed, tmp_path):
+    """The floor of a set whose marks are on other sheets: its doors are in one list, never in the rows and the count."""
+    s = Sheet("ncs")
+    for k in range(5):
+        s.cell(300 + 380 * k, 500).door(36, '36"' if printed else None)
+    got = _read(s, tmp_path, schedule(D1))
+    rows = [r for r in got.rows if r.get("record_type") == "glyph"]
+    assert len(rows) == (0 if printed else 5)
+    assert (got.confirmed, got.named) == ((5, 0) if printed else (0, 5)), (got.order, got.left)
