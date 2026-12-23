@@ -63,13 +63,16 @@ class AListedMarkCountsFromItsWord(unittest.TestCase):
     def test_a_word_inside_a_table_does_not_count(self):
         rules = [T.line((CX - 60, CY - 5), (CX + 60, CY - 5), w=0.6), T.line((CX - 60, CY + 7), (CX + 60, CY + 7), w=0.6)]
         got = self._run([("S36", CX - 8, CY - 3, CX + 8, CY + 3, "ltr")] + _label(), rules)
-        self.assertNotEqual(len(got["records"]["DOOR SCHEDULE"]), 2)
+        recs = got["records"]["DOOR SCHEDULE"]                       # the clean tag elsewhere is kept, never confirmed
+        self.assertEqual([r["label_at"] for r in recs], [(100.0, 100.0)])
+        self.assertEqual([r["tag"] for r in got["count_refused"]], ["S36"])
 
     def test_two_tags_fighting_over_one_label_do_not_count(self):
         q = (CX + 10, CY + 30)
         got = self._run(_tag_words() + _tag_words(*q) + _label())
         self.assertEqual([r["tag"] for r in got["count_refused"]], ["S36"], "two tags took one label and were counted")
-        self.assertEqual(got["records"]["DOOR SCHEDULE"], [])
+        self.assertEqual([r["label_at"] for r in got["records"]["DOOR SCHEDULE"]], [(100.0, 100.0)])
+        self.assertFalse(any(r.get("count_confirmed") for r in got["records"]["DOOR SCHEDULE"]))
 
 
 if __name__ == "__main__":
