@@ -286,6 +286,13 @@ export const TAG_TAP_HELP = 'Tap the picture on every door or window tag that ha
 export const markValue = (mark) => `mark:${mark}`;
 export const markOf = (value) => (String(value).startsWith('mark:') ? String(value).slice(5) : null);
 /** A question about several floors' lists, or several places: answered in one call. */
+// PLACES THE APP DID NOT COUNT WITHOUT ASKING (server `not_counted`): each is named with its reason and its picture, and one
+// button says it IS a door or window (or takes that back).
+export const notCountedTitle = (rows) => `Not counted, and why (${(rows || []).length})`;
+export const notCountedLine = (r) => `${r.floor}, ${r.mark}: ${r.counted ? 'counted because a person said it is a door or window.' : `not counted: ${r.why}.`}`;
+export const notCountedButton = (r) => (r.counted ? 'It is not a door or window' : 'This is a door / window');
+export const notCountedVerdict = (r) => (r.counted ? 'not_a_tag' : 'tag');
+
 export const answersMany = (q) => isGroupQuestion(q) || !!(q && q.members && q.members.length);
 export const TAP_HELP = 'Tap the picture on each wall the blue lines miss. This is optional: you can skip it. '
   + 'It does not change any count; it only tells us where the app missed a wall.';

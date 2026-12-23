@@ -175,7 +175,7 @@ def test_every_sheet_is_checked_with_the_shapes_of_the_whole_set():
     clean, got = _sheet()
     lone, got2 = _sheet(n=1, extra=[O.outline("pill", 400, 300)])       # one tag: the shape is learned from the other sheet
     bare, got3 = O.page([], [O.outline("pill", 400, 300)]), {"census": {}, "legend": []}
-    items = op.sheet_checks([("A1", "1", clean, got), ("A2", "2", lone, got2), ("A3", "3", bare, got3)], FAMS, "filed")
+    items, _excused = op.sheet_checks([("A1", "1", clean, got), ("A2", "2", lone, got2), ("A3", "3", bare, got3)], FAMS, "filed")
     assert [len(i["places"]) for i in items] == [0, 1, 1]
     assert [i["unlearned"] for i in items] == [[], [], []]
     assert items[0]["reconciled_families"] == ["DOOR SCHEDULE"] and len(items[0]["reads"]) == 4
@@ -183,7 +183,7 @@ def test_every_sheet_is_checked_with_the_shapes_of_the_whole_set():
 
 def test_two_tags_in_a_set_leave_the_floor_to_be_looked_at():
     pg, got = _sheet(n=2)
-    item = op.sheet_checks([("A1", "1", pg, got)], FAMS, "filed")[0]
+    item = op.sheet_checks([("A1", "1", pg, got)], FAMS, "filed")[0][0]
     assert item["places"] == [] and item["unlearned"] == ["DOOR SCHEDULE"] and item["reconciled_families"] == []
 
 

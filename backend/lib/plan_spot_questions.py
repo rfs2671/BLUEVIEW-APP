@@ -404,6 +404,7 @@ VERDICTS = {
     "aside": {"yes": V_NOT_TAG, "no": V_ONE_BY_ONE, "not_sure": V_ONE_BY_ONE},
     "floor": {"yes": V_ALL_MARKED, "no": V_MISSING, "not_sure": V_UNSURE},
     "floors": {"yes": V_ALL_MARKED, "no": V_MISSING, "not_sure": V_UNSURE},
+    "floorset": {"yes": V_ALL_MARKED, "no": V_ONE_BY_ONE, "not_sure": V_ONE_BY_ONE},
     "outline": {"yes": V_TAG, "no": V_NOT_TAG, "not_sure": V_UNSURE},
 }
 
@@ -1342,6 +1343,33 @@ def _withdrawn_row(x: Dict[str, Any], group: Dict[str, Any], page_id: str, famil
         return False
     at = x["payload"]["label_at"]
     return any(abs(at[0] - s["x"]) <= 2 and abs(at[1] - s["y"]) <= 2 for s in withdrawn_reads(group))
+
+
+def withdraw_row(records: Sequence[Dict[str, Any]], track: str, sheet: str, mark: str, at: Dict[str, Any]
+                 ) -> Tuple[List[Dict[str, Any]], int]:
+    """The stored row of one counted tag, taken out, with the sheet's and the census's numbers."""
+    from lib import plan_search as S
+    def row(x):
+        px = x.get("payload") if isinstance(x.get("payload"), dict) else {}
+        return (x.get("record_type") == "glyph" and str(x.get("sheet_number")) == sheet and "label_at" in px
+                and str(px.get("track") or "filed") == track)
+    gone = next((x for x in records if row(x) and str(x.get("label")) == mark
+                 and abs(x["payload"]["label_at"][0] - at["x"]) <= 2 and abs(x["payload"]["label_at"][1] - at["y"]) <= 2), None)
+    if gone is None:
+        return list(records), 0
+    family, page_id = gone["payload"].get("family"), gone.get("page_id")
+    out = []
+    for x in records:
+        if x is gone:
+            continue
+        px = x.get("payload") if isinstance(x.get("payload"), dict) else {}
+        if row(x) and x.get("page_id") == page_id and px.get("family") == family and px.get("mech_count") is not None:
+            x = dict(x, payload=dict(px, mech_count=int(px["mech_count"]) - 1))
+        elif (x.get("record_type") == S.GLYPH_CENSUS and x.get("kind") == "family" and x.get("family") == family
+              and str(x.get("track") or "filed") == track and mark in (x.get("tags") or ())):
+            x = dict(x, count=int(x.get("count") or 0) - 1)
+        out.append(x)
+    return out, 1
 
 
 def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]],

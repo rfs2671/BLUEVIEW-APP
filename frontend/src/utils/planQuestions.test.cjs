@@ -196,5 +196,14 @@ ok(/q\.marks\.map\(\(m\)/.test(scrOnce) && /text=\{`It is \$\{m\}`\}/.test(scrOn
 ok(/if \(q\.tap && value === 'no'\)/.test(scrOnce) && /spotMissing\(projectId, f\.id, f\.taps\)/.test(scrOnce), 'No on the floor question lets the person tap the tag with no circle');
 ok(/spot-questions\/missing/.test(read('src/utils/api.js')), 'the tapped places are sent');
 
+// places not counted without a question: named, with a picture and the button that reverses it
+const nc = { floor: '2nd floor', mark: 'D1', why: 'it is a cell of a table, with no tag outline round it', counted: false };
+ok(M.notCountedTitle([nc, nc]) === 'Not counted, and why (2)' && M.notCountedTitle(null) === 'Not counted, and why (0)', 'the list says how many');
+ok(M.notCountedLine(nc) === '2nd floor, D1: not counted: it is a cell of a table, with no tag outline round it.', 'each is named with its reason');
+ok(M.notCountedButton(nc) === 'This is a door / window' && M.notCountedVerdict(nc) === 'tag', 'one button says it is one');
+ok(M.notCountedVerdict({ ...nc, counted: true }) === 'not_a_tag' && /said it is/.test(M.notCountedLine({ ...nc, counted: true })), 'and it can be taken back');
+ok(/<NotCounted rows=\{data\.not_counted\}/.test(scrOnce) && (scrOnce.match(/\{notCounted\}/g) || []).length === 3, 'the list is on the finished screen, the laptop screen and the phone screen');
+ok(/spotAnswer\(projectId, r\.group_id, r\.spot_id, notCountedVerdict\(r\), r\.shown, r\.seen\)/.test(scrOnce), 'its button answers through the same call');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

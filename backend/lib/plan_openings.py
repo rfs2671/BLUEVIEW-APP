@@ -72,6 +72,7 @@ Pure of the database and of R2, like plan_glyph_pass.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import re
@@ -852,11 +853,14 @@ def is_layered(page) -> bool:
     return bool(objs) or any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings)
 
 
-def layered_places(page, fams: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+def layered_places(page, fams: Dict[str, Dict[str, Any]], shapes=None, reach=None) -> Dict[str, Dict[str, Any]]:
     """{mark: census row} of a layered page, as layered_census sees it (counted / census / credited / uncounted_at / read_at): the
     question flow reads the page the pass's way, so the numbers it is shown agree with the refusal."""
     family_of = {t: n for n, f in fams.items() for t in f["tags"]}
     got = floor_records(page, fams, None, "x")
+    if shapes:                                       # the places the pass excused are excused here too
+        from lib import plan_lookalikes as la
+        la.excuse(page, got, family_of, shapes, reach or {})
     return got.get("census") or {}
 
 
@@ -1653,12 +1657,30 @@ def _refused_tags(space: Optional[Dict[str, Any]]) -> List[str]:
                    | set(space.get("incomplete") or {})) - {"UNKNOWN"})
 
 
+def drawing_print(page) -> str:
+    """EVERY LINE OF THE DRAWING, to the point, and nothing of its words: two plans with the same one are one drawing
+    (a typical floor), and one look covers both. "" when it cannot be told."""
+    try:
+        boxes = sorted(tuple(int(round(v)) for v in d["rect"]) for d in page.drawings if d.get("rect"))
+    except Exception:
+        return ""
+    return hashlib.sha1(repr(boxes).encode()).hexdigest() if boxes else ""
+
+
+#: how many read tags of one family on a sheet may stand outside its shape and still be asked about one by one
+COVERED_FEW = 2
+
+
 def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: Dict[str, Dict[str, Any]],
-                 track: str) -> List[Dict[str, Any]]:
+                 track: str) -> Tuple[List[Dict[str, Any]], List[Tuple[str, Dict[str, Any]]]]:
     """EVERY PLAN SHEET, asked about or not: the tag shapes are learned from all of them together, then each is checked
     for an outline of such a shape that holds no tag. One `tag_sheet_check` item a sheet. A sheet that cannot be checked
-    says no shape was learned (its floor is then asked about), never that it is clean."""
+    says no shape was learned (its floor is then asked about), never that it is clean.
+
+    With the shapes and the reach learned, the printed places proven not to be tags are excused (lib.plan_lookalikes):
+    returns (the items, [(sheet, its read)] of the sheets where some were)."""
     from lib import plan_sheet_check as sc
+    from lib import plan_lookalikes as la
     family_of = {t: n for n, f in fams.items() for t in f["tags"]}
     noun = {n: ("door" if f.get("kind") == "door" or "DOOR" in n.upper() else "window") for n, f in fams.items()}
     reads_on: List[List[Dict[str, Any]]] = []
@@ -1677,20 +1699,39 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
         except Exception as e:
             log.exception("tag shapes of %s not read: %r", sheet, e)
     shapes = learned_shapes(learn)
-    out = []
+    reach = la.reaches([got for _s, _t, _p, got in sheets])
+    out, changed = [], []
     for (sheet, title, pg, got), here in zip(sheets, reads_on):
+        try:
+            excused = la.excuse(pg, got, family_of, shapes, reach)
+        except Exception as e:                      # not proven: every place stays in the census and is asked
+            log.exception("look-alikes of %s not proven: %r", sheet, e)
+            excused = []
+        if excused:
+            changed.append((sheet, got))
         present = {r["family"] for r in here}
         try:
             places = unaccounted_outlines(pg, shapes, family_of, got.get("legend") or [])
         except Exception as e:
             log.exception("tag outlines of %s not checked: %r", sheet, e)
-            places, present_ok = [], set()
+            places, present_ok, covered = [], set(), []
         else:
-            # reconciled: a shape is learned and every tag the app read on the sheet stands in an outline of a known shape
-            present_ok = {f for f in present if f in shapes
-                          and all(r["outline"] and shapes_of(r["outline"], shapes) for r in here if r["family"] == f)}
-        out.append(sc.health_item(sheet, track, title, places, here, family_of, present - present_ok, shapes, present_ok))
-    return out
+            # reconciled: the family's shape is learned and the tags read on the sheet stand in it. A FEW that do not
+            # (a tag partly under another symbol or a dimension line) are each a doubtful place of their own and do
+            # not unprove the shape for the floor; more than a few, and the shape is not proven here
+            present_ok, covered = set(), []
+            for f in present:
+                if f not in shapes:
+                    continue
+                mine = [r for r in here if r["family"] == f]
+                odd = [r for r in mine if not (r["outline"] and f in shapes_of(r["outline"], shapes))]
+                if len(odd) <= max(COVERED_FEW, len(mine) // 10) and len(odd) < len(mine):
+                    present_ok.add(f)
+                    covered += odd
+        out.append(sc.health_item(sheet, track, title, places, here, family_of, present - present_ok, shapes, present_ok,
+                                  excused=excused, reach=reach, covered=covered,
+                                  drawing=drawing_print(pg) if present - present_ok else ""))
+    return out, changed
 
 
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
@@ -1967,7 +2008,18 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                            "subject": t, "family": name,
                            "detail": f"{t} is listed by more than one door/window schedule; "
                                      f"it is counted in none - state no count of {t}"})
-    health += sheet_checks(sheets, run, track)
+    checks, excused = sheet_checks(sheets, run, track)
+    health += checks
+    for sheet, got in excused:
+        # places proven not to be tags: this sheet's refusals are said again from what is left, and a mark with none
+        # left open is confirmed
+        health = [h for h in health if not (h.get("kind") == "tag_count_refused" and h.get("sheet") == sheet)]
+        health += _count_refused_health(got, sheet, track)
+        short = {c["tag"] for c in got.get("count_refused") or []}
+        for r in rows:
+            if (str(r.get("sheet_number")) == sheet and r.get("label") not in short
+                    and r["payload"].get("count_confirmed") is False):
+                r["payload"]["count_confirmed"] = True
     return {"rows": rows, "summary": summary, "health": health, "questions": questions}
 
 
@@ -2010,10 +2062,34 @@ def shape_of_hull(hull) -> Dict[str, Any]:
     least = min((r[0] for r in rects), default=0.0)
     box, long_, short_ = max((r for r in rects if r[0] <= 1.02 * least), key=lambda r: r[1], default=(0.0, 0.0, 0.0))
     return {"corners": tuple(sorted(corners)), "long": long_, "short": short_,
-            "fill": abs(area) / 2.0 / box if box else 0.0}
+            "fill": abs(area) / 2.0 / box if box else 0.0, "sym": _symmetry(ring)}
 
 
 SHARP_DEG = 30.0
+
+
+def _symmetry(ring) -> float:
+    """the share of the outline that has a twin across the centre. A tag's outline has (a pill has BOTH rounded ends);
+    a door jamb traced with one slanted end has not."""
+    if len(ring) < 3:
+        return 0.0
+    cx = (min(p[0] for p in ring) + max(p[0] for p in ring)) / 2.0
+    cy = (min(p[1] for p in ring) + max(p[1] for p in ring)) / 2.0
+    edges = [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
+    samples = []
+    for a, b in edges:
+        n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1])))
+        samples += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n)]
+
+    def near(x, y):
+        for a, b in edges:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            d = dx * dx + dy * dy
+            k = 0.0 if not d else max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / d))
+            if math.hypot(x - a[0] - k * dx, y - a[1] - k * dy) <= 1.2:
+                return True
+        return False
+    return round(sum(near(2 * cx - x, 2 * cy - y) for x, y in samples) / len(samples), 3)
 
 
 def same_shape(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
@@ -2023,7 +2099,8 @@ def same_shape(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
             and a["short"] > 0 and b["short"] > 0
             and abs(math.log((a["long"] / a["short"]) / (b["long"] / b["short"]))) <= math.log(1.2)
             and abs(a["fill"] - b["fill"]) <= 0.08
-            and 0.8 * b["long"] <= a["long"] <= 1.25 * b["long"] and 0.8 * b["short"] <= a["short"] <= 1.25 * b["short"])
+            and 0.8 * b["long"] <= a["long"] <= 1.25 * b["long"] and 0.8 * b["short"] <= a["short"] <= 1.25 * b["short"]
+            and abs(a.get("sym", 1.0) - b.get("sym", 1.0)) <= 0.15)
 
 
 def is_plain_shape(sh: Dict[str, Any]) -> bool:
