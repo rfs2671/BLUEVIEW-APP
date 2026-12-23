@@ -69469,6 +69469,20 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                         _clash.plan_differences, structure_results, by_track, open_page, clash_facts)
                 except Exception as e:
                     logger.exception("plan structure-vs-architect %s failed: %r", pid, e)
+                # what the other checks add, and every page and kind of comparison that was or was not made (lib.plan_clash_more)
+                try:
+                    clash_res["more"] = await asyncio.to_thread(
+                        lambda: _clash.more_checks(
+                            clash_res, structure=clash_input, plumbing=stacks, sleeves=sleeve_read["sleeves"],
+                            redraw=sleeve_read["redraw"], sleeve_sheets=sleeve_read["sheets"],
+                            pages=[p for _t, ps in by_track for p in ps],
+                            page_tracks={str(p.get("page_id")): t for t, ps in reversed(by_track) for p in ps},
+                            scales=clash_scales, facts=clash_facts, skips=clash_skips, walls=walls, areas=areas,
+                            doors=[r for r in model3d if r.get("record_type") == _model3d.RECORD_DOORS],
+                            structure_results=structure_results, by_track=by_track, open_page=open_page))
+                except Exception as e:
+                    logger.exception("plan clash coverage %s failed: %r", pid, e)
+                    clash_res["more"] = _clash.more_failed([t for t, _ps in by_track])
                 clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
                                               now=datetime.now(timezone.utc))
                 clash_flags = clash_res["flags"]
@@ -69558,6 +69572,7 @@ async def _plan_mark_cross_check(pid: str, company_id: Any, clash_skips: List[di
         return None
     again = await asyncio.to_thread(clash_again, checked)
     again["plan_differences"] = clash_res.get("plan_differences")
+    again["more"] = clash_res.get("more")
     # never over a newer pass's list, or over its word that it failed
     current = await db[_clash.COLLECTION].find_one({"project_id": str(pid), "record_type": "clash_summary"})
     if (current or {}).get("computed_at") != stored_at or await db[_clash.COLLECTION].find_one(

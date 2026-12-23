@@ -689,5 +689,14 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(M.basisWords('structure against architect') === 'structure against architect' && M.basisWords(null) === '', 'a line stays a line');
 }
 
+// a long list: the places the server put under "more" wait for a tap, and what was compared is said for the chosen set
+{
+  const c = M.normalizeClash({ status: 'ready', items: [{ id: 'a' }, { id: 'b', more: true }],
+    comparisons: [{ track: 'filed', done: ['holes against beams'], not_done: ['x'] }, { track: 'post_co', done: ['y'] }] });
+  ok(M.firstPlaces(c.items, false).map((i) => i.id).join() === 'a' && M.firstPlaces(c.items, true).length === 2, 'first places, then all');
+  ok(M.firstPlaces(c.items.slice(1), false).length === 1, 'a set whose places are all under more still shows them');
+  ok(M.comparedFor(c, 'filed').join() === 'holes against beams' && M.comparedFor(M.normalizeClash({ status: 'ready' }), 'filed').length === 0, 'compared, for the chosen set');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

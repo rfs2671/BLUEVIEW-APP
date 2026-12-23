@@ -36,7 +36,7 @@ import {
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, unreadFor, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
-  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
+  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups, firstPlaces, comparedFor,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
 
@@ -423,9 +423,12 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const [seeChecked, setSeeChecked] = useState(false);
   const [checkedDetail, setCheckedDetail] = useState(false);
   const checkedAt = useRef(null);
-  useEffect(() => { setShown(PAGE); }, [set]);
-  const mine = filterClash(clash.items, { track: set });
+  const [all, setAll] = useState(false);
+  useEffect(() => { setShown(PAGE); setAll(false); }, [set]);
+  const everything = filterClash(clash.items, { track: set });
+  const mine = firstPlaces(everything, all);
   const groups = pageGroups(groupByFloor(mine), shown);
+  const compared = comparedFor(clash, set);
   const disagree = filterClash(clash.inconsistencies, { track: set });
   const sum = summaryFor(clash, set);
   const sens = sum.sensitivity ? marginLine(sum.sensitivity) : '';
@@ -478,6 +481,9 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       {mine.length > shown ? (
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
+      {mine.length <= shown && everything.length > mine.length ? (
+        <PlanButton title={`More places (${everything.length - mine.length})`} onPress={() => { setAll(true); setShown(everything.length); }} />
+      ) : null}
       {unread.places.length ? (
         <Collapsible title={`Areas the app could not read (${unread.places.length})`} colors={colors}>
           {unread.places.map((p, n) => (
@@ -509,6 +515,9 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       {floors.length || cov.coverage.length ? (
         <View ref={checkedAt}>
         <Collapsible title="What was checked" colors={colors} isOpen={seeChecked} onToggle={() => setSeeChecked((o) => !o)}>
+          {compared.length ? (
+            <Text style={[styles.small, { color: colors.text.primary }]}>{`Compared: ${compared.map(plain).join('; ')}.`}</Text>
+          ) : null}
           <FloorLines floors={floorGroupsFor(clash, set)} never={floorLine ? '' : clash.neverChecked} colors={colors} />
           {cov.coverage.length ? (
             <PlanButton title={checkedDetail ? 'Hide detail' : 'More detail'} variant="plain" hint="What was checked on each floor"
