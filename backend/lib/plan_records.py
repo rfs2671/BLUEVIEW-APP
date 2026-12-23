@@ -238,6 +238,7 @@ def build_records(fields: Dict[str, Any], *, page: Dict[str, Any],
     """
     out: List[Dict[str, Any]] = []
     notes_from_vision = (fields.get("notes_source") == "vision")
+    read_by_vision = (fields.get("read_by") == "vision")
 
     def emit(record_type: str, ordinal: int, quote: str, payload: Dict[str, Any],
              tier: str, source: str, bbox=None, label: str = "",
@@ -255,6 +256,9 @@ def build_records(fields: Dict[str, Any], *, page: Dict[str, Any],
             payload = dict(payload or {}, dimension_defect=defect)
             verified = False
         rec = dict(page)
+        if read_by_vision:
+            # the whole page was read by the vision model: a page-level fact, on every record the page yields
+            rec["read_by"] = "vision"
         rec.update({
             "record_type": record_type,
             "ordinal": ordinal,

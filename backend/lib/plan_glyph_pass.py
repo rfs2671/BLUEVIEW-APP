@@ -169,7 +169,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # SHEETS READ BY NUMBER AND TITLE (plan_sheet_roles): the architectural
     # plans of a set not numbered A-1xx.yy, each read alone; a sheet naming
     # several floors becomes one floor per proven viewport or is refused.
-    open_page = masked(open_page)
+    open_page = masked(open_page, {})       # {} = this pass's tag-OCR reads, freed with the pass
     arch_only, paired, framed = resolve_arch_only(paired, open_page)
     typical = typical_pages(arch_only)
     summary["sheet_readings"] = [
@@ -442,16 +442,31 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             "set_questions": opening.get("questions") or []}
 
 
-def masked(open_page: Callable[[Dict[str, Any]], Any]) -> Callable[[Dict[str, Any]], Any]:
+def masked(open_page: Callable[[Dict[str, Any]], Any],
+           tag_reads: Optional[Dict[Any, Any]] = None) -> Callable[[Dict[str, Any]], Any]:
     """open_page, but a floor that is one viewport of a multi-floor sheet
     (page["viewport_bbox"]) opens with the sheet's OTHER viewports masked
-    out (plan_sheet_roles.MaskedPage)."""
+    out (plan_sheet_roles.MaskedPage).
+
+    `tag_reads`: the PASS's own dict of tag-OCR reads. open_page hands back a
+    NEW page object on every call, so the read a page's tags got in the
+    proof (prove_marks) was lost before the openings stage opened the same
+    page and read it again - the slow picture OCR twice. Every page this
+    opens is told the dict and its key (the sheet and its viewport), so the
+    second stage finds the first's read. Only the read rows are kept, never
+    an image."""
     from lib.plan_sheet_roles import MaskedPage
 
     def op(page):
         pg = open_page(page)
         if page.get("viewport_bbox"):
-            return MaskedPage(pg, page["viewport_bbox"], page.get("viewport_others") or [])
+            pg = MaskedPage(pg, page["viewport_bbox"], page.get("viewport_others") or [])
+        if tag_reads is not None:
+            try:
+                pg._tag_ocr_shared = (tag_reads, (_page_key(page), tuple(page.get("viewport_bbox") or ()),
+                                                  tuple(tuple(b) for b in (page.get("viewport_others") or ()))))
+            except Exception:
+                pass
         return pg
     return op
 
