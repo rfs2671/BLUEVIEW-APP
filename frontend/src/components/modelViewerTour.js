@@ -28,7 +28,7 @@ export const WHOLE_MS = 2500;         // the closing view of the whole building
 export const READ_MS = 2500;          // with motion reduced, a stair is shown this long before the cut to the next floor
 
 // The parts a floor caption names, in the order they are named; at most this many are said.
-const CAPTION_KINDS = [
+export const CAPTION_KINDS = [
   ['wall', 'wall'], ['door', 'door'], ['window', 'window'], ['column', 'column'], ['opening', 'opening'],
   ['structural post', 'post'], ['post', 'post'], ['stair', 'stair'], ['shear wall', 'shear wall'],
   ['braced frame', 'steel brace'], ['bearing wall', 'load-bearing wall'], ['plumbing stack', 'pipe run'],
@@ -111,11 +111,6 @@ export function stairsPerFloor(stairs) {
     }
   }
   return new Map([...by].map(([l, set]) => [l, set.size]));
-}
-
-/** "Stair 1": the tag beside the marker. */
-export function stairTag(no) {
-  return `Stair ${no}`;
 }
 
 export function liftCaption(toLevel) {
@@ -220,22 +215,6 @@ export function floorNumber(steps, index) {
 export function lengthWords(totalMs) {
   const s = Math.max(5, Math.round(totalMs / 5000) * 5);
   return `about ${s} seconds`;
-}
-
-/**
- * ONE TAG FOR EACH STAIR. A column that climbs several floors is several shafts with one number; when more than one is
- * visible only the lowest visible one is tagged. `items` [{ no, slot, alpha }] (slot = the floor's place, bottom first);
- * returns a boolean per item, in the same order.
- */
-export function tagsToShow(items, minAlpha = 0.2) {
-  const list = items || [];
-  const best = new Map();
-  list.forEach((it, i) => {
-    if (!(it.alpha >= minAlpha)) return;
-    const cur = best.get(it.no);
-    if (cur === undefined || it.slot < list[cur].slot) best.set(it.no, i);
-  });
-  return list.map((_, i) => best.get(list[i].no) === i);
 }
 
 /**

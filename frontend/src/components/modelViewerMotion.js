@@ -10,8 +10,8 @@
  *   easeInOut / progressOf  the one easing used for every move
  */
 
-export const MOVE_MS = 800;          // camera and floors: between 600 and 900
-export const FADE_MS = 500;          // a legend highlight
+export const MOVE_MS = 420;          // a floor picked by a button: quick enough that nobody waits for it, slow enough to follow
+export const FADE_MS = 260;          // a legend highlight
 export const INTRO_STAGGER_MS = 260; // one floor lands every 260 ms, bottom first
 export const INTRO_FLOOR_MS = 600;
 export const INTRO_HOLD_MS = 350;
@@ -76,12 +76,12 @@ export function viewReducer(state, action) {
 /**
  * How far each floor slides up when split. `heights` are the floors' heights,
  * bottom to top. One gap for every floor, more than a floor's height, so
- * the stack reads as separate floors and still as one building.
+ * the stack reads as separate floors and still as one building. `least` a wide floor needs more (its board would cover the one below).
  */
-export function explodeOffsets(heights, factor = 1.3) {
+export function explodeOffsets(heights, factor = 1.3, least = 0) {
   const hs = (heights || []).filter((h) => Number.isFinite(h) && h > 0).sort((a, b) => a - b);
   const med = hs.length ? hs[Math.floor(hs.length / 2)] : 10;
-  const gap = Math.max(med * factor, 4);
+  const gap = Math.max(med * factor, least, 4);
   return (heights || []).map((_, i) => i * gap);
 }
 
@@ -139,7 +139,7 @@ export function aboveLabel(view) {
 export function viewDirection(view, az, stack, tall = false) {
   const v = view || initialView();
   // A tall picture (a phone held upright) looks down more steeply, so a floor takes up its height as well as its width.
-  const k = v.above && v.floor != null ? 0.08 : stack ? 1.5 : v.floor != null ? (tall ? 0.55 : 0.8) : 1.2;
+  const k = v.above && v.floor != null ? 0.025 : stack ? (tall ? 2.1 : 1.8) : v.floor != null ? (tall ? 0.55 : 0.8) : 1.2;
   const a = v.above && v.floor != null ? 0 : az;
   const x = k * Math.sin(a);
   const z = k * Math.cos(a);

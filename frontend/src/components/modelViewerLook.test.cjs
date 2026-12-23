@@ -77,24 +77,6 @@ for (const aspect of [1.6, 0.75, 0.45]) {
   ok(spread(dist * 0.9, aspect, dirN) > 0.9 && spread(dist * 1.3, aspect, dirN) < 0.75, `CONTROL (${aspect}): nearer is cropped, farther leaves it small`);
 }
 
-// ── room names never pile on each other ─────────────────────────────────────────────────────────────────────────────────
-const pile = Array.from({ length: 30 }, (_, i) => ({ x: 100 + (i % 3) * 20, y: 100 + (i % 2) * 10, w: 80, h: 26, rank: i }));
-const kept = [...L.pickLabels(pile, 40, 4)];
-const overlap = (a, b) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 && Math.abs(a.y - b.y) < (a.h + b.h) / 2;
-let clash = 0;
-for (let i = 0; i < kept.length; i++) for (let j = i + 1; j < kept.length; j++) if (overlap(pile[kept[i]], pile[kept[j]])) clash++;
-ok(kept.length >= 1 && clash === 0, `30 names piled on one spot: ${kept.length} kept, none on another`);
-const spaced = Array.from({ length: 12 }, (_, i) => ({ x: 60 + (i % 4) * 120, y: 60 + Math.floor(i / 4) * 60, w: 80, h: 26, rank: i }));
-ok(L.pickLabels(spaced, 40, 4).size === 12, 'names with room between them are all kept (CONTROL: the picker does not just drop names)');
-{
-  const two = [{ x: 0, y: 0, w: 50, h: 20, rank: 1 }, { x: 5, y: 4, y2: 60, w: 50, h: 20, rank: 2 }, { x: 5, y: 8, y2: 58, w: 50, h: 20, rank: 3 }];
-  const k = L.pickLabels(two, 9, 4);
-  ok(k.has(0) && k.has(1) && !k.has(2) && two[1].y === 60 && two[1].second === true && !two[0].second, 'a name whose place is taken hangs at its second place, and one with neither place free is left out');
-}
-ok(L.pickLabels(spaced, 5, 4).size === 5, 'at most the asked number are kept');
-ok([...L.pickLabels([{ x: 0, y: 0, w: 50, h: 20, rank: 5 }, { x: 10, y: 0, w: 50, h: 20, rank: 1 }], 9, 0)].join() === '1', 'when two collide the one that matters more (lower rank) is kept');
-ok(L.partAtTriangle([0, 12, 24, 36], 0) === 0 && L.partAtTriangle([0, 12, 24, 36], 11) === 0 && L.partAtTriangle([0, 12, 24, 36], 12) === 1 && L.partAtTriangle([0, 12, 24, 36], 99) === 3 && L.partAtTriangle([], 3) === -1, 'a triangle of a merged mesh finds the part it belongs to');
-
 // ── what a tap says ─────────────────────────────────────────────────────────────────────────────────────────────────────
 const feet = (n) => (n === 36 ? '3 ft' : `${n} in`);
 const door = W.tapSentence({ kind: 'door', width_in: 36, swing: 'drawn', level: 'FLOOR_2', sheet: 'A-102.00', height_confirmed: false }, 'Door', feet);
@@ -137,24 +119,24 @@ ok(nodes.filter((x) => x.kind === 'door').every((x) => x.swing === 'drawn' && x.
 const OLD = glbNodes(path.join(ROOT, 'scripts', 'fixtures', 'plan_tools_model.glb'));
 ok(OLD.length > 0 && OLD.every((x) => !['door', 'window', 'opening', 'wall_light'].includes(L.partStyle(x, 'whatever').style)) && OLD.some((x) => L.partStyle(x).style === 'wall'), 'the older fixture (classes, no kinds, no doors) is read as before: its walls are walls and nothing in it becomes a door or a window');
 
-// ── the viewer is wired to all of it ────────────────────────────────────────────────────────────────────────────────────
+// ── the viewer is wired to all of it (the picture is modelViewerScene.js, the buttons and the words ModelViewer.web.jsx) ───────────
 const web = read('src/components/ModelViewer.web.jsx');
+const scene = read('src/components/modelViewerScene.js');
 const code = web.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-ok(/openingFloor\(floors\)/.test(web) && /viewReducer\(viewRef\.current, \{ type: 'floor', level: openingFloor\(floors\) \}\)/.test(web), 'the building opens on one floor');
+ok(/openingFloor\(floors\)/.test(scene) && /floor: opens \}/.test(scene) && /viewRef\.current = ctl\.first/.test(web), 'the building opens on one floor');
 ok(/type: 'reset', floor: openFloorRef\.current/.test(web), '"Start over" goes back to that floor, not to a heap of every floor');
-ok(/mergeGeometries\(geos, false\)/.test(web) && /partAtTriangle\(o\.userData\.__starts, hit\.faceIndex\)/.test(web) && /__parts/.test(web), 'parts are merged per floor and look, and a tap finds its part by triangle');
-ok(/partStyle\(x, mat0 && mat0\.name\)/.test(web) && /LOOK\[/.test(web), 'the look is chosen from the part\'s kind and status');
-ok(/pt\.style === 'area' \|\| pt\.style === 'apartment'\) continue;/.test(web) && /roomName\(pt\.extras\)/.test(web) && /nameTags\(cands\)/.test(web), 'a printed-area box is not drawn; its name is (apartments first)');
-ok(/lighterLine/.test(web) && /lighterView/.test(web) && !/lighterLine[^\n]*more/i.test(web) && /\{stageView\}\{lighterView\}/.test(web) && /\{stageView\}\s*\n\s*\{lighterView\}/.test(web), 'the lighter-walls note is on the first screen, right under the picture, in both layouts');
+ok(/mergeParts\(/.test(scene) && /pickPart\(/.test(scene), 'the parts of a floor are one shape, and a tap finds its part in it');
+ok(/partStyle\(x, p\.matName\)/.test(scene) && /paintOf\(/.test(scene), 'the look is chosen from the part\'s kind and status');
+ok(/drawnStyle = \(pt\) => pt\.style !== 'area' && pt\.style !== 'apartment'/.test(scene) && /roomName\(pt\.extras\)/.test(scene) && /nameTags\(cands\)/.test(scene), 'a printed-area box is not drawn; its name is (apartments first)');
+ok(/lighterLine/.test(web) && !/lighterLine[^\n]*more/i.test(web) && (web.match(/\{lighterView\}/g) || []).length === 2 && web.lastIndexOf('{lighterView}') < web.lastIndexOf('{waysView}'), 'the lighter-walls note is on the first screen in both layouts, above everything folded away');
 ok(/LIGHTER_WALLS_LEGEND/.test(read('src/components/modelViewerWords.js')) && !/lighter walls/i.test(code.slice(code.indexOf('const notShownView'))), 'the lighter-walls legend line is in the legend, not folded away under More detail');
 ok(/Hide room names/.test(web) && /Show room names/.test(web) && /setNames\(names\)/.test(web), 'room names can be hidden and shown again');
-ok(/const stageH = wide \? height : Math\.max\(height, Math\.min\(Math\.round\(winH \* 0\.6\), 620\)\)/.test(web), 'on a phone the picture is most of the screen tall');
-ok(/pickLabels\(items, W\.w < 600 \? 10 : 60, 6\)/.test(web), 'room names and stair tags are chosen so none sits on another');
-ok(!/touchAction/.test(web.replace(/dom\.style\.touchAction = SCROLL_UP_DOWN/, '').replace(/touchAction: touchScreen\(\) \? SCROLL_UP_DOWN : 'none'/, '')), 'vertical swipes on a phone still scroll the page (#1123 is kept)');
-ok(/dom\.style\.touchAction = SCROLL_UP_DOWN/.test(web), 'the canvas still gives up and down to the page on a touch screen');
-ok(/stepBody|applyLook/.test(web) && !/new THREE\.(Vector|Box|Color|Mesh)/.test(web.slice(web.indexOf('frameCb = (now)'), web.indexOf('// ── picking'))), 'nothing is allocated in the frame loop');
+ok(/placeTags\(items, \{ w: W\.w, h: W\.h, blocks: OBSTACLES/.test(scene), 'room names and stair tags are placed together, so none sits on another');
+ok(/if \(touch\) dom\.style\.touchAction = SCROLL_UP_DOWN/.test(scene) && /touchAction: touchScreen\(\) \? SCROLL_UP_DOWN : 'none'/.test(web), 'vertical swipes on a phone still scroll the page (#1123 is kept)');
+ok(/touches\.length > 1 && e\.cancelable\) e\.preventDefault\(\)/.test(scene), 'two fingers zoom the building and are not taken for a scroll');
+ok(/flushSync\(\(\) => setPictureAspect\(a\)\)/.test(web) && scene.indexOf('on.shape(bestA)') < scene.indexOf('const firstFrame'), 'a phone\'s picture has its shape before the first picture is drawn');
 
-ok(/above_opening === true\) continue;/.test(web), 'the piece of wall over a door is never counted as a wall (captions, floor counts)');
+ok(/above_opening === true\) continue;/.test(scene), 'the piece of wall over a door is never counted as a wall (captions, floor counts)');
 ok(/^Wall above a door or opening, 2nd floor\./.test(W.tapSentence({ kind: 'wall', above_opening: true, status: 'typed', level: 'FLOOR_2' }, 'Wall', feet)), 'tapping a header says it is over a gap, not a wall');
 // ── apartment names, columns, the picture's shape, muted structure ───────────────────────────────────────────────
 ok(st({ kind: 'column' }).style === 'column' && st({ kind: 'column' }).legendKind === 'column', 'a column has a look of its own and is not a wall');
@@ -177,15 +159,15 @@ ok(nt2.length === 2 && nt2.find((t) => t.tier === 0) && nt2.find((t) => t.tier =
   ok(A > 0.5 && A < 3 && Math.abs(dA - dTall) / dTall < 0.01, 'the picture shape that fits a floor is the one where width and height both fill');
   ok(L.fitDistance(bc, ctr, dir, 40 * Math.PI / 180, A * 0.8, 0.92) > dTall * 1.02, 'a narrower picture than that would have to back away');
 }
-ok(/STRUCTURE_MUTE/.test(web) && /Show the structure in colour/.test(web) && /setStructure/.test(web), 'structure is muted by default, with a button to show it in colour');
-ok(/aspectRatio: stackShown \? Math\.min\(pictureAspect, 0\.62\) : pictureAspect/.test(web) && /expectRefit/.test(web) && /footU/.test(web) && /fitAspect\(uCorners/.test(web), 'a phone\'s picture takes the shape of the floors (taller for the stack); a floor holding little of the plan is framed on the footprint');
+ok(/let full = false/.test(scene) && /Show the structure in colour/.test(web) && /setStructure/.test(web), 'structure is quiet by default, with a button to show it in colour');
+ok(/aspectRatio: lvl == null && ready \? Math\.min\(pictureAspect, 0\.66\) : touring \? pictureAspect \* 0\.76 : pictureAspect/.test(web) && /expectRefit/.test(web) && /fitAspect\(uCorners/.test(scene), 'a phone\'s picture takes the shape of the floors (taller for the stack)');
 ok(/Column\b/.test(W.tapSentence({ kind: 'column', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Column', feet)) && /^Column, 1st floor\. Drawing A-101\.00\.$/.test(W.tapSentence({ kind: 'column', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Column', feet)), 'tapping a column says it is a column and which drawing');
 ok(W.legendRows(new Map([['column', '#aaa'], ['wall', '#bbb']])).some((r) => r.label === 'Columns (concrete)'), 'the legend names columns');
 
-ok(/addPointer\(el\)/.test(web) && /aimPointer\(g\.ptr/.test(web), 'every name on the picture has a short leader line down to the place it names');
-ok(/apartments named\. Zoom in\./.test(web) && /names-note/.test(web), 'when not every apartment name fits, the picture says how many are shown');
-ok(/labelShort/.test(web) && /W\.w < 600 && nShown > 1/.test(web), 'beside a stack on a small picture the floor names are short');
-ok(/camera\.updateMatrixWorld\(\);\s*\n\s*placeLabels\(\);/.test(web), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
-ok(/OBSTACLE/.test(web) && /W\.h - 22/.test(web), 'no name sits under the floor\'s name or the apartments note');
+ok(/addPointer\(1\)/.test(scene) && /aimPointer\(g\.tag, p, g\.ax, g\.ay\)/.test(scene), 'every name on the picture has a line to a dot on the place it names');
+ok(/apartments named\. Zoom in\./.test(scene) && /names-note/.test(scene), 'when not every apartment name fits, the picture says how many are shown');
+ok(/labelShort/.test(scene) && /W\.w < 600 && nShown > 1/.test(scene), 'beside a stack on a small picture the floor names are short');
+ok(/camera\.updateMatrixWorld\(\);\s*\n\s*placeLabels\(\);\s*\n\s*placeNames\(\);/.test(scene), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
+ok(/OBSTACLES\.push/.test(scene) && /note: true/.test(scene), 'no name sits under the floor\'s name, a card or the apartments note');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

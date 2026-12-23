@@ -25,8 +25,68 @@ export const LOOK = {
   column: { side: '#A9B0B7', top: '#37424E', opacity: 1 },
 };
 
-/** Structural kinds (beams, joist bays, posts, pipe runs...) are painted in quiet concrete until the person asks for their colours. */
-export const STRUCTURE_MUTE = { toward: '#8F969C', mix: 0.94, opacity: 0.07 };
+/** The same parts on the night drawing (light ink on dark paper): there a cut wall is bright, as the drawing's own lines are. */
+export const LOOK_DARK = {
+  wall: { side: '#8FA3B4', top: '#EEF4F8', opacity: 1 },
+  wall_light: { side: '#6C8194', top: '#A9BCCB', opacity: 1 },
+  window: { side: '#6FC0EA', top: '#6FC0EA', opacity: 0.6 },
+  door: { side: '#D98F4C', top: '#F2B679', opacity: 1 },
+  opening: { side: '#E3B93F', top: '#F1CE62', opacity: 0.85 },
+  stair: { side: '#3FBFA0', top: '#3FBFA0', opacity: 0.36 },
+  'stair treads': { side: '#7FE3CB', top: '#7FE3CB', opacity: 1 },
+  column: { side: '#7E93A6', top: '#D5E2EC', opacity: 1 },
+};
+
+/**
+ * The structure (posts, strong walls, beams, floor framing, pipes), quiet until the person asks for the drawings' own colours.
+ *   What stands up is solid. A strong wall is a quiet brick, so nobody takes it for a room wall; a post is dark and stands out.
+ *   What is only an outline on the plan (`flat`: a beam, a stretch of floor framing) lies on the floor as a striped tint, never
+ *   as a solid thing: the drawings do not say how high it is.
+ */
+const STRUCTURE = {
+  'shear wall': [['#C58B7B', '#8A4B3C'], ['#A86F60', '#E6A996']],
+  'bearing wall': [['#DCCBA8', '#75603A'], ['#9C8A66', '#E8D3A2']],
+  'braced frame': [['#7F9DB5', '#3B5F7C'], ['#5F86A6', '#A9D0EE']],
+  post: [['#4F7390', '#1C3A54'], ['#5C97C4', '#C4E4FB']],
+  'structural post': [['#4F7390', '#1C3A54'], ['#5C97C4', '#C4E4FB']],
+  'plumbing stack': [['#B4BABF', '#7F878E'], ['#667886', '#A3B3C0']],
+};
+const OUTLINE = {
+  beam: [['#2F6C9E', 0.5], ['#74B7E8', 0.5]],
+  header: [['#2F6C9E', 0.5], ['#74B7E8', 0.5]],
+  'joist bay': [['#6E8291', 0.08], ['#9DB6C8', 0.08]],
+};
+
+/**
+ * THE PAINT A PART WEARS: { side, top, opacity, front, striped }.
+ *   style, kind  from partStyle     color  the colour the model file gave it ('#rrggbb')
+ *   flat         an outline on the floor, not a standing thing
+ *   dark         the night drawing  full   the structure in the drawings' own colours
+ *   alone        the model has no room walls: its posts and columns are what there is to see, so they are drawn strong
+ *   front        which of two faces in one place is seen (a strong wall lies inside a room wall): higher wins
+ */
+export function paintOf(style, kind, color, { flat = false, dark = false, full = false, alone = false } = {}) {
+  const base = (dark ? LOOK_DARK : LOOK)[style];
+  if (base) {
+    if (style === 'column' && alone) { const [side, top] = STRUCTURE.post[dark ? 1 : 0]; return { side, top, opacity: 1, front: 3, striped: false }; }
+    return { side: base.side, top: base.top, opacity: base.opacity, front: style === 'wall' || style === 'wall_light' ? 0 : style === 'column' ? 3 : 2, striped: false };
+  }
+  const own = color || '#aaaaaa';
+  const k = norm(kind);
+  if (flat) {
+    const [tint, o] = (OUTLINE[k] || [['#7A6A9C', 0.3], ['#B9A8E0', 0.3]])[dark ? 1 : 0];
+    return { side: full ? own : tint, top: full ? own : tint, opacity: full ? Math.max(0.55, o) : o, front: k === 'joist bay' ? 0 : 1, striped: true };
+  }
+  if (full) return { side: own, top: shade(own, dark ? 1.35 : 0.55), opacity: 1, front: 2, striped: false };
+  const [side, top] = (STRUCTURE[k] || [['#A9AFB4', '#5C666F'], ['#75879A', '#BECBD6']])[dark ? 1 : 0];
+  return { side, top, opacity: 1, front: 2, striped: false };
+}
+
+/** '#rrggbb' made darker (k < 1) or lighter (k > 1). */
+export function shade(hex, k) {
+  const n = parseInt(String(hex).slice(1), 16) || 0;
+  return `#${[16, 8, 0].map((q) => Math.min(255, Math.round(((n >> q) & 255) * k)).toString(16).padStart(2, '0')).join('')}`;
+}
 
 function norm(x) {
   return String(x == null ? '' : x).replace(/_/g, ' ').trim().toLowerCase();
@@ -121,41 +181,6 @@ export function boxCorners(b) {
   const out = [];
   for (let i = 0; i < 8; i++) out.push({ x: i & 1 ? b.max.x : b.min.x, y: i & 2 ? b.max.y : b.min.y, z: i & 4 ? b.max.z : b.min.z });
   return out;
-}
-
-/**
- * WHICH ROOM NAMES FIT. Names never sit on top of each other: `items` [{ x, y, w, h, rank }] (the centre on screen, the size
- * of the tag, and how much it matters: lower rank wins). Returns a Set of the indexes to show, best first, each one kept only
- * if it clears every name already kept by `gap` pixels, and at most `max` of them. An item may carry `y2`, a second place to try
- * when the first is taken; one that is kept there has its `y` set to it and `second` = true. Quick enough to run per frame.
- */
-export function pickLabels(items, max = 40, gap = 4) {
-  const order = (items || []).map((it, i) => i).sort((a, b) => (items[a].rank - items[b].rank) || (a - b));
-  const kept = [];
-  for (const i of order) {
-    if (kept.length >= max) break;
-    const a = items[i];
-    const free = (y) => {
-      for (const j of kept) {
-        const b = items[j];
-        if (Math.abs(a.x - b.x) < (a.w + b.w) / 2 + gap && Math.abs(y - b.y) < (a.h + b.h) / 2 + gap) return false;
-      }
-      return true;
-    };
-    if (free(a.y)) kept.push(i);
-    else if (a.y2 != null && free(a.y2)) { a.y = a.y2; a.second = true; kept.push(i); }
-  }
-  return new Set(kept);
-}
-
-/** Position of a triangle (its index in a merged mesh) in the list of parts merged into it: the part that owns it, or -1. */
-export function partAtTriangle(starts, tri) {
-  let lo = 0; let hi = (starts || []).length - 1; let at = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (starts[mid] <= tri) { at = mid; lo = mid + 1; } else hi = mid - 1;
-  }
-  return at;
 }
 
 /**

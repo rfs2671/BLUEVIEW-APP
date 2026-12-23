@@ -2,37 +2,43 @@
  * THE STUDIO: how the 3D building is lit, printed and photographed. The 3D library is handed in (it is loaded on demand by the
  * viewer), so this file adds nothing to the app's own bundle.
  *
- * The picture is an architect's card model on a table:
+ * The picture is an architect's card model on a table by day, and the same model on a night drawing (light ink on dark paper):
  *   the board    each floor stands on a thin card board. Where the floor's own plan drawing is PROVEN to line up with the model
  *                (the server's word: lib/plan_floor_picture.py), the drawing is printed on the board, faint and clean.
- *   the walls    warm card with dark cut tops. They can be cut low, the way a cut-away model is, so every room can be looked into.
- *   the light    one lamp from the upper left with real shadows, and soft contact shadows where a part meets the board.
+ *   the walls    card with inked cut tops. They can be cut low, the way a cut-away model is, so every room can be looked into.
+ *   the light    one lamp from the upper left with real shadows, and soft contact shadows where a part meets the board. Both
+ *                are kept faint from straight above, where a shadow would read as something drawn.
  *
- * WHAT IT COSTS. Shadows are drawn when something moved, never while the picture is only being turned: turning costs the
- * same few draw calls a floor as before. The contact shadows are made once a floor, the first time it is looked at. The plan
- * picture is one byte a dot on the graphics card.
+ * WHAT IT COSTS. A floor is three jobs for the graphics card: what is solid, what is see-through, and its board. Every colour is
+ * a row in one small table of paints, so a change of theme, of colour or of what is lit changes the table and nothing else.
+ * Shadows are drawn when something moved, never while the picture is only being turned. The contact shadows are made once a
+ * floor, the first time it is looked at. The plan picture is one byte a dot on the graphics card.
  */
 
 export const BOARD_T = 0.55;          // the board under a floor, in feet: a presentation board, not the building's slab
-export const BOARD_MARGIN = 1.6;      // the board reaches this far past the parts, in feet
+export const BOARD_MARGIN = 2.4;      // the board reaches this far past the parts, in feet
+export const BAR_FT = 10;             // the scale bar on the board's front edge
+export const BAR_Z = 0.9;             // how far in from that edge it lies
 const SHADOW_DOTS = 2048;
 const CONTACT_DOTS = 512;
 
-/** The room the model stands in, by theme. `page` is CSS (it costs the graphics card nothing). */
+/** The room the model stands in, by theme. `page` is CSS (it costs the graphics card nothing). `side`/`top`: seen from the side, from above. */
 export const STUDIO = {
   light: {
-    page: 'radial-gradient(115% 95% at 50% 40%, #EEEAE1 0%, #E2DCD0 50%, #CBC4B5 100%)', solid: '#E2DCD0',
-    board: '#FFFEFA', ink: '#2E3B48', inkSide: 0.66, inkTop: 0.88, sky: 0xffffff, ground: 0xc4beb4, hemi: 1.55, sun: 1.75, sunColor: 0xfff9ef, shadow: 0.3, contact: 0.5,
-    tag: '#FFFFFF', tagInk: '#1B2630', tagLine: 'rgba(36, 55, 70, 0.42)', hi: '#1F6FEB',
+    page: 'radial-gradient(115% 95% at 50% 40%, #F1EEE7 0%, #E4DFD5 52%, #CFC9BC 100%)', solid: '#E4DFD5',
+    board: '#FFFEFA', ink: '#2E3B48', sky: 0xffffff, ground: 0xe4dfd6, hemi: 1.6, sun: 1.7, sunColor: 0xfff9ef, table: 0.26,
+    side: { ink: 0.62, shade: 0.55, contact: 0.36 }, top: { ink: 0.8, shade: 0.24, contact: 0.18 },
+    tag: '#FFFFFF', tagInk: '#1B2630', tagLine: '#51616E', hi: '#1F6FEB',
   },
   dark: {
-    page: 'radial-gradient(120% 95% at 50% 40%, #34485A 0%, #213240 46%, #131E27 100%)', solid: '#213240',
-    board: '#EDEAE3', ink: '#2B3742', inkSide: 0.62, inkTop: 0.86, sky: 0xf4f1ea, ground: 0x6f7780, hemi: 1.45, sun: 1.95, sunColor: 0xfff5e6, shadow: 0.5, contact: 0.5,
-    tag: '#131E27', tagInk: '#ECEDE9', tagLine: 'rgba(236, 237, 233, 0.5)', hi: '#2F81F7',
+    page: 'radial-gradient(120% 95% at 50% 40%, #1D3040 0%, #15232F 50%, #0E1820 100%)', solid: '#15232F',
+    board: '#21394D', ink: '#B4D0E6', sky: 0xf2f6fa, ground: 0x8090a0, hemi: 1.7, sun: 1.6, sunColor: 0xffffff, table: 0.45,
+    side: { ink: 0.5, shade: 0.6, contact: 0.42 }, top: { ink: 0.66, shade: 0.28, contact: 0.2 },
+    tag: '#0E1820', tagInk: '#F0F5F9', tagLine: '#9DB6C8', hi: '#6FB1FF',
   },
 };
 
-export function makeStudio(THREE, renderer, scene, slots) {
+export function makeStudio(THREE, renderer, scene, slots, paintCount) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
@@ -47,28 +53,53 @@ export function makeStudio(THREE, renderer, scene, slots) {
   scene.add(hemi, sun, sun.target);
   const SUN = new THREE.Vector3(-0.62, 1.2, 0.74).normalize();
 
-  // One set of numbers a floor, shared by everything painted on it: how high its walls are cut, and where its floor line is.
+  // One set of numbers a floor, shared by everything painted on it: how high its walls are cut, where its floor line is, and
+  // whether the pieces above the cut are there at all.
   const uni = [];
-  for (let i = 0; i < slots; i++) uni.push({ uCut: { value: 1e6 }, uBase: { value: 0 } });
-  const uTheme = { ink: { value: new THREE.Color() }, inkOn: { value: 0.6 }, contact: { value: 0.4 } };
+  for (let i = 0; i < slots; i++) uni.push({ uCut: { value: 1e6 }, uBase: { value: 0 }, uHighOn: { value: 1 } });
+  const uTheme = { ink: { value: new THREE.Color() }, inkOn: { value: 0.6 }, contact: { value: 0.4 }, dim: { value: 0 }, glow: { value: 0 }, pale: { value: new THREE.Color() } };
+
+  // ── the table of paints: one row for each kind of part, whatever floor it is on ───────────────────────────────────────
+  // The table's length is part of the paint program, so it is the same for every building: a program made ahead fits (modelViewerStage.js).
+  const PN = Math.max(32, Math.ceil(paintCount / 16) * 16);
+  const rows = (n) => Array.from({ length: n }, () => new THREE.Vector4());
+  const uSide = { value: rows(PN) }; const uTop = { value: rows(PN) }; const uWear = { value: rows(PN) };
+  const mix = new THREE.Color();
+  /** `list` one { side, top, opacity, front, striped, lit } a paint number. */
+  const setPaints = (list) => {
+    list.forEach((q, i) => {
+      mix.set(q.side); uSide.value[i].set(mix.r, mix.g, mix.b, q.opacity);
+      mix.set(q.top); uTop.value[i].set(mix.r, mix.g, mix.b, 1);
+      uWear.value[i].set(q.lit ? 1 : 0, q.front || 0, q.striped ? 1 : 0, 0);
+    });
+  };
 
   const cutVertex = (sh, slot) => {
-    sh.uniforms.uCut = uni[slot].uCut;
-    sh.uniforms.uBase = uni[slot].uBase;
+    Object.assign(sh.uniforms, uni[slot]);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uCut;\nuniform float uBase;\nvarying float vHigh;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y = min(transformed.y, uCut);\nvHigh = transformed.y - uBase;');
+      .replace('#include <common>', '#include <common>\nattribute vec4 aPaint; uniform float uCut; uniform float uBase; uniform float uHighOn;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y = min(transformed.y, uCut);\nif (aPaint.y > 0.5 && uHighOn < 0.5) transformed = vec3(0.0, uBase, 0.0);');
   };
-  /** Cut low with its floor, and (unless `flat`) a little darker where it meets the board. */
-  const dress = (mt, slot, flat = false) => {
+  /** The paint everything on a floor wears. Which row of the table is a number each dot of the shape carries. */
+  const paintFor = (slot, solid) => {
+    const mt = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, depthWrite: solid, side: solid ? THREE.FrontSide : THREE.DoubleSide });
+    mt.defines = { PN };
     mt.onBeforeCompile = (sh) => {
       cutVertex(sh, slot);
-      if (flat) return;
+      Object.assign(sh.uniforms, { uSide, uTop, uWear, uDim: uTheme.dim, uGlow: uTheme.glow, uPale: uTheme.pale });
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform vec4 uSide[PN]; uniform vec4 uTop[PN]; uniform vec4 uWear[PN]; varying vec4 vPaint; varying vec2 vWear; varying vec3 vAt;')
+        .replace('#include <project_vertex>', 'int pn = int(aPaint.x + 0.5);\nvPaint = vec4(normal.y > 0.5 ? uTop[pn].rgb : uSide[pn].rgb, uSide[pn].a);\nvWear = uWear[pn].xz;\nvAt = vec3(transformed.x, transformed.y - uBase, transformed.z);\n'
+          + '#include <project_vertex>\ngl_Position.z -= uWear[pn].y * 0.00002 * gl_Position.w;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vHigh;')
-        .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 1.0 - 0.3 * exp(-max(vHigh, 0.0) * 0.75);');
+        .replace('#include <common>', '#include <common>\nuniform float uDim; uniform float uGlow; uniform vec3 uPale; varying vec4 vPaint; varying vec2 vWear; varying vec3 vAt;')
+        .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor *= vPaint;\n'
+          + (solid ? 'diffuseColor.rgb *= 1.0 - 0.28 * exp(-max(vAt.y, 0.0) * 0.75);\n'
+            : 'if (vWear.y > 0.5) { float q = (vAt.x + vAt.z) * 0.7; float w = max(fwidth(q), 1e-4); float s = abs(fract(q) - 0.5) * 2.0; diffuseColor.a *= mix(0.42, 1.0, mix(smoothstep(0.5 - w, 0.5 + w, s), 0.5, clamp(w * 1.4 - 0.4, 0.0, 1.0))); }\n')
+          + 'float away = uDim * (1.0 - vWear.x);\ndiffuseColor.rgb = mix(diffuseColor.rgb, uPale, away * 0.84);\n' + (solid ? '' : 'diffuseColor.a *= 1.0 - 0.8 * away;\n'))
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vPaint.rgb * vWear.x * uGlow;');
     };
-    mt.customProgramCacheKey = () => (flat ? 'mv-flat' : 'mv-card');
+    mt.customProgramCacheKey = () => (solid ? 'mv-solid' : 'mv-clear');
     return mt;
   };
   const depth = [];
@@ -111,57 +142,68 @@ export function makeStudio(THREE, renderer, scene, slots) {
   /** The board under a floor: `r` = { x0, z0, x1, z1 } in feet, its top at `y`. */
   const makeBoard = (slot, r, y) => {
     const w = r.x1 - r.x0; const d = r.z1 - r.z0;
-    const u = { uInk: { value: white }, uInkOn: { value: 0 }, uPlan: { value: new THREE.Vector4(r.x0, r.z0, w, d) }, uSoftMap: { value: white }, uSoftOn: { value: 0 }, uRect: { value: new THREE.Vector4(r.x0, r.z0, w, d) } };
-    const top = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    top.onBeforeCompile = (sh) => {
+    const u = { uInk: { value: white }, uInkOn: { value: 0 }, uPlan: { value: new THREE.Vector4(r.x0, r.z0, w, d) }, uSoftMap: { value: white }, uSoftOn: { value: 0 }, uRect: { value: new THREE.Vector4(r.x0, r.z0, w, d) }, uBar: { value: new THREE.Vector4(r.x0 + 1, r.z1 - BAR_Z, BAR_FT, 0.24) } };
+    const mt = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true });
+    mt.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, u, { uInkColor: uTheme.ink, uInkStrength: uTheme.inkOn, uContact: uTheme.contact });
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vFt;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFt = (modelMatrix * vec4(position, 1.0)).xz;');
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vFt; varying float vUp;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFt = (modelMatrix * vec4(position, 1.0)).xz; vUp = step(0.5, normal.y);');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec2 vFt; uniform sampler2D uInk; uniform float uInkOn; uniform vec4 uPlan; uniform sampler2D uSoftMap; uniform float uSoftOn; uniform vec4 uRect; uniform vec3 uInkColor; uniform float uInkStrength; uniform float uContact;')
+        .replace('#include <common>', '#include <common>\nvarying vec2 vFt; varying float vUp; uniform sampler2D uInk; uniform float uInkOn; uniform vec4 uPlan; uniform sampler2D uSoftMap; uniform float uSoftOn; uniform vec4 uRect; uniform vec4 uBar; uniform vec3 uInkColor; uniform float uInkStrength; uniform float uContact;')
         .replace('#include <color_fragment>', '#include <color_fragment>\n'
+          + 'if (vUp > 0.5) {\n'
           + 'vec2 pq = (vFt - uPlan.xy) / uPlan.zw; vec2 inb = step(vec2(0.0), pq) * step(pq, vec2(1.0));\n'
           + 'float ink = (1.0 - texture2D(uInk, pq).r); ink = pow(ink, 0.62) * uInkOn * inb.x * inb.y;\n'
           + 'vec2 rq = (vFt - uRect.xy) / uRect.zw; vec4 soft = texture2D(uSoftMap, rq) * uSoftOn;\n'
           + 'diffuseColor.rgb = mix(diffuseColor.rgb, uInkColor, ink * uInkStrength);\n'
-          + 'diffuseColor.rgb *= 1.0 - uContact * clamp(soft.r * 0.75 + soft.g * 0.85, 0.0, 1.0);');
+          + 'diffuseColor.rgb *= 1.0 - uContact * clamp(soft.r * 0.75 + soft.g * 0.85, 0.0, 1.0);\n'
+          // the ten-foot bar along the front edge: a line with a tick at each end
+          + 'vec2 q = vFt - uBar.xy; float on = step(0.0, q.x) * step(q.x, uBar.z); float line = on * step(abs(q.y), uBar.w * 0.5);\n'
+          + 'float tick = step(abs(q.y), uBar.w * 2.2) * max(on * step(q.x, uBar.w), on * step(uBar.z - uBar.w, q.x));\n'
+          + 'diffuseColor.rgb = mix(diffuseColor.rgb, uInkColor, max(line, tick) * 0.9);\n}');
     };
-    top.customProgramCacheKey = () => 'mv-board';
-    const side = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    mt.customProgramCacheKey = () => 'mv-board';
     const g = new THREE.BoxGeometry(w, BOARD_T, d);
-    const mesh = new THREE.Mesh(g, [side, side, top, side, side, side]);
+    g.clearGroups();                                               // one paint for the whole board, so it is one job and not six
+    const mesh = new THREE.Mesh(g, mt);
     mesh.position.set((r.x0 + r.x1) / 2, y - BOARD_T / 2, (r.z0 + r.z1) / 2);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
     mesh.renderOrder = -2;
     mesh.userData.__board = true;
-    const b = { mesh, top, side, u, r, y, soft: null };
+    mt.color.set(look.t.board);
+    const b = { mesh, mt, u, r, y, soft: null };
     boards[slot] = b;
     return b;
   };
 
   // ── the contact shadows: the floor's parts seen from above, blurred, once ─────────────────────────────────────────────
   let bake = null;
+  const bakeTools = () => {
+    if (bake) return bake;
+    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 10);
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      depthTest: false, depthWrite: false,
+      uniforms: { t: { value: null }, s: { value: new THREE.Vector2() }, keep: { value: 0 } },
+      vertexShader: 'varying vec2 v; void main(){ v = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      // r is blurred tight, g wide; both start as the same silhouette
+      fragmentShader: 'varying vec2 v; uniform sampler2D t; uniform vec2 s; void main(){ float a = 0.0; float b = 0.0; float n = 0.0;'
+        + ' for (int i = -10; i <= 10; i++) { float f = float(i) / 10.0; float w = exp(-f * f * 3.5); a += texture2D(t, v + s * f * 0.28).r * w; b += texture2D(t, v + s * f).g * w; n += w; }'
+        + ' gl_FragColor = vec4(a / n, b / n, 0.0, 1.0); }',
+    }));
+    const qs = new THREE.Scene(); qs.add(quad);
+    bake = { cam, quad, qs, black: new THREE.ShaderMaterial({ side: THREE.DoubleSide,      // what stands on the floor; the piece over a door does not
+      vertexShader: 'attribute vec4 aPaint; void main(){ gl_Position = aPaint.y > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'void main(){ gl_FragColor = vec4(1.0); }' }), over: new THREE.Scene() };
+    return bake;
+  };
   const makeSoft = (slot, group) => {
     const b = boards[slot];
     if (!b || b.soft) return false;
     const w = b.r.x1 - b.r.x0; const d = b.r.z1 - b.r.z0;
     const k = CONTACT_DOTS / Math.max(w, d);
     const W = Math.max(8, Math.round(w * k)); const H = Math.max(8, Math.round(d * k));
-    if (!bake) {
-      const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 10);
-      const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
-        depthTest: false, depthWrite: false,
-        uniforms: { t: { value: null }, s: { value: new THREE.Vector2() }, keep: { value: 0 } },
-        vertexShader: 'varying vec2 v; void main(){ v = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-        // r is blurred tight, g wide; both start as the same silhouette
-        fragmentShader: 'varying vec2 v; uniform sampler2D t; uniform vec2 s; void main(){ float a = 0.0; float b = 0.0; float n = 0.0;'
-          + ' for (int i = -10; i <= 10; i++) { float f = float(i) / 10.0; float w = exp(-f * f * 3.5); a += texture2D(t, v + s * f * 0.28).r * w; b += texture2D(t, v + s * f).g * w; n += w; }'
-          + ' gl_FragColor = vec4(a / n, b / n, 0.0, 1.0); }',
-      }));
-      const qs = new THREE.Scene(); qs.add(quad);
-      bake = { cam, quad, qs, black: new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }), over: new THREE.Scene() };
-    }
+    bakeTools();
     const opt = { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
     const A = new THREE.WebGLRenderTarget(W, H, opt); const B = new THREE.WebGLRenderTarget(W, H, opt);
     const { cam } = bake;
@@ -170,7 +212,7 @@ export function makeStudio(THREE, renderer, scene, slots) {
     cam.up.set(0, 0, -1); cam.lookAt(cam.position.x, group.position.y + b.y, cam.position.z);
     cam.updateProjectionMatrix();
     const hidden = [];
-    group.traverse((o) => { if (o.isMesh && (o.userData.__board || o.userData.__flat || o.userData.__soft === false) && o.visible) { o.visible = false; hidden.push(o); } });
+    group.traverse((o) => { if (o.isMesh && !o.userData.__solid && o.visible) { o.visible = false; hidden.push(o); } });
     const vis = group.visible; const par = group.parent;
     group.visible = true;
     const was = { t: renderer.getRenderTarget(), a: renderer.getClearAlpha(), c: renderer.getClearColor(new THREE.Color()), auto: renderer.shadowMap.needsUpdate };
@@ -198,6 +240,22 @@ export function makeStudio(THREE, renderer, scene, slots) {
     return true;
   };
 
+  // ── every paint program, asked for at once ───────────────────────────────────────────────────────────────────────────
+  const spare = [];
+  /** Asks for every program a picture needs without waiting for any: what is in `scene`, and what makes the shadows. */
+  const prepare = (scene, camera, more = []) => {
+    renderer.compile(scene, camera);
+    const x = new THREE.Scene(); for (const m of more) x.add(new THREE.Mesh(plane, m));
+    if (more.length) renderer.compile(x, camera, scene);
+    const { quad, black, cam } = bakeTools();
+    const rt = new THREE.WebGLRenderTarget(4, 4); const s = new THREE.Scene();
+    s.add(new THREE.Mesh(plane, black), new THREE.Mesh(plane, quad.material), new THREE.Mesh(plane, depthFor(0)));
+    const was = renderer.getRenderTarget();
+    renderer.setRenderTarget(rt); renderer.compile(s, cam); renderer.setRenderTarget(was);
+    spare.push(rt);
+  };
+  const prepared = () => renderer.info.programs.every((p) => p.isReady());
+
   // ── the plan drawing printed on a board ──────────────────────────────────────────────────────────────────────────────
   /** `bitmap` an ImageBitmap (top row = the sheet's top); `r` = the part of the floor it covers, in feet. */
   const planTexture = (bitmap) => {
@@ -213,7 +271,7 @@ export function makeStudio(THREE, renderer, scene, slots) {
   const setPlan = (slot, tex, r) => {
     const b = boards[slot];
     if (!b) return;
-    b.u.uInk.value = tex; b.u.uPlan.value.set(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0); b.u.uInkOn.value = 1;
+    b.u.uInk.value = tex; b.u.uPlan.value.set(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0); b.u.uInkOn.value = 1; b.hasPlan = true;
   };
 
   // ── where the lamp and the table stand ───────────────────────────────────────────────────────────────────────────────
@@ -238,26 +296,37 @@ export function makeStudio(THREE, renderer, scene, slots) {
     renderer.shadowMap.needsUpdate = true;
   };
 
-  const look = { t: STUDIO.light, strength: 1 };
+  const look = { t: STUDIO.light, above: false, faint: 1 };
+  /** How the light falls and how strong the drawing is: from the side, or from straight above. `faint` < 1 quiets the drawing. */
+  const mood = (above, faint = look.faint) => {
+    look.above = !!above; look.faint = faint;
+    const k = above ? look.t.top : look.t.side;
+    uTheme.inkOn.value = k.ink * faint; uTheme.contact.value = k.contact; look.shade = k.shade;
+  };
   const setTheme = (t) => {
     look.t = t;
     hemi.color.set(t.sky); hemi.groundColor.set(t.ground); hemi.intensity = t.hemi;
     sun.color.set(t.sunColor); sun.intensity = t.sun;
-    tableMat.opacity = t.shadow; haloMat.uniforms.uDark.value = t.shadow * 0.9;
-    uTheme.ink.value.set(t.ink); uTheme.contact.value = t.contact;
-    for (const b of boards) if (b) { b.top.color.set(t.board); b.side.color.set(t.board); }
+    tableMat.opacity = t.table; haloMat.uniforms.uDark.value = t.table * 0.9;
+    uTheme.ink.value.set(t.ink); uTheme.pale.value.set(t.board);
+    for (const b of boards) if (b) b.mt.color.set(t.board);
+    mood(look.above);
     renderer.shadowMap.needsUpdate = true;
   };
 
   return {
-    uni, dress, depthFor, makeBoard, boards, makeSoft, planTexture, setPlan, aim, setTheme, sun, table, halo,
-    inkStrength: (v) => { uTheme.inkOn.value = v; },
+    uni, paintFor, setPaints, depthFor, makeBoard, boards, makeSoft, prepare, prepared, planTexture, setPlan, aim, setTheme, mood, table, halo,
+    /** 0..1 of the lamp's shadow, 0..1 of everything but the lit parts gone pale, and how much the lit ones glow. */
+    light: (k) => { sun.shadow.intensity = k * look.shade; },
+    dim: (k) => { uTheme.dim.value = k; },
+    glow: (k) => { uTheme.glow.value = k; },
     shadows: () => { renderer.shadowMap.needsUpdate = true; },
     dispose: () => {
       plane.dispose(); tableMat.dispose(); haloMat.dispose(); white.dispose();
       for (const d of depth) if (d) d.dispose();
-      for (const b of boards) if (b) { b.mesh.geometry.dispose(); b.top.dispose(); b.side.dispose(); if (b.soft) b.soft.dispose(); }
+      for (const b of boards) if (b) { b.mesh.geometry.dispose(); b.mt.dispose(); if (b.soft) b.soft.dispose(); }
       if (bake) { bake.quad.geometry.dispose(); bake.quad.material.dispose(); bake.black.dispose(); }
+      for (const t of spare) t.dispose();
       if (sun.shadow.map) sun.shadow.map.dispose();
     },
   };

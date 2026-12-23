@@ -51,14 +51,15 @@ ok(W.orderFloors(['A', 'B'], new Map([['A', 20], ['B', 10]])).join('|') === 'B|A
 
 // the viewers
 const web = read('src/components/ModelViewer.web.jsx');
+const scene = read('src/components/modelViewerScene.js');
 for (const w of ['All floors', 'Turn left', 'Turn right', 'Zoom in', 'Zoom out', 'Start over', 'What the colours mean', 'More detail', 'Try again', 'Loading the building']) {
   ok(web.includes(w), `the viewer says "${w}"`);
 }
 ok(!/\bGLB\b|glyph|registration|hold-down|\bbasis\b/i.test(web.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '').replace(/import[^\n]*\n/g, '')), 'no jargon on the viewer screen');
 ok(/fontSize: (1[6-9]|2\d)/.test(web) && !/fontSize: (\d|1[0-5])\b/.test(web), 'no text under 16');
-ok(!/minHeight: (\d|[1-3]\d|4[0-7])\b/.test(web.replace(/minHeight: 36/, '')), 'touch targets are 48 or more (the legend rows are not buttons)');
-ok(/forceContextLoss/.test(web) && /controls\.dispose\(\)/.test(web) && /renderer\.dispose\(\)/.test(web) && /geometry\.dispose/.test(web), 'GPU resources are released on unmount');
-ok(/MAX_PIXEL_RATIO = 1\.5/.test(web), 'pixel ratio is capped for a mid phone');
+ok(!/minHeight: (\d|[1-3]\d|4[0-7])\b/.test(web.replace(/keyRow: \{[^}]*\}/, '')), 'touch targets are 48 or more (the line of counts under the picture is not a button)');
+ok(/forceContextLoss/.test(scene) && /controls\.dispose\(\)/.test(scene) && /renderer\.dispose\(\)/.test(scene) && /for \(const g of geos\) g\.dispose\(\)/.test(scene) && /if \(ctl\) ctl\.dispose\(\)/.test(web), 'GPU resources are released on unmount');
+ok(/MAX_PIXEL_RATIO = 1\.5/.test(scene), 'pixel ratio is capped for a mid phone');
 const native = read('src/components/ModelViewer.jsx');
 ok(/web browser/.test(native) && /Send the 3D file/.test(native) && /minHeight: 52/.test(native) && !/fontSize: 1[0-5]\b/.test(native), 'the phone version says so in plain words, offers the file, is big enough');
 

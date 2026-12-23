@@ -215,7 +215,9 @@ ok(/canUsePlanTools\(user\) \? \[\{ title: 'Takeoff & Model'[^\n]*\/plan-tools`/
 ok(/canUsePlanTools\(user\)/.test(screen) && /canRunPlanReading\(user\)/.test(screen), 'the screen holds the same gates');
 ok(/readingHero\(\{[^}]*mayRun[^}]*online: isOnline/.test(screen) && /const mayRun = canRunPlanReading\(user\)/.test(screen), 'the read button is behind the run gate and the connection');
 const web = read('src/components/ModelViewer.web.jsx');
-ok(/import\('three'\)/.test(web) && /import\('three\/examples\/jsm\/loaders\/GLTFLoader\.js'\)/.test(web), 'the 3D library is a dynamic import');
+// ONE DOOR: a second on-demand import of any piece of the library makes the bundler put it in the part EVERY page downloads.
+const warmSrc = read('src/components/modelViewerWarm.web.js');
+ok(/three = import\('\.\/modelViewerThree'\)/.test(warmSrc) && !/import\(\s*['"]three/.test(web) && /loadThree\(\)/.test(web), 'the 3D library is one dynamic import, through one door');
 const stat = /^\s*import[^;]*from\s+['"]three(\/[^'"]*)?['"]/m;
 const walk = (d, out = []) => {
   for (const n of fs.readdirSync(d, { withFileTypes: true })) {
@@ -225,9 +227,11 @@ const walk = (d, out = []) => {
   }
   return out;
 };
-const staticThree = [...walk(path.join(ROOT, 'src')), ...walk(path.join(ROOT, 'app'))]
-  .filter((p) => stat.test(fs.readFileSync(p, 'utf8')));
-ok(staticThree.length === 0, `no file imports three statically (that would be in everyone's bundle): ${staticThree.join(', ') || 'none'}`);
+const every = [...walk(path.join(ROOT, 'src')), ...walk(path.join(ROOT, 'app'))].map((p) => [path.relative(ROOT, p).replace(/\\/g, '/'), fs.readFileSync(p, 'utf8')]);
+const DOOR = 'src/components/modelViewerThree.js';
+const staticThree = every.filter(([p, s]) => p !== DOOR && (stat.test(s) || /import\(\s*['"]three/.test(s) || /from\s+['"][^'"]*modelViewerThree['"]/.test(s))).map(([p]) => p);
+ok(every.some(([p, s]) => p === DOOR && stat.test(s)) && every.filter(([, s]) => /import\(\s*['"][^'"]*modelViewerThree['"]/.test(s)).length === 1, 'the door is there and is opened from one place');
+ok(staticThree.length === 0, `no other file names the 3D library, or imports its door plainly (it would be in everyone's bundle): ${staticThree.join(', ') || 'none'}`);
 ok(!/from 'three/.test(read('src/components/ModelViewer.jsx')) && !/three/.test(read('src/components/ModelViewer.jsx').replace(/[^\n]*\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '')),
   'the phone version has no 3D library');
 ok(/"three": "\d/.test(read('package.json')) && !/react-native-gl|expo-gl|expo-three/.test(read('package.json')),

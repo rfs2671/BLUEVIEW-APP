@@ -1,0 +1,172 @@
+// Run: node src/components/modelViewerFast.test.cjs
+// The parts of the 3D building that make it quick and readable, run for real: one shape a floor, which part a finger is on, where
+// the names go, what is fetched before the tap, and which drawing is said to lie under a floor.
+const { loadEsm } = require('../utils/esmHarness.cjs');
+const M = loadEsm('src/components/modelViewerMerge.js');
+const T = loadEsm('src/components/modelViewerLabels.js');
+const P = loadEsm('src/components/modelViewerPlans.js');
+const L = loadEsm('src/components/modelViewerLook.js');
+const G = loadEsm('src/components/modelViewerGuide.js');
+const TT = loadEsm('src/components/modelViewerTour.js');
+
+let pass = 0, fail = 0;
+function ok(cond, label) { if (cond) { pass++; console.log(`  PASS  ${label}`); } else { fail++; console.log(`  FAIL  ${label}`); } }
+const near = (a, b, e = 1e-3) => Math.abs(a - b) <= e;
+
+// a box part, as the model file writes one
+function boxPart(x0, y0, z0, x1, y1, z1, more = {}) {
+  const pos = []; const nrm = []; const idx = [];
+  const quad = (a, b, c, d, n) => { const k = pos.length / 3; for (const p of [a, b, c, d]) { pos.push(...p); nrm.push(...n); } idx.push(k, k + 1, k + 2, k, k + 2, k + 3); };
+  quad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], [1, 0, 0]);
+  quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0]);
+  quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], [0, 1, 0]);
+  quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1]);
+  quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [0, 0, -1]);
+  return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), idx: new Uint16Array(idx), paint: 0, high: false, box: { min: { x: x0, y: y0, z: z0 }, max: { x: x1, y: y1, z: z1 } }, ...more };
+}
+const parts = [boxPart(0, 0, 0, 1, 10, 20, { paint: 2, id: 'a' }), boxPart(5, 0, 0, 6, 10, 20, { paint: 7, id: 'b' }), boxPart(1, 7, 4, 5, 10, 5, { paint: 2, high: true, id: 'over the door' })];
+
+// ── the paints: what a part looks like, by day and by night ──────────────────
+const lum = (h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const S = loadEsm('src/components/modelViewerStudio.js').STUDIO;
+for (const [theme, dark] of [['light', false], ['dark', true]]) {
+  const board = S[theme].board;
+  ok(['wall', 'column', 'door'].every((k) => contrast(L.paintOf(k, k, null, { dark }).top, board) >= (k === 'door' ? 1.9 : 3)), `${theme}: the cut top of a wall, a column and a door stand out from the board`);
+  ok(contrast(L.paintOf('other', 'post', '#123456', { dark }).top, board) >= 4.5 && contrast(L.paintOf('other', 'shear wall', '#123456', { dark }).top, board) >= 3, `${theme}: so do a post and a strong wall`);
+  ok(contrast(S[theme].tagInk, S[theme].tag) >= 7 && contrast(S[theme].tagLine, S[theme].tag) >= 4, `${theme}: words and lines on the picture are easy to read`);
+}
+ok(L.paintOf('other', 'shear wall', '#ff0000').top !== L.paintOf('wall', 'wall', null).top, 'a strong wall is not drawn as a room wall');
+const beam = L.paintOf('other', 'beam', '#3344aa', { flat: true });
+ok(beam.striped && beam.opacity >= 0.4 && beam.opacity < 1 && !L.paintOf('other', 'post', '#3344aa', {}).striped, 'a beam that is only an outline is a striped tint that can be seen, never a solid thing; a post is solid');
+ok(L.paintOf('other', 'beam', '#3344aa', { flat: true, full: true }).side === '#3344aa' && L.paintOf('other', 'post', '#3344aa', { full: true }).side === '#3344aa', 'asked for, the structure wears the drawings\' own colours');
+ok(L.paintOf('column', 'column', null, { alone: true }).top === L.paintOf('other', 'post', null).top && L.paintOf('column', 'column', null).top !== L.paintOf('column', 'column', null, { alone: true }).top, 'with no walls in the model the columns are drawn strong: they are what there is to see');
+ok(L.paintOf('other', 'something new', null).side && L.paintOf('other', 'something new', null, { flat: true }).opacity > 0.2, 'a kind nobody has heard of still gets a colour');
+ok(L.shade('#808080', 0.5) === '#404040' && L.shade('#ffffff', 2) === '#ffffff', 'a shade of a colour');
+
+// ── the short words ──────────────────────────────────────────────────────────
+const sw = new Map([['wall', { side: '#1', top: '#2' }], ['post', { side: '#3', top: '#4' }], ['structural post', { side: '#5', top: '#6' }], ['window', { side: '#7', top: '#7' }]]);
+const cnt = new Map([['wall', 14], ['lighter wall', 3], ['post', 2], ['structural post', 4], ['door', 5], ['area label', 9]]);
+ok(G.keyRows(cnt, sw).map((q) => q.text).join('|') === '14 walls|6 posts', 'the key counts what is there, posts once, and has no row for what has no colour');
+ok(G.keyRows(new Map(), sw).length === 0 && G.keyRows(cnt, sw, 1).length === 1, 'nothing there, no key; at most as many as asked');
+ok(/^No windows are drawn\./.test(G.gapsLine(['wall', 'door'], [])) && /does not mean/.test(G.gapsLine(['wall', 'door'], [])), 'walls and no windows: said, so nobody thinks the building has none');
+ok(/^No windows or doors are drawn\./.test(G.gapsLine(['bearing wall'], [])) && G.gapsLine(['wall', 'door', 'window'], []) === '', 'nothing missing, nothing said');
+ok(G.gapsLine(['wall', 'door'], [{ what: 'Windows', why: 'x' }]) === '' && G.gapsLine(['column'], []) === '', 'what the server gave a reason for is not said twice; a model of posts says it has no walls elsewhere');
+ok(G.flatLine(['beam']) === 'Beams are shown as stripes on the floor, because the drawings do not say how high.' && /^Beams, headers and floor framing are/.test(G.flatLine(['joist bay', 'header', 'beam'])) && G.flatLine([]) === '' && G.flatLine(['hold-down zone']) === '', 'what is only an outline on the floor is said to be so');
+ok(G.shortFloor('FLOOR_1') === '1st' && G.shortFloor('ROOF') === 'Roof' && G.shortFloor('FLOOR_12') === '12th', 'a floor on a small button');
+const C = new Map([['FLOOR_1', new Map([['column', 37], ['shear wall', 10], ['stair', 2]])]]);
+const steps = TT.buildTour(['FLOOR_1', 'FLOOR_2', 'FLOOR_3'], C, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2', outline: true, readText: 'outline and 13 treads read on A-101; same stair on A-102' }]);
+const said = steps.map((q, i) => G.guideLine(q, i, C));
+ok(said[0].title === '1st floor' && said[0].say === 'We start here. You can see 37 columns, 2 stairs and 10 shear walls.', `the guide starts with one sentence of real counts ("${said[0].say}")`);
+const up = said[steps.findIndex((q) => q.type === 'glide')];
+ok(up.title === 'Stair 1' && up.say === 'This stair goes up to the 2nd floor.' && up.more === 'Read from drawings A-101 and A-102.', 'a stair: where it goes, and the drawings as small print');
+ok(said[steps.findIndex((q) => q.type === 'floor' && q.level === 'FLOOR_2')].say === 'Nothing could be read on this floor yet.' && said[steps.findIndex((q) => q.type === 'lift')].say === 'Next, the 3rd floor.', 'an empty floor says so; a floor with no stair up is just next');
+ok(said[said.length - 1].say === "That's the whole building: 3 floors." && said.every((q) => q.title && q.say && !/undefined|null/.test(q.say + q.more)), 'the closing words are the tour\'s own');
+
+// ── one shape a floor ───────────────────────────────────────────────────────
+const m = M.mergeParts(parts);
+ok(m.position.length === 60 * 3 && m.index.length === 90, 'three parts of 20 dots and 10 triangles become one shape with all of them');
+ok(m.starts.join() === '0,10,20', 'where each part begins is kept, so a part\'s own triangles can be found again');
+ok(m.paint[0] === 2 && m.paint[20 * 4] === 7 && m.paint[40 * 4 + 1] === 1 && m.paint[1] === 0, 'every dot carries its paint, and whether it is above the cut');
+ok(m.normal[0] === 127 && m.normal[1] === 0, 'which way a face looks is kept in one byte a direction');
+ok([...m.index].every((i, k) => { const q = Math.floor(k / 30); return i >= q * 20 && i < (q + 1) * 20; }), 'no triangle reaches into another part');
+const many = M.mergeParts(Array.from({ length: 3400 }, () => parts[0]));
+ok(many.index instanceof Uint32Array && Math.max(...many.index.slice(-30)) === 3400 * 20 - 1, 'a floor with more dots than two bytes can count is still right');
+
+// ── which part a finger is on ───────────────────────────────────────────────
+const hit = parts.map((p, i) => ({ ...p, mesh: m, from: m.starts[i], to: (m.starts[i + 1] ?? m.index.length / 3) }));
+const at = (o, d, cut) => { const r = M.pickPart(o, d, hit, cut); return r ? r.part.id : null; };
+const down = { x: 0, y: -1, z: 0 };
+ok(at({ x: 0.5, y: 50, z: 10 }, down) === 'a' && at({ x: 5.5, y: 50, z: 10 }, down) === 'b', 'looking straight down on a wall finds that wall');
+ok(at({ x: 3, y: 50, z: 10 }, down) === null, 'the open floor between them is nothing');
+ok(at({ x: 3, y: 50, z: 4.5 }, down) === 'over the door' && at({ x: 3, y: 50, z: 4.5 }, down, 4.5) === null, 'the piece over a door is there at full height and gone when the walls are cut low');
+const side = { x: 1, y: 0, z: 0 };
+ok(at({ x: -9, y: 8, z: 10 }, side) === 'a' && at({ x: -9, y: 8, z: 10 }, side, 4.5) === null, 'what is cut away cannot be tapped');
+ok(at({ x: -9, y: 2, z: 10 }, side, 4.5) === 'a', 'of two walls in a row the nearer one is found');
+ok(near(M.pickPart({ x: 0.5, y: 50, z: 10 }, down, hit, 4.5).t, 45.5), 'and it is found at the height it is cut to');
+
+// ── where the names go ──────────────────────────────────────────────────────
+let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const over = (a, b) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+let bad = ''; let shown = 0;
+for (let round = 0; round < 400; round++) {
+  const W = 300 + rnd() * 900; const H = 260 + rnd() * 500;
+  const blocks = [{ l: 0, t: 0, r: 130, b: 44 }];
+  const items = Array.from({ length: 2 + Math.floor(rnd() * 26) }, (_, i) => ({ id: i, ax: rnd() * W, ay: rnd() * H, w: 34 + rnd() * 90, h: 26, rank: i }));
+  const got = T.placeTags(items, { w: W, h: H, blocks });
+  const kept = items.filter((q) => got.has(q.id)).map((q) => { const g = got.get(q.id); return { q, l: g.x, t: g.y, r: g.x + q.w, b: g.y + q.h }; });
+  shown += kept.length;
+  for (const a of kept) {
+    if (a.l < 0 || a.t < 0 || a.r > W || a.b > H) bad = bad || 'a tag runs off the picture';
+    if (over(a, blocks[0])) bad = bad || "a tag sits under the floor's name";
+    for (const b of kept) {
+      if (a !== b && over(a, b)) bad = bad || 'two tags overlap';
+      if (a.l < b.q.ax + 4 && a.r > b.q.ax - 4 && a.t < b.q.ay + 4 && a.b > b.q.ay - 4) bad = bad || 'a tag covers a dot';
+    }
+  }
+}
+ok(!bad && shown > 2500, `400 pictures of up to 27 names each: no tag on a tag, on a dot, on the floor's name, or off the picture (${bad || `${shown} shown`})`);
+const pair = [{ id: 'low', ax: 104, ay: 100, w: 60, h: 26, rank: 9 }, { id: 'top', ax: 100, ay: 100, w: 60, h: 26, rank: 1 }];
+ok(T.placeTags(pair, { w: 400, h: 300 }).has('top') && !T.placeTags(pair, { w: 400, h: 300 }).has('low'), 'of two places in one spot the one that matters more keeps its name');
+{
+  // turned a hair at a time, a tag must not hop from side to side
+  let was = new Map(); let hops = 0;
+  for (let i = 0; i < 200; i++) {
+    const items = [0, 1, 2, 3, 4].map((k) => ({ id: k, ax: 200 + Math.cos(i / 120 + k * 1.25) * 130, ay: 150 + Math.sin(i / 120 + k * 1.25) * 70, w: 70, h: 26, rank: k }));
+    const got = T.placeTags(items, { w: 400, h: 300, was });
+    const now = new Map([...got].map(([k, g]) => [k, g.place]));
+    for (const [k, v] of now) if (was.has(k) && was.get(k) !== v) hops++;
+    was = now;
+  }
+  ok(hops <= 6, `turned slowly a tag stays on its side (${hops} changes in 200 small turns of five tags)`);
+}
+ok(T.stairsTag([2, 1]) === 'Stairs 1 and 2' && T.stairsTag([1]) === 'Stair 1' && T.stairsTag([3, 1, 2]) === 'Stairs 1, 2 and 3', 'the tag of a shaft names every stair in it');
+const st = (no, x, z) => ({ no, box: { min: { x, y: 0, z }, max: { x: x + 8, y: 10, z: z + 18 } } });
+const places = T.stairPlaces([st(1, 0, 0), st(2, 3, 2), st(3, 60, 0)]);
+ok(places.length === 2 && places[0].nos.join() === '1,2' && places[1].nos.join() === '3', 'two stairs in one shaft are one place, a stair across the building is another');
+
+// ── which drawing lies under the floor ──────────────────────────────────────
+const box_ft = { x0: 0, z0: -9, x1: 9, z1: 0 };
+const rows = [{ level: 'ROOF', url: 'r', sheet: 'A-9', box_ft }, { level: 'FLOOR_2', url: 'b', sheet: 'A-2', box_ft }, { level: 'FLOOR_1', url: 'a', sheet: 'A-1', box_ft }];
+ok(P.openingPlan(rows) === 'a' && P.openingPlan([]) === null && P.openingPlan(null) === null, 'the drawing fetched before the tap is the one the building opens on');
+const pl = P.planOrder(rows);
+ok(P.planTag(pl, 'FLOOR_1') === 'Drawing A-1' && P.planTag(pl, 'FLOOR_3') === 'No floor plan shown' && P.planTag([], 'FLOOR_1') === '', 'the tag on the picture names the drawing, or says none is shown');
+ok(P.planTag(pl, 'FLOOR_1', [], ['a']) === 'No floor plan shown' && /could not line its drawing up/.test(P.planLine(pl, 'FLOOR_1', [], ['a'])), 'a drawing the server looked at and refused is said to be not lined up, not "did not download"');
+ok(/did not download/.test(P.planLine(pl, 'FLOOR_1', ['a'])) && /did not download/.test(P.planTag(pl, 'FLOOR_1', ['a'])), 'one that did not come says so');
+
+// ── fetched before the tap ──────────────────────────────────────────────────
+(async () => {
+  const asked = []; const told = [];
+  const stageOf = (name) => { told.push(`make ${name}`); return { name, gone: false, lost() { return this.gone; }, drop() { told.push(`drop ${name}`); } }; };
+  const api = { planToolsAPI: { modelFile: (u, tell) => { asked.push(u); tell({ loaded: 5, total: 10 }); return Promise.resolve(`file ${u}`); }, floorPicture: (u) => { asked.push(u); return Promise.resolve(`pic ${u}`); } } };
+  const W = loadEsm('src/components/modelViewerWarm.web.js', { stubs: { '../utils/api': api, './modelViewerThree': { THREE: {} }, './modelViewerStage': { makeStage: () => stageOf('own') } } });
+  ok(W.mayFetchAhead(null) && W.mayFetchAhead({ effectiveType: '4g' }) && !W.mayFetchAhead({ saveData: true }) && !W.mayFetchAhead({ effectiveType: '2g' }) && !W.mayFetchAhead({ effectiveType: 'slow-2g' }), 'nothing is fetched ahead on a phone told to save data or on a very slow line');
+  await W.warmBuilding({ url: 'm', plans: rows });
+  await W.warmBuilding({ url: 'm', plans: rows });
+  ok(asked.join() === 'm,a', `the model and the opening floor's drawing come down once each (${asked.join()})`);
+  const seen = [];
+  const early = W.takeEarly('m', (e) => seen.push(e.loaded));
+  ok(await early === 'file m' && seen.join() === '5' && W.takeEarly('m') === null, 'the tap takes what came early, with its progress so far, and only once');
+  ok(await W.takeEarly('a') === 'pic a' && W.takeEarly('never asked') === null, 'the drawing too; what was not fetched is not there');
+  // The drawing surface: made ready once, given to one opening, and never left lying about.
+  const make = (n) => W.setStage({}, () => stageOf(n));
+  make('a'); make('b');
+  const st1 = W.takeStage();
+  ok(told.join() === 'make a' && st1.name === 'a' && W.takeStage() === null, 'the drawing surface is made ready once, and the tap takes it once');
+  make('late');
+  ok(told.length === 1 && W.takeStage() === null, 'the building is open already: no second surface is made');
+  await W.warmBuilding({ url: 'm2', plans: [] }); make('c');
+  W.dropStage(); W.dropStage();
+  ok(told.join() === 'make a,make c,drop c' && W.takeStage() === null, 'the page is left without opening it: the surface goes back, once');
+  await W.warmBuilding({ url: 'm3', plans: [] }); told.length = 0;
+  W.setStage({}, () => { throw new Error('no 3D here'); });
+  ok(W.takeStage() === null, 'a browser with no 3D: nothing is held, and nothing breaks before anybody asked for it');
+  await W.warmBuilding({ url: 'm4', plans: [] });
+  const bad = stageOf('d'); W.setStage({}, () => bad); bad.gone = true;
+  ok(W.takeStage() === null && told.join() === 'make d,drop d', 'a surface the phone took back while waiting is not used');
+  asked.length = 2;
+  await W.warmBuilding({});
+  ok(asked.length === 2, 'no building, nothing fetched');
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

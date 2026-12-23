@@ -48,7 +48,6 @@ ok(T.buildTour([], C3, []).length === 0, 'a model with no floors has no tour');
 const withStair = T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2' }]);
 ok(types(withStair) === 'floor glide rise floor lift floor whole', `a proven stair from the 1st to the 2nd floor: glide to it, rise through it, and only there (${types(withStair)})`);
 ok(withStair[1].caption === 'Stair 1 \u2013 goes up to the 2nd floor. Where the drawings name it; its size isn\'t read yet.' && withStair[2].caption === withStair[1].caption, 'the stair is named, and says its size is not read: "Stair 1 \u2013 goes up to the 2nd floor. Where the drawings name it; its size isn\'t read yet."');
-ok(T.stairTag(1) === 'Stair 1', 'the tag beside the marker is "Stair 1"');
 ok(withStair[1].stair === 1 && withStair[2].to === 'FLOOR_2', 'the glide knows which stair and the rise which floor it reaches');
 ok(/^Stair 2 \u2013 goes up to the roof\./.test(T.stairCaption(2, 'ROOF')), 'a stair to the roof says "the roof"');
 ok(types(T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_3' }])) === 'floor lift floor lift floor whole', 'a stair that skips a floor is not a step: the floors are not next to each other');
@@ -97,13 +96,14 @@ ok(withStair.some((s) => s.move > 0) && withStair.find((s) => s.type === 'floor'
 
 // the viewer plays it with the buttons the brief names, in words, big enough
 const web = read('src/components/ModelViewer.web.jsx');
+const scene = read('src/components/modelViewerScene.js');
 for (const w of ['Take the tour', 'Pause', 'Play', 'Next floor', 'Stop tour', 'Take the tour again']) ok(web.includes(`'${w}'`) || web.includes(`"${w}"`) || web.includes(`>${w}<`) || new RegExp(`title="${w}"`).test(web) || new RegExp(`'${w}'`).test(web), `the viewer says "${w}"`);
 ok(/prefers-reduced-motion/.test(web) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\)(?:, missingList(?:, notDrawnText)?)?\)/.test(web), 'the tour is built with the reduced-motion setting');
-ok(/instant = !!o\.instant \|\| reducedMotion\(\)/.test(web), 'and every move under it is a cut');
+ok(/calm: reducedMotion/.test(web) && /instant = !!o\.instant \|\| calm\(\)/.test(scene), 'and every move under it is a cut');
 // The controls are PlanButton parts now (src/components/PlanUI.jsx): filled / tinted / plain, not outlined boxes. The tour button is
-// 'big' (60 tall, 20 point words), the caption stays 20.
+// filled and stands ON the picture, 48 tall; what the guide says is read from a card on the picture.
 const ui = read('src/components/PlanUI.jsx');
-ok(/btnBig: \{ minHeight: 60/.test(ui) && /btnTextBig: \{ fontSize: 20/.test(ui) && /tourCaption: \{ fontSize: 20/.test(web) && /<PlanButton\s+big\s+variant="primary"\s+title="Take the tour"/.test(web), 'the tour button is big (60), filled, its words 20 and up');
+ok(/goBtn: \{ minHeight: 48/.test(web) && /tourTitle: \{ fontSize: 20/.test(web) && /<PlanButton variant="primary" title="Take the tour"/.test(web) && /styles\.goPlace/.test(web), 'the tour button is filled and stands on the picture');
 ok(/ready && hasFloors && !touring/.test(web) && /info\.floors\.length > 1/.test(web) && /if \(!info\.floors \|\| info\.floors\.length < 2\) return/.test(web), 'a one-floor building has no tour button');
 // Roy 2026-12-16 dropped the old "bordered = tappable" rule: a real button is filled or tinted, the paused state is a filled Play.
 ok(/selected=\{tour\.state === 'paused'\}/.test(web) && /variant=\{tour\.state === 'paused' \? 'primary' : 'tonal'\}/.test(web), 'buttons are filled or tinted; the paused state shows as a filled Play');
@@ -113,32 +113,17 @@ const native = read('src/components/ModelViewer.jsx');
 ok(/take the tour/.test(native) && /web browser/.test(native), 'the phone-app version says the tour is in the web browser');
 
 // the camera does not drift: no pan to the marker, no close-up; the floor stays solid during its stair step
-ok(!/focus/.test(web) && !/\bpan\b/.test(web.replace(/\/\/[^\n]*/g, '')) && !/recentre/.test(web), 'the viewer has no camera aimed at the marker: the building stays where the floor is framed');
-const glideBlock = web.slice(web.indexOf("step.type === 'glide'"), web.indexOf("step.type === 'rise'"));
-ok(!/type: 'kind'/.test(glideBlock) && !/STAIR_LABEL/.test(web), 'during a stair step nothing is lit and nothing else is dimmed: the current floor stays solid');
+ok(!/focus|recentre/.test(scene) && !/\bpan\b/.test(scene.replace(/\/\/[^\n]*/g, '')) && !/\bpan\b|recentre/.test(web.replace(/\/\/[^\n]*/g, '')), 'the viewer has no camera aimed at the marker: the building stays where the floor is framed');
+const glideBlock = web.slice(web.indexOf("step.type === 'floor' || step.type === 'glide'"), web.indexOf("step.type === 'whole'"));
+ok(glideBlock.length > 100 && !/type: 'kind'/.test(glideBlock) && !/STAIR_LABEL/.test(web), 'during a stair step nothing is lit and nothing else is dimmed: the current floor stays solid');
 const M = loadEsm('src/components/modelViewerMotion.js');
 let v = M.viewReducer(M.initialView(), { type: 'floor', level: 'FLOOR_1' });
 const tgt = M.targetsFor(v, ['FLOOR_1', 'FLOOR_2'], [0, 13]);
 ok(tgt.alpha[0] === 1 && tgt.dim === 0 && tgt.ghost === 0, 'a floor shown for its stair step is fully solid (alpha 1, no dimming, no see-through walls)');
 const rise = M.targetsFor(M.viewReducer(v, { type: 'floor', level: 'FLOOR_2' }), ['FLOOR_1', 'FLOOR_2'], [0, 13]);
 ok(rise.alpha[0] === 0 && rise.alpha[1] === 1, 'only at the rise does the floor being left fade, and the next one appear');
-ok(/placeStairTags/.test(web) && /tagsToShow\(tagItems\)/.test(web) && /stairTag\(q\.no\)/.test(web), 'each stair marker has a "Stair N" tag, chosen by tagsToShow');
-ok(/isStair \? stairRunLine\(ex\.stair_no, ex\.run_from, ex\.run_to/.test(web) && /glowStair\(Number\(ex\.stair_no\), true\)/.test(web), 'tapping a stair lights the whole stair on every floor and says the whole run');
-
-// ONE TAG FOR EACH STAIR, however many floors its column climbs
-const items = [{ no: 1, slot: 0, alpha: 1 }, { no: 1, slot: 1, alpha: 1 }, { no: 2, slot: 2, alpha: 1 }, { no: 1, slot: 3, alpha: 1 }];
-const shown = T.tagsToShow(items);
-ok(shown.join() === 'true,false,true,false', 'a column of three shafts and one other stair: two tags, the lowest shaft of each');
-ok(T.tagsToShow([{ no: 1, slot: 0, alpha: 0 }, { no: 1, slot: 1, alpha: 0.9 }]).join() === 'false,true', 'when the lowest shaft is hidden the next visible one carries the tag');
-ok(T.tagsToShow([{ no: 1, slot: 0, alpha: 0.1 }]).join() === 'false' && T.tagsToShow([]).length === 0, 'a hidden stair has no tag');
-let oneEach = true;
-for (let mask = 0; mask < 64; mask++) {
-  const its = [0, 1, 2, 3, 4, 5].map((k) => ({ no: 1 + (k % 2), slot: k, alpha: mask & (1 << k) ? 1 : 0 }));
-  const sh = T.tagsToShow(its);
-  for (const n of [1, 2]) if (sh.filter((x, i) => x && its[i].no === n).length > 1) oneEach = false;
-  for (const n of [1, 2]) if (its.some((i) => i.no === n && i.alpha) && sh.filter((x, i) => x && its[i].no === n).length !== 1) oneEach = false;
-}
-ok(oneEach, 'for every mix of visible floors: exactly one tag for each visible stair id, never two');
+ok(/stairPlaces\(here\)/.test(scene) && /stairsTag\(p\.nos\)/.test(scene) && /tour \? !\(g\.nos && g\.nos\.includes\(tour\.no\)\)/.test(scene), 'the stairs of one shaft share one tag, and on the tour only the stair being talked about is named');
+ok(/stairRunLine\(ex\.stair_no, ex\.run_from, ex\.run_to/.test(web) && /glowStair\(Number\(ex\.stair_no\)\)/.test(scene) && /q\.stair === glowNo/.test(scene), 'tapping a stair lights the whole stair on every floor and says the whole run');
 
 // THE CAMERA PATH: centred and the same size across a lift (a stair step does not move the camera at all)
 const A = { target: { x: 30, y: 105, z: -18 }, dist: 120 };

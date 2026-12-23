@@ -1,0 +1,91 @@
+/**
+ * WHERE THE NAMES ON THE PICTURE GO. Pure: places on the screen in, places for the tags out.
+ *
+ * A name is a tag with a dot on the place it names and a line between them. The rules a person can hold the picture to:
+ *   no tag sits on another tag, on another tag's dot or line, or on anything standing on the picture (the floor's name, a card);
+ *   when two cannot both be shown, the one that matters less is left out (and the viewer says how many are);
+ *   while the building turns, a tag stays on the side it is on for as long as it fits there, so nothing jumps about.
+ */
+
+// Where a tag may hang, from its dot: the tag's middle, sideways (in tag widths) and up or down (in dots). Tried in this order.
+const PLACES = [[0, -30], [0, 30], [0, -56], [0.62, -34], [-0.62, -34], [0.62, 34], [-0.62, 34], [0, 56], [0.75, 0, 1], [-0.75, 0, 1], [0, -84], [0.7, -66], [-0.7, -66]];
+const DOT = 6;
+
+const boxHit = (a, b, g) => a.l < b.r + g && b.l < a.r + g && a.t < b.b + g && b.t < a.b + g;
+/** Does the line from (x0,y0) to (x1,y1) go through the box? */
+function lineHits(x0, y0, x1, y1, b, g) {
+  let t0 = 0; let t1 = 1;
+  const dx = x1 - x0; const dy = y1 - y0;
+  for (const [p, q] of [[-dx, x0 - (b.l - g)], [dx, b.r + g - x0], [-dy, y0 - (b.t - g)], [dy, b.b + g - y0]]) {
+    if (Math.abs(p) < 1e-9) { if (q < 0) return false; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return t0 <= t1;
+}
+
+/**
+ * placeTags([{ id, ax, ay, w, h, rank }], { w, h, blocks: [{l,t,r,b}], was: Map(id -> place), max, gap })
+ *   -> Map(id -> { x, y, place, lx, ly })   x, y the tag's top left; lx, ly where its line starts, on the tag's edge
+ * Lower rank is placed first. A dot outside the picture or under a block has no tag.
+ */
+export function placeTags(items, { w, h, blocks = [], was = null, max = 60, gap = 5, edge = 4 } = {}) {
+  const out = new Map();
+  const kept = [];
+  const list = (items || []).slice().sort((a, b) => a.rank - b.rank || (String(a.id) < String(b.id) ? -1 : 1));
+  for (const it of list) {
+    if (out.size >= max) break;
+    if (it.ax < edge || it.ax > w - edge || it.ay < edge || it.ay > h - edge) continue;
+    const dot = { l: it.ax - DOT, r: it.ax + DOT, t: it.ay - DOT, b: it.ay + DOT };
+    if (blocks.some((b) => boxHit(dot, b, 0)) || kept.some((k) => boxHit(dot, k.box, 1) || boxHit(dot, k.dot, -3))) continue;   // hidden, or on the very spot of a kept one
+    const old = was && was.has(it.id) ? was.get(it.id) : -1;
+    const order = old >= 0 ? [old, ...PLACES.keys()] : [...PLACES.keys()];
+    for (const n of order) {
+      const [sx, sy, flat] = PLACES[n] || PLACES[0];
+      const cx = Math.min(Math.max(it.ax + (flat ? Math.sign(sx) * (it.w / 2 + 16) : sx * it.w), it.w / 2 + edge), w - it.w / 2 - edge);
+      const cy = it.ay + Math.sign(sy) * Math.max(0, Math.abs(sy) - 13 + it.h / 2);
+      const box = { l: cx - it.w / 2, r: cx + it.w / 2, t: cy - it.h / 2, b: cy + it.h / 2 };
+      if (box.t < edge || box.b > h - edge || boxHit(box, dot, 0)) continue;
+      if (blocks.some((b) => boxHit(box, b, gap))) continue;
+      const lx = Math.min(Math.max(it.ax, box.l + 6), box.r - 6);
+      const ly = it.ay < box.t ? box.t : it.ay > box.b ? box.b : cy;
+      const px = ly === cy ? (it.ax < box.l ? box.l : box.r) : lx;
+      if (kept.some((k) => boxHit(box, k.box, gap) || boxHit(box, k.dot, 2) || lineHits(k.px, k.py, k.ax, k.ay, box, 1) || lineHits(px, ly, it.ax, it.ay, k.box, 1))) continue;
+      kept.push({ box, dot, px, py: ly, ax: it.ax, ay: it.ay });
+      out.set(it.id, { x: box.l, y: box.t, place: n, lx: px, ly });
+      break;
+    }
+  }
+  return out;
+}
+
+/** "Stair 1", "Stairs 1 and 2", "Stairs 1, 2 and 3". */
+export function stairsTag(nos) {
+  const n = [...new Set(nos)].sort((a, b) => a - b);
+  if (n.length < 2) return `Stair ${n[0]}`;
+  return `Stairs ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
+}
+
+/**
+ * STAIRS THAT SHARE A SHAFT GET ONE TAG. `stairs` [{ no, box: {min,max} }] on one floor; two whose outlines lie over each other
+ * by a third or more of the smaller one, or whose middles are within 5 feet, are one place. Returns [{ nos, x, y, z }].
+ */
+export function stairPlaces(stairs) {
+  const groups = [];
+  for (const s of stairs || []) {
+    const b = s.box;
+    const near = groups.find((g) => g.list.some((o) => {
+      const w = Math.min(b.max.x, o.box.max.x) - Math.max(b.min.x, o.box.min.x);
+      const d = Math.min(b.max.z, o.box.max.z) - Math.max(b.min.z, o.box.min.z);
+      const area = (q) => (q.max.x - q.min.x) * (q.max.z - q.min.z);
+      if (w > 0 && d > 0 && w * d >= 0.33 * Math.min(area(b), area(o.box))) return true;
+      return Math.hypot((b.min.x + b.max.x - o.box.min.x - o.box.max.x) / 2, (b.min.z + b.max.z - o.box.min.z - o.box.max.z) / 2) < 5;
+    }));
+    if (near) near.list.push(s); else groups.push({ list: [s] });
+  }
+  return groups.map((g) => {
+    const n = g.list.length;
+    const mid = (k) => g.list.reduce((a, s) => a + (s.box.min[k] + s.box.max[k]) / 2, 0) / n;
+    return { nos: [...new Set(g.list.map((s) => s.no))].sort((a, b) => a - b), x: mid('x'), y: Math.min(...g.list.map((s) => s.box.min.y)), z: mid('z') };
+  });
+}

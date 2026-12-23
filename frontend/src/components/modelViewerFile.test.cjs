@@ -9,6 +9,7 @@ const P = loadEsm('src/components/modelViewerPlans.js');
 const M = loadEsm('src/components/modelViewerMotion.js');
 const ROOT = path.join(__dirname, '..', '..');
 const VIEWER = fs.readFileSync(path.join(ROOT, 'src/components/ModelViewer.web.jsx'), 'utf8');
+const SCENE = fs.readFileSync(path.join(ROOT, 'src/components/modelViewerScene.js'), 'utf8');
 
 let pass = 0, fail = 0;
 function ok(cond, label) {
@@ -56,7 +57,7 @@ const odd = {
 };
 for (const [what, change] of Object.entries(odd)) ok(F.readModelFile(tiny(change)) === null, `not ours to read (${what}): nothing, never half a building`);
 ok(F.readModelFile(new ArrayBuffer(0)) === null && F.readModelFile(new TextEncoder().encode('{"detail":"not found, sorry about that"}').buffer) === null, 'an empty or a wrong file is nothing');
-ok(/if \(!read\) \{[\s\S]{0,200}GLTFLoader/.test(VIEWER), 'whatever it cannot read goes to the general loader');
+ok(/read = readModelFile\(bytes\);[\s\S]{0,80}if \(!read\) \{[\s\S]{0,60}readWithLoader\(lib/.test(VIEWER) && /new GLTFLoader\(\)\.parse/.test(VIEWER), 'whatever it cannot read goes to the general loader');
 
 // the floor plans
 const box = { x0: 0, z0: -10, x1: 20, z1: 0 };
@@ -70,9 +71,9 @@ ok(P.fetchOrder([], ['F1'], 'F1').length === 0 && P.planOrder(undefined).length 
 ok(/drawing A-1\b/.test(P.planLine(plans, 'F1')) && /do not read sizes/.test(P.planLine(plans, 'F1')), 'under the picture: whose drawing it is, and that sizes are not read from it');
 ok(/did not download/.test(P.planLine(plans, 'F1', ['/1'])) && !/Under the model/.test(P.planLine(plans, 'F1', ['/1'])), 'a drawing that did not come down is said so, not called one that does not fit');
 ok(/could not line/.test(P.planLine(plans, 'F2')) && P.planLine([], 'F2') === '' && P.planLine(plans, null) === '', 'a floor with no drawing under it says so');
-ok(/planAt\[i\]\.url !== next/.test(VIEWER) && /studio\.setPlan\(i, tex, planAt\[i\]\.box\)/.test(VIEWER), 'the viewer prints a drawing only on its own floor, in the place the server gave');
-ok(VIEWER.indexOf('fetchPlans();') > VIEWER.indexOf("ctl.setView(first, { instant: true"), 'the building is on screen before any drawing is asked for');
-ok(/pt\.high = pt\.slot < NF/.test(VIEWER) && /tCut === 0 && m\.userData\.__high/.test(VIEWER), 'with the walls cut low, the piece over a door cannot be tapped');
+ok(/planAt\[i\]\.url !== url \|\| !studio\.boards\[i\]\) continue;\s*\n\s*studio\.setPlan\(i, tex, planAt\[i\]\.box\)/.test(SCENE), 'the viewer prints a drawing only on its own floor, in the place the server gave');
+ok(SCENE.indexOf('setTimeout(fetchPlans, 0)') > SCENE.indexOf('const firstFrame = performance.now()') && SCENE.indexOf('const firstFrame = performance.now()') > SCENE.indexOf("setView(first, { instant: true"), 'the building is on screen before any other drawing is asked for');
+ok(/pt\.high = pt\.slot < NF/.test(SCENE) && /pickPart\(o1, ray\.d, tapParts\(i\), to\.cut === 0 && i < NF \? baseY\[i\] \+ CUT_FT : Infinity\)/.test(SCENE), 'with the walls cut low, the piece over a door cannot be tapped (pickPart is told where the cut is)');
 
 // aiming at the middle of what is seen
 const dir = M.viewDirection({ floor: 'a', split: false, above: false, kind: null }, 0.3, false);

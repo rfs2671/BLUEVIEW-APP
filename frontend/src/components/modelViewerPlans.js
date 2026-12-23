@@ -41,14 +41,31 @@ export function fetchOrder(plans, floors, level) {
   return urls;
 }
 
+/** The address of the drawing under the floor the building opens on: the lowest numbered floor the server named one for. */
+export function openingPlan(rows) {
+  const list = planOrder(rows);
+  const at = (l) => { const m = /(\d+)/.exec(l); return /ROOF|BULKHEAD/i.test(l) ? 900 : /MEZZ/i.test(l) ? 800 : /CELLAR|BASEMENT/i.test(l) ? -1 : m ? Number(m[1]) : 700; };
+  const first = list.slice().sort((a, b) => at(a.level) - at(b.level))[0];
+  return first ? first.url : null;
+}
+
 /**
  * What is said about the drawing under the floor on show: where it comes from, or why there is none. '' with no plans at all.
- * `failed` the addresses that did not download.
+ * `failed` the addresses that did not download; `refused` the ones the server looked at and would not show.
  */
-export function planLine(plans, level, failed = []) {
+export function planLine(plans, level, failed = [], refused = []) {
   if (!plans || !plans.length || level == null) return '';
   const p = planOf(plans, level);
   if (p && failed.includes(p.url)) return 'The floor plan picture did not download. Open the building again to try once more.';
-  if (p) return `Under the model: the architect's own floor plan${p.sheet ? `, drawing ${p.sheet}` : ''}. Small writing is left out, so do not read sizes from it.`;
+  if (p && !refused.includes(p.url)) return `Under the model: the architect's own floor plan${p.sheet ? `, drawing ${p.sheet}` : ''}. Small writing is left out, so do not read sizes from it.`;
   return 'No floor plan is shown under this floor: we could not line its drawing up with the model.';
+}
+
+/** The small tag on the picture: whose drawing this floor was read from, or that none is shown. */
+export function planTag(plans, level, failed = [], refused = []) {
+  if (!plans || !plans.length || level == null) return '';
+  const p = planOf(plans, level);
+  if (!p || refused.includes(p.url)) return 'No floor plan shown';
+  if (failed.includes(p.url)) return 'Floor plan did not download';
+  return p.sheet ? `Drawing ${p.sheet}` : 'Floor plan shown';
 }

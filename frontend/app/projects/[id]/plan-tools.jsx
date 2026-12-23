@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
+  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, useWindowDimensions,
 } from 'react-native';
 import Text from '../../../src/components/PlanText';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -19,7 +19,7 @@ import {
 } from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
-import { warmModelViewer } from '../../../src/components/modelViewerWarm';
+import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -252,9 +252,9 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
 }
 
 // An opened result: one wide surface under the tiles, with its own title and a Close button.
-function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
+function OpenPanel({ title, icon, onClose, right, children, colors, wide, picture }) {
   return (
-    <GlassCard style={styles.panelGap} contentStyle={styles.panel} hoverEffect={false}>
+    <GlassCard style={styles.panelGap} contentStyle={[styles.panel, picture && !wide ? styles.panelPicture : null]} hoverEffect={false}>
       <View style={styles.panelHead}>
         {icon}
         <Text style={[styles.panelTitle, styles.grow, { color: colors.text.primary }]}>{title}</Text>
@@ -442,16 +442,23 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   );
 }
 
-// The 3D library comes down quietly once the page has settled and there IS a building to open, so the first tap does not wait for it.
-function useWarmViewer(ready) {
+// Nobody waits for the 3D: once the page has settled and there IS a building to open, what its first picture needs comes down
+// quietly (the 3D library, the model, the first floor's drawing), so the tap finds it here. Not on a phone told to save data.
+function useWarmBuilding(track) {
+  const url = track ? track.url : null;
   useEffect(() => {
-    if (!ready) return undefined;
-    const t = setTimeout(warmModelViewer, 1200);
-    return () => clearTimeout(t);
-  }, [ready]);
+    if (!url) return undefined;
+    const t = setTimeout(() => { warmBuilding({ url, plans: track.floorPlans }); }, 400);
+    return () => { clearTimeout(t); dropStage(); };
+  }, [url]);
 }
 
+const calmScreen = () => {
+  try { return !!window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_e) { return false; }
+};
+
 function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
+  const { height: winH } = useWindowDimensions();
   const [failed, setFailed] = useState(false);
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
@@ -460,7 +467,7 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
       <ModelViewer
         url={track.url}
         fileName={`levelog_${track.track}_3d.glb`}
-        height={isDesktop ? 600 : 320}
+        height={isDesktop ? Math.max(440, Math.min(winH - 330, 780)) : 320}
         refused={track.refused}
         levels={track.levels}
         notDrawn={track.notDrawn}
@@ -538,7 +545,7 @@ export default function ProjectPlanToolsScreen() {
   const cardM = modelCard({ load: modelPart.loadState, model, finished });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet, finished });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
-  useWarmViewer(!!track);
+  useWarmBuilding(cardM.canOpen ? track : null);
   // The date a result was made is said once: the header says when the drawings were read, so a result made the same
   // day does not repeat it.
   const readOn = reading && reading.updatedAt ? shortDate(reading.updatedAt) : null;
@@ -549,6 +556,21 @@ export default function ProjectPlanToolsScreen() {
   const openCard = picked !== undefined ? picked : (cardP.canOpen && cardP.count > 0 ? 'problems' : null);
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
+  // A tap on the 3D card brings the building to the top of the screen: under a long list it would open out of sight.
+  const box3d = useRef(null);
+  useEffect(() => {
+    if (openCard !== '3d' || !seen3d || Platform.OS !== 'web') return undefined;
+    const t = setTimeout(() => {
+      const el = box3d.current;
+      if (!el || !el.getBoundingClientRect) return;
+      // Only the page's own list is moved: scrollIntoView would also push the frame round it, and the top bar with it.
+      let list = el.parentElement;
+      while (list && !/auto|scroll/.test(window.getComputedStyle(list).overflowY)) list = list.parentElement;
+      if (!list) return;
+      list.scroll({ top: list.scrollTop + el.getBoundingClientRect().top - list.getBoundingClientRect().top - 4, behavior: calmScreen() ? 'auto' : 'smooth' });
+    }, 30);
+    return () => clearTimeout(t);
+  }, [openCard, seen3d]);
   const toggle = (name) => setPicked(openCard === name ? null : name);
 
   const tapModel = () => {
@@ -644,8 +666,8 @@ export default function ProjectPlanToolsScreen() {
   // The opened results. On a desktop they sit under the three cards; on a phone each sits right UNDER the card that was
   // tapped, so what was opened is on the screen where the thumb is, not pages further down.
   const panel3d = seen3d && cardM.canOpen ? (
-    <View style={[styles.fullWidth, openCard === '3d' ? null : styles.hidden]}>
-      <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+    <View ref={box3d} style={[styles.fullWidth, openCard === '3d' ? null : styles.hidden]}>
+      <OpenPanel title="The building" picture wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
@@ -885,7 +907,8 @@ const styles = StyleSheet.create({
              borderTopWidth: 1, paddingTop: spacing.sm, marginTop: 'auto' },
   openText: { fontSize: 18, fontWeight: '700' },
   errLine: { marginBottom: spacing.sm, marginTop: spacing.xs },
-  panel: { padding: spacing.md },
+  panel: { overflow: 'visible', padding: spacing.md },
+  panelPicture: { paddingHorizontal: 10, paddingTop: 6 },
   panelHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
   panelTitle: { fontSize: 21, fontWeight: '800', letterSpacing: -0.3 },
   panelBody: { gap: spacing.md },

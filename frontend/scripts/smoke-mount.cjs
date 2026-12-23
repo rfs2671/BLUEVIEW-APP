@@ -704,7 +704,7 @@ async function modelLookChecks(page, errors, phone, theme) {
   const L1 = 'FLOOR_1';
   const first = await page.evaluate(() => {
     const body = document.body.innerText || '';
-    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim());
+    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.getAttribute('aria-label') || '').trim());
     const rooms = [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none')
       .map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, l: r.left, t0: r.top, r: r.right, b: r.bottom }; });
     const info = window.__mvInfo ? window.__mvInfo() : null;
@@ -726,7 +726,7 @@ async function modelLookChecks(page, errors, phone, theme) {
   const prints = await page.waitForFunction(() => { const i = window.__mvInfo && window.__mvInfo(); return i && i.prints && i.prints.length ? i.prints : null; }, null, { timeout: 8000 }).then((h) => h.jsonValue()).catch(() => []);
   if (prints.join() !== 'FLOOR_1') errors.push(`${tag}: the server named a plan drawing for the 1st floor only; the viewer printed one on "${prints.join() || 'nothing'}"`);
   if (!/architect's own floor plan, drawing A-101\.00/.test(first.body)) errors.push(`${tag}: the page does not say which drawing lies under the floor`);
-  if (!first.body.includes('It is not the floor slab.')) errors.push(`${tag}: the page does not say the white board is only a stand`);
+  if (!first.body.includes('It is not the floor slab.')) errors.push(`${tag}: the page does not say the board is only a stand`);
   // THE NAMES ARE ON THEIR PLACES: each name's dot is within 2px of a fresh projection of the place it names, and no name sits under the
   // floor's name or the note. (Names used to be placed with the PREVIOUS frame's camera: on a phone's first open they were 74px off.)
   const checkNames = async (when) => {
@@ -738,6 +738,7 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (worst.err > 2) errors.push(`${tag}: the name "${worst.text}" is ${worst.err.toFixed(1)}px from the place it names (${when}; want 2px or less)`);
     for (const x of n) {
       if (x.underChip) errors.push(`${tag}: the name "${x.text}" sits under the floor's name (${when})`);
+      if (x.overOther) errors.push(`${tag}: the name "${x.text}" sits on another name or its dot (${when})`);
       if (x.underNote) errors.push(`${tag}: the name "${x.text}" sits under the apartments note (${when})`);
     }
   };
@@ -754,7 +755,13 @@ async function modelLookChecks(page, errors, phone, theme) {
     errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% and 70%)`);
   }
   // 5. THE STRUCTURE (framing, beams) is muted until asked for, and there is a button to ask.
-  if (!first.body.includes('Show the structure in colour')) errors.push(`${tag}: no button to show the structure in colour`);
+  await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
+  const ways = await page.waitForFunction(() => (document.body.innerText || '').includes('Show the structure in colour'), null, { timeout: 4000 }).then(() => true).catch(() => false);
+  if (!ways) errors.push(`${tag}: no button to show the structure in colour under "More ways to look"`);
+  await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
+  // THE LINE UNDER THE PICTURE counts what is on the floor, from the file, beside the colour it is drawn in.
+  if (!first.body.includes(`${V3_WALLS(L1)} walls`) || !first.body.includes(`${V3_DOORS(L1)} doors`)) errors.push(`${tag}: the line under the picture does not count the walls and doors of the 1st floor`);
+  if (!/Drawing A-101\.00/.test(first.body)) errors.push(`${tag}: no tag on the picture says which drawing the floor was read from`);
   // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
   if (!first.body.includes('Columns (concrete)')) errors.push(`${tag}: the legend has no line for columns`);
   for (let i = 0; i < first.rooms.length; i++) for (let j = i + 1; j < first.rooms.length; j++) {
@@ -763,6 +770,8 @@ async function modelLookChecks(page, errors, phone, theme) {
   }
   // A TAP says what it is and which drawing it is on. A door: only from the part of kind "door".
   const tapSays = async (kind) => {
+    // the answer to the last tap stands on the picture until it is closed (or another part is tapped beside it)
+    await page.evaluate(() => { const b = document.querySelector('[aria-label="Close this answer"]'); if (b) b.click(); });
     await page.evaluate(() => document.querySelector('[data-testid="model-canvas"]').scrollIntoView({ block: 'center' }));
     await page.waitForTimeout(150);
     const at = await page.evaluate((k) => (window.__mvPartAt ? window.__mvPartAt(k) : null), kind);
@@ -783,12 +792,16 @@ async function modelLookChecks(page, errors, phone, theme) {
   if (!col || !/Column, 1st floor\. Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
   const lw = await tapSays('lighter wall');
   if (!lw || !/Lighter wall: read from the drawing, length not confirmed\./.test(lw) || !/Drawing A-101\.00\./.test(lw)) errors.push(`${tag}: tapping a lighter wall did not say why it is lighter and which drawing (got: ${String(lw).slice(0, 160)})`);
+  // The answer stands on the picture and can be closed.
+  await page.locator('[aria-label="Close this answer"]').first().click({ timeout: 3000 }).catch(() => null);
+  await page.waitForTimeout(150);
+  if (await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].some((e) => /^Wall, 1st floor/.test(e.innerText)))) errors.push(`${tag}: the answer to a tap could not be closed`);
   // THE TOUR counts what is in the file, floor by floor, and never makes a door of a gap.
   await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
-  await page.waitForFunction(() => (document.body.innerText || '').includes('1st floor:'), null, { timeout: 8000 }).catch(() => null);
+  await page.waitForFunction(() => (document.body.innerText || '').includes('We start here.'), null, { timeout: 8000 }).catch(() => null);
   const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
-  const want = `1st floor: ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows, ${V3_COLUMNS(L1)} columns`;
-  if (!cap.includes(want)) errors.push(`${tag}: the tour's first caption should say "${want}" (the file's own counts); it said "${cap.slice(0, 160)}"`);
+  const want = `You can see ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows and ${V3_COLUMNS(L1)} columns.`;
+  if (!cap.includes(want)) errors.push(`${tag}: the tour's first sentence should say "${want}" (the file's own counts); it said "${cap.slice(0, 160)}"`);
   await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
   await page.waitForTimeout(300);
   // A printed box that serves two floors reads "2M,3M": each floor shows only its own.
@@ -805,7 +818,7 @@ async function modelLookChecks(page, errors, phone, theme) {
     && [...document.querySelectorAll('[role="radio"]')].some((e) => e.getAttribute('aria-checked') === 'true'), null, { timeout: 20000 }).catch(() => null);
   await page.waitForTimeout(600);
   const old = await page.evaluate(() => ({
-    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim()),
+    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.getAttribute('aria-label') || '').trim()),
     body: document.body.innerText || '',
     canvas: !!document.querySelector('[data-testid="model-canvas"]'),
   }));
@@ -1618,7 +1631,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const body = document.body.innerText || '';
             const c = document.querySelector('[data-testid="model-canvas"]');
             return { canvas: !!c, nonBlank: !!(c && c.width > 0 && c.height > 0),
-                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s)) };
+                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s) && !document.querySelector(`[aria-label="${s}"]`)) };      // a phone's button is short: its full name is read out
           });
           if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
           if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);
