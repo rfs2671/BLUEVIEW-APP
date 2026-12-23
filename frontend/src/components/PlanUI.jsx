@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
+import Text from './PlanText';
 import { CheckCircle2, Clock, AlertTriangle, Info } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
