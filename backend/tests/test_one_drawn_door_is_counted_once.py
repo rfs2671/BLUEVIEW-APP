@@ -3,12 +3,19 @@ wall; a pair the schedule words as a pair is one door; a row that names a place 
 untagged doors were not looked for is named.
 Run alone: python -m pytest tests/test_one_drawn_door_is_counted_once.py"""
 import random
+import sys
+from pathlib import Path
 
 import pytest
 
-from lib import plan_openings as popen
-from lib import plan_plan_tags as ppt
-from test_a_door_is_counted_where_it_is_drawn import PPI, Plan, _row, _tag, _tagged
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+from lib import plan_openings as popen  # noqa: E402
+from lib import plan_plan_tags as ppt  # noqa: E402
+from test_a_door_is_counted_where_it_is_drawn import PPI, Plan, _row, _tag, _tagged  # noqa: E402
+
 
 FLOORS = [{"arch_p": {"sheet_number": "A-1", "page_number": 1, "sheet_title": "1ST FLOOR PLAN"}}]
 

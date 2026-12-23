@@ -2,11 +2,18 @@
 tag is still that tag's window, and is not listed again as a symbol no tag names. Synthetic drawings only.
 Run alone: python -m pytest tests/test_one_drawn_window_is_one_line.py"""
 import random
+import sys
+from pathlib import Path
 
 import pytest
 
-from test_review_1136e_layered_census import TAGL, _box, page, word
-from lib import plan_openings as op
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+from test_review_1136e_layered_census import TAGL, _box, page, word  # noqa: E402
+from lib import plan_openings as op  # noqa: E402
+
 
 GLAZ, DOORL = "XR FLOOR PLANS|A-Glaz", "XR FLOOR PLANS|A-Door"
 FAMS = {"WINDOW SCHEDULE": {"tags": ["W1"], "kind": "window", "shapes": {"W1": "hexagon"}, "sheet": "A-601"},

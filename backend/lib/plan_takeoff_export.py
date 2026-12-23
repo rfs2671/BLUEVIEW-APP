@@ -974,6 +974,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         elif h.get("class") == "tag_no_door":
             item, shown = "Door tags with no door drawn", tag
             said = str(h.get("detail"))
+        elif h.get("class") == "may_hold":
+            item, shown = "Door symbols to check", tag
+            said = str(h.get("detail"))
         elif h.get("class") == "elevator":
             item, shown = "Elevator doors", "elevator doors"
             said = str(h.get("detail"))
@@ -999,7 +1002,7 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         elif h.get("class") == "untagged" and str(h.get("detail")).startswith("Doors with no tag were not looked"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, "", "", "",
                                     "", str(h.get("detail"))))
-        elif h.get("class") in ("untagged", "tag_no_door", "elevator"):
+        elif h.get("class") in ("untagged", "tag_no_door", "elevator", "may_hold"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})"))
         else:

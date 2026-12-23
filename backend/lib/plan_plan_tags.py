@@ -405,6 +405,116 @@ def listed_already(found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, 
     return {i for i in taken if not found[i]["tags"]}
 
 
+#: a piece of door ink this long that no read door explains may be another door (the narrowest leaf is 18")
+LEFT_OVER_IN = 14.0
+#: how far off a door's own leaf, swing or closed position its ink may be drawn (frames, stops, a doubled arc)
+OWN_INK_IN = 5.0
+#: the thickest wall a door's threshold is drawn across
+WALL_IN = 16.0
+
+
+def _ink_points(d) -> List[Tuple[float, float, float, float]]:
+    """A drawing's ink, a point every point or so: (x, y, the way its stroke runs there)."""
+    out: List[Tuple[float, float, float, float]] = []
+    for it in d.get("items") or []:
+        if it[0] == "l":
+            paths = [[it[1], it[2]]]
+        elif it[0] == "c":
+            p0, c1, c2, p3 = it[1], it[2], it[3], it[4]
+            paths = [[tuple((1 - t) ** 3 * p0[i] + 3 * (1 - t) ** 2 * t * c1[i] + 3 * (1 - t) * t * t * c2[i]
+                            + t ** 3 * p3[i] for i in (0, 1)) for t in (k / 8 for k in range(9))]]
+        elif it[0] == "re":
+            r = it[1]
+            paths = [[(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3]), (r[0], r[1])]]
+        else:
+            continue
+        for path in paths:
+            for p, q in zip(path, path[1:]):
+                long = math.dist(p, q)
+                n = max(1, int(long))
+                way = ((q[0] - p[0]) / long, (q[1] - p[1]) / long) if long else (0.0, 0.0)
+                out += [(p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n, *way) for k in range(n + 1)]
+    return out
+
+
+def _own_ink(ink: Tuple[float, float, float, float], o: Dict[str, Any], ppi: float) -> bool:
+    """`p` is ink of this door: its leaf, the swing round a hinge, the closed position of a leaf, or between hinges."""
+    near = OWN_INK_IN * ppi
+    p = ink[:2]
+    if o.get("sliding") or o.get("elevator"):
+        x0, y0, x1, y1 = o["box"]
+        return x0 - 2 * near <= p[0] <= x1 + 2 * near and y0 - 2 * near <= p[1] <= y1 + 2 * near
+    for lf in o["leaves"]:
+        if dl._seg_dist(p, lf["a"], lf["b"]) <= near:
+            return True
+        for hinge, tip in ((lf["a"], lf["b"]), (lf["b"], lf["a"])):
+            if lf.get("hinge") not in (None, hinge):
+                continue
+            n = math.dist(hinge, tip) or 1.0
+            ux, uy = (tip[0] - hinge[0]) / n, (tip[1] - hinge[1]) / n
+            vx, vy = p[0] - hinge[0], p[1] - hinge[1]
+            if abs(math.hypot(vx, vy) - n) <= near and vx * ux + vy * uy >= -near:
+                return True
+            # the closed position, and the opening's two faces: a line across it, in the wall behind the open leaf
+            along, across = vx * ux + vy * uy, vy * ux - vx * uy
+            a_line_across = abs(ink[2] * ux + ink[3] * uy) <= 0.1
+            if -(WALL_IN * ppi if a_line_across else near) <= along <= near and abs(across) <= n + near:
+                return True
+    if o["n"] == 2:
+        a, b = o.get("hinges") or (o["leaves"][0]["a"], o["leaves"][1]["a"])
+        return dl._seg_dist(p, a, b) <= near
+    return False
+
+
+def _longest_piece(points: Sequence[Sequence[float]], link: float = 3.0) -> float:
+    """The longest side of the box round any connected run of `points`."""
+    cells: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
+    for p in points:
+        cells[(int(p[0] // link), int(p[1] // link))].append(p)
+    seen: set = set()
+    longest = 0.0
+    for start in cells:
+        if start in seen:
+            continue
+        seen.add(start)
+        todo, box = [start], [1e18, 1e18, -1e18, -1e18]
+        while todo:
+            i, j = todo.pop()
+            for x, y, *_way in cells[(i, j)]:
+                box = [min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)]
+            for k in ((i + a, j + b) for a in (-1, 0, 1) for b in (-1, 0, 1)):
+                if k in cells and k not in seen:
+                    seen.add(k)
+                    todo.append(k)
+        longest = max(longest, box[2] - box[0], box[3] - box[1])
+    return longest
+
+
+def may_hold_another(page, found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, Any]],
+                     ppi: float) -> List[List[float]]:
+    """A DOOR SYMBOL IS EXPLAINED ONLY WHEN ALL OF ITS DOOR-LIKE INK IS. The symbols of the door layers in which, once
+    every read door's own ink is taken out, a door-sized piece is left: it may be a door the reader does not know, and
+    the symbol's one line would hide it. A symbol with no read door that is already listed as a symbol no tag names is
+    named by that line."""
+    draws = [d for d in page.drawings
+             if popen._symbol_kind(d.get("layer")) == "door" and not popen.is_removal_layer(d.get("layer"))]
+    inks = [(d["rect"], _ink_points(d)) for d in draws]
+    inks = [(r, ps) for r, ps in inks if ps]
+    boxes = [(min(q[0] for q in ps), min(q[1] for q in ps), max(q[0] for q in ps), max(q[1] for q in ps))
+             for _r, ps in inks]
+    out = []
+    for c in popen._clusters(boxes, popen.DOOR_LINK_PT):
+        here = [o for o in found if popen._touch(o["box"], c, 1.0)]
+        if not here and any(not r.get("tag") and r.get("symbol_bbox") and popen._touch(r["symbol_bbox"], c, 0.5)
+                            for r in records):
+            continue
+        left = [p for b, (_r, ps) in zip(boxes, inks) if popen._touch(b, c, 0.0) for p in ps
+                if not any(_own_ink(p, o, ppi) for o in here)]
+        if _longest_piece(left) >= LEFT_OVER_IN * ppi:
+            out.append([round(v, 1) for v in c])
+    return out
+
+
 def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                door_marks: Sequence[str] = (), records: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
     """[{"subject", "class": "width" | "mark" | "untagged", "count", "counted", "detail", ...}] for one plan page."""
@@ -524,7 +634,21 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                     "mark": None, "detail": f"doors with no tag were not counted here: {unread}"})
     if found is not None:
         out += _marked_widths(found, rows)
+        out += _symbols_to_check(page, found, records)
     return out
+
+
+def _symbols_to_check(page, found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, Any]]):
+    """One item for a sheet's door symbols whose ink the read doors do not explain (may_hold_another)."""
+    if not understood(found) or not dl.door_layers(page):
+        return []
+    places = may_hold_another(page, found, records, dl.sheet_scale(pts.word_frame(page)[0]))
+    if not places:
+        return []
+    said = ("A door symbol at this place may hold another door. Check the plan." if len(places) == 1 else
+            f"{len(places)} door symbols on this sheet may each hold another door. Check the plan.")
+    return [{"subject": "may hold another door", "class": "may_hold", "kind_of": "door", "count": len(places),
+             "counted": False, "mark": None, "places": places, "detail": said}]
 
 
 def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],

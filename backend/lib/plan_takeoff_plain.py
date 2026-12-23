@@ -203,6 +203,9 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     said = re.search(r"This page is too dense to read\. Its doors, windows and walls are not counted", raw)
     if said:
         return said.group(0)
+    said = re.search(r"(?:A door symbol at this place may|\d+ door symbols on this sheet may each) hold another door\. Check the plan\.", raw)
+    if said:
+        return said.group(0)
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)

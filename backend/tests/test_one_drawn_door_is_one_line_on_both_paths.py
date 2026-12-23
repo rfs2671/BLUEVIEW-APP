@@ -2,12 +2,19 @@
 as a symbol no tag names, or from the drawing. The totals expected are the doors drawn. Synthetic drawings only.
 Run alone: python -m pytest tests/test_one_drawn_door_is_one_line_on_both_paths.py"""
 import random
+import sys
+from pathlib import Path
 
 import pytest
 
-from lib import plan_openings as popen
-from lib import plan_plan_tags as ppt
-from test_a_door_is_counted_where_it_is_drawn import Plan
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+from lib import plan_openings as popen  # noqa: E402
+from lib import plan_plan_tags as ppt  # noqa: E402
+from test_a_door_is_counted_where_it_is_drawn import Plan  # noqa: E402
+
 
 FAMS = {"DOOR SCHEDULE": {"tags": ["D3"], "kind": "door", "shapes": {"D3": "oval"}, "sheet": "A-601"}}
 
@@ -111,3 +118,62 @@ def test_the_mark_line_on_a_plan_that_also_tags_by_width(tmp_path):
     assert [i["detail"] for i in items if i["class"] == "tag_no_door"] == [
         "D-5 (1): no door drawn beside the mark. It may be one of the doors counted by its width."]
     assert sum(i["count"] for i in items if i["class"] == "width") == 3
+
+
+# ── a symbol is explained only when all of its door-like ink is ───────────
+
+def _unknown(plan, x, y, way):
+    """A door drawn in a style the reader does not know (no thin closed leaf), touching the symbol at (x, y)."""
+    if way == "line and arc":            # the leaf one line, with its swing
+        plan.line((x, y), (x + 45, y))
+        plan.swing((x, y), 45, 0, 1)
+    elif way == "arc alone":
+        plan.swing((x, y), 45, 0, 1)
+    else:                                # a leaf-length line from a jamb
+        plan.line((x, y), (x + 32, y + 32))
+
+
+#: where a neighbour's symbol starts so that it touches a door hinged at (0, 0) without standing in its swing
+BESIDE = [(54.5, 0), (-45, -0.5)]
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_drawn_doors_are_each_counted_or_their_symbol_is_named(seed, tmp_path):
+    rng = random.Random(seed)
+    plan, hidden = Layered(), []
+    for i in range(rng.randint(2, 4)):
+        x, y = 200 + 400 * i, 200
+        _draw(plan, x, y, rng.choice(["width", "schedule"]))
+        others = rng.choice([0, 0, 1, 2])
+        for k in range(others):
+            dx, dy = BESIDE[k]
+            _unknown(plan, x + dx, y + dy, rng.choice(["line and arc", "arc alone", "line"]))
+        hidden.append(others)
+    got, (records, items) = _count(plan, tmp_path)
+    assert got["width"] + got["schedule"] == len(hidden), (seed, got)
+    named = [p for i in items if i["class"] == "may_hold" for p in i["places"]]
+    loose = [r["symbol_bbox"] for r in records if r["tag"] is None]
+    loose += [p for i in items if i["class"] == "untagged" for p in i["places"]]
+    for i, others in enumerate(hidden):
+        here = lambda b: 200 + 400 * i - 120 < (b[0] + b[2]) / 2 < 200 + 400 * i + 180  # noqa: E731
+        names, read = sum(map(here, named)), sum(map(here, loose))
+        # every door drawn beside the tagged one is counted, or the symbol is named, once
+        assert names <= (1 if others else 0) and (read >= others or names == 1), (seed, i, others, read, names, items)
+
+
+@pytest.mark.parametrize("kind", ["width", "schedule"])
+def test_a_threshold_drawn_across_the_wall_is_the_doors_own_ink(kind, tmp_path):
+    plan = Layered()
+    _draw(plan, 300, 200, kind)
+    for x in (300, 291):                                  # both faces of the wall, behind the open leaf
+        plan.line((x, 200), (x, 254))
+    _got, (_records, items) = _count(plan, tmp_path)
+    assert not [i for i in items if i["class"] == "may_hold"], items
+
+
+def test_the_symbol_to_check_is_said_whole_in_the_takeoff():
+    from lib import plan_takeoff_plain as plain
+
+    for said in ("A door symbol at this place may hold another door. Check the plan.",
+                 "3 door symbols on this sheet may each hold another door. Check the plan."):
+        assert plain.short_reason("Doors & windows", said + " (sheet A-101.00)") == said
