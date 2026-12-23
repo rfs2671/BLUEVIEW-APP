@@ -197,11 +197,293 @@ def test_pipes_in_other_rooms_are_one_item_ranked_last():
     assert len(items[0]["crop"]["marks"]) == 5
 
 
-def test_a_pipe_against_a_wall_is_counted_and_not_listed():
+def test_a_pipe_close_beside_a_wall_is_a_place_with_its_sheet_and_distance():
     p = plan()
-    items, lines = run(p, rows_for(p, [(420, 73), (60, -14)]))
-    assert items == []
-    assert any("close beside a wall" in (l.get("text") or "") for l in lines)
+    items, _ = run(p, rows_for(p, [(420, 73), (60, -14)]))
+    assert [i["title"] for i in items] == ["2 pipes drawn in open rooms, in 2 places"]
+    told = [r["value"] for r in items[0]["detail"] if r["label"].startswith("Place")]
+    assert len(told) == 2 and all(t.startswith("P-1,") and "close beside a wall" in t for t in told)
+    assert "away from the walls" not in items[0]["note"]
+
+
+# ── a pipe is only passed over in silence on proof ───────────────────────
+
+def poly(p, pts, colour, filled=True):
+    q = [p.at(*a) for a in pts]
+    p.draw([("l", a, b) for a, b in zip(q, q[1:] + q[:1])], colour, filled=filled)
+
+
+def told_of(items, lines):
+    """How many pipes are listed, and how many are named as not decided."""
+    named = [int(l["what"].split()[0]) for l in lines if l["kind"] == R.KIND_PIPES and l["state"] == "not_compared" and l["what"][:1].isdigit()]
+    return sum(len(i["crop"]["marks"]) for i in items if i["kind"] == R.KIND_PIPES), sum(named)
+
+
+def ellipse(p, cx, cy, a, b):
+    p.line(*[(cx + a * math.cos(t * math.pi / 16), cy + b * math.sin(t * math.pi / 16)) for t in range(33)])
+
+
+def _half_round(p):
+    p.line((211, -94), (211, -135))
+    p.line((235, -94), (235, -135))
+    p.line((211, -94), (235, -94))
+    p.arc(223, -135, 12, 180, 360)
+
+
+FIXTURES = {
+    "shower 36 x 36": ((226, -132), lambda p: p.box(208, -150, 244, -114)),
+    "shower tray with an X": ((223, -132), lambda p: (p.box(208, -150, 238, -90), p.line((208, -150), (238, -90)), p.line((238, -150), (208, -90)))),
+    "tub of plain rectangles": ((223, -132), lambda p: (p.box(208, -150, 238, -90), p.box(211, -147, 235, -93))),
+    "rim of that tub": ((236.6, -120), lambda p: (p.box(208, -150, 238, -90), p.box(211, -147, 235, -93))),
+    "rim of a tub 4 in wide": ((236, -120), lambda p: (p.box(208, -150, 238, -90), p.box(212, -146, 234, -94))),
+    "middle of a tub of rectangles 4 in apart": ((223, -132), lambda p: (p.box(208, -150, 238, -90), p.box(212, -146, 234, -94))),
+    "between the last tile and the wall": ((246, 57), lambda p: [p.line((0, y), (480, y)) for y in (18, 36, 54)] and p.line((0, 9), (0, 10))),
+    "tub with cut corners": ((223, -120), lambda p: (p.box(208, -150, 238, -90), p.line((211, -94), (211, -141), (217, -147), (229, -147), (235, -141), (235, -94), (211, -94)))),
+    "tub with one round end": ((223, -120), lambda p: (p.box(208, -150, 238, -90), _half_round(p))),
+    "island 60 x 36": ((390, -122), lambda p: p.box(360, -140, 420, -104)),
+    "counter 24 deep": ((390, -140), lambda p: (p.line((340, -130), (440, -130), (440, -155)), p.line((340, -130), (340, -155)))),
+    "water heater": ((370, -130), lambda p: p.box(360, -140, 380, -120)),
+    "between a wall and a rail": ((246, 53), lambda p: p.line((150, 50), (480, 50))),
+    "between two lines on the floor": ((246, 40), lambda p: (p.line((150, 48), (480, 48)), p.line((150, 33), (480, 33)))),
+    "cased opening with head lines": ((410, -87.5), lambda p: (p.wall_x(-90, 340, 480, gaps=[(390, 430)]), p.line((390, -90), (430, -90)), p.line((390, -85), (430, -85)))),
+}
+
+
+@pytest.mark.parametrize("turn", [0.0, 11.0])
+@pytest.mark.parametrize("what", sorted(FIXTURES))
+def test_a_pipe_in_a_fixture_or_beside_one_line_is_listed_or_named(what, turn):
+    p = plan(turn=turn)
+    at, draw = FIXTURES[what]
+    draw(p)
+    items, lines = run(p, rows_for(p, [at]), [CORR(p)])
+    assert sum(told_of(items, lines)) == 1, what
+    done = [l["text"] for l in lines if l["kind"] == R.KIND_PIPES and l["state"] == "compared"]
+    assert not done or items or "every other pipe" in done[0]
+
+
+def test_a_tub_of_straight_lines_with_a_drain_is_a_bathtub():
+    for at in ((223, -132), (236, -110)):
+        p = plan()
+        p.box(208, -150, 238, -90)
+        p.line((210, -148), (236, -148), (235, -95), (211, -95), (210, -148))
+        for a in range(0, 360, 45):
+            p.arc(223, -141, 1.2, a, a + 45)
+        items, _ = run(p, rows_for(p, [at]))
+        assert kinds(items) == ["1 pipe drawn in a bathtub"], at
+
+
+def _alcove(p, wall=8.0):
+    """A bathtub set between the walls of an alcove: its outline is the walls' own faces."""
+    p.box(208 - wall, -147 - wall, 238 + wall, -90)                # the walls' outer faces on three sides, the front open
+    p.line((208, -90), (208, -147), (238, -147), (238, -90))
+    p.line((208, -90), (238, -90))
+    x0, y0, x1, y1, r = 212.0, -143.0, 234.0, -94.0, 3.0
+    p.line((x0 + r, y0), (x1 - r, y0))
+    p.line((x0 + r, y1), (x1 - r, y1))
+    p.line((x0, y0 + r), (x0, y1 - r))
+    p.line((x1, y0 + r), (x1, y1 - r))
+    for cx_, cy_, a in ((x0 + r, y0 + r, 180), (x1 - r, y0 + r, 270), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90)):
+        p.arc(cx_, cy_, r, a, a + 90)
+    for a in range(0, 360, 45):
+        p.arc(223, -137, 1.2, a, a + 45)
+
+
+@pytest.mark.parametrize("at", [(223, -120), (210, -120), (236, -110), (210, -145), (223, -145)])
+@pytest.mark.parametrize("wall", [4.8, 6.0, 8.0])
+def test_a_pipe_on_the_rim_of_a_tub_set_against_walls_is_never_in_the_wall(at, wall):
+    p = plan()
+    _alcove(p, wall)
+    items, lines = run(p, rows_for(p, [at]))
+    assert sum(told_of(items, lines)) == 1
+    assert not items or kinds(items) == ["1 pipe drawn in a bathtub"]
+
+
+@pytest.mark.parametrize("at", [(204, -120), (223, -151), (242, -110)])
+def test_a_pipe_in_the_wall_behind_a_tub_is_not_in_the_tub(at):
+    for straight in (False, True):
+        p = plan()
+        if straight:
+            p.box(200, -155, 246, -90)
+            p.line((208, -90), (208, -147), (238, -147), (238, -90), (208, -90))
+            p.line((210, -145), (236, -145), (235, -95), (211, -95), (210, -145))
+            for a in range(0, 360, 45):
+                p.arc(223, -138, 1.2, a, a + 45)
+        else:
+            _alcove(p)
+        items, lines = run(p, rows_for(p, [at]))
+        assert items == [], straight
+
+
+@pytest.mark.parametrize("pitch", [9, 11, 12])
+def test_a_pipe_on_stair_treads_or_a_striped_ramp_is_listed_with_the_way_out(pitch):
+    p = plan()
+    for k in range(12):
+        p.line((330 + pitch * k, -150), (330 + pitch * k, -106))
+    p.line((330, -106), (330 + pitch * 11, -106))
+    items, _ = run(p, rows_for(p, [(330 + pitch * 4.5, -128)]), [label(p, "STAIR", 400, -60)])
+    assert len(items) == 1 and "stair treads" in items[0]["title"] and items[0]["rank"] == M.EXIT
+    p = plan()
+    for k in range(20):
+        p.line((150 + 12 * k, 0), (150 + 12 * k, 60))
+    items, _ = run(p, rows_for(p, [(252, 30)]), [CORR(p)])
+    assert len(items) == 1 and items[0]["rank"] == M.EXIT and "corridor" in items[0]["where"].lower()
+
+
+@pytest.mark.parametrize("tile", [12, 18, 24])
+def test_a_pipe_on_a_tiled_corridor_floor_is_in_the_corridor(tile):
+    p = plan()
+    for x in range(0, 480, tile):
+        p.line((x, 0), (x, 60))
+    for y in range(0, 60, tile):
+        p.line((0, y), (480, y))
+    items, _ = run(p, rows_for(p, [(246, 30)]), [CORR(p)])
+    assert kinds(items) == ["1 pipe drawn in the open in the corridor"] and items[0]["rank"] == M.EXIT
+    items, lines = run(p, rows_for(p, [(246, 62.5)]), [CORR(p)])   # and one in the wall beside the tile stays in the wall
+    assert items == [] and told_of(items, lines) == (0, 0)
+
+
+# ── shafts and filled walls ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("w,h", [(48, 60), (60, 84)])
+@pytest.mark.parametrize("mark", ["name", "cross"])
+def test_a_pipe_in_a_real_shaft_is_never_on_the_open_floor(w, h, mark):
+    p = plan()
+    p.box(350, -150, 350 + w, -150 + h)
+    p.box(345, -155, 355 + w, -145 + h)
+    names = [label(p, "SHAFT", 350 + w / 2, -150 + h * 0.6)] if mark == "name" else []
+    if mark == "cross":
+        p.line((350, -150), (350 + w, -150 + h))
+        p.line((350 + w, -150), (350, -150 + h))
+    items, lines = run(p, rows_for(p, [(350 + w / 2, -150 + h * 0.25)]), names)
+    assert items == [] and told_of(items, lines) == (0, 0)
+
+
+def test_a_small_bathroom_whose_door_is_not_made_out_is_no_shaft():
+    p = plan()
+    p.box(350, -150, 410, -54)
+    p.box(345, -155, 415, -49)
+    items, lines = run(p, rows_for(p, [(380, -100)]))
+    assert sum(told_of(items, lines)) == 1
+
+
+def test_a_wall_drawn_only_as_a_solid_fill_is_a_wall():
+    p = plan()
+    poly(p, [(380, -150), (392, -150), (392, -20), (380, -20)], (120, 120, 120))
+    items, lines = run(p, rows_for(p, [(386, -80)]))
+    assert items == [] and told_of(items, lines) == (0, 0)
+    poly(p, [(20, -140), (90, -140), (90, -60), (20, -60)], (200, 200, 200))      # a tinted floor is no wall
+    items, _ = run(p, rows_for(p, [(55, -100)]))
+    assert len(items) == 1
+
+
+def _hatched(p):
+    """A partition with a concrete wall further along it, its hatch drawn as hundreds of dots and dashes."""
+    rnd = random.Random(4)
+    p.box(100, -200, 440, -155)
+    p.line((300, -100), (440, -100))
+    p.line((300, -95.2), (440, -95.2))
+    p.line((300, -100), (300, -95.2))
+    p.line((440, -100), (440, -95.2))
+    for _ in range(500):
+        x, y = rnd.uniform(200, 296), rnd.uniform(-106, -88)
+        p.line((x, y), (x + rnd.uniform(0.2, 1.0), y))
+
+
+def _cornered(p):
+    p.line((300, -110), (400, -110), (400, -30))
+    p.line((300, -105.2), (395.2, -105.2), (395.2, -30))
+    p.line((300, -110), (300, -105.2))
+    p.line((395.2, -30), (400, -30))
+
+
+def _hooked(p):
+    """A wall of a bathtub's length that turns at both ends, a counter in its arms: no tub's rim."""
+    p.line((330, -120), (330, -56), (380, -56), (380, -60.8), (334.8, -60.8), (334.8, -115.2), (380, -115.2), (380, -120), (330, -120))
+    p.box(336, -114, 361, -62)
+
+
+@pytest.mark.parametrize("draw,at", [(_hatched, (380, -97.6)), (_cornered, (397.6, -107.6)), (_hooked, (332.4, -90))])
+def test_a_pipe_in_a_real_wall_is_passed_over_beside_a_hatch_at_a_corner_or_behind_a_counter(draw, at):
+    p = plan()
+    draw(p)
+    items, lines = run(p, rows_for(p, [at]))
+    assert items == [] and told_of(items, lines) == (0, 0)
+
+
+def test_a_beam_or_a_slab_opening_over_a_pipe_does_not_hide_it():
+    for el in ("beam", "slab_opening"):
+        p = plan()
+        items, _ = run(p, rows_for(p, [(246, 30)]), [CORR(p)], gated={"structure": [column(p, 200, 20, 300, 40, element=el)]}, result={})
+        assert kinds(items) == ["1 pipe drawn in the open in the corridor"], el
+    p = plan()
+    items, lines = run(p, rows_for(p, [(246, 30), (60, -2.5)]), [CORR(p)], gated={"structure": [column(p, 236, 20, 260, 44)]}, result={})
+    assert any("1 pipe inside a concrete column" in (l.get("text") or "") for l in lines)
+
+
+# ── the note, in its own words ───────────────────────────────────────────
+
+@pytest.mark.parametrize("note,want", [("CW UP", "up"), ('4" V UP', "up"), ("V RISE", "up"), ("S UP & DN", "down"), ("CW DN", "down"), ("6\" DN (200 GPM)", "down"),
+                                       ("CW RISER", ""), ('4" CW UP FROM CELLAR', ""), ("V UP FROM BELOW", ""), ("S DN FROM ABOVE", ""), ("CW DROP TO FIXTURE", ""),
+                                       ("G DROP", ""), ("UP TO ROOF & DN TO CELLAR", ""), ("", ""), (None, "")])
+def test_a_direction_is_only_claimed_for_a_plain_note(note, want):
+    assert R.note_way(note) == want
+    if note:
+        p = plan()
+        items, _ = run(p, rows_for(p, [(240, 30)], notes=(note,)), [CORR(p)])
+        said = " ".join(items[0]["story"])
+        assert note in said
+        assert ("up from here" in said) == (want == "up") and ("down through this floor" in said) == (want == "down")
+        assert items[0]["status"] == (M.FLAG if want == "down" else M.SITE)
+
+
+def test_one_note_going_down_is_not_said_of_every_pipe():
+    p = plan()
+    items, _ = run(p, rows_for(p, [(240, 30), (246, 30)], notes=("CW UP", "S DN")), [CORR(p)])
+    assert "at least one pipe" in items[0]["note"] and "the pipes go down" not in items[0]["note"]
+
+
+# ── the way out ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["CORRIDOR", "CORRIDOR 101", "PUBLIC CORRIDOR", "LOBBY 1", "FIRE CORRIDOR", "RATED CORRIDOR", "PUBLIC HALL"])
+@pytest.mark.parametrize("wide", [60.0, 84.0])
+def test_a_corridor_is_the_way_out_whatever_stands_beside_its_name(name, wide):
+    p = plan(wide)
+    items, _ = run(p, rows_for(p, [(246, wide / 2)]), [label(p, name, 300, wide / 2)])
+    assert len(items) == 1 and items[0]["rank"] == M.EXIT and items[0]["title"].startswith("1 pipe drawn in the open in the ")
+
+
+def test_a_long_unnamed_passage_and_a_door_in_sight_of_a_stair_rank_as_the_way_out():
+    p = plan(84.0)
+    items, _ = run(p, rows_for(p, [(246, 42)]))
+    assert items[0]["rank"] == M.EXIT and "could not be read" in items[0]["note"]
+    p = plan()
+    for k in range(10):
+        p.line((60 + 11 * k, -150), (60 + 11 * k, -100))
+    items, _ = run(p, rows_for(p, [(112, -30)]))
+    assert "door" in items[0]["title"] and items[0]["rank"] == M.EXIT and "stair" in items[0]["where"]
+
+
+def test_an_apartments_foyer_is_not_the_way_out():
+    p = plan()
+    items, _ = run(p, rows_for(p, [(400, -80)]), [label(p, "FOYER", 420, -60)])
+    assert items[0]["rank"] == M.OTHER
+
+
+# ── over floors ──────────────────────────────────────────────────────────
+
+def test_the_same_place_on_several_sheets_is_one_place_and_open_rooms_are_one_line():
+    ps, rows, pages = {}, [], []
+    for i, (title, k, sheet) in enumerate((("2ND FLOOR PLUMBING PLAN", 2, "P-2"), ("3RD FLOOR PLUMBING PLAN", 3, "P-3"), ("4TH FLOOR DOMESTIC WATER & GAS PLAN", 2, "P-4"), ("4TH FLOOR SANITARY & STORM PLAN", 1, "P-14"))):
+        p = plan()
+        ps[f"P{i}"] = p
+        rows += rows_for(p, [(240 + 6 * j, 30) for j in range(k)] + [(400, -90)] + ([(60, -80)] if i == 1 else []), page_id=f"P{i}", sheet=sheet)
+        pages.append({"page_id": f"P{i}", "sheet_number": sheet, "sheet_title": title})
+    got = M.gather(M.Ctx(plumbing=rows, pages=pages, open_page=lambda q: ps[q["page_id"]]), modules=[O])
+    items = [r for r in got if r["record_type"] == "clash_more_item"]
+    assert len(items) == 2
+    way, rooms = sorted(items, key=lambda i: i["rank"])
+    assert way["floors"] == ["2", "3", "4"] and way["sheets"] == ["P-2", "P-3", "P-4", "P-14"] and way["title"].startswith("2 to 3 pipes")
+    assert rooms["title"].endswith("in 2 places") and rooms["floors"] == ["2", "3", "4"] and "Picture" in rooms["note"]
 
 
 # ── words ────────────────────────────────────────────────────────────────
@@ -279,7 +561,7 @@ def test_a_column_further_into_the_corridor_gives_the_width_left(turn, proven):
     items, lines = run(p, rows_for(p, [(60, -2.5)]), [CORR(p)], gated={"structure": [m]}, result=res)
     assert len(items) == 1 and items[0]["kind"] == R.KIND_WIDTH
     assert items[0]["title"] == "A column narrows the corridor to about 3 ft"
-    assert "4 ft 2 in" in items[0]["note"]
+    assert "4 ft 2 in" in items[0]["note"] and "P-1" in items[0]["sheets"] and "architect draws" not in items[0]["note"]
     assert items[0]["status"] == (M.FLAG if proven else M.SITE)
     assert [l["state"] for l in lines if l["kind"] == R.KIND_WIDTH] == ["compared" if proven else "not_compared"]
 
@@ -291,6 +573,78 @@ def test_a_column_drawn_alike_on_both_plans_or_in_a_room_is_not_listed():
     items, _ = run(p, rows_for(p, [(60, -2.5)]), [CORR(p)],
                    gated={"structure": [column(p, 350, 49, 374, 60), column(p, 416, 126, 440, 150)]}, result={})
     assert items == []
+
+
+def width_of(p, members, labels, proven=True, name="CORRIDOR"):
+    res = {"floors": [{"floor": "1", "track": "t", "status": "checked"}]} if proven else {}
+    items, lines = run(p, rows_for(p, [(60, -2.5)]), labels, gated={"structure": members}, result=res)
+    return [i for i in items if i["kind"] == R.KIND_WIDTH], [l for l in lines if l["kind"] == R.KIND_WIDTH]
+
+
+def ring(p, cx, cy, r, **kw):
+    return column(p, 0, 0, 1, 1, **{"polygon_a": [list(p.at(cx + r * math.cos(a * math.pi / 8), cy + r * math.sin(a * math.pi / 8))) for a in range(16)], **kw})
+
+
+@pytest.mark.parametrize("what,width,boxes,says", [
+    ("free in the middle", 60.0, [(350, 18, 374, 42)], "about 1 ft 6 in"),
+    ("right across", 60.0, [(350, -5, 362, 65)], "closes the corridor"),
+    ("both sides", 60.0, [(350, 44, 374, 65), (350, -5, 374, 16)], "about 2 ft 4 in"),
+    ("wide lobby", 110.0, [(350, 26, 374, 115)], "about 2 ft 2 in"),
+])
+def test_the_worst_columns_are_measured_too(what, width, boxes, says):
+    p = plan(width)
+    items, lines = width_of(p, [column(p, *b, tag=f"C{i}") for i, b in enumerate(boxes)], [CORR(p, width)])
+    assert len(items) == 1 and says in items[0]["title"], what
+    assert "already draws it narrower" not in items[0]["where"]
+    assert items[0]["status"] == M.FLAG
+
+
+def test_a_round_column_is_measured_and_a_wide_lobby_with_room_left_is_not_listed():
+    p = plan()
+    items, _ = width_of(p, [ring(p, 362, 50, 12)], [CORR(p)])
+    assert len(items) == 1 and "about 3 ft 2 in" in items[0]["title"]
+    p = plan(150.0)
+    items, lines = width_of(p, [column(p, 350, 130, 374, 155)], [CORR(p, 150.0)])
+    assert items == [] and any("not listed" in (l.get("text") or "") for l in lines)
+
+
+def test_a_column_whose_width_cannot_be_measured_is_named():
+    p = plan()
+    p.wall_y(300, 0, 60)                                           # a short lobby: no passage by its form
+    p.wall_y(400, 0, 60)
+    items, lines = width_of(p, [column(p, 340, 20, 364, 44)], [label(p, "LOBBY", 385, 30)])
+    assert items == [] and any(l["state"] == "not_compared" and l["what"].startswith("1 column or wall") for l in lines)
+    assert not any(l["state"] == "compared" and l["text"].startswith("columns") for l in lines)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_the_width_left_is_true_or_the_column_is_named(seed):
+    rnd = random.Random(1000 + seed)
+    c = rnd.choice([48.0, 60.0, 72.0, 90.0])
+    p = plan(c, turn=rnd.choice([0.0, 90.0, rnd.uniform(-20, 20)]))
+    size = rnd.choice([12.0, 18.0, 24.0])
+    y0 = rnd.uniform(-size, c)
+    spans, members = [(y0, y0 + size)], []
+    x0 = rnd.uniform(180, 400)
+    members.append(ring(p, x0 + size / 2, y0 + size / 2, size / 2) if seed % 5 == 0 else column(p, x0, y0, x0 + size, y0 + size))
+    if seed % 3 == 0:                                              # a second one beside it
+        y1 = rnd.uniform(-10, c - 6)
+        if y1 + 14 < y0 or y1 > y0 + size:
+            spans.append((y1, y1 + 14))
+            members.append(column(p, x0 - 3, y1, x0 + size + 3, y1 + 14, tag="C2"))
+    items, lines = width_of(p, members, [CORR(p, c)])
+    took = [min(b, c) - max(a, 0.0) for a, b in spans]
+    cur, best = 0.0, 0.0
+    for a, b in sorted(spans) + [(c, c)]:
+        best, cur = max(best, min(a, c) - cur), max(cur, b)
+    if max(took) < R.WIDTH_MIN_IN - 0.7:
+        assert items == []
+    elif max(took) > R.WIDTH_MIN_IN + 0.7:
+        named = any(l["state"] == "not_compared" and "column" in l["what"][:12] for l in lines)
+        assert items or named, (y0, size, c)
+        if items:
+            left = min(float(math.dist(*i["crop"]["runs"][0])) / p.ppi if i["crop"]["runs"] else 0.0 for i in items)
+            assert abs(left - best) <= 2.0 or (best < 2.0 and left == 0.0), (left, best)
 
 
 # ── both directions, at random ───────────────────────────────────────────
@@ -314,24 +668,55 @@ def test_no_open_pipe_is_missed_and_no_pipe_in_a_wall_is_listed(seed):
     p = plan(c, turn=rnd.choice([0, 0, 90, rnd.uniform(-20, 20)]), ppi=rnd.choice([0.75, 1.125, 1.5]))
     if p.ppi != 1.125:
         p.directed_words = [({0.75: '1/8"', 1.5: '1/4"'}[p.ppi], 0, 0, 0), ("=", 1, 0, 0), ("1'-0\"", 2, 0, 0)]
+    extra = rnd.sample(["tile", "treads", "island", "tray", "shaft", "solid"], 3)
+    more_in = []
+    if "tile" in extra:
+        t = rnd.choice([12, 16, 20])
+        for x in range(t, 480, t):
+            p.line((x, 0), (x, c))
+        for y in range(t, int(c) - 3, t):
+            p.line((0, y), (480, y))
+    if "treads" in extra:
+        t = rnd.choice([10, 11, 12])
+        for k in range(9):
+            p.line((20 + t * k, -140), (20 + t * k, -100))
+    if "island" in extra:
+        p.box(180, -110, 240, -74)
+    if "tray" in extra:
+        p.box(280, -150, 310, -90)
+        p.box(283, -147, 307, -93)
+    names = [CORR(p, c)]
+    if "shaft" in extra:
+        p.box(400, -120, 448, -60)
+        p.box(395, -125, 453, -55)
+        names.append(label(p, "SHAFT", 424, -70))
+        more_in += [(401, -119, 447, -61), (396, -124, 399, -56), (449, -124, 452, -56)]
+    if "solid" in extra:
+        poly(p, [(340, -155), (350, -155), (350, -40), (340, -40)], (110, 110, 110))
+        more_in.append((341, -154, 349, -41))
     spots = []
-    for _ in range(200):
-        x, y = rnd.uniform(6, 474), rnd.choice([rnd.uniform(-6, c + 6), rnd.uniform(-150, c + 150)])
+    for _ in range(300):
+        x, y = rnd.uniform(6, 474), rnd.choice([rnd.uniform(-6, c + 6), rnd.uniform(-150, c + 150), rnd.uniform(-150, -20)])
         if y > c + 5 and 200 < x < 290:
             continue                                               # the bathroom: its own tests
         t = _truth(x, y, c)
+        for a, b, d, e in more_in:
+            if a - 4 <= x <= d + 4 and b - 4 <= y <= e + 4:
+                t = "in" if a <= x <= d and b <= y <= e else "near"
         if t != "near" and all(math.dist((x, y), q[:2]) > 40 for q in spots):
             spots.append((x, y, t))
-        if len(spots) == 6:
+        if len(spots) == 8:
             break
     rows = rows_for(p, [s[:2] for s in spots])
-    items, lines = run(p, rows, [CORR(p, c)])
-    told = [m[:2] for i in items for m in i["crop"]["marks"]]
-    counted = any("beside a wall" in (l.get("text") or "") or "could not be told" in (l.get("why") or "") for l in lines)
+    items, lines = run(p, rows, names)
+    marks = [m[:2] for i in items for m in i["crop"]["marks"]]
+    silent = 0
+    lost = []
     for (x, y, t), r in zip(spots, rows):
-        got = any(math.dist(r["stack_at"], m) < 0.1 for m in told)
+        got = any(math.dist(r["stack_at"], m) < 0.1 for m in marks)
         if t == "in":
-            assert not got, (x, y)
-        elif not got:                                              # an open pipe not listed must be against a wall, and counted
-            near = min(abs(y - 0), abs(y - c), abs(y + 5), abs(y - c - 5), abs(x - 295), abs(x - 335), abs(x), abs(x - 480), abs(x - 195), abs(y + 155), abs(y - c - 160), abs(y - c - 46), abs(y+150))
-            assert counted and near <= R.AGAINST_WALL_IN + 1, (x, y, near)
+            assert not got, (x, y, extra)
+        else:
+            silent += not got
+            lost += [] if got else [(round(x, 1), round(y, 1))]
+    assert silent <= told_of(items, lines)[1], (lost, extra, c)          # what is not listed is counted and named
