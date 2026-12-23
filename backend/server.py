@@ -71677,6 +71677,8 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
         }})
         logger.error(f"Plan index: {job.get('file_name')} failed after "
                      f"{PLAN_INDEX_MAX_ATTEMPTS} attempts")
+        await _plan_alert("index_failed", project_id, f"index:{file_id}:{job.get('enqueued_at')}",
+                          "too_many_attempts")
         return "failed"
 
     rec = await db.project_files.find_one({"_id": to_query_id(file_id), "project_id": project_id})
@@ -71716,6 +71718,8 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
         return "queued"
 
     status = outcome if outcome in ("done", "skipped", "failed") else "done"
+    if status == "failed":
+        await _plan_alert("index_failed", project_id, f"index:{file_id}:{job.get('enqueued_at')}")
     fields = {"status": status, "finished_at": now, "updated_at": now, "worker": None,
               "lease_until": None, "error": result.get("error")}
     latest = await jobs.find_one(key, {"rerun": 1, "rerun_resume": 1})
@@ -87994,6 +87998,7 @@ _RUN_OWNER = f"{os.getpid()}:{uuid.uuid4().hex}"
 _RUN_LOCAL: Dict[str, Any] = {}
 _RUN_LOOP_TASK = None
 RUN_LOOP_SECONDS = 10
+PLAN_ALERTS = "plan_alerts"
 
 
 async def _run_set_company(kind: str, pid: str) -> None:
@@ -88051,6 +88056,9 @@ async def _run_job(job: dict, slot: str) -> None:
             logger.exception("plan run %s failed: %r", jid, e)
             status, error_type = "failed", type(e).__name__
         await run_queue.finish(db, jid, _RUN_OWNER, status, error_type)
+        if status != "done":
+            await _plan_alert(f"{'read' if kind == 'read' else 'questions'}_{status}", pid,
+                              f"{jid}:{job.get('enqueued_at')}:{status}", error_type)
     finally:
         beat.cancel()
         _RUN_LOCAL.pop(jid, None)
@@ -88073,14 +88081,20 @@ async def _record_run_gave_up(pid: str) -> None:
 
 async def _run_tick() -> None:
     """Take back the runs a dead process left, then start what is waiting."""
-    _again, given_up = await run_queue.reap(db, _RUN_LOCAL)
+    again, given_up = await run_queue.reap(db, _RUN_LOCAL)
     for job in given_up:
-        pid = job["project_id"]
+        pid, step = job["project_id"], "read" if job["kind"] == "read" else "questions"
         if job["kind"] == "read":
             try:
                 await _record_run_gave_up(pid)
             except Exception as e:
                 logger.warning("plan run %s: stopped state not recorded: %r", job["_id"], e)
+        await _plan_alert(f"{step}_gave_up", pid, f"{job['_id']}:{job.get('enqueued_at')}:gave_up")
+    for job in again:
+        if int(job.get("starts") or 0) >= 2:
+            step = "read" if job["kind"] == "read" else "questions"
+            await _plan_alert(f"{step}_restarting_repeatedly", job["project_id"],
+                              f"{job['_id']}:{job.get('enqueued_at')}:restarting")
     await _run_dispatch()
 
 
@@ -88139,6 +88153,28 @@ async def _run_queue_view(job: Optional[dict]) -> Optional[dict]:
                 "message": "Waiting until the drawings are sorted."}
     return {"state": "queued", "ahead": line["ahead"], "message": run_queue.line_words(line["ahead"]),
             "eta_s": await _run_wait_estimate(line)}
+
+
+async def _plan_alert(step: str, project_id: Any, event_key: str, error_type: Optional[str] = None) -> None:
+    """Tell the platform, once per event: Sentry's explicit capture (log records
+    are not captured here) and the operators' email. A step and a project id
+    only - no customer, file or drawing text. Never raises."""
+    try:
+        try:
+            await db[PLAN_ALERTS].insert_one({"_id": event_key, "step": step, "project_id": str(project_id or ""),
+                                              "at": datetime.now(timezone.utc)})
+        except DuplicateKeyError:
+            return
+        msg = f"[plan-runs] {step} project={project_id}" + (f" error={error_type}" if error_type else "")
+        logger.error(msg)
+        if _SENTRY_AVAILABLE and sentry_sdk is not None:
+            sentry_sdk.capture_message(msg, level="error")
+        await _operator_alert(
+            f"plan_alert:{event_key}", "plan_run_alert", f"Plan reading: {step.replace('_', ' ')}",
+            f"Step: {step}\n\nProject id: {project_id}" + (f"\n\nError type: {error_type}" if error_type else ""),
+            {"step": step, "project_id": str(project_id or "")}, tag="plan-runs")
+    except Exception as e:
+        logger.warning(f"[plan-runs] alert not sent for {step}: {type(e).__name__}")
 
 
 async def _record_glyph_pass_result(pid: str, tracker) -> None:
@@ -88560,6 +88596,7 @@ async def _spot_prepare(pid: str) -> dict:
                     "created_at": now, "updated_at": now, "spots": [], "read_symbols": []}
             await db[psq.COLLECTION].insert_one(stub)
     done = 0
+    unread = 0
     for (fid, pno), work in sorted(todo.items()):
         try:
             page = work[0][1]
@@ -88568,6 +88605,7 @@ async def _spot_prepare(pid: str) -> dict:
         except Exception as e:
             logger.warning("spot questions: page %s p%s not read: %r", fid, pno, e)
             live = {}
+            unread += 1
         for it, page, fam in work:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
                                   now=datetime.now(timezone.utc), company_id=company_id,
@@ -88583,13 +88621,16 @@ async def _spot_prepare(pid: str) -> dict:
     await db[psq.COLLECTION].update_many(
         {"project_id": pid, "status": psq.PENDING},
         {"$set": {"status": psq.VOID, "updated_at": datetime.now(timezone.utc)}})
-    return {"pages": done, "groups": sum(len(w) for w in todo.values())}
+    return {"pages": done, "groups": sum(len(w) for w in todo.values()), "unread": unread}
 
 
 async def _run_questions(pid: str) -> Tuple[str, Optional[str]]:
     """One queued question preparation."""
-    await _spot_prepare(pid)
+    summary = await _spot_prepare(pid)
     await _spot_blockers(pid)      # warm: the list answers at once
+    if (summary or {}).get("unread"):
+        job = await run_queue.get(db, "questions", pid)
+        await _plan_alert("questions_page_unread", pid, f"questions:{pid}:{(job or {}).get('enqueued_at')}:unread")
     return "done", None
 
 
