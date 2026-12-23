@@ -49246,13 +49246,17 @@ async def _set_whatsapp_company_fields(company_id: Any, fields: dict, actor: str
     return after
 
 
-async def _project_company_id(project_id: Any, row: Optional[dict] = None) -> Optional[str]:
+async def _project_company_id(project_id: Any, row: Optional[dict] = None, *, strict: bool = False) -> Optional[str]:
     if row and row.get("company_id"):
         return str(row["company_id"])
     try:
         p = await db.projects.find_one({"_id": to_query_id(project_id)}, {"company_id": 1})
     except Exception:
+        if strict:
+            raise
         p = None
+    if strict and not p:
+        raise DeckReadFailed()                  # the project exists (the gate read it): nothing back is a failed read
     return str(p["company_id"]) if p and p.get("company_id") else None
 
 
@@ -72668,7 +72672,7 @@ def _cosine_similarity(a: list, b: list) -> float:
     return dot / (math.sqrt(na) * math.sqrt(nb))
 
 
-async def _live_plan_file_ids(project_id: str) -> list:
+async def _live_plan_file_ids(project_id: str, *, strict: bool = False) -> list:
     """The `project_files` ids this project still has, as index `file_id`s.
 
     ── WHY A SEARCH HAS TO ASK THIS ───────────────────────────────────────
@@ -72709,16 +72713,22 @@ async def _live_plan_file_ids(project_id: str) -> list:
     unhandled task exception and the man who asked gets SILENCE. Falling back
     to unfiltered is exactly today's behaviour, which is the one degradation
     that cannot be worse than what shipped before this.
+
+    `strict` (the slab paths): a failed or short read raises instead. There, "no filter" would DECIDE: a deleted
+    drawing's figure would come back and replace a confirmed one.
     """
     try:
-        rows = await db.project_files.find(
-            {"project_id": project_id, "is_deleted": {"$ne": True}, "index_status.state": {"$ne": COMBINED_SET_SKIPPED},
-             # an IGNORED file is not part of the model or the answers (IGNORED_TRACK)
-             "drawing_track": {"$ne": IGNORED_TRACK}},
-            {"_id": 1},
-        ).to_list(2000)
+        flt = {"project_id": project_id, "is_deleted": {"$ne": True}, "index_status.state": {"$ne": COMBINED_SET_SKIPPED},
+               # an IGNORED file is not part of the model or the answers (IGNORED_TRACK)
+               "drawing_track": {"$ne": IGNORED_TRACK}}
+        if strict:
+            rows = await _whole_read(db.project_files, flt, {"_id": 1}, 2000)
+        else:
+            rows = await db.project_files.find(flt, {"_id": 1}).to_list(2000)
         return [str(r["_id"]) for r in rows]
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"live plan file ids lookup failed for {project_id}: {e!r}")
         return None
 
@@ -72848,19 +72858,23 @@ async def _find_named_sheet(project_id: str, sheet_q: str, *, owner_set: bool = 
     return rows[:1]
 
 
-async def _file_tracks(project_id: str, file_ids: Any) -> Dict[str, str]:
+async def _file_tracks(project_id: str, file_ids: Any, *, strict: bool = False) -> Dict[str, str]:
     """{file id: drawing track} for the files that are NOT filed (a file
     missing from the answer is filed). {} when there are none or it could
-    not look."""
+    not look (`strict`: it raises instead)."""
     ids = sorted({str(f) for f in file_ids or [] if f})
     if not ids:
         return {}
     try:
-        rows = await db.project_files.find(
-            {"project_id": str(project_id), "is_deleted": {"$ne": True},
-             "drawing_track": {"$in": [t for t in DRAWING_TRACKS if t != "filed"]}},
-            {"_id": 1, "drawing_track": 1}).to_list(2000)
+        flt = {"project_id": str(project_id), "is_deleted": {"$ne": True},
+               "drawing_track": {"$in": [t for t in DRAWING_TRACKS if t != "filed"]}}
+        if strict:
+            rows = await _whole_read(db.project_files, flt, {"_id": 1, "drawing_track": 1}, 2000)
+        else:
+            rows = await db.project_files.find(flt, {"_id": 1, "drawing_track": 1}).to_list(2000)
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"drawing tracks lookup failed for {project_id}: {type(e).__name__}")
         return {}
     return {str(r["_id"]): r.get("drawing_track") for r in rows if str(r["_id"]) in set(ids)}
@@ -72881,21 +72895,26 @@ async def _prefer_track(project_id: str, rows: list, owner_set: bool) -> list:
 
 
 async def _default_track_hidden_ids(project_id: str, live_ids: Optional[list],
-                                    owner_set: bool) -> set:
+                                    owner_set: bool, *, strict: bool = False) -> set:
     """The current pages default retrieval leaves out: the post-CO page of a
     sheet number the filed set also prints (plan_sources.default_track_hidden).
     Nothing when the question concerns the owner's set, when the project has
-    no post-CO file, or when it could not look."""
+    no post-CO file, or when it could not look (`strict`: it raises instead)."""
     if owner_set or live_ids is None:
         return set()
     try:
-        tracks = await _file_tracks(project_id, live_ids)
+        tracks = await _file_tracks(project_id, live_ids, **({"strict": True} if strict else {}))
         if not tracks:
             return set()
-        pages = await db.document_page_index.find(
-            {"project_id": str(project_id), **_current_page_filter(live_ids)},
-            {"_id": 1, "sheet_number": 1, "file_id": 1}).to_list(20000)
+        flt = {"project_id": str(project_id), **_current_page_filter(live_ids)}
+        fields = {"_id": 1, "sheet_number": 1, "file_id": 1}
+        if strict:
+            pages = await _whole_read(db.document_page_index, flt, fields, 20000)
+        else:
+            pages = await db.document_page_index.find(flt, fields).to_list(20000)
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"default track hiding failed for {project_id}: {type(e).__name__}")
         return set()
     return plan_sources.default_track_hidden(pages, tracks, owner_set)
@@ -73852,15 +73871,18 @@ SEARCH_PLANS_CANDIDATES = 3000
 
 async def _current_record_page_ids(project_id: str, *, discipline: str = "",
                                    floor: str = "", sheet_number: str = "",
-                                   retrieval: bool = False, owner_set: bool = False) -> list:
+                                   retrieval: bool = False, owner_set: bool = False,
+                                   strict: bool = False) -> list:
     """The page ids a search may read from: live file, not superseded.
 
     `retrieval` is a SEARCH's read: where the filed set and the owner's
     post-CO set both print a sheet number, the filed page is returned, and
     the owner's too only when the question concerns the owner's set
     (`owner_set`). Every other caller (the census scope, the read-back) gets
-    every current page of every track."""
-    live_ids = await _live_plan_file_ids(str(project_id))
+    every current page of every track. `strict` (the slab paths): a read that
+    could not be made raises; it is never "no filter"."""
+    how = {"strict": True} if strict else {}
+    live_ids = await _live_plan_file_ids(str(project_id), **how)
     q = {"project_id": str(project_id), **_current_page_filter(live_ids)}
     if sheet_number:
         q["sheet_number"] = {"$regex": f"^{re.escape(sheet_number)}",
@@ -73869,8 +73891,11 @@ async def _current_record_page_ids(project_id: str, *, discipline: str = "",
         q["discipline"] = {"$regex": f"^{re.escape(discipline)}$", "$options": "i"}
     if floor:
         q["floors"] = {"$regex": re.escape(floor), "$options": "i"}
-    pages = await db.document_page_index.find(q, {"_id": 1}).to_list(5000)
-    hidden = (await _default_track_hidden_ids(str(project_id), live_ids, owner_set)
+    if strict:
+        pages = await _whole_read(db.document_page_index, q, {"_id": 1}, 5000)
+    else:
+        pages = await db.document_page_index.find(q, {"_id": 1}).to_list(5000)
+    hidden = (await _default_track_hidden_ids(str(project_id), live_ids, owner_set, **how)
               if retrieval else set())
     return [str(p["_id"]) for p in pages if str(p["_id"]) not in hidden]
 
@@ -74367,17 +74392,20 @@ def _with_scoped(extra: List[dict], out: List[dict], asked: str, interp: dict) -
 LEVEL_EVIDENCE_MAX = 5000
 
 
-async def _section_mark_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
+async def _section_mark_rows(scope: Dict[str, Any], *, strict: bool = False) -> Optional[List[dict]]:
     """THE ONE fetch of the rows a section's level marks are read from (shared by `_level_evidence` and `_deck_levels_are_proof`, so
     the marks the floor-to-floor is derived from and the marks the proof checks can never be two different row sets): every row of
     `scope` that prints a mark in either form, plus the piece BEFORE each bare height (a section's label is two pieces of text),
     fetched whatever its source. The rows are sorted by (page, ordinal, source, quote) BEFORE anything is sliced, so the answer never
     depends on storage order. A page's name pieces depend on that page's own rows only, never on another page's. None when a cap is
     reached: "too many rows, not read", never a silent truncation."""
-    rows = await db[PLAN_RECORDS].find(
+    async def fetch(flt: dict, cap: int) -> list:
+        if strict:
+            return await _whole_read(db[PLAN_RECORDS], flt, {"_id": 0, "embedding": 0}, cap)
+        return await db[PLAN_RECORDS].find(flt, {"_id": 0, "embedding": 0}).to_list(cap)
+    rows = await fetch(
         {**scope, "$or": [{"quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
-                          {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]},
-        {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+                          {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]}, LEVEL_EVIDENCE_MAX)
     if len(rows) >= LEVEL_EVIDENCE_MAX:
         return None
     ident = lambda r: (str(r.get("page_id")), r.get("ordinal"), r.get("source"), r.get("quote"))  # noqa: E731
@@ -74390,7 +74418,7 @@ async def _section_mark_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
     for k in range(0, len(lone), 400):                       # the whole set, in fixed-size batches: nothing is left out
         want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1} for r in lone[k:k + 400]]
         limit = len(want) * 6 + 1
-        extra = await db[PLAN_RECORDS].find({"project_id": scope.get("project_id"), "$or": want}, {"_id": 0, "embedding": 0}).to_list(limit)
+        extra = await fetch({"project_id": scope.get("project_id"), "$or": want}, limit)
         if len(extra) >= limit:
             return None
         for r in extra:
@@ -74402,7 +74430,7 @@ async def _section_mark_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
 
 async def _level_evidence(project_id: str, ceiling_asked: bool,
                           asked_levels: Tuple[str, ...] = (),
-                          owner_set: bool = False) -> List[dict]:
+                          owner_set: bool = False, strict: bool = False) -> List[dict]:
     """The floor-to-floor row (lib.plan_floor_to_floor, ruling 2026-10-27),
     derived at question time from the level marks a SECTION prints, checked
     against every current page that prints a mark of the same name - or []
@@ -74416,11 +74444,12 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     height where they print a dimension (plan_floor_to_floor.names_a_ceiling_height
     over plan_search.value_parts). None when that count could not be made."""
     pid = str(project_id)
-    page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=owner_set)
+    how = {"strict": True} if strict else {}
+    page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=owner_set, **how)
     if not page_ids:
         return []
     scope = {"project_id": pid, "page_id": {"$in": page_ids}}
-    rows = await _section_mark_rows(scope)
+    rows = await _section_mark_rows(scope, **how)
     if rows is None:
         logger.warning(f"level evidence cap {LEVEL_EVIDENCE_MAX} reached for {pid}; "
                        f"no floor-to-floor derived")
@@ -88569,7 +88598,8 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
 
 async def _slab_contradictions(pid: str) -> List[dict]:
     """The slab thickness the structural plans print against the architect's (lib.plan_disagree.slab_findings), as findings.
-    Read only; its own failure leaves the stored findings as they were."""
+    Read only. When it cannot be worked out it is "try again" (SLAB_DIFF_UNREAD), never an empty list: that reads as
+    "nothing differs"."""
     try:
         inp = await _deck_inputs(pid)
         from lib import plan_disagree as _pdis
@@ -88577,9 +88607,9 @@ async def _slab_contradictions(pid: str) -> List[dict]:
         # worded from what resolve() does today on each floor, so the answers are part of the input (not cached with the build)
         return (list(_pdis.slab_findings(b.get("levels"), b.get("facts") or inp["facts"], b.get("questions"), inp["answers"]))
                 + list(_pdis.elevation_findings(b.get("levels"), b.get("elevations") or [])))
-    except Exception:
+    except Exception as e:
         logger.exception("slab contradictions failed for %s", pid)
-        return []
+        raise DeckReadFailed(SLAB_DIFF_UNREAD) from e
 
 
 async def _slab_place_crop(pid: str, place: dict) -> dict:
@@ -88616,12 +88646,18 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
     from lib import plan_disagree as pd
     from lib.plan_page import open_page
     pid = str(project_id)
-    slab = next((d for d in await _slab_contradictions(pid) if d.get("key") == key), None)
+    failed = None
+    try:
+        slab = next((d for d in await _slab_contradictions(pid) if d.get("key") == key), None)
+    except DeckReadFailed as e:
+        slab, failed = None, e              # a stored finding's picture does not need the slab reads
     if slab is not None and 0 <= n < len(slab.get("places") or []):
         return await _slab_place_crop(pid, slab["places"][n])
     doc = next((d for d in await _spot_health_docs(pid)
                 if d.get("key") == key and d.get("kind") in pd.FINDING_KINDS), None)
     places = (doc or {}).get("places") or []
+    if doc is None and failed is not None:
+        raise failed
     if doc is None or not (0 <= n < len(places)):
         raise HTTPException(status_code=404, detail="no such place on this project")
     place = places[n]
@@ -88724,8 +88760,22 @@ class DeckReadFailed(HTTPException):
     """A read the wall-height questions are made from raised, timed out or came back short. Nothing is built, stored or
     changed from it, and nothing that depends on it is kept in memory."""
 
-    def __init__(self):
-        super().__init__(status_code=503, detail=DECK_READ_FAILED)
+    def __init__(self, detail: str = DECK_READ_FAILED):
+        super().__init__(status_code=503, detail=detail)
+
+
+#: said where the drawings are compared and could not be: never an empty list, which reads as "nothing differs"
+SLAB_DIFF_UNREAD = "The app could not check for differences just now. Try again in a few minutes."
+
+
+async def _whole_read(collection, flt: dict, projection: Optional[dict], cap: int) -> list:
+    """`find(flt).to_list(cap)` for the slab paths: counted first, so nothing back, or fewer than there are, is a failed
+    read and never a smaller drawing set."""
+    there = await collection.count_documents(flt)
+    got = await collection.find(flt, projection).to_list(cap)
+    if there is None or got is None or len(got) < min(there, cap):
+        raise DeckReadFailed()
+    return got
 
 
 async def _deck_get(awaitable, what: str, pid: str):
@@ -88743,7 +88793,9 @@ async def _deck_records(flt: dict, cap: int, pid: str, what: str) -> list:
     a failed read, not a shorter drawing set."""
     there = await _deck_get(db[PLAN_RECORDS].count_documents(flt), what, pid)
     got = await _deck_get(db[PLAN_RECORDS].find(flt, {"_id": 0, "embedding": 0}).limit(cap + 1).to_list(cap + 1), what, pid)
-    if len(got) < min(there, cap + 1):
+    if there is None or got is None or len(got) < min(there, cap + 1):
+        if there is None or got is None:
+            raise DeckReadFailed()
         logger.warning("deck height: %s read for %s returned %d of %d records", what, pid, len(got), there)
         raise DeckReadFailed()
     return got
@@ -88754,10 +88806,10 @@ async def _deck_fingerprint(pid: str) -> str:
     created_at: every writer deletes and inserts) and its pages (id, superseded_by, complete)."""
     from lib import plan_takeoff_cache as _tc
     by_project = {"project_id": str(pid)}
-    mark = await _coll_mark(PLAN_RECORDS, by_project)
-    pages = await db.document_page_index.find(by_project, {"superseded_by": 1, "page_complete": 1}).to_list(50000)
+    mark = await _coll_mark(PLAN_RECORDS, by_project, strict=True)
+    pages = await _whole_read(db.document_page_index, by_project, {"superseded_by": 1, "page_complete": 1}, 50000)
     # the live files too: which pages are current is read from them (_current_record_page_ids)
-    files = await db.project_files.find(by_project).to_list(5000)
+    files = await _whole_read(db.project_files, by_project, None, 5000)
     return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), sorted(_tc.digest(f) for f in files), _code_sha())
 
 
@@ -88768,14 +88820,12 @@ async def _deck_inputs(pid: str) -> dict:
     pid = str(pid)
     fp = await _deck_get(_deck_fingerprint(pid), "fingerprint", pid)
     hit = _DECK_BUILT.get(pid)
-    if hit and hit[0] == fp:
-        built, types, facts = hit[1]
-    else:
-        built, types, facts = await _deck_build(pid)
-        # built while the slab notes could not be checked: the next request reads them again
-        if not built.get("notes_unchecked"):
-            _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
-    stored = await _deck_get(db[dh.COLLECTION].find({"project_id": pid}).to_list(2000), "answers", pid)
+    fresh = not (hit and hit[0] == fp)
+    built, types, facts = (await _deck_build(pid)) if fresh else hit[1]
+    stored = await _deck_get(_whole_read(db[dh.COLLECTION], {"project_id": pid}, None, 2000), "answers", pid)
+    # kept only once every read of the request came back; and not while the slab notes could not be checked
+    if fresh and not built.get("notes_unchecked"):
+        _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
     answers = {str(a["_id"]): a for a in stored}
     # a floor with no question keeps a stored entry against ALL its slab notes: without them it is neither applied nor
     # called changed, so the request is refused instead
@@ -88795,7 +88845,9 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
     proof rows is never proof)."""
     from lib import plan_deck_height as dh
     try:
-        rows = await _section_mark_rows({"project_id": pid, "page_id": str(page_id)})
+        rows = await _section_mark_rows({"project_id": pid, "page_id": str(page_id)}, strict=True)
+    except DeckReadFailed:
+        raise
     except Exception as e:
         logger.exception("deck height: level proof read failed for %s", pid)
         raise DeckReadFailed() from e
@@ -88820,7 +88872,7 @@ DECK_NEIGHBOUR_MAX = 4000
 
 async def _deck_build(pid: str):
     from lib import plan_deck_height as dh
-    page_ids = await _deck_get(_current_record_page_ids(pid, retrieval=True), "current pages", pid)
+    page_ids = await _deck_get(_current_record_page_ids(pid, retrieval=True, strict=True), "current pages", pid)
     rows: List[dict] = []
     page_docs: List[dict] = []
     src: Dict[str, Any] = {}
@@ -88872,9 +88924,10 @@ async def _deck_build(pid: str):
         # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
         # yields is the sheet's own text. Records written since the marker existed say so (`read_by`); older ones are marked
         # here from their page's own text_source, so a stored scanned page needs no re-index to stop counting as proof.
-        page_docs = await _deck_get(db.document_page_index.find(
-            {"project_id": pid}, {"text_source": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "file_id": 1,
-                                  "file_hash": 1, "page_number": 1, "superseded_by": 1}).to_list(50000), "page index", pid)
+        page_docs = await _deck_get(_whole_read(
+            db.document_page_index, {"project_id": pid},
+            {"text_source": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "file_id": 1, "file_hash": 1,
+             "page_number": 1, "superseded_by": 1}, 50000), "page index", pid)
         src = {str(p["_id"]): p.get("text_source") for p in page_docs}
         rows = [r if (r.get("read_by") or src.get(str(r.get("page_id"))) in (None, "vector"))
                 else dict(r, read_by="vision") for r in rows]
@@ -88886,7 +88939,7 @@ async def _deck_build(pid: str):
         built["levels"], built["facts"] = None, []
         return built, [], []
     levels = None
-    lv = await _deck_get(_level_evidence(pid, False), "level marks", pid)
+    lv = await _deck_get(_level_evidence(pid, False, strict=True), "level marks", pid)
     try:
         levels = dh.levels_from_record(lv[0]) if lv else None
     except Exception:
@@ -89168,7 +89221,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     inp = await _deck_inputs(pid)
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
-    company = await _project_company_id(pid)
+    company = await _deck_get(_project_company_id(pid, strict=True), "project", pid)
     doc_id = dh.floors_doc_id(pid)
     # a floor with no question takes a thickness a person enters, by the id its line on the screen carries
     asked = {dh.floor_key(q) for q in inp["built"]["questions"]}
@@ -89177,7 +89230,8 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     if inp["built"].get("notes_unchecked") and any(q["id"] == question_id for q in inp["built"].get("quiet") or []):
         raise DeckReadFailed()             # nothing is stored against notes that were not all read
     for _attempt in range(12):
-        answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
+        answers = {str(a["_id"]): a for a in await _deck_get(
+            _whole_read(db[dh.COLLECTION], {"project_id": pid}, None, 2000), "answers", pid)}
         stored = answers.get(doc_id)
         try:
             doc, changed = dh.write_answer(pid, company, stored, floors, answers, body.choice,
@@ -89480,11 +89534,13 @@ def _takeoff_set(which: Optional[str]) -> Optional[str]:
     raise HTTPException(status_code=422, detail="set must be 'filed', 'latest' or left out for both")
 
 
-async def _coll_mark(collection: str, flt: dict) -> list:
+async def _coll_mark(collection: str, flt: dict, *, strict: bool = False) -> list:
     """[how many, the newest created_at] of a collection's rows for one project: both change when a pass
     (or a re-index) replaces rows, because every writer deletes and inserts with a fresh created_at."""
     n = await db[collection].count_documents(flt)
     newest = await db[collection].find_one(flt, {"_id": 0, "created_at": 1}, sort=[("created_at", -1)])
+    if strict and (n is None or (n and newest is None)):
+        raise DeckReadFailed()
     return [n, str((newest or {}).get("created_at"))]
 
 

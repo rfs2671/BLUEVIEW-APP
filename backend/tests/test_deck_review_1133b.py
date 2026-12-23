@@ -319,7 +319,7 @@ def _build(level_rows_tier, text_source, read_by=None):
     db["plan_records"].docs.append(dict(note("S-103", "3RD FLOOR FRAMING PLAN", NOTE8, str(plan)), _id=ObjectId(), project_id=str(PID), ordinal=0))
     db["plan_records"].docs.append(dict(TYPE_ROW, page_id="pw", _id=ObjectId(), project_id=str(PID), ordinal=0))
 
-    async def pages(pid, retrieval=False):
+    async def pages(pid, retrieval=False, **_how):
         return [str(sec), str(plan), "pw"]
 
     async def lev(*a, **k):

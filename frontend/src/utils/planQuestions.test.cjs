@@ -96,14 +96,9 @@ ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_oth
 ok(/\$\{q\.evidence \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
   'a picture is kept for the evidence it was fetched with');
 
-// ── the floors the structural plans settle are SHOWN (not only asked about): carried through the merge, even with no question ──
-const SET = [{ floor: '2nd floor', height: "9'-8\"", how: 'height worked out from the drawings: ... (S-202)' }, { floor: '', height: 'x' }];
-ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET })).length === 1, 'a settled floor is listed even when no question is left');
-ok(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET }).state === 'none', 'and it does not open a question list');
-ok(M.settledRows(M.mergeWalls(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ, settled: SET }), null)).length === 1, 'it survives the merge with questions');
-ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [] })).length === 0 && M.settledRows(null).length === 0, 'nothing settled shows nothing');
+// ── no floor is "already worked out": a person always confirms, so the screen has no such card ──
+ok(!/SettledHeights|settledRows|SETTLED_/.test(read('app/projects/[id]/plan-questions.jsx')) && !M.settledRows && !M.SETTLED_TITLE, 'the card and its words are gone');
 ok(/showUnread/.test(read('app/projects/[id]/plan-questions.jsx')) && /'unread'/.test(read('app/projects/[id]/plan-questions.jsx')), 'an unread structural sheet opens its picture');
-ok(/SettledHeights/.test(read('app/projects/[id]/plan-questions.jsx')) && /settledRows\(data\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen shows them');
 
 // ── "Same as the 2nd floor (9'-8")": a quicker way to answer THIS floor, only for identical choices ──
 const opt = (id, label) => ({ id, label });
@@ -185,7 +180,7 @@ ok(block.indexOf('options.filter((o) => o.keep)') > 0 && block.indexOf('options.
   && /answer\(q\.answer === 'yes' \? 'unsure' : 'not_sure'\)/.test(block), 'a conflict offers to keep the earlier figure after Yes');
 // ── floors with no slab question are never silent ───────────────────────────
 const row = { floor: '3rd floor', line: 'The 3rd floor: no structural plan for this floor was found in the set.', question_id: 'x', other: { label: 'Enter the slab thickness' } };
-const none = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: [], settled: [], no_slab: [row] });
+const none = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: [], no_slab: [row] });
 ok(M.noSlabRows(none).length === 1 && none.state === 'done' && none.questions.length === 0, 'the floors are listed when nothing is left to ask, and are no open question');
 const some = M.mergeDeck({ state: 'none', questions: [], summary: {} }, { questions: [{ kind: 'deck_height', id: 'q', answer: null }], no_slab: [row] });
 ok(M.noSlabRows(some).length === 1 && some.questions.length === 1 && M.nextToAnswer(some.questions, 0) === 0, 'and beside the questions they are not one of them');
@@ -199,6 +194,15 @@ const way = M.bannerFor(nothing, { questions: [], no_slab: [row] });
 ok(way && way.words === "Wall square feet can't be worked out for 1 floor" && way.button === 'See why' && !way.primary, 'no questions at all: the floors still have a way in');
 const asks = M.bannerFor(nothing, { questions: [{ kind: 'deck_height', answer: null }], no_slab: [row] });
 ok(asks && asks.words === '1 quick question about wall heights' && asks.primary, 'open wall-height questions have a way in');
+// "See why" opens the floor list itself, whatever else is open; a refused save there never leaves "All done" over a question
+ok(way.see === 'floors' && !asks.see, 'See why asks for the floor list');
+ok(/see=\$\{box\.see\}/.test(read('src/components/PlanQuestionsBanner.jsx')) && /see !== 'floors'/.test(noSlabScreen) && /\{pending \?/.test(noSlabScreen), 'the screen opens it');
+const was = [{ group_id: 'walls', spot_id: 'w1', answer: null }];
+ok(M.newQuestionWords(was, [...was, { group_id: 'deck', spot_id: 'd9', answer: null }]) === 'The drawings changed. There is 1 new question.', 'one new question');
+ok(M.newQuestionWords(was, [...was, { group_id: 'deck', spot_id: 'd9', answer: null }, { group_id: 'deck', spot_id: 'd8' }]) === 'The drawings changed. There are 2 new questions.', 'two');
+ok(M.newQuestionWords(was, was) === '' && M.newQuestionWords([], null) === '', 'nothing new, nothing said');
+ok(/drawings changed|newQuestionWords/.test(noSlabScreen) && /'Answer it'/.test(noSlabScreen), 'with a button to it');
+ok(/setUnread/.test(read('src/components/DrawingsDisagree.jsx')), 'a failed comparison is said on Takeoff & Model');
 ok(M.bannerFor(nothing, { questions: [], no_slab: [] }) === null && M.bannerFor(null, null) === null, 'nothing, no box');
 ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions would finish X' } }, null).words === '2 quick questions would finish X', 'the server words come first');
 console.log(`\n${pass} passed, ${fail} failed`);

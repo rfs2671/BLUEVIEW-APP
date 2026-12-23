@@ -76,24 +76,16 @@ export const isDeckQuestion = (q) => !!q && q.kind === 'deck_height';
  * empty changes nothing. The state turns 'ready' when only deck questions are open. */
 export function mergeDeck(spot, deck) {
   const d = deck && Array.isArray(deck.questions) ? deck.questions : [];
-  // the floors the structural plans settle (nobody is asked): kept on the list so the screen can SHOW them
-  const settled = deck && Array.isArray(deck.settled) ? deck.settled : [];
   // the floors nothing gives the slab of: never silent
   const noSlab = deck && Array.isArray(deck.no_slab) ? deck.no_slab : [];
-  const extra = { ...(settled.length ? { deck_settled: settled } : {}), ...(noSlab.length ? { deck_no_slab: noSlab } : {}) };
-  if (!d.length) return settled.length || noSlab.length ? { ...(spot || { state: 'none', questions: [], summary: {} }), ...extra } : spot;
+  const extra = noSlab.length ? { deck_no_slab: noSlab } : {};
+  if (!d.length) return noSlab.length ? { ...(spot || { state: 'none', questions: [], summary: {} }), ...extra } : spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const qs = [...(base.questions || []), ...d];
   const total = qs.length;
   const numbered = qs.map((q, i) => ({ ...q, number: i + 1, of: total }));
   const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
   return { ...base, state, questions: numbered, ...extra };
-}
-
-/** The floors whose wall height the structural plans settle, ready to show: [{ floor, height, how }]. */
-export function settledRows(data) {
-  const s = data && Array.isArray(data.deck_settled) ? data.deck_settled : [];
-  return s.filter((x) => x && x.floor && x.height).map((x) => ({ floor: String(x.floor), height: String(x.height), how: String(x.how || '') }));
 }
 
 /** The floors with full-height walls that have no slab question: each with its reason, ready to enter a thickness. */
@@ -121,11 +113,18 @@ export function bannerFor(spot, deck) {
   const n = noSlabRows(mergeDeck(null, deck)).length;
   if (!n) return null;
   return { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
-    small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false };
+    small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' };
 }
 
-export const SETTLED_TITLE = 'Already worked out from the structural plans';
-export const SETTLED_HELP = 'Nobody needs to answer these. The engineer\'s drawing prints the slab, so the height is worked out. Tell the office if one looks wrong.';
+/** A save was refused because the drawings changed, and the finished screen now has questions it did not: said in
+ * words. `before`: the list as it was; `after`: as read again. '' when nothing new is open. */
+export function newQuestionWords(before, after) {
+  const key = (q) => `${q.group_id}/${q.spot_id}`;
+  const had = new Set((before || []).map(key));
+  const n = (after || []).filter((q) => !q.answer && !had.has(key(q))).length;
+  if (!n) return '';
+  return `The drawings changed. There ${n === 1 ? 'is 1 new question' : `are ${n} new questions`}.`;
+}
 
 /** The "Same as the 2nd floor (9'-8")" shortcut for question `index`: the floor just answered before it in the list
  * (a pick), when this floor offers IDENTICAL choices. It is only a quicker way to give THIS floor's answer: the same

@@ -41,7 +41,7 @@ export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
         </View>
       </View>
       <PlanButton big variant={box.primary ? 'primary' : 'tonal'} title={box.button}
-                  onPress={() => router.push(`/projects/${projectId}/plan-questions`)} />
+                  onPress={() => router.push(`/projects/${projectId}/plan-questions${box.see ? `?see=${box.see}` : ''}`)} />
     </GlassCard>
   );
 }

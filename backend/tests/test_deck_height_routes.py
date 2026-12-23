@@ -433,7 +433,7 @@ class ThePictureNoteKeepsItsNotesBoxThroughTheRealRetrieval(unittest.TestCase):
         for r in (U.ROOF_NOTE, U.GRID):
             db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
 
-        async def pages(pid, retrieval=False):
+        async def pages(pid, retrieval=False, **_how):
             return ["s205"]
 
         async def no_levels(*a, **k):
@@ -454,7 +454,7 @@ class RetrievalFetchesEverySpellingTheParsersAccept(unittest.TestCase):
         for r in [U.rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202"), *extra]:
             db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
 
-        async def pages(pid, retrieval=False):
+        async def pages(pid, retrieval=False, **_how):
             return ["s202"]
 
         async def no_levels(*a, **k):
@@ -513,7 +513,7 @@ class AReachedRetrievalCapRefusesInsteadOfBuildingOnPartOfTheData(unittest.TestC
         for r in rows:
             db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
 
-        async def pages(pid, retrieval=False):
+        async def pages(pid, retrieval=False, **_how):
             return ["s202"]
 
         async def no_levels(*a, **k):

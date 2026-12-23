@@ -261,6 +261,8 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=baily',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
   '/projects/p1/plan-tools?pt=noslab',
+  // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
+  '/projects/p1/plan-tools?pt=noslab_walls',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
@@ -921,7 +923,7 @@ function apiHandler(req, res) {
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
-  else if (/\/spot-questions(\?|$)/.test(url)) body = current.pt === 'noslab' ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
+  else if (/\/spot-questions(\?|$)/.test(url)) body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
@@ -962,6 +964,10 @@ function apiHandler(req, res) {
   }
   else if (REAL_DECK && /\/deck-height-questions(\?|$)/.test(url)) body = seen.deckNo ? REAL_DECK.after : REAL_DECK.before;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
+  else if (current.pt === 'noslab_walls' && /\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    seen.floorRefused = true;     // the drawings changed under the floor list: the floor is now a question
+    res.writeHead(409, cors); return res.end(JSON.stringify({ detail: 'stub', code: 'drawings_changed' }));
+  }
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
     let raw = '';
     req.on('data', (d) => { raw += d; });
@@ -969,7 +975,8 @@ function apiHandler(req, res) {
     body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
   }
   else if (/\/deck-height-questions(\?|$)/.test(url)) {
-    body = current.pt === 'noslab' ? { state: 'none', questions: [], settled: [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' } : PLAN_TOOLS.deck_height;
+    body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
+      : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
   }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
@@ -1069,6 +1076,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       // an empty editable day and the filed view is never executed.
       current.filed = (route.match(/[?&]filed=([a-z_]+)/) || [])[1] || null;
       current.me = me;
+      seen.floorRefused = false;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
@@ -1076,6 +1084,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
+        if (seen.floorRefused && /Failed to load resource.*\b409\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
@@ -1263,8 +1272,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
           const dt = await page.evaluate(() => document.body.innerText || '');
           await bannedWords(page, errors, 'wall height question');
-          for (const w of ['Floors 3 and 8: how thick is the slab?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00',
-            'Already worked out from the structural plans', '4th floor: 9\'-8"', 'the structural plan prints (S-202)']) {
+          for (const w of ['Floors 3 and 8: how thick is the slab?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00']) {
             if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
@@ -1508,6 +1516,24 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const t = await page.evaluate(() => document.body.innerText || '');
           for (const w of ['Nothing to ask right now.', 'can\'t be worked out for these floors', 'Enter the slab thickness']) if (!t.includes(w)) errors.push(`no questions: the screen did not show ${w}`);
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-no-slab-${theme}.png`), fullPage: false });
+        }
+        if (route === '/projects/p1/plan-tools?pt=noslab_walls') {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('walls open: could not tap See why'));
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Go to the questions'), null, { timeout: 20000 }).catch(() => null);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['can\'t be worked out for these floors', 'Enter the slab thickness', 'Go to the questions']) if (!t.includes(w)) errors.push(`walls open: See why did not show ${w}`);
+          if (/All done|Nothing to ask|Do the blue lines/.test(t)) errors.push('walls open: See why did not open the floor list itself');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `see-why-walls-open-${theme}.png`), fullPage: false });
+          await pickThickness(page, errors, 'refused floor', { inches: 10, use: true });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('new question'), null, { timeout: 20000 }).catch(() => null);
+          const r = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['The drawings changed. There is 1 new question.', 'Answer it']) if (!r.includes(w)) errors.push(`refused floor: did not show ${w}`);
+          if (/All done/.test(r)) errors.push('refused floor: says All done over an open question');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `refused-floor-new-question-${theme}.png`), fullPage: false });
+          await page.getByText('Answer it', { exact: true }).first().click().catch(() => errors.push('refused floor: could not tap Answer it'));
+          await page.waitForTimeout(800);
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab?')) errors.push('refused floor: Answer it did not open the new question');
         }
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
         if (ptState) {

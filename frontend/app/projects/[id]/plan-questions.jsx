@@ -23,7 +23,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, SETTLED_HELP, SETTLED_TITLE, failWords, isDeckQuestion, mergeDeck, sameAsFor, settledRows, noSlabRows, NO_SLAB_TITLE, allAnswered,
+  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
@@ -116,7 +116,7 @@ const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
 export default function PlanQuestionsScreen() {
   const router = useRouter();
-  const { id } = useLocalSearchParams();
+  const { id, see } = useLocalSearchParams();                // see=floors: "See why" opens the floor list itself
   const projectId = Array.isArray(id) ? id[0] : id;
   const { colors } = useTheme();
   const { user, isLoading: authLoading } = useAuth();
@@ -143,6 +143,8 @@ export default function PlanQuestionsScreen() {
   const [whyFor, setWhyFor] = useState('');         // a slab question whose "Why is the app asking?" is open
   const [picking, setPicking] = useState('');       // a slab question whose thickness picker is open
   const [finished, setFinished] = useState(false);  // the screen after the last question
+  const [floorsFirst, setFloorsFirst] = useState(false);  // the floor list was opened by "See why"
+  const [changedWords, setChangedWords] = useState('');   // a save there was refused and there are questions again
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
@@ -193,6 +195,15 @@ export default function PlanQuestionsScreen() {
   const questions = (data && data.questions) || [];
   const q = questions[index] || null;
 
+  // "See why" opens the floor list, whatever other questions are open (once: Back to the questions stays there).
+  const sawFloors = useRef(false);
+  useEffect(() => {
+    if (see !== 'floors' || sawFloors.current || !noSlabRows(data).length) return;
+    sawFloors.current = true;
+    setFinished(true);
+    setFloorsFirst(true);
+  }, [data, see]);
+
   // A floor with no question: a person who knows its slab enters it. Stored like any entered thickness; the screen stays
   // where it was.
   const enterSlab = useCallback(async (row, choice) => {
@@ -207,11 +218,17 @@ export default function PlanQuestionsScreen() {
     } catch (e) {
       setNoteFor(failWords(e));
       // refused: the floors are read again, as after any other answer (the note says what happened)
-      if (e && e.response && e.response.status === 409) { setFinished(true); await load(); }
+      if (e && e.response && e.response.status === 409) {
+        setFinished(true);
+        const d = await load();
+        const list = (d && d.questions) || [];
+        const words = newQuestionWords(questions, list);
+        if (words) { startedFor.current = list.map((x) => x.spot_id).join(','); setChangedWords(words); setNoteFor(''); }
+      }
     } finally {
       setSaving(false);
     }
-  }, [projectId, load]);
+  }, [projectId, load, questions]);
   const scrollRef = useRef(null);
   const win = useWindowDimensions();
   const phone = win.width < PHONE_MAX;
@@ -457,7 +474,7 @@ export default function PlanQuestionsScreen() {
   }
 
   // ── the app is finding the places on the drawings ─────────────────────────
-  if (data.state === 'needs_prepare' || data.state === 'preparing') {
+  if (!finished && (data.state === 'needs_prepare' || data.state === 'preparing')) {
     const preparing = data.state === 'preparing';
     return wrap(
       <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
@@ -476,8 +493,18 @@ export default function PlanQuestionsScreen() {
   // ── nothing to ask / all answered ─────────────────────────────────────────
   if (finished || data.state === 'none' || data.state === 'done' || !q) {
     const words = data.state === 'none' ? { ...NOTHING_TO_ASK, extra: '' } : doneWords(data);
+    const open = questions.findIndex((x) => !x.answer);          // -1: every question has some answer
+    // the floor list reached with questions still open ("See why", or a refused save that made a new one): never "All done"
+    const pending = !!changedWords || (floorsFirst && open >= 0);
+    const toQuestions = () => { setChangedWords(''); setFloorsFirst(false); setNoteFor(''); setFinished(false); setIndex(open < 0 ? questions.length - 1 : open); };
     return wrap(
       <View>
+      {pending ? (
+        <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
+          {changedWords ? <Text style={[styles.h1, text]}>{changedWords}</Text> : null}
+          <PlanButton big variant={changedWords ? 'primary' : 'plain'} title={changedWords ? 'Answer it' : 'Go to the questions'} disabled={saving} onPress={toQuestions} />
+          <PlanButton big variant="plain" title="Back to Takeoff & Model" onPress={() => router.back()} />
+        </GlassCard>) : (
       <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
         <View style={styles.row}>
           <CheckCircle2 size={34} color={colors.status.success} />
@@ -488,10 +515,9 @@ export default function PlanQuestionsScreen() {
         {unsureCount(questions) ? <Text style={[styles.body2, sub]}>{`${unsureCount(questions)} left as Not sure. Nothing is counted for ${unsureCount(questions) === 1 ? 'it' : 'them'}.`}</Text> : null}
         <PlanButton big variant="primary" title="Back to Takeoff & Model" onPress={() => router.back()} />
         {finished && questions.length ? (
-          <PlanButton big variant="plain" title="Go back to the questions" disabled={saving} onPress={() => { setFinished(false); setIndex(questions.length - 1); }} />) : null}
-      </GlassCard>
+          <PlanButton big variant="plain" title="Go back to the questions" disabled={saving} onPress={toQuestions} />) : null}
+      </GlassCard>)}
       <NoSlabFloors projectId={projectId} rows={noSlabRows(data)} saving={saving} onUse={enterSlab} text={text} sub={sub} />
-      <SettledHeights rows={settledRows(data)} text={text} sub={sub} />
       {note.text ? <Notice tone="error">{note.text}</Notice> : null}
       </View>);
   }
@@ -766,8 +792,6 @@ export default function PlanQuestionsScreen() {
       {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
     </View>) : null;
 
-  // the floors the structural plans settled: shown under a height question, so a person sees what they were NOT asked
-  const settledBlock = deck ? <SettledHeights rows={settledRows(data)} text={text} sub={sub} /> : null;
 
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
@@ -834,7 +858,6 @@ export default function PlanQuestionsScreen() {
                   {deckBlock}{proposalBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
-                  {settledBlock}
                 </View>
               )}
             </ScrollView>
@@ -879,7 +902,6 @@ export default function PlanQuestionsScreen() {
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}
       {extras}
-      {settledBlock}
       {index > 0 ? (
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={goBack} />
       ) : null}
@@ -946,23 +968,6 @@ function NoSlabFloors({ projectId, rows, saving, onUse, text, sub }) {
                          onUse={(choice) => { setPicking(''); onUse(row, choice); }} />) : null}
     </GlassCard>);
 }
-
-/** The floors the structural plans settle: shown plainly (floor, height, which plan), so a person can see what they were NOT asked. */
-function SettledHeights({ rows, text, sub }) {
-  if (!rows.length) return null;
-  return (
-    <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
-      <Text style={[styles.label, text]} accessibilityRole="header">{SETTLED_TITLE}</Text>
-      {rows.map((r) => (
-        <View key={r.floor} style={styles.optionBox}>
-          <Text style={[styles.body2, styles.callout, text]}>{`${r.floor}: ${r.height}`}</Text>
-          {r.how ? <Text style={[styles.small, sub]}>{r.how}</Text> : null}
-        </View>
-      ))}
-      <Text style={[styles.small, sub]}>{SETTLED_HELP}</Text>
-    </GlassCard>);
-}
-
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
