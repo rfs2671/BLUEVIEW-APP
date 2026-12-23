@@ -379,7 +379,10 @@ class TheComparison(unittest.TestCase):
 
     def test_a_drain_of_another_sort_says_nothing(self):
         far = [_w("R.D.", 1000 + FAR, 800)]
-        self.assertEqual(_run(_row([_symbol("area drain", 1000, 800)]), arch=far)[0], [])
+        items, lines = _run(_row([_symbol("area drain", 1000, 800)]), arch=far)
+        self.assertEqual(items, [])
+        self.assertTrue(any("prints no drain of that sort" in l["why"] for l in lines if l["state"] == "not_compared"), lines)
+        self.assertFalse(any("architect" in l["text"] for l in lines if l["state"] == "compared"), lines)
         self.assertEqual(_run(_row([_symbol("floor drain", 1000, 800, "drain")]), arch=far)[0], [])
 
     def test_a_plan_whose_drains_were_all_moved_is_one_item(self):

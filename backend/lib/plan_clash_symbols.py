@@ -495,7 +495,7 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
                                         sheet=row.get("plumbing_sheet")))
         through = [s for s in named if s.get("through")]
         # a whole plan that nothing can be put beside is said as that, whatever could be read on it
-        whole = f"{_names(through) if through else 'the pipes on this plan'} against walls, columns, footings and sleeves"
+        whole = f"the pipes on this plan{f', with {_names(through)},' if through else ''} against walls, columns, footings and sleeves"
         if row.get("level") == C.BELOW_SLAB_LEVEL:
             not_done(whole, "it is the plan of the pipes under the lowest floor, and no sleeve or floor plan shows that level")
             continue
@@ -542,8 +542,13 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
             against.append("the concrete")
         if sleeved:
             against.append("the sleeve plan")
-        if arch:
+        drains = [s for s in through if s["kind"] in DRAINS]
+        met = [s for s in drains if any(a["kind"] in SAME_DRAIN[s["kind"]] for a in arch or ())]
+        if met:
             against.append("the architect's drains")
+        alone = [s for s in drains if not any(s is m for m in met)]
+        if alone and not arch_why:
+            not_done(f"{_names(alone)} against the architect's drains", f"{sh.a_no} prints no drain of that sort by name")
         if against:
             used[track].append(str(row.get("plumbing_page_id")))
             did[track].append(f"{p_no}: {_names(through)} against " + (", ".join(against[:-1]) + " and " + against[-1] if len(against) > 1 else against[0]))
@@ -555,7 +560,7 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
         if gaps:
             not_done(f"{_names(through)} against sleeves", "no sleeve plan was read for " + C.floors_words(gaps))
         if arch_why:
-            not_done(f"{_names(through)} against the architect's drains", arch_why)
+            not_done(f"{_names(drains)} against the architect's drains", arch_why)
     items = []
     for f in _grouped(_one_per_plan(found)):
         sh = f["sheet"]
