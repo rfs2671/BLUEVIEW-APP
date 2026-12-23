@@ -259,9 +259,35 @@ def _stacked(a: Dict[str, Any], b: Dict[str, Any], run: float = 1.0) -> bool:
     return abs(mx * uy - my * ux) <= 8.0 and abs(mx * ux + my * uy) <= run * a["len"]
 
 
+#: words that make "ELEVATOR" the name of something beside the shaft
+_BY_A_SHAFT = re.compile(r"(?i)LOBBY|HALL|VEST(IBULE|\.)?|MACHINE|M/?C|ROOM|RM|PIT|CONTROL|FOYER")
+
+
+def _wall_between(p: Point, o: Dict[str, Any], segs, ppi: float) -> bool:
+    """A long line lies across the way from the shaft's label to the panels, clear of the panels themselves: they
+    are on the far side of a wall, not in the shaft's own."""
+    q = o["centre"]
+    far = math.dist(p, q)
+    if far <= 18 * ppi:
+        return False
+    stop = 1 - 14 * ppi / far                                   # the doorway's own wall and sill
+    for a, b in segs:
+        if math.dist(a, b) < 48 * ppi:
+            continue
+        rx, ry, sx, sy = q[0] - p[0], q[1] - p[1], b[0] - a[0], b[1] - a[1]
+        den = rx * sy - ry * sx
+        if abs(den) < 1e-9:
+            continue
+        t = ((a[0] - p[0]) * sy - (a[1] - p[1]) * sx) / den
+        u = ((a[0] - p[0]) * ry - (a[1] - p[1]) * rx) / den
+        if 0.0 < t < stop and 0.0 <= u <= 1.0:
+            return True
+    return False
+
+
 def shaft_labels(boxes: Sequence[Any]) -> List[Point]:
     """Where a shaft is labelled ELEVATOR: the word on its own, or with a number or SHAFT beside it. In a note or a
-    legend it stands among other words."""
+    legend it stands among other words, and an ELEVATOR LOBBY (or hall, vestibule, machine room) is not the shaft."""
     out = []
     for w in boxes:
         if not re.fullmatch(r"(?i)ELEVATOR", str(w[0]).strip()):
@@ -269,26 +295,32 @@ def shaft_labels(boxes: Sequence[Any]) -> List[Point]:
         x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
         beside = [str(v[0]).strip() for v in boxes if v is not w and abs((v[2] + v[4]) / 2 - y) < 4
                   and min(abs(v[1] - w[3]), abs(w[1] - v[3])) < 14]
-        if all(re.fullmatch(r"(?i)#?\d{1,2}|SHAFT|CAB", t) for t in beside):
+        tall = max(w[4] - w[2], 1.0)
+        of_room = any(_BY_A_SHAFT.fullmatch(str(v[0]).strip().strip(".,:")) and v is not w
+                      and abs((v[2] + v[4]) / 2 - y) <= 2.5 * tall
+                      and max(v[1] - w[3], w[1] - v[3], 0.0) <= 5 * tall for v in boxes)
+        if not of_room and all(re.fullmatch(r"(?i)#?\d{1,2}|SHAFT|CAB", t) for t in beside):
             out.append((x, y))
     return out
 
 
-def _shaft_doors(out: List[Dict[str, Any]], draws, boxes: Sequence[Any], ppi: float) -> None:
+def _shaft_doors(out: List[Dict[str, Any]], draws, boxes: Sequence[Any], ppi: float, ink=()) -> None:
     """ONE ELEVATOR DOOR AT EACH LABELLED SHAFT, read by the shaft: the sliding panels nearest its label, drawn with
     closed ends or (read only here, beside the label) with none."""
     labels = shaft_labels(boxes)
     reach = ELEVATOR_REACH_IN * ppi
     for o in out:
         o["elevator"], o["shafts"] = False, len(labels)
+    lines = _segments(draws) if labels else []
+    walls = _segments([d for d in ink if _dark(d.get("colour"))]) if labels else []    # on any layer
     near = sorted((math.dist(o["centre"], p), k, i) for k, p in enumerate(labels) for i, o in enumerate(out)
-                  if o["sliding"] and math.dist(o["centre"], p) <= reach)
+                  if o["sliding"] and math.dist(o["centre"], p) <= reach and not _wall_between(p, o, walls, ppi))
     done: set = set()
     for _d, k, i in near:
         if k not in done and not out[i]["elevator"]:
             out[i]["elevator"] = True
             done.add(k)
-    segs = _segments(draws) if len(done) < len(labels) else []
+    segs = lines if len(done) < len(labels) else []
     for k, p in enumerate(labels):
         if k in done:
             continue
@@ -300,7 +332,7 @@ def _shaft_doors(out: List[Dict[str, Any]], draws, boxes: Sequence[Any], ppi: fl
                 if not _stacked(a, b, 1.1):
                     continue
                 g = _opening([a, b], ppi, sliding=True)
-                if math.dist(g["centre"], p) <= reach \
+                if math.dist(g["centre"], p) <= reach and not _wall_between(p, g, walls, ppi) \
                         and not any(_seg_dist(g["centre"], lf["a"], lf["b"]) < 12 * ppi for o in out if o["elevator"]
                                     for lf in o["leaves"]):
                     pairs.append((math.dist(g["centre"], p), len(pairs), g))
@@ -520,7 +552,7 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     leaves = find_leaves(_segments(draws), ppi)
     if not leaves:                          # a shaft's panels may still be drawn with open ends
         lifts: List[Dict[str, Any]] = []
-        _shaft_doors(lifts, draws, boxes, ppi)
+        _shaft_doors(lifts, draws, boxes, ppi, page.drawings)
         for o in lifts:
             o["tags"] = []
         return lifts
@@ -573,7 +605,7 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     for o in out:
         if o["sliding"]:
             o["width_in"], o["why"] = None, "two sliding panels are drawn here: whether this is a door to count is not said"
-    _shaft_doors(out, draws, boxes, ppi)
+    _shaft_doors(out, draws, boxes, ppi, page.drawings)
     return sorted(out, key=lambda o: (o["centre"][1], o["centre"][0]))
 
 
