@@ -27,3 +27,18 @@ export function nameList(who) {
 }
 
 export const checkedBy = (who) => LABELS.checkedBy.replace('{name}', nameList(who));
+
+// "<Project> - Takeoff - 2026-12-23.xlsx" for every download, on phone and web (plan_words.download_name).
+const KINDS = {
+  'takeoff.xlsx': ['Takeoff', 'xlsx'],
+  'takeoff.pdf': ['Takeoff', 'pdf'],
+  'plan-clash.xlsx': ['Problems to check', 'xlsx'],
+  '3d': ['3D model', 'glb'],
+};
+
+export function downloadName(project, name, at = new Date()) {
+  const [what, ext] = KINDS[name] || ['Plans', String(name).split('.').pop()];
+  const clean = String(project || '').replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ')
+    .replace(/^[ .]+|[ .]+$/g, '').slice(0, 60).replace(/[ .]+$/, '') || 'Project';
+  return `${clean} - ${what} - ${at.toISOString().slice(0, 10)}.${ext}`;
+}

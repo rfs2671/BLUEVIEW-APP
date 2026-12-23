@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Sequence
+from urllib.parse import quote
 
 #: on every screen and export of the plan tools while they are in beta. EMPTY IT TO REMOVE IT (and in planWords.js).
 BETA_LINE = "Beta. Check these numbers against the drawings before you order or build."
@@ -151,3 +152,18 @@ def clean_workbook(wb: Any, build: str = "", keep: Sequence[str] = ()) -> None:
                     cell.value = plain_keeping(cell.value, keep)
     if build:
         wb.properties.keywords = f"build {build[:12]}"
+
+
+# ── a download's name ────────────────────────────────────────────────────────
+def download_name(project: Any, what: str, day: str, ext: str) -> str:
+    """"<Project> - Takeoff - 2026-12-23.xlsx": characters every phone and computer accepts (planWords.js downloadName)."""
+    p = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|]+', " ", str(project or ""))
+    p = re.sub(r"\s+", " ", p).strip(" .")[:60].strip(" .") or "Project"
+    return f"{p} - {what} - {day}.{ext}"
+
+
+def attachment(project: Any, what: str, day: str, ext: str) -> str:
+    """The Content-Disposition of that name: a plain ASCII one, and the real one for a name with other letters."""
+    name = download_name(project, what, day, ext)
+    plain = name.encode("ascii", "replace").decode().replace("?", "_")
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"

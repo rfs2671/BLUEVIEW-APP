@@ -353,7 +353,7 @@ def test_the_pdf_route_serves_a_pdf_with_the_same_gate_as_the_workbook():
     r = _route("/api/projects/proj1/takeoff.pdf")
     assert r.status_code == 200, r.text[:300]
     assert r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
-    assert 'filename="Levelog_what_to_order_588_Boyland_' in r.headers["content-disposition"]
+    assert 'filename="588 Boyland - Takeoff - ' in r.headers["content-disposition"]
     assert _route("/api/projects/proj1/takeoff.pdf?set=bogus").status_code == 422
     assert _route("/api/projects/proj1/takeoff.pdf", user_role="cp").status_code == 403
     assert _route("/api/projects/proj1/takeoff.xlsx?set=filed").status_code == 200

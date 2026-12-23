@@ -45,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # fixed: f5cb4eb. CI smoke test enforces this going forward.)
 from lib.server_http import ServerHttpClient
 from lib.client_hangup import guard_hangup
+from lib import plan_words as _plan_words
 # ONE LEGAL-DOCUMENT ENGINE. Fifteen schemas, not fifteen designs -- see
 # lib/legal_render/. A type named in CONVERTED_TYPES renders through it;
 # every other type falls through to the branch chain, unchanged.
@@ -89638,7 +89639,7 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
-                 f'attachment; filename="Levelog_takeoff_{safe}_{now:%Y-%m-%d}.xlsx"'},
+                 _plan_words.attachment(name, "Takeoff", now.strftime("%Y-%m-%d"), "xlsx")},
     )
 
 
@@ -89663,7 +89664,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(content=content, media_type="application/pdf",
                     headers={"Content-Disposition":
-                             f'attachment; filename="Levelog_what_to_order_{safe}_{now:%Y-%m-%d}.pdf"'})
+                             _plan_words.attachment(name, "Takeoff", now.strftime("%Y-%m-%d"), "pdf")})
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -89802,7 +89803,7 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
-                 f'attachment; filename="Levelog_clash_{safe}_{now:%Y-%m-%d}.xlsx"'},
+                 _plan_words.attachment(name, "Problems to check", now.strftime("%Y-%m-%d"), "xlsx")},
     )
 
 

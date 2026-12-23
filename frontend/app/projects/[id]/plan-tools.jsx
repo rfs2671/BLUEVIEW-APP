@@ -21,7 +21,7 @@ import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import BetaLine from '../../../src/components/BetaLine';
-import { LABELS } from '../../../src/utils/planWords';
+import { LABELS, downloadName } from '../../../src/utils/planWords';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
@@ -85,20 +85,20 @@ function usePart(load, online) {
 }
 
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
-async function deliverWorkbook(projectId, name) {
+async function deliverWorkbook(projectId, name, projectName) {
   if (Platform.OS === 'web') {
-    const { blob, fileName } = await planToolsAPI.workbook(projectId, name);
+    const { blob } = await planToolsAPI.workbook(projectId, name);
     const url = window.URL.createObjectURL(blob);
     const a = window.document.createElement('a');
     a.href = url;
-    a.download = fileName;
+    a.download = downloadName(projectName, name);
     a.click();
     window.setTimeout(() => window.URL.revokeObjectURL(url), 4000);
     return;
   }
   const token = await getToken();
   const base = apiClient.defaults.baseURL || '';
-  const target = `${FileSystem.cacheDirectory}${name.replace(/[^A-Za-z0-9._-]+/g, '_')}`;
+  const target = `${FileSystem.cacheDirectory}${encodeURIComponent(downloadName(projectName, name))}`;
   const { uri, status } = await FileSystem.downloadAsync(
     `${base}/api/projects/${projectId}/${name}`, target, { headers: { Authorization: `Bearer ${token}` } });
   if (status !== 200) {
@@ -114,17 +114,17 @@ async function deliverWorkbook(projectId, name) {
         UTI: 'org.openxmlformats.spreadsheetml.sheet', dialogTitle: 'Save the Excel list' });
 }
 
-function useWorkbook(projectId, name) {
+function useWorkbook(projectId, name, projectName) {
   const [state, setState] = useState({ busy: false, error: null });
   const go = useCallback(async () => {
     setState({ busy: true, error: null });
     try {
-      await deliverWorkbook(projectId, name);
+      await deliverWorkbook(projectId, name, projectName);
       setState({ busy: false, error: null });
     } catch (e) {
       setState({ busy: false, error: downloadErrorText(e) });
     }
-  }, [projectId, name]);
+  }, [projectId, name, projectName]);
   return [state, go];
 }
 
@@ -455,7 +455,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   );
 }
 
-function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
+function ModelPanel({ track, projectName, colors, isDesktop, online, onRetry }) {
   const [failed, setFailed] = useState(false);
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
@@ -464,7 +464,7 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
       <BetaLine />
       <ModelViewer
         url={track.url}
-        fileName={`levelog_${track.track}_3d.glb`}
+        fileName={downloadName(projectName, '3d')}
         height={isDesktop ? 600 : 320}
         refused={track.refused}
         levels={track.levels}
@@ -503,10 +503,10 @@ export default function ProjectPlanToolsScreen() {
       [projectId, allowed]), isOnline);
   const [summaryPart, reloadSummary] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline);
-  const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
-  const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
-  const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
   const projectName = projectRes.data && projectRes.data.name ? String(projectRes.data.name) : '';
+  const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx', projectName);
+  const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf', projectName);
+  const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx', projectName);
 
   // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
   const running = !!(readingPart.data && readingPart.data.running);
@@ -650,7 +650,7 @@ export default function ProjectPlanToolsScreen() {
       <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
-          <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
+          <ModelPanel key={track.track} track={track} projectName={projectName} colors={colors} isDesktop={isDesktop}
                       online={isOnline} onRetry={reloadModel} />
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
