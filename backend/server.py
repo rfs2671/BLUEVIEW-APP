@@ -89302,7 +89302,9 @@ async def _layer_inputs(pid: str) -> dict:
     from lib.plan_walls import COLLECTION as _WALLS
     pid = str(pid)
     walls = await _takeoff_pass_rows(pid, _WALLS)
-    return {"answers": await _layer_answers(pid), "units": lq.units(walls)}
+    # at most lq.MAX_PER_SET questions per set, most feet first; the rest are named with their feet, never asked
+    got = lq.asked(walls)
+    return {"answers": await _layer_answers(pid), "units": got["units"], "not_asked": got["not_asked"]}
 
 
 @api_router.get("/projects/{project_id}/layer-questions",
@@ -89314,8 +89316,9 @@ async def list_layer_questions(project_id: str, current_user=Depends(get_project
     inp = await _layer_inputs(str(project_id))
     us = inp["units"]
     out = [lq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1)]
-    return {"state": "ready" if out else "none", "questions": out,
-            "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO))}}
+    return {"state": "ready" if out else "none", "questions": out, "not_asked": inp["not_asked"],
+            "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO)),
+                        "not_asked": len(inp["not_asked"])}}
 
 
 @api_router.get("/projects/{project_id}/layer-questions/{question_id}/crop",
@@ -89369,6 +89372,9 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     pid = str(project_id)
     inp = await _layer_inputs(pid)
     u = next((x for x in inp["units"] if x["id"] == question_id), None)
+    if u is None and any(x["id"] == question_id for x in inp["not_asked"]):
+        raise HTTPException(status_code=404, detail=f"that question is not asked: the set's {lq.MAX_PER_SET} questions "
+                                                    "with the most feet are asked, and its walls are named type not known")
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or the drawing changed since the picture was made")
     cur_rev = lq.rev_of(u, inp["answers"])

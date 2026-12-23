@@ -327,6 +327,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     legend_says = _lq.legend_says(layer_answers or {})
     # WHAT TYPE ARE THESE WALLS? (2026-12-23): the walls no tag reaches that a person typed, by their thickness question
     thick_says = _lq.thickness_says(layer_answers or {})
+    # EIGHT QUESTIONS AT MOST PER SET (2026-12-23): what is not asked is named "type not known", never waited on
+    left_out = _lq.not_asked_ids(wall_rows)
     # what the set's legend leaves to ask, per (track, tag): two sheets disagree / a stud with no width (lib.plan_wall_legend)
     legend_open: Dict[Tuple[str, str], set] = defaultdict(set)
     # A TYPE WHOSE SHEETS NAME TWO MATERIALS (ruled 2026-12-23): (track, tag) -> what each sheet calls it
@@ -392,7 +394,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         # lib.plan_layer_questions): ONE refusal for the rest of the floor, naming the layer, and its PROVEN walls
         # stated AT LEAST beside it (2026-12-23: an open question never hides the walls the drawing proves)
         unl = [r.get("payload") or {} for r in prs if (r.get("payload") or {}).get("kind") == "unlisted_layer"]
-        hold = _lq.floor_hold(track, unl, layer_says) if unl else ""
+        hold = _lq.floor_hold(track, unl, layer_says, left_out) if unl else ""
         if hold:
             open_ = [p_ for p_ in unl if layer_says.get((track, _lq.layer_key(p_.get("layer")))) != _lq.NO]
             names = ", ".join(f"layer {p_.get('layer')!r} ({float(p_.get('paired_lf') or 0):g} LF of paired faces)"
@@ -650,13 +652,18 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                         dg["n"] += 1
                         beside[(label, sheet)]["other"] += lf
                         continue
-                    if a_ not in ("yes", "no"):
+                    if a_ not in ("yes", "no") and _lq.question_id(track, f"CONFLICT:{wt}") in left_out:
+                        why = (f"two sheets of the set define wall type {wt} differently: type not known (not asked: "
+                               f"the set's {_lq.MAX_PER_SET} questions with the most feet are asked)")
+                    elif a_ not in ("yes", "no"):
                         why = (f"two sheets of the set define wall type {wt} differently: not counted as any type until "
                                f"a person answers which one is right")
                     else:
                         leg_note = f"wall type {wt} as a person chose between the two sheets that define it"
                 if "stud_width" in issues and legend_says.get((track, f"STUD:{wt}")) != "yes":
-                    leg_note = (leg_note + "; " if leg_note else "") + f"the legend gives wall type {wt}'s stud no width (asked)"
+                    leg_note = (leg_note + "; " if leg_note else "") + (
+                        f"the legend gives wall type {wt}'s stud no width ("
+                        + ("not asked" if _lq.question_id(track, f"STUD:{wt}") in left_out else "asked") + ")")
                 if p.get("legend_mismatch") and not why:
                     lg = p.get("legend") or {}
                     a_ = legend_says.get((track, _lq.mismatch_key(p)))
@@ -664,7 +671,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                         status = "untyped"
                     elif a_ != "yes":
                         why = (f"tagged {wt}, drawn {_fi(float(p.get('thick_in') or 0))} thick; the legend on {lg.get('sheet')} "
-                               f"gives {wt} as {_fi(float(lg.get('thick_in') or 0))}: not counted as {wt} until a person answers")
+                               f"gives {wt} as {_fi(float(lg.get('thick_in') or 0))}: "
+                               + (f"type not known (not asked: the set's {_lq.MAX_PER_SET} questions with the most feet "
+                                  f"are asked)" if _lq.question_id(track, _lq.mismatch_key(p)) in left_out
+                                  else f"not counted as {wt} until a person answers"))
             if why is None and layered and status == "untyped" and not p.get("proof_by") and lf and lf > 0 and ppi:
                 # A WALL NO TAG REACHES is never typed by its look: its LF counts under "type not shown", a line of the
                 # floor's total (2026-12-23)

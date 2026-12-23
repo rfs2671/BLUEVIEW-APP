@@ -213,15 +213,26 @@ def lookup(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], str]:
             and str(a.get("key") or "LAYER:").startswith("LAYER:")}
 
 
-def floor_hold(track: str, unlisted: Sequence[Dict[str, Any]], answers_by_key: Dict[Tuple[str, str], str]) -> str:
-    """Why a floor's walls cannot be confirmed for the unlisted layers on it, or "" when every one is answered No."""
-    open_, reread = [], []
+def floor_hold(track: str, unlisted: Sequence[Dict[str, Any]], answers_by_key: Dict[Tuple[str, str], str],
+               not_asked: Sequence[str] = ()) -> str:
+    """Why a floor's walls cannot be confirmed for the unlisted layers on it, or "" when every one is answered No.
+    A layer whose question is not asked (`not_asked`: question ids, lib.plan_layer_questions.asked) is named as not
+    known, never as waiting for an answer."""
+    open_, reread, left = [], [], []
     for p in unlisted:
         a = answers_by_key.get((track, layer_key(p.get("layer"))))
         if a == NO:
             continue
-        (reread if a == YES else open_).append(f"{p.get('layer')!r} ({float(p.get('paired_lf') or 0):g} LF of paired faces)")
+        words = f"{p.get('layer')!r} ({float(p.get('paired_lf') or 0):g} LF of paired faces)"
+        if a != YES and question_id(track, layer_key(p.get("layer"))) in set(not_asked):
+            left.append(words)
+            continue
+        (reread if a == YES else open_).append(words)
     why = []
+    if left:
+        why.append("the drawing draws paired faces on a layer that is not a wall layer by name: " + ", ".join(left)
+                   + f" - not asked (the set's {MAX_PER_SET} questions with the most feet are asked), so whether they "
+                     "are walls is not known")
     if open_:
         why.append("the drawing draws paired faces on a layer that is not a wall layer by name, and nobody has said "
                    "whether they are walls: " + ", ".join(open_) + " - answer \"Are these walls?\"")
@@ -393,6 +404,62 @@ def render_crop(tiles: Sequence[Tuple[Any, Dict[str, Any]]], *, width_px: int = 
     return buf.getvalue(), out.width, out.height
 
 
+# ── EIGHT QUESTIONS AT MOST PER SET, MOST FEET FIRST (ruled 2026-12-23) ─────────────────────────────────────────────
+#
+# Every question a set's walls raise is weighed by the feet its answer decides: a layer's paired faces, the walls tagged
+# with a type the legend leaves open, the walls drawn off their legend's thickness, the walls no tag reaches. The set is
+# asked the MAX_PER_SET with the most feet; every other one is named with its feet as "type not known" - never asked,
+# never waited on.
+
+MAX_PER_SET = 8
+
+
+def feet(u: Dict[str, Any], wall_rows: Sequence[Dict[str, Any]]) -> float:
+    """The feet a question's answer decides."""
+    if u.get("kind") in ("legend_conflict", "stud_width", "note_vs_section") or (
+            str(u.get("key") or "").startswith(("CONFLICT:", "STUD:")) and u.get("kind") != "legend_mismatch"):
+        return round(sum(float((r.get("payload") or {}).get("lf") or 0) for r in wall_rows
+                         if (r.get("payload") or {}).get("kind") == "wall" and _track(r) == u.get("track")
+                         and str((r.get("payload") or {}).get("wall_type") or "") == str(u.get("tag"))), 2)
+    return round(float(u.get("lf") or u.get("paired_lf") or 0), 2)
+
+
+def unit_words(u: Dict[str, Any]) -> str:
+    """A question in a few words, for the list of those not asked."""
+    k = u.get("kind")
+    if k == KIND:
+        return f"walls on layer {u.get('layer')!r}: not known whether they are walls"
+    if k == THICK:
+        return f"{_inches(u['thickness_in'])} walls with no tag: type not known"
+    if k == "legend_mismatch":
+        lg = u.get("legend") or {}
+        return (f"walls tagged {u.get('tag')} drawn {_fi(u.get('drawn_in'))} thick, the legend gives "
+                f"{_fi(lg.get('thick_in'))}: type not known")
+    if k == "legend_conflict":
+        return f"walls tagged {u.get('tag')}, which two sheets define differently: type not known"
+    return f"walls tagged {u.get('tag')}, whose stud the legend leaves open: type not known"
+
+
+def asked(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = True) -> Dict[str, Any]:
+    """{"units": the questions asked (at most MAX_PER_SET per set, most feet first), "not_asked": [{"id", "kind",
+    "track", "what", "lf"}] (most feet first)}."""
+    us = layer_units(wall_rows) + legend_units(wall_rows) + thickness_units(wall_rows, evidence=evidence)
+    by: Dict[str, List[Tuple[float, Dict[str, Any]]]] = defaultdict(list)
+    for u in us:
+        by[str(u.get("track"))].append((feet(u, wall_rows), u))
+    keep, left = [], []
+    for tr in sorted(by):
+        ranked = sorted(by[tr], key=lambda fu: (-fu[0], str(fu[1]["id"])))
+        keep += [u for _f, u in ranked[:MAX_PER_SET]]
+        left += [{"id": u["id"], "kind": u["kind"], "track": tr, "what": unit_words(u), "lf": f_}
+                 for f_, u in ranked[MAX_PER_SET:]]
+    return {"units": keep, "not_asked": left}
+
+
+def not_asked_ids(wall_rows: Sequence[Dict[str, Any]]) -> set:
+    return {x["id"] for x in asked(wall_rows, evidence=False)["not_asked"]}
+
+
 # ── WHAT TYPE ARE THESE WALLS? ONE QUESTION PER THICKNESS PER SET (ruled 2026-12-23) ────────────────────────────
 #
 # The layered walls no tag reaches, grouped by the legend thickness they are drawn at and the legend's types of that
@@ -544,7 +611,7 @@ def _evidence_words(ev: Sequence[Dict[str, Any]]) -> List[str]:
     return out
 
 
-def thickness_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def thickness_units(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = True) -> List[Dict[str, Any]]:
     """One question per (set, thickness, types offered): every plan its walls are on, the plan with the most feet first."""
     by: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     for r in wall_rows:
@@ -575,7 +642,7 @@ def thickness_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
                     "materials": {str(o["tag"]): str(o.get("material") or "") for o in opts},
                     "pages": pages, "lf": lf, "paired_lf": lf, "n": len(rs), "covers": covers, "geometry_hash": geo,
                     "elsewhere": _elsewhere(rs, [r for r in wall_rows if _track(r) == track],
-                                            {str(o["tag"]): "" for o in opts}, reg)})
+                                            {str(o["tag"]): "" for o in opts}, reg) if evidence else []})
     out.sort(key=lambda u: (-u["lf"], u["key"]))
     return out
 
@@ -699,7 +766,7 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
             **({"callout": " ".join(callout)} if callout else {})}
 
 
-__all__ = ["THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
+__all__ = ["MAX_PER_SET", "asked", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
            "COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
            "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
            "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "legend_says", "mismatch_key"]
