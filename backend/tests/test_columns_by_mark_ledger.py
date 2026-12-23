@@ -153,7 +153,8 @@ def test_plain_outlines_and_unknown_marks_are_named(tmp_path):
         column(sh, 500, 700, "C9", rng)
     res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
     assert res["floors"]["FLOOR_2"]["count"] == 4
-    assert open_kinds(res) == {"plain_outline": 1, "mark_not_in_schedule": 1}
+    assert open_kinds(res) == {"mark_not_in_schedule": 1}
+    assert any("plain outline(s)" in r.reason for r in takeoff(res).refused), "a plain outline is said, not counted against"
     assert "at least" in takeoff(res).totals[0].missing
 
 
@@ -311,3 +312,177 @@ def test_every_planted_thing_is_counted_or_named(tmp_path, seed):
         assert any(math.hypot(x - a, y - b) <= 45 and (w in ("column", "note") or w == "wrong_size" and not scale)
                    for a, b, w in planted)
     assert floor["count"] == len(counted)
+
+
+# ══ a schedule printed on a plan sheet, stray size callouts, sizes no schedule gives, turned sheets ══
+
+class Moved:
+    """A sheet drawn on at an offset, so that a schedule can stand anywhere."""
+    def __init__(self, sh, dx, dy):
+        self.sh, self.dx, self.dy = sh, dx, dy
+
+    def text(self, x, y, s, **kw):
+        self.sh.text(x + self.dx, y + self.dy, s, **kw)
+
+    def line(self, a, b, **kw):
+        self.sh.line((a[0] + self.dx, a[1] + self.dy), (b[0] + self.dx, b[1] + self.dy), **kw)
+
+
+def mixed_sheet(tmp_path, seed, **force):
+    """One plan sheet that also carries the schedule. Returns (read, truth): truth is [(kind, (x, y))]."""
+    rng = random.Random(seed)
+    rotation = force.get("rotation", rng.choice([0, 90, 270]))
+    dx, dy = rng.randint(0, 6) * 80, rng.randint(0, 4) * 20
+    doc = fitz.open()
+    sh = G.Sheet(doc, rotation, False)
+    G.draw_schedule(Moved(sh, dx, dy), M, ALL, (True, False), random.Random(0))
+    spots = [(170 + 110 * i + rng.randint(-8, 8), 640 + 100 * j) for j in range(4) for i in range(9)]
+    rng.shuffle(spots)
+    truth = []
+    good = M + [rng.choice(M) for _ in range(force.get("more", rng.randint(2, 8)))]
+    for m in good:
+        x, y = spots.pop()
+        column(sh, x, y, m, rng, speckled=True)
+        truth.append(("column", (x, y)))
+    for _ in range(force.get("odd", rng.randint(0, 3))):
+        x, y = spots.pop()
+        size = rng.choice([(12, 36), (8, 24), (8, 8), (30, 30)])
+        fill = (0.2, 0.2, 0.2) if rng.random() < 0.4 else None
+        column(sh, x, y, None, rng, fill=fill, speckled=fill is None, size=size)
+        truth.append(("odd", (x, y)))
+    # plain outlines, not filled and not speckled, of a size no schedule row gives and with no mark
+    for _ in range(force.get("plain", rng.randint(0, 2))):
+        x, y = spots.pop()
+        column(sh, x, y, None, rng, size=rng.choice([(12, 36), (8, 24), (16, 16)]))
+        truth.append(("plain", (x, y)))
+    # without a scale: a tag in a small plain box, and a marked column drawn in another proportion than scheduled
+    scale = force.get("scale", rng.random() < 0.6)
+    if not scale:
+        for _ in range(force.get("keynotes", rng.randint(0, 3))):
+            x, y = spots.pop()
+            sh.rect(x - 9, y - 6, x + 9, y + 6)
+            sh.text(x, y, rng.choice(M), size=7)
+            truth.append(("keynote", (x, y)))
+        for _ in range(force.get("misshapen", rng.randint(0, 1))):
+            x, y = spots.pop()
+            column(sh, x, y, rng.choice(M), rng, speckled=True, size=(12, 12))
+            truth.append(("misshapen", (x, y)))
+    for _ in range(force.get("unmarked", rng.randint(0, 2))):
+        x, y = spots.pop()
+        column(sh, x, y, None, rng, speckled=True)
+        truth.append(("unmarked", (x, y)))
+    # a column drawn inside the schedule's own table
+    if force.get("in_table", rng.random() < 0.3):
+        x, y = dx + 150 - 30, dy + 130 + 58 * 4 - 8
+        sh.line((x - 3, y), (x - 3, y), width=0.1)
+        column(sh, x, y, None, rng, speckled=True)
+        truth.append(("in_table", (x, y)))
+    # the size printed again beside a column, low on the sheet and under the table's width
+    for _ in range(force.get("callouts", rng.randint(1, 5))):
+        x = dx + 150 + 62 * rng.randint(0, 3) + rng.randint(5, 55)
+        sh.text(x, rng.choice([590, 690, 990]), "12X24", size=8)
+    if scale:
+        sh.text(700, 1040, SCALE, size=10)
+    path = str(tmp_path / f"mixed{seed}.pdf")
+    doc.save(path)
+    pages = [{"page_id": "s", "page_number": 1, "sheet_number": "S-101", "sheet_title": "1ST FLOOR FRAMING PLAN",
+              "discipline": "S"}]
+    return CM.read_set(pages, lambda p: open_page(path, p["page_number"])), truth
+
+
+def near(at, p, tol=6.0):
+    return at is not None and math.dist(at, p) <= tol
+
+
+def check_nothing_vanishes(res, truth):
+    floor = res["floors"]["FLOOR_1"]
+    plan = next(iter(res["sheets"].values()))
+    ledger, scaled = plan["ledger"], plan["ppi"] is not None
+    got = takeoff(res)
+    said = [r.reason for r in got.refused]
+    n_cols = sum(k == "column" for k, _ in truth)
+    for kind, p in truth:
+        entries = [e for e in ledger if e["what"] == "outline" and near(e["at"], p)]
+        assert entries, (kind, p, "has no ledger entry")
+        counted = [c for c in floor["columns"] if near(c["at"], p)]
+        named = [n for n in floor["named"] if n["open"] and near(n["at"], p)]
+        if kind == "column":
+            assert bool(counted) != bool(named), (kind, p, counted, named, entries)
+        elif kind == "plain":
+            assert not counted and any("plain outline(s)" in r for r in said), (kind, p, entries, said)
+        else:
+            assert named and not counted, (kind, p, entries)
+    assert floor["count"] <= n_cols
+    # shown is what is drawn, or the total is not verified and a line says why
+    if floor["count"] < n_cols or any(k not in ("column", "plain") for k, _ in truth) or not scaled:
+        assert all("unfinished" in t.missing for t in got.totals), [t.missing for t in got.totals]
+        assert said
+    else:
+        assert all(not t.missing for t in got.totals), [t.missing for t in got.totals]
+    if not scaled and floor["count"]:
+        assert any("no scale on this sheet, sizes not checked" in r for r in said)
+    # what was left out is said to the person, not only kept in the ledger
+    left = floor.get("left_out") or {}
+    assert not left or any(str(sum(left.values())) + " closed outline" in r for r in said)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_every_outline_is_counted_named_or_excluded_where_the_person_sees_it(tmp_path, seed):
+    check_nothing_vanishes(*mixed_sheet(tmp_path, seed))
+
+
+def test_a_size_callout_under_the_table_does_not_stretch_it(tmp_path):
+    res, truth = mixed_sheet(tmp_path, 3, rotation=0, odd=0, unmarked=0, in_table=False, callouts=5, more=4, plain=0, scale=True)
+    assert res["floors"]["FLOOR_1"]["count"] == 8
+    assert not [n for n in res["floors"]["FLOOR_1"]["named"] if n["open"]]
+    (total,) = takeoff(res).totals
+    assert total.qty == 8.0 and not total.missing
+
+
+def test_a_column_of_no_scheduled_size_is_named_with_its_size(tmp_path):
+    rng = random.Random(7)
+
+    def draw(sh):
+        four(rng)(sh)
+        column(sh, 300, 700, None, rng, speckled=True, size=(12, 36))
+        column(sh, 600, 700, None, rng, fill=(0.2, 0.2, 0.2), size=(8, 24))
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
+    got = takeoff(res)
+    assert [t.qty for t in got.totals] == [4.0] and "2nd floor" in got.totals[0].missing
+    said = " ".join(r.reason for r in got.refused)
+    assert "12x36 in, not in the schedule" in said and "8x24 in, not in the schedule" in said
+
+
+def test_without_a_scale_a_tag_in_a_box_is_asked_and_the_count_is_never_verified(tmp_path):
+    rng = random.Random(11)
+
+    def draw(sh):
+        four(rng)(sh)
+        for i, m in enumerate(M[:3]):
+            sh.rect(300 + 90 * i, 700, 318 + 90 * i, 712)
+            sh.text(309 + 90 * i, 706, m, size=7)
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)], scale=False)
+    got = takeoff(res)
+    assert res["floors"]["FLOOR_2"]["count"] == 4
+    assert all(t.missing for t in got.totals)
+    assert all("no scale on this sheet, sizes not checked" in x.note for x in got.lines)
+
+
+def test_without_a_scale_outlines_of_two_shapes_for_one_mark_are_asked(tmp_path):
+    rng = random.Random(12)
+
+    def draw(sh):
+        four(rng)(sh)
+        column(sh, 300, 700, "C1", rng, speckled=True, size=(12, 14))
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)], scale=False)
+    assert res["floors"]["FLOOR_2"]["by_mark"] == {m: 1 for m in M[1:]}
+    assert open_kinds(res)["no_scale"] == 2
+
+
+@pytest.mark.parametrize("title", ["COLUMN LAYOUT", ""])
+def test_a_sheet_that_holds_columns_under_no_usable_title_is_named(tmp_path, title):
+    rng = random.Random(13)
+    res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", four(rng)), ("S-103", title, four(rng))])
+    got = takeoff(res)
+    assert any("Sheet S-103" in r.reason and "holds columns but its floor isn't clear" in r.reason for r in got.refused)
+    assert all("S-103" in t.missing for t in got.totals)

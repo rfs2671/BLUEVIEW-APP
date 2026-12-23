@@ -205,9 +205,13 @@ def _column_row(sk: str, t, lines) -> "Item":
     if "structure per the filed set" in t.track:
         what += " (from the city-filed drawings)"
     least = bool(t.missing)
+    # what the count lines say beside their number: sizes not checked, and the plain outlines left out
+    notes = dict.fromkeys(x for l in lines if l.trade == "Structure" and l.item == t.item and l.track == t.track
+                          for x in str(l.note or "").split("; ") if x and not x.startswith("at least"))
+    cav = "; ".join(notes)
+    why = "; ".join(x for x in (t.missing[:1].upper() + t.missing[1:], cav) if x) if least else ""
     return Item(sk, TRADE_NAME.get(t.trade, t.trade), what + (AT_LEAST_NAME if least else ""), _r(t.qty), _unit(t.unit),
-                not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least,
-                minimum_why=t.missing[:1].upper() + t.missing[1:] if least else "")
+                not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least, caveat=cav, minimum_why=why)
 
 
 def short_reason(trade: str, reason: str, level: str = "") -> str:

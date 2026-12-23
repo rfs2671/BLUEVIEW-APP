@@ -48,7 +48,7 @@ Pure: no database, no network, no PDF.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 WALLS = "Walls"
@@ -876,10 +876,11 @@ _COLUMN_METHOD = "columns counted by their schedule mark on the structural plan;
 
 _ALIKE = {"outline_without_mark": ("outline on {sheet} is drawn like a column and carries no mark",
                                    "outlines on {sheet} are drawn like columns and carry no mark"),
-          "plain_outline": ("plain outline of a column's size on {sheet} carries no mark",
-                            "plain outlines of a column's size on {sheet} carry no mark"),
-          "outline_other_size": ("outline on {sheet} is drawn like a column of no scheduled size and carries no mark",
-                                 "outlines on {sheet} are drawn like columns of no scheduled size and carry no mark")}
+          "outline_other_size": ("outline on {sheet} is drawn like a column, {size}, not in the schedule, and carries no mark",
+                                 "outlines on {sheet} are drawn like columns, {size}, not in the schedule, and carry no mark"),
+          "in_schedule_box": ("outline on {sheet} drawn like a column stands inside the column schedule's table and is not "
+                              "counted", "outlines on {sheet} drawn like columns stand inside the column schedule's table and are "
+                              "not counted")}
 
 
 def floor_words(level: str) -> str:
@@ -894,6 +895,10 @@ def floor_words(level: str) -> str:
 def _level_order(level: str):
     m = re.fullmatch(r"FLOOR_(\d+)", level)
     return (1, int(m.group(1)), "") if m else (0 if level in ("CELLAR", "FOUNDATION") else 2, 0, level)
+
+
+def _sizes(by_size: Dict[str, int]) -> str:
+    return ", ".join(f"{z} ({n})" for z, n in sorted(by_size.items(), key=lambda t: (-t[1], t[0])))
 
 
 def column_lines(track_rows: Sequence[dict]) -> Result:
@@ -918,9 +923,10 @@ def column_lines(track_rows: Sequence[dict]) -> Result:
         unread = [u for u in col.get("skipped_sheets") or [] if u.get("open") and not u.get("levels")]
         for u in unread:
             sn = str(u.get("sheet") or "a sheet")
+            said = (f"Columns, sheet {sn}: Sheet {sn} ({u.get('title') or 'no title'}) holds columns but its floor isn't clear."
+                    if u.get("holds") else f"Columns, sheet {sn} ({u.get('title') or 'no title'}): not read - {u.get('why')}.")
             refused.append(TLine(STRUCTURE, COLUMN_ITEM, "", "Count", str(u.get("title") or sn), sn, label, None, "ea",
-                                 _COLUMN_METHOD, sn, "", REFUSED, "",
-                                 f"Columns, sheet {sn} ({u.get('title') or 'no title'}): not read - {u.get('why')}."))
+                                 _COLUMN_METHOD, sn, "", REFUSED, "", said))
             unfinished.append(f"sheet {sn}")
         for lv in sorted(col.get("floors") or {}, key=_level_order):
             f = col["floors"][lv]
@@ -931,23 +937,40 @@ def column_lines(track_rows: Sequence[dict]) -> Result:
                 refused.append(TLine(STRUCTURE, COLUMN_ITEM, what, "Count", words, where, label, None, "ea",
                                      _COLUMN_METHOD, where or sched, "", REFUSED, "", why))
             open_ = [n for n in f.get("named") or [] if n.get("open")]
+            missed = Counter(str(n["size"]) for n in open_ if n.get("size"))
             if open_ or f.get("count") is None:
-                unfinished.append(words)
+                unfinished.append(f"{words} ({sum(missed.values())} outline(s) not counted: {_sizes(missed)})" if missed else words)
+            unscaled = any(n["kind"] == "sizes_not_checked" for n in open_)
+            plain = f.get("plain") or {}
+            beside = (f"{words}: {sum(plain.values())} plain outline(s) of a column's size not counted: {_sizes(plain)}"
+                      if plain else "")
             for size, n in sorted((f.get("by_size") or {}).items()):
                 item = f"{COLUMN_ITEM} {size.lower()}"
+                note = "; ".join(x for x in ("at least this many on this floor" if open_ else "",
+                                             "no scale on this sheet, sizes not checked" if unscaled else "", beside) if x)
                 ln = TLine(STRUCTURE, item, size, "Count", words, sheet, label, float(n), "ea", _COLUMN_METHOD,
-                           f"{sheet}; column schedule {sched}", "", VERIFIED,
-                           "at least this many on this floor" if open_ else "")
+                           f"{sheet}; column schedule {sched}", "", VERIFIED, note)
                 lines.append(ln)
                 by_item[item].append(ln)
             # outlines with no mark are many and alike: one line a kind, with the number
-            alike: Dict[str, int] = defaultdict(int)
+            alike: Dict[Tuple[str, str], int] = defaultdict(int)
             for n in open_:
                 if n["kind"] in _ALIKE:
-                    alike[n["kind"]] += 1
-            for kind, count in alike.items():
-                left("", f"Columns, {words}: {count} {_ALIKE[kind][0 if count == 1 else 1].format(sheet=sheet)}.",
+                    alike[(n["kind"], str(n.get("size") or ""))] += 1
+            for (kind, size), count in alike.items():
+                said = _ALIKE[kind][0 if count == 1 else 1].format(sheet=sheet, size=size)
+                left("", f"Columns, {words}: {count} {said}.", f"{sheet}, {sched}" if sheet else sched)
+            if plain:
+                left("", f"Columns, {words}: {sum(plain.values())} plain outline(s) of a column's size on {sheet} carry no mark "
+                         f"and are not counted: {_sizes(plain)}. They are not filled or speckled like columns.",
                      f"{sheet}, {sched}" if sheet else sched)
+            # everything else drawn at a column's size and left out, with why: said, and it does not unfinish the floor
+            out = f.get("left_out") or {}
+            if out:
+                total = sum(out.values())
+                why_ = "; ".join(f"{n} {w}" for w, n in sorted(out.items()))
+                left("", f"Columns, {words}: {total} closed outline{'s' if total > 1 else ''} of a column's size on {sheet} "
+                         f"not counted as column{'s' if total > 1 else ''} - {why_}.", f"{sheet}, {sched}" if sheet else sched)
             for n in [x for x in open_ if x["kind"] not in _ALIKE]:
                 mark = f"Column {n['mark']}" if n.get("mark") else "Columns"
                 why = str(n.get("why") or "")
