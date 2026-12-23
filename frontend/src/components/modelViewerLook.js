@@ -26,7 +26,7 @@ export const LOOK = {
 };
 
 /** Structural kinds (beams, joist bays, posts, pipe runs...) are painted in quiet concrete until the person asks for their colours. */
-export const STRUCTURE_MUTE = { toward: '#8F969C', mix: 0.94, opacity: 0.15 };
+export const STRUCTURE_MUTE = { toward: '#8F969C', mix: 0.94, opacity: 0.07 };
 
 function norm(x) {
   return String(x == null ? '' : x).replace(/_/g, ' ').trim().toLowerCase();

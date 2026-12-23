@@ -797,6 +797,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       controls.addEventListener('change', wake);
       controls.addEventListener('start', () => { anim.cam = false; });     // a hand on the picture ends the camera's own move
 
+      let phoneAz = null;                              // the way round a phone's picture was shaped for
       let refit = false;                               // the picture is about to take the floors' shape: frame again once it has
       let refitFrom = 0;
       let refitNow = () => {};
@@ -895,9 +896,9 @@ const ModelViewer = forwardRef(function ModelViewer(
           // Looking at a floor for the first time: take the way round that fits it best (a long floor on a tall phone screen is
           // looked at from the end, so it stands up the picture; a wide window looks at it from the side).
           const corners = boxCorners(box);
-          let bestA = AZIMUTH0;
+          let bestA = phoneAz != null ? phoneAz : AZIMUTH0;     // a phone's picture was already given the shape of one way round: use that one
           let bestD = 1e18;
-          for (const a of AZIMUTHS) {
+          for (const a of phoneAz != null ? [] : AZIMUTHS) {
             const q = viewDirection(v, a, false, tall);
             const d = fitDistance(corners, c, { x: q.x, y: q.y, z: q.z }, vf, camera.aspect, 0.92) * (a === AZIMUTH0 ? 0.8 : 1);
             if (d < bestD) { bestD = d; bestA = a; }
@@ -1519,17 +1520,22 @@ const ModelViewer = forwardRef(function ModelViewer(
           const uc = new THREE.Vector3(); u.getCenter(uc);
           const uCorners = boxCorners(u);
           const vfov = (camera.fov * Math.PI) / 180;
-          // The same way round the floor will be looked at (see framePose), judged in a square picture, then the shape that fits it.
+          // One choice, used here and by framePose: the way round that draws the floor biggest across the phone, and the shape that fits it.
           let bestA = 1;
-          let bestD = 1e18;
+          let bestS = 0;
+          let way = AZIMUTH0;
           for (const a of AZIMUTHS) {
-            const q = viewDirection({ floor: 0, split: false, above: false, kind: null }, a, false, true);
-            const dq = { x: q.x, y: q.y, z: q.z };
-            const d = fitDistance(uCorners, uc, dq, vfov, 1, 0.92) * (a === AZIMUTH0 ? 0.8 : 1);
-            if (d < bestD) { bestD = d; bestA = fitAspect(uCorners, uc, dq, vfov, 0.92); }
+            let dq; let shape = 0.8;
+            for (let k = 0; k < 2; k++) {                             // the tilt depends a little on the shape (framePose), so: tilt, shape, once more
+              const q = viewDirection({ floor: 0, split: false, above: false, kind: null }, a, false, shape < 0.85);
+              dq = { x: q.x, y: q.y, z: q.z };
+              shape = Math.min(Math.max(fitAspect(uCorners, uc, dq, vfov, 0.92) * 0.85, 0.8), 1.4);
+            }
+            // 0.85 leaves room for the floor name and the note; the limit of 0.8 keeps the floor buttons on the screen
+            const size = (a === AZIMUTH0 ? 1.25 : 1) / (shape * fitDistance(uCorners, uc, dq, vfov, shape, 0.92));
+            if (size > bestS) { bestS = size; bestA = shape; way = a; }
           }
-          const A = Math.min(Math.max(bestA * 0.85, 0.62), 1.4);      // room above for the floor name, below for the note
-          if (cbRef.current.onFit && cbRef.current.onFit(A)) { refit = true; refitFrom = W.h; }
+          if (cbRef.current.onFit && cbRef.current.onFit(bestA)) { refit = true; refitFrom = W.h; phoneAz = way; }
         }
       }
       const first = viewRef.current;
