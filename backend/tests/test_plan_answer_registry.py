@@ -18,7 +18,10 @@ from lib.plan_answers import ANSWER_COLLECTIONS  # noqa: E402
 #: plan collections that hold what a PASS read or worked out, not what a person answered
 NO_ANSWER = {"plan_walls", "plan_areas", "plan_structural", "plan_stacks", "plan_stairs", "plan_model3d", "plan_clash",
              "plan_legend_counts", "plan_light_fixture_counts", "plan_plumbing_counts", "plan_set_health",
-             "plan_opening_schedules", "plan_ocr_reads"}
+             "plan_opening_schedules", "plan_ocr_reads",
+             # where a slab note's words sit on its sheet (lib.plan_note_locate): a box the machine found, keyed by the file's
+             # content - no person's answer
+             "plan_note_boxes"}
 #: hashed by the fingerprint on its own, whether or not the takeoff answers are
 HASHED_APART = {"plan_set_questions"}
 NAME = re.compile(r"^(?:\w*_)?COLLECTION(?:_\w+)?\s*=\s*[\"'](\w+)[\"']", re.M)

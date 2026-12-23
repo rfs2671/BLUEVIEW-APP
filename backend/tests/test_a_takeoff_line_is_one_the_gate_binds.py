@@ -229,6 +229,33 @@ class _Col:
     async def find_one(self, *a, **k):
         return self.doc
 
+    # the rest of an EMPTY collection: the takeoff reads the wall-height questions, and a read that raises stops it
+    async def count_documents(self, *a, **k):
+        return 0
+
+    def find(self, *a, **k):
+        return _NoRows()
+
+    def aggregate(self, *a, **k):
+        return _NoRows()
+
+
+class _NoRows:
+    def sort(self, *a, **k):
+        return self
+
+    def limit(self, *a, **k):
+        return self
+
+    async def to_list(self, *a, **k):
+        return []
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
+
 
 class _Db:
     def __init__(self, project):

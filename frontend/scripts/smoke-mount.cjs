@@ -206,6 +206,7 @@ function selfSignedCert() {
 // counter below is what caught the dead OPTIONS branch. The run fails if it
 // never saw a preflight.
 const seen = { preflights: 0, refused: [] };
+const REAL_DECK = process.env.SMOKE_REAL_DECK ? JSON.parse(fs.readFileSync(process.env.SMOKE_REAL_DECK, 'utf8')) : null;
 
 // What the API answers depends on which route is mounting (the gate tablet
 // sees a different /auth/me; a filed route needs the filed by-project read).
@@ -258,6 +259,11 @@ const ROUTES = [
   // A reading that finished and found nothing usable (the 3846 Bailey shape): every takeoff line refused, no level marks,
   // no steel walls. Every sentence on the screen must be TRUE of that: nothing says Ready, nothing blames the drawings.
   '/projects/p1/plan-tools?pt=baily',
+  // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
+  '/projects/p1/plan-tools?pt=noslab',
+  // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
+  '/projects/p1/plan-tools?pt=noslab_walls',
+  '/projects/p1/plan-tools?pt=noslab_retry',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
@@ -548,6 +554,88 @@ const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
+// ── THE SLAB QUESTION (Roy's ruling 2026-12-22: the structural slab decides, so the question asks the SLAB) ───────────────
+// What an old person who never used an app needs: the title asks the thickness, two short lines say why, the long reasons are behind a
+// tap, the first picture is a STRUCTURAL sheet, and the answer buttons are on the first screen without scrolling.
+// every question screen has a way to make the picture bigger; on a phone it is a magnifier and "Bigger", the full words its label
+async function hasZoom(page) {
+  return page.evaluate(() => !!document.querySelector('[aria-label="Make the picture bigger"]') || (document.body.innerText || '').includes('Make the picture bigger'));
+}
+async function zoomOnOneLine(page, errors, tag) {
+  const z = await page.evaluate(() => {
+    const b = document.querySelector('[aria-label="Make the picture bigger"]');
+    return b ? { h: b.getBoundingClientRect().height, words: (b.textContent || '').trim(), vw: window.innerWidth } : null;
+  });
+  if (z && z.vw < 768 && !(z.words === 'Bigger' && z.h >= 44 && z.h <= 56)) errors.push(`${tag}: the zoom button is not one line "Bigger", 44 px or more (${JSON.stringify(z)})`);
+}
+// WORDS NO SLAB SCREEN SAYS: engineer's wording, and a bare height on a button
+async function bannedWords(page, errors, tag) {
+  const bad = await page.evaluate(() => {
+    const body = document.body.innerText || '';
+    const words = (body.match(/text layer|used: neither/gi) || []);
+    const bare = [...document.querySelectorAll('[role="button"]')].map((e) => (e.getAttribute('aria-label') || e.textContent || '').trim()).filter((l) => /^(Yes, )?\d+'\s?-?\s?\d/.test(l));
+    return [...words, ...bare];
+  });
+  if (bad.length) errors.push(`${tag}: banned words or a bare height as a button: ${bad.join(' | ')}`);
+}
+
+// no sheet number on screen may split: every one carries the non-breaking hyphen
+async function sheetsOnOneLine(page, errors, tag) {
+  const bad = await page.evaluate(() => {
+    const out = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (/\b[A-Z]{1,4}-\d{3}\.\d{2}/.test(n.nodeValue || '') && n.parentElement.getClientRects().length) out.push(n.nodeValue.trim().slice(0, 80));
+    }
+    return out;
+  });
+  if (bad.length) errors.push(`${tag}: a sheet number can break across lines: ${bad[0]}`);
+}
+
+// "Another thickness" / "Enter the slab thickness": open it, tap the inches, read the wall height; `use` saves it, otherwise Cancel
+async function pickThickness(page, errors, tag, { inches, part, use, shot }) {
+  await page.getByText(/^(Another thickness|Enter the slab thickness)$/).first().click().catch(() => null);
+  await page.getByText('1. Tap the inches', { exact: true }).first().waitFor({ timeout: 5000 }).catch(() => errors.push(`${tag}: the thickness picker did not open`));
+  await page.getByRole('button', { name: `${inches} inches`, exact: true }).first().click().catch(() => errors.push(`${tag}: no ${inches} inches button`));
+  if (part) await page.getByRole('button', { name: `and ${part} of an inch`, exact: true }).first().click().catch(() => errors.push(`${tag}: no ${part} button`));
+  await page.waitForTimeout(500);
+  const t = await page.evaluate(() => document.body.innerText || '');
+  const words = `Use ${inches}${part ? ` ${part}` : ''}" slab`;
+  for (const w of ['Walls would be ', words, 'Cancel']) if (!t.includes(w)) errors.push(`${tag}: the picker did not show ${w}`);
+  const low = await page.evaluate((w) => { const b = [...document.querySelectorAll('[role="button"]')].find((x) => (x.getAttribute('aria-label') || '') === w); return b ? b.getBoundingClientRect().bottom - window.innerHeight : null; }, words);
+  if (low === null || low > 1) errors.push(`${tag}: "${words}" is not on the screen (${low})`);
+  if (shot && process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${shot}.png`), fullPage: false });
+  await page.getByText(use ? words : 'Cancel', { exact: true }).first().click().catch(() => errors.push(`${tag}: could not tap ${use ? words : 'Cancel'}`));
+  await page.waitForTimeout(600);
+}
+
+async function slabAskChecks(page, errors, tag, whyText) {
+  const g = await page.evaluate(() => {
+    const body = document.body.innerText || '';
+    const btns = [...document.querySelectorAll('[role="button"]')];
+    const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
+    const first = btns.find((e) => /^\d+(\.\d+)?" slab( \(.*\))?$/.test(label(e)));
+    const back = btns.find((e) => /Go back one question/.test(label(e)));
+    const lead = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && /( prints? \d.*"\.|could not be sure|could not read|could not tell)/.test((e.textContent || '').trim()));
+    const pic = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).find((l) => /^Sheet [A-Z]-\d/.test(l || ''));
+    return { body, vh: window.innerHeight, first: first && first.getBoundingClientRect().bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight,
+             lead: lead ? lead.textContent.trim() : null, pic: pic || null };
+  });
+  if (!/: how thick is the slab\?/.test(g.body)) errors.push(`${tag}: the title does not ask the slab thickness`);
+  if (/full-height walls there/.test(g.body)) errors.push(`${tag}: the title still asks the wall height`);
+  if (!g.lead) errors.push(`${tag}: the two short lines are missing`);
+  else if (g.lead.length > 220) errors.push(`${tag}: the reasons on the screen are too long: ${g.lead}`);
+  if (g.body.includes(whyText)) errors.push(`${tag}: the long reasons are showing before "Why is the app asking?" is tapped`);
+  if (!g.body.includes('Why is the app asking?')) errors.push(`${tag}: no "Why is the app asking?" tap`);
+  if (!g.pic || !/^Sheet S-/.test(g.pic)) errors.push(`${tag}: the first picture is not a structural sheet (${g.pic})`);
+  if (g.first === null || g.first === undefined || g.first > g.dockTop - 4) errors.push(`${tag}: no thickness button is on the first screen without scrolling (${g.first} vs ${g.dockTop})`);
+  await page.getByText('Why is the app asking?', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(400);
+  const after = await page.evaluate(() => document.body.innerText || '');
+  if (!after.includes(whyText)) errors.push(`${tag}: tapping "Why is the app asking?" did not show the reasons`);
+  await page.getByText('Hide', { exact: true }).first().click().catch(() => null);
+}
+
 // ── THE PHONE CHECKS (Takeoff & Model, a phone-sized run only) ──────────────────────────────────────────────────
 //
 // Roy: on his phone the screen is "broken and unpleasant to use". Each property below is one thing a thumb notices; each
@@ -826,12 +914,17 @@ function apiHandler(req, res) {
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
   }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
-  else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
+  else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
+    body = { image: SPOT_PNG, width: 900 };
+    // SMOKE_CROP_DELAY_MS: the picture arrives late, as on a slow line. The checks must wait for it, not for the words.
+    const late = Number(process.env.SMOKE_CROP_DELAY_MS) || 0;
+    if (late) return setTimeout(() => { res.writeHead(200, cors); res.end(JSON.stringify(body)); }, late);
+  }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
-  else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
+  else if (/\/spot-questions(\?|$)/.test(url)) body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
@@ -848,7 +941,7 @@ function apiHandler(req, res) {
     req.on('end', () => { try { (seen.wallPosts = seen.wallPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
     body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
   }
-  else if (/\/wall-questions(\?|$)/.test(url)) body = PLAN_TOOLS.wall_questions;
+  else if (/\/wall-questions(\?|$)/.test(url)) body = current.pt === 'noslab' ? { questions: [] } : PLAN_TOOLS.wall_questions;
   // IS THIS A COLUMN (backend lib/plan_column_questions.py): one question per place the structural reader could not measure.
   else if (/\/column-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'c1h' };
   else if (/\/column-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
@@ -857,9 +950,48 @@ function apiHandler(req, res) {
   else if (/\/layer-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'l1h' };
   else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
   else if (/\/layer-questions(\?|$)/.test(url)) body = PLAN_TOOLS.layer_questions || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
+  // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
+  else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
+    const id = url.match(/\/deck-height-questions\/([^/?]+)\/crop/)[1];
+    const q = new URL(url, 'http://x').searchParams;
+    body = REAL_DECK.crops[`${id}|${q.get('part')}|${q.get('n')}|${q.get('k')}`] || { image: SPOT_PNG, width: 900 };
+  }
+  else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/answer/.test(url)) {
+    const id = url.match(/\/deck-height-questions\/([^/?]+)\/answer/)[1];
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let b = {}; try { b = JSON.parse(raw); } catch (e) { /* not json */ }
+      (seen.deckPosts = seen.deckPosts || []).push({ id, ...b });
+      const two = REAL_DECK.before.questions.find((q) => q.proposal && /2 and 3/.test(q.floor));
+      if (b.choice === 'not_sure' && two && id === two.id) seen.deckNo = true;
+      res.writeHead(200, cors);
+      res.end(JSON.stringify({ id, floor_revs: b.floor_revs, answer: b.choice === 'not_sure' ? 'not_sure' : 'yes', picked: null, provenance: '' }));
+    });
+    return;
+  }
+  else if (REAL_DECK && /\/deck-height-questions(\?|$)/.test(url)) body = seen.deckNo ? REAL_DECK.after : REAL_DECK.before;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
-  else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
-  else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
+  else if (/^noslab_(walls|retry)$/.test(current.pt || '') && /\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    seen.floorRefused = true;     // the drawings changed under the floor list: the floor is now a question
+    seen.listFails = current.pt === 'noslab_retry';   // ... and the next read of the list fails once
+    res.writeHead(409, cors); return res.end(JSON.stringify({ detail: 'stub', code: 'drawings_changed' }));
+  }
+  else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => { try { (seen.deckPosts = seen.deckPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
+  }
+  else if (seen.listFails && /\/deck-height-questions(\?|$)/.test(url)) {
+    seen.listFails = false;
+    res.writeHead(503, cors); return res.end(JSON.stringify({ detail: 'The drawings could not be read just now. Try again in a few minutes.' }));
+  }
+  else if (/\/deck-height-questions(\?|$)/.test(url)) {
+    body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
+      : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
+  }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
@@ -885,6 +1017,9 @@ function apiHandler(req, res) {
   }
   else if (/\/(logbooks|checkins|nfc|site-devices|documents|reports|notifications|annotations|admins|companies)/.test(url)) body = [];
   res.writeHead(200, cors);
+  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall)-questions(\?|$)/.test(url)) {
+    body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
+  }
   res.end(JSON.stringify(body));
 }
 
@@ -940,9 +1075,15 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       window.__mvStale = !!stale;   // CONTROL RUN ONLY: the viewer skips its camera refresh, as it did before the names were measured
     }, [JWT, JSON.stringify(USER), theme, process.env.SMOKE_STALE_CAMERA === '1']);
 
-    for (const route of ROUTES) {
+    for (const route of (process.env.SMOKE_ONLY_ROUTE ? [process.env.SMOKE_ONLY_ROUTE] : ROUTES)) {
       if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
       const page = await ctx.newPage();
+      // a plan screen shows sheet numbers with a non-breaking hyphen (U+2011) so they never split across lines: the text
+      // checks read it as a hyphen; sheetsOnOneLine() reads the raw text
+      await page.addInitScript(() => {
+        const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText');
+        Object.defineProperty(HTMLElement.prototype, 'innerText', { ...d, get() { return d.get.call(this).replace(/\u2011/g, '-'); } });
+      });
       const me = siteRoute(route) ? SITE_USER : USER;
       // Page-level init scripts run after the context one, so this overwrites
       // the stored user for the gate tablet without disturbing the other routes.
@@ -952,12 +1093,17 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       // an empty editable day and the filed view is never executed.
       current.filed = (route.match(/[?&]filed=([a-z_]+)/) || [])[1] || null;
       current.me = me;
+      seen.floorRefused = false;
+      seen.listFails = false;
+      seen.stored = false;
+      seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
+        if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
@@ -983,37 +1129,218 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
                                     fullPage: true });
           }
         }
-        if (route === '/projects/p1/plan-questions') {
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?'), null, { timeout: 20000 }).catch(() => null);
+        if (REAL_DECK && route === '/projects/p1/plan-questions') {
+          // the real Baily confirm questions: Yes and No together under the picture, then "after No"
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          const until = async (re) => {
+            for (let i = 0; i < 12; i += 1) {
+              const now = await page.evaluate(() => document.body.innerText || '');
+              if (re.test(now)) return true;
+              await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+              await page.waitForTimeout(600);
+            }
+            return false;
+          };
+          // every slab question shows its first answer in full without scrolling (read before anything is tapped on it)
+          const firstVisible = async (tag) => {
+            const g = await page.evaluate(() => {
+              const btns = [...document.querySelectorAll('[role="button"]')];
+              const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
+              const slabs = btns.filter((e) => /^(Yes, )?\d+(\.\d+)?" slab$/.test(label(e))).map((e) => e.getBoundingClientRect());
+              const back = btns.find((e) => /Go back one question/.test(label(e)));
+              return { top: slabs.length ? slabs[0].top : null, bottom: slabs.length ? Math.max(...slabs.map((r) => r.bottom)) : null, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight };
+            });
+            if (g.bottom === null || g.top < 0 || g.bottom > g.dockTop) errors.push(`${tag} (${theme}): the slab choices are not all on the first screen ${JSON.stringify(g)}`);
+            if (!(await page.evaluate(() => document.body.innerText || '')).includes('Another thickness')) errors.push(`${tag} (${theme}): no "Another thickness" choice`);
+            await sheetsOnOneLine(page, errors, `${tag} (${theme})`);
+            await bannedWords(page, errors, `${tag} (${theme})`);
+            await zoomOnOneLine(page, errors, `${tag} (${theme})`);
+          };
+          const conflict = REAL_DECK.before.questions.some((q) => q.conflict);
+          if (conflict) {
+            if (!(await until(/The 2nd floor: S-202\.00 now prints an 8" slab\. Use 8"\?/))) errors.push('real: the conflict question never showed');
+            await page.waitForTimeout(1500);
+            await firstVisible('real conflict');
+            const c = await page.evaluate(() => document.body.innerText || '');
+            for (const w of ['It printed 10" when Admin answered on ', 'Full-height walls would be 9\'-8" (they were 9\'-6").', 'Yes, 8" slab', 'No, keep 10"', 'Not sure']) if (!c.includes(w)) errors.push(`real conflict: did not show ${w}`);
+            await grab('real-conflict');
+            await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
+            await page.waitForTimeout(1500);
+            await bannedWords(page, errors, `real conflict notes open (${theme})`);
+          }
+          // the first slab question also lists the notes of the sheets that cover every floor
+          if (await until(/how thick is the slab\?[\s\S]*general slab notes? for every floor/)) {
+            await page.waitForTimeout(1500);
+            await firstVisible('real first slab question');
+            await grab('real-first-closed');
+            await grab('real-floor-1');
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-floor-1-full-${theme}.png`), fullPage: true });
+            await pickThickness(page, errors, `real picker (${theme})`, { inches: 10, part: '1/4', shot: `real-picker-${theme}` });
+            await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
+            await page.waitForTimeout(2000);
+            const long = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: true }); };
+            await long('real-first-open');
+            await page.getByText(/^Also on these sheets:/).first().click().catch(() => null);
+            await page.waitForTimeout(800);
+            await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
+            await grab('real-first-also');
+          }
+          // floor 1 and floors 4 to 6 are two questions, each opening on its own structural sheet
+          for (const [name, re, sheet] of [['real-floor-1', /^The 1st floor: how thick is the slab\?$/, 'S-201.00'], ['real-floors-4-to-6', /^Floors 4 to 6: how thick is the slab\?$/, 'S-204.00']]) {
+            const mine = REAL_DECK.before.questions.find((q) => re.test(q.question));
+            if (!mine) continue;                                        // another variant of the captured data
+            if ((mine.pictures[0] || {}).sheet !== sheet) errors.push(`${name}: opens on ${(mine.pictures[0] || {}).sheet}, not ${sheet}`);
+            if (name === 'real-floors-4-to-6') {
+              if (!(await until(/Floors 4 to 6: how thick is the slab\?/))) { errors.push('real: floors 4 to 6 never showed'); continue; }
+              await page.waitForTimeout(1500);
+              if (!(await page.evaluate(() => document.body.innerText || '')).includes('These floors are different')) errors.push('real floors 4 to 6: no way to take the floors apart');
+              await grab(name);
+              if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-full-${theme}.png`), fullPage: true });
+            }
+          }
+          // the roof question (one figure): the same screen as a proposal
+          if (!(await until(/The roof and bulkhead: 8" slab, read from S-206\.00\. Correct\?/))) errors.push('real: the roof question never showed');
+          else {
+            await page.waitForTimeout(1500);
+            await firstVisible('real roof');
+            const roof = await page.evaluate(() => document.body.innerText || '');
+            for (const w of ['Then the full-height walls are 8\'-0" (floor to floor 8\'-8"). Nothing is counted until you confirm it.', 'Yes, 8" slab', 'No, that is not right', 'Not sure']) if (!roof.includes(w)) errors.push(`real roof: did not show ${w}`);
+            if (/read the thickness on|from a picture/.test(roof)) errors.push('real roof: how the figure was read shows before the notes tap');
+            const order = ['Yes, 8" slab', 'No, that is not right', 'Not sure', 'Walls this is about'].map((w) => roof.indexOf(w));
+            if (order.some((x, i) => x < 0 || (i && x <= order[i - 1]))) errors.push(`real roof: wrong order ${order}`);
+            await grab('real-roof');
+            await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
+            await page.waitForTimeout(1500);
+            if (!(await page.evaluate(() => document.body.innerText || '')).includes('from a picture of the sheet')) errors.push('real roof: the notes tap does not say it was read from the picture');
+          }
+          if (conflict) {
+            if (!(await until(/The 7th floor: 10" slab, read from S-205.00. Correct\?/))) errors.push('real: the 7th floor confirm question never showed');
+            await page.waitForTimeout(1500);
+            await firstVisible('real 7th floor');
+            await grab('real-confirm-7th-floor');
+          } else {
+          if (!(await until(/Floors 2 and 3: 8" slab, read from S-202.00 and S-203.00. Correct\?/))) errors.push('real: the floors 2 and 3 confirm question never showed');
+          await page.waitForTimeout(1500);
+          await firstVisible('real floors 2 and 3');
+          const geo = await page.evaluate(() => {
+            const b = (re) => { const e = [...document.querySelectorAll('[role="button"]')].find((x) => re.test(x.getAttribute('aria-label') || x.textContent || '')); return e && e.getBoundingClientRect(); };
+            const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+            const ir = img && img.getBoundingClientRect(); const y = b(/^Yes, 8" slab/); const n = b(/^No, that is not right/);
+            return { vh: window.innerHeight, vw: window.innerWidth, pic: ir && { t: ir.top, b: ir.bottom, w: ir.width }, yes: y && { t: y.top, b: y.bottom, w: y.width, h: y.height }, no: n && { t: n.top, b: n.bottom, w: n.width, h: n.height },
+                     body: document.body.innerText || '' };
+          });
+          if (!geo.yes || !geo.no) errors.push(`real: Yes/No buttons not found ${JSON.stringify(geo.yes)} ${JSON.stringify(geo.no)}`);
+          else {
+            if (Math.abs(geo.yes.w - geo.no.w) > 1 || Math.abs(geo.yes.h - geo.no.h) > 1) errors.push('real: Yes and No are not the same size');
+            if (!(geo.no.t >= geo.yes.b - 1 && geo.no.t - geo.yes.b < 40)) errors.push('real: No is not directly below Yes');
+            if (geo.pic && !(geo.yes.t >= geo.pic.b - 1 && geo.yes.t - geo.pic.b < 60)) errors.push('real: Yes is not directly under the picture');
+          }
+          for (const w of ['Then the full-height walls are 9\'-8" (floor to floor 10\'-4").', 'Nothing is counted until you confirm it.']) if (!geo.body.includes(w)) errors.push(`real: did not show ${w}`);
+          for (const w of ['Walls this is about', 'What the app read', 'layer(s)']) if (geo.body.includes(w)) errors.push(`real: should not show ${w}`);
+          await grab('real-confirm-floors-2-3');
+          // the other slab notes on these sheets: one tap shows the notes and their pictures
+          const notes = page.getByText(/other slab notes? on these sheets/).first();
+          if (await notes.count()) {
+            await grab('real-notes-line');
+            await notes.click().catch(() => null);
+            await page.waitForTimeout(1500);
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-notes-open-${theme}.png`), fullPage: true });
+            await page.getByText(/^Also on these sheets:/).first().click().catch(() => null);
+            await page.waitForTimeout(800);
+            await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
+            await grab('real-notes-also');
+          }
+          await page.getByText(/^See it on sheet S.203\.00$/).first().click().catch(() => null);
+          await page.waitForTimeout(1500);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-confirm-floors-2-3-sheet-S-203-${theme}.png`), fullPage: true });
+          await page.getByText('No, that is not right', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(1500);
+          // the very next screen is the ask for those floors (no clicking through): "then how thick is it?"
+          const nowNo = await page.evaluate(() => document.body.innerText || '');
+          if (!/Floors 2 and 3: how thick is the slab\?/.test(nowNo) || !nowNo.includes('You said 8" was not right.')) errors.push('real: after a No the next screen is not the ask for those floors');
+          await grab('real-after-no-first-screen');
+          await page.waitForTimeout(1500);
+          await grab('real-after-no-ask');
+          await slabAskChecks(page, errors, 'real ask', 'The app read 8" slab (S-202.00 and S-203.00)');
+          if (!(await until(/The 7th floor: 10" slab, read from S-205.00. Correct\?/))) errors.push('real: the 7th floor confirm question never showed');
+          await page.waitForTimeout(1500);
+          await firstVisible('real 7th floor');
+          await grab('real-confirm-7th-floor');
+          }
+        } else if (route === '/projects/p1/plan-questions') {
+          // wait for the PICTURE too: the question's words are on screen before its picture arrives, and "Make the picture bigger"
+          // is drawn only once it has (waiting for the words alone failed now and then on a loaded machine)
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?')
+            && (!!document.querySelector('[aria-label="Make the picture bigger"]') || (document.body.innerText || '').includes('Make the picture bigger')),
+            null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Question 1 of 6', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          if (!(await hasZoom(page))) errors.push('spot question: no button to make the picture bigger');
+          for (const w of ['Question 1 of 8', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
           }
-          // the full-height wall questions come after the tag questions: answer those "Not sure" to reach them
+          // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
-            if (now.includes('How tall are the full-height walls')) break;
+            if (now.includes('Floors 3 and 8: how thick is the slab?')) break;
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
           const dt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['How tall are the full-height walls on the 3rd floor?', "Same as the 2nd floor (9'-8\")", 'pick the one the engineer confirms', 'See it on sheet S-202.00', 'See it on sheet A-501.00']) {
+          await bannedWords(page, errors, 'wall height question');
+          for (const w of ['Floors 3 and 8: how thick is the slab?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00']) {
             if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-same-as-${theme}.png`), fullPage: true });
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-slab-ask-${theme}.png`), fullPage: true });
           }
           await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(600);
           const back = await page.evaluate(() => document.body.innerText || '');
-          if (!back.includes('How tall are the full-height walls on the 2nd floor?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
+          if (!back.includes('The 2nd floor: how thick is the slab?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
           }
+          // ROY'S RULING (2026-12-22): a slab thickness is always confirmed. The app's reading is a PROPOSAL question with the
+          // pictures of the notes it read, a Yes button naming the height, and a No: "Not sure" through the floors to reach it.
+          for (let i = 0; i < 6; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (now.includes('Correct?')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(500);
+          }
+          const pt = await page.evaluate(() => document.body.innerText || '');
+          await bannedWords(page, errors, 'proposal question');
+          for (const w of ['Floors 5 and 6: 8" slab, read from S-202.00 and S-203.00. Correct?', "Yes, 8\" slab", 'No, that is not right', 'See it on sheet S-203.00',
+            'See it on sheet A-501.00', "Then the full-height walls are 9'-8\" (floor to floor 10'-4\").", 'Nothing is counted until you confirm it']) {
+            if (!pt.includes(w)) errors.push(`confirm question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(pt)) errors.push(`confirm question shows jargon: ${(pt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-${theme}.png`), fullPage: true });
+            await page.getByText(/^See it on sheet S.203\.00$/).first().click().catch(() => null);
+            await page.waitForTimeout(700);
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-picture-${theme}.png`), fullPage: true });
+          }
+          await page.getByText('Yes, 8" slab', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(600);
+          // the ask for the thickness (what is asked when the app could not be sure, or after a No)
+          for (let i = 0; i < 4; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (/: how thick is the slab\?/.test(now)) break;
+            await page.waitForTimeout(500);
+          }
+          await page.waitForTimeout(1200);
+          await slabAskChecks(page, errors, 'slab ask', 'its slab note could not be read; here it is');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-slab-ask-${theme}.png`), fullPage: false });
+          await sheetsOnOneLine(page, errors, 'slab ask');
+          seen.deckPosts = [];
+          await pickThickness(page, errors, 'picker', { inches: 10, part: '1/4', use: true });
+          const sent = (seen.deckPosts || []).map((p) => p.choice);
+          if (!sent.includes('slab:10.25')) errors.push(`picker: the answer sent was ${JSON.stringify(sent)}, not slab:10.25`);
           // "Is this a column?" comes after the floor heights: "Not sure" through what is left to reach it
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
@@ -1039,7 +1366,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the "Saved" line takes the count's place in the top bar for a moment after an answer: wait for the count
           await page.waitForFunction(() => /0 of 3 answered/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
           const wt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure', 'Make the picture bigger']) {
+          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure']) {
             if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1088,10 +1415,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (ph.tooSmallTaps) errors.push(`phone: ${ph.tooSmallTaps} tap target(s) on the first screen are under 44 points`);
             if (ph.small.length) errors.push(`phone: words under 16px: ${ph.small.slice(0, 4).join(' | ')}`);
             // the picture opens bigger, and Bigger makes it bigger
-            await page.getByText('Make the picture bigger', { exact: true }).first().click();
+            await zoomOnOneLine(page, errors, 'wall question');
+            await page.locator('[aria-label="Make the picture bigger"]').first().click();
             await page.waitForTimeout(500);
             const bigA = await page.evaluate(() => { const i = [...document.querySelectorAll('img')].filter((x) => (x.src || '').startsWith('data:image')).map((x) => x.getBoundingClientRect().width); return Math.max(0, ...i); });
-            await page.getByText('Bigger', { exact: true }).first().click();
+            await page.getByText('Bigger', { exact: true }).last().click();      // the big view's own button, above the page's
             await page.waitForTimeout(400);
             const bigB = await page.evaluate(() => { const i = [...document.querySelectorAll('img')].filter((x) => (x.src || '').startsWith('data:image')).map((x) => x.getBoundingClientRect().width); return Math.max(0, ...i); });
             if (!(bigB > bigA && bigA >= ph.vw - 20)) errors.push(`phone: the big view did not open or Bigger did not enlarge (${bigA} -> ${bigB})`);
@@ -1160,6 +1488,34 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (ov.none) errors.push('the 409 notice has no alert role');
             else if (ov.imgs || ov.btns) errors.push(`the 409 notice overlaps the picture or a button (${JSON.stringify(ov)})`);
           }
+          // the floors with no slab question are never silent: on the finished screen, never under another question
+          if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) errors.push('the floors with no slab question were shown under a question');
+          seen.stored = true;   // from here the lists read back answered, as the server's do after "Not sure"
+          for (let i = 0; i < 40; i += 1) {
+            if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(700);
+          }
+          const ns = await page.evaluate(() => document.body.innerText || '');
+          await bannedWords(page, errors, 'floors with no slab question');
+          for (const w of ['Wall square feet can\'t be worked out for these floors', 'The 3rd floor: the app could not read a slab thickness on S-203.00, the structural plan for this floor.',
+            'The bulkhead: S', 'but the app could not tell which floor it is.', 'Enter the slab thickness', 'All done. Thank you.',
+            'S-001.00: "ALL SLABS 10" THK. U.O.N."', 'S-002.00: "SLAB: SEE SCHEDULE"', 'S-203.00: "10" FLAT PLATE"', 'See sheet S-203.00']) {
+            if (!ns.includes(w)) errors.push(`floors with no slab question did not show: ${w}`);
+          }
+          for (const w of ['Another thickness', 'Question 1 of', 'Yes, all walls are there', 'No, some are missing', 'Go back one question']) {
+            if (ns.includes(w)) errors.push(`the finished screen still shows: ${w}`);
+          }
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.getByText('Wall square feet can\'t be worked out for these floors', { exact: true }).first().evaluate((e) => e.scrollIntoView({ block: 'start' })).catch(() => null);
+            await page.waitForTimeout(400);
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-slab-floors-${theme}.png`), fullPage: false });
+          }
+          // a person who knows the slab enters it from its line
+          seen.deckPosts = [];
+          await pickThickness(page, errors, 'no-slab picker', { inches: 8, use: true });
+          const entered = (seen.deckPosts || []).map((p) => p.choice);
+          if (!entered.includes('slab:8')) errors.push(`floors with no slab question: the answer sent was ${JSON.stringify(entered)}, not slab:8`);
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
@@ -1183,6 +1539,51 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
           }
+        }
+        if (route === '/projects/p1/plan-tools?pt=noslab') {
+          await page.setViewportSize({ width: 390, height: 844 });   // a phone
+          const want = 'Wall square feet can\'t be worked out for 2 floors';
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), want, { timeout: 20000 }).catch(() => null);
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes(want)) errors.push('no questions: Takeoff & Model has no way to the floors with no slab question');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-banner-${theme}.png`), fullPage: false });
+          await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('no questions: could not tap See why'));
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Nothing to ask right now.', 'can\'t be worked out for these floors', 'Enter the slab thickness']) if (!t.includes(w)) errors.push(`no questions: the screen did not show ${w}`);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-no-slab-${theme}.png`), fullPage: false });
+        }
+        if (route === '/projects/p1/plan-tools?pt=noslab_walls') {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('walls open: could not tap See why'));
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Go to the questions'), null, { timeout: 20000 }).catch(() => null);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['can\'t be worked out for these floors', 'Enter the slab thickness', 'Go to the questions']) if (!t.includes(w)) errors.push(`walls open: See why did not show ${w}`);
+          if (/All done|Nothing to ask|Do the blue lines/.test(t)) errors.push('walls open: See why did not open the floor list itself');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `see-why-walls-open-${theme}.png`), fullPage: false });
+          await pickThickness(page, errors, 'refused floor', { inches: 10, use: true });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('new question'), null, { timeout: 20000 }).catch(() => null);
+          const r = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['The drawings changed. There is 1 new question.', 'Answer it']) if (!r.includes(w)) errors.push(`refused floor: did not show ${w}`);
+          if (/All done/.test(r)) errors.push('refused floor: says All done over an open question');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `refused-floor-new-question-${theme}.png`), fullPage: false });
+          await page.getByText('Answer it', { exact: true }).first().click().catch(() => errors.push('refused floor: could not tap Answer it'));
+          await page.waitForTimeout(800);
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab?')) errors.push('refused floor: Answer it did not open the new question');
+        }
+        if (route === '/projects/p1/plan-tools?pt=noslab_retry') {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
+          await pickThickness(page, errors, 'retry', { inches: 10, use: true });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('The questions did not open'), null, { timeout: 20000 }).catch(() => null);
+          const f = await page.evaluate(() => document.body.innerText || '');
+          if (!f.includes('The drawings could not be read just now.')) errors.push('retry: did not show the reason the server gave');
+          await page.getByText('Try again', { exact: true }).first().click().catch(() => errors.push('retry: could not tap Try again'));
+          await page.waitForTimeout(1500);
+          const r = await page.evaluate(() => document.body.innerText || '');
+          if (/All done/.test(r)) errors.push('retry: says All done over an open question');
+          if (!/how thick is the slab\?|Answer it|Go to the questions/.test(r)) errors.push('retry: the open question cannot be reached');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `retry-after-failed-read-${theme}.png`), fullPage: false });
         }
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
         if (ptState) {
@@ -1219,6 +1620,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);
           const pics = await page.evaluate(() => (document.body.innerText || '').includes('On A-101 it says') && (document.body.innerText || '').includes('On A-402 it says') && document.querySelectorAll('img').length);
           if (!pics) errors.push('Takeoff & Model: "See it on the drawing" did not show the two places with a picture each');
+          if (!(await page.evaluate(() => (document.body.innerText || '').includes('(UL design D502) is described with')))) errors.push('Takeoff & Model: opening a finding did not show its extra detail (`more`: the fire rating / local thickness note)');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-${theme}.png`) });
           }
