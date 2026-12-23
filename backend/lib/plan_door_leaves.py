@@ -50,6 +50,12 @@ def _dark(colour) -> bool:
     return sum(vals) / len(vals) < 0.35
 
 
+def _coloured(colour) -> bool:
+    if not colour:
+        return False
+    return min(c / 255.0 if max(colour) > 1.0 else c for c in colour) < 0.98
+
+
 def _segments(drawings) -> List[Tuple[Point, Point]]:
     out = []
     for d in drawings:
@@ -327,9 +333,14 @@ class _Walls:
         self.cells: Dict[Tuple[int, int], List[int]] = defaultdict(list)
         self.segs: List[Tuple[Point, Point, float, float]] = []          # a, b, stroke weight, length
         for d in drawings:
-            if not _dark(d.get("colour")) or _NOT_LEAF_LAYER.search(d.get("layer") or ""):
+            if _NOT_LEAF_LAYER.search(d.get("layer") or ""):
                 continue
-            w = d.get("width") or 0.0
+            # a wall or a frame painted as a shape of colour is one whatever its line weight; a white shape is a
+            # mask behind a label
+            painted = d.get("filled") and _coloured(d.get("colour"))
+            if not (painted or _dark(d.get("colour"))):
+                continue
+            w = math.inf if painted else d.get("width") or 0.0
             for a, b in _segments([d]):
                 n = math.dist(a, b)
                 if n < 1.0 * ppi:
@@ -380,10 +391,26 @@ class _Walls:
             if near_t > 6.0 * ppi:
                 continue
             if CAP_IN[0] * ppi <= n <= CAP_IN[1] * ppi and (self._face(a, away, weight) or self._face(b, away, weight)):
-                out.append((s, True))
+                out.append((s, True, min(ta, tb), max(ta, tb)))
             elif n >= 18.0 * ppi and near_t == 0.0:                      # a wall face across: the door is in a corner
-                out.append((s, False))
+                out.append((s, False, 0.0, 0.0))
         return out
+
+    def runs_across(self, h: Point, u: Point, s0: float, s1: float, thick: Tuple[float, float]) -> bool:
+        """Is the wall unbroken between the two ends: a line of it, within its thickness, passing the middle of
+        the doorway? A range or a sink stands before such a wall."""
+        ppi, mid = self.ppi, (s0 + s1) / 2
+        at = (h[0] + u[0] * mid, h[1] + u[1] * mid)
+        for a, b, w, n in self.near(at, max(abs(thick[0]), abs(thick[1])) + 3 * ppi):
+            if w < math.inf or n < 0.6 * (s1 - s0):
+                continue
+            if abs((b[0] - a[0]) * u[1] - (b[1] - a[1]) * u[0]) > 0.07 * n:          # not along the doorway
+                continue
+            sa, sb = (sorted((p[0] - h[0]) * u[0] + (p[1] - h[1]) * u[1] for p in (a, b)))
+            t = -(a[0] - h[0]) * u[1] + (a[1] - h[1]) * u[0]
+            if sa < mid - 2 * ppi and sb > mid + 2 * ppi and thick[0] - 0.5 * ppi <= t <= thick[1] + 0.5 * ppi:
+                return True
+        return False
 
     def directions(self, h: Point, weight: float) -> List[Point]:
         """The ways a doorway could run from a hinge at `h`: across any wall line near it."""
@@ -406,7 +433,8 @@ def _gap_from(walls: _Walls, h: Point, u: Point, lo: float, hi: float, weight: f
     if not near:
         return []
     far = walls.jambs(h, u, lo - 4.0 * ppi, hi + 4.0 * ppi, u, weight)
-    return [s1 - s0 for s0, cap0 in near for s1, cap1 in far if (cap0 or cap1) and lo <= s1 - s0 <= hi]
+    return [s1 - s0 for s0, cap0, a0, b0 in near for s1, cap1, a1, b1 in far if (cap0 or cap1) and lo <= s1 - s0 <= hi
+            and not walls.runs_across(h, u, s0, s1, (a0, b0) if cap0 else (a1, b1))]
 
 
 def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
@@ -419,12 +447,13 @@ def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
         d = math.dist(ha, hb)
         if d:
             u = ((hb[0] - ha[0]) / d, (hb[1] - ha[1]) / d)
-            found = [g / 2 for g in _gap_from(walls, ha, u, d - 5.0 * ppi, d + 7.0 * ppi, weight)]
+            # leaves lying along the doorway line are a window's sashes, not doors standing open
+            if any(abs((lf_["b"][0] - lf_["a"][0]) * u[0] + (lf_["b"][1] - lf_["a"][1]) * u[1]) < 0.985 * lf_["len"]
+                   for lf_ in leaves):
+                found = [g / 2 for g in _gap_from(walls, ha, u, d - 5.0 * ppi, d + 7.0 * ppi, weight)]
     else:
         lf = leaves[0]
         for h, tip in ((lf["a"], lf["b"]), (lf["b"], lf["a"])):
-            if lf.get("hinge") and h != lf["hinge"]:
-                continue
             for u in walls.directions(h, weight):
                 cos = (u[0] * (tip[0] - h[0]) + u[1] * (tip[1] - h[1])) / lf["len"]
                 if not o["sliding"] and not -0.2 <= cos <= 0.966:           # a leaf 15 to about 100 degrees open
@@ -455,7 +484,7 @@ def _weight_of(leaf: Dict[str, Any], walls: _Walls) -> float:
     """The stroke weight the leaf itself is drawn in."""
     mid = ((leaf["a"][0] + leaf["b"][0]) / 2, (leaf["a"][1] + leaf["b"][1]) / 2)
     ws = [w for a, b, w, n in walls.near(mid, 4.0)
-          if abs(n - leaf["len"]) <= 1.0 and _seg_dist(mid, a, b) <= THICK_IN[1] * walls.ppi]
+          if w < math.inf and abs(n - leaf["len"]) <= 1.0 and _seg_dist(mid, a, b) <= THICK_IN[1] * walls.ppi]
     return max(ws) if ws else 0.0
 
 

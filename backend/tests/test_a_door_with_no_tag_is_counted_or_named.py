@@ -347,3 +347,41 @@ def test_two_doors_opening_away_from_each_other_across_a_wall_are_not_a_pair(tmp
     pg = s.read(tmp_path)
     assert [o["n"] for o in dl.openings(pg, importlib.import_module("lib.plan_tag_symbols").word_frame(pg)[0], PPI)
             if o["n"] == 2] == []
+
+
+class Painted(Sheet):
+    """Walls as shapes of colour with no line weight of their own, as many programs export them."""
+
+    def paint(self, x0, y0, x1, y1, colour=(0.99, 0.96, 0.78)):
+        self.page.draw_polyline([self.at(*p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))],
+                                color=None, fill=colour, width=0, closePath=True)
+
+    def walls(self, gap):
+        self.paint(-30, -5, 0, 0)
+        self.paint(gap, -5, gap + 30, 0)
+
+
+def _gaps(tmp_path, s):
+    pg = s.read(tmp_path)
+    words = importlib.import_module("lib.plan_tag_symbols").word_frame(pg)[0]
+    return [(o["n"], o["width_in"], bool(o["gaps"])) for o in dl.openings(pg, words, PPI)]
+
+
+def test_a_painted_wall_is_a_wall_whichever_end_the_arc_is_read_round(tmp_path):
+    s = Painted(layered=False)
+    for k, deg in enumerate((90, 45, 30)):
+        s.origin = (300 + 300 * k, 600)
+        s.door(32, None, style={"frame": 2, "arc": k != 1, "deg": deg})
+    assert _gaps(tmp_path, s) == [(1, 32, True)] * 3
+
+
+def test_a_thing_standing_before_an_unbroken_wall_has_no_gap(tmp_path):
+    """Two joints across a wall a leaf's length apart are not a doorway: the wall runs on between them."""
+    s = Painted(layered=False)
+    for k in range(3):
+        s.origin = (300 + 300 * k, 600)
+        s.paint(-40, -5, 70, 0)
+        for x in (0, 30):
+            s.line((x, -5), (x, 0), WALL)
+        s.leaf((0, 0), 45, 30)
+    assert not any(gap for _n, _w, gap in _gaps(tmp_path, s))
