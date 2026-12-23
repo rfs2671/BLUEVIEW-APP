@@ -61,6 +61,7 @@ def word_tags(page, boxes, ppi: float, labels, want: Dict[str, Sequence[Tuple[fl
     `claim_marks`) takes the same label. No door geometry is used."""
     plain = {m: [(round(x, 1), round(y, 1)) for x, y in ws]
              for m, ws in pts.printed_places(page, list(want), tables=False).items()}
+    rows = {m: [(round(x, 1), round(y, 1)) for x, y in ws] for m, ws in pts.row_places(page, list(want)).items()}
     tag_at = [((s["box"][0] + s["box"][2]) / 2, (s["box"][1] + s["box"][3]) / 2) for s in symbols
               if not s.get("table") and not s.get("grid") and s.get("text") in claim_marks]
     tag_at += [(x, y) for ws in want.values() for x, y in ws]
@@ -77,7 +78,8 @@ def word_tags(page, boxes, ppi: float, labels, want: Dict[str, Sequence[Tuple[fl
     out: Dict[Tuple[str, float, float], Dict[str, Any]] = {}
     for m, ws in want.items():
         for x, y in ws:
-            if (round(x, 1), round(y, 1)) not in plain.get(m, []) or (round(x, 1), round(y, 1)) in like.get(m, []):
+            at = (round(x, 1), round(y, 1))
+            if at not in plain.get(m, []) or at in rows.get(m, []) or at in like.get(m, []):
                 continue
             if pts.in_proven_region((m, x, y, x, y, "ltr"), regions):
                 continue                        # in a table-like region: never a tag by its word (the mark is asked, not counted)

@@ -272,7 +272,7 @@ class PlacesThatLookTheSameAreOneQuestion(unittest.TestCase):
             self.assertEqual((sp["answer"], sp["answered_by_name"], sp["via"], sp["group_size"]), ("yes", "Maria Lopez", "group", 6))
             self.assertEqual(sp["answered_at"], NOW)
 
-    def test_the_last_question_is_asked_once_for_floors_that_match(self):
+    def test_the_last_question_is_asked_once_a_floor(self):
         gs = [_group(3), _group(4), _group(5)]
         done = []
         for g in gs:
@@ -281,10 +281,9 @@ class PlacesThatLookTheSameAreOneQuestion(unittest.TestCase):
             done.append(g)
         ordered, batch = _ordered(done)
         qs = Q.questions_for(ordered, in_batch=batch)
-        whole = [q for q in qs if q["kind"] == "complete_group"]
-        self.assertEqual(len(whole), 1)
-        self.assertEqual(len(whole[0]["members"]), 3)
-        self.assertEqual([q for q in qs if q["kind"] == "complete"], [])
+        whole = [q for q in qs if q["kind"].startswith("complete")]
+        self.assertEqual([q["floor"] for q in whole], sorted(q["floor"] for q in whole))
+        self.assertEqual(len(whole), 3)
 
     def test_floors_whose_places_differ_do_not_share_the_last_question(self):
         gs = [_group(3), _group(4, places=((900.0, 300.0),), looks=[Q.look_of(_detail(0, 0), 0, 0)])]

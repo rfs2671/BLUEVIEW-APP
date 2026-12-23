@@ -94,10 +94,11 @@ def test_a_floor_complete_answer_does_not_overwrite_an_answer_saved_after_the_li
     db = AsyncFakeDB()
     gs = H._many(2)
     for g in gs:
+        g["sheet_number"] = gs[0]["sheet_number"]        # two marks on one floor: one floor question carries both
         g = Q.answer_spot(g, g["spots"][0]["id"], "yes", user_id="u0", name="Earlier", role="pm", now=NOW)
         db[Q.COLLECTION].docs.append(copy.deepcopy(g))
     ordered = Q.rank(db[Q.COLLECTION].docs, {}, batch=Q.BATCH_ASK_ONCE)
-    cg = [q for q in Q.questions_for(ordered["ordered"], in_batch=ordered["batch"]) if q["kind"] == "complete_group"]
+    cg = [q for q in Q.questions_for(ordered["ordered"], in_batch=ordered["batch"]) if q["kind"] == "complete" and q.get("members")]
     assert cg, "the fixture offers no group completeness question"
     d0 = db[Q.COLLECTION].docs[0]
     a = Q.answer_spot(d0, Q.COMPLETE, "no", user_id="uA", name="A", role="pm", now=NOW2)

@@ -381,7 +381,7 @@ def test_baily_a106_the_roof_is_asked_not_confirmed_at_two():
         got = op.layerless_records(page, fams, {"W0": "WINDOW SCHEDULE", "W1": "WINDOW SCHEDULE"}, None, None)
     assert "W0" in {c["tag"] for c in got.get("count_refused") or []}, got.get("count_numbers")
     assert got["count_numbers"]["W0"]["printed"] == 4 and got["count_numbers"]["W0"]["symbols_read"] == 2
-    assert not got["records"]["WINDOW SCHEDULE"] or all(r["tag"] != "W0" for r in got["records"]["WINDOW SCHEDULE"])
+    assert sum(r["tag"] == "W0" for r in got["records"]["WINDOW SCHEDULE"]) == 2        # both read ones kept, not confirmed
 
 
 def test_baily_a106_a_symbol_in_the_schedule_column_is_a_table_symbol_and_a_plan_tag_with_a_head_above_is_not():

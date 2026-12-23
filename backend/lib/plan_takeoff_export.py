@@ -152,11 +152,18 @@ def _set_phrase(label: str, sets: int) -> str:
 MINIMUM_CHECK = "at least this many: some tags on this floor could not be read"
 
 
-def _is_minimum(rows: Sequence[Dict[str, Any]]) -> bool:
+OPEN_CHECK = ("at least this many: places on the drawings that may be this tag are waiting for an answer")
+
+
+def _is_open(rows: Sequence[Dict[str, Any]], key: str) -> bool:
+    return any(isinstance(r.get("payload"), dict) and r["payload"].get(key) for r in rows)
+
+
+def _is_minimum(rows: Sequence[Dict[str, Any]], building: bool = False) -> bool:
     """A count that rests on tag symbols read by OCR is a minimum: an unread
     symbol is never counted, so the true number may be higher."""
-    return any(isinstance(r.get("payload"), dict)
-               and r["payload"].get("count_basis") == "tag_symbol_ocr" for r in rows)
+    return _is_open(rows, "open_any" if building else "open") or any(
+        isinstance(r.get("payload"), dict) and r["payload"].get("count_basis") == "tag_symbol_ocr" for r in rows)
 
 
 def _sentence(subject: str, n: int, thing: str, set_phrase: str, minimum: bool = False) -> str:
@@ -477,7 +484,9 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
     if minimum is None:
         minimum = bool(n) and _is_minimum(rows)
     if minimum:
-        mc = MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK)
+        whole = scope == BUILDING
+        mc = (OPEN_CHECK if _is_open(rows, "open_any" if whole else "open")
+              else MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK))
         check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
@@ -577,8 +586,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      _mech_count_note(rows_t) if n else "",
                      _building_typical_note(rows_t), _person_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
-                                    _is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
-                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))),
+                                    _is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
+                 why=why, minimum=(bool(n) and (_is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n))),
                  minimum_check=_mech_minimum_check(fam, tag))
 
 
@@ -722,21 +731,12 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                 rows = by_sheet.get(sheet) or []
                 level = next((str(r.get("sheet_title")) for r in rows if r.get("sheet_title")), sheet)
                 sheets, src = _source(rows[:1], ctx.sources) if rows else (sheet, "")
-                if not any(ln.item == name and ln.tag == shown and ln.level == level
-                           and ln.set_label == label for ln in ctx.refused):
+                if not any(str(r.get("label")) == tag for r in rows) and not any(ln.item == name and ln.tag == shown and ln.level == level
+                             and ln.set_label == label for ln in ctx.refused):
                     typ = _typical_of(rows)
                     ctx.refused.append(Line(DOORS_WINDOWS, name, shown, FLOOR, level, None, "ea",
                                             label, sheets, src, typical_check(typ) if typ else "",
                                             "", detail))
-                # the building total of a tag refused on any floor is not stated
-                for ln in list(ctx.out):
-                    if (ln.trade == DOORS_WINDOWS and ln.item == name and ln.tag == shown
-                            and ln.scope == BUILDING and ln.set_label == label):
-                        ctx.out.remove(ln)
-                        ctx.refused.append(ln._replace(
-                            qty=None, sentence="", minimum=False,
-                            reason=f"{shown} was not counted on every floor ({detail}); "
-                                   "a building total would be short"))
             else:
                 hit = next((i for i, ln in enumerate(ctx.refused)
                             if ln.trade == DOORS_WINDOWS and ln.item == name and ln.tag == shown
