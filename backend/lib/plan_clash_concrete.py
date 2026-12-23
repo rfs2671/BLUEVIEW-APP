@@ -2319,7 +2319,7 @@ def structure_silence(size_in: float, limit: Optional[dict]) -> Optional[str]:
 def floors_text_plain(fl: Sequence[str]) -> str:
     """"floors 1 and 3" / "floors 2 to 7" for floor names like "1", "FLOOR_3", "roof"."""
     from lib.plan_clash import floors_words
-    return floors_words([str(f).replace("FLOOR_", "") for f in fl])
+    return floors_words([s if s.isdigit() else s.lower() for s in (str(f).replace("FLOOR_", "") for f in fl)])
 
 
 def _sheet_plain(sn: Any) -> str:
@@ -2450,6 +2450,8 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                 title = "Doors drawn through solid concrete walls" if len(doors) > 1 else "A door drawn through a solid concrete wall"
                 story = [f"The architect draws {num} {sz} door{'s' if len(doors) > 1 else ''}" + (f" ({', '.join(tags)})" if tags else "") +
                          f" where the structural plan draws solid walls."]
+                if it.get("by_floor"):          # the same wall on several floors: another door on each, and each on its own sheet
+                    story = [f"The structural plan draws solid walls where the architect draws openings: {it['by_floor']}."]
                 story.append(f"The engineer must approve these openings before the walls are poured ({_sheet_plain(note['sheet'])} note {note['note']})."
                              if note else _ASK_BOTH)
                 big = max(max(s_) for s_ in sizes)
@@ -2536,7 +2538,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         views.append(_plain_json({"id": f"plandiff-{track}-{n}", "level": None, "track": track, "a": title, "b": place, "where": place,
                                   "status": status, "kind": V.KIND, "note": " ".join(story + [d_["value"] for d_ in detail]),
                                   "title": title, "place": place, "story": story[:2], "detail": detail, "per_floor": [], "less_certain_floors": [],
-                                  "floors": fl, "floors_text": ft, "crop": _crop_of_picture(pic), "sheets": [it["sheets"]["architectural"]],
+                                  "floors": fl, "floors_text": ft, "crop": _crop_of_picture(pic), "sheets": it.get("sheets_all") or [it["sheets"]["architectural"]],
                                   "label": None, "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": "structure against architect"}))
     for n_, m in enumerate(out.get("minor") or []):
         ft = V._floors_text(m["floors"])

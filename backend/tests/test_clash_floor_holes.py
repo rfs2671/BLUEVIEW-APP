@@ -68,6 +68,9 @@ class Building:
         self.clouds = {f: [] for f in self.floors}
         self.runs = {f: [] for f in self.floors}
         self.sleeve_floors, self.struct_floors = list(floors), list(floors)
+        self.unusable = []                              # sheets that are in the set and gave no row: "s" or "k" + floor
+        self.boxes = {f: [] for f in self.floors}       # closed outlines the architect draws: (x, y, w, h)
+        self.put_off = {}                               # floor -> how far (in) its sleeve plan was put from its true place
         self.redraw = True
         self.opens = []
 
@@ -81,7 +84,11 @@ class Building:
             lv = f"FLOOR_{f}" if f.isdigit() else f.upper()
             a = {"page_id": f"a{f}", "sheet_number": f"A-10{i}.00", "sheet_title": nm}
             s, k = {"page_id": f"s{f}", "sheet_number": f"S-20{i}.00", "sheet_title": nm}, {"page_id": f"k{f}", "sheet_number": None, "sheet_title": f"{nm} SLEEVES"}
-            idx += [dict(a, discipline="A"), dict(s, discipline="S"), dict(k, discipline="P")]
+            idx.append(dict(a, discipline="A"))
+            if f in self.struct_floors or "s" + f in self.unusable:
+                idx.append(dict(s, discipline="S"))
+            if f in self.sleeve_floors or "k" + f in self.unusable:
+                idx.append(dict(k, discipline="P"))
             scales[a["page_id"]] = PPI
             reg = {"max_in": SL_ERR * PPI / 1.5, "usable": True}
             row = lambda el, poly: {"track": "t", "element": el, "level": lv, "polygon_a": pts(poly), "polygon_s": pts(poly, S_OFF), "placement": "placed",
@@ -105,7 +112,7 @@ class Building:
                 q = pts(box(*self.at(f, x, y), w, h), S_OFF)
                 ink.append(cloud(*q[0], *q[2]))
             sheets[s["page_id"]] = lambda ink=ink: Page(ink, [])
-            arch = []
+            arch = [lines(pts(box(*self.at(f, x, y), w, h))) for x, y, w, h in self.boxes[f]]
             for d in self.drawn[f]:
                 x, y = self.at(f, d[1], d[2])
                 if d[0] == "X":
@@ -116,11 +123,11 @@ class Building:
             sheets[a["page_id"]] = lambda arch=arch, words=words: Page(arch, words)
             if f in self.sleeve_floors:
                 for system, x, y, size in self.holes[f]:
-                    X, Y = self.at(f, x, y)
+                    X, Y = self.at(f, x + self.put_off.get(f, 0.0), y)
                     fp = {"type": "rect", "polygon": pts(box(X, Y, *size))} if isinstance(size, tuple) else {"type": "circle", "x": X * PPI, "y": Y * PPI, "r": size * PPI / 2}
                     sl.append({"track": "t", "record_type": "sleeve", "floor": f, "system": system, "printed_size_in": list(size) if isinstance(size, tuple) else size,
                                "footprint_arch": fp, "registration": reg, "sheet": k, "a_sheet": a})
-            seg = [[*(v for p in ((x0, y0), (x1, y1)) for v in (self.at(f, *p)[0] * PPI, self.at(f, *p)[1] * PPI)), None] for x0, y0, x1, y1 in self.runs[f]]
+            seg = [[*(v for p in ((x0, y0), (x1, y1)) for v in (self.at(f, *p)[0] * PPI, self.at(f, *p)[1] * PPI)), (sy or [None])[0]] for x0, y0, x1, y1, *sy in self.runs[f]]
             pl.append({"track": "t", "record_type": "pipe_segments", "level": None, "plumbing_sheet": f"P-30{i}.00", "a_sheet": a, "segments": seg, "curves": []})
 
         def opener(ref):
@@ -208,6 +215,31 @@ def test_ink_the_reader_did_not_take_at_the_place_makes_it_check_on_site():
     assert len(items) == 1 and items[0]["status"] == M.SITE and "Check on site" in items[0]["story"][1]
 
 
+@pytest.mark.parametrize("size", [(30, 60), (14, 60)])
+def test_an_opening_the_structure_partly_covers_is_never_said_to_be_missing(size):
+    """The app read a structural opening over part of the hole. Title and story say so, for a big opening and for the group of smaller ones."""
+    b = house()
+    b.holes["3"].append(("duct openings", 660, 430, size))
+    b.openings["3"].append((680, 390, 50, 60))
+    for f in b.floors:
+        b.drawn[f].append(("SHAFT", 680, 390))
+    items = kind(run(b)[0], "big_openings")
+    assert len(items) == 1 and items[0]["status"] == M.FLAG          # and the ink of the opening it DID read is not "something it could not read"
+    text = items[0]["title"] + " " + " ".join(items[0]["story"])
+    assert "smaller or in another place" in items[0]["title"] and "not on" not in items[0]["title"]
+    assert "none there" not in text and "no opening there" not in text and "could not read" not in text
+
+
+def test_a_group_with_one_partly_covered_opening_counts_the_two_apart():
+    b = house()
+    b.holes["3"] += [("duct openings", 660, 430, (14, 60)), ("duct openings", 150, 180, (14, 40))]
+    b.openings["3"].append((680, 390, 50, 60))
+    for f in b.floors:
+        b.drawn[f].append(("SHAFT", 680, 390))
+    it, = kind(run(b)[0], "big_openings")
+    assert "none at 1 of them" in it["story"][0] and "another place at 1" in it["story"][0] and "or only partly on" in it["title"]
+
+
 def test_an_opening_half_covered_says_only_part_of_it_is_drawn():
     b = house()
     b.holes["3"].append(("duct openings", 660, 430, (30, 30)))
@@ -238,34 +270,66 @@ def test_no_structural_opening_read_anywhere_claims_nothing():
 
 
 def test_which_slab_a_plan_shows_is_read_from_the_set():
-    every = ["1", "2", "3", "roof"]
-    assert H.shown_slab(["2", "3", "roof"], every) == "own"
-    assert H.shown_slab(["1", "2", "3"], every) == "above"
-    assert H.shown_slab(["2", "3"], every) is None
-    assert H.shown_slab([], every) is None
+    assert H.shown_slab(["2", "3", "roof"]) == "own"
+    assert H.shown_slab(["1", "2", "3"]) is None          # no roof plan proves nothing, also when every other floor has one
+    assert H.shown_slab(["2", "3"]) is None
+    assert H.shown_slab([]) is None
 
 
-def test_a_sleeve_plan_of_the_slab_above_is_compared_with_that_slab():
-    """The sleeve plans run from the 1st floor to the floor under the roof: each draws the slab over it. The hole on "floor 2" is in slab 3."""
+def chute(b, floors, x=660, y=430, size=(30, 30), opened=True, system="duct openings"):
+    """An opening on these sleeve plans, on their structural plans too when `opened`, and a shaft on every floor plan."""
+    for f in floors:
+        b.holes[f].append((system, x, y, size))
+        if opened:
+            b.openings[f].append((x, y, size[0] + 4, size[1] + 4))
+    for f in b.floors:
+        b.drawn[f].append(("SHAFT", x, y))
+
+
+@pytest.mark.parametrize("gone", ["no roof sleeve plan", "no roof structural plan", "roof structural plan refused", "roof sleeve plan refused", "neither"])
+def test_a_roof_sheet_that_is_missing_or_unusable_never_turns_the_set_by_one_floor(gone):
+    """Every plan draws its own slab and all of them agree. Whatever happens to the roof sheet, nothing is wrong here."""
+    b = house()
+    chute(b, ["2", "3", "4"])
+    if "sleeve" in gone or gone == "neither":
+        b.sleeve_floors.remove("roof")
+    if "structural" in gone or gone == "neither":
+        b.struct_floors.remove("roof")
+        b.openings["roof"] = []
+    if "refused" in gone:
+        b.unusable.append(("s" if "structural" in gone else "k") + "roof")
+    items, said = run(b)
+    assert items == []
+    assert any("Which slab" in str(r.get("what")) for r in said) == ("refused" not in gone)
+
+
+def test_a_refused_roof_sheet_still_shows_that_the_other_plans_are_of_their_own_slab():
+    """The roof structural plan is in the set and gave no row: a missing opening on floor 3 is found, and so is the stair opening at the bottom."""
+    b = house()
+    chute(b, ["2", "3", "4"])
+    b.openings["3"] = [o for o in b.openings["3"] if o[0] != 660]
+    b.openings["1"].append((400, 180, 160, 78))
+    b.struct_floors.remove("roof")
+    b.openings["roof"] = []
+    b.unusable.append("sroof")
+    items = run(b)[0]
+    assert [i["floors"] for i in kind(items, "big_openings")] == [["3"]] and "S-202" in kind(items, "big_openings")[0]["sheets"]
+    assert [i["title"] for i in kind(items, "openings_without_shaft")] == ["Stair opening in the lowest floor slab"]
+
+
+def test_with_no_roof_plan_an_opening_on_neither_slab_is_still_found():
     b = house()
     b.sleeve_floors = ["1", "2", "3", "4"]
-    for f in b.floors:
-        b.holes[f] = []
     b.holes["2"].append(("duct openings", 660, 430, (30, 30)))
-    b.openings["3"].append((660, 430, 34, 34))
-    b.drawn["2"].append(("SHAFT", 660, 430))
-    b.drawn["3"].append(("SHAFT", 660, 430))
-    assert kind(run(b)[0], "big_openings") == []
-    b.openings["3"].pop()
-    b.openings["2"].append((660, 430, 34, 34))
     got = kind(run(b)[0], "big_openings")
-    assert len(got) == 1 and "S-202" in got[0]["sheets"]
+    assert len(got) == 1 and {"S-201", "S-202"} <= set(got[0]["sheets"])
 
 
 def test_a_set_that_does_not_show_which_slab_lists_an_opening_only_when_it_is_on_neither():
     b = house()
     b.sleeve_floors = ["2", "3"]
     b.holes["2"].append(("duct openings", 660, 430, (30, 30)))
+    b.holes["3"].append(("duct openings", 660, 430, (30, 30)))
     b.openings["3"].append((660, 430, 34, 34))
     b.drawn["2"].append(("SHAFT", 660, 430))
     b.drawn["3"].append(("SHAFT", 660, 430))
@@ -292,6 +356,38 @@ def test_anything_the_architect_draws_there_explains_the_opening(what):
     for f in ("2", "3"):
         b.drawn[f].append((what, 650, 430) if what != "X" else ("X", 650, 430, 60, 40))
     assert kind(run(b)[0], "openings_without_shaft") == []
+
+
+@pytest.mark.parametrize("word", ["STAIR", "ELEVATOR", "MECH", "DUCT", "OPENING"])
+def test_a_word_beside_an_opening_does_not_explain_it(word):
+    """The next shaft's name, 28 in outside the edge: the opening is listed, check on site, and the word is told."""
+    b = house()
+    b.openings["3"].append((660, 430, 60, 60))
+    for f in ("2", "3"):
+        b.drawn[f].append((word, 660 + 30 + 28, 430))
+    items = kind(run(b)[0], "openings_without_shaft")
+    assert len(items) == 1 and items[0]["status"] == M.SITE and f"the word {word} is printed beside it" in items[0]["story"][0]
+
+
+def test_a_word_in_the_same_walled_space_explains_the_opening():
+    """The opening is the well, the name is printed on the landing, and the walls stand round both."""
+    b = house()
+    b.openings["3"].append((660, 430, 60, 60))
+    for f in ("2", "3"):
+        b.boxes[f].append((680, 430, 104, 80))
+        b.drawn[f].append(("STAIR", 712, 430))
+    assert kind(run(b)[0], "openings_without_shaft") == []
+
+
+@pytest.mark.parametrize("name, listed", [("BATHROOM", 1), ("CLOSET", 1), ("CHUTE", 0), (None, 0)])
+def test_the_walls_of_a_room_people_use_are_not_a_shaft(name, listed):
+    b = house()
+    b.openings["3"].append((660, 430, 60, 60))
+    for f in ("2", "3"):
+        b.boxes[f].append((660, 430, 72, 74))
+        if name:
+            b.drawn[f].append((name, 660, 430))
+    assert len(kind(run(b)[0], "openings_without_shaft")) == listed
 
 
 def test_a_stair_opening_in_the_lowest_slab_is_asked_about_and_an_elevator_pit_is_not():
@@ -338,13 +434,13 @@ def test_without_the_plans_openings_are_named_as_not_compared():
 
 # ── 3. floor to floor ────────────────────────────────────────────────────────────────────────────────────────
 
-def moved(dx=20.0, n=4, joined=False):
+def moved(dx=20.0, n=4, joined=False, carries=None):
     b = house()
     for i, f in enumerate(b.floors):
         for k in range(n):
             b.holes[f].append(("sanitary" if k % 2 else "dcw", 620 + (dx if i >= 2 else 0), 420 + 14 * k, 6))
     if joined:
-        b.runs["2"] += [(620, 420 + 14 * k, 620 + dx, 420 + 14 * k) for k in range(n)]
+        b.runs["2"] += [(620, 420 + 14 * k, 620 + dx, 420 + 14 * k, carries or ("sanitary" if k % 2 else "cold water")) for k in range(n)]
     return b
 
 
@@ -363,6 +459,132 @@ def test_a_move_under_the_limit_is_not_listed(dx):
 
 def test_a_drawn_sideways_run_explains_the_move():
     assert run(moved(20.0, joined=True))[0] == []
+
+
+@pytest.mark.parametrize("carries, words", [("gas", "No sideways pipe of their kind"), ("storm", "No sideways pipe of their kind"), (None, "could not read what it carries")])
+def test_a_pipe_of_another_kind_that_passes_by_excuses_no_hole(carries, words):
+    b = moved(48.0, n=3)
+    b.runs["2"].append((560, 434, 760, 434, carries))
+    items = run(b)[0]
+    assert len(items) == 1 and items[0]["title"].startswith("3 pipe holes") and words in items[0]["story"][1]
+
+
+def slide(dx, size=(28, 28), system="duct openings", other=None):
+    """An opening from floor 1 to the roof that stands `dx` further from floor 3 on, on both plans (`other`: its size there)."""
+    b = house()
+    for i, f in enumerate(b.floors):
+        X, sz = (600 + dx, other or size) if i >= 2 else (600, size)
+        b.holes[f].append((system, X, 430, sz))
+        b.openings[f].append((X, 430, sz[0] + 4, sz[1] + 4))
+        b.drawn[f] += [("SHAFT", 600, 430), ("SHAFT", 600 + dx, 430)]
+    return b
+
+
+@pytest.mark.parametrize("system", ["duct openings", "elec. lines"])
+@pytest.mark.parametrize("dx", [7.5, 10, 20, 27, 40, -110])
+def test_a_chute_that_moves_is_listed_however_little_or_far(dx, system):
+    b = slide(dx, system=system)
+    items, said = run(b)
+    assert len(items) == 1 and items[0]["floors"] == ["2", "3"] and items[0]["rank"] == M.STRUCTURE and "28 x 28 in" in items[0]["title"]
+    assert not any("start" in str(r.get("what")) for r in said)
+
+
+def test_a_chute_that_starts_again_far_away_is_the_same_chute():
+    b = slide(-420)
+    items = run(b)[0]
+    assert len(items) == 1 and "35 ft" in items[0]["story"][0]
+
+
+@pytest.mark.parametrize("b", [slide(0), slide(5.5), slide(0, other=(44, 28)), slide(8, other=(44, 28)), slide(0, size=(44, 40), other=(28, 28))])
+def test_an_opening_that_stays_or_only_changes_its_size_has_not_moved(b):
+    items, said = run(b)
+    assert items == [] and not any("start" in str(r.get("what")) for r in said)
+
+
+def test_an_opening_that_starts_or_stops_is_named_and_not_called_a_mistake():
+    b = house()
+    for f in ("3", "4", "roof"):
+        b.holes[f].append(("duct openings", 660, 430, (14, 14)))
+    b.holes["1"].append(("elec. lines", 150, 180, (12, 14)))
+    b.holes["2"].append(("elec. lines", 150, 180, (12, 14)))
+    items, said = run(b)
+    assert items == []
+    line, = [r for r in said if "start or stop" in str(r.get("what"))]
+    assert line["what"].startswith("2 duct and electrical openings") and "floor 3: 1 starts, none under it on floor 2 (14 x 14 in duct opening)" in line["why"]
+    assert "floor 2: 1 stops, none over it on floor 3 (12 x 14 in electrical opening)" in line["why"]
+
+
+def test_an_opening_that_starts_among_moved_holes_is_not_left_to_look_like_one_that_lines_up():
+    """Four pipe holes moved; beside them a duct opening starts and one drain goes straight up. 5 of 6 do not line up."""
+    b = moved(20.0)
+    for i, f in enumerate(b.floors):
+        b.holes[f].append(("sanitary", 650, 440, 4))
+        if i >= 2:
+            b.holes[f].append(("duct openings", 640, 474, (10, 10)))
+    it, = run(b)[0]
+    assert it["title"].startswith("5 pipe holes and openings") and "5 of the 6 holes and openings compared here" in it["story"][0]
+    assert len(it["crop"]["marks"]) == 5
+
+
+def test_a_storm_hole_forgotten_in_the_roof_slab_is_one_item():
+    b = house()
+    for f in b.floors[:-1]:
+        b.holes[f].append(("storm", 660, 430, 6))
+    items, said = run(b)
+    assert len(items) == 1 and items[0]["floors"] == ["4"] and "storm drain hole stops" in items[0]["title"] and items[0]["status"] == M.SITE
+    assert items[0]["crop"]["page_id"] == "a4" and len(items[0]["crop"]["marks"]) == 1
+
+
+def test_a_storm_drain_that_moves_nine_feet_under_the_roof_is_one_place_with_both_ends_in_the_picture():
+    b = house()
+    for f in b.floors:
+        b.holes[f].append(("storm", 660 - (108 if f == "roof" else 0), 430, 6))
+    it, = run(b)[0]
+    assert it["floors"] == ["4", "roof"] and "9 ft" in it["story"][0] and len(it["crop"]["marks"]) == 1 and len(it["crop"]["runs"]) == 1
+
+
+def test_a_storm_hole_on_one_floor_alone_is_one_place():
+    b = house()
+    b.holes["3"].append(("storm", 660, 430, 10))
+    it, = run(b)[0]
+    assert it["floors"] == ["2", "3"] and "no hole of the kind on the sleeve plan of floor 4" in str(it["detail"])
+
+
+def test_a_hole_forgotten_in_the_middle_of_a_riser_is_one_place():
+    for system, size in (("storm", 6), ("duct openings", (28, 28))):
+        b = house()
+        for f in b.floors:
+            if f != "3":
+                b.holes[f].append((system, 660, 430, size))
+                b.openings[f] += [(660, 430, 32, 32)] if system != "storm" else []
+            b.drawn[f].append(("SHAFT", 660, 430))
+        items, said = run(b)
+        assert len(items) == 1 and items[0]["floors"] == ["3", "4"]
+        assert "there again on the sleeve plan of floor 2, and not on floor 3" in str(items[0]["detail"])
+        assert not any("stop" in str(r.get("what")) for r in said)
+
+
+def test_vent_holes_that_stop_are_counted_and_a_drain_that_stops_is_covered_by_the_words_of_the_check():
+    b = house()
+    for f in ("1", "2", "3"):
+        b.holes[f] += [("vent", 660, 430, 6), ("dcw", 700, 480, 4)]
+    items, said = run(b)
+    assert items == []
+    assert any(r["state"] == "not_compared" and r["what"].startswith("1 vent hole") and "floor 3: 1 stops" in r["why"] for r in said)
+    assert any("any other pipe hole that stops is not" in r.get("text", "") for r in said)
+
+
+def test_a_sleeve_plan_that_is_not_proven_to_line_up_flags_nothing_and_is_not_called_compared():
+    """No columns on the sleeve plans, and floor 3's was put 30 in off: its holes only LOOK moved."""
+    b = house()
+    b.redraw = False
+    b.put_off["3"] = 30.0
+    items, said = run(b)
+    items = kind(items, "holes_floor_to_floor")
+    assert items and all(i["status"] == M.SITE and "line-up of the two sleeve plans is not proven" in i["story"][1] for i in items)
+    assert not any(r["kind"] == "holes_floor_to_floor" and r["state"] == "compared" for r in said)
+    assert sum("not proven how the two plans line up" in str(r.get("why")) for r in said) == 4
+    assert not any(r["kind"] == "big_openings" and r["state"] == "compared" for r in said)
 
 
 def test_a_run_that_does_not_reach_the_upper_hole_explains_nothing():
@@ -407,6 +629,66 @@ def test_a_regular_grid_that_fits_one_bay_over_as_well_proves_no_line_up():
     assert H.shift_between(grid, grid) is None
     odd = [("column", (float(x), float(y)), (12.0, 24.0)) for x, y in COLS]
     assert H.shift_between(odd, [(k, (x + 9, y - 5), s) for k, (x, y), s in odd])["dx"] == pytest.approx(9.0)
+
+
+# ── rows that say too little ─────────────────────────────────────────────────────────────────────────────────
+
+def _no_floor(c):
+    c.gated["sleeves"][0]["floor"] = None
+
+
+def _no_y(c):
+    c.gated["sleeves"][0]["footprint_arch"] = {"type": "circle", "x": 100.0, "y": None, "r": 2}
+
+
+def _nan(c):
+    c.gated["sleeves"][0]["footprint_arch"] = {"type": "circle", "x": float("nan"), "y": 5.0, "r": 2}
+
+
+def _bad_member(c):
+    c.gated["structure"][0]["polygon_a"] = [[1.0, None], [2.0, 3.0], [4.0, 5.0]]
+
+
+@pytest.mark.parametrize("spoil, what", [(_no_floor, "1 hole of the sleeve plans"), (_no_y, "1 hole of the sleeve plans"), (_nan, "1 hole of the sleeve plans"),
+                                         (_bad_member, "1 member or opening of the structural plans")])
+def test_one_bad_row_is_left_out_and_counted_and_the_checks_go_on(spoil, what):
+    b = slide(20)
+    c = b.ctx()
+    spoil(c)
+    rows = M.gather(c, modules=[H])
+    items = [r for r in rows if r["record_type"] == "clash_more_item"]
+    assert [i["floors"] for i in items if "28 x 28" in i["title"]] == [["2", "3"]]
+    # the lost hole stood under one of floor 2: that one is not said to be missing for certain
+    assert all(i["status"] == M.SITE and "could not place 1 hole" in i["story"][1] for i in items if i["floors"] == ["1", "2"])
+    assert len(items) == (1 if spoil is _bad_member else 2)
+    said = [r for r in rows if r["record_type"] == "clash_line"]
+    assert {r["kind"] for r in said if r["state"] == "compared"} == {"big_openings", "openings_without_shaft", "holes_floor_to_floor"}
+    assert any(r.get("what") == what for r in said)
+    assert not any("None" in str(r.get(k) or "") for r in said for k in ("what", "text", "why"))
+
+
+def test_a_hole_of_an_unknown_kind_under_another_is_not_called_missing():
+    b = house()
+    for i, f in enumerate(b.floors):
+        b.holes[f].append((None if i == 1 else "sanitary", 660, 430, 6))
+    items, said = run(b)
+    assert items == [] and any(r["state"] == "not_compared" and r["what"].startswith("2 holes from floor to floor") for r in said)
+
+
+def test_a_structural_opening_that_could_not_be_placed_keeps_a_missing_one_from_being_certain():
+    b = house()
+    chute(b, ["2", "3"])
+    c = b.ctx()
+    row = next(r for r in c.gated["structure"] if r["level"] == "FLOOR_3" and r["element"] == "slab_opening" and abs(r["polygon_a"][0][0] / PPI - (643 + 14)) < 2)
+    row["polygon_a"] = [[None, 1.0]] * 4
+    items = [r for r in M.gather(c, modules=[H]) if r["record_type"] == "clash_more_item"]
+    assert len(items) == 1 and items[0]["status"] == M.SITE and "Check on site" in items[0]["story"][1]
+
+
+def test_a_set_that_cannot_be_read_names_all_three_checks(monkeypatch):
+    monkeypatch.setattr(H, "read_floors", lambda *a, **k: 1 / 0)
+    items, said = run(house())
+    assert items == [] and [r["state"] for r in said] == ["not_compared"] * 3 and all("could not be read" in r["why"] for r in said)
 
 
 # ── the words, and every page closed ─────────────────────────────────────────────────────────────────────────
@@ -484,3 +766,61 @@ def test_random_buildings_list_every_planted_fault_and_nothing_else(seed):
         got[tuple(i["floors"])] = got.get(tuple(i["floors"]), 0) + len(i["crop"]["marks"])
     assert got == pairs
     assert all(i["status"] == M.FLAG for i in items)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_random_shafts_and_passing_pipes_list_every_move_and_nothing_else(seed):
+    """Openings that stay, move by any distance, change size, start or stop, a roof sheet that may be missing or refused, and pipes of
+    every kind drawn past them: a move over the limit is listed on its two floors, all else is not, and what starts or stops is counted."""
+    rnd = random.Random(1000 + seed)
+    b = house(rnd.randint(4, 7))
+    top = b.floors
+    lost = rnd.choice(["none", "none", "sroof", "kroof", "s", "k"])
+    spots = [(150, 170), (170, 500), (400, 440), (690, 430), (400, 700), (690, 690), (150, 720)]
+    rnd.shuffle(spots)
+    want, ends = [], 0
+    usable = [f for f in top if not (f == "roof" and lost in ("kroof", "k"))]
+    for x, y in spots[:rnd.randint(2, 7)]:
+        c = rnd.choice(["stay", "move", "grow", "start", "stop", "pipe", "pipe joined", "pipe passed"])
+        i0 = rnd.randrange(2, len(top) - 1)
+        w, h = rnd.randint(24, 40), rnd.randint(24, 40)
+        system = rnd.choice(["duct openings", "elec. lines"])
+        d, a = rnd.choice([rnd.uniform(0, 5), rnd.uniform(8, 60)]) if c in ("stay", "move") else 0.0, rnd.choice([0, math.pi / 2, math.pi])
+        dx, dy = d * math.cos(a), d * math.sin(a)
+        if c.startswith("pipe"):
+            k, k_run = rnd.choice([("sanitary", "sanitary"), ("dcw", "cold water"), ("gas", "gas"), ("storm", "storm")])
+            dx = rnd.uniform(20, 60)
+            for i, f in enumerate(top):
+                b.holes[f].append((k, x + (dx if i >= i0 else 0), y, 4))
+            run_kind = {"pipe": "", "pipe joined": k_run, "pipe passed": rnd.choice([v for v in ("sanitary", "cold water", "gas", "storm", "vent") if v != k_run])}[c]
+            if run_kind:
+                b.runs[top[i0 - 1]].append((x, y + 3, x + dx, y + 3, run_kind))
+            if c != "pipe joined" and top[i0] in usable:
+                want.append((top[i0 - 1], top[i0]))
+            continue
+        for i, f in enumerate(top):
+            if c == "start" and i < i0 or c == "stop" and i >= i0:
+                continue
+            X, Y = (x + dx, y + dy) if i >= i0 else (x, y)
+            size = (w + 12, h + 8) if c == "grow" and i >= i0 else (w, h)
+            b.holes[f].append((system, X, Y, size))
+            b.openings[f].append((X, Y, size[0] + 4, size[1] + 4))
+        for f in top:
+            b.drawn[f] += [("SHAFT", x, y), ("SHAFT", x + dx, y + dy)]
+        if d > 6.5:
+            want += [(top[i0 - 1], top[i0])] if top[i0] in usable else []
+        elif c in ("start", "stop"):
+            ends += top[i0] in usable
+    if lost in ("sroof", "s"):
+        b.struct_floors.remove("roof")
+        b.openings["roof"] = []
+    if lost in ("kroof", "k"):
+        b.sleeve_floors.remove("roof")
+    if len(lost) > 1 and lost != "none":
+        b.unusable.append(lost)
+    items, said = run(b)
+    got = [tuple(i["floors"]) for i in items for _m in i["crop"]["marks"]]
+    assert {i["kind"] for i in items} <= {"holes_floor_to_floor"}
+    counted = sum(int(r["what"].split()[0]) for r in said if "between two floors" in str(r.get("what")))
+    # an opening that stops and one of the same size that starts elsewhere on the next floor cannot be told from one that moved
+    assert sorted(got) == sorted(want) and counted == ends

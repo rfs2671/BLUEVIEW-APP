@@ -1186,6 +1186,44 @@ def place_of(arch: dict, centre: Tuple[float, float], hits: Sequence[dict]) -> s
     return best or PLACE_NONE
 
 
+def _place_on_every_sheet(found: Sequence[dict], top: dict) -> str:
+    """The place of a member that differs on SEVERAL architect's plans. A door tag or a room name of one sheet may be another door or
+    another room on the next (the door tagged FE2 on the roof is not the FE2 of floor 1), so a name is used for all floors only when
+    every sheet has it at this spot; otherwise the place says on which floor it is read."""
+    one = place_of(top["arch"], top["centre"], top["cmp"].get("hits", []))
+    if len({f["sheet"] for f in found}) < 2:
+        return one
+    rooms = [place_of(f["arch"], f["centre"], []) for f in found]
+    names = {re.sub(r" \([\d.,]+ SF\)$", "", r) for r in rooms}
+    if len(names) == 1 and PLACE_NONE not in names:
+        return rooms[0] if len(set(rooms)) == 1 else names.pop()
+    full = [place_of(f["arch"], f["centre"], f["cmp"].get("hits", [])) for f in found]
+    if len(set(full)) == 1 and not any(h["what"] in ("exit door", "door", "opening") for f in found for h in f["cmp"].get("hits", [])) or one == PLACE_NONE:
+        return one
+    return f"{one} on the {_floor_name(sorted(top['floors'], key=_lv_key)[0])}"
+
+
+def _by_floor(found: Sequence[dict]) -> Optional[str]:
+    """"1st floor: 2 doors F2 (A-101); roof: 2 doors FE2 and 2 windows W0 (A-106)" when a core differs on several architect's plans."""
+    if len({f["sheet"] for f in found}) < 2:
+        return None
+    out = []
+    for f in sorted(found, key=lambda f: _lv_key(sorted(f["floors"], key=_lv_key)[0])):
+        n: Dict[Tuple[str, str], int] = defaultdict(int)
+        for x in f["cmp"].get("stretches") or []:
+            if x["side"] == "structural_only":
+                for what in ("door", "window"):
+                    for d in x.get(what + "_labels", []):
+                        n[(what, str(d["tag"] or ""))] += 1
+        if not n:
+            for h in f["cmp"].get("hits") or []:
+                if h["what"] in ("exit door", "door", "opening"):
+                    n[("opening" if h["what"] == "opening" else "door", "" if h["label"] in (None, "door", "opening") else str(h["label"]))] += 1
+        said = " and ".join(f"{k} {what}{'s' if k > 1 else ''}{' ' + tag if tag else ''}" for (what, tag), k in sorted(n.items())) or "walls that differ"
+        out.append(f"{_floors_text(f['floors'])}: {said} ({re.sub(r'[.]00$', '', str(f['sheet']))})")
+    return "; ".join(out)
+
+
 def _where(floors_text: str, place: str) -> str:
     return f"{floors_text} ({place})" if place == PLACE_NONE else f"{floors_text}, {place}"
 
@@ -1308,8 +1346,8 @@ def _core_first(it: dict) -> str:
         wins = [w for x in st for w in x.get("window_labels", [])]
         wt = sorted({w["tag"] for w in wins if w["tag"]})
         wd = f" and {'a window' if len(wins) == 1 else str(len(wins)) + ' windows'}{' (' + ', '.join(wt) + ')' if wt else ''}" if wins else ""
-        s1 = (f"{where}: the architect draws {num} {sz} door{'s' if n > 1 else ''}{tg}{wd} through {walls}. "
-              f"The structural plan draws {'both walls' if n == 2 and not wins else 'them'} solid.")
+        s1 = (f"{where}: the architect draws {num} {sz} door{'s' if n > 1 else ''}{tg}{wd} through {walls}"
+              f"{' (' + it['by_floor'].replace('(', '').replace(')', '') + ')' if it.get('by_floor') else ''}. The structural plan draws {'both walls' if n == 2 and not wins else 'them'} solid.")
     elif [h for h in it.get("hits") or [] if h["what"] in ("exit door", "door", "opening")]:
         dh = [h for h in it["hits"] if h["what"] in ("exit door", "door", "opening")]
         tags = sorted({str(h["label"]) for h in dh if h.get("label") and h["label"] not in ("door", "opening")})
@@ -1326,7 +1364,7 @@ def _core_first(it: dict) -> str:
 
 
 def _core_detail(it: dict) -> List[str]:
-    out = []
+    out = [it["by_floor"]] if it.get("by_floor") else []
     for x in it["stretches"]:
         dl = "; ".join(f"door {d['tag'] or '(no tag)'} {d['size_in'][0]}\"x{d['size_in'][1]}\"" for d in x.get("door_labels", []))
         dl = "; ".join(([dl] if dl else []) + [f"window {d['tag']} {d['size_in'][0]}\"x{d['size_in'][1]}\"" for d in x.get("window_labels", [])])
@@ -1720,8 +1758,8 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
                 if not any(h["what"] == o["what"] and h["label"] == o["label"] for o in hits):
                     hits.append(h)
         hits.sort(key=lambda h: _RANK.get(h["what"], 5))
-        arch = top["arch"]
-        place = place_of(arch, top["centre"], hits)
+        differ = [f for f in bad if f["cmp"]["differences"] != ["same"]]
+        place = _place_on_every_sheet(differ, top)
         sheets = {"architectural": top["sheet"]}
         if top["kind"] == "column":
             m0 = top["member"]
@@ -1748,6 +1786,8 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
                     "polygons": {"structural_a": [w["polygon_a"] for w in core], "structural_s": [w["polygon_s"] for w in core],
                                  "architect_a": c.get("near_polygons"), "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
             item["pictures"] = [_picture(core[0]["a_sheet"], floors, [w["polygon_a"] for w in core], c.get("near_polygons"), [])]
+            item["by_floor"] = _by_floor(differ)
+            item["sheets_all"] = list(dict.fromkeys(f["sheet"] for f in sorted(differ, key=lambda f: _lv_key(sorted(f["floors"], key=_lv_key)[0]))))
             item["sentence"] = _core_first(item)
             item["detail"] = _core_detail(item)
             item["_a_sheet"] = core[0]["a_sheet"]

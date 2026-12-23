@@ -787,6 +787,36 @@ def test_a_printed_size_goes_to_the_gap_it_fits():
     assert "a 36 x 84 door (FE2) and a window (W0)" in it["sentence"]
 
 
+def two_floors(tags=("F2", "FE2"), rooms=(None, None)):
+    """One wall with a gap at the same place on two plans, each with its own door tag, and a room name printed at it (or none)."""
+    y = 300 - 12
+    words = [size_label(200 + 58 * PPI, y, 36, 84, t) for t in tags]
+    rows, pages = roof_set(words=words[1])
+    first = pages["A1"]
+    first.drawings[:] = [d for d in first.drawings if not (d["rect"][1] == 300 and d["rect"][2] - d["rect"][0] > 150 * PPI)] + \
+        [body(200, 300, 40, 12, CONC), body(200 + 76 * PPI, 300, 84, 12, CONC)]
+    first.directed_word_boxes += words[0]
+    for pg, room in zip((first, pages["A6"]), rooms):
+        if room:
+            pg.directed_word_boxes += [(room[0], 275, 330, 305, 338, "ltr"), (room[1] + "SF", 280, 341, 300, 349, "ltr")]
+    return cores(run_pages(rows, pages))
+
+
+def test_a_wall_that_differs_on_two_plans_never_takes_the_door_of_one_plan_as_its_place_on_the_other():
+    it, = two_floors()
+    assert it["floors"] == ["FLOOR_1", "ROOF"]
+    assert "FE2" not in it["place"] or it["place"].endswith("on the roof")
+    assert it["by_floor"] == "1st floor: 1 door F2 (A-101); roof: 1 door FE2 (A-106)" and it["sheets_all"] == ["A-101", "A-106"]
+    from lib import plan_clash_concrete as X
+    v, = X.plan_difference_views({"applicable": True, "items": [it]}, "t")
+    assert it["by_floor"] in v["story"][0] and v["sheets"] == ["A-101", "A-106"] and "ROOF" not in v["title"] + v["place"] + v["floors_text"]
+
+
+def test_a_room_name_both_plans_print_there_is_the_place():
+    it, = two_floors(rooms=(("STAIRS", "67"), ("STAIRS", "53")))
+    assert it["place"] == "by STAIRS"
+
+
 def test_with_no_legend_in_the_set_a_door_that_stands_in_a_concrete_wall_is_still_found(monkeypatch):
     rows, pages = roof_set()
     rows = [r for r in rows if r["level"] == "ROOF"]
