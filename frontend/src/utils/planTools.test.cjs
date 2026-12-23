@@ -676,5 +676,18 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(!/For the office: \$\{plain\(r\.note\)\}/.test(panel) && /CardDetails text=\{plain\(r\.note\)\}/.test(panel), 'the office text is behind More detail');
 }
 
+// a place a pipe goes through is counted on the card; "Based on" reads as sheets
+{
+  const place = { id: 'u1', what: 'x', why: 'y', crosses: true, crop: { page_id: 'p', box: [0, 0, 1, 1] } };
+  const card = (items, places) => M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items, not_checked: places }), set: 'filed', now: NOW });
+  ok(card([], [place]).badge === 'Nothing found yet, 1 place to check on site' && card([], [place]).tone === 'warn', 'never "None found" over a place to check');
+  ok(card([], [place, { ...place, id: 'u2' }]).badge === 'Nothing found yet, 2 places to check on site', 'two places');
+  ok(card([], [{ ...place, crosses: false }]).badge === 'None found', 'an area no pipe goes through is not a place to check');
+  ok(/1 more place to check on site/.test(card([{ id: 'a', track: 'filed', status: 'flag', title: 'A pipe' }], [place]).badge), 'beside the list too');
+  const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;
+  ok(basis === "Structure: S-202 '3RD FLOOR'. Pipes: P-303 'THIRD'", `"Based on" is words, not an object: ${basis}`);
+  ok(M.basisWords('structure against architect') === 'structure against architect' && M.basisWords(null) === '', 'a line stays a line');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

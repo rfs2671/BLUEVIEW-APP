@@ -233,6 +233,7 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
     #: calls a picker's helpers make, listed with the reason they are not themselves a pick
     NOT_PATHS = {
         ("plan_clash", "gate_level"): "reads one title's level for pair_gate, which asks the rule",
+        ("plan_clash", "second_level"): "counts the levels of a plan both gates already held to the rule",
         ("plan_clash_concrete", "floors_of"): "the concrete reader of a title's floors, used by gate (which asks the rule)",
         ("plan_clash_concrete", "check_concrete"): "consumes rows `gate` already held to the rule",
         ("plan_sleeves", "floors_of_title"): "reads the floor a SLEEVE sheet names; the sleeve sheet itself is held to coverage_of in read_sleeve_sheets",

@@ -200,7 +200,7 @@ export function normalizeClash(body) {
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
-      basis: String(i.pair_basis || ''),
+      basis: basisWords(i.pair_basis),
       // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
       floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
       title: typeof i.title === 'string' ? i.title : '',
@@ -242,7 +242,7 @@ export function normalizeClash(body) {
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
-        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null })),
+        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
@@ -1151,6 +1151,14 @@ export function modelCard({ load, model, now, finished }) {
            detail: model.note ? officeText(model.note) : '', canOpen: true };
 }
 
+/** What an item rests on, in words. The server sends the sheets and titles of its pair (or, for an older row, a line). */
+export function basisWords(b) {
+  if (!b) return '';
+  if (typeof b !== 'object') return String(b);
+  const sheets = (v) => (Array.isArray(v) ? v : [v]).filter(Boolean).map(String).join(', ');
+  return [sheets(b.s) ? `Structure: ${sheets(b.s)}` : '', sheets(b.p) ? `Pipes: ${sheets(b.p)}` : ''].filter(Boolean).join('. ');
+}
+
 /** `set`: the chosen drawing set; the count is for that set only. */
 export function problemsCard({ load, clash, set, now, finished }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
@@ -1164,15 +1172,23 @@ export function problemsCard({ load, clash, set, now, finished }) {
   // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
   const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : ''].filter(Boolean).join(', ');
   const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
-  if (mine.length === 0) return { tone: unread ? 'warn' : 'none', badge: beside(unread ? 'Nothing found yet' : 'None found'), note, canOpen: true, count: 0 };
+  // a place where a pipe goes into something the app could not name is counted beside the list, never left to "None found"
+  const spots = unreadFor(clash, set).places.filter((p) => p.crosses).length;
+  const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
+  if (mine.length === 0) {
+    const open = unread || toSee;
+    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
+  }
   if (mine.every((i) => i.title)) {
     // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
     const { withinTolerance, planDifferences } = countClash(mine);
     const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : '',
                    planDifferences ? `${planDifferences} where the plans differ` : ''].filter(Boolean);
-    return { tone: flags > 0 || unread ? 'warn' : 'none', badge: beside(parts.join(', ') || (unread ? '' : 'Nothing to check')), note, canOpen: true, count: flags };
+    if (toSee) parts.push(toSee);
+    return { tone: flags > 0 || unread || toSee ? 'warn' : 'none', badge: beside(parts.join(', ') || (unread ? '' : 'Nothing to check')), note, canOpen: true, count: flags };
   }
-  return { tone: flags > 0 || unread ? 'warn' : 'none', badge: beside(unread && !flags ? '' : toCheckLine(flags)), note, canOpen: true, count: flags };
+  const plain_ = unread && !flags ? '' : (toSee && !flags ? '' : toCheckLine(flags));
+  return { tone: flags > 0 || unread || toSee ? 'warn' : 'none', badge: beside([plain_, toSee].filter(Boolean).join(', ')), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────

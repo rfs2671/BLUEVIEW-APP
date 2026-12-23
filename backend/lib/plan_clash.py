@@ -1326,6 +1326,15 @@ def _index_by_page(pages: Iterable[dict]) -> Dict[str, dict]:
     return {str(p.get("page_id")): p for p in pages or [] if p.get("page_id")}
 
 
+def second_level(d: dict, ok: Sequence[tuple], maj: int, title_of) -> bool:
+    """One architect's plan drawn for two levels ("ROOF AND BULKHEAD") takes two sheets, and the second is one number on:
+    that one step is allowed, when the sheet one below it is paired with the same plan. No other offset is."""
+    if d.get("off") != maj + 1 or len(_K.floors_of(title_of(d["a"])) or ()) < 2:
+        return False
+    page = str((d["a"] or {}).get("page_id"))
+    return any(o.get("off") == maj and str((o["a"] or {}).get("page_id")) == page for _k, o in ok)
+
+
 def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict]) -> Dict[str, Any]:
     """{"structure", "plumbing", "refused", "basis"}: the rows whose pair is shown by printed
     level and title, the not_checked entries for the pairs that are not, and for each kept (track,
@@ -1389,7 +1398,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         offs = {}
         for k, d in ok:
             i, j = _K.plan_number(d["s"].get("sheet_number")), _K.plan_number(d["a"].get("sheet_number"))
-            offs[k] = (i[1] - j[1]) if i and j else None
+            offs[k] = d["off"] = (i[1] - j[1]) if i and j else None
         majority = _majority([v for v in offs.values()])
         for k, d in ok:
             if offs[k] is None:
@@ -1397,7 +1406,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                             "numbered plan sheet: the series offset cannot be read")
             elif majority is None:
                 d["why"] = "the track's S/A pairs state no one series offset"
-            elif offs[k] != majority:
+            elif offs[k] != majority and not second_level(d, ok, majority, title_of):
                 d["why"] = (f"{d['s'].get('sheet_number')} pairs with {d['a'].get('sheet_number')} at "
                             f"{offs[k]:+d} in the series; the track's offset is {majority:+d}")
             d["offset"] = offs[k]
@@ -1457,7 +1466,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         offs = {}
         for k, d in ok:
             i, j = _K.plan_number(d["p_sheet"]), _K.plan_number(d["a"].get("sheet_number"))
-            offs[k] = (i[1] - j[1]) if i and j else None
+            offs[k] = d["off"] = (i[1] - j[1]) if i and j else None
         majority = _majority(list(offs.values()))
         for k, d in ok:
             if offs[k] is None:
@@ -1465,7 +1474,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                             "the series offset cannot be read")
             elif majority is None:
                 d["why"] = "the track's P/A pairs state no one series offset"
-            elif offs[k] != majority:
+            elif offs[k] != majority and not second_level(d, ok, majority, title_of):
                 d["why"] = (f"{d['p_sheet']} pairs with {d['a'].get('sheet_number')} at {offs[k]:+d} in "
                             f"the series; the track's offset is {majority:+d}")
     for k, d in ppairs.items():
@@ -1572,7 +1581,8 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     from lib import plan_clash_floors as F
     res["floors"] = F.floor_statuses(structure=structure, plumbing=plumbing, sleeves=sleeves, sleeve_sheets=sleeve_sheets,
                                      pages=pages, coverage=res.get("coverage") or [], not_checked=res.get("not_checked") or [],
-                                     reads=skips, pair_refusals=pair_refusals, page_tracks=page_tracks)
+                                     reads=skips, pair_refusals=pair_refusals, page_tracks=page_tracks,
+                                     inconsistencies=res.get("inconsistencies") or [])
     return res
 
 
@@ -1941,7 +1951,8 @@ def _unread_view(n: dict) -> Dict[str, Any]:
     name = str(n.get("what")) if n.get("fill_style") else "Concrete the app could not read"
     return {"what": name + (f": {where}" if where else ""),
             "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
-            "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop")}
+            "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop"),
+            "crosses": bool(n.get("crosses"))}
 
 
 def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:

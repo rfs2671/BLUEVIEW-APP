@@ -81,7 +81,9 @@ def summarise(rows: Sequence[dict], never: str) -> Dict[str, Any]:
               if all(g in (r.get("gaps") or []) for r in compared[1:])]
     own = lambda r: [g for g in r.get("gaps") or [] if g not in shared]
     parts = []
-    for head, pick in (("Checked", [r for r in compared if not own(r)]), ("Checked in part", [r for r in compared if own(r)])):
+    sure = [r for r in compared if not r.get("unconfirmed")]
+    for head, pick in (("Checked", [r for r in sure if not own(r)]), ("Checked in part", [r for r in sure if own(r)]),
+                       ("Compared, line-up not independently confirmed", [r for r in compared if r.get("unconfirmed")])):
         if pick:
             parts.append(f"{head}: {C.floors_words([r['floor'] for r in pick])}.")
     missed = [r["floor"] for r in rows if r.get("status") == NOT_CHECKED]
@@ -138,10 +140,21 @@ def _what_was_checked(covs: Sequence[dict], sleeves: int, placed: Sequence[dict]
     return f"{_join(things)} checked against {_join(against)}"
 
 
+def _lands_in_sleeves(inconsistencies: Sequence[dict], track: Any, floor: str) -> bool:
+    """The second proof a pipe drawing and a sleeve drawing give each other: each was lined up on the plan on its own, and
+    the drawn pipes then stand in the sleeves (riser_sleeve_differences: at least half of the floor's, never under three)."""
+    for d in inconsistencies or ():
+        n = d.get("counts") or {}
+        if d.get("difference") == "summary" and d.get("track") == track and str(d.get("floor")) == floor:
+            if n.get("matched", 0) >= 3 and n["matched"] * 2 >= n.get("risers", 0):
+                return True
+    return False
+
+
 def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
                    sleeve_sheets: Sequence[dict], pages: Sequence[dict], coverage: Sequence[dict],
                    not_checked: Sequence[dict], reads: Sequence[dict], pair_refusals: Sequence[dict],
-                   page_tracks: Optional[Dict[str, Any]] = None) -> List[dict]:
+                   page_tracks: Optional[Dict[str, Any]] = None, inconsistencies: Sequence[dict] = ()) -> List[dict]:
     """[{"record_type": "clash_floor", track, floor, level, status, count, reasons, text}], one per (track, floor)."""
     idx = C._index_by_page(pages)
 
@@ -252,13 +265,27 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
         else:
             reasons = list(dict.fromkeys(why_s + extra))
             bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) \
-                + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) + reasons \
+                + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) \
+                + reasons \
                 + [g for g in _gaps(covs, areas, hatched)
                    if not (SHEET_NOT_USED in reasons and g.startswith("Sleeves not checked: no sleeve sheet"))]
             status = PARTIAL if bits else FULL
             done = _what_was_checked(covs, len(placed_sl), placed_p)
             text = " ".join([f"{_words(floor)}: {done}."] + [_sentence(s) for s in bits])
+        # IS THE PIPE OR SLEEVE DRAWING PROVEN TO SIT WHERE IT WAS PUT? The line-up of one sheet on another is a shift
+        # found from shared corners, which two different drawings can share by chance. Without a second proof the floor
+        # is compared, never "checked".
+        sides = []
+        if status != NOT_CHECKED and not _lands_in_sleeves(inconsistencies, track, floor):
+            sides = (["plumbing"] if placed_p else []) + (["sleeve"] if placed_sl else [])
+        if sides:
+            said = (f"the {sides[0]} drawing's line-up on the plan is not independently confirmed" if len(sides) == 1 else
+                    "the line-up of the plumbing and sleeve drawings on the plan is not independently confirmed")
+            done = (done or "").replace("checked against", "compared with")
+            bits = [said] + bits
+            status = PARTIAL
+            text = " ".join([f"{_words(floor)}: {done}."] + [_sentence(s) for s in bits])
         out.append({"record_type": "clash_floor", "emit_version": C.EMIT_VERSION, "track": track, "floor": floor, "level": level,
-                    "status": status, "count": areas, "reasons": reasons, "text": text,
+                    "unconfirmed": bool(sides), "status": status, "count": areas, "reasons": reasons, "text": text,
                     "done": done, "gaps": [_sentence(b)[:-1] for b in bits]})
     return out

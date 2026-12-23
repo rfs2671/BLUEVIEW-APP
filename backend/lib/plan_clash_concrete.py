@@ -294,7 +294,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
                             "sheet: the series offset cannot be read")
             elif maj is None:
                 d["why"] = "the track's S/A pairs state no one series offset"
-            elif d["off"] != maj:
+            elif d["off"] != maj and not C.second_level(d, ok, maj, lambda ref: _title(ref, idx)):
                 d["why"] = (f"{d['s'].get('sheet_number')} pairs with {d['a'].get('sheet_number')} at "
                             f"{d['off']:+d} in the series; the track's offset is {maj:+d}")
     for k, d in spairs.items():
@@ -367,7 +367,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
                             "the series offset cannot be read")
             elif maj is None:
                 d["why"] = "the track's P/A pairs state no one series offset"
-            elif d["off"] != maj:
+            elif d["off"] != maj and not C.second_level(d, ok, maj, lambda ref: _title(ref, idx)):
                 d["why"] = (f"{d['p_sheet']} pairs with {d['a'].get('sheet_number')} at {d['off']:+d} in the "
                             f"series; the track's offset is {maj:+d}")
     for k, d in ppairs.items():
@@ -2157,7 +2157,13 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     detail: List[dict] = []          # behind "More detail"
     detail.append({"label": "Floors", "value": ft[:1].upper() + ft[1:] + "."})
     if g["source"] == "riser":
-        title = f"{pipes_title_words(kinds)} drawn {'inside' if inside else 'right against'} {thing}"
+        # a tag serving several kinds marks several circles and the drawing does not say which is which: with fewer circles
+        # here than kinds, what is at this spot is not all of them
+        some = n_hi < len(kinds)
+        who = pipes_title_words(kinds)
+        if some:
+            who = ("A pipe" if n_hi == 1 else "Pipes") + (", possibly gas," if any("gas" in str(k).lower() for k in kinds) else "")
+        title = f"{who} drawn {'inside' if inside else 'right against'} {thing}"
         count, extra = _pipe_count_words(base)
         have = [m for m in base if (m.get("evidence") or {}).get("sleeves_on_floor", 1) and (m.get("evidence") or {}).get("none_within_match")]
         nosheet = [str(m.get("floor")) for m in base if not (m.get("evidence") or {}).get("sleeves_on_floor", 1)]
@@ -2168,7 +2174,10 @@ def _one_place(cl: List[dict], floors_words) -> dict:
             story = [site_sentence(base)]
             detail.append({"label": "Pipes", "value": count + "."})
         if kinds:
-            detail.append({"label": "Which pipes", "value": f"{_list_words(kinds).capitalize()}. The drawing does not say which circle is which."})
+            detail.append({"label": "Which pipes", "value": (
+                f"The tag here is for {_list_words(kinds)} pipes; the drawing does not say which of these "
+                f"{'this one is' if n_hi == 1 else 'these are'}." if some else
+                f"{_list_words(kinds).capitalize()}. The drawing does not say which circle is which.")})
         if extra:
             detail.append({"label": "Extra circles", "value": extra})
         if inside and have:

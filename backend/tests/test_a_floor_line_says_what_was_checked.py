@@ -23,12 +23,16 @@ GAPS = {"S-202: printed beam and wall marks were not cross-checked on this sheet
         "a line nobody has seen before": "A line nobody has seen before"}
 
 
+# the pipes of floor 3 stand in their sleeves: the line-up is proven (what an unproven one says is pinned elsewhere)
+PROVEN = [{"difference": "summary", "track": "t", "floor": "3", "counts": {"risers": 4, "matched": 4}}]
+
+
 def floor(gaps=(), **counts):
     n = dict({"risers": 4, "sleeves": 9, "columns": 3, "shear_walls": 2, "beams": 1}, **counts)
     cov = {"track": "t", "level": "FLOOR_3", "floor": "3", "counts": n, "checked": [], "not_checked": list(gaps) + UNIVERSAL}
     pipe = {"record_type": "stack", "track": "t", "a_sheet": A3, "footprint_arch": {"x": 1}}
     (row,) = F.floor_statuses(structure=[], plumbing=[pipe], sleeves=[], sleeve_sheets=[], pages=[], coverage=[cov],
-                              not_checked=[], reads=[], pair_refusals=[])
+                              not_checked=[], reads=[], pair_refusals=[], inconsistencies=PROVEN)
     return row
 
 
@@ -160,7 +164,8 @@ def test_a_sleeve_drawing_that_was_not_used_is_said_once():
            "not_checked": ["no sleeve sheet is placed for this floor: sleeves are not checked, and no riser is compared with a sleeve"]}
     pipe = {"record_type": "stack", "track": "t", "a_sheet": {"sheet_title": "ROOF PLAN"}, "footprint_arch": {"x": 1}}
     (row,) = F.floor_statuses(structure=[], plumbing=[pipe], sleeves=[], pages=[], coverage=[cov], not_checked=[], reads=[],
-                              pair_refusals=[], sleeve_sheets=[{"track": "t", "floor": "roof", "status": "refused"}])
+                              pair_refusals=[], sleeve_sheets=[{"track": "t", "floor": "roof", "status": "refused"}],
+                              inconsistencies=[dict(PROVEN[0], floor="roof")])
     assert row["text"] == "Roof: pipes checked against columns. Sleeves not checked: the sleeve drawing for this floor could not be used."
 
 

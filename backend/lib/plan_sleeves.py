@@ -195,6 +195,27 @@ def title_of_page(words_boxes: Sequence[tuple]) -> Optional[str]:
     return best["text"] if best else None
 
 
+def printed_floor_title(words_boxes: Sequence[tuple]) -> Optional[str]:
+    """The sheet's own title naming its floor. A title block often sets it on two lines ("5TH FLOOR" over "SLEEVES"): a
+    sleeve line that names no floor is read with the line directly above it. None when no floor is printed there."""
+    from lib.plan_scale import text_lines
+    lines = text_lines(list(words_boxes))
+    found = set()
+    for L in lines:
+        if not SLEEVE_TITLE.search(L["text"]) or len(L["text"]) > 60:
+            continue
+        if floors_of_title(L["text"]):
+            found.add(L["text"])
+            continue
+        x0, y0, x1, y1 = L["bbox"]
+        for A in lines:
+            ax0, _ay0, ax1, ay1 = A["bbox"]
+            if 0 <= y0 - ay1 <= (y1 - y0) and ax0 < x1 and ax1 > x0 and floors_of_title(f"{A['text']} {L['text']}"):
+                found.add(f"{A['text']} {L['text']}")
+    named = {tuple(floors_of_title(t)) for t in found}
+    return sorted(found)[0] if len(named) == 1 else None
+
+
 def floors_of_title(title: Optional[str]) -> List[str]:
     """The floors a title names: "3RD FLOOR SLEEVES" -> ["3"], "ROOF FLOOR SLEEVES" -> ["roof"],
     "5TH-7TH FLOOR" -> ["5", "6", "7"]."""
@@ -792,9 +813,20 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                                             "not compared (no hole drawn on it says nothing about the part it does not show)"))
                     continue
                 floors = floors_of_title(title)
+                why_not = ""
+                if not floors:
+                    # the index's title names no floor: the sheet's own printed title does, if it agrees with the floor
+                    # the index holds for the page
+                    printed = printed_floor_title(pg.directed_word_boxes)
+                    held = floors_of_title(f"{p.get('floor')} FLOOR") if p.get("floor") else []
+                    if printed and held == floors_of_title(printed):
+                        title, floors = printed, held
+                    elif printed:
+                        why_not = (f" (the sheet prints {printed!r}, the file list holds floor "
+                                   f"{p.get('floor') or 'none'}: they do not agree)")
                 if len(floors) != 1:
                     sheets.append(sheet_row(ref, None, track, None, "refused",
-                                            f"the title {title!r} does not name exactly one floor"))
+                                            f"the title {title!r} does not name exactly one floor" + why_not))
                     continue
                 floor = floors[0]
                 cands = by_floor.get(floor, [])

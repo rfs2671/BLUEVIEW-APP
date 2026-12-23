@@ -1,0 +1,110 @@
+"""WHAT IS NOT PROVEN IS SAID: a sheet's floor, its line-up, the pipes of a group, a two-level plan's second sheet."""
+from datetime import datetime, timezone
+
+from lib import plan_clash as C
+from lib import plan_clash_floors as F
+from lib import plan_sleeves as SL
+from lib import plan_structural_concrete as SC
+from tests.test_a_concrete_frame_is_read_from_its_own_geometry import PPI, FakePage, _d, rect_path
+from tests.test_clash_concrete_rules import A3, PAGES, REG, stack
+from tests.test_plan_sleeves import sheet
+
+I = PPI
+
+
+def _speckle(x0, y0, x1, y1, step=7.0):
+    out, y, r = [], y0 + step / 2, 0
+    while y < y1:
+        x = x0 + step / 2 + (r % 2) * step / 3
+        while x < x1:
+            out += [_d([("l", (x, y), (x + 1.6, y))], width=0.12), _d([("l", (x + 1.6, y), (x + 0.8, y + 1.6))], width=0.12)]
+            x += step
+        y += step
+        r += 1
+    return out
+
+
+def _column(x, y):
+    return [rect_path(x, y, x + 24 * I, y + 24 * I)] + _speckle(x, y, x + 24 * I, y + 24 * I)
+
+
+BASE = _column(100, 100) + _column(300, 100)
+
+
+def _run(drawings, risers):
+    got = SC.read_concrete(FakePage(drawings))
+    ppi = got["evidence"]["ppi"]
+    ref = {"page_id": "s3", "sheet_number": "S-202"}
+    rows = [{"record_type": "structure", "track": "t", "element": e["element"], "tag": None, "level": "FLOOR_3",
+             "polygon_a": e["polygon"], "attrs": e["attrs"], "a_sheet": dict(A3), "s_sheet": ref,
+             "registration": dict(REG, dx=0.0, dy=0.0)} for e in got["elements"]]
+    res = C.check_gated(rows, risers, PAGES, scales={"a3": I, "a5": I})
+    pay = C.route_payload(C.pass_rows(res, project_id="p", company_id=None, now=datetime.now(timezone.utc)))
+    return got, res, pay
+
+# the live title block: the floor over the word, and the file list holding only "SLEEVES"
+BLOCK = [("5TH", 2322, 1387, 2365, 1412, "ltr"), ("FLOOR", 2372, 1387, 2450, 1412, "ltr"),
+         ("SLEEVES", 2335, 1421, 2441, 1446, "ltr")]
+
+
+def _sleeve_pass(held):
+    def open_page(p):
+        pg = sheet()
+        pg.directed_word_boxes = BLOCK
+        return pg
+    pages = [{"page_id": "s4", "sheet_number": None, "sheet_title": "SLEEVES", "floor": held},
+             {"page_id": "a5", "sheet_number": "A-105", "sheet_title": "FIFTH FLOOR PLAN"}]
+    (row,) = SL.read_sleeve_sheets([("t", pages)], open_page)["sheets"]
+    return row
+
+
+def test_a_title_naming_no_floor_takes_the_floor_the_sheet_prints_when_it_agrees():
+    assert SL.printed_floor_title(BLOCK) == "5TH FLOOR SLEEVES"
+    row = _sleeve_pass("5th")
+    assert row["floor"] == "5"                                     # past the title: refused later for this stub's plan scale
+    assert "does not name exactly one floor" not in str(row.get("reason"))
+
+
+def test_a_printed_floor_that_disagrees_with_the_file_list_is_refused_with_the_reason():
+    for held in ("4th", None):
+        row = _sleeve_pass(held)
+        assert row["status"] == "refused" and "does not name exactly one floor" in row["reason"]
+        assert "do not agree" in row["reason"]
+
+
+def test_a_floor_whose_pipe_drawing_has_no_second_proof_is_never_called_checked():
+    _got, _res, pay = _run(BASE, [stack(100 + 12 * PPI, 100 + 12 * PPI, 3.0)])
+    (floor,) = [f for f in pay["floors"] if f["level"] == "FLOOR_3"]
+    assert floor["status"] == "partial"
+    assert "compared with columns" in floor["text"] and "checked against" not in floor["text"]
+    assert "not independently confirmed" in floor["text"]
+    assert "line-up not independently confirmed: " in pay["floor_summary"][0]["line"].lower()
+    assert not pay["floor_summary"][0]["line"].startswith("Checked")
+
+
+def test_pipes_landing_in_their_sleeves_prove_both_line_ups():
+    summary = lambda matched: [{"difference": "summary", "track": "t", "floor": "3", "counts": {"risers": 10, "matched": matched}}]
+    assert F._lands_in_sleeves(summary(6), "t", "3")
+    assert not F._lands_in_sleeves(summary(2), "t", "3") and not F._lands_in_sleeves(summary(6), "t", "4")
+    assert not F._lands_in_sleeves([], "t", "3")
+
+
+def test_one_circle_of_a_five_kind_tag_is_not_called_all_five():
+    row = stack(100 + 12 * PPI, 100 + 12 * PPI, 3.0)
+    row.update(system=None, pipe_systems=[], group_systems=["cold water", "sanitary", "vent", "hot water", "storm"])
+    row.pop("tag_system", None)
+    _got, _res, pay = _run(BASE, [row])
+    (item,) = pay["items"]
+    assert item["title"] == "A pipe drawn inside a concrete column"
+    which = [d["value"] for d in item["detail"] if d["label"] == "Which pipes"]
+    assert which and "does not say which of these this one is" in which[0]
+
+
+def test_the_second_level_of_a_two_level_plan_passes_one_step_and_no_more():
+    two = {"page_id": "a5", "sheet_number": "A-105", "sheet_title": "ROOF AND BULKHEAD PLAN"}
+    title = lambda ref: ref["sheet_title"]
+    first = (1, {"off": 0, "a": two})
+    assert C.second_level({"off": 1, "a": two}, [first], 0, title)
+    assert not C.second_level({"off": 2, "a": two}, [first], 0, title)
+    assert not C.second_level({"off": 1, "a": two}, [], 0, title)                       # nothing one below on this plan
+    assert not C.second_level({"off": 1, "a": dict(A3)}, [(1, {"off": 0, "a": dict(A3)})], 0, title)
