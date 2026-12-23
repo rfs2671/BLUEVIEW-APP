@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
 import { clearAccountQueues } from './accountQueues';
 import Constants from 'expo-constants';
-import { uploadIdFor, uploadDone, uploadTimeoutMs } from './uploadIdentity';
+import { uploadIdFor, uploadDone, uploadTimeoutMs, uploadTimeoutError } from './uploadIdentity';
 import {
   refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
@@ -1023,11 +1023,16 @@ export const dropboxAPI = {
       : { 'Content-Type': 'multipart/form-data' };
     // The same file tried again is the same upload (src/utils/uploadIdentity).
     formData.append('upload_id', uploadIdFor(projectId, file));
-    const response = await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
-      timeout: uploadTimeoutMs(file && file.size),
-      headers,
-      transformRequest: (data) => data,
-    });
+    let response;
+    try {
+      response = await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
+        timeout: uploadTimeoutMs(file && file.size),
+        headers,
+        transformRequest: (data) => data,
+      });
+    } catch (e) {
+      throw uploadTimeoutError(e);
+    }
     uploadDone(projectId, file);
     return response.data;
   },

@@ -25,12 +25,25 @@ export function uploadDone(projectId, file) {
 
 const MINUTE = 60000;
 
+/** The host drops a request still sending its body after 5 minutes (Railway,
+ * "public networking: specs and limits"; a whole request may run 15). We stop
+ * just before that, so the person gets our words and not a dropped line. */
+const LONGEST = 5 * MINUTE - 10000;
+
 /** How long to wait for one file: a slow site connection (64 KB/s) plus the
- * server's own saving, never under the old 120 s, never over 30 minutes (the
- * server takes up to 100 MB). An unknown size gets 15 minutes. */
+ * server's own saving, never under the old 120 s. An unknown size waits the
+ * longest. */
 export function uploadTimeoutMs(size) {
   const bytes = Number(size);
-  if (!Number.isFinite(bytes) || bytes <= 0) return 15 * MINUTE;
+  if (!Number.isFinite(bytes) || bytes <= 0) return LONGEST;
   const ms = MINUTE + Math.ceil(bytes / (64 * 1024)) * 1000;
-  return Math.min(30 * MINUTE, Math.max(2 * MINUTE, ms));
+  return Math.min(LONGEST, Math.max(2 * MINUTE, ms));
+}
+
+/** A wait we gave up on carries words where the screens read the server's. */
+export function uploadTimeoutError(error) {
+  if (error && error.code === 'ECONNABORTED' && !error.response) {
+    error.response = { data: { detail: 'The upload took too long and was stopped. Try again on a faster connection. Trying the same file again will not save it twice.' } };
+  }
+  return error;
 }

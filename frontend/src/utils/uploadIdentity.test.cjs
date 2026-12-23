@@ -20,16 +20,24 @@ ok(M.uploadIdFor('p2', file) !== first && M.uploadIdFor('p1', { ...file, size: 1
 M.uploadDone('p1', file);
 ok(M.uploadIdFor('p1', file) !== first, 'after the server has it, a new upload is a new one');
 
-ok(M.uploadTimeoutMs(1000) === 120000, 'a small file waits at least the old 120 s');
-ok(M.uploadTimeoutMs(100 * 1024 * 1024) === 1660000, '100 MB waits about 28 minutes');
-ok(M.uploadTimeoutMs(10 * 1024 ** 3) === 1800000, 'never over 30 minutes');
-ok(M.uploadTimeoutMs(undefined) === 900000, 'an unknown size waits 15 minutes');
+// Railway drops a request whose body is still uploading after 5 minutes (docs:
+// networking/public-networking/specs-and-limits). We stop first, and say why.
+const RAILWAY_BODY_MS = 5 * 60000;
+ok(M.uploadTimeoutMs(10 * 1024 * 1024) === 220000, '10 MB waits for a slow connection');
+ok(M.uploadTimeoutMs(100 * 1024 * 1024) === 290000 && M.uploadTimeoutMs(10 * 1024 ** 3) === 290000, 'never over 4 min 50 s');
+ok(M.uploadTimeoutMs(undefined) === 290000, 'an unknown size waits as long as the server allows');
+ok([1, 1e6, 1e9, undefined].every((n) => M.uploadTimeoutMs(n) < RAILWAY_BODY_MS), 'always below the host limit');
+const timedOut = M.uploadTimeoutError({ code: 'ECONNABORTED', message: 'timeout of 290000ms exceeded' });
+ok(/took too long/.test(timedOut.response.data.detail) && /will not save it twice/.test(timedOut.response.data.detail), 'a stopped upload says so');
+const other = { response: { data: { detail: 'No' } } };
+ok(M.uploadTimeoutError(other) === other && other.response.data.detail === 'No', 'the server answer is left alone');
 
 const api = read('src/utils/api.js');
 const up = api.slice(api.indexOf('uploadFile: async (projectId, formData, file)'), api.indexOf('deleteFile: async (projectId, fileId)'));
 ok(/formData\.append\('upload_id', uploadIdFor\(projectId, file\)\)/.test(up), 'the request carries the id');
 ok(/timeout: uploadTimeoutMs\(file && file\.size\)/.test(up) && !/timeout: 120000/.test(up), 'the wait is set by the size');
 ok(up.indexOf('uploadDone(projectId, file)') > up.indexOf('await apiClient.post'), 'the id is dropped only after the server answered');
+ok(/throw uploadTimeoutError\(e\)/.test(up), 'the screens are given the words');
 for (const screen of ['app/documents.jsx', 'app/projects/[id]/files.jsx']) {
   ok(/dropboxAPI\.uploadFile\(\w+, [\s\S]{0,40}?, file\)/.test(read(screen)), `${screen} passes the file`);
 }
