@@ -49,7 +49,7 @@ class _Walk(_Chat):
 
     def bot_said(self, body, at):
         self.db.whatsapp_messages.rows.append({
-            "_id": f"b{len(self.db.whatsapp_messages.rows)}", "group_id": CHAT, "is_dm": True,
+            "_id": f"b{len(self.db.whatsapp_messages.rows)}", "group_id": CHAT, "is_dm": True, "dm_accounts": ["u_admin"],
             "sender": "bot", "body": body, "created_at": at})
 
     def asked_about(self):
