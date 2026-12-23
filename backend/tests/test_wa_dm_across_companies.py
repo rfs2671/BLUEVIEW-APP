@@ -264,15 +264,15 @@ class HistoryStaysWithItsCompany(unittest.TestCase):
     def _rows(self, db):
         now = datetime.now(timezone.utc)
         db.whatsapp_messages.rows += [
-            {"group_id": CHAT, "is_dm": True, "sender": "bot", "body": "legacy",
+            {"group_id": CHAT, "is_dm": True, "dm_accounts": ["u_a"], "sender": "bot", "body": "legacy",
              "created_at": now - timedelta(minutes=9)},
-            {"group_id": CHAT, "is_dm": True, "sender": "bot", "body": "acme answer",
+            {"group_id": CHAT, "is_dm": True, "dm_accounts": ["u_a"], "sender": "bot", "body": "acme answer",
              "dm_company": CO_A, "created_at": now - timedelta(minutes=8)},
-            {"group_id": CHAT, "is_dm": True, "sender": "bot", "body": "brick answer",
+            {"group_id": CHAT, "is_dm": True, "dm_accounts": ["u_a"], "sender": "bot", "body": "brick answer",
              "dm_company": CO_B, "created_at": now - timedelta(minutes=7)},
-            {"group_id": CHAT, "is_dm": True, "sender": "bot", "body": "both",
+            {"group_id": CHAT, "is_dm": True, "dm_accounts": ["u_a"], "sender": "bot", "body": "both",
              "dm_company": server.DM_SCOPE_MULTI, "created_at": now - timedelta(minutes=6)},
-            {"group_id": CHAT, "is_dm": True, "sender": "bot", "body": "which company?",
+            {"group_id": CHAT, "is_dm": True, "dm_accounts": ["u_a"], "sender": "bot", "body": "which company?",
              "dm_company": server.DM_SCOPE_NEUTRAL, "created_at": now - timedelta(minutes=5)},
         ]
         return now
