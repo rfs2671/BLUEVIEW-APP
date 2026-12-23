@@ -359,6 +359,14 @@ def printed_wall_heights(records: Iterable[dict]) -> Dict[str, Any]:
 # geometry -> meshes
 # ══════════════════════════════════════════════════════════════════════════
 
+def _facing(p, q, r, n) -> float:
+    """(q - p) x (r - p) . n: above 0 when the triangle p, q, r faces along `n`. Plain arithmetic: numpy on three
+    numbers at a time was most of the time a real model took to build."""
+    ux, uy, uz = q[0] - p[0], q[1] - p[1], q[2] - p[2]
+    vx, vy, vz = r[0] - p[0], r[1] - p[1], r[2] - p[2]
+    return (uy * vz - uz * vy) * n[0] + (uz * vx - ux * vz) * n[1] + (ux * vy - uy * vx) * n[2]
+
+
 class Mesh:
     """Triangles of one element: positions (n,3) float32, normals, indices."""
     __slots__ = ("pos", "nrm", "idx")
@@ -370,9 +378,7 @@ class Mesh:
 
     def quad(self, a, b, c, d, n):
         """A quad whose triangles face along `n` (winding fixed to it)."""
-        u = np.subtract(b, a)
-        v = np.subtract(c, a)
-        if float(np.dot(np.cross(u, v), n)) < 0:
+        if _facing(a, b, c, n) < 0:
             a, b, c, d = d, c, b, a
         k = len(self.pos)
         for p in (a, b, c, d):
@@ -409,8 +415,7 @@ class Mesh:
             for i in range(sides):
                 a, b = c + 1 + i, c + 1 + (i + 1) % sides
                 tri = (c, a, b)
-                p0, p1, p2 = (np.array(self.pos[j]) for j in tri)
-                if float(np.dot(np.cross(p1 - p0, p2 - p0), (0, ny, 0))) < 0:
+                if _facing(self.pos[tri[0]], self.pos[tri[1]], self.pos[tri[2]], (0, ny, 0)) < 0:
                     tri = (c, b, a)
                 self.idx += list(tri)
 
@@ -424,8 +429,7 @@ class Mesh:
                 self.nrm.append((0, ny, 0))
             for i in range(1, n - 1):
                 tri = (k, k + i, k + i + 1)
-                p0, p1, p2 = (np.array(self.pos[j]) for j in tri)
-                if float(np.dot(np.cross(p1 - p0, p2 - p0), (0, ny, 0))) < 0:
+                if _facing(self.pos[tri[0]], self.pos[tri[1]], self.pos[tri[2]], (0, ny, 0)) < 0:
                     tri = (k, k + i + 1, k + i)
                 self.idx += list(tri)
 
@@ -457,11 +461,40 @@ def _signed_volume(m: Mesh) -> float:
 # the GLB file (standard library + numpy)
 # ══════════════════════════════════════════════════════════════════════════
 
+#: A shape is stored in its own box, 0 to 1 a side, on a grid of this many steps: on a 100 ft long part a step is
+#: 0.03 mm, so the most a point moves is half that (test_plan_model3d_small_file measures it on every part).
+SHAPE_GRID = 1 << 20
+#: decimals (feet) of a part's place and size in the file: 0.0002 mm at most
+PLACE_DECIMALS = 6
+#: two parts are one shape when no point of either would move by more than this (feet: 0.03 mm). Two pipes of one kind
+#: differ by the last digits of their arithmetic, never by more
+SAME_SHAPE_FT = 1e-4
+
+
+def shape_of(m: Mesh) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[float], List[float]]:
+    """(positions, normals, indices, place, size): the mesh in its own box, so that place + positions * size is the
+    mesh again. Two walls of any length are then the SAME shape, stored once, each node carrying its place and size
+    (plain glTF translation and scale: every viewer reads it, and positions stay 32-bit floats because the app's own
+    viewer moves them into feet in place, which whole-number positions would not survive). An axis the mesh is flat
+    on keeps size 1: a size of 0 would leave the part without a facing."""
+    pos = np.array(m.pos, dtype=float)
+    lo = np.round(pos.min(0), PLACE_DECIMALS)
+    size = np.round(pos.max(0) - lo, PLACE_DECIMALS)
+    size[size <= 0] = 1.0
+    q = np.round((pos - lo) / size * SHAPE_GRID) / SHAPE_GRID
+    # a viewer divides a normal by the size: multiplied here, so that it comes back the way it was
+    n = np.array(m.nrm, dtype=float) * size
+    n /= np.maximum(np.sqrt((n * n).sum(1, keepdims=True)), 1e-12)
+    n = np.round(n * SHAPE_GRID) / SHAPE_GRID
+    idx = np.array(m.idx, dtype="<u2" if len(m.pos) < 65536 else "<u4")
+    return (q + 0.0).astype("<f4"), (n + 0.0).astype("<f4"), idx, [float(v) for v in lo], [float(v) for v in size]
+
+
 def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
               extras: Dict[str, Any]) -> bytes:
     """glTF 2.0 binary: one node per element (name and extras say what it is),
     grouped under one "LAYER <kind>" node per kind, one material per kind.
-    Units feet; X east, Y up (the printed elevation), Z south."""
+    Units feet; X east, Y up (the printed elevation), Z south. A shape that repeats is stored once (`shape_of`)."""
     # three shared buffer views (positions, normals, indices); every mesh's accessor is an offset into one of them.
     # (One view per accessor tripled the file's JSON: with a node for every wall read, that was most of its size.)
     parts = {34962: bytearray(), 34963: bytearray(), 1: bytearray()}     # positions+normals share one; indices another
@@ -511,18 +544,42 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
     nodes: List[dict] = []
     meshes_j: List[dict] = []
     groups: Dict[str, List[int]] = {}
+    stored: Dict[tuple, int] = {}          # the bytes of an array -> its accessor: an array is in the file once
+    shapes: Dict[tuple, List[tuple]] = {}  # about what a shape looks like -> the stored shapes that look like that
+    mesh_of: Dict[tuple, int] = {}         # (positions, normals, indices, material) -> its mesh
+
+    def once(arr: np.ndarray, *spec) -> int:
+        key = (spec[2], arr.tobytes())
+        if key not in stored:
+            stored[key] = add(arr, *spec)
+        return stored[key]
+
+    def shape_ids(m: Mesh) -> Tuple[Tuple[int, int, int], List[float], List[float]]:
+        """((positions, normals, indices), place, size): a shape already in the file when it IS this one at this size
+        (SAME_SHAPE_FT, and facing the same way), else this one, added."""
+        pos, nrm, idx, place, size = shape_of(m)
+        by = np.array(size)
+        like = shapes.setdefault((idx.tobytes(), np.round(pos * 4096).astype("<i4").tobytes()), [])
+        for p, n, ids in like:
+            if float((np.abs(p - pos) * by).max()) <= SAME_SHAPE_FT:
+                facing = n / by
+                facing /= np.maximum(np.sqrt((facing * facing).sum(1, keepdims=True)), 1e-12)
+                if float((facing * np.array(m.nrm)).sum(1).min()) > 1 - 1e-7:
+                    return ids, place, size
+        ids = (once(pos, 34962, 5126, "VEC3", True), once(nrm, 34962, 5126, "VEC3", False),
+               once(idx, 34963, 5123 if idx.dtype.itemsize == 2 else 5125, "SCALAR", False))
+        like.append((pos, nrm.astype(float), ids))
+        return ids, place, size
+
     for e, m in zip(elements, meshes):
-        pos = np.array(m.pos, dtype="<f4")
-        nrm = np.array(m.nrm, dtype="<f4")
-        small = len(m.pos) < 65536
-        idx = np.array(m.idx, dtype="<u2" if small else "<u4")
-        ap = add(pos, 34962, 5126, "VEC3", True)
-        an = add(nrm, 34962, 5126, "VEC3", False)
-        ai = add(idx, 34963, 5123 if small else 5125, "SCALAR", False)
-        mi = mat_of[mat_key(e)]
-        meshes_j.append({"name": e["name"], "primitives": [{
-            "attributes": {"POSITION": ap, "NORMAL": an}, "indices": ai, "material": mi}]})
-        nodes.append({"name": e["name"], "mesh": len(meshes_j) - 1, "extras": e["extras"]})
+        ids, place, size = shape_ids(m)
+        key = (*ids, mat_of[mat_key(e)])
+        if key not in mesh_of:
+            mesh_of[key] = len(meshes_j)
+            meshes_j.append({"name": f"shape {len(meshes_j) + 1}", "primitives": [{
+                "attributes": {"POSITION": key[0], "NORMAL": key[1]}, "indices": key[2], "material": key[3]}]})
+        nodes.append({"name": e["name"], "mesh": mesh_of[key], "translation": place, "scale": size,
+                      "extras": e["extras"]})
         groups.setdefault(e["extras"]["kind"], []).append(len(nodes) - 1)
     layer_ids = []
     for k in sorted(groups):
@@ -568,9 +625,28 @@ def element_nodes(js: dict) -> List[dict]:
 
 
 def node_bounds(js: dict, node: dict) -> Tuple[np.ndarray, np.ndarray]:
-    """(min, max) of one element node's positions, from its accessor."""
+    """(min, max) of one element node's positions in feet: its shape's box, at the node's own place and size."""
     acc = js["accessors"][js["meshes"][node["mesh"]]["primitives"][0]["attributes"]["POSITION"]]
-    return np.array(acc["min"]), np.array(acc["max"])
+    at, by = np.array(node.get("translation") or [0.0] * 3), np.array(node.get("scale") or [1.0] * 3)
+    return at + np.array(acc["min"]) * by, at + np.array(acc["max"]) * by
+
+
+def node_mesh(js: dict, blob: bytes, node: dict) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(positions in feet, facing of each point, triangles) of one element node, as a viewer reads them: the way the
+    checks compare two files part by part, whatever way each one stores its shapes."""
+    prim = js["meshes"][node["mesh"]]["primitives"][0]
+
+    def read(i: int) -> np.ndarray:
+        a = js["accessors"][i]
+        v = js["bufferViews"][a["bufferView"]]
+        wide = 3 if a["type"] == "VEC3" else 1
+        out = np.frombuffer(blob, {5126: "<f4", 5123: "<u2", 5125: "<u4"}[a["componentType"]], a["count"] * wide,
+                            v.get("byteOffset", 0) + a.get("byteOffset", 0))
+        return out.reshape(-1, 3)
+    at, by = np.array(node.get("translation") or [0.0] * 3), np.array(node.get("scale") or [1.0] * 3)
+    nrm = read(prim["attributes"]["NORMAL"]).astype(float) / by
+    nrm = nrm / np.maximum(np.sqrt((nrm * nrm).sum(1, keepdims=True)), 1e-12)
+    return at + read(prim["attributes"]["POSITION"]).astype(float) * by, nrm, read(prim["indices"])
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -2058,4 +2134,4 @@ def unavailable(error: BaseException, when, *, project_id: str) -> dict:
 
 __all__ = ["COLLECTION", "RECORD_REGISTRATION", "RECORD_DOORS", "door_rows", "floors_problem", "RECORD_UNAVAILABLE", "points_per_foot", "resolve_levels",
            "printed_wall_heights", "read_floor_to_floor", "check_floor_to_floor", "build_track", "build_all", "summary", "registration_rows", "write_glb",
-           "read_glb", "element_nodes", "node_bounds", "level_pages", "unavailable"]
+           "read_glb", "element_nodes", "node_bounds", "node_mesh", "shape_of", "level_pages", "unavailable"]
