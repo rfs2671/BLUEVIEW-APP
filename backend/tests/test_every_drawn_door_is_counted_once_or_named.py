@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
-from door_sheet import MODES, Read, Sheet, schedule  # noqa: E402
+from door_sheet import MODES, PPI, Read, Sheet, schedule  # noqa: E402
 
 D1 = {"D1": "3'-0\"", "D2": "2'-6\""}
 
@@ -166,6 +166,51 @@ def test_a_gate_whose_curve_has_another_centre_is_named(mode, tmp_path):
     n = _others(s)
     got = _read(s, tmp_path)
     assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("tag", [None, "D1"])
+def test_a_door_drawn_in_dashes_is_named_or_counted_by_its_tag(mode, tag, tmp_path):
+    s = Sheet(mode)
+    s.layers["other"] = s.doc.add_ocg("DASHED") if mode else 0
+    s.cell(500, 500)
+    s.walls(36)
+    for x in (0, 1.5):
+        for y in range(1, 36, 7):
+            s.line((x, y), (x, min(y + 5, 36)), "other")
+    for a in range(0, 90, 15):
+        s.arc((0, 0), 36, a, a + 9, "other")
+    s.says(18, 22, None, tag)
+    n = _others(s)
+    got = _read(s, tmp_path, *([schedule(D1)] if tag else []))
+    if tag:
+        # with door tag layers a tag is counted only with a door drawn on the door layer: this one is not, and says so
+        assert got.confirmed + got.at_least == n + (mode != "ncs"), (got.order, got.left)
+        (line,) = [x for x in got.left if x.startswith("D1 (1)")]
+        assert ("not in a sure number" in line) == (mode == "ncs"), line
+    else:
+        assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+def test_two_swings_that_meet_are_no_third_door(tmp_path):
+    """The dashes of two doors' swings, end to end, are followed as one more arc: it is no door and takes no tag."""
+    from lib import plan_door_leaves as dl
+    s = Sheet("doors")
+    s.cell(500, 500)                                        # an entrance and the bath door beside it, both open 45
+    for hinge, end in (((0, 0), 0), ((-5.5, 5.5), 90)):
+        s.leaf(hinge, 45, 36, 1 if end else -1)
+        s.arc(hinge, 36, 45, end)
+    page = s.read(tmp_path)
+    found = dl.openings(page, [], PPI)
+    assert len(found) == 2
+    pts = [tuple(s.at(36 * math.cos(math.radians(a)), 36 * math.sin(math.radians(a)))) for a in (2, 20, 40)] \
+        + [tuple(s.at(-5.5 + 36 * math.cos(math.radians(a)), 5.5 + 36 * math.sin(math.radians(a)))) for a in (50, 70, 88)]
+    x, y, r, _off = dl._circle(pts)
+    one = {"hinge": (x, y), "r": r, "ends": (pts[0], pts[-1]), "sweep": 86.0, "leaf": pts[0], "layer": "DOORS",
+           "pts": pts}
+    page._door_swings = (page.drawings, PPI, [one])
+    assert dl.unread_doors(page, found, PPI) == []
+    assert len(dl.unread_doors(page, [], PPI)) == 1         # with no door read there, the same arc is one
 
 
 def _no_door(s, kind):

@@ -195,7 +195,7 @@ def _named_levels(reason: str) -> List[int]:
 
 #: a door named with its number, the reason, and the sheet it is on (lib.plan_plan_tags)
 _DOOR_LINE = re.compile(
-    r"(?s)(?:\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|the doors? drawn at|the tag says) .*"
+    r"(?s)(?:\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|the doors? drawn at|a door is drawn at|the tag says) .*"
     r"|(?:\d+ doors? (?:has|have)|\d+ drawings? on the door layer (?:has|have)) no tag and (?:is|are) not in this count.*"
     r"|(?:A door symbol at this place may|\d+ door symbols on this sheet may each) hold another door\. .*"
     r"|(?:\S+: at least \d+\. )?\d+ (?:doors? drawn with no tag may be of this type|tags? of this schedule stands? at no door) .*"

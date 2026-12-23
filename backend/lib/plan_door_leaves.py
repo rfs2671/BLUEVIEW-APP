@@ -1027,6 +1027,29 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                 return best[1], best[2], best[3]
         return None
 
+    def dashed(c: Point, end: Point) -> bool:
+        """A leaf in dashes runs from `c` to `end`: short pieces along that line, over half of it and near both ends."""
+        n = math.dist(c, end)
+        ux, uy = (end[0] - c[0]) / n, (end[1] - c[1]) / n
+        way, wide = math.degrees(math.atan2(uy, ux)), 2.5 * ppi
+        slots = {int(((way + a) % 360.0) // 24) for a in (-5.0, 5.0)}
+        cells = {(int((c[0] + ux * t - uy * o) // 4), int((c[1] + uy * t + ux * o) // 4))
+                 for t in range(-4, int(n) + 5, 2) for o in (-wide, -wide / 2, 0.0, wide / 2, wide)}
+        runs: List[Tuple[float, float]] = []
+        for i, j in cells:
+            for slot in slots:
+                for k, e, px, py in grid.get((i, j, slot), ()):
+                    q = pieces[k][1 - e]
+                    a, b = (px - c[0]) * ux + (py - c[1]) * uy, (q[0] - c[0]) * ux + (q[1] - c[1]) * uy
+                    if pieces[k][3] >= 1.5 * ppi and abs((pieces[k][2] - way + 90.0) % 180.0 - 90.0) <= 5.0 \
+                            and all(abs((p[1] - c[1]) * ux - (p[0] - c[0]) * uy) <= wide for p in ((px, py), q)):
+                        runs.append((max(min(a, b), 0.0), min(max(a, b), n)))
+        done = had = 0.0
+        for a, b in sorted(runs):
+            had += max(b - max(a, done), 0.0)
+            done = max(done, b)
+        return bool(runs) and had >= 0.5 * n and min(runs)[0] <= dash + 2 * ppi and done >= n - dash - 2 * ppi
+
     out: List[Dict[str, Any]] = []
     for k0, pc in enumerate(pieces):
         # every quarter circle holds a piece that runs askew: walls, tiles and hatches do not start one
@@ -1070,10 +1093,12 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                 if math.dist(f, end) <= (near + 0.5) * ppi and (drawn_to is None or math.dist(f, end) < drawn_to[0]) \
                         and is_leaf(e, f):
                     drawn_to = (math.dist(f, end), end)
+        if drawn_to is None and QUARTER[0] + 20 <= abs(turn) <= QUARTER[1]:
+            drawn_to = next(((0.0, end) for end in ends if dashed(c, end)), None)
         if not (QUARTER[0] <= abs(turn) <= QUARTER[1] or drawn_to and OPEN_LESS[0] <= abs(turn) <= OPEN_LESS[1]):
             continue
         out.append({"hinge": c, "r": r, "ends": ends, "sweep": abs(turn), "leaf": drawn_to[1] if drawn_to else None,
-                    "layer": pieces[k0][4]})
+                    "layer": pieces[k0][4], "pts": pts})
     for p, q, mid, layer in curves:
         for tip, shut in ((p, q), (q, p)):
             for f, h in lines_at(tip, 2.5 * ppi):
@@ -1086,7 +1111,7 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                 if not OPEN_LESS[0] <= turn <= OPEN_LESS[1] or not beside(f, h, (0.5 * ppi, 3.2 * ppi)) \
                         or not is_leaf(f, h) or any(math.dist(o["hinge"], h) <= 6 * ppi for o in out):
                     continue
-                out.append({"hinge": h, "r": r, "ends": (tip, shut), "sweep": turn, "leaf": tip, "layer": layer})
+                out.append({"hinge": h, "r": r, "ends": (tip, shut), "sweep": turn, "leaf": tip, "layer": layer, "pts": [p, mid, q]})
     return out
 
 
@@ -1122,8 +1147,14 @@ def unread_doors(page, found: Sequence[Dict[str, Any]], ppi: float) -> List[Dict
         return any(_fits(lf, way, ppi) for e in s["ends"]
                    for lf in ({"a": s["hinge"], "b": e, "len": s["r"], "hinge": s["hinge"], "sweep": None},)
                    for way in _doorways(lf, walls, weight))
+    rims = [(h, lf["len"]) for o in found for lf in o["leaves"] for h in (lf["a"], lf["b"])]
+
+    def known(s) -> bool:
+        """All of its ink is the swing of doors that are read (two swings that meet are followed as one)."""
+        near = [(h, r) for h, r in rims if math.dist(h, s["hinge"]) <= s["r"] + r]
+        return all(any(abs(math.dist(h, p) - r) <= 2.5 * ppi for h, r in near) for p in s["pts"])
     for s in kept[2]:
-        if any(_explained(s, o, ppi) for o in found):
+        if any(_explained(s, o, ppi) for o in found) or known(s):
             continue
         if s["leaf"] is None and not in_a_wall(s):      # a car, a basin, a turning space: an arc is no door by itself
             continue

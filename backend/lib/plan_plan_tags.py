@@ -360,10 +360,21 @@ def tags_with_no_door(missed: Sequence[Dict[str, Any]], by_width: bool = False) 
             for text, ts in _by_text(missed)]
 
 
-def tags_of_unread_doors(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The door tags whose door is drawn and could not be read: they are counted by the tag, and the line says so."""
+def tags_of_unread_doors(found: Sequence[Dict[str, Any]],
+                         records: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """The door tags whose door is drawn and could not be read: they are counted by the tag, and the line says so. A
+    tag the layer path (`records`) could give no symbol holds back its mark's number: that is said instead."""
     out = []
-    for text, ts in _by_text([t for o in found if o.get("unread") for t in o["tags"][:1]]):
+    bare = [(r.get("label_text"), r["label_at"]) for r in records if r.get("label_at") and not r.get("symbol_at")]
+    all_ = [t for o in found if o.get("unread") for t in o["tags"][:1]]
+    open_ = [t for t in all_ if any(t["text"] == w and math.hypot(t["x"] - at[0], t["y"] - at[1]) < 3 for w, at in bare)]
+    for text, ts in _by_text(open_):
+        n = len(ts)
+        out.append({"subject": text, "class": "tag_unread_door", "kind_of": "door", "count": n, "counted": False,
+                    "mark": None, "places": [[round(t["x"], 1), round(t["y"], 1)] for t in ts],
+                    "detail": f"{text} ({n}): a door is drawn at {'this mark' if n == 1 else 'each of these marks'} and "
+                              f"could not be read, so {'it is' if n == 1 else 'they are'} not in a sure number."})
+    for text, ts in _by_text([t for t in all_ if not any(t is u for u in open_)]):
         n = len(ts)
         what = "this width" if width_of(text) is not None else "this mark"
         many = "these widths" if width_of(text) is not None else "these marks"
@@ -859,7 +870,7 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     if found is not None:
         if not understood(found):           # the doors known by a swing alone are named on every sheet
             out += [it for it in untagged_items([o for o in unlisted if o.get("unread")])]
-        out += tags_with_no_door(missed, bool(widths)) + tags_of_unread_doors(found) + widths_that_differ(found)
+        out += tags_with_no_door(missed, bool(widths)) + tags_of_unread_doors(found, records) + widths_that_differ(found)
         out += _marked_widths(found, rows)
         out += _symbols_to_check(doors["hold"])
     return with_places(out, page)
