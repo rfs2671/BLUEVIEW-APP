@@ -135,3 +135,116 @@ def test_a_turned_and_rescaled_sheet_is_checked_in_the_architects_frame():
     s = [[(x, y) for x, y in AL.quarter(np.array(p) * 0.75, 270).tolist()] for p in WALLS]
     got = check(elements(s), {"bodies": bodies(WALLS)}, fit(ratio=4 / 3, rotation=90))
     assert got["ok"], got["why"]
+
+
+# ── a small doubt costs certainty, not the floor (ruling 2026-12-23) ──────
+
+def twice_along_x(walls, by):
+    """The A plan draws every wall where it is and `by` inches to the right: an offset the walls cannot tell apart."""
+    return list(walls) + [[[x + by * PPI, y] for x, y in p] for p in walls]
+
+
+def thick(t):
+    return [v(100, 100, 400, t), v(460, 100, 300, t), v(800, 120, 500, t), h(100, 100, 500, t),
+            h(450, 200, 700, t), h(300, 520, 760, t)]
+
+
+def test_a_doubt_within_half_the_thinnest_member_stays_usable_and_says_how_far():
+    got = check(elements(thick(12.0)), {"bodies": bodies(twice_along_x(thick(12.0), 4))}, fit())
+    assert got["ok"], got["why"]
+    assert got["doubt_in"] == pytest.approx(5.0)            # 5 in is within the body tolerance of 4: not ruled out either
+    rg = ST.with_wall_check(dict(fit(), max_in=0.9), got)
+    assert rg["usable"] and rg["max_in"] == pytest.approx(5.9) and rg["doubt_in"] == pytest.approx(5.0)
+    assert "lined up to within about 5 in" in rg["lined_up"]
+
+
+def test_the_same_doubt_on_a_sheet_with_a_thin_member_is_refused():
+    els = elements(thick(12.0)) + elements([rect(200, 200, 203.5, 205.5)], "post")
+    got = check(els, {"bodies": bodies(twice_along_x(thick(12.0), 4))}, fit())
+    assert not got["ok"] and "do not choose" in got["why"]
+
+
+@pytest.mark.parametrize("by", [8, 11, 14])
+def test_a_candidate_further_than_a_few_inches_is_refused(by):
+    got = check(elements(thick(24.0)), {"bodies": bodies(twice_along_x(thick(24.0), by))}, fit())
+    assert not got["ok"], got
+
+
+def test_no_doubt_adds_nothing_to_the_residual():
+    got = check(elements(WALLS), {"bodies": bodies(WALLS)}, fit())
+    rg = ST.with_wall_check(dict(fit(), max_in=0.9), got)
+    assert got["ok"] and not got["doubt_in"] and rg["max_in"] == 0.9 and "lined_up" not in rg
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_another_buildings_walls_are_still_refused(seed):
+    r = np.random.default_rng(seed)
+
+    def building():
+        out = []
+        for _ in range(7):
+            x, y = r.uniform(50, 800), r.uniform(50, 500)
+            n = r.uniform(80, 300)
+            out.append(v(x, y, y + n, 12.0) if r.random() < 0.5 else h(y, x, x + n, 12.0))
+        return out
+
+    got = check(elements(building()), {"bodies": bodies(building())}, fit())
+    assert not got["ok"], got
+
+
+# ── a second witness: the column outlines both drawings share ─────────────
+
+def test_the_columns_settle_what_the_walls_cannot():
+    seen = []
+
+    def witness(registration, shifts):
+        seen.extend(shifts)
+        return [True] * len(shifts)
+
+    sheet = {"bodies": bodies(twice_along_x(thick(6.0), 4)), "witness": witness}
+    got = check(elements(thick(6.0)), {"bodies": sheet["bodies"]}, fit(kinds=("corners",)))
+    assert got["ok"] is False and "do not choose" in got["why"]      # without the witness: 6 in walls bound the doubt at 3
+    got = check(elements(thick(6.0)), sheet, fit(kinds=("corners",)))
+    assert got["ok"], got["why"]
+    assert got["witness"] == "column outlines" and not got["doubt_in"] and [-4.0, 0.0] in seen
+
+
+def test_a_placement_fitted_on_columns_gets_no_column_witness():
+    sheet = {"bodies": bodies(twice_along_x(thick(6.0), 4)), "witness": lambda r, s: [True] * len(s)}
+    got = check(elements(thick(6.0)), sheet, fit(kinds=("columns", "corners")))
+    assert not got["ok"] and not got.get("witness")
+
+
+def test_the_column_outlines_rule_out_a_shift_from_the_right_offset_and_not_back_to_it():
+    from tests.test_sheets_are_laid_over_each_other_at_any_scale import Building, pair
+    from lib import plan_align as AL, plan_sheet as PS
+    A, S, _a, _s = pair(Building(1), sa="1/4", ss="1/4")
+    old = PS.register_offset(A, S)
+    assert old["usable"]
+    assert AL.column_witness(A, S, old, [(0.0, 4.0), (-4.0, 0.0), (8.0, 8.0)]) == [True, True, True]
+    off = dict(old, dy=old["dy"] + 4 * PPI)
+    assert AL.column_witness(A, S, off, [(0.0, -4.0), (0.0, 4.0)]) == [False, False]
+
+
+def test_a_row_says_how_closely_its_sheets_were_lined_up():
+    assert ST.row_note(None, {}) is None
+    assert ST.row_note(None, {"lined_up": "lined up to within about 4 in"}) == "lined up to within about 4 in"
+    assert ST.row_note("structure per filed set S-101", {"lined_up": "lined up to within about 4 in"}) == \
+        "structure per filed set S-101; lined up to within about 4 in"
+
+
+def test_a_stair_is_not_slid_by_one_tread():
+    from tests.test_sheets_are_laid_over_each_other_at_any_scale import Building, pair, _box
+    from lib import plan_align as AL, plan_sheet as PS
+    b = Building(1)
+    treads = []
+    for i in range(8):                                   # a stair: eight 36 x 10 in treads, on both sheets
+        treads += _box(300.0, 60.0 + 10 * i, 336.0, 70.0 + 10 * i)
+    b.columns = []                                       # no columns: the treads are the only column-sized outlines
+    b.walls += treads
+    A, S, _a, _s = pair(b, sa="1/4", ss="1/4")
+    old = PS.register_offset(A, S)
+    assert old["usable"]
+    assert AL.column_witness(A, S, old, [(0.0, 10.0), (0.0, -10.0)]) == [True, True]
+    off = dict(old, dy=old["dy"] + 10 * PPI)             # one tread out: the drawing must not vouch for it
+    assert AL.column_witness(A, S, off, [(0.0, -10.0)]) == [False]      # back to the truth is never ruled out

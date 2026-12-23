@@ -377,3 +377,30 @@ def test_one_scale_pairs_are_moved_exactly_as_before():
     from lib import plan_structural as STR
     reg = {"usable": True, "dx": 12.34, "dy": -5.67}
     assert STR.to_arch([[100.0, 200.0]], reg) == [[87.66, 205.67]]
+
+
+def _own_boxes(seed, b, n=14):
+    """Column-sized outlines of one sheet's own: symbols the other sheet does not draw."""
+    r = np.random.default_rng(seed)
+    out = []
+    for _ in range(n):
+        x, y = float(r.uniform(30, b.W - 60)), float(r.uniform(30, b.D - 60))
+        out += _box(x, y, x + 12.0, y + 24.0)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_symbols_taken_for_columns_do_not_refuse_sheets_whose_corners_stand_on_each_other(seed):
+    # a roof plan: both sheets draw column-sized boxes that are not the same things, over one and the same linework
+    b = Building(seed)
+    b.columns = []
+    for i in range(30):                                # enough shared linework for half the corners to stand
+        x, y = 40.0 + 110.0 * (i % 6) + 7 * i, 40.0 + 90.0 * (i // 6)
+        b.walls += _box(x, y, x + 95.0 + i, y + 6.0)     # wall stubs: too long to be taken for columns
+    A, pa = sheet(b.arch_inches() + _own_boxes(100 + seed, b), PPI["1/4"], name="A-106")
+    S, ps = sheet(list(b.walls) + _own_boxes(200 + seed, b), PPI["1/4"], (150.0, 260.0), name="S-205")
+    old = PS.register_offset(A, S)
+    assert old["usable"] and old["anchor_fraction"] >= 0.5, old
+    got = AL.register_sheets(A, S, census=PS.register_offset)
+    assert got["usable"], got.get("refused")
+    assert true_error_in(got, pa[:16], ps[:16], PPI["1/4"]) <= 1.0

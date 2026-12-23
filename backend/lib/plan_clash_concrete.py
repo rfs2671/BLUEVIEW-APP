@@ -1066,6 +1066,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     nc.append(REDRAW_NOTE)
                 ck.append(f"{cnt['columns']} columns, {cnt['shear_walls']} concrete shear walls and {cnt['beams']} beams "
                           "placed on this plan" + (" (as redrawn on the sleeve sheet)" if using_redraw else ""))
+                # how closely the sheets behind these members were lined up, when that is in doubt
+                ck.extend(sorted({(e.get("registration") or {}).get("lined_up") for e in elements} - {None}))
                 if not cnt["beams"] and not any(e["element"] == "beam" for e in elements):
                     nc.append("no beam is placed on this plan: pipes through beams are not checked")
                 if cnt["beams_below_not_used"]:

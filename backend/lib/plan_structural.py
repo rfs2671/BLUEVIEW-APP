@@ -271,6 +271,12 @@ RIVAL_SHIFTS_IN = tuple(range(4, 15))
 BODY_STEP_IN = 2.0
 #: the least length the placement must hold that a rival does not (a shift loses the walls that run across it)
 MIN_WON_IN = 48.0
+#: A DOUBT COSTS CERTAINTY, NOT THE FLOOR (ruling 2026-12-23). When the walls cannot choose between offsets that all lie
+#: within half the thinnest member compared on the sheet (and never more than MAX_DOUBT_IN), the pair stays usable and the
+#: farthest of them is added to its residual, so a smaller overlap says "check on site". Further apart is refused.
+MAX_DOUBT_IN = 6.0
+#: areas, not members: their width bounds no doubt
+AREA_ELEMENTS = ("joist_bay", "slab_opening")
 WALL_ELEMENTS = ("shear_wall", "bearing_wall", "wall", "braced_frame")
 COLUMN_ELEMENTS = ("column",)
 
@@ -369,7 +375,13 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
     A copy; the shared function's own fields are kept as they were."""
     rg = dict(registration, wall_share_best=wc["wall_share_best"],
               wall_share_second=wc["wall_share_second"], wall_length_pt=wc["wall_length_pt"],
-              wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"))
+              wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"),
+              **({"witness": wc["witness"]} if wc.get("witness") else {}))
+    if wc["ok"] and wc.get("doubt_in"):
+        doubt = wc["doubt_in"]
+        rg.update(doubt_in=doubt, lined_up=f"lined up to within about {math.ceil(doubt - 0.05)} in")
+        if rg.get("max_in") is not None:
+            rg["max_in"] = round(float(rg["max_in"]) + doubt, 3)
     if not wc["ok"]:
         rg["refused"] = "; ".join(x for x in (rg.get("refused"), f"wall check: {wc['why']}") if x)
         rg["usable"] = False
@@ -379,14 +391,15 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
 def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -> dict:
     """THE S-ONLY INDEPENDENT CHECK (operator 2026-10-28, rebuilt 2026-12-23): do the STRUCTURE's walls and columns stand
     in the ARCHITECT's wall and column bodies at this offset, and clearly better than at any rival - the runner-up peak and
-    every shift of 4 to 14 inches?
+    every shift of 4 to 14 inches? Rivals it cannot beat that all lie within the doubt bound pass, with `doubt_in` the
+    farthest of them.
 
     It reads a kind of evidence the placement was not fitted on: the S walls when the fit holds without wall linework,
     the S columns when it holds without columns. With neither left it refuses and says so.
     `arch_sheet["bodies"]` is arch_bodies() (or a function returning it).
-    {"wall_share_best", "wall_share_second", "wall_length_pt", "wall_check_kind", "fit_kinds", "ok", "why"}."""
+    {"wall_share_best", "wall_share_second", "wall_length_pt", "wall_check_kind", "fit_kinds", "doubt_in", "ok", "why"}."""
     out = {"wall_length_pt": 0.0, "wall_share_best": None, "wall_share_second": None, "wall_check_kind": None,
-           "fit_kinds": None, "ok": False, "why": None}
+           "fit_kinds": None, "doubt_in": None, "ok": False, "why": None}
     if registration.get("dx") is None:
         out["why"] = "no registration to check"
         return out
@@ -454,11 +467,30 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     share = (w @ cov[:, 1:]) / w.sum()
     out.update(wall_share_best=round(float(w @ mine / w.sum()), 4), wall_share_second=round(float(share.max()), 4))
     bad = np.nonzero((won < MIN_WON_IN) | (won < AL.MIN_MARGIN * lost))[0]
-    if len(bad):
+    # the thinnest member the clash compares on this sheet, in real inches
+    sizes = [got[3] * k / ppi for got in (_oriented(e["polygon"]) for e in elements
+                                          if e["element"] not in AREA_ELEMENTS) if got is not None]
+    bound = min([MAX_DOUBT_IN] + [t / 2 for t in sizes if t >= 1.0])
+    # A SECOND WITNESS: the column-sized outlines the two drawings share, when the placement was not fitted on columns
+    witness = arch_sheet.get("witness")
+    if len(bad) and witness is not None and "columns" not in fit:
+        ruled = np.asarray(witness(registration, shifts[bad + 1].tolist()), dtype=bool)
+        if ruled.any():
+            bad = bad[~ruled]
+            out["witness"] = "column outlines"
+    far = np.linalg.norm(shifts[1:], axis=1)
+    # the rivals the walls cannot rule out: [x in, y in, ft that stand only at the chosen offset, ft only at the rival]
+    out["unresolved"] = [[round(float(shifts[j + 1][0]), 1), round(float(shifts[j + 1][1]), 1), round(float(won[j]) / 12, 1),
+                          round(float(lost[j]) / 12, 1)] for j in bad.tolist()]
+    if len(bad) and far[bad].max() <= bound + 0.05 and w @ mine >= MIN_WON_IN:
+        out.update(ok=True, doubt_in=round(float(far[bad].max()), 3))
+    elif len(bad):
         j = int(bad[np.argmax(lost[bad] - won[bad])])
         sx, sy = shifts[j + 1]
         out["why"] = (f"the {out['wall_check_kind']} do not choose this offset over one {sx:+.0f}in, {sy:+.0f}in from it "
                       f"({won[j] / 12:.0f} ft stand only here, {lost[j] / 12:.0f} ft only there)")
+    elif w @ mine < MIN_WON_IN:
+        out["why"] = f"almost none of the {out['wall_check_kind']} stands on the architect's at this offset"
     else:
         out["ok"] = True
     return out
@@ -1636,6 +1668,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             # the independent check reads the A plan's wall bodies: the wall reader is slow, so only for a placed pair
             asheet["bodies"] = (arch_bodies(apg, set_legend(), str(a.get("sheet_title") or "")) if rg.get("usable")
                                 else {"why": "the registration was refused, so the walls were not read"})
+            asheet["witness"] = functools.partial(AL.column_witness, asheet, ssheet)
         finally:
             spg.close()
             apg.close()
@@ -1681,7 +1714,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
-                reg_row.update({k: rg[k] for k in ("wall_check_kind", "independently_confirmed") if rg.get(k) is not None})
+                reg_row.update({k: rg[k] for k in ("wall_check_kind", "independently_confirmed", "doubt_in", "lined_up")
+                                if rg.get(k) is not None})
                 if rg.get("proven_by"):
                     reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS})
                 if rg.get("basis"):
@@ -1704,7 +1738,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                              "placement": "placed" if pa is not None else "refused",
                              "refused": None if pa is not None else (rg.get("refused") or "not registered"),
                              "registration": reg_row,
-                             "structure_note": structure_note(s, track, borrowed_from),
+                             "structure_note": row_note(structure_note(s, track, borrowed_from), rg),
                              "attrs": attrs, "evidence": e["evidence"]})
     return {"rows": rows, "summary": summary, "schedule": {f"{k[0]}|{k[1]}": v for k, v in schedule.items()},
             "hold_down_notes": hold_notes}
@@ -1714,6 +1748,12 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
 #: verbatim but for the sheet number): "structure per filed set S-1xx; the
 #: owner's set has no structural sheets"
 OWNER_SET_NOTE = "structure per filed set {sheet}; the owner's set has no structural sheets"
+
+
+def row_note(borrowed: Optional[str], registration: dict) -> Optional[str]:
+    """What a row says about itself: the borrowed-structure label, and how closely its sheets were lined up when that
+    is in doubt. None when there is nothing to say."""
+    return "; ".join(x for x in (borrowed, registration.get("lined_up")) if x) or None
 
 
 def structure_note(s_page: dict, track: Optional[str], borrowed_from: Optional[str]) -> Optional[str]:

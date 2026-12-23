@@ -475,6 +475,34 @@ def match_columns(a: Features, o: Features, t, mask: Optional[list] = None) -> T
     return np.array(res).reshape(-1, 2), np.array(at).reshape(-1, 2)
 
 
+def column_witness(arch: dict, other: dict, registration: dict, shifts_in: Sequence[Sequence[float]]) -> List[bool]:
+    """For each shift (real inches, added to the registration's offset): True when the two drawings themselves rule it
+    out, by the column-sized outlines they share (columns, or a stair's treads). Those outlines must lean to the
+    registration's own offset - more of them stand only there than only at the shifted one - and then either do so
+    decisively (MIN_ONLY of them, MIN_MARGIN times as many), or, when a repeat such as one tread's run leaves them a
+    few apart, the drawn wall lines beat the shift by MIN_MARGIN. Sheets that draw no such outline rule out nothing."""
+    ppi = float(arch.get("pt_per_in") and _lazy(arch["pt_per_in"]) or DEFAULT_PPI)
+    a = _features(arch, ppi, 0)
+    o = _features(other, ppi / float(registration.get("ratio") or 1.0), int(registration.get("rotation") or 0))
+    t = np.array([registration["dx"], registration["dy"]], dtype=float) / ppi
+    mask: list = []
+    match_columns(a, o, t, mask)
+    mine = mask[0]
+    walls_here: Optional[float] = None
+    out = []
+    for shift in shifts_in:
+        there: list = []
+        match_columns(a, o, t + np.asarray(shift, dtype=float), there)
+        here_only, there_only = int((mine & ~there[0]).sum()), int((there[0] & ~mine).sum())
+        ruled = here_only >= MIN_ONLY["columns"] and here_only >= MIN_MARGIN * there_only
+        if not ruled and here_only > there_only:
+            if walls_here is None:
+                walls_here = read_placement(a, o, t)["wall_share"]
+            ruled = walls_here > 0 and walls_here >= MIN_MARGIN * read_placement(a, o, t + np.asarray(shift, dtype=float))["wall_share"]
+        out.append(bool(ruled))
+    return out
+
+
 def runs(ok: np.ndarray, line: np.ndarray, least: int) -> np.ndarray:
     """`ok` kept only where at least `least` samples in a row of one line are ok."""
     if not len(ok):
@@ -922,9 +950,13 @@ def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
 
 
 CONFIRMED, UNCONFIRMED, CONTRADICTED = "confirmed", "not independently confirmed", "contradicted"
+#: the census anchor fraction from which unmatched column-sized outlines no longer contradict it. Measured: 37 pairs of
+#: different buildings the shift-only rule accepted reach 0.153 at most; true pairs of 588 and Baily are 0.67 and up
+COLUMNS_UNHEARD_SHARE = 0.5
 
 
-def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float) -> Tuple[str, str]:
+def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
+            corner_share: Optional[float] = None) -> Tuple[str, str]:
     """(verdict, why) of the evidence on the shift-only census' offset (A display pt), read at its own assumption of one scale.
 
     CONTRADICTED only on positive evidence: the drawings decide another placement; a different placement beats this one on
@@ -942,7 +974,10 @@ def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float) -> Tuple[
     if p0["grid_bad"]:
         return CONTRADICTED, f"{p0['grid_bad']} grid line(s) of the same name do not meet at this offset"
     few = min(len(a.columns), len(o0.columns))
-    if few >= 2 * MIN_COLUMNS and p0["columns"] < MIN_COLUMNS and p0["columns"] < 0.1 * few:
+    # not when most of the smaller sheet's corners stand on the other's here: outlines that then fail to meet are not
+    # both columns (a roof plan's curbs and pads), and are no evidence against the offset
+    if (few >= 2 * MIN_COLUMNS and p0["columns"] < MIN_COLUMNS and p0["columns"] < 0.1 * few
+            and not (corner_share is not None and corner_share >= COLUMNS_UNHEARD_SHARE)):
         return CONTRADICTED, (f"both sheets draw columns ({len(a.columns)} and {len(o0.columns)} column-sized outlines) and "
                               f"{p0['columns']} stand on each other at this offset")
     reads, o_of = placements(arch, other, ppi, ppi)
@@ -1037,7 +1072,8 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
             if old.get("dx") is None:
                 return old
             if arch.get("segs") and other.get("segs"):
-                verdict, why = confirm(arch, other, old["dx"], old["dy"], pa or po or DEFAULT_PPI)
+                verdict, why = confirm(arch, other, old["dx"], old["dy"], pa or po or DEFAULT_PPI,
+                                       old.get("anchor_fraction"))
             else:
                 verdict, why = UNCONFIRMED, "a sheet has no linework to take evidence from"
             old.update(independently_confirmed=verdict == CONFIRMED, confirmation=why)
