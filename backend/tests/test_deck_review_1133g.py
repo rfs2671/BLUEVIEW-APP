@@ -120,7 +120,7 @@ def test_a3_a_note_that_became_unreadable_and_a_revised_typical_plan_are_asked_a
     assert j.applied() == [None] and '10"' in j.screen()[0]["changed"]
 
 
-def test_a4_a_plain_re_index_with_new_ids_asks_nothing():
+def test_a4_a_plain_reindex_with_new_ids_asks_nothing():
     recs = [note("S-202", 2, 8), rec("S-202", "2ND FLOOR FRAMING PLAN", '8" SLAB TYP. SEE SECTION', "S-202"), arch("8.5")]
     j = _yes(recs)
     again = [dict(r, page_id="new-" + r["page_id"], file_id="f2", file_hash="h2", page_number=9, id="x%d" % i)
