@@ -84,8 +84,8 @@ class _Resp:
 
 
 def _queue_like_mongo(jobs):
-    """The fake database has no upsert; the plan index queue and the file summary are
-    written by one."""
+    """The fake database has no upsert; the plan index queue, the file summary and the
+    page rows are written by one."""
     plain = jobs.update_one
 
     async def update_one(flt, update, upsert=False, **kw):
@@ -101,6 +101,7 @@ class Harness:
         self.db = AsyncFakeDB()
         _queue_like_mongo(self.db[server.PLAN_INDEX_JOBS])
         _queue_like_mongo(self.db["plan_file_summaries"])
+        _queue_like_mongo(self.db.document_page_index)
         self.store = Store()
         self.project_id = ObjectId()
         self.pid = str(self.project_id)

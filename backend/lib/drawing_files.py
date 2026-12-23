@@ -82,6 +82,28 @@ def _could_not(why: str, next_step: str, pages: int = 0) -> dict:
     return _state("failed", f"Could not be read: {why}", next_step, pages)
 
 
+#: how often one page of one version of a file is tried. Each try can pay for
+#: model calls.
+MAX_TRIES = 3
+
+
+def current_rows(rows: list) -> list:
+    """The index rows of what each file holds now. Page 1 is written by every
+    reading of new content, so its hash is the file's current one; rows of an
+    older content (a replacement with fewer pages) never count."""
+    now = {str(r.get("file_id")): r.get("file_hash") for r in rows if r.get("page_number") == 1}
+    return [r for r in rows
+            if not now.get(str(r.get("file_id"))) or not r.get("file_hash")
+            or r["file_hash"] == now[str(r.get("file_id"))]]
+
+
+def missing_pages_sentence(files: list) -> Optional[str]:
+    """For the screen and the downloads. `files` is [(name, pages not read)]."""
+    out = [f"{pages_words(n)} of {name} could not be read. "
+           f"{'It is' if n == 1 else 'They are'} not in these numbers." for name, n in files if n]
+    return " ".join(out) or None
+
+
 def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
     """What to do about a failed file, for the person reading it. Only a company
     admin can press Sync, add or delete; Sync does nothing for a file that is no
@@ -95,8 +117,9 @@ def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
         return f"Ask a company admin to {do_it}."
 
     if not rec.get("dropbox_path"):
-        again = ask("delete it and add it again")
-        return {"again": again, "pages": again,
+        # A partly read upload has no retry button, and adding it again is
+        # not advice for the pages that were read.
+        return {"again": ask("delete it and add it again"), "pages": "",
                 "new": ask("add the new copy and delete this one")}
     if rec.get("gone_from_dropbox_at"):
         words = "It is no longer in Dropbox. Put it back there, or " + (
@@ -117,11 +140,12 @@ def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
 
 def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
                admin: Optional[bool] = True, linked: bool = True,
-               unopened: int = 0, unrendered: int = 0) -> dict:
+               unopened: int = 0, unrendered: int = 0, tried_out: int = 0) -> dict:
     """What one file says about itself: reading, read, waiting, not used or
     failed, with the words a person reads and what to do next. `job` is its
     plan_index_jobs row, `pages` how many of its pages are indexed complete,
-    `unopened` how many are not (`unrendered` of those could not be drawn),
+    `unopened` how many are not (`unrendered` of those could not be drawn,
+    `tried_out` of those are not tried again),
     `admin` whether the reader can press Sync and delete."""
     advice = _advice(rec, admin, linked)
     again = advice["again"]
@@ -147,6 +171,8 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
     if status == "failed":
         tail = f"{again} If it fails again, tell the LeveLog office."
         if pages:
+            if not rec.get("dropbox_path"):
+                tail = "Check the other pages in the PDF."
             return _could_not(f"the reading stopped part way, after {pages_words(pages)}", tail, pages)
         if (job or {}).get("error") == "page count is 0":
             return _could_not("it would not open. It may be damaged or locked with a password",
@@ -154,9 +180,13 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
         return _could_not("the reading stopped", tail)
     if unopened:
         what = "opened" if unrendered >= unopened else "read"
-        return _state("partial" if pages else "failed",
-                      f"Read {pages} of {pages_words(pages + unopened)}. "
-                      f"{pages_words(unopened)} could not be {what}.", advice["pages"], pages)
+        check = f"Check {'this page' if unopened == 1 else 'these pages'} in the PDF."
+        next_step = (f"The app tried {MAX_TRIES} times. {check}" if tried_out >= unopened
+                     else advice["pages"] or check)
+        return {**_state("partial" if pages else "failed",
+                         f"Read {pages} of {pages_words(pages + unopened)}. "
+                         f"{pages_words(unopened)} could not be {what}.", next_step, pages),
+                "missing": unopened}
     if pages:
         return _state("read", f"Read, {pages_words(pages)}", "", pages)
     if status == "done":

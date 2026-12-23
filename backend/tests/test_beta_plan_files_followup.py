@@ -5,9 +5,11 @@ files gone from Dropbox, and PDFs only one reader calls damaged.
 Run alone: python -m pytest tests/test_beta_plan_files_followup.py
 """
 import asyncio
+import io
 import os
 import sys
 import time
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -16,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from beta_files_harness import CO, Harness, ObjectId, pdf, server  # noqa: E402
 from test_beta_plan_files_read_state import read_pages, run_pass, states  # noqa: E402
-from test_beta_plan_files_changed import a_read_project, changed  # noqa: E402
+from test_beta_plan_files_changed import a_read_project, changed, workbook_text  # noqa: E402
 
 from lib import drawing_files  # noqa: E402
 
@@ -506,6 +508,195 @@ class OneSummaryAProject(unittest.TestCase):
         with h.patched():
             asyncio.run(both())
         self.assertEqual([d["_id"] for d in coll.docs], [h.pid])
+
+
+class Refused:
+    status_code, headers, text = 400, {}, "bad"
+
+    def json(self):
+        return {}
+
+
+def jpeg():
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (200, 150), "white").save(out, "JPEG")
+    return out.getvalue()
+
+
+class Paid:
+    """The indexer for real, with a model that always refuses. `calls` holds,
+    for each paid call, the tries already counted on the page rows."""
+
+    def __init__(self, h):
+        self.h, self.calls = h, []
+
+    def __enter__(self):
+        h, calls = self.h, self.calls
+
+        class Client:
+            def __init__(c, *a, **k):
+                pass
+
+            async def __aenter__(c):
+                return c
+
+            async def __aexit__(c, *a):
+                return False
+
+            async def post(c, *a, **k):
+                calls.append(max((r.get("read_tries") or 0 for r in h.db.document_page_index.docs), default=0))
+                return Refused()
+
+        async def meter(db, **kw):
+            pass
+        self.patches = [patch.object(server, "QWEN_API_KEY", "k"), patch.object(server, "ServerHttpClient", Client),
+                        patch.object(server, "record_vision_call", meter),
+                        patch.object(server, "_render_pdf_page", lambda *a, **k: jpeg())]
+        for p in self.patches:
+            p.start()
+        return self
+
+    def __exit__(self, *a):
+        for p in reversed(self.patches):
+            p.stop()
+
+    def run(self):
+        """The queued job, run by the worker. The paid calls it made."""
+        before = len(self.calls)
+        job = self.h.db[server.PLAN_INDEX_JOBS].docs[-1]
+        if job["status"] != "queued":
+            return 0
+        job.update(status="running", attempts=1)
+        server._PDF_INDEX_FILE_SEMAPHORE = asyncio.Semaphore(1)
+        server._PLAN_PAGE_PREP_SEMAPHORE = asyncio.Semaphore(1)
+        with self.h.patched():
+            asyncio.run(server._run_plan_index_job(job, "w"))
+        return len(self.calls) - before
+
+
+def linked():
+    h = Harness()
+    h.db.projects.docs[0]["dropbox_folder_path"] = "/Job"
+    h.dropbox = {"/Job/AR.pdf": pdf(2)}
+    return h
+
+
+class APageIsTriedThreeTimes(unittest.TestCase):
+
+    def test_five_presses_of_sync(self):
+        h = linked()
+        with Paid(h) as paid:
+            h.sync()
+            made = [paid.run()]
+            for _ in range(5):
+                sync(h, retry_failed=True)
+                made.append(paid.run())
+            self.assertTrue(all(made[:3]), made)
+            self.assertEqual(made[3:], [0, 0, 0], made)
+            self.assertEqual(paid.calls[0], 1, "counted before the call is paid for")
+            self.assertEqual([r["read_tries"] for r in h.db.document_page_index.docs], [3, 3])
+            got = states(h)["AR.pdf"]
+            self.assertEqual(got["label"], "Read 0 of 2 pages. 2 pages could not be read.")
+            self.assertEqual(got["next_step"], "The app tried 3 times. Check these pages in the PDF.")
+            # A new version of the file starts again.
+            h.dropbox = {"/Job/AR.pdf": pdf(2, width=700)}
+            sync(h, retry_failed=True)
+            self.assertTrue(paid.run())
+            self.assertEqual([r["read_tries"] for r in h.db.document_page_index.docs], [1, 1])
+
+    def test_a_restart_part_way_counts(self):
+        h = linked()
+        h.dropbox = {"/Job/AR.pdf": pdf(1)}
+        h.sync()
+        died = []
+
+        async def dies(*a, **k):
+            died.append(1)
+            raise RuntimeError("the server went down")
+        with Paid(h) as paid, patch.object(server, "_upload_page_jpeg_to_r2", dies):
+            h.db[server.PLAN_INDEX_JOBS].docs.append(
+                {"_id": str(h.rows()[0]["_id"]), "project_id": h.pid, "status": "queued"})
+            for _ in range(5):
+                h.db[server.PLAN_INDEX_JOBS].docs[-1]["status"] = "queued"
+                paid.run()
+        self.assertEqual(len(died), 3)
+
+    def test_a_file_set_aside_is_never_tried_again(self):
+        h = linked()
+        with Paid(h) as paid:
+            h.sync()
+            paid.run()
+            h.db.project_files.docs[0]["drawing_track"] = "ignored"
+            sync(h, retry_failed=True)
+            self.assertEqual(paid.run(), 0)
+            h.db[server.PLAN_INDEX_JOBS].docs[-1]["status"] = "failed"
+            sync(h, retry_failed=True)
+            self.assertEqual(paid.run(), 0)
+
+
+class OnlyTheCurrentContentCounts(unittest.TestCase):
+
+    def test_a_replacement_with_fewer_pages(self):
+        h = linked()
+        h.sync()
+        fid = h.rows()[0]["_id"]
+        read_pages(h, fid, 1, file_hash="new")
+        h.db.document_page_index.docs.append(
+            {"_id": ObjectId(), "project_id": h.pid, "file_id": str(fid), "page_number": 2,
+             "page_complete": False, "file_hash": "old"})
+        build_summary(h)
+        self.assertEqual(states(h)["AR.pdf"]["label"], "Read, 1 page")
+        with keyed():
+            sync(h, retry_failed=True)
+        self.assertEqual(queued(h), {})
+        self.assertEqual(len(h.db.document_page_index.docs), 2, "nothing is deleted")
+
+
+def two_of_three(h, fid):
+    read_pages(h, fid, 1)
+    for n in (2, 3):
+        h.db.document_page_index.docs.append(
+            {"_id": ObjectId(), "project_id": h.pid, "file_id": str(fid), "page_number": n,
+             "page_complete": False, "render_failed": True})
+
+
+class MissingPagesAreSaidAtTheNumbers(unittest.TestCase):
+
+    SENTENCE = "2 pages of ST.pdf could not be read. They are not in these numbers."
+
+    def test_the_screen_and_every_download(self):
+        h = a_read_project()
+        self.assertIsNone(h.send("admin", "GET", "drawing-files-status").json()["missing_pages"])
+        h.upload("ST.pdf", pdf(3))
+        two_of_three(h, h.rows()[-1]["_id"])
+        got = h.send("admin", "GET", "drawing-files-status").json()
+        self.assertEqual(got["missing_pages"], self.SENTENCE)
+        for name in ("takeoff.xlsx", "plan-clash.xlsx"):
+            self.assertIn(self.SENTENCE, workbook_text(h.send("admin", "GET", name).content), name)
+        pages = []
+
+        class HTML:
+            def __init__(self, string):
+                pages.append(string)
+
+            def write_pdf(self):
+                return b"%PDF-1.4"
+        fake = types.ModuleType("weasyprint")
+        fake.HTML = HTML
+        with patch.dict(sys.modules, {"weasyprint": fake}):
+            h.send("admin", "GET", "takeoff.pdf")
+        self.assertIn(self.SENTENCE, pages[0])
+
+    def test_an_uploaded_file_is_not_told_to_be_added_again(self):
+        h = Harness()
+        h.upload("ST.pdf", pdf(3))
+        two_of_three(h, h.rows()[0]["_id"])
+        got = states(h)["ST.pdf"]
+        self.assertEqual(got["next_step"], "Check these pages in the PDF.")
+        h.db[server.PLAN_INDEX_JOBS].docs.append(
+            {"_id": str(h.rows()[0]["_id"]), "project_id": h.pid, "status": "failed"})
+        self.assertNotIn("Delete", states(h)["ST.pdf"]["next_step"])
 
 
 class OnlyOneReaderCallsItDamaged(unittest.TestCase):

@@ -22,7 +22,7 @@ import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
-import { failedLine, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
+import { failedLine, missingLine, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -654,6 +654,7 @@ export default function ProjectPlanToolsScreen() {
   const readyLine = hero.kind === 'ready' ? hero.title : null;
   // Said while the numbers are on the screen: files that are not in them, and a set that changed since.
   const someFailed = failedLine(filesPart.data);
+  const missing = missingLine(filesPart.data);
   const changed = running ? '' : changedSentence(filesPart.data);
   const drawingFiles = (filesPart.data && filesPart.data.files) || [];
   // The date is true either way; the green check is for a reading that gave something usable.
@@ -701,9 +702,10 @@ export default function ProjectPlanToolsScreen() {
                       : <Text style={[styles.jobName, text]}>This job</Text>}
                   <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
                 </View>
-                {readyLine ? <StatusPill tone={someFailed || changed ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
+                {readyLine ? <StatusPill tone={someFailed || missing || changed ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
               </View>
               {someFailed ? <Text style={[styles.body2, text]}>{someFailed}</Text> : null}
+              {missing ? <StatusPill tone="warn">{missing}</StatusPill> : null}
             </GlassCard>
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>

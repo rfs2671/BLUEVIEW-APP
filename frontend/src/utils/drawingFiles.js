@@ -23,6 +23,11 @@ export function failedLine(data) {
     : `${n} files could not be read. They are not in these numbers.`;
 }
 
+/** The pages of partly read files that are not in the numbers, named by the server. */
+export function missingLine(data) {
+  return String((data && data.missing_pages) || '');
+}
+
 /** True when a file needs a person to look: it failed, some of its pages did, or another file is used instead. */
 export function needsLooking(data) {
   return [...filesById(data).values()].some((f) => f.state === 'failed' || f.state === 'partial' || !!f.not_used);

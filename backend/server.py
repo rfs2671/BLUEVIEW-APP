@@ -29569,13 +29569,18 @@ async def _index_job_failed(file_id: Any) -> bool:
 
 
 async def _has_unfinished_pages(file_id: Any) -> bool:
-    """Pages of a file that could not be opened or read, with no reading of it
-    under way."""
+    """Pages of a file that could not be opened or read and still have a try
+    left, with no reading of it under way."""
     job = await db[PLAN_INDEX_JOBS].find_one({"_id": str(file_id)}, {"status": 1})
     if (job or {}).get("status") in PLAN_INDEX_ACTIVE:
         return False
-    return bool(await db.document_page_index.count_documents(
-        {"file_id": str(file_id), "page_complete": False}))
+    rows = await db.document_page_index.find(
+        {"file_id": str(file_id)},
+        {"file_id": 1, "page_number": 1, "file_hash": 1, "page_complete": 1,
+         "read_tries": 1}).to_list(5000)
+    return any(r.get("page_complete") is False
+               and (r.get("read_tries") or 0) < drawing_files.MAX_TRIES
+               for r in drawing_files.current_rows(rows))
 
 
 async def _mark_gone_from_dropbox(project_id: str, listed: set) -> None:
@@ -29655,9 +29660,11 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                             and existing.get("dropbox_content_hash") == content_hash)
                 # Unchanged bytes are still copied again when the copy never
                 # stored, or when the Sync button asks and the reading failed or
-                # left pages unread.
+                # left pages unread. A file set aside is not tried again.
                 if same and (existing.get("r2_key") or not _r2_client) and not (
-                        retry_failed and (await _index_job_failed(existing["_id"])
+                        retry_failed
+                        and str(existing.get("drawing_track") or "") != IGNORED_TRACK
+                        and (await _index_job_failed(existing["_id"])
                                           or await _has_unfinished_pages(existing["_id"]))):
                     # Unchanged — just update last_synced_at
                     await db.project_files.update_one(
@@ -70813,6 +70820,23 @@ async def _index_single_page(
         "page_complete": False,
     }
 
+    # ── THE TRY IS COUNTED BEFORE IT IS PAID FOR ───────────────────────────
+    #
+    # On the row, so that a restart or a crash part way counts too. New
+    # content starts again, and so does a page that had been read.
+    key = {"file_id": file_id, "page_number": page_number}
+    before = await db.document_page_index.find_one(
+        key, {"file_hash": 1, "read_tries": 1, "page_complete": 1}) or {}
+    same_content = before.get("file_hash") == file_hash
+    tries = (before.get("read_tries") or 0
+             if same_content and before.get("page_complete") is False else 0)
+    if tries >= drawing_files.MAX_TRIES:
+        return
+    base_doc["read_tries"] = tries + 1
+    await db.document_page_index.update_one(
+        key, {"$set": {"read_tries": tries + 1} if same_content else dict(base_doc)},
+        upsert=True)
+
     # Spec-sheet detection: must be BOTH long (>5000 chars — a drawing with
     # annotations rarely gets that high) AND paragraph-style (avg non-empty
     # line length ≥40 chars). Architectural drawings have many short labels
@@ -72376,18 +72400,19 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
 
 
 async def _pages_already_indexed(file_id: str, file_hash: str) -> Optional[set]:
-    """Page numbers that need no work. None when the lookup failed — the caller
+    """Page numbers that need no work: read, or out of tries. None when the lookup failed — the caller
     then skips the file, which is what it did before resume existed."""
     try:
         rows = await db.document_page_index.find(
             {"file_id": file_id, "file_hash": file_hash},
-            {"page_number": 1, "index_version": 1, "page_complete": 1},
+            {"page_number": 1, "index_version": 1, "page_complete": 1, "read_tries": 1},
         ).to_list(5000)
     except Exception as e:
         logger.warning(f"resume lookup failed for file {file_id}: {e!r}")
         return None
     return {r.get("page_number") for r in rows
-            if (r.get("index_version") or 0) < PLAN_INDEX_VERSION or r.get("page_complete")}
+            if (r.get("index_version") or 0) < PLAN_INDEX_VERSION or r.get("page_complete")
+            or (r.get("read_tries") or 0) >= drawing_files.MAX_TRIES}
 
 
 def _file_upload_order(fr: dict) -> tuple:
@@ -89692,13 +89717,10 @@ async def _drawing_rows(pid: str) -> List[dict]:
 
 
 #: One document a project, its _id the project id: {pages: {file_id: complete
-#: pages}, unfinished: {file_id: n}, unrendered: {file_id: n}, left_out:
-#: {file_id: sentence}}, worked out when a file finishes indexing, so the status
+#: pages}, unfinished: {file_id: n}, unrendered: {file_id: n}, tried_out:
+#: {file_id: n}, left_out: {file_id: sentence}}, worked out when a file finishes indexing, so the status
 #: route reads it instead of the index rows.
 PLAN_FILE_SUMMARIES = "plan_file_summaries"
-
-#: a page that counts as read; a row from before the field is one
-_PAGE_READ = {"$ne": False}
 
 
 async def _store_drawing_summary(pid: str) -> None:
@@ -89708,24 +89730,29 @@ async def _store_drawing_summary(pid: str) -> None:
         files = await _drawing_rows(pid)
         pages = await db.document_page_index.find(
             {"project_id": pid},
-            {"file_id": 1, "sheet_number": 1, "superseded_by": 1,
-             "page_complete": 1, "render_failed": 1}).to_list(50000)
+            {"file_id": 1, "sheet_number": 1, "superseded_by": 1, "page_number": 1,
+             "file_hash": 1, "page_complete": 1, "render_failed": 1,
+             "read_tries": 1}).to_list(50000)
+        pages = drawing_files.current_rows(pages)
         count: Dict[str, int] = {}
         unfinished: Dict[str, int] = {}
         unrendered: Dict[str, int] = {}
+        tried_out: Dict[str, int] = {}
         for p in pages:
             fid = str(p.get("file_id"))
             if p.get("page_complete") is False:
                 unfinished[fid] = unfinished.get(fid, 0) + 1
                 if p.get("render_failed"):
                     unrendered[fid] = unrendered.get(fid, 0) + 1
+                if (p.get("read_tries") or 0) >= drawing_files.MAX_TRIES:
+                    tried_out[fid] = tried_out.get(fid, 0) + 1
             else:
                 count[fid] = count.get(fid, 0) + 1
         # One upsert: two writers cannot leave two documents.
         await db[PLAN_FILE_SUMMARIES].update_one(
             {"_id": pid},
             {"$set": {"project_id": pid, "pages": count, "unfinished": unfinished,
-                      "unrendered": unrendered,
+                      "unrendered": unrendered, "tried_out": tried_out,
                       "left_out": drawing_files.files_left_out(files, pages)}},
             upsert=True)
     except Exception as e:
@@ -89733,24 +89760,33 @@ async def _store_drawing_summary(pid: str) -> None:
 
 
 async def _page_counts(pid: str, files: List[dict],
-                       summary: Optional[dict] = None) -> Dict[str, Tuple[int, int, int]]:
-    """{file_id: (complete, unfinished, of those not drawn)}: the stored summary,
-    and a count for a file it does not have or had unfinished."""
+                       summary: Optional[dict] = None) -> Dict[str, Tuple[int, int, int, int]]:
+    """{file_id: (complete, unfinished, of those not drawn, of those out of
+    tries)}: the stored summary, and a count for a file it does not have or had
+    unfinished."""
     if summary is None:
         summary = await db[PLAN_FILE_SUMMARIES].find_one({"_id": str(pid)}) or {}
     kept, stuck = summary.get("pages") or {}, summary.get("unfinished") or {}
-    index = db.document_page_index
     out = {}
     for f in files:
         fid = str(f["_id"])
         if kept.get(fid) and not stuck.get(fid):
-            out[fid] = (kept[fid], 0, 0)
+            out[fid] = (kept[fid], 0, 0, 0)
             continue
-        by = {"project_id": str(pid), "file_id": fid}
-        bad = await index.find({**by, "page_complete": False}, {"render_failed": 1}).to_list(5000)
-        out[fid] = (await index.count_documents({**by, "page_complete": _PAGE_READ}), len(bad),
-                    sum(1 for p in bad if p.get("render_failed")))
+        rows = await _current_page_rows(pid, fid)
+        bad = [p for p in rows if p.get("page_complete") is False]
+        out[fid] = (len(rows) - len(bad), len(bad),
+                    sum(1 for p in bad if p.get("render_failed")),
+                    sum(1 for p in bad if (p.get("read_tries") or 0) >= drawing_files.MAX_TRIES))
     return out
+
+
+async def _current_page_rows(pid: str, fid: str) -> List[dict]:
+    """The index rows of what one file holds now."""
+    return drawing_files.current_rows(await db.document_page_index.find(
+        {"project_id": str(pid), "file_id": str(fid)},
+        {"file_id": 1, "page_number": 1, "file_hash": 1, "page_complete": 1,
+         "render_failed": 1, "read_tries": 1}).to_list(5000))
 
 
 async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
@@ -89765,10 +89801,10 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
     linked = bool((project or {}).get("dropbox_folder_path"))
     out = []
     for f in files:
-        read, unopened, unrendered = count.get(str(f["_id"]), (0, 0, 0))
+        read, unopened, unrendered, tried_out = count.get(str(f["_id"]), (0, 0, 0, 0))
         out.append((f, drawing_files.read_state(
             f, jobs.get(str(f["_id"])), read, admin=admin, linked=linked,
-            unopened=unopened, unrendered=unrendered)))
+            unopened=unopened, unrendered=unrendered, tried_out=tried_out)))
     return out
 
 
@@ -89789,13 +89825,10 @@ async def _no_usable_pages(pid: str, *, even_without_files: bool = False) -> Opt
             return None
         if files:
             # A page that could not be drawn is not a page to read.
-            of = {"project_id": str(pid), "file_id": {"$in": [str(f["_id"]) for f in files]}}
-            index = db.document_page_index
-            if await index.count_documents({**of, "page_complete": _PAGE_READ}):
-                return None
-            rest = await index.find({**of, "page_complete": False}, {"render_failed": 1}).to_list(50000)
-            if any(not p.get("render_failed") for p in rest):
-                return None
+            for f in files:
+                if any(p.get("page_complete") is not False or not p.get("render_failed")
+                       for p in await _current_page_rows(pid, str(f["_id"]))):
+                    return None
         return await _nothing_to_read(pid)
     except Exception as e:
         logger.warning("usable pages of %s unreadable: %r", pid, e)
@@ -89813,9 +89846,9 @@ async def _drawing_identities(pid: str) -> Optional[Dict[str, str]]:
 
 async def _readable_pages(pid: str, file_ids) -> Dict[str, int]:
     """Complete pages of each file now, counted: what a reading starts from."""
-    return {fid: await db.document_page_index.count_documents(
-        {"project_id": str(pid), "file_id": fid, "page_complete": _PAGE_READ})
-        for fid in (file_ids or {})}
+    return {fid: sum(1 for p in await _current_page_rows(pid, fid)
+                     if p.get("page_complete") is not False)
+            for fid in (file_ids or {})}
 
 
 async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]],
@@ -89926,14 +89959,25 @@ async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Opti
     return {"sentence": drawing_files.read_later_sentence(later), "on": None} if later else None
 
 
+def _missing_pages(states: List[Tuple[dict, dict]]) -> Optional[str]:
+    return drawing_files.missing_pages_sentence(
+        [(str(f.get("name") or "a file"), s.get("missing") or 0) for f, s in states])
+
+
 async def _drawings_changed_sentence(pid: str) -> Optional[str]:
-    """The one line every download carries when the set changed. Never raises:
-    a download still goes out, and the failure is logged."""
+    """The one line every download carries: pages that are not in the numbers,
+    and whether the set changed. Never raises: a download still goes out, and
+    the failure is logged."""
+    said = []
     try:
-        return ((await _drawings_changed(pid)) or {}).get("sentence")
+        said.append(_missing_pages(await _drawing_states(str(pid))))
+    except Exception as e:
+        logger.warning("could not count the unread pages of %s: %r", pid, e)
+    try:
+        said.append(((await _drawings_changed(pid)) or {}).get("sentence"))
     except Exception as e:
         logger.warning("could not tell whether the drawings of %s changed: %r", pid, e)
-        return None
+    return " ".join(s for s in said if s) or None
 
 
 #: projects whose summary is being worked out now
@@ -89964,6 +90008,7 @@ async def get_drawing_files_status(project_id: str, current_user=Depends(get_pro
     out = [{"file_id": str(f["_id"]), "name": f.get("name"), **s,
             "not_used": left_out.get(str(f["_id"]))} for f, s in states]
     return {"files": out,
+            "missing_pages": _missing_pages(states),
             "failed_count": sum(1 for f in out if f["state"] == "failed"),
             "drawings_changed": await _drawings_changed(pid, summary=summary or {})}
 

@@ -557,12 +557,13 @@ const DRAWING_FILES = {
       not_used: '"Building B.pdf" is not used: "Architectural.pdf" has the same sheet numbers, and "Architectural.pdf" is used instead. If they are two different buildings, keep only this job\'s drawings here.' },
   ],
   failed_count: 1,
+  missing_pages: '2 pages of Building B.pdf could not be read. They are not in these numbers.',
   drawings_changed: { sentence: CHANGED_SENTENCE, on: '2026-12-22T15:00:00+00:00' },
 };
 const DRAWING_LIST = DRAWING_FILES.files.map((f, i) => ({ listed_twice: i === 0, gone_from_dropbox: i === 3, id: f.file_id, name: f.name, path: `/Job/${f.name}`, type: 'file', size: 1048576, modified: '2026-12-20T12:00:00Z', r2_url: 'x', cache_version: 1, source: 'direct_upload' }));
 const CHANGED_MUST_SHOW = {
   '/projects/p1/files?pt=changed': ['Read, 42 pages', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
-  '/projects/p1/plan-tools?pt=changed': [CHANGED_SENTENCE, 'Update from drawings', '1 file could not be read. It is not in these numbers.', 'Could not be read: it is locked with a password', 'Read, 42 pages', '"Building B.pdf" is not used', 'Drawings read on Dec 3'],
+  '/projects/p1/plan-tools?pt=changed': [CHANGED_SENTENCE, 'Update from drawings', '1 file could not be read. It is not in these numbers.', 'Could not be read: it is locked with a password', 'Read, 42 pages', '"Building B.pdf" is not used', 'Drawings read on Dec 3', '2 pages of Building B.pdf could not be read. They are not in these numbers.'],
   '/projects/p1/plan-questions?pt=changed': [CHANGED_SENTENCE, 'Go to Update from drawings'],
 };
 
