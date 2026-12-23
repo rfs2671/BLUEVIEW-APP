@@ -211,6 +211,35 @@ def _with(p: Dict[str, Any], label: str, info: Dict[str, Any], level: Optional[s
     return q
 
 
+def floor_claims(arch: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], taken: Dict[str, int]) -> Dict[int, str]:
+    """ONE FLOOR, ONE PLAN, for every pairing path: {index in `arch`: why that sheet is not read as its floor's plan}. `arch`:
+    (page, classify_sheet reading) of the architectural plans. A sheet that is not the floor's own plan claims nothing; two own
+    plans that name one level are both refused, each naming the other: none is picked, a person says which."""
+    from lib import plan_sheet_kind as K
+    why: Dict[int, str] = {}
+    claim: Dict[str, List[int]] = {}
+    for k, (p, i) in enumerate(arch):
+        other = K.not_the_floor_plan_why(plan_label(p, taken), p.get("sheet_title"))
+        if other:
+            why[k] = other
+            continue
+        for lv in i["levels"]:
+            claim.setdefault(lv, []).append(k)
+
+    def said(j):
+        return f"{arch[j][0].get('sheet_number') or 'unnumbered'} p{arch[j][0].get('page_number')}"
+
+    for k, (p, i) in enumerate(arch):
+        if k in why:
+            continue
+        clash = sorted({lv for lv in i["levels"] if len(claim[lv]) > 1})
+        if clash:
+            others = sorted({said(j) for lv in clash for j in claim[lv] if j != k})
+            why[k] = (f"{plan_label(p, taken)}: level {', '.join(clash)} is claimed by more than one architectural plan "
+                      f"({said(k)} and {', '.join(others)}): which one is the floor plan? None is picked [{i['why']}]")
+    return why
+
+
 # ── generic pairing ────────────────────────────────────────────────────────
 
 def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTURAL,
@@ -244,10 +273,7 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
     arch_only: List[dict] = []
     multi: List[dict] = []
     # one level, one architectural plan
-    claim: Dict[str, List[int]] = {}
-    for k, (_p, i) in enumerate(arch):
-        for lv in i["levels"]:
-            claim.setdefault(lv, []).append(k)
+    claimed = floor_claims(arch, taken)
     for k, (p, i) in enumerate(arch):
         label = plan_label(p, taken)
         if not i["levels"]:
@@ -256,14 +282,8 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
                             f"names no level: it cannot be told from another floor [{i['why']}]",
                             role_a))
             continue
-        clash = sorted({lv for lv in i["levels"] if len(claim[lv]) > 1})
-        if clash:
-            others = sorted({str(arch[j][0].get("sheet_number")) + f" p{arch[j][0].get('page_number')}"
-                             for lv in clash for j in claim[lv] if j != k})
-            refused.append((_with(p, label, i),
-                            f"{label}: level {', '.join(clash)} is claimed by more than one "
-                            f"architectural plan ({', '.join(others)}): ambiguous, none is picked "
-                            f"[{i['why']}]", role_a))
+        if k in claimed:
+            refused.append((_with(p, label, i), claimed[k], role_a))
             continue
         q = _with(p, label, i, level=i["levels"][0] if len(i["levels"]) == 1 else None)
         (multi if len(i["levels"]) > 1 else arch_only).append(q)

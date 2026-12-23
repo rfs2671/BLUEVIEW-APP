@@ -199,6 +199,11 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     alone: List[dict] = []
     several: List[dict] = []
     from lib import plan_sheet_roles as _sr
+    # THE SAME CLAIM CHECK AS A SET NUMBERED ANOTHER WAY: a second sheet of a floor is never read beside the floor's plan
+    a_plans = [(p, i) for (disc, _seq), pp in sorted(by_key.items()) if disc == "A" for p in pp
+               for i in [_sr.classify_sheet(p)] if i["levels"]]
+    claimed = _sr.floor_claims(a_plans, {})
+    not_read = {id(p): claimed[k] for k, (p, _i) in enumerate(a_plans) if k in claimed}
     for seq in sorted({k[1] for k in by_key}):
         a, m = by_key.get(("A", seq), []), by_key.get(("M", seq), [])
         for disc, pp in (("A", a), ("M", m)):
@@ -208,6 +213,9 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                                        "ambiguous, not paired", role[disc]))
         if len(a) > 1 or len(m) > 1:
             continue
+        if a and id(a[0]) in not_read:
+            refused.append((a[0], not_read[id(a[0])], ROLE_ARCHITECTURAL))
+            a = []
         if a and m:
             pairs.append((a[0], m[0]))
         elif a:

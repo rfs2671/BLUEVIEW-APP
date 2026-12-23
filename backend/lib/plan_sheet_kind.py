@@ -197,6 +197,35 @@ def other_purpose_why(sheet: Any, title: Any) -> Optional[str]:
     return None
 
 
+#: every word an architectural floor's own plan is titled with: the level words, PLAN, and what only says "as proposed". CLOSED:
+#: any other word names another kind of sheet (partition, construction, existing, power, amended ...) and is not the floor's plan.
+_OWN_PLAN_WORDS = frozenset("""PLAN PLANS PLN FLOOR FLOORS FL FLR FLRS LEVEL LEVELS PROPOSED NEW ARCHITECTURAL ARCH OVERALL
+    TYPICAL TYP MAIN AND THRU THROUGH TO ROOF BULKHEAD BULKHEADS BULKEAD CELLAR BASEMENT SUB SUBCELLAR MEZZANINE MEZZ PENTHOUSE
+    GROUND ELEVATOR ELEV STAIR MECHANICAL MECH TOP OF T O FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH
+    ELEVENTH TWELFTH THIRTEENTH FOURTEENTH FIFTEENTH""".split())
+
+
+def _judged_by_purpose() -> frozenset:
+    from lib import plan_title_floors as TF
+    return TF.PURPOSE_WORDS            # other_purpose_why has already said whether these make it another kind of plan
+
+
+def not_the_floor_plan_why(sheet: Any, title: Any) -> Optional[str]:
+    """THE ONE CLAIM CHECK every pairing path asks of an architectural sheet: is it the floor's own plan? None when it is (or when
+    it prints no title, which says nothing), else why not, naming the sheet."""
+    t = str(title or "").strip()
+    if not t:
+        return None
+    why = not_whole_why(sheet, title) or other_purpose_why(sheet, title)
+    if why:
+        return why
+    other = [w for w in re.findall(r"\d+(?:ST|ND|RD|TH)\b|[A-Z]+", t.upper()) if not w[0].isdigit() and w not in _OWN_PLAN_WORDS and w not in _judged_by_purpose()]
+    if other:
+        return (f"{sheet or 'a sheet'} ({title!r}) is not shown to be the floor's own plan ({' '.join(other).lower()}): "
+                "not taken as the floor plan")
+    return None
+
+
 def partial_why(sheet: Any, title: Any) -> Optional[str]:
     """Kept name: the partial-plan refusal (see `not_whole_why`)."""
     w = not_whole_why(sheet, title)

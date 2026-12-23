@@ -1,0 +1,70 @@
+"""One floor, one architectural plan, whichever way the set is numbered. A second sheet that names the floor is either not the
+floor's own plan (partition, construction, partial, existing, power, amended, demolition) and is refused by name, or it claims the
+floor too and both are named and asked about. Invented sheets."""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+os.environ.setdefault("DB_NAME", "test")
+
+from lib import plan_derive as D  # noqa: E402
+from lib import plan_structural as T  # noqa: E402
+
+
+def P(n, num, title, f="set.pdf"):
+    return {"page_id": f"{f}{n}", "file_id": f, "file_name": f, "page_number": n, "sheet_number": num, "sheet_title": title}
+
+
+def taken(r):
+    """Every architectural sheet the pairing would read as a floor's plan."""
+    return sorted([a["sheet_number"] for a, _m in r["pairs"]] + [a["sheet_number"] for a in r.get("arch_only", [])]
+                  + [a["sheet_number"] for a in r.get("multi_level", [])])
+
+
+NUMBERED = [P(1, "A-101.00", "1ST FLOOR PLAN"), P(2, "M-101.00", "1ST FLOOR HVAC PLAN")]
+OTHERS = ["1ST FLOOR PARTITION PLAN", "1ST FLOOR CONSTRUCTION PLAN", "PARTIAL 1ST FLOOR PLAN", "EXISTING 1ST FLOOR PLAN",
+          "1ST FLOOR POWER PLAN", "1ST FLOOR AMENDED PLAN", "1ST FLOOR DEMOLITION PLAN"]
+
+
+@pytest.mark.parametrize("title", OTHERS)
+@pytest.mark.parametrize("numbered", [True, False])
+def test_another_kind_of_sheet_is_not_a_second_floor_plan(title, numbered):
+    pages = (NUMBERED if numbered else [P(1, "A1.1", "1ST FLOOR PLAN")]) + [P(3, "A-102.00" if numbered else "A1.2", title)]
+    r = D.pair_plan_sheets(pages)
+    assert taken(r) == ["A-101.00" if numbered else "A1.1"], (title, taken(r))
+
+
+@pytest.mark.parametrize("title", OTHERS)
+def test_alone_it_is_still_not_the_floor_plan_and_is_said(title):
+    r = D.pair_plan_sheets([P(1, "A-101.00", title), P(2, "M-101.00", "1ST FLOOR HVAC PLAN")])
+    assert taken(r) == []
+    if "DEMOLITION" not in title:
+        assert any(p["sheet_number"] == "A-101.00" for p, _w, _r in r["refused"]), r["refused"]
+
+
+@pytest.mark.parametrize("numbers", [("A-100.00", "A-101.00"), ("A1.1", "A1.2")])
+def test_two_that_claim_a_floor_are_both_named_and_neither_is_picked(numbers):
+    r = D.pair_plan_sheets([P(1, numbers[0], "1ST FLOOR PLAN"), P(2, numbers[1], "1ST FLOOR PLAN"), P(3, "A-102.00", "2ND FLOOR PLAN"),
+                            P(4, "M-100.00" if numbers[0].startswith("A-") else "M1.1", "1ST FLOOR HVAC PLAN")])
+    assert taken(r) == ["A-102.00"]
+    whys = [w for _p, w, _r in r["refused"]]
+    assert sum(1 for w in whys if numbers[0] in w and numbers[1] in w) == 2, whys
+
+
+def test_plain_titles_pair_as_before():
+    pages = [P(1, "A-101.00", "PROPOSED 1ST FLOOR PLAN"), P(2, "M-101.00", "1ST FLOOR HVAC PLAN"),
+             P(3, "A-105.00", "ROOF AND BULKHEAD PLAN"), P(4, "A-104.00", "TYPICAL 2ND - 4TH FLOOR PLAN"),
+             P(5, "A-103.00", "MEZZANINE PLAN")]
+    r = D.pair_plan_sheets(pages)
+    assert taken(r) == ["A-101.00", "A-103.00", "A-104.00", "A-105.00"] and not r["refused"]
+
+
+def test_the_structural_pairing_uses_the_same_claim():
+    pages = [P(1, "A-101.00", "1ST FLOOR PARTITION PLAN"), P(2, "S-101.00", "1ST FLOOR FRAMING PLAN")]
+    for p, d in zip(pages, ("AR", "ST")):
+        p["discipline"] = d
+    assert T.pair_by_level(pages)["pairs"] == []
