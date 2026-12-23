@@ -651,13 +651,18 @@ class DirectChatHistory(_Base):
         return sorted(brain)          # the stand-in database does not sort
 
     async def test_history_is_kept_while_the_jobs_are_open(self):
-        self.old_row("before the change")
+        await self.bot_says("alder st first")
         await self.bot_says("birch ave has two on site")
         self.assertEqual(await self.history(),
-                         ["before the change", "birch ave has two on site"])
+                         ["alder st first", "birch ave has two on site"])
+
+    async def test_a_row_without_a_stamp_is_not_history(self):
+        self.old_row("before the change")
+        self.old_row("before the change, by user", user_id=PM)
+        await self.bot_says("alder st only now")
+        self.assertEqual(await self.history(), ["alder st only now"])
 
     async def test_rows_of_a_job_since_closed_to_them_are_left_out(self):
-        self.old_row("older birch ave note")
         await self.bot_says("birch ave has two on site")
         await self.history()
         self.pm["assigned_projects"] = [A1]
@@ -667,17 +672,83 @@ class DirectChatHistory(_Base):
 
     async def test_a_number_on_another_account_starts_clean(self):
         earlier = str(ObjectId())
-        self.db.whatsapp_optins.docs.append({
-            "_id": ObjectId(), "user_id": earlier, "company_id": CB,
-            "phone": PM_PHONE, "chat_digits": PM_PHONE, "status": "superseded",
-            "opted_in_at": self.now - timedelta(days=40)})
-        self.db.whatsapp_optins.docs[0]["opted_in_at"] = self.now - timedelta(hours=2)
-        self.old_row("earlier account question", hours=30, user_id=earlier,
-                     sender=PM_PHONE)
-        self.old_row("earlier account answer", hours=29)
-        self.old_row("this account answer", hours=1)
-        self.old_row("stamped for another account", hours=1, dm_accounts=[earlier])
+        self.old_row("earlier account question", user_id=earlier, sender=PM_PHONE)
+        self.old_row("stamped for another account", dm_accounts=[earlier])
+        self.old_row("this account answer", dm_accounts=[PM])
         self.assertEqual(await self.history(), ["this account answer"])
+
+    async def ask_for_the_rest(self):
+        ident = (await server._dm_identities(PM_CHAT))[0]
+        n = len(self.sent)
+        await server._dm_assistant_reply(ident, PM_CHAT, "yes", "y%d" % n)
+        return " ".join(t for _, t in self.sent[n:])
+
+    async def offer_the_rest(self, **job):
+        async def answer():
+            return "\n".join("Name %d on site at the far end of the floor" % i
+                             for i in range(40))
+        await server._dm_send_answer(PM_CHAT, "m1", answer(), **job)
+        self.assertTrue(await server._dm_state_get("dm_more", PM_CHAT))
+
+    async def test_the_rest_of_an_answer_while_the_job_is_open(self):
+        await self.offer_the_rest(project_id=A2)
+        self.assertIn("Name 39", await self.ask_for_the_rest())
+
+    async def test_no_rest_of_an_answer_for_a_job_now_closed(self):
+        await self.offer_the_rest(project_id=A2)
+        self.pm["assigned_projects"] = [A1]
+        self.assertNotIn("Name 39", await self.ask_for_the_rest())
+
+    async def test_an_answer_over_several_jobs_needs_them_all(self):
+        await self.offer_the_rest()
+        self.pm["assigned_projects"] = [A1]
+        self.assertNotIn("Name 39", await self.ask_for_the_rest())
+
+
+class TriesAtACode(_Base):
+    LIMITED = ("Too many numbers were posted in this group. Wait 15 minutes "
+               "and post the code again.")
+
+    def numbers(self, n, start=300000):
+        return ["%06d" % i for i in range(start, start + n)]
+
+    def held_by(self):
+        return self.db.whatsapp_link_codes.docs[0]["group_id"]
+
+    async def test_only_a_message_that_is_just_a_number_is_a_try(self):
+        for body in self.numbers(8):
+            await self.say(G1, f"permit {body} is in")
+        await self.say(G1, "@levelog 400000")
+        await self.say(G1, "  400001 ")
+        self.assertEqual(len(self.db.whatsapp_link_attempts.docs), 2)
+
+    async def test_a_linked_group_is_not_counted(self):
+        self.bind(G1, A1)
+        for body in self.numbers(30):
+            await self.say(G1, body)
+        self.assertEqual(self.db.whatsapp_link_attempts.docs, [])
+        code = await self.code_for(A2)
+        await self.say(G1, code)
+        self.assertEqual(self.held_by(), G1)
+
+    async def test_verify_says_why_after_too_many(self):
+        for body in self.numbers(10):
+            await self.say(G1, body)
+        code = await self.code_for(A1)
+        for posted in (code, f"the code is {code}"):
+            await self.say(G1, posted)
+            self.assertIsNone(self.held_by())
+        st, body = await self.verify(code, A1, confirm_by_name=True)
+        self.assertEqual((st, body["detail"]), (429, self.LIMITED))
+
+    async def test_one_sender_over_many_groups(self):
+        for i, body in enumerate(self.numbers(20)):
+            await self.say("1203630000000001%02d@g.us" % (i // 5), body)
+        code = await self.code_for(A1)
+        await self.say(G1, code)
+        self.assertIsNone(self.held_by())
+        st, body = await self.verify(code, A1)
+        self.assertEqual((st, body["detail"]), (429, self.LIMITED))
 
 
 if __name__ == "__main__":

@@ -114,9 +114,9 @@ class TheWalk(_Walk):
             "company_id": self.ident["company_id"], "chat_id": WALK_CHAT,
             "chat_digits": phone, "phone_verified": True})
         self.db.whatsapp_messages.rows.extend([
-            {"_id": "m1", "group_id": WALK_CHAT, "is_dm": True, "body": "we're on the 3rd floor now",
+            {"_id": "m1", "group_id": WALK_CHAT, "is_dm": True, "dm_accounts": ["u_roy"], "body": "we're on the 3rd floor now",
              "sender": "17185550100", "created_at": now - timedelta(minutes=3)},
-            {"_id": "m2", "group_id": WALK_CHAT, "is_dm": True, "body": "👍", "sender": "bot",
+            {"_id": "m2", "group_id": WALK_CHAT, "is_dm": True, "dm_accounts": ["u_roy"], "body": "👍", "sender": "bot",
              "created_at": now - timedelta(minutes=2)}])
         self._turn("starting walkthrough at 588")
         self._turn("", photo=True)

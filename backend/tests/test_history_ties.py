@@ -50,7 +50,7 @@ def _msgs(*bodies):
     ObjectIds that grow in that order (as Mongo's do)."""
     out = []
     for sender, body in bodies:
-        out.append({"_id": ObjectId(), "group_id": CHAT, "is_dm": True,
+        out.append({"_id": ObjectId(), "group_id": CHAT, "is_dm": True, "dm_accounts": ["u1"],
                     "sender": sender, "body": body, "created_at": T})
     return out
 

@@ -55907,26 +55907,13 @@ DM_ACCT_PICK_STATE = "dm_acct_pick"
 _DM_ACCT_FLOW_KINDS = ("dm_action", "dm_menu", "dm_clarify", "upcoming_remind", "dm_more")
 
 
-async def _dm_note_jobs(dm_chat: str, idents: List[dict]) -> Optional[datetime]:
-    """When an account on this chat last lost a job it could open (None:
-    never seen to). The jobs seen are kept on its opt-in row, and compared
-    here on every read and stamped write, whatever path changed them."""
-    lost: List[datetime] = []
-    now = datetime.now(timezone.utc)
-    for ident in idents:
-        jobs = sorted(str(p.get("_id")) for p in ident.get("projects") or [])
-        for row in await _active_optins_for_phone(dm_chat, ident["user_id"]):
-            seen, at = row.get("dm_jobs"), _utc(row.get("dm_jobs_lost_at"))
-            if seen != jobs:
-                if set(seen or []) - set(jobs):
-                    at = now
-                await db[WA_OPTINS].update_one(
-                    {"_id": row["_id"]},
-                    {"$set": {"dm_jobs": jobs,
-                              **({"dm_jobs_lost_at": at} if at else {})}})
-            if at:
-                lost.append(at)
-    return max(lost) if lost else None
+async def _dm_may_still_open(dm_chat: str, jobs: Optional[list]) -> bool:
+    """True when every one of these jobs is still open to this chat."""
+    if not jobs:
+        return False
+    open_now = {str(p.get("_id")) for i in await _dm_identities(dm_chat)
+                for p in i["projects"]}
+    return open_now.issuperset(str(j) for j in jobs)
 
 
 async def _dm_row_stamp(dm_chat: str, scope: Any = None) -> dict:
@@ -55939,7 +55926,6 @@ async def _dm_row_stamp(dm_chat: str, scope: Any = None) -> dict:
                       if wa_security.same_company(i.get("company_id"), scope)]
         if not idents:
             return {}
-        await _dm_note_jobs(dm_chat, idents)
         jobs = sorted({str(p.get("_id")) for i in idents for p in i["projects"]})
         return {"dm_accounts": sorted(i["user_id"] for i in idents),
                 **({"dm_projects": jobs} if jobs else {})}
@@ -55950,44 +55936,14 @@ async def _dm_row_stamp(dm_chat: str, scope: Any = None) -> dict:
 
 async def _dm_history_allowed(rows: list, dm_chat: str) -> list:
     """The stored DM rows this chat's account(s) may still be answered from:
-    none of another account's, none written while a job now closed to them
-    was open. A row from before the stamp is left out if a job has been
-    closed to them since, or another account used this number then."""
+    stamped with one of them, and written while no job now closed to them was
+    in it. A row with no stamp (stored before rows carried one) is not read."""
     idents = await _dm_identities(dm_chat)
-    if not idents:
-        return []
     users = {i["user_id"] for i in idents}
     jobs = {str(p.get("_id")) for i in idents for p in i["projects"]}
-    lost = await _dm_note_jobs(dm_chat, idents)
-    digits = wa_dm.phone_digits(dm_chat)
-    mine = await _active_optins_for_phone(digits)
-    numbers = sorted({digits, *[r.get("phone") for r in mine if r.get("phone")]})
-    ever = []
-    for number in numbers:
-        if number:
-            ever += await db[WA_OPTINS].find(
-                {"$or": [{"phone": number}, {"chat_digits": number}]}).to_list(50)
-    since = None
-    if any(r.get("user_id") and str(r["user_id"]) not in users
-           and r.get("opted_in_at") for r in ever):
-        since = min((_utc(r.get("opted_in_at")) for r in mine
-                     if str(r.get("user_id")) in users and r.get("opted_in_at")),
-                    default=None)
-    out = []
-    for r in rows:
-        at = _utc(r.get("created_at"))
-        accounts = r.get("dm_accounts") or ([str(r["user_id"])] if r.get("user_id") else [])
-        if accounts and not users.intersection(accounts):
-            continue
-        if not accounts and since and at and at < since:
-            continue
-        if r.get("dm_projects") is not None:
-            if not jobs.issuperset(r["dm_projects"]):
-                continue
-        elif lost and at and at <= lost:
-            continue
-        out.append(r)
-    return out
+    return [r for r in rows
+            if users.intersection(r.get("dm_accounts") or [])
+            and jobs.issuperset(r.get("dm_projects") or [])]
 
 
 def _dm_history_narrow(q: dict) -> None:
@@ -61996,7 +61952,8 @@ async def _dm_answer_headcount(ident: dict, job: dict, question: str, kind: str,
             rejected = {"rejected": _dm_redact(phrased[:1000]), "check": why}
     if out["full"] != fixed:
         # "Want the names?" -> "yes" sends them (10 minutes).
-        await _dm_state_set("dm_more", dm_chat, wa_style.MORE_SECONDS, full=out["full"])
+        await _dm_state_set("dm_more", dm_chat, wa_style.MORE_SECONDS, full=out["full"],
+                            jobs=[pid])
     if challenged:
         reply = "Rechecked the check-ins.\n" + reply
     await _dm_state_set("dm_last", dm_chat, DM_LAST_SECONDS, project_id=pid,
@@ -63225,11 +63182,12 @@ async def _dm_assistant_reply(ident: dict, dm_chat: str, body: str,
     more = await _dm_state_get("dm_more", dm_chat)
     if more and more.get("full") and wa_style.wants_more(text):
         await _dm_state_clear("dm_more", dm_chat)
-        # The rest of an earlier model answer: no "check with X" either.
-        full = _dm_old_no_referral(str(more["full"]), ident=ident, path="more")
-        await send_whatsapp_message(dm_chat, full)
-        await _dm_log_answer(ident, None, text, full, "more")
-        return
+        if await _dm_may_still_open(dm_chat, more.get("jobs")):
+            # The rest of an earlier model answer: no "check with X" either.
+            full = _dm_old_no_referral(str(more["full"]), ident=ident, path="more")
+            await send_whatsapp_message(dm_chat, full)
+            await _dm_log_answer(ident, None, text, full, "more")
+            return
     # About THEM -- their brief, their settings -- never a job (Wed 10:11
     # AM: "Why didn't I get morning brief" got "Which job?").
     if await _dm_user_level_turn(ident, dm_chat, text, now, topics=("brief", "send_brief")):
@@ -63738,8 +63696,12 @@ async def _dm_send_answer(dm_chat: str, message_id: str, answer_coro,
             if log:
                 log = (log[0], log[1], log[2], "no_repeat") + tuple(log[4:5])
         if trimmed:
+            job = (log[1] if log else None) or project_id
+            # One job, or (an answer over several) every job open to them now.
             await _dm_state_set("dm_more", dm_chat, wa_style.MORE_SECONDS,
-                                full=wa_style.clean(full, labels))
+                                full=wa_style.clean(full, labels),
+                                jobs=([str(job)] if job else
+                                      (await _dm_row_stamp(dm_chat)).get("dm_projects")))
     if log:
         # (ident, project_id, question, path[, tool trace]); a blocked repeat
         # keeps the answer it would have sent, for the next dm_eval.
@@ -82598,7 +82560,8 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
             # numbers, not a code.
             #
             # The first group to post a code owns it (_register_link_code).
-            await _register_link_code(group_id, parsed.get("body") or "", now)
+            await _register_link_code(group_id, str(parsed.get("sender") or ""),
+                                      parsed.get("body") or "", now)
 
             # ── WaAPI REDELIVERS, AND THE TEXT PATH HAD NO GUARD ───────────
             #
@@ -84120,6 +84083,10 @@ async def _assert_group_may_move(wa_group_id: str, project_id: Any,
 LINK_ATTEMPTS = "whatsapp_link_attempts"
 LINK_ATTEMPT_MAX = 10
 LINK_ATTEMPT_WINDOW = timedelta(minutes=15)
+LINK_SENDER_MAX = 20
+LINK_SENDER_WINDOW = timedelta(hours=1)
+LINK_LIMITED = ("Too many numbers were posted in this group. Wait 15 minutes "
+                "and post the code again.")
 LINK_CODE_MAX_RUNS = 2
 LINK_CODE_SHARED = (
     "This code was posted in more than one group. Get a new code and post it "
@@ -84128,27 +84095,66 @@ LINK_CODE_SHARED = (
 LINK_GROUP_CHANGED = "This code is for a different group. Get a new code."
 
 
-async def _register_link_code(group_id: str, body: str, now: datetime) -> None:
-    """Record `group_id` on the live link code a group message carries."""
+def _is_only_a_code(body: str) -> bool:
+    """The message is the number(s) and nothing else but the bot's name."""
+    rest = re.sub(r"@\S+|\blevelog\b", " ", body, flags=re.IGNORECASE)
+    return bool(re.fullmatch(r"\s*\d{6}(\s+\d{6})*\s*", rest))
+
+
+async def _link_tries(group_id: str, sender: str, now: datetime) -> tuple:
+    """(this group's tries, this sender's tries over all groups), recent ones."""
+    group = await db[LINK_ATTEMPTS].count_documents(
+        {"group_id": group_id, "created_at": {"$gte": now - LINK_ATTEMPT_WINDOW}})
+    person = await db[LINK_ATTEMPTS].count_documents(
+        {"sender": sender, "created_at": {"$gte": now - LINK_SENDER_WINDOW}}
+    ) if sender else 0
+    return group, person
+
+
+async def _mark_code_limited(group_id: str, code_val: str, now: datetime) -> None:
+    """A live code was posted past the limit: verify says why it is unheld."""
+    await db.whatsapp_link_codes.update_one(
+        {"code": code_val, "verified": False, "group_id": None,
+         "expires_at": {"$gt": now}},
+        {"$set": {"limited": True}})
+    logger.info(f"whatsapp link: group {group_id} is over the code limit")
+
+
+async def _register_link_code(group_id: str, sender: str, body: str,
+                              now: datetime) -> None:
+    """Record `group_id` on the live link code a group message carries.
+
+    Tries are limited for a group that is not linked yet, and only a message
+    that is nothing but the number counts as one."""
     runs = re.findall(r"\b(\d{6})\b", body)
     if not runs or len(runs) > LINK_CODE_MAX_RUNS:
         return
+    linked = await db.whatsapp_groups.find_one(
+        {"wa_group_id": group_id, "active": True}, {"_id": 1})
+    counted = not linked and _is_only_a_code(body)
     for code_val in runs:
-        # Counted first, taken back on success: messages that arrive together
-        # cannot all slip under the limit. A refused try is not kept, so the
-        # limit lifts when the window passes.
-        attempt = {"group_id": group_id, "created_at": now,
-                   "expires_at": now + LINK_ATTEMPT_WINDOW}
-        await db[LINK_ATTEMPTS].insert_one(attempt)
-        tried = await db[LINK_ATTEMPTS].count_documents(
-            {"group_id": group_id,
-             "created_at": {"$gte": now - LINK_ATTEMPT_WINDOW}})
-        if tried > LINK_ATTEMPT_MAX:
-            await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
-            logger.info(f"whatsapp link: group {group_id} is over the code limit")
-            return
-        if await _claim_link_code(group_id, code_val, now):
-            await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
+        attempt = None
+        if counted:
+            # Counted first, taken back on success: messages that arrive
+            # together cannot all slip under the limit. A refused try is not
+            # kept, so the limit lifts when the window passes.
+            attempt = {"group_id": group_id, "sender": sender, "created_at": now,
+                       "expires_at": now + LINK_SENDER_WINDOW}
+            await db[LINK_ATTEMPTS].insert_one(attempt)
+        over = False
+        if not linked:
+            group, person = await _link_tries(group_id, sender, now)
+            # A counted try is already in both totals.
+            spare = 1 if counted else 0
+            over = (group >= LINK_ATTEMPT_MAX + spare
+                    or person >= LINK_SENDER_MAX + spare)
+        if over:
+            if attempt:
+                await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
+            await _mark_code_limited(group_id, code_val, now)
+        elif await _claim_link_code(group_id, code_val, now):
+            if attempt:
+                await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
             logger.info(f"whatsapp link: group {group_id} registered a code")
             return
 
@@ -84381,6 +84387,8 @@ async def whatsapp_group_link_verify(
     if code_doc.get("contested"):
         raise HTTPException(status_code=409, detail=LINK_CODE_SHARED)
     group_id = code_doc.get("group_id")
+    if not group_id and code_doc.get("limited"):
+        raise HTTPException(status_code=429, detail=LINK_LIMITED)
     if not group_id and not code_doc.get("group_verified"):
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
     if not group_id:
@@ -92745,6 +92753,7 @@ async def startup_event():
     await db.whatsapp_link_codes.create_index("expires_at", expireAfterSeconds=0)
     await db[LINK_ATTEMPTS].create_index("expires_at", expireAfterSeconds=0)
     await db[LINK_ATTEMPTS].create_index([("group_id", 1), ("created_at", 1)])
+    await db[LINK_ATTEMPTS].create_index([("sender", 1), ("created_at", 1)])
     # One row per group, enforced by the database rather than by the two call
     # sites that upsert into it. Two webhooks for one group arrive at once more
     # often than not.
