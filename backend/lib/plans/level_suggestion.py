@@ -56,7 +56,7 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from lib.plan_title_floors import TOP_OF_BULKHEAD
+from lib.plan_title_floors import TITLE_CUT, TOP_OF_BULKHEAD
 from lib.plan_title_floors import parse as title_floors
 
 # ── The closed token set ────────────────────────────────────────────────────
@@ -188,7 +188,7 @@ def tokens_in(text, *, field_is_a_level: bool = False) -> Tuple[List[str], List[
     one string that MATTERS ("first underground") gets missed.
     """
     raw = _norm(text)
-    if not raw:
+    if not raw or TITLE_CUT.lower() in raw:
         return [], []
     found: List[str] = []
     leftovers: List[str] = []

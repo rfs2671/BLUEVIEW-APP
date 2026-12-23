@@ -534,6 +534,10 @@ _FLOORISH = re.compile(
     r"|\b[BP]\s+LEVEL\b|\bLEVEL\s+[BP]-?\d\b")
 
 
+#: appended to a title of which a line could not be read: it names no floor to any reader
+TITLE_CUT = "(PART OF THE TITLE NOT READ)"
+
+
 def _parse(title: Any) -> Dict[str, Any]:
     """parse(): memoised on the title text (coverage, tokens_of and the callers each parse the same title); a copy is returned."""
     d = _parse_cached(title if isinstance(title, str) else str(title or ""))

@@ -26,9 +26,12 @@ import re
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from lib.plan_title_floors import TITLE_CUT
+
 log = logging.getLogger(__name__)
 
 SETTLED, SINGLE, CONFLICT, MISSING = "settled", "single", "conflict", "missing"
+PARTIAL = "part of the title not read"
 
 # ── words and lines ──────────────────────────────────────────────────────
 
@@ -274,53 +277,69 @@ def _tidy(title: str) -> str:
     return re.sub(r"\b(PLANS?)\s+\d{1,3}$", r"\1", title, flags=re.I)
 
 
-def _labelled_title(page, strip) -> Optional[str]:
-    """The text in the cell labelled SHEET TITLE / DRAWING TITLE / TITLE."""
+#: what a revision block prints. Never a sheet's title, wherever it is labelled.
+_REVISION = re.compile(r"\b(?:REVIS(?:ED|IONS?)|ISSUED|(?:RE)?SUBMISSION|SUBMITTED|OBJECTIONS?|ADDENDUM|BULLETIN|PER\s+DOB|"
+                       r"COMMENTS|PERMIT\s+SET|FILING|FOR\s+APPROVAL)\b", re.I)
+_MAX_TITLE_LINES = 6
+
+
+def _labelled_title(page, strip) -> Optional[tuple]:
+    """(title, whole) from the cell labelled SHEET TITLE / DRAWING TITLE / TITLE, or None. The cell is everything under the label
+    down to the next label (or the sheet number): EVERY line of it is the title, whatever its size or spacing. `whole` is False
+    when a line of the cell could not be read into it."""
     span = min(page["w"], page["h"])
+    labels = []
     for lab in page["lines"]:
         m = _TITLE_LABEL.match(lab["text"].strip())
-        if not m or (strip and not _inside(strip, lab)):
+        if not m or (strip and not _inside(strip, lab)) or (not strip and not _in_margin(page, lab)):
             continue
-        if not strip and not _in_margin(page, lab):
-            continue
+        labels.append((0 if re.match(r"(?i)(?:sheet|drawing|dwg)", lab["text"].strip()) else 1, lab["v0"], lab, m))
+    for _rank, _v, lab, m in sorted(labels, key=lambda t: (t[0], -t[1])):
         inline = m.group(1).strip(" :-")
-        if inline and _value_like(inline):
-            return _tidy(inline)
-        below = sorted((ln for ln in page["lines"]
-                        if ln is not lab and ln["dir"] == lab["dir"] and ln["v0"] >= lab["v1"] - 0.3 * lab["size"]
-                        and ln["v0"] - lab["v1"] <= 0.12 * span
-                        and lab["u0"] - 0.02 * span <= (ln["u0"] + ln["u1"]) / 2 <= lab["u1"] + 0.14 * span
-                        and (not strip or _inside(strip, ln))),
-                       key=lambda ln: (ln["v0"], ln["u0"]))
-        got: List[Dict[str, Any]] = []
-        for ln in below:
+        if inline and _value_like(inline) and not _REVISION.search(inline):
+            return _tidy(inline), True
+        # across, the cell runs from its label: drawing text beside the title block is outside it
+        band = sorted((ln for ln in page["lines"]
+                       if ln is not lab and ln["dir"] == lab["dir"] and ln["v0"] >= lab["v1"] - 0.3 * lab["size"]
+                       and ln["v0"] - lab["v1"] <= 0.2 * span and (not strip or _inside(strip, ln))
+                       and lab["u0"] - 0.03 * span <= (ln["u0"] + ln["u1"]) / 2 <= lab["u0"] + 0.25 * span),
+                      key=lambda ln: (ln["v0"], ln["u0"]))
+        closers = [ln["v0"] for ln in band if (_is_label(ln["text"].strip()) or is_number(ln["text"].strip()))
+                   and ln["u0"] <= lab["u0"] + 0.25 * span and ln["u1"] >= lab["u0"] - 0.03 * span]
+        closer = min(closers, default=None)
+        cell = [ln for ln in band if closer is None or ln["v0"] < closer - 0.3 * ln["size"]]
+        got, whole = [], True
+        for ln in cell:
             t = ln["text"].strip()
             if _is_label(t) or is_number(t):
-                break
-            if not got:
-                if not _value_like(t):
-                    continue
-                got.append(ln)
+                continue                              # a label beside the title, not a line of it
+            if _DATE.match(t) or _REVISION.search(t) or (_PAGE_COUNT.match(t) and "(" not in t):
                 continue
-            last = got[-1]
-            if ln["v0"] - last["v1"] > 1.4 * max(ln["size"], last["size"]):
-                break
-            if not 0.7 <= ln["size"] / max(got[0]["size"], 0.1) <= 1.4:
-                break
+            if not (_value_like(t) or _PAGE_COUNT.match(t)):
+                whole = False
+                continue
             got.append(ln)
-            if len(got) >= 5:
-                break
+        if closer is None and got:
+            # no next label closes the cell: it is the lines that follow one another from the label
+            run = [got[0]]
+            for ln in got[1:]:
+                if ln["v0"] - run[-1]["v1"] > 2.0 * max(ln["size"], run[-1]["size"]):
+                    break
+                run.append(ln)
+            got = run
+        if len(got) > _MAX_TITLE_LINES:
+            got, whole = got[:_MAX_TITLE_LINES], False
         if not got:
             got = [ln for ln in page["lines"]
                    if ln is not lab and ln["dir"] == lab["dir"] and abs(ln["v0"] - lab["v0"]) <= 0.5 * lab["size"]
                    and 0 <= ln["u0"] - lab["u1"] <= 0.1 * span and _value_like(ln["text"])
-                   and not _is_label(ln["text"])][:1]
+                   and not _is_label(ln["text"]) and not _REVISION.search(ln["text"])][:1]
         if got:
-            return _tidy(" ".join(ln["text"].strip() for ln in got))
+            return _tidy(" ".join(ln["text"].strip() for ln in got)), whole
     return None
 
 
-def _adjacent_title(page, number, strip, repeated) -> Optional[str]:
+def _adjacent_title(page, number, strip, repeated) -> Optional[tuple]:
     """No label: the block beside the number. Lines that most sheets repeat
     (firm, address, project) are not a sheet's title."""
     span = min(page["w"], page["h"])
@@ -328,7 +347,7 @@ def _adjacent_title(page, number, strip, repeated) -> Optional[str]:
     def ok(ln):
         t = ln["text"].strip()
         return (ln["dir"] == number["dir"] and _inside(strip, ln) and _value_like(t) and not _is_label(t)
-                and (_squash(t) not in repeated or _DRAWING_WORD.search(t)) and abs(ln["v0"] - number["v0"]) <= 0.25 * span
+                and not _REVISION.search(t) and (_squash(t) not in repeated or _DRAWING_WORD.search(t)) and abs(ln["v0"] - number["v0"]) <= 0.25 * span
                 and abs((ln["u0"] + ln["u1"]) / 2 - (number["u0"] + number["u1"]) / 2) <= 0.22 * span)
 
     near = [ln for ln in page["lines"] if ln is not number and ok(ln)]
@@ -351,7 +370,12 @@ def _adjacent_title(page, number, strip, repeated) -> Optional[str]:
                    for b in block):
                 block.append(ln)
                 grew = True
-    return _tidy(" ".join(ln["text"].strip() for ln in sorted(block, key=lambda ln: ln["v0"])))
+    # a line set against the block that is not in it was left out: the title is not whole
+    whole = not any(ln not in block and _squash(ln["text"].strip()) not in repeated
+                    and any(-0.6 * seed["size"] <= max(ln["v0"] - b["v1"], b["v0"] - ln["v1"]) <= 1.0 * seed["size"]
+                            and ln["u0"] <= b["u1"] and ln["u1"] >= b["u0"] for b in block)
+                    for ln in near)
+    return _tidy(" ".join(ln["text"].strip() for ln in sorted(block, key=lambda ln: ln["v0"]))), whole
 
 
 # ── captions under drawings ──────────────────────────────────────────────
@@ -535,9 +559,10 @@ def read_set(pages: Sequence[Optional[Dict[str, Any]]],
                 strip = _strip_box(pg, line)
             # a number in the bottom-right corner sits in a right column OR a
             # bottom band: an explicit title label is followed wherever it is
-            got["title_block"] = _labelled_title(pg, strip) or (strip and _labelled_title(pg, None))
-            if not got["title_block"] and found:
-                got["title_block"] = _adjacent_title(pg, found[0], strip, repeated)
+            read = _labelled_title(pg, strip) or (strip and _labelled_title(pg, None))
+            if not read and found:
+                read = _adjacent_title(pg, found[0], strip, repeated)
+            got["title_block"], got["title_whole"] = read or (None, True)
             got["caption"] = captions(pg, strip)
             listed_titles = index.get(got["number"] or "", set())
             if len(listed_titles) == 1:
@@ -570,9 +595,13 @@ def page_fields(read: Optional[Dict[str, Any]], number: Optional[str],
         number_status = MISSING
     title = settle({"model": model_title, "title_block": read.get("title_block"),
                     "drawing_list": read.get("drawing_list"), "caption": read.get("caption")})
+    stored = model_title or title["title"]
+    if not model_title and read.get("title_block") and not read.get("title_whole", True):
+        # the cut title is kept, marked: no reader takes it for the sheet's whole name, so it is no floor's plan
+        title, stored = dict(title, status=PARTIAL), f"{title['title'] or read['title_block']} {TITLE_CUT}"
     return {
         "sheet_number": number or own,
-        "sheet_title": model_title or title["title"],
+        "sheet_title": stored,
         "number_read": {"status": number_status, "indexed": number, "title_block": own,
                         "how": read.get("number_how")},
         "title_read": {"status": title["status"], "sources": title["sources"]},

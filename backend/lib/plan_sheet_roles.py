@@ -99,7 +99,10 @@ def title_levels(title: Optional[str]) -> List[str]:
     """The levels a sheet title names, as sorted strings ("1", "2", ..,
     "cellar", "mezzanine", "penthouse", "roof", "bulkhead"); [] when it names
     none. "FIRST UNDERGROUND FLOOR" is the cellar, not floor 1."""
+    from lib.plan_title_floors import TITLE_CUT
     t = str(title or "")
+    if TITLE_CUT in t:
+        return []
     below = bool(_BELOW.search(t))
     got = set()
     spans = []
@@ -174,8 +177,12 @@ def classify_sheet(page: Dict[str, Any]) -> Dict[str, Any]:
     word = _PLAN_WORD.search(title)
     bare_level = bool(levels) and re.search(r"\b(FLOORS?|FLRS?|LEVELS?|ROOF|MEZZANINE|PENTHOUSE|BULKHEAD)\b",
                                             title, re.I)
-    is_plan = bool(title) and not _NOT_A_PLAN.search(title) and bool(word or bare_level)
-    if _NOT_A_PLAN.search(title):
+    from lib.plan_title_floors import TITLE_CUT
+    cut = TITLE_CUT in title
+    is_plan = bool(title) and not cut and not _NOT_A_PLAN.search(title) and bool(word or bare_level)
+    if cut:
+        why.append("part of the title is not read: it is not taken as a plan of any floor")
+    elif _NOT_A_PLAN.search(title):
         why.append(f"not a plan of a level: title word {_NOT_A_PLAN.search(title).group(0).upper()!r}")
     elif is_plan:
         why.append("plan: title says PLAN" if word else "plan: bare level title")
