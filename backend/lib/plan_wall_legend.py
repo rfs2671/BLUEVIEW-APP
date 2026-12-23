@@ -587,6 +587,8 @@ def index(found: Sequence[Entry]) -> Dict[str, Any]:
                 if th or rt or kd:
                     told = True                       # one contradiction per tag: the first two sheets that disagree
                     contradictions.append({"kind": "legend_conflict", "tag": tag, "a": a.brief(), "b": b.brief(),
+                                           # TWO MATERIALS (ruled 2026-12-23): the sheets name different kinds of wall
+                                           "materials": [ka, kb], "material_differs": kd,
                                            "why": (f"wall type {tag}: {a.sheet} gives " + (f"\"{a.title}\", " if kd else "") + f"{_fi(a.thick_in)}"
                                                    + (f", {a.rating} hour" if rt else "") + f" ({a.thick_from or 'not stated'}); "
                                                    f"{b.sheet} gives " + (f"\"{b.title}\", " if kd else "") + f"{_fi(b.thick_in)}" + (f", {b.rating} hour" if rt else "")
@@ -768,6 +770,7 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
         out.append({**{k: page.get(k) for k in CITE}, "record_type": RECORD_TYPE, "unit": None, "status": "open",
                     "payload": {"kind": LEGEND_ISSUE, "issue": issue["kind"], "tag": issue["tag"], "track": track,
                                 "walls_version": WALLS_VERSION, "why": issue["why"],
+                                "material_differs": bool(issue.get("material_differs")),
                                 "places": [{**x, **{k: (page_of.get((x["sheet"], x["page"])) or {}).get(k)
                                                     for k in ("file_id", "file_hash", "page_id", "file_name")}}
                                            for x in places]}})

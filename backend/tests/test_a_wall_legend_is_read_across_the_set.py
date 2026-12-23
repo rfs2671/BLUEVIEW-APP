@@ -266,9 +266,28 @@ class TheLegendAndTheDrawingMustAgree(unittest.TestCase):
     def test_a_tag_two_sheets_define_differently_is_not_counted_until_answered(self):
         wl = _wl("apply")
         from lib import plan_layer_questions as lq
-        other = ("A-400", 45, entry("2", "EXTERIOR CONCRETE WALL", 100, 100, ["(3 HOUR RATED)"], side_dims=['6"']))
+        other = ("A-400", 45, entry("2", "EXTERIOR METAL STUD WALL", 100, 100, ["(3 HOUR RATED)"], side_dims=['6"']))
         rows = wl.apply(_found(LEG2, other), _wall_rows(6), track="filed")
         self.assertEqual(_qty(_takeoff(rows)), [])
+        u = next(u for u in lq.units(rows) if u["kind"] == "legend_conflict")
+        a = {u["id"]: lq.make_answer("p", "c", u, "yes", user_id="u", name="A", role="pm", now="x")}
+        self.assertEqual(_qty(_takeoff(rows, a)), [("Wall type 2", 10.0)])
+
+    def test_a_type_whose_sheets_name_two_materials_is_on_the_disagree_line(self):
+        # RULED 2026-12-23: layered set A's type 13 is a concrete bearing wall on one sheet and a metal stud chase wall
+        # on the other. That is an open MATERIAL: its feet are on the "drawings disagree" line, under neither framing
+        # nor concrete, until somebody answers
+        wl = _wl("apply")
+        from lib import plan_layer_questions as lq
+        other = ("A-400", 45, entry("2", "EXTERIOR CONCRETE WALL", 100, 100, ["(3 HOUR RATED)"], side_dims=['6"']))
+        rows = wl.apply(_found(LEG2, other), _wall_rows(6), track="filed")
+        res = _takeoff(rows)
+        self.assertEqual(_qty(res), [("Drawings disagree: wall type 2", 10.0)])
+        ln = next(l for l in res.lines if l.item == "Drawings disagree: wall type 2")
+        self.assertNotEqual(ln.status, "Verified")
+        for said in ("A-102", "EXTERIOR METAL STUD NON-BEARING WALL", "A-400", "EXTERIOR CONCRETE WALL"):
+            self.assertIn(said, ln.detail)
+        self.assertFalse([l for l in list(res.lines) + list(res.refused) if l.item == "Wall type 2"])
         u = next(u for u in lq.units(rows) if u["kind"] == "legend_conflict")
         a = {u["id"]: lq.make_answer("p", "c", u, "yes", user_id="u", name="A", role="pm", now="x")}
         self.assertEqual(_qty(_takeoff(rows, a)), [("Wall type 2", 10.0)])

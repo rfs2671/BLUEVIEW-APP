@@ -79,6 +79,11 @@ class Harness:
         res = TT.build(wall_rows=self.walls, layer_answers=self.answers(), project_id=str(PROJ))
         return [(l.item, l.qty) for l in res.lines if l.qty is not None and l.basis.startswith("Gross LF (")]
 
+    def at_least(self):
+        """Whether a wall figure is "at least" (an open layer question on its floor, 2026-12-23)."""
+        res = TT.build(wall_rows=self.walls, layer_answers=self.answers(), project_id=str(PROJ))
+        return any(str(l.note or "").startswith("at least:") for l in res.lines if l.basis.startswith("Gross LF ("))
+
 
 def run(c):
     return asyncio.run(c)
@@ -94,7 +99,9 @@ class WhoMay(unittest.TestCase):
     def test_admin_and_pm_list_and_answer_and_a_no_frees_the_floor(self):
         for who in ("admin", "pm_assigned", "pm_full"):
             h = Harness()
-            self.assertEqual(h.wall_figures(), [])
+            # AN OPEN QUESTION NEVER HIDES PROVEN WALLS (2026-12-23): before the answer, the tagged wall is "at least"
+            self.assertEqual(h.wall_figures(), [("Wall type P2", 10.0)])
+            self.assertTrue(h.at_least())
             r = run(h.send(who, "GET", "layer-questions"))
             self.assertEqual(r.status_code, 200, (who, r.text[:200]))
             qs = r.json()["questions"]
@@ -105,6 +112,7 @@ class WhoMay(unittest.TestCase):
             self.assertEqual((doc["answered_by_name"], doc["answer"], doc["layer"], doc["track"], doc["rev"]),
                              (who.title(), "no", "INT-PTN", "filed", 1))
             self.assertEqual(h.wall_figures(), [("Wall type P2", 10.0)])
+            self.assertFalse(h.at_least())
             again = run(h.send(who, "GET", "layer-questions")).json()["questions"][0]
             self.assertEqual((again["answer"], again["rev"]), ("no", 1))
 

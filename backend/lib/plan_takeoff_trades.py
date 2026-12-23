@@ -327,10 +327,16 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     legend_says = _lq.legend_says(layer_answers or {})
     # what the set's legend leaves to ask, per (track, tag): two sheets disagree / a stud with no width (lib.plan_wall_legend)
     legend_open: Dict[Tuple[str, str], set] = defaultdict(set)
+    # A TYPE WHOSE SHEETS NAME TWO MATERIALS (ruled 2026-12-23): (track, tag) -> what each sheet calls it
+    two_materials: Dict[Tuple[str, str], str] = {}
     for r_ in wall_rows:
         p_ = r_.get("payload") or {}
         if p_.get("kind") == "legend_issue":
             legend_open[(str(p_.get("track") or "filed"), str(p_.get("tag")))].add(str(p_.get("issue")))
+            if p_.get("issue") == "legend_conflict" and p_.get("material_differs"):
+                two_materials[(str(p_.get("track") or "filed"), str(p_.get("tag")))] = "; ".join(
+                    f"{x.get('sheet')} calls it \"{x.get('title')}\"" for x in p_.get("places") or [])
+    disagree: Dict[tuple, Dict[str, Any]] = {}       # walls of a two-material type: their LF on the "drawings disagree" line
     untagged: Dict[tuple, Dict[str, Any]] = {}       # layered walls no tag reaches: their LF under "type not shown"
     agg_notes: Dict[tuple, set] = defaultdict(set)
     lines: List[TLine] = []
@@ -606,6 +612,15 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 issues = legend_open.get((track, str(wt))) or set()
                 if "legend_conflict" in issues:
                     a_ = legend_says.get((track, f"CONFLICT:{wt}"))
+                    if a_ not in ("yes", "no") and (track, str(wt)) in two_materials and lf and lf > 0:
+                        # AN OPEN MATERIAL: neither framing nor concrete until somebody answers - its feet on one line
+                        dg = disagree.setdefault((label, track, sheet, level, str(wt)), {
+                            "lf": 0.0, "n": 0, "file": first.get("file_name"), "page": first.get("page_number"),
+                            "scale": p.get("scale_text"), "said": two_materials[(track, str(wt))]})
+                        dg["lf"] += lf
+                        dg["n"] += 1
+                        beside[(label, sheet)]["other"] += lf
+                        continue
                     if a_ not in ("yes", "no"):
                         why = (f"two sheets of the set define wall type {wt} differently: not counted as any type until "
                                f"a person answers which one is right")
@@ -694,6 +709,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            "wall-layer faces (plan_walls); scale " + str(ut["scale"]) + " verified for the drawing",
                            _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); no tag names their type", VERIFIED,
                            "part of the floor's wall total; the type of these walls is not shown on the drawing", ""))
+    for (label_, track_, sheet_, level_, wt_), dg in sorted(disagree.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
+        lines.append(TLine(WALLS, f"Drawings disagree: wall type {wt_}",
+                           f"the drawings disagree on wall type {wt_}'s material: {dg['said']}. Not framing, not concrete, "
+                           f"until somebody answers which sheet is right (ask the architect)",
+                           "Gross LF (drawings disagree)", level_, sheet_, label_, _r2(dg["lf"]), "LF",
+                           "wall-layer faces (plan_walls) + wall-type tag leader; scale " + str(dg["scale"]) + " verified for the drawing",
+                           _src(sheet_, dg["file"], dg["page"]), f"{dg['n']} wall run(s) tagged {wt_}", REFUSED,
+                           "the length is measured; the material is not settled: in no trade's figure", ""))
     kind_words = {"partition": "partitions", "concrete": "concrete walls", "chase": "chases", "furring": "furring"}
     for (label_, track_, sheet_, level_, kind_, t_), ns in sorted(not_shown.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):
         tags_ = sorted(ns["opts"])

@@ -371,7 +371,9 @@ def read_tags_on(page, layer_ok) -> List[Dict[str, Any]]:
     a WALL TAGS layer, the words inside it (joined: "W 1" is W1) and its
     leader: the longest axis-aligned line on that layer that starts at one of
     the diamond's corners and ends outside it. `end` is the leader's far end;
-    both None when the diamond has no leader."""
+    both None when the diamond has no leader. "others": the longest leader from
+    each OTHER corner, longest first (a tag pointing two ways, read when its
+    longest leader reaches no wall)."""
     diag, axial = [], []
     for d in page.drawings:
         if not layer_ok(d.get("layer") or ""):
@@ -418,16 +420,19 @@ def read_tags_on(page, layer_ok) -> List[Dict[str, Any]]:
                         key=lambda w: w[1])
         text = re.sub(r"\s+", "", "".join(w[0] for w in inside)).upper()
         corners = [(cx, box[1]), (cx, box[3]), (box[0], cy), (box[2], cy)]
-        leader = end = None
-        best = 0.0
+        per_corner: Dict[int, Tuple[float, Tuple[float, float, float, float]]] = {}
         for x1, y1, x2, y2 in axial:
             for (px, py), (qx, qy) in (((x1, y1), (x2, y2)), ((x2, y2), (x1, y1))):
                 outside = not (box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1)
-                if outside and any(abs(px - vx) < 1.0 and abs(py - vy) < 1.0 for vx, vy in corners):
+                k = next((n for n, (vx, vy) in enumerate(corners) if abs(px - vx) < 1.0 and abs(py - vy) < 1.0), None)
+                if outside and k is not None:
                     ln = abs(qx - px) + abs(qy - py)
-                    if ln > best:
-                        best, leader, end = ln, (px, py, qx, qy), (qx, qy)
-        tags.append({"text": text, "x": cx, "y": cy, "box": box, "leader": leader, "end": end})
+                    if ln > per_corner.get(k, (0.0, None))[0]:
+                        per_corner[k] = (ln, (px, py, qx, qy))
+        ranked = [ld for _ln, ld in sorted(per_corner.values(), key=lambda v: -v[0])]
+        leader = ranked[0] if ranked else None
+        end = (leader[2], leader[3]) if leader else None
+        tags.append({"text": text, "x": cx, "y": cy, "box": box, "leader": leader, "end": end, "others": ranked[1:]})
     tags.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
     return tags
 
@@ -993,25 +998,40 @@ def take_corners(ws: List[Dict[str, Any]], ppi: float, space, stubs: Sequence[Pi
         w["joint_lf"] = round(max(0.0, w["lf"] - w["drawn_lf"]), 2)
         w["from_pt"], w["to_pt"] = round(w["_spans"][0][0], 1), round(w["_spans"][-1][1], 1)
 
+    def ends(w):
+        """Every end of the wall's spans: its two outer ends and each end at an opening (a door it runs on across)."""
+        return [(side, sp[0] if side < 0 else sp[1]) for sp in w["_spans"] for side in (-1, 1)]
+
+    def clip(w, side, at, face):
+        """The wall's span that ends at `at` cut back to `face`."""
+        out_ = []
+        for p, q in w["_spans"]:
+            if side < 0 and abs(p - at) <= EPS_PT:
+                p = max(p, face)
+            elif side > 0 and abs(q - at) <= EPS_PT:
+                q = min(q, face)
+            if q - p > EPS_PT:
+                out_.append((p, q))
+        return out_
+
     for H in hs:
         hs_, he_ = H["_band"]
-        for side in (-1, 1):
-            if (id(H), side) in used:
+        for side, xe in ends(H):
+            if (id(H), round(xe, 1)) in used:
                 continue
             # an end of H that stops at a face of V, or inside V's band (a joint run into it), is an L with V
-            xe = H["_spans"][0][0] if side < 0 else H["_spans"][-1][1]
             for V in vs:
                 vs_, ve_ = V["_band"]
                 if not vs_ - tol <= xe <= ve_ + tol:
                     continue
                 hit = None
-                for vside in (-1, 1):
-                    ye = V["_spans"][0][0] if vside < 0 else V["_spans"][-1][1]
-                    if (id(V), vside) not in used and hs_ - tol <= ye <= he_ + tol:
-                        hit = vside
+                for vside, ye in ends(V):
+                    if (id(V), round(ye, 1)) not in used and hs_ - tol <= ye <= he_ + tol:
+                        hit = (vside, ye)
                         break
                 if hit is None:
                     continue
+                vside, ye = hit
                 sq = (vs_, hs_, ve_, he_)
                 blocked, inside = blockers((vs_ + ve_) / 2, (hs_ + he_) / 2, sq, (H, V))
                 if blocked:
@@ -1026,19 +1046,20 @@ def take_corners(ws: List[Dict[str, Any]], ppi: float, space, stubs: Sequence[Pi
                 owner["corner_lf"] = round(owner["_corner_pt"] / ppi / 12, 2)
                 # the other wall runs to the FACE of the one that took the corner
                 if other is H:
-                    face = ve_ if side < 0 else vs_
+                    face, end_, at = (ve_ if side < 0 else vs_), side, xe
                 else:
-                    face = he_ if hit < 0 else hs_
-                end_ = side if other is H else hit
-                clipped = [(max(p, face), q) if end_ < 0 else (p, min(q, face)) for p, q in other["_spans"]]
-                clipped = [(p, q) for p, q in clipped if q - p > EPS_PT]
+                    face, end_, at = (he_ if vside < 0 else hs_), vside, ye
+                clipped = clip(other, end_, at, face)
                 if clipped and _span_len(clipped) < _span_len(other["_spans"]) - EPS_PT:
                     other["corner_trim_lf"] = round((_span_len(other["_spans"]) - _span_len(clipped)) / ppi / 12, 2)
                     respan(other, clipped)
                 if inside:
                     owner["corner_pieces"] = owner.get("corner_pieces", 0) + sum(len(o["_ps"]) for o in inside)
-                used.add((id(H), side))
-                used.add((id(V), hit))
+                # the corner's ends, as they now stand, take no second corner
+                used.update({(id(H), round(xe, 1)), (id(V), round(ye, 1))})
+                for w_ in (H, V):
+                    used.update((id(w_), round(z, 1)) for _sd, z in ends(w_)
+                                if (w_ is H and vs_ - tol <= z <= ve_ + tol) or (w_ is V and hs_ - tol <= z <= he_ + tol))
                 break
     # AN L WITH A STUB: a wall's free end inside a stub's band, the stub's end on the wall's band
     for W in ws:
@@ -1046,13 +1067,15 @@ def take_corners(ws: List[Dict[str, Any]], ppi: float, space, stubs: Sequence[Pi
             continue
         ws_, we_ = W["_band"]
         for side in (-1, 1):
-            if (id(W), side) in used:
-                continue
             xe = W["_spans"][0][0] if side < 0 else W["_spans"][-1][1]
+            if (id(W), round(xe, 1)) in used:
+                continue
             for q in stubs:
                 if q.axis == W["axis"] or not q.s - tol <= xe <= q.e + tol:
                     continue
-                if not any(ws_ - tol <= ye <= we_ + tol for ye in (q.a, q.b)):
+                # a LEG: one end on W's band, the other out of it (a piece wholly inside the band is the square itself)
+                if not any(ws_ - tol <= ye <= we_ + tol for ye in (q.a, q.b)) or (
+                        ws_ - tol <= q.a and q.b <= we_ + tol):
                     continue
                 a, b = q.s, q.e
                 if (side < 0 and b > xe + tol) or (side > 0 and a < xe - tol):
@@ -1067,7 +1090,7 @@ def take_corners(ws: List[Dict[str, Any]], ppi: float, space, stubs: Sequence[Pi
                 respan(W, list(W["_spans"]) + [(min(a, xe), max(b, xe))])
                 W["_corner_pt"] = W.get("_corner_pt", 0.0) + (_span_len(W["_spans"]) - had)
                 W["corner_lf"] = round(W["_corner_pt"] / ppi / 12, 2)
-                used.add((id(W), side))
+                used.add((id(W), round(xe, 1)))
                 break
     if space is not None:
         for w in ws:
@@ -1506,6 +1529,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 continue
             claimed.add(ti)
             i, how = attach(t, pieces)
+            for other in (t.get("others") or []) if i is None else ():
+                # A TAG POINTING TWO WAYS: its longest leader reaches no wall; another of its leaders may
+                j, _how = attach(dict(t, leader=other, end=(other[2], other[3])), pieces)
+                if j is not None:
+                    i, how = j, _how
+                    break
             if i is None:
                 out["unattached"].append({"text": t["text"], "x": round(t["x"], 1),
                                           "y": round(t["y"], 1), "why": how})

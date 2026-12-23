@@ -396,6 +396,27 @@ class CornersAreTakenOnce(unittest.TestCase):
         self.assertAlmostEqual(hs[0]["lf"], (x1 + t * Q - 200) / Q / 12, delta=0.02)
         self.assertEqual([q["axis"] for q in res["short_pieces"]], ["v"])
 
+    def test_a_corner_at_a_doors_jamb_goes_to_the_longer_wall(self):
+        # layered set B's closet: a 4" partition runs on across a 30" door; past the door it turns down into the
+        # closet's 4 ft west wall. The L's square is the longer wall's - the one the door interrupts - not the
+        # closet wall's (before, only a run's two outer ends could take a corner, and the square went to the short wall).
+        t = 4.0
+        y0, y1 = 200.0, 200.0 + t * Q
+        xd0, xv = 400.0, 439.0                     # the door from 400 to the closet wall's outer face at 439
+        xv1 = xv + t * Q
+        yb = 290.0
+        d = [hl(y0, 200, xd0), hl(y1, 200, xd0),                       # the wall west of the door
+             hl(y0, xv, 700), hl(y1, xv1, 700),                         # east of it, its outer face to the corner
+             vl(xv, y0, yb), vl(xv1, y1, yb),                           # the closet's west wall
+             _draw("XR FLOOR PLANS|A-Door", _seg(xd0 + 2, y0 + 1, xd0 + 2, y1 + 30 * Q))]   # the door's leaf in the gap
+        res = read(d, widest_door_in=36.0)
+        self.assertEqual(len([w for w in res["walls"] if w["axis"] == "h"]), 1, "the wall runs on across its door")
+        self.assertEqual(overlaps(res), [])
+        hs = [w for w in res["walls"] if w["axis"] == "h"]
+        vs = [w for w in res["walls"] if w["axis"] == "v"]
+        self.assertAlmostEqual(sum(w["lf"] for w in hs), ((xd0 - 200) + (700 - xv)) / Q / 12, delta=0.02, msg=hs)
+        self.assertAlmostEqual(sum(w["lf"] for w in vs), (yb - y1) / Q / 12, delta=0.02, msg=vs)
+
     def test_a_local_thickening_is_its_own_wall_and_the_rest_keeps_its_reading(self):
         # layered set A's west wall: an 11 1/4" exterior wall 60 ft long tagged 2, thickened to 17 1/2" for 3 ft at
         # each of two columns, each tagged 5 (the columns' enclosure, its own wall type); the inner face steps out
@@ -436,6 +457,28 @@ class CornersAreTakenOnce(unittest.TestCase):
             if abs(total(res) - want / 12.0) > 0.02 or overlaps(res):
                 bad.append((n, W, H, t, total(res), round(want / 12.0, 2)))
         self.assertEqual(bad[:5], [], f"{len(bad)} of 120 rings")
+
+
+class ATagWithTwoLeaders(unittest.TestCase):
+    """A TAG WITH TWO LEADERS (2026-12-23). Layered set B's closets: a diamond between two closet walls draws a leader
+    from each side corner; the longer one ends at the closet's doors (no wall), the shorter one on the closet's 4"
+    wall. Before, only the longest leader was read and the tag was "its leader reaches no wall"."""
+
+    def test_the_leader_that_reaches_a_wall_types_it(self):
+        t = 4.0
+        x0 = 600.0
+        d = [vl(x0, 200, 400), vl(x0 + t * Q, 200, 400)]                  # the closet's wall
+        cx, cy, half = x0 - 20.0, 300.0, 10.0
+        segs = [_seg(cx, cy - half, cx + half, cy), _seg(cx + half, cy, cx, cy + half),
+                _seg(cx, cy + half, cx - half, cy), _seg(cx - half, cy, cx, cy - half),
+                _seg(cx - half, cy, cx - half - 40.0, cy),                      # the long leader, to nothing
+                _seg(cx + half, cy, x0 + 1.0, cy)]                              # the short one, onto the wall
+        d.append(_draw(TAGS, *segs))
+        from lib import plan_walls as pw
+        res = pw.floor_walls(Page(d, words=[("1", cx, cy)]), scale_sheet=Sheet(VP((0, 0, 4000, 3000))),
+                             legend_thickest_in=12.0)
+        self.assertEqual(res["unattached"], [])
+        self.assertEqual([(w["axis"], w["type"]) for w in res["walls"]], [("v", "1")])
 
 
 if __name__ == "__main__":
