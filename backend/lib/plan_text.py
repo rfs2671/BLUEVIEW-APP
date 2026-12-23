@@ -39,6 +39,7 @@ function that imports the PDF library, lazily.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections import Counter
@@ -787,15 +788,36 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
     title_texts: List[str] = []
     origin_pages: List[int] = []
     drawing_titles: Dict[str, str] = {}
+    # Each page's words as lines, for the sheet number and title the sheet
+    # itself prints (lib.plan_title_block). None where a page would not read.
+    block_pages: List[Optional[Dict[str, Any]]] = []
     with _open_pdf(pdf_path) as pdf:
         count = len(pdf.pages)
     for i in range(1, count + 1):
         with _open_pdf(pdf_path) as pdf:
             page = pdf.pages[i - 1]
             try:
-                L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
-                                     height=float(page.height), page_number=i)
-                _note_origin(L, page)
+                try:
+                    L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
+                                         height=float(page.height), page_number=i)
+                    _note_origin(L, page)
+                except MemoryError:
+                    raise
+                except Exception as e:                                  # noqa: BLE001
+                    logging.getLogger(__name__).warning("page %d of %s has no readable text: %r",
+                                                        i, pdf_path, e)
+                    L = None
+                if L is None:
+                    block_pages.append(None)
+                    texts.append("")
+                    title_texts.append("")
+                    continue
+                try:
+                    from lib import plan_title_block as _ptb
+                    block_pages.append(_ptb.page_text(page))
+                except Exception as e:                                  # noqa: BLE001
+                    logging.getLogger(__name__).warning("title block: page %d of %s unread: %r", i, pdf_path, e)
+                    block_pages.append(None)
             finally:
                 page.close()
             texts.append(L["text"])
@@ -814,6 +836,12 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
             for sid, t in _pos.drawing_list_titles([L]).items():
                 drawing_titles.setdefault(sid, t)
             del L
+    try:
+        from lib import plan_title_block as _ptb
+        sheet_reads = _ptb.read_set(block_pages, drawing_titles)
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("title block: %s unread: %r", pdf_path, e)
+        sheet_reads = {}
     return {
         "page_count": count,
         "texts": texts,
@@ -824,6 +852,7 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
         "title_texts": title_texts,
         "origin_pages": origin_pages,
         "drawing_titles": drawing_titles,
+        "sheet_reads": sheet_reads,
     }
 
 

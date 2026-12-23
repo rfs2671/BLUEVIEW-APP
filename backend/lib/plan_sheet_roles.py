@@ -205,7 +205,7 @@ def _with(p: Dict[str, Any], label: str, info: Dict[str, Any], level: Optional[s
 # ── generic pairing ────────────────────────────────────────────────────────
 
 def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTURAL,
-                 role_m: str = ROLE_MECHANICAL) -> Dict[str, Any]:
+                 role_m: str = ROLE_MECHANICAL, partner_by_floor: bool = False) -> Dict[str, Any]:
     """The pairing's answer for a set not numbered A-1xx.yy:
     {"pairs": [], "refused": [(page, reason, role)], "unpaired_mech": [],
      "arch_only": [page ...], "multi_level": [page ...], "readings": [...]}.
@@ -289,7 +289,19 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
         label = str(p.get("sheet_number") or "").strip() or f"{p.get('file_name')} p{p.get('page_number')}"
         refused.append((p, f"{label} ({p.get('sheet_title')}) is titled as a plan but its discipline "
                            f"cannot be read [{i['why']}]", role_m))
-    return {"pairs": [], "refused": refused, "unpaired_mech": unpaired, "arch_only": arch_only,
+    pairs: List[tuple] = []
+    if partner_by_floor:
+        # ONE floor, ONE plan of each: placement is still proven sheet by sheet
+        # (scale and registration) by the takeoff, or refused there.
+        def level(q):
+            return (q.get("sheet_reading") or {}).get("level")
+        for a in list(arch_only):
+            mine = [m for m in unpaired if level(a) and level(m) == level(a)]
+            if len(mine) == 1:
+                pairs.append((a, mine[0]))
+                arch_only.remove(a)
+                unpaired.remove(mine[0])
+    return {"pairs": pairs, "refused": refused, "unpaired_mech": unpaired, "arch_only": arch_only,
             "multi_level": multi}
 
 

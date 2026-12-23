@@ -314,6 +314,7 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
             "sheet": sheet, "basis": basis, "gapped": gapped, "unplaced": unplaced}
 
 
+from lib.plan_isolation import sheet_failed
 from lib.plan_floor_to_floor import NOT_A_STOREY  # noqa: E402
 
 
@@ -1770,11 +1771,22 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         if not pgs:
             continue
         base = pgs[0]
-        bsheet = sheet_of(base)
+        try:
+            bsheet = sheet_of(base)
+        except Exception as e:
+            why = sheet_failed([], base, "level", e)
+            out.extend(_reg_row(t, p, None, False, refused=why, project_id=project_id,
+                                company_id=company_id) for p in pgs)
+            continue
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
-            r = PS.register_offset(bsheet, sheet_of(p))
+            try:
+                r = PS.register_offset(bsheet, sheet_of(p))
+            except Exception as e:                  # one plan never sinks the step
+                out.append(_reg_row(t, p, base, False, refused=sheet_failed([], p, "level", e),
+                                    project_id=project_id, company_id=company_id))
+                continue
             out.append(_reg_row(t, p, base, False, usable=bool(r.get("usable")), dx=r.get("dx"), dy=r.get("dy"),
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
     return out

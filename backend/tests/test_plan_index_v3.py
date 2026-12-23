@@ -654,7 +654,7 @@ class ACombinedSetIsNotSentToVision(unittest.TestCase):
 
     def test_the_gate_runs_before_any_page_is_indexed(self):
         src = inspect.getsource(server._index_pdf_file)
-        self.assertLess(src.index("_combined_set_gate("), src.index("_process_page(n)"))
+        self.assertLess(src.index("_combined_set_gate("), src.index("_index_page_or_mark(_process_page"))
 
 
 class TheSkipThresholdDidNotMove(unittest.TestCase):

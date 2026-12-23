@@ -171,5 +171,7 @@ def test_a_set_whose_mechanical_plans_have_bare_level_titles_reads_its_architect
 def test_one_m1xx_sheet_keeps_the_strict_reading_even_with_bare_level_mechanical_titles():
     pages = BAILY_LIVE + [pg("M-101.00", "FIRST FLOOR PLAN", "ME", 12, "MH.pdf")]
     got = D.pair_plan_sheets(pages)
-    assert "arch_only" not in got
-    assert any("A-102.00 has no mechanical partner" in r[1] for r in got["refused"])
+    # the strict pairing still pairs; a floor plan without a partner is read alone, not refused
+    assert [(a["sheet_number"], m["sheet_number"]) for a, m in got["pairs"]] == [("A-101.00", "M-101.00")]
+    assert "A-102.00" in [p["sheet_number"] for p in got["arch_only"]]
+    assert not any("has no mechanical partner" in r[1] for r in got["refused"])

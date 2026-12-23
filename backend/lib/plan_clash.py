@@ -125,6 +125,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib import plan_empty
 from lib import plan_registration as reg
 from lib.plan_sheet import PT_PER_INCH
 
@@ -1438,6 +1439,19 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     return {"structure": keep_s, "plumbing": keep_p, "refused": refused, "basis": basis}
 
 
+def limits_for(pages: Iterable[dict]) -> List[dict]:
+    """STANDING_LIMITS, with the roof line naming THIS set's roof plumbing
+    sheets when it has any."""
+    roof = sorted({str(p.get("sheet_number")).strip() for p in pages or []
+                   if str(p.get("sheet_number") or "").strip().upper().startswith("P")
+                   and "ROOF" in str(p.get("sheet_title") or "").upper()})
+    out = [dict(x) for x in STANDING_LIMITS]
+    if roof:
+        out[0]["why"] = out[0]["why"].replace("roof stacks and pipes",
+                                              f"roof stacks and pipes ({', '.join(roof)})", 1)
+    return out
+
+
 def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
                 tol_in: float = TOL_IN) -> Dict[str, Any]:
     """THE ENTRY POINT THE ROUTE AND THE PASS USE: `pair_gate`, then `check` on what it kept.
@@ -1453,7 +1467,11 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
                                res["within_tolerance"])
     res["summary"]["pairs_refused"] = len(g["refused"])
     res["summary"]["sensitivity"] = sensitivity(res)
-    res["limits"] = list(STANDING_LIMITS)
+    res["summary"]["compared"] = {
+        "frames": sum(1 for r in g["structure"] if r.get("element") in FRAME_ELEMENTS),
+        "pipes": len(g["plumbing"])}
+    res["nothing_compared"] = plan_empty.nothing_compared(res["summary"], pages)
+    res["limits"] = limits_for(pages)
     return res
 
 
@@ -1468,7 +1486,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
 
 #: the limits clash v1 keeps, always listed, whatever the project (Roy, 2026-12-14)
 STANDING_LIMITS = [
-    {"what": "the roof", "why": "roof stacks and pipes (P-105, P-206) are placed on no plan where the "
+    {"what": "the roof", "why": "roof stacks and pipes are placed on no plan where the "
      "registration to the roof plan is refused, and a roof's walls are drawn below; nothing on the roof "
      "is checked, and no absence of a flag there means clear"},
     {"what": "sleeves through concrete", "why": "only plumbing against cold-formed steel shear walls and "
@@ -1516,7 +1534,8 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
     rows = rows_for_store(result, project_id=project_id, company_id=company_id)
     rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
                  "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
-                 "limits": STANDING_LIMITS})
+                 "nothing_compared": result.get("nothing_compared"),
+                 "limits": result.get("limits") or list(STANDING_LIMITS)})
     return rows
 
 
@@ -1557,6 +1576,11 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
         return {"status": "not_ready", "reason": "the stored clash list is from an older version of the "
                 "check: the glyph pass must be run again", "summary": {"flags": 0, "within_tolerance": 0},
                 "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+    empty = summ.get("nothing_compared") or plan_empty.nothing_compared(summ.get("summary"))
+    if empty:
+        return {"status": "not_ready", "reason": empty, "summary": {"flags": 0, "within_tolerance": 0},
+                "items": [], "not_checked": list(summ.get("limits") or STANDING_LIMITS), "inconsistencies": [],
+                "computed_at": summ.get("computed_at")}
     flags = [r for r in rows if r.get("record_type") == "clash_flag"]
     tol = [r for r in rows if r.get("record_type") == "clash_within_tolerance"]
     inc = [r for r in rows if r.get("record_type") == "clash_inconsistency"]

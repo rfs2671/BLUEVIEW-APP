@@ -69161,6 +69161,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     `progress` (lib.plan_pass_progress.PassProgress, from the run route) is
     told each track's sheets and every step; it never changes a row."""
     from lib.plan_glyph_pass import run_pass
+    from lib.plan_isolation import PlanFileUnavailable
     from lib.plan_page import PlanPage
 
     pid = str(project_id)
@@ -69236,11 +69237,14 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             if fid not in paths:
                 rec = files.get(fid)
                 if not rec or not rec.get("r2_key") or not _r2_client:
-                    raise FileNotFoundError(f"no R2 object for {page.get('file_name')}")
+                    raise PlanFileUnavailable(f"no R2 object for {page.get('file_name')}")
                 path = os.path.join(tmp, f"{fid}.pdf")
-                obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
-                with open(path, "wb") as fh:
-                    fh.write(obj["Body"].read())
+                try:
+                    obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
+                    with open(path, "wb") as fh:
+                        fh.write(obj["Body"].read())
+                except Exception as e:      # not one sheet's fault: the pass stops and writes nothing
+                    raise PlanFileUnavailable(f"{page.get('file_name')} could not be fetched: {e!r}") from e
                 paths[fid] = path
             return PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
 
@@ -69297,6 +69301,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan set health %s failed: %r", pid, e)
             health = [_health.unavailable(e, datetime.now(timezone.utc))]
+        unread_sheets = _health.sheets_not_read(summary["tracks"])
+        if unread_sheets:
+            health = [h for h in health if h.get("kind") != _health.SET_HEALTH_CLEAN] + unread_sheets
         # WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree): printed figure against printed
         # figure, added AFTER the clean/unavailable decision above so no item already written moves. Its own
         # failure is said (one marker), never read as "nothing disagrees", and never sinks the items above.
@@ -70607,6 +70614,18 @@ async def _ocr_blind_grids(pdf_path: Optional[str], page_number: int,
     return out, flags, contested
 
 
+def _sheet_names(sheet_read: Optional[dict], number: Optional[str], title: Optional[str]) -> dict:
+    """The page's number and title with what the sheet prints filled in where
+    the indexer had none (lib.plan_title_block.page_fields). A failure keeps
+    what the indexer had."""
+    try:
+        from lib import plan_title_block as _ptb
+        return _ptb.page_fields(sheet_read, number, title)
+    except Exception as e:                  # one page's title never fails the page
+        logger.warning(f"plan title block unread: {e!r}")
+        return {"sheet_number": number, "sheet_title": title, "number_read": None, "title_read": None}
+
+
 async def _index_single_page(
     *,
     project_id: str,
@@ -70626,6 +70645,7 @@ async def _index_single_page(
     set_prefixes: Optional[List[str]] = None,
     outlined: Optional[dict] = None,
     drawing_titles: Optional[dict] = None,
+    sheet_read: Optional[dict] = None,
 ):
     """Index one page: text layer + sectioned Qwen extraction + chunks + R2 JPEG.
 
@@ -70741,13 +70761,17 @@ async def _index_single_page(
                     project_id, file_id, page_number, page_image_bytes)
             if spec_fields.get("sheet_number_proof"):
                 doc["sheet_number_proof"] = spec_fields["sheet_number_proof"]
+            named = _sheet_names(sheet_read, spec_fields["sheet_number"], None)
+            spec_fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
             doc.update({
+                "number_read":      named["number_read"],
+                "title_read":       named["title_read"],
                 "sheet_number":     spec_fields["sheet_number"],
                 "sheet_position":   spec_fields["sheet_position"],
                 "is_document":      bool(spec_fields["sheet_number"]) and not
                                     plan_text.looks_like_a_sheet_number(
                                         spec_fields["sheet_number"]),
-                "sheet_title":      None,
+                "sheet_title":      spec_fields["sheet_title"],
                 "sheet_type":       "notes",
                 "keywords":         spec_legacy["keywords"],
                 "summary":          spec_legacy["summary"],
@@ -70787,9 +70811,12 @@ async def _index_single_page(
 
     if not page_image_bytes:
         doc = dict(base_doc)
+        named = _sheet_names(sheet_read, None, None)
         doc.update({
-            "sheet_number":       None,
-            "sheet_title":        None,
+            "number_read":        named["number_read"],
+            "title_read":         named["title_read"],
+            "sheet_number":       named["sheet_number"],
+            "sheet_title":        named["sheet_title"],
             "floor":              None,
             "keywords":           [],
             "summary":            "",
@@ -70973,6 +71000,8 @@ async def _index_single_page(
             boilerplate=boilerplate,
         )
     fields = result["fields"]
+    named = _sheet_names(sheet_read, fields.get("sheet_number"), fields.get("sheet_title"))
+    fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
 
     # 3b. THE SCHEDULES THE TEXT LAYER CANNOT READ. A grid whose ruling lines
     # are printed and whose cells contain no characters is a schedule drawn as
@@ -71039,6 +71068,8 @@ async def _index_single_page(
         "is_document":        bool(legacy["sheet_number"]) and not
                               plan_text.looks_like_a_sheet_number(legacy["sheet_number"]),
         "sheet_title":        legacy["sheet_title"],
+        "number_read":        named["number_read"],
+        "title_read":         named["title_read"],
         # ── THE SHEET DECIDES ITS DISCIPLINE, NOT THE FILE NAME ────────────
         #
         # `base_doc` carries `detect_discipline(file_name)`, which is one
@@ -71964,6 +71995,23 @@ async def compile_sheet_tiles(project_id: str, file_id: str, force: bool = False
     return {"outcome": outcome}
 
 
+async def _index_page_or_mark(process, page_num: int, sheet_read: Optional[dict], base: dict) -> None:
+    """One page that fails to index costs that page, never the file. It is left
+    incomplete, so the next run reads it again; the number and title the sheet
+    prints are kept meanwhile."""
+    try:
+        await process(page_num)
+    except MemoryError:
+        raise
+    except Exception as e:
+        logger.exception("Plan index: %s page %s failed: %r", base.get("file_name"), page_num, e)
+        await db.document_page_index.update_one(
+            {"file_id": base["file_id"], "page_number": page_num},
+            {"$set": {**base, "page_complete": False, "superseded_by": None,
+                      "index_error": type(e).__name__, **_sheet_names(sheet_read, None, None)}},
+            upsert=True)
+
+
 async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                           job: Optional[dict] = None) -> dict:
     """Download a PDF from R2 and index each page into document_page_index.
@@ -72101,6 +72149,7 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
             tag_vocab = ctx["tag_vocab"] if ctx else plan_text.SEED_TAGS
             drawing_index = ctx["drawing_index"] if ctx else {}
             drawing_titles = ctx.get("drawing_titles") if ctx else None
+            sheet_reads = (ctx.get("sheet_reads") or {}) if ctx else {}
             # A title block drawn as shapes gives the text layer no sheet
             # number. Each such page's strip is read by the local OCR ONCE,
             # here, so that two pages claiming one number can be settled
@@ -72179,12 +72228,18 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     set_prefixes=set_prefixes,
                     outlined=outlined_reads.get(page_num),
                     drawing_titles=drawing_titles,
+                    sheet_read=sheet_reads.get(page_num),
                 )
 
             # Three pages at a time, progress written after each batch.
             for i in range(0, len(todo), PLAN_INDEX_BATCH):
                 batch = todo[i:i + PLAN_INDEX_BATCH]
-                await asyncio.gather(*[_process_page(n) for n in batch])
+                await asyncio.gather(*[
+                    _index_page_or_mark(_process_page, n, sheet_reads.get(n), {
+                        "project_id": project_id, "company_id": company_id, "file_id": file_id,
+                        "file_name": file_name, "file_hash": file_hash, "page_number": n,
+                        "discipline": discipline})
+                    for n in batch])
                 pages_done += len(batch)
                 await _plan_job_progress(job, project_id, file_id,
                                          pages_done=pages_done, pages_total=total)
@@ -82141,7 +82196,7 @@ async def _punch_answer(ident: dict, q: dict, dm_chat: str = "", text: str = "")
             if likely:
                 return (f"Which job — {likely['label']}? Ask e.g. "
                         f"\"what's open on 6 at {wa_assistant.house_number(likely['label']) or likely['label']}?\"")
-            return "Which job? Ask e.g. \"what's open on 6 at 588?\""
+            return "Which job? Ask e.g. \"what's open on 6 at 12 Main St?\""
         pid = str(project.get("_id") or project.get("id"))
         rows = await db[punch.COLLECTION].find({"project_id": pid}).to_list(2000)
         return punch.open_text(wa_assistant.street_label(project), rows, q.get("floor"))
@@ -89143,6 +89198,17 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         _code_sha())
 
 
+async def _plan_sheet_index(pid: str) -> "tuple[list, list]":
+    """(the project's indexed sheets, the walls refusals stored) - what an empty result is explained from."""
+    from lib.plan_walls import COLLECTION as WALLS
+    pages = await db.document_page_index.find(
+        {"project_id": pid, "superseded_by": None},
+        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "page_number": 1}).to_list(5000)
+    refused = await db[WALLS].find({"project_id": pid, "payload.kind": "refused_sheet"},
+                                   {"_id": 0, "payload.why": 1}).to_list(200)
+    return pages, [str((r.get("payload") or {}).get("why")) for r in refused if (r.get("payload") or {}).get("why")]
+
+
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
@@ -89150,6 +89216,9 @@ async def _takeoff_summary_build(project_id: str) -> dict:
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
+    if not out.get("checked"):
+        from lib import plan_empty as _pe
+        out = _pe.takeoff_summary(out, *(await _plan_sheet_index(str(project_id))))
     return out
 
 
@@ -89313,7 +89382,11 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     from lib import plan_model3d as _m3
     pid = str(project_id)
     models = await _model3d_build(pid)
-    return _m3.summary(models, pid)
+    out = _m3.summary(models, pid)
+    from lib import plan_empty as _pe
+    if _pe.model_has_no_rows(out):
+        out = _pe.model_answer(out, *(await _plan_sheet_index(pid)))
+    return out
 
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",

@@ -86,6 +86,42 @@ def _reads_as_a_mechanical_plan(page: dict) -> bool:
     return bool(info["plan"] and info["discipline"] == "M")
 
 
+#: what a sheet is when its title plainly says it is no plan of anything
+_NO_PLAN_ROLES = frozenset({"section", "elevation", "schedule", "detail", "notes", "diagram", "other"})
+
+
+def title_says_no_plan(title) -> bool:
+    """The title is printed and names something other than a plan (a schedule,
+    a legend, notes, a diagram). An unread or unsure title says nothing."""
+    from lib import plan_title_floors as tf
+    t = str(title or "").strip()
+    return bool(t) and tf.sheet_role(t) in _NO_PLAN_ROLES
+
+
+def numbering_states_the_floors(pages: Sequence[dict]) -> bool:
+    """Whether A-1xx.yy may be read as "floor plan, partnered with M-1xx.yy".
+    A number is a habit of one office; the title says what the sheet is. It may
+    not when a sheet of the A plan series is titled as something else, or a
+    number pairs two sheets whose titles name different floors."""
+    from lib import plan_sheet_roles as roles
+    by: Dict[Tuple[str, str], List[dict]] = {}
+    for p in pages:
+        m = PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper())
+        if not m or m.group(1) not in ("A", "M"):
+            continue
+        if m.group(1) == "A" and title_says_no_plan(p.get("sheet_title")):
+            return False
+        by.setdefault((m.group(1), m.group(2)), []).append(p)
+    for (disc, seq), arch in by.items():
+        mech = by.get(("M", seq)) if disc == "A" else None
+        if not mech or len(arch) != 1 or len(mech) != 1:
+            continue
+        a, m = (set(roles.title_levels(x.get("sheet_title"))) for x in (arch[0], mech[0]))
+        if a and m and not a & m:
+            return False
+    return True
+
+
 def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     """{"pairs": [(arch, mech)], "refused": [(page, reason, role)],
     "unpaired_mech": [mech]}.
@@ -108,6 +144,11 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     - it has no mechanical partner it could ever be paired by number with.
     """
     pages = list(pages)
+    if not numbering_states_the_floors(pages):
+        # FLOORS COME FROM THE TITLES: the plans are whatever the titles say
+        # they are, and a mechanical plan partners the one plan of its floor.
+        from lib import plan_sheet_roles as _roles
+        return _roles.pair_generic(pages, ROLE_ARCHITECTURAL, ROLE_MECHANICAL, partner_by_floor=True)
     # A SET NUMBERED ANOTHER WAY (plan_sheet_roles): when no sheet of the set is
     # in the A-1xx.yy / M-1xx.yy plan series, sheets are read by number and
     # title together. So is a set that has A-1xx.yy plans and mechanical plans
@@ -150,10 +191,14 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                 (not num or re.match(r"^A[.\-]", num)):
             # ARCHITECTURAL or unnumbered only: FA-007 is a fire-alarm plan,
             # not an apartment plan missing its partner
-            refused.append((p, f"{num or 'unnumbered sheet'} is a plan with no "
-                               "mechanical partner by sheet number",
-                            ROLE_ARCHITECTURAL))
+            refused.append((p, f"{num} is a plan with no mechanical partner by sheet number" if num else
+                               f"{p.get('file_name')} p{p.get('page_number')} ({p.get('sheet_title')}) is a plan "
+                               "whose sheet number could not be read, so which trade drew it is not known: it is "
+                               "not taken as an architectural floor plan", ROLE_ARCHITECTURAL))
     pairs = []
+    alone: List[dict] = []
+    several: List[dict] = []
+    from lib import plan_sheet_roles as _sr
     for seq in sorted({k[1] for k in by_key}):
         a, m = by_key.get(("A", seq), []), by_key.get(("M", seq), [])
         for disc, pp in (("A", a), ("M", m)):
@@ -166,11 +211,22 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
         if a and m:
             pairs.append((a[0], m[0]))
         elif a:
-            refused.append((a[0], f"{a[0]['sheet_number']} has no mechanical "
-                                  f"partner M-{seq}", ROLE_ARCHITECTURAL))
+            # A PARTNER ONLY PLACES MECHANICAL SYMBOLS. A floor plan without
+            # one is still read for its walls, doors, windows and areas.
+            info = _sr.classify_sheet(a[0])
+            if info["plan"] and len(info["levels"]) == 1:
+                alone.append(_sr._with(a[0], a[0]["sheet_number"], info, level=info["levels"][0]))
+            elif info["plan"] and info["levels"]:          # several floors: its drawings are told apart
+                several.append(_sr._with(a[0], a[0]["sheet_number"], info))
+            else:
+                refused.append((a[0], f"{a[0]['sheet_number']} has no mechanical "
+                                      f"partner M-{seq}", ROLE_ARCHITECTURAL))
         elif m:
             unpaired_mech.append(m[0])
-    return {"pairs": pairs, "refused": refused, "unpaired_mech": unpaired_mech}
+    out = {"pairs": pairs, "refused": refused, "unpaired_mech": unpaired_mech}
+    if alone or several:
+        out["arch_only"], out["multi_level"] = alone, several
+    return out
 
 
 # ── units ──────────────────────────────────────────────────────────────────

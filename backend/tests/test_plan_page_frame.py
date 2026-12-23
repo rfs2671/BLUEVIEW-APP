@@ -116,8 +116,9 @@ class ASeriesWithNoMechanicalSeries(unittest.TestCase):
         from lib import plan_derive as D
         got = D.pair_plan_sheets(self._pages("M-101.00"))
         self.assertEqual([a["sheet_number"] for a, _m in got["pairs"]], ["A-101.00"])
-        self.assertTrue(any("no mechanical partner" in why for _p, why, _r in got["refused"]))
-        self.assertFalse(got.get("arch_only"))
+        # a floor plan with no partner is read on its own, never refused for it
+        self.assertEqual([p["sheet_number"] for p in got["arch_only"]], ["A-102.00"])
+        self.assertFalse(any("no mechanical partner" in why for _p, why, _r in got["refused"]))
 
 
 class TheFrameShiftSitsOnTopOfTheWordsCache(unittest.TestCase):

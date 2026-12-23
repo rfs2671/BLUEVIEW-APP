@@ -52,6 +52,10 @@ only the claims that depend on what it names:
                           question (ruling 39), and neither refuses an answer
                           (ruling 40).
 
+  sheet_not_read          a step of the pass failed on one sheet (lib.
+                          plan_isolation): that sheet's part is refused and
+                          the rest of the set is written.
+
 Measured 2026-10-26 on 588 Boyland: the reference rule finds exactly the
 seven real missing sheets (S-204, S-400, FO-101, FO-202, A-600, EN-003,
 EN-004) and none of ASTM A-446 / C-955 / OC-152; no plan tag outside a
@@ -76,6 +80,8 @@ DUPLICATE_SHEET_NUMBER = "duplicate_sheet_number"
 MECHANICAL_WITHOUT_ARCHITECTURAL = "mechanical_without_architectural"
 DRAWN_ON_REMOVAL_LAYER = "drawn_on_removal_layer"
 REMOVAL_LAYER_INK = "removal_layer_ink"
+
+SHEET_NOT_READ = "sheet_not_read"
 
 NOT_RECONCILED = "schedule present, no identifier column, not reconciled"
 
@@ -561,6 +567,14 @@ def schedule_rows_missing(schedules: Sequence[dict]) -> List[dict]:
                                   f"{s.get('sheet_number')} but is not in the rows read from it: that "
                                   "row is missing, so nothing counts it"})
     return out
+
+
+def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
+    """One item per sheet step that failed, from the pass's track summaries."""
+    return [{"kind": SHEET_NOT_READ, "sheet": f.get("sheet"), "track": track,
+             "subject": f"{f.get('step')} {f.get('file_name')} p{f.get('page_number')}",
+             "detail": f.get("why")}
+            for track, s in sorted((tracks or {}).items()) for f in (s or {}).get("sheet_failures") or []]
 
 
 def dedupe(items: Iterable[dict]) -> List[dict]:

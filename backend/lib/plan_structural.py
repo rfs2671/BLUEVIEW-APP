@@ -60,6 +60,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import numpy as np
 
+from lib.plan_derive import title_says_no_plan
+from lib.plan_sheet_roles import classify_sheet
+from lib.plan_isolation import sheet_failed
 from lib import plan_registration as reg
 from lib import plan_sheet as PS
 from lib.plan_derive import title_ordinal
@@ -128,9 +131,26 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         if ix:
             plans[ix[0]].append((ix[1], p))
     refused: List[dict] = []
+    # THE FLOOR COMES FROM THE TITLE. Where the A plan series is not the floor
+    # plans (a schedule or a legend carries one of its numbers, or none of them
+    # names a floor), the architectural plan of a level is the one whose title
+    # says so, whatever its number, and no series offset is asked of it.
+    in_series = plans.get(arch, [])
+    numbered_by_floor = (not any(title_says_no_plan(p.get("sheet_title")) for _i, p in in_series)
+                         and any(title_level(p.get("sheet_title")) for _i, p in in_series))
+    if not numbered_by_floor:
+        in_series = []
+        for p in pages:
+            info = classify_sheet(p)
+            if info["plan"] and info["discipline"] == arch:
+                in_series.append((None, p))
     a_by_level: Dict[str, List[Tuple[int, dict]]] = defaultdict(list)
-    for i, p in plans.get(arch, []):
+    for i, p in in_series:
         lv = title_level(p.get("sheet_title"))
+        if not lv and not numbered_by_floor:
+            # read the way the takeoff reads the same plan ("1ST PROPOSED FLOOR PLAN")
+            floors = classify_sheet(p)["levels"]
+            lv = f"FLOOR_{floors[0]}" if len(floors) == 1 and floors[0].isdigit() else None
         if lv:
             a_by_level[lv].append((i, p))
     numbers = defaultdict(int)
@@ -156,14 +176,17 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": f"{len(cands)} architectural plans are titled {lv}: "
                                                  + ", ".join(str(c[1].get('sheet_number')) for c in cands)})
             continue
-        matched.append((i - cands[0][0], p, cands[0][1], lv))
+        matched.append((i - cands[0][0] if numbered_by_floor else None, p, cands[0][1], lv))
     votes = defaultdict(int)
     for k, *_ in matched:
-        votes[k] += 1
+        if k is not None:
+            votes[k] += 1
     offset = next((k for k, v in votes.items() if 2 * v > len(matched)), None)
     pairs = []
     for k, s, a, lv in matched:
-        if offset is None:
+        if not numbered_by_floor:
+            pairs.append({"s": s, "a": a, "level": lv})
+        elif offset is None:
             refused.append({"page": s, "reason": "the set states no series offset: "
                                                  + ", ".join(f"{v} sheet(s) at {k:+d}" for k, v in sorted(votes.items()))})
         elif k != offset:
@@ -1066,7 +1089,7 @@ def hold_down_zones(elements: List[dict], spec: Optional[List[dict]] = None) -> 
                                   ("left" if k == 0 else "right"),
                                   "zone_from": "post at the end member" if use_post else "wall end square",
                                   "spec": spec or None},
-                        "evidence": {"of": w["tag"], "rule": "S-302 detail: hold-down at each end member"}})
+                        "evidence": {"of": w["tag"], "rule": "a hold-down at each end member of the wall; check the set's hold-down detail"}})
     return out
 
 
@@ -1303,66 +1326,76 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     rows: List[dict] = []
     schedule: Dict[Tuple[str, str], dict] = {}
     hold_notes: List[dict] = []
+    failures: List[dict] = []
+    unread: List[dict] = []
     for p in pages:
         sn = str(p.get("sheet_number") or "")
         title = str(p.get("sheet_title") or "").upper()
         if sn.startswith("S-") and "SHEAR WALL" in title and "SCHEDULE" in title:
-            pg = open_page(p)
             try:
-                got = read_shear_wall_schedule(pg)
-                for k, v in got["rows"].items():
-                    schedule.setdefault(k, dict(v, _sheet=sn))
-                for h in read_hold_down_notes(pg):
-                    hold_notes.append(dict(h, sheet=sn))
-            finally:
-                pg.close()
+                pg = open_page(p)
+                try:
+                    got = read_shear_wall_schedule(pg)
+                    for k, v in got["rows"].items():
+                        schedule.setdefault(k, dict(v, _sheet=sn))
+                    for h in read_hold_down_notes(pg):
+                        hold_notes.append(dict(h, sheet=sn))
+                finally:
+                    pg.close()
+            except Exception as e:
+                unread.append({"sheet": sn, "reason": sheet_failed(failures, p, "schedule", e)})
     summary = {"track": track, "offset": pairing["offset"], "pairs": [], "refused": [],
-               "schedule_rows": len(schedule)}
+               "schedule_rows": len(schedule), "sheet_failures": failures}
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
+    summary["refused"] += unread
     for pr in pairing["pairs"]:
-        s, a, lv = pr["s"], pr["a"], pr["level"]
-        spg, apg = open_page(s), open_page(a)
         try:
-            ssheet, asheet = PS.load_sheet(spg), PS.load_sheet(apg)
-            rg = dict(register_pair(asheet, ssheet))
-            got = read_elements(spg)
-            wc = wall_check(got["elements"], asheet, rg)
-        finally:
-            spg.close()
-            apg.close()
-        rg = with_wall_check(rg, wc)
-        els = got["elements"]
-        els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
-                                     for h in hold_notes])
-        for e in els:
-            if e["element"] == "shear_wall":
-                e["attrs"]["schedule"] = schedule.get((lv, e["tag"]))
-        size_posts_from_schedule(els)
-        summary["pairs"].append({"s": s.get("sheet_number"), "a": a.get("sheet_number"), "level": lv,
-                                 # the pair's identity is the PAGE (file id + page number), not the
-                                 # sheet name: a name is re-read between passes (A-100.01 became
-                                 # A-100.00) and two files can carry the same name
-                                 "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
-                                 "registration": rg, "elements": len(els),
-                                 "unassigned_tags": got["unassigned_tags"]})
-        for e in els:
-            pa = to_arch(e["polygon"], rg)
-            rows.append({"emit_version": EMIT_VERSION, "track": track, "level": lv,
-                         "element": e["element"], "tag": e["tag"],
-                         "label": f"{s.get('sheet_number')} {e['tag'] or e['element']}"
-                                  + (f" ({e['element'].replace('_', ' ')})" if e["tag"] else ""),
-                         "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
-                         "polygon_s": [[round(x, 2), round(y, 2)] for x, y in e["polygon"]],
-                         "polygon_a": pa,
-                         "placement": "placed" if pa is not None else "refused",
-                         "refused": None if pa is not None else (rg.get("refused") or "not registered"),
-                         "registration": {k: rg.get(k) for k in (
-                             "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
-                             "wall_share_best", "wall_share_second", "usable",
-                             "corners_arch", "corners_other", "anchor_fraction")},
-                         "structure_note": structure_note(s, track, borrowed_from),
-                         "attrs": e["attrs"], "evidence": e["evidence"]})
+            s, a, lv = pr["s"], pr["a"], pr["level"]
+            spg, apg = open_page(s), open_page(a)
+            try:
+                ssheet, asheet = PS.load_sheet(spg), PS.load_sheet(apg)
+                rg = dict(register_pair(asheet, ssheet))
+                got = read_elements(spg)
+                wc = wall_check(got["elements"], asheet, rg)
+            finally:
+                spg.close()
+                apg.close()
+            rg = with_wall_check(rg, wc)
+            els = got["elements"]
+            els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
+                                         for h in hold_notes])
+            for e in els:
+                if e["element"] == "shear_wall":
+                    e["attrs"]["schedule"] = schedule.get((lv, e["tag"]))
+            size_posts_from_schedule(els)
+            summary["pairs"].append({"s": s.get("sheet_number"), "a": a.get("sheet_number"), "level": lv,
+                                     # the pair's identity is the PAGE (file id + page number), not the
+                                     # sheet name: a name is re-read between passes (A-100.01 became
+                                     # A-100.00) and two files can carry the same name
+                                     "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
+                                     "registration": rg, "elements": len(els),
+                                     "unassigned_tags": got["unassigned_tags"]})
+            for e in els:
+                pa = to_arch(e["polygon"], rg)
+                rows.append({"emit_version": EMIT_VERSION, "track": track, "level": lv,
+                             "element": e["element"], "tag": e["tag"],
+                             "label": f"{s.get('sheet_number')} {e['tag'] or e['element']}"
+                                      + (f" ({e['element'].replace('_', ' ')})" if e["tag"] else ""),
+                             "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
+                             "polygon_s": [[round(x, 2), round(y, 2)] for x, y in e["polygon"]],
+                             "polygon_a": pa,
+                             "placement": "placed" if pa is not None else "refused",
+                             "refused": None if pa is not None else (rg.get("refused") or "not registered"),
+                             "registration": {k: rg.get(k) for k in (
+                                 "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
+                                 "wall_share_best", "wall_share_second", "usable",
+                                 "corners_arch", "corners_other", "anchor_fraction")},
+                             "structure_note": structure_note(s, track, borrowed_from),
+                             "attrs": e["attrs"], "evidence": e["evidence"]})
+        except Exception as e:                      # one framing plan never sinks the step
+            summary["refused"].append({"sheet": pr["s"].get("sheet_number"),
+                                       "reason": sheet_failed(summary["sheet_failures"], pr["s"], "framing", e)})
     return {"rows": rows, "summary": summary, "schedule": {f"{k[0]}|{k[1]}": v for k, v in schedule.items()},
             "hold_down_notes": hold_notes}
 

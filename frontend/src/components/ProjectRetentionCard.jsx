@@ -475,7 +475,7 @@ export default function ProjectRetentionCard({ project, canEdit, onUpdated }) {
                   <GlassInput
                     value={holdReasonDraft}
                     onChangeText={setHoldReasonDraft}
-                    placeholder="Reason (e.g. Kaplan v. 588 Boyland)"
+                    placeholder="Reason (e.g. Doe v. 12 Main St)"
                     autoCapitalize="sentences"
                     multiline
                     numberOfLines={2}

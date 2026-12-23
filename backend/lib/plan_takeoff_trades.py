@@ -920,7 +920,7 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict]) -> Result
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):
         label, track, ssh, level, el, detail, arch = k
         method = (f"framing-plan layer geometry ({ssh}); " +
-                  ("hold-down is specified by S-302 detail B at each end member, not drawn on the plan; "
+                  ("a hold-down is counted at each end member of the wall, not drawn on the plan - check the set's hold-down detail; "
                    if el == "hold_down" else "") + f"placed on {arch} by title-level pairing and registration")
         note = a["note"]
         lines.append(TLine(STRUCTURE, a["item"], detail, "Count", level, ssh, label, float(a["n"]), "ea", method,
