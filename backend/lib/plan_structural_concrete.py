@@ -74,9 +74,17 @@ ROUND_CHORD = 0.96
 SPECKLE_LINK_IN = 8.0
 SPECKLE_LINK_PT = 9.0
 #: a skipped shape accounts for the texture within it only when no longer than this; a longer one (a frame, a slab) is also
-#: kept with WHERE in it the texture is, in cells of TEXTURE_CELL_IN
 TEXTURE_ACCOUNT_MAX_IN = 60.0
-TEXTURE_CELL_IN = 12.0
+#: an unread area: this far round each of its pieces, rastered in cells of AREA_CELL_IN
+AREA_PAD_IN = 4.0
+#: a dotted line: all dots, this thin, where at least this share of the sheet's pieces are not dots
+DOTTED_LINE_MAX_IN = 6.0
+DOTTED_MIXED_SHARE = 0.2
+AREA_CELL_IN = 2.0
+#: a kind of piece is concrete fill when the sheet's read members hold at least KIND_MIN of it, and this share of theirs
+KIND_MIN = 3
+KIND_SHARE = 0.003
+KIND_SAMPLE_MIN = 12
 ROUND_POINTS = 32
 STRAIGHT_PT = 0.15
 #: edges are square to each other within this many degrees
@@ -315,10 +323,18 @@ def split_rectilinear(pts, th_deg, tol: float = 0.6) -> List[Tuple[float, float,
 # the page's ink, once
 # ══════════════════════════════════════════════════════════════════════════
 
+def _piece_kind(d: dict) -> tuple:
+    """What one hairline piece is: how many strokes, whether they close, and its size (the longer side, to half a point)."""
+    it = d["items"]
+    x0, y0, x1, y1 = d["rect"]
+    closed = len(it) >= 3 and it[0][0] == "l" and math.dist(it[0][1], it[-1][-1]) <= CLOSE_PT
+    return (min(len(it), 4), bool(closed), int(round(2 * max(x1 - x0, y1 - y0))))
+
+
 def _ink(page) -> Dict[str, Any]:
     """Everything the readers below ask of the drawing, gathered in one pass."""
     outlines, speckle, hatch, segs = [], [], [], []
-    rounds, unread = [], []
+    rounds, unread, kinds = [], [], []
     for d in page.drawings:
         col = d.get("colour")
         lum = _lum(col)
@@ -329,6 +345,7 @@ def _ink(page) -> Dict[str, Any]:
         if lum <= DARK_MAX and w and not filled:
             if w <= SPECKLE_PEN_MAX and max(x1 - x0, y1 - y0) <= SPECKLE_MAX_PT:
                 speckle.append(((x0 + x1) / 2, (y0 + y1) / 2))
+                kinds.append(_piece_kind(d))
             elif w >= OUTLINE_MIN_PT:
                 lp = _loop(d)
                 runs = _closed_runs(d)
@@ -352,7 +369,7 @@ def _ink(page) -> Dict[str, Any]:
             continue
         unread += [(r, _run_box(r), "a pen the reader does not take as a concrete outline (thin, light or filled)")
                    for r in _closed_runs(d)]
-    return {"rounds": rounds, "unread": unread, "outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
+    return {"kinds": kinds, "rounds": rounds, "unread": unread, "outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
             "hatch": np.array(hatch, dtype=float).reshape(-1, 4),
             "segs": np.array(segs, dtype=float).reshape(-1, 4)}
 
@@ -608,45 +625,164 @@ def _unread_outlines(ink: dict, ppi: Optional[float], read: Sequence[dict], skip
     return out
 
 
-def _mark_texture(ink: dict, ppi: Optional[float], skipped: Sequence[dict]) -> None:
-    """Each skipped entry says whether its shape has concrete texture or hatch in it (`textured`), and a shape longer than
-    TEXTURE_ACCOUNT_MAX_IN also where (`tex`: boxes of TEXTURE_CELL_IN cells that have some)."""
-    S, H = ink["speckle"], ink["hatch"]
-    mids = np.stack([(H[:, 0] + H[:, 2]) / 2, (H[:, 1] + H[:, 3]) / 2], 1) if len(H) else np.zeros((0, 2))
-    P = np.concatenate([S.reshape(-1, 2), mids])
-    for k in skipped:
-        b = k.get("box")
-        if not b:
+def _solid_members(els: Sequence[dict]) -> List[list]:
+    """The outlines that account for the texture in them: every read member but a beam (a beam accounts for none)."""
+    return [e["polygon"] for e in els if e.get("element") != "beam"]
+
+
+def _in_members(pts: np.ndarray, polys: Sequence[list], tol: float = 2.0) -> np.ndarray:
+    """Which points lie in one of the outlines, or within the line's width of one."""
+    hit = np.zeros(len(pts), dtype=bool)
+    for p in polys:
+        b = _bbox_of(p)
+        near = (pts[:, 0] >= b[0] - tol) & (pts[:, 0] <= b[2] + tol) & (pts[:, 1] >= b[1] - tol) & (pts[:, 1] <= b[3] + tol)
+        idx = np.nonzero(near & ~hit)[0]
+        if not len(idx):
             continue
-        sel = (P[:, 0] >= b[0] - 1.0) & (P[:, 0] <= b[2] + 1.0) & (P[:, 1] >= b[1] - 1.0) & (P[:, 1] <= b[3] + 1.0)
-        near = P[sel]
-        k["textured"] = bool(len(near) >= SPECKLE_MIN)
-        if not (k["textured"] and ppi and max(b[2] - b[0], b[3] - b[1]) / ppi > TEXTURE_ACCOUNT_MAX_IN):
+        Q = pts[idx]
+        got = inside(p, Q)
+        A = np.array(p, dtype=float)
+        for a, c in zip(A, np.roll(A, -1, axis=0)):
+            d = c - a
+            t = np.clip(((Q - a) @ d) / max(float(d @ d), 1e-9), 0.0, 1.0)
+            got |= np.hypot(*(a + t[:, None] * d - Q).T) <= tol
+        hit[idx[got]] = True
+    return hit
+
+
+def concrete_pieces(ink: dict, els: Sequence[dict]) -> np.ndarray:
+    """The texture pieces of a sheet that are CONCRETE fill, judged by what each piece is: its shape and size must be one
+    the sheet draws inside the columns and walls read on it (lettering is made of other strokes). A sheet with no member
+    to learn from keeps every piece: listing too much is the safe side."""
+    S = np.asarray(ink["speckle"], dtype=float).reshape(-1, 2)
+    kinds = ink.get("kinds")
+    if kinds is not None and len(kinds) == len(S):
+        S = np.column_stack([S, [1.0 if _is_dot(k) else 0.0 for k in kinds]])
+    else:
+        return np.column_stack([S, np.zeros(len(S))])
+    walls = [e["polygon"] for e in els if e.get("element") in ("column", "shear_wall")]
+    inner = _in_members(S[:, :2], walls, 0.0)
+    learned: Dict[Any, int] = defaultdict(int)
+    for k in np.nonzero(inner)[0]:
+        learned[kinds[k]] += 1
+    n = int(inner.sum())
+    if n < KIND_SAMPLE_MIN:
+        return S
+    fill = {k for k, v in learned.items() if v >= max(KIND_MIN, KIND_SHARE * n)}
+    return S[np.array([k in fill for k in kinds], dtype=bool)]
+
+
+def _is_dot(kind) -> bool:
+    return kind[2] == 0
+
+
+def _dotted_line(Q: np.ndarray, ppi: float, mixed: bool) -> bool:
+    """A group that is a DOTTED LINE, not fill: nothing but dots, and thin, on a sheet whose concrete fill is dots mixed with
+    other pieces (a section cut or a hidden edge drawn as dots)."""
+    if not mixed or not Q[:, 2].all():
+        return False
+    return min(np.ptp(Q[:, 0]), np.ptp(Q[:, 1])) <= DOTTED_LINE_MAX_IN * ppi
+
+
+def _mixed_fill(P: np.ndarray) -> bool:
+    return bool(len(P)) and float((P[:, 2] == 0).mean()) >= DOTTED_MIXED_SHARE
+
+
+def _groups(pts: np.ndarray, ppi: Optional[float]) -> List[List[int]]:
+    """The points grouped by nearness (SPECKLE_LINK_IN)."""
+    from scipy.spatial import cKDTree
+    parent = list(range(len(pts)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i, j in cKDTree(pts).query_pairs(SPECKLE_LINK_IN * ppi if ppi else SPECKLE_LINK_PT):
+        parent[find(i)] = find(j)
+    groups = defaultdict(list)
+    for i in range(len(pts)):
+        groups[find(i)].append(i)
+    return list(groups.values())
+
+
+def _hull_cells(P: np.ndarray, ppi: float) -> List[List[float]]:
+    """A group's OWN hull, as boxes: everywhere within AREA_PAD_IN of one of its pieces, and between pieces that stand near
+    one another. A strip of texture round a floor covers the strip, never the floor inside it."""
+    from scipy.spatial import Delaunay, cKDTree
+    pad, cell, edge = AREA_PAD_IN * ppi, AREA_CELL_IN * ppi, 2 * SPECKLE_LINK_IN * ppi
+    x0, y0 = P.min(axis=0) - pad
+    x1, y1 = P.max(axis=0) + pad
+    nx, ny = max(int(math.ceil((x1 - x0) / cell)), 1), max(int(math.ceil((y1 - y0) / cell)), 1)
+    gx, gy = np.meshgrid(x0 + (np.arange(nx) + 0.5) * cell, y0 + (np.arange(ny) + 0.5) * cell)
+    C_ = np.stack([gx.ravel(), gy.ravel()], 1)
+    hit = cKDTree(P).query(C_, distance_upper_bound=pad)[0] <= pad
+    if len(P) >= 4:
+        try:
+            tri = Delaunay(P)
+            V = P[tri.simplices]
+            short = np.all([np.hypot(*(V[:, i] - V[:, (i + 1) % 3]).T) <= edge for i in range(3)], axis=0)
+            where = tri.find_simplex(C_)
+            hit |= (where >= 0) & short[np.maximum(where, 0)]
+        except Exception:                      # all on one line: the pads cover them
+            pass
+    hit = hit.reshape(ny, nx)
+    open_: Dict[Tuple[int, int], list] = {}
+    out = []
+    for j in range(ny + 1):
+        runs = set()
+        i = 0
+        while j < ny and i < nx:
+            if not hit[j, i]:
+                i += 1
+                continue
+            i0 = i
+            while i < nx and hit[j, i]:
+                i += 1
+            runs.add((i0, i))
+        for key in list(open_):
+            if key not in runs:
+                out.append(open_.pop(key))
+        for key in runs:
+            box = open_.get(key)
+            if box is None:
+                open_[key] = [round(float(x0 + key[0] * cell), 1), round(float(y0 + j * cell), 1),
+                              round(float(x0 + key[1] * cell), 1), round(float(y0 + (j + 1) * cell), 1)]
+            else:
+                box[3] = round(float(y0 + (j + 1) * cell), 1)
+    return out
+
+
+def unread_concrete(pieces, ppi: Optional[float], els: Sequence[dict]) -> List[dict]:
+    """THE CONCRETE THE APP COULD NOT READ: every concrete-texture piece that lies in no member, grouped by nearness. Each
+    group's own hull is the area ({"box", "size_in", "cells", "pieces"}). No outline round it is ever the obstacle."""
+    P = np.asarray(pieces, dtype=float)
+    if ppi is None or len(P) < SPECKLE_MIN:
+        return []
+    if P.shape[1] == 2:
+        P = np.column_stack([P, np.zeros(len(P))])
+    mixed = _mixed_fill(P)
+    P = P[~_in_members(P[:, :2], _solid_members(els))]
+    if len(P) < SPECKLE_MIN:
+        return []
+    out = []
+    for g in _groups(P[:, :2], ppi):
+        if len(g) < SPECKLE_MIN or _dotted_line(P[g], ppi, mixed):
             continue
-        cell = TEXTURE_CELL_IN * ppi
-        nx, ny = max(int(math.ceil((b[2] - b[0]) / cell)), 1), max(int(math.ceil((b[3] - b[1]) / cell)), 1)
-        hit = {(min(max(int((x - b[0]) / cell), 0), nx - 1), min(max(int((y - b[1]) / cell), 0), ny - 1)) for x, y in near}
-        boxes = []
-        for j in range(ny):
-            i = 0
-            while i < nx:
-                if (i, j) not in hit:
-                    i += 1
-                    continue
-                i0 = i
-                while (i, j) in hit:
-                    i += 1
-                boxes.append([round(b[0] + i0 * cell, 1), round(b[1] + j * cell, 1),
-                              round(min(b[0] + i * cell, b[2]), 1), round(min(b[1] + (j + 1) * cell, b[3]), 1)])
-        k["tex"] = boxes
+        Q = P[g][:, :2]
+        cells = _hull_cells(Q, ppi)
+        box = (Q[:, 0].min(), Q[:, 1].min(), Q[:, 0].max(), Q[:, 1].max())
+        out.append({**_box_size(box, ppi), "cells": cells, "pieces": len(g)})
+    return sorted(out, key=lambda k: (k["box"][1], k["box"][0]))
 
 
 def _texture_left(ink: dict, ppi: Optional[float], right_edge: float, els: Sequence[dict], skipped: Sequence[dict]) -> List[dict]:
     """Every patch of concrete texture in the drawing (left of the title strip) that no member and no recorded shape
     accounts for: a column drawn as open strokes has texture and no closed outline."""
-    from scipy.spatial import cKDTree
-    S = ink["speckle"]
-    S = S[S[:, 0] < right_edge]
+    P3 = concrete_pieces(ink, els)
+    P3 = P3[P3[:, 0] < right_edge]
+    mixed = _mixed_fill(P3)
+    S = P3[:, :2]
     if len(S) < SPECKLE_MIN:
         return []
     covered = np.zeros(len(S), dtype=bool)
@@ -670,21 +806,10 @@ def _texture_left(ink: dict, ppi: Optional[float], right_edge: float, els: Seque
     free = S[~covered]
     if len(free) < SPECKLE_MIN:
         return []
-    parent = list(range(len(free)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    for i, j in cKDTree(free).query_pairs(SPECKLE_LINK_IN * ppi if ppi else SPECKLE_LINK_PT):
-        parent[find(i)] = find(j)
-    groups = defaultdict(list)
-    for i in range(len(free)):
-        groups[find(i)].append(i)
+    groups = _groups(free, ppi)
     out = []
-    for g in groups.values():
-        if len(g) < SPECKLE_MIN:
+    for g in groups:
+        if len(g) < SPECKLE_MIN or (ppi and _dotted_line(P3[~covered][g], ppi, mixed)):
             continue
         P = free[g]
         box = (P[:, 0].min(), P[:, 1].min(), P[:, 0].max(), P[:, 1].max())
@@ -698,28 +823,28 @@ def _centroid(poly) -> Tuple[float, float]:
 
 
 def _drop_containers(els: List[dict], skipped: List[dict], ppi: Optional[float] = None) -> Tuple[List[dict], List[dict]]:
-    """Members do not overlap. The OUTERMOST textured outline of column or wall shape is the member: what stands wholly
-    inside it is recorded and dropped, and never removes it. (An outline too big to be a column or wall never gets this
-    far, so what stands inside a slab or a frame is read on its own.)"""
-    out = list(skipped)
-    gone: set = set()
-    order = sorted(range(len(els)), key=lambda i: -area(els[i]["polygon"]))
-    for n, i in enumerate(order):
-        if i in gone:
-            continue
-        e = els[i]
+    """Members do not overlap: a textured outline that ENCLOSES another member is a band or an
+    envelope (an edge-of-slab strip, a hatched facade body), not a member itself. It is refused
+    and counted, never stored."""
+    keep, out = [], list(skipped)
+    for i, e in enumerate(els):
         grp = e["attrs"].get("outline_group")
-        for j in order[n + 1:]:
-            f = els[j]
-            if j in gone or (grp is not None and f["attrs"].get("outline_group") == grp):
-                continue
-            if area(f["polygon"]) < 0.9 * area(e["polygon"]) and _within(f["polygon"], e["polygon"]):
-                gone.add(j)
-                cx, cy = _centroid(f["polygon"])
-                out.append({"what": "concrete outline", "why": "inside a column or wall: part of it, not a member of its own",
-                            "at": [round(cx, 1), round(cy, 1)], **_box_size(_poly_box(f["polygon"]), ppi),
-                            **_shape(f["polygon"])})
-    return [e for i, e in enumerate(els) if i not in gone], out
+        inner = 0
+        for j, f in enumerate(els):
+            if i == j or (grp is not None and f["attrs"].get("outline_group") == grp) or f["attrs"].get("shape") == "round":
+                continue                  # a circle never displaces the column or wall it stands in
+            c = _centroid(f["polygon"])
+            if _count_inside(e["polygon"], np.array([c], dtype=float)) and area(f["polygon"]) < 0.9 * area(e["polygon"]):
+                inner += 1
+        if inner:
+            cx, cy = _centroid(e["polygon"])
+            out.append({"what": "concrete outline", "why": f"it encloses {inner} other concrete member(s): a band "
+                        "or an envelope around them, not a member", "at": [round(cx, 1), round(cy, 1)],
+                        **_box_size(_poly_box(e["polygon"]), ppi),
+                        **_shape(e["polygon"])})
+        else:
+            keep.append(e)
+    return keep, out
 
 
 def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) -> Dict[str, Any]:
@@ -1306,14 +1431,14 @@ def read_concrete(page) -> Dict[str, Any]:
     from lib import plan_sheet as PS
     skipped += _texture_left(ink, mem.get("ppi"), PS.pc.title_block_edge(PS.display_segments(page), page.width, page.height),
                              els, skipped)
-    _mark_texture(ink, mem.get("ppi"), skipped)
-    for k in skipped:
-        if k["why"] == "concrete texture with no closed outline":
-            k["textured"] = True
     edge = PS.pc.title_block_edge(PS.display_segments(page), page.width, page.height)
+    pieces = concrete_pieces(ink, els)
+    pieces = pieces[pieces[:, 0] < edge]
     return {"elements": els, "unassigned_tags": [],
             "skipped": skipped,
             "viewport": [0.0, 0.0, round(float(edge), 1), round(float(page.height), 1)],
+            "texture_pieces": pieces.round(2).tolist(),
+            "unread_areas": unread_concrete(pieces, mem.get("ppi"), els),
             "evidence": {"reader": "concrete", "ppi": mem.get("ppi"), "outlines": len(ink["outlines"])}}
 
 

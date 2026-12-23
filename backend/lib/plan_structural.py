@@ -1558,8 +1558,11 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             pair_summary.update(typical=True, levels=levels)
         if got.get("skipped") is not None:
             pair_summary["skipped"] = got["skipped"]
-        if got.get("viewport"):
-            pair_summary["viewport"] = got["viewport"]
+        if got.get("texture_pieces") is not None:
+            # settled on the members as they STAND: after a member drawn below was corroborated or dropped
+            from lib import plan_structural_concrete as SC
+            pair_summary["unread_areas"] = SC.unread_concrete(
+                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els)
         summary["pairs"].append(pair_summary)
         for floor in levels:
             for e in els:

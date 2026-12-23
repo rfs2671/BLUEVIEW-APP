@@ -645,55 +645,40 @@ def _plain_sheet_no(ref: Optional[dict]) -> str:
 
 
 def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[dict]]:
-    """(by (track, architect page), sheet counts) of the shapes the structural reader could not read. `skips` is one entry
-    per plan pair: {"track", "s_sheet", "a_sheet", "levels", "registration", "viewport", "members", "skipped"}, the shapes and
-    members in the STRUCTURAL sheet's points. An area is placed on the architect plan only when the pair registered; its
-    sheet counts it either way."""
-    from lib import plan_skips as PK
+    """(by (track, architect page), sheet counts) of the concrete the structural reader could not read. `skips` is one entry
+    per plan pair: {"track", "s_sheet", "a_sheet", "levels", "registration", "areas"}, the areas in the STRUCTURAL sheet's
+    points (plan_structural_concrete.unread_concrete). An area is placed on the architect plan only when the pair
+    registered; its sheet counts it either way."""
     from lib import plan_structural as S
     by: Dict[Tuple, List[dict]] = defaultdict(list)
-    counts: Dict[Tuple, List[List[float]]] = {}
+    counts: Dict[Tuple, set] = defaultdict(set)
     for pr in skips or ():
         track = pr.get("track")
         a_pid = _pid(pr.get("a_sheet"))
         sheet = _plain_sheet_no(pr.get("s_sheet"))
         reg = pr.get("registration") or {}
-        settled = PK.settle_skips(pr.get("members") or [], pr.get("skipped") or [], pr.get("viewport"))
-        # a patch of texture inside a long shape that is tested cell by cell is that shape's own texture: said once
-        cells = [b for k in settled if k["class"] == PK.BIG and k.get("textured", True) for b in k.get("tex") or []]
-        for k in settled:
-            box = k.get("box")
-            if k.get("why") == "concrete texture with no closed outline" and box and all(
-                    any(c[0] - 1.0 <= x <= c[2] + 1.0 and c[1] - 1.0 <= y <= c[3] + 1.0 for c in cells)
-                    for x, y in PK._samples(PK.skip_shape(k))[::15] + [(box[0], box[1]), (box[2], box[3])]):
+        for k in pr.get("areas") or []:
+            counts[(track, sheet)].add(tuple(k["box"]))
+            if not a_pid:
                 continue
-            textured = k.get("textured", True)
-            if not (k["class"] == PK.UNREAD or (k["class"] == PK.BIG and textured)):
+            polys = [S.to_arch([[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]], reg) for c in k["cells"]]
+            if not polys or polys[0] is None:
                 continue
-            seen = counts.setdefault((track, sheet), [])
-            if not box or not any(PK._iou(box, b) >= 0.7 for b in seen):
-                seen.append(box or [0.0, 0.0, 0.0, 0.0])
-            shape = PK.skip_shape(k)
-            if not textured or shape is None or not a_pid:
-                continue
-            placed = S.to_arch(shape, dict(reg, usable=reg.get("usable")))
-            if placed is None:
-                continue
-            tex = [S.to_arch([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], reg) for b in k.get("tex") or []]
-            by[(track, a_pid)].append({"polys": tex or [placed], "shape": placed, "levels": set(pr.get("levels") or []),
-                                       "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"),
-                                       "a_sheet": pr.get("a_sheet"), "pad_in": TEXTURE_PAD_IN if tex else 0.0})
+            b = k["box"]
+            shape = S.to_arch([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], reg)
+            by[(track, a_pid)].append({"polys": polys, "shape": shape, "levels": set(pr.get("levels") or []),
+                                       "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
     rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     return by, rows
 
 
-#: a cell of texture in a long shape is widened by this: the dots of a concrete fill stand apart
-TEXTURE_PAD_IN = 6.0
-
-
 def unread_line(row: dict) -> str:
     n = row["count"]
-    return f"{row['sheet']}: {n} concrete shape{'s' if n != 1 else ''} could not be read"
+    return f"{row['sheet']}: {n} concrete area{'s' if n != 1 else ''} could not be read"
+
+
+#: further than this from an area's box nothing can cross it (an area's cells reach a pad past its pieces, a riser has a radius)
+_FAR_PT = 72.0
 
 
 def _crosses(pt, r: float, polys) -> bool:
@@ -718,6 +703,8 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
     for z in areas:
         if level_name(floor) not in z["levels"]:
             continue
+        bx0, by0 = min(q[0] for q in z["shape"]) - _FAR_PT, min(q[1] for q in z["shape"]) - _FAR_PT
+        bx1, by1 = max(q[0] for q in z["shape"]) + _FAR_PT, max(q[1] for q in z["shape"]) + _FAR_PT
         for t in things:
             fp = t.get("footprint_arch") or {}
             if id(t) in flagged:
@@ -731,7 +718,7 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
                 pt = (sum(xs) / len(xs), sum(ys) / len(ys))
                 r = min(max(xs) - min(xs), max(ys) - min(ys)) / 2
             res = _scaled_residual(t.get("registration"), z["s_view"], ppi)
-            tol = r + ((res or {}).get("residual_in") or 0.0) * ppi + z["pad_in"] * ppi
+            tol = r + ((res or {}).get("residual_in") or 0.0) * ppi
             if _crosses(pt, tol, z["polys"]):
                 what = "riser" if t.get("source") == "riser" else ("opening" if t.get("kind") == "opening" else "sleeve")
                 sheet = t.get("plumbing_sheet") or t.get("sheet")
@@ -739,8 +726,11 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
                 out.append((z, {"label": f"{name} ({sheet})" if sheet else name, "marks": [[pt[0], pt[1], r or 2.25]], "run": None}))
         for prow in pipe_rows:
             res = _scaled_residual(prow.get("registration") and C._margin_view(prow["registration"]), z["s_view"], ppi)
-            tol = ((res or {}).get("residual_in") or 0.0) * ppi + z["pad_in"] * ppi
+            tol = ((res or {}).get("residual_in") or 0.0) * ppi
             for _kind, _i, pts, system in C._pieces(prow):
+                if (max(q[0] for q in pts) < bx0 or min(q[0] for q in pts) > bx1
+                        or max(q[1] for q in pts) < by0 or min(q[1] for q in pts) > by1):
+                    continue
                 if min(C.path_poly_dist(pts, p) for p in z["polys"]) > tol:
                     continue
                 # what lies inside a column or wall that was read is that member's business (flagged above, or a riser there)
@@ -775,7 +765,7 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         hw, hh = CROP_HALF_PT
         crop = {"page_id": str(a_pid), "sheet": _plain_sheet_no(a_ref),
                 "box": [round(x - hw, 1), round(y - hh, 1), round(x + hw, 1), round(y + hh, 1)],
-                "member": [[round(q[0], 1), round(q[1], 1)] for q in z["shape"]], "tint": [], "hits": [],
+                "member": [], "tint": [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]], "hits": [],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
         crosses = sorted(f["labels"])
         item = C._not_checked(UNREAD_WHAT, floors_words(floors), track, level_name(floors[0]), C._sheet(a_ref), UNREAD_WHY,

@@ -2165,22 +2165,17 @@ def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable
 
 
 def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
-    """One entry per plan pair that has shapes the structural reader did not read: what check_gated tests the plumbing and
-    sleeves against. `members` are the pair's own read elements, in the structural sheet's points like the shapes."""
+    """One entry per plan pair with concrete the structural reader could not read (areas of texture in no member, in the
+    structural sheet's points): what check_gated tests the plumbing and sleeves against."""
     from lib import plan_clash_concrete as X
     out: List[dict] = []
     for t, res in (results or {}).items():
-        rows = (res or {}).get("rows") or []
         for p in ((res or {}).get("summary") or {}).get("pairs") or []:
-            if not p.get("skipped"):
+            if not p.get("unread_areas"):
                 continue
-            sid, aid = (p.get("s_sheet") or {}).get("page_id"), (p.get("a_sheet") or {}).get("page_id")
-            members = [{"element": r.get("element"), "polygon": r["polygon_s"]} for r in rows
-                       if r.get("polygon_s") and (r.get("s_sheet") or {}).get("page_id") == sid
-                       and (r.get("a_sheet") or {}).get("page_id") == aid]
             out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
                         "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
-                        "viewport": p.get("viewport"), "members": members, "skipped": p["skipped"]})
+                        "areas": p["unread_areas"]})
     return out
 
 

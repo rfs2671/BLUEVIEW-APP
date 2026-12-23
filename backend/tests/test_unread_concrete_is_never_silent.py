@@ -36,7 +36,7 @@ def check(drawings, plumbing=()):
     rows = rows_of(got)
     skips = C.skipped_shapes({"t": {"rows": rows, "summary": {"pairs": [
         {"s": "S-202.00", "a": "A-103", "level": "FLOOR_3", "s_sheet": dict(S3), "a_sheet": dict(A3),
-         "registration": PAIR_REG, "viewport": got["viewport"], "skipped": got["skipped"]}]}}})
+         "registration": PAIR_REG, "unread_areas": got["unread_areas"]}]}}})
     res = C.check_gated(rows, list(plumbing), PAGES, scales=SCALES, skips=skips)
     return got, res
 
@@ -49,6 +49,33 @@ def run_pipe(points, sheet="P-103"):
     segs = [[points[i][0], points[i][1], points[i + 1][0], points[i + 1][1], "sanitary"] for i in range(len(points) - 1)]
     return {"record_type": "pipe_segments", "track": "t", "plumbing_page_id": "p3", "plumbing_sheet": sheet,
             "a_sheet": dict(A3), "segments": segs, "segments_p": [], "systems": {}, "registration": dict(REG)}
+
+
+def lettering(x, y, letters=12):
+    """A line of stroke lettering: hairline pieces of the pen concrete fill is drawn with, but made of other strokes."""
+    out = []
+    for k in range(letters):
+        a = x + 4.0 * k
+        out += [_d([("l", (a, y), (a, y + 2.8))], width=0.12), _d([("l", (a, y), (a + 2.2, y))], width=0.12),
+                _d([("l", (a, y + 1.4), (a + 1.1, y + 2.0)), ("l", (a + 1.1, y + 2.0), (a + 2.2, y + 1.4))], width=0.12)]
+    return out
+
+
+def floor_plate(x0, y0, x1, y1):
+    """The slab edge: one big outline that is not rectilinear in any rotation, in a pen the reader does not take."""
+    pts = [(x0, y0), (x1, y0 + 9), (x1 - 60, y1), (x0 + 25, y1 - 40)]
+    return [_d([("l", pts[i], pts[(i + 1) % 4]) for i in range(4)], width=0.3)]
+
+
+def note_box(x, y, w=410.0, h=18.0):
+    """A text mask: a rectangle drawn as two triangles, with lettering on it."""
+    a, b, c, d = (x, y), (x + w, y), (x + w, y + h), (x, y + h)
+    tri = lambda p: _d([("l", p[i], p[(i + 1) % 3]) for i in range(3)], width=0.3)
+    return [tri((a, b, d)), tri((b, c, d))] + lettering(x + 8, y + 6, 24)
+
+
+def stall(x, y):
+    return [rect_path(x, y, x + 108 * PPI, y + 216 * PPI, width=0.3)]
 
 
 def open_column(x, y, side_in=18.0, n=20):
@@ -152,16 +179,50 @@ class NotReadReachesTheList(unittest.TestCase):
         self.assertEqual(places(res), [])
         self.assertEqual(res["summary"]["unread_sheets"], [{"track": "t", "sheet": "S-202", "count": 1}])
 
+    def test_a_floor_plate_a_stall_and_a_note_box_are_no_obstacle(self):
+        learn = [rect_path(100, 100, 130, 140)] + speckle(100, 100, 130, 140, 30)
+        d = learn + floor_plate(200, 200, 1400, 1300) + stall(600, 600) + note_box(300, 900) + lettering(900, 400)
+        pipes = [stack(650, 650, 2.0), stack(400, 908, 2.0, tag="SS-2"), run_pipe([(250, 410), (1300, 410)]),
+                 run_pipe([(150, 909), (900, 909)])]
+        got, res = check(d, pipes)
+        self.assertEqual(places(res), [])
+        self.assertNotIn("unread_sheets", res["summary"])
+        self.assertEqual(got["unread_areas"], [])
+
+    def test_a_column_drawn_inside_the_floor_plate_is_still_listed(self):
+        learn = [rect_path(100, 100, 130, 140)] + speckle(100, 100, 130, 140, 30)
+        _got, res = check(learn + floor_plate(200, 200, 1400, 1300) + open_column(700, 700), [stack(710, 710, 2.0)])
+        self.assertEqual(len(places(res)), 1, res["not_checked"])
+
+    def test_a_dotted_line_is_not_fill_where_the_fill_is_dots_and_more(self):
+        learn = [rect_path(100, 100, 130, 140)] + speckle(100, 100, 130, 140, 30) \
+            + [_d([("l", (101.0 + i, 105.0), (101.6 + i, 105.0))], width=0.12) for i in range(20)] \
+            + [_d([("l", (103.0 + i, 120.0), (103.0 + i, 120.0))], width=0.12) for i in range(20)]
+        dots = lambda pts: [_d([("l", q, q)], width=0.12) for q in pts]   # zero-length: a dot
+        _got, res = check(learn + dots([(600.0, 300.0 + 6 * i) for i in range(12)]), [stack(600, 330, 2.0)])
+        self.assertEqual(places(res), [])
+        _got, res = check(learn + dots([(600.0 + 6 * (i % 4), 300.0 + 6 * (i // 4)) for i in range(16)]),
+                          [stack(609, 309, 2.0)])
+        self.assertEqual(len(places(res)), 1)
+
+    def test_the_area_is_the_texture_and_not_the_floor_inside_a_ring_of_it(self):
+        ring = speckle(300, 300, 900, 306, 120) + speckle(300, 894, 900, 900, 120) + speckle(300, 300, 306, 900, 120) \
+            + speckle(894, 300, 900, 900, 120)
+        _got, res = check(ring, [stack(600, 600, 2.0)])
+        self.assertEqual(places(res), [])
+        _got, res = check(ring, [stack(600, 303, 2.0)])
+        self.assertEqual(len(places(res)), 1)
+
     def test_a_sheet_with_unread_shapes_and_no_flags_never_reads_as_clean(self):
         _got, res = check(open_column(400, 400), [stack(900, 900, 2.0)])
         rows = C.pass_rows(res, project_id="p", company_id=None, now=datetime.now(timezone.utc))
         out = C.route_payload(rows)
-        self.assertEqual(out["summary"]["unread_lines"], [{"track": "t", "text": "S-202: 1 concrete shape could not be read"}])
+        self.assertEqual(out["summary"]["unread_lines"], [{"track": "t", "text": "S-202: 1 concrete area could not be read"}])
         self.assertIn("could not be read", " ".join(out["coverage"][0]["not_checked"]))
         from openpyxl import load_workbook
         ws = load_workbook(io.BytesIO(C.xlsx_bytes(out))).worksheets[0]
         top = [str(c.value) for row in ws.iter_rows(max_row=8) for c in row if c.value]
-        self.assertTrue(any("S-202: 1 concrete shape could not be read" in v for v in top), top)
+        self.assertTrue(any("S-202: 1 concrete area could not be read" in v for v in top), top)
 
     def test_the_listed_place_keeps_its_id_and_picture_on_the_way_out(self):
         _got, res = check(open_column(400, 400), [stack(410, 410, 2.0)])
@@ -176,7 +237,7 @@ class NotReadReachesTheList(unittest.TestCase):
         from lib import plan_structural as S
         out = {"t": {"rows": [], "summary": {"pairs": [{"s": "S-202", "a": "A-103", "level": "FLOOR_3",
                "s_sheet": dict(S3), "a_sheet": dict(A3), "registration": PAIR_REG, "elements": 0, "unassigned_tags": [],
-               "skipped": [{"box": [1, 1, 30, 30]}]}]}}}
+               "unread_areas": [{"box": [1, 1, 30, 30], "cells": [[1, 1, 30, 30]], "pieces": 9}]}]}}}
         with mock.patch.object(S, "run_tracks", lambda tr, op: out):
             got = C.structure_pass([("t", [])], None, project_id="p", company_id=None)
         self.assertEqual(len(got["skips"]), 1)
@@ -189,6 +250,12 @@ class Property(unittest.TestCase):
         rng = random.Random(1137)
         for case in range(80):
             d, concrete = [], []
+            if rng.random() < 0.7:                 # decoys, anywhere: none of them is concrete
+                d += floor_plate(160, 160, 1800, 1300)
+                for _ in range(rng.randint(1, 3)):
+                    d += note_box(rng.uniform(200, 1200), rng.uniform(200, 1100))
+                    d += lettering(rng.uniform(200, 1500), rng.uniform(200, 1100))
+                    d += stall(rng.uniform(200, 1500), rng.uniform(200, 900))
             for i in range(3):
                 for j in range(2):
                     x, y = 200 + i * 500 + rng.uniform(0, 40), 200 + j * 500 + rng.uniform(0, 40)
@@ -238,6 +305,18 @@ class Property(unittest.TestCase):
             missing = [(t, k) for t, k in want if t not in seen]
             self.assertEqual(missing, [], (case, concrete))
 
+    def test_decoys_alone_give_nothing(self):
+        rng = random.Random(7)
+        for case in range(60):
+            d = [rect_path(100, 100, 130, 140)] + speckle(100, 100, 130, 140, 30) + floor_plate(160, 160, 1800, 1300)
+            pipes = []
+            for n in range(4):
+                x, y = rng.uniform(250, 1200), rng.uniform(250, 1000)
+                d += rng.choice([note_box(x, y), lettering(x, y, 30), stall(x, y)])
+                pipes += [stack(x + 20, y + 7, 2.0, tag=f"R{n}"), run_pipe([(x - 40, y + 7), (x + 200, y + 7)], f"P-{n}00")]
+            _got, res = check(d, pipes)
+            self.assertEqual(places(res), [], case)
+
 
 class RoundColumnsAndParking(unittest.TestCase):
     def test_a_round_column_counts_in_the_parking_check_with_its_diameter(self):
@@ -250,3 +329,41 @@ class RoundColumnsAndParking(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemberOutlinesArriveAsDrawn(unittest.TestCase):
+    """The structural sheet's outline reaches the architect plan moved, and nothing else: no point lost or reordered."""
+
+    def test_each_member_on_the_plan_is_its_sheet_outline_moved_by_the_registration(self):
+        from lib import plan_structural as S
+        t, W = 12 * PPI, 200 * PPI
+        u = [(400, 400), (400 + W, 400), (400 + W, 700), (400 + W - t, 700), (400 + W - t, 400 + t), (400 + t, 400 + t),
+             (400 + t, 700), (400, 700)]
+        drawn = {"rect": [(900, 400), (927, 400), (927, 454), (900, 454)],
+                 "turned": [(1100.0, 400.0), (1125.38, 409.24), (1108.28, 456.22), (1082.9, 446.98)],
+                 "u": u}
+        d = [circle_path(24, c=(1300, 430))] + speckle(1291, 421, 1309, 439, 30)
+        d += [_d([("l", p[i], p[(i + 1) % len(p)]) for i in range(len(p))]) for p in drawn.values()]
+        d += speckle(901, 401, 926, 453, 30) + speckle(1094, 420, 1112, 445, 30)
+        d += speckle(400, 400, 400 + W, 400 + t, 40) + speckle(400, 400, 400 + t, 700, 30) + speckle(400 + W - t, 400, 400 + W, 700, 30)
+        got = read(d)
+        self.assertGreaterEqual(len(got["elements"]), 6)
+        corners = [(round(x), round(y)) for p in drawn.values() for x, y in p]
+        for e in got["elements"]:
+            a = S.to_arch(e["polygon"], {"usable": True, "dx": -378.83, "dy": 145.84})
+            self.assertEqual(len(a), len(e["polygon"]))
+            for (ax, ay), (sx, sy) in zip(a, e["polygon"]):
+                self.assertAlmostEqual(ax, sx + 378.83, delta=0.02)
+                self.assertAlmostEqual(ay, sy - 145.84, delta=0.02)
+            if e["attrs"].get("shape") == "round":
+                continue
+            # and the sheet outline is the drawn one: its corners are drawn corners (a limb of a U also meets the web)
+            near = sum(1 for x, y in e["polygon"] if any(abs(x - cx) <= 1.5 or abs(y - cy) <= 1.5 for cx, cy in corners))
+            self.assertEqual(near, len(e["polygon"]), e)
+
+    def test_a_rectangle_drawn_as_two_triangles_is_two_triangles_not_a_lost_point(self):
+        """A text mask: one path, two triangles that share a diagonal. The reader reports what is drawn."""
+        a, b, c, e_ = (200.0, 200.0), (610.0, 200.0), (610.0, 218.0), (200.0, 218.0)
+        path = _d([("l", a, e_), ("l", e_, b), ("l", b, a), ("l", e_, b), ("l", b, c), ("l", c, e_)], width=0.3)
+        runs = SC._closed_runs(path)
+        self.assertEqual([len(r["vertices"]) for r in runs], [3, 3])

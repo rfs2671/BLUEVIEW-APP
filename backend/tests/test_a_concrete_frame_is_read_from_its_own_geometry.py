@@ -221,16 +221,16 @@ class Members(NeedsReader):
         self.assertEqual(len([k for k in res["skipped"] if "neither a column" in k["why"]]), 1)
         self.assertEqual({k["why"] for k in res["skipped"] if "neither a column" not in k["why"]} - {"concrete texture with no closed outline"}, set())
 
-    def test_the_outer_wall_shape_is_the_member_and_what_stands_in_it_never_removes_it(self):
-        # a textured strip with a shear wall box inside it: the OUTERMOST outline of wall shape is the member (ruled
-        # after review: what stands inside concrete never replaces it); the inner box is recorded as part of it
+    def test_a_band_that_encloses_other_members_is_not_itself_a_member(self):
+        # an edge-of-slab strip drawn textured, with a shear wall box inside it: the wall is read,
+        # the strip around it is refused and counted
         wall = (100.0, 100.0, 100.0 + 164 * PPI, 100.0 + 10 * PPI)
         band = (100.0, 99.0, 100.0 + 567 * PPI, 99.0 + 12 * PPI)
         d = [rect_path(*band)] + speckle(*band, 40) + [rect_path(*wall)] + speckle(*wall, 20)
         res = SC.read_concrete(FakePage(d))
         walls = by_kind(res).get("shear_wall") or []
-        self.assertEqual([(w["attrs"]["length_in"]) for w in walls], [567.0])
-        self.assertTrue(any("inside a column or wall" in k["why"] for k in res["skipped"]))
+        self.assertEqual([(w["attrs"]["length_in"]) for w in walls], [164.0])
+        self.assertTrue(any("encloses" in k["why"] for k in res["skipped"]))
 
     def test_a_limb_of_an_outline_with_no_texture_of_its_own_is_not_a_wall(self):
         # an L-shaped outline: the long limb is textured, the short one (a stair's step) is not
