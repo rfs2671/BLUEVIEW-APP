@@ -81,7 +81,7 @@ from lib import plan_emit as emit
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
-from lib.plan_records import tier_rank
+from lib.plan_records import schedule_proven, schedule_rank
 from lib.plan_space_layers import REMOVAL_LAYER as _REMOVAL_LAYER, is_removal_layer
 
 log = logging.getLogger(__name__)
@@ -200,7 +200,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         if not name or not schedule_kind(name):
             continue
         cur = best.get(name)
-        if cur is None or tier_rank(s.get("tier")) < tier_rank(cur.get("tier")):
+        if cur is None or schedule_rank(s) < schedule_rank(cur):
             best[name] = s
     out: Dict[str, Dict[str, Any]] = {}
     for name, s in sorted(best.items()):
@@ -222,6 +222,10 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         for key, put in (("units", "units"), ("types", "types"), ("size_not_read", "no_size")):
             if s.get(key):                          # a captioned panel: its unit size and its type
                 out[name][put] = dict(s[key])
+        if not schedule_proven(s.get("text_source"), s.get("tier")):
+            for key in ("widths", "no_size", "units", "types", "sizes"):     # no size is taken off a picture
+                out[name].pop(key, None)
+            out[name].update(picture=True, qty={})
     drawn: Dict[str, str] = {}
     for s in schedules:
         drawn.update(s.get("outlines") or {})
@@ -422,6 +426,7 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
     shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
     sizes: Dict[str, Dict[str, Any]] = {"door": {}, "window": {}}
     by_ocr: set = set()
+    scanned: Dict[str, str] = {}
     facts: Dict[str, Dict[str, Any]] = {}        # what each captioned panel says of its unit
     sheets: Dict[str, str] = {}
     notes: List[str] = []
@@ -483,6 +488,8 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             if m in sz:
                 sizes[kind][m] = list(sz[m])
             sheets.setdefault(kind, p.get("sheet_number") or title)
+            if p.get("text_source"):                # set only on a scanned page
+                scanned[kind] = p["text_source"]
     out = []
     for kind, by_sheet in marks.items():
         ms = [m for ms_ in by_sheet.values() for m in ms_ if seen.get(m)]
@@ -501,6 +508,8 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                                                 if m in facts and not facts[m]["unit"]})):
                 if got:                     # only a captioned panel says these
                     out[-1][key] = got
+            if kind in scanned:
+                out[-1]["text_source"] = scanned[kind]
     drawn = schedule_outlines(pages, open_page)
     if drawn:
         out.append(drawn)

@@ -25,6 +25,7 @@ from lib import plan_door_leaves as dl
 from lib import plan_openings as popen
 from lib import plan_schedule_any as psa
 from lib import plan_tag_symbols as pts
+from lib.plan_records import schedule_proven
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +95,7 @@ def door_rows(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out, seen = [], set()
     for s in schedules or []:
         name = str(s.get("name") or "").upper()
-        if not popen.schedule_kind(name):
+        if not popen.schedule_kind(name) or not schedule_proven(s.get("text_source"), s.get("tier")):
             continue
         for e in psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]:
             if e["kind"] == "door" and (e["mark"], e["width_in"]) not in seen:
@@ -443,6 +444,8 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
     if seen and not looked:                 # silence is an undercount nobody sees
         if not any(f.get("kind") == "door" for f in families.values()):
             why = "no door schedule was read"
+        elif not door_marks and any(f.get("kind") == "door" and f.get("picture") for f in families.values()):
+            why = "the door schedule was read from a picture, so its sizes are not used to know a door tag by"
         elif not door_marks:
             why = "the door schedule read for this set states no door sizes to know a door tag by"
         elif layers and all(layers):

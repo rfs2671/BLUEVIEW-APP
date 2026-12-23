@@ -664,6 +664,8 @@ def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
     is not understood; and a mark the schedule types as a grille or louver goes on its own line."""
     said: Dict[tuple, List[str]] = {}
     grilles: set = set()
+    pictured = {str(h.get("family")): str(h.get("detail")) for h in records
+                if h.get("record_type") == "set_health" and h.get("kind") == "schedule_read_from_picture"}
     for h in records:
         if h.get("record_type") == "set_health" and h.get("kind") in (
                 "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type", "schedule_plan_width_disagrees"):
@@ -674,8 +676,9 @@ def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
                 said.setdefault(key, []).append(str(h.get("detail")))
     for lines in (ctx.out, ctx.refused):
         for i, ln in enumerate(lines):
-            notes = ([ln.check] if ln.check else []) + said.get((ln.item, ln.tag), [])
-            if (ln.item, ln.tag) in said:
+            picture = [pictured[ln.item]] if ln.item in pictured else []
+            notes = ([ln.check] if ln.check else []) + said.get((ln.item, ln.tag), []) + picture
+            if (ln.item, ln.tag) in said or picture:
                 ln = ln._replace(check="; ".join(notes))
             if (ln.item, ln.tag) in grilles:
                 ln = ln._replace(item=GRILLES)
@@ -875,7 +878,9 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 if not missing or not (fam.rows or seen or zeros or still):
                     continue
                 shown = S._type_name(tag)
-                words = f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {_level_words(missing)}."
+                pictured = any(h.get("kind") == "schedule_read_from_picture" and str(h.get("family")) == name
+                               for h in records)
+                words = _not_found_words(shown, noun, _level_words(missing), pictured)
                 if seen:
                     words += f" A person checked the places where it is printed on {_level_words(seen)}: none is a tag."
                 counted = [i for i, ln in enumerate(ctx.out) if ln.trade == DOORS_WINDOWS and ln.item == name
@@ -892,6 +897,19 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 else:
                     old = ctx.refused[hit]
                     ctx.refused[hit] = old._replace(reason=_join_check(old.reason, words))
+
+
+def _not_found_words(shown: str, noun: str, levels: str, pictured: bool) -> str:
+    if pictured:            # a list read off a picture: nothing is said to be in it and missing
+        return f"{shown}: check the {noun} schedule, no {shown} {noun} tag was read on {levels}."
+    return f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {levels}."
+
+
+def _unlisted_words(shown: str, sheets: str, kind: str, records: Sequence[Dict[str, Any]]) -> str:
+    if any(h.get("kind") == "schedule_read_from_picture" and str(h.get("kind_of")) in kind for h in records):
+        return (f"{shown} is drawn on the plans (sheets {sheets}) and was not read from the picture of the {kind} "
+                f"schedule, so it is not counted: check it against the drawing")
+    return f"{shown} is drawn on the plans (sheets {sheets}) but is not in the {kind} schedule, so it is not counted"
 
 
 def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
@@ -925,7 +943,7 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
         ctx.refused.append(Line(
             DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
-            f"{shown} is drawn on the plans (sheets {sh}) but is not in the {kind} schedule, so it is not counted"))
+            _unlisted_words(shown, sh, kind, records)))
 
 
 def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
