@@ -75,6 +75,7 @@ from lib.report import view as report_view
 # module; server.py only supplies the database reads they need.
 from lib import wa_security  # noqa: E402
 from lib import sheet_pipeline, sheet_serve, sheet_tiles  # noqa: E402
+from lib import drawing_files  # noqa: E402
 from lib import owner_portal  # noqa: E402
 from lib import dob_penalty  # noqa: E402
 from lib import model_outage  # noqa: E402
@@ -28944,6 +28945,9 @@ async def get_project_dropbox_files(project_id: str, current_user = Depends(get_
 
     if cached_files:
         files = []
+        # Rows from before per-file keys can store one object between them.
+        stored = [r.get("r2_key") for r in cached_files if r.get("r2_key")]
+        shared = {k for k in stored if stored.count(k) > 1}
         for rec in cached_files:
             dropbox_path = rec.get("dropbox_path", "")
             # The rule is applied to the record's VISIBILITY path, not to
@@ -28969,6 +28973,7 @@ async def get_project_dropbox_files(project_id: str, current_user = Depends(get_
                 "modified": rec.get("modified", ""),
                 "r2_url": proxy_url or stored_url,
                 "cache_version": rec.get("cache_version", 0),
+                "shares_stored_copy": rec.get("r2_key") in shared,
                 # Dropbox's hash of the bytes; the phone keys its download
                 # cache on it. "" for a direct upload, which has none.
                 "content_hash": rec.get("dropbox_content_hash") or "",
@@ -29505,6 +29510,32 @@ async def _stamp_project_sync(project_id: str, summary: dict):
         logger.error(f"sync summary stamp failed for project {project_id}: {e}")
 
 
+async def _object_in_use(r2_key: str, *, but: Any = None) -> bool:
+    """True when a file row (other than `but`) stores this object. Rows written
+    before per-file keys can share one. A failed lookup says True: keeping bytes
+    nobody needs is recoverable, deleting a drawing is not."""
+    flt: Dict[str, Any] = {"r2_key": r2_key}
+    if but is not None:
+        flt["_id"] = {"$ne": but}
+    try:
+        return await db.project_files.count_documents(flt) > 0
+    except Exception as e:
+        logger.error(f"could not tell whether {r2_key} is still used: {e!r}")
+        return True
+
+
+async def _delete_object_if_unused(r2_key: str, *, but: Any = None) -> bool:
+    """Delete one stored file object unless another row uses it. True if deleted."""
+    if not (r2_key and _r2_client and R2_BUCKET_NAME) or await _object_in_use(r2_key, but=but):
+        return False
+    try:
+        await asyncio.to_thread(_r2_client.delete_object, Bucket=R2_BUCKET_NAME, Key=r2_key)
+        return True
+    except Exception as e:
+        logger.error(f"R2 delete_object failed key={r2_key}: {e}")
+        return False
+
+
 async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str):
     """Background task: sync Dropbox files to R2 and update project_files collection."""
     try:
@@ -29585,7 +29616,10 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     continue
 
                 file_bytes = dl_resp.content
-                r2_key = f"{company_id}/{project_id}/{filename}"
+                # One object per file and version: two folders' plan.pdf are two
+                # files (lib.drawing_files.new_object_key).
+                r2_key = drawing_files.new_object_key(
+                    company_id, project_id, filename, dropbox_path, file_bytes)
                 ct = mimetypes.guess_type(filename)[0] or "application/octet-stream"
                 r2_url = ""
 
@@ -29623,6 +29657,10 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     file_record["created_at"] = now
                     insert_res = await db.project_files.insert_one(file_record)
                     file_record["_id"] = insert_res.inserted_id
+
+                # The version just replaced, unless another row still opens it.
+                if existing and r2_url and existing.get("r2_key") not in ("", None, r2_key):
+                    await _delete_object_if_unused(existing["r2_key"])
 
                 # Sprint 3: spawn plan indexing for PDFs when a file is new/changed.
                 # Hash cache inside _index_pdf_file also catches unchanged bytes.
@@ -29910,7 +29948,8 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         filename = f"{stem or filename}-{ts}.{ext or 'pdf'}"
 
-    r2_key = f"{company_id}/{project_id}/{filename}"
+    r2_key = drawing_files.new_object_key(
+        company_id, project_id, filename, uuid.uuid4().hex, file_bytes)
     try:
         r2_url = await asyncio.to_thread(_upload_to_r2, file_bytes, r2_key, "application/pdf")
     except Exception as e:
@@ -30868,7 +30907,10 @@ async def delete_project_file(project_id: str, file_id: str, current_user = Depe
 
     r2_key = rec.get("r2_key", "")
     r2_deleted = False
-    if r2_key and _r2_client and R2_BUCKET_NAME:
+    # A row from before per-file keys may share its object with another row,
+    # whose drawing must survive this.
+    r2_shared = bool(r2_key) and await _object_in_use(r2_key, but=rec_oid)
+    if r2_key and not r2_shared and _r2_client and R2_BUCKET_NAME:
         try:
             await asyncio.to_thread(
                 _r2_client.delete_object,
@@ -30980,7 +31022,7 @@ async def delete_project_file(project_id: str, file_id: str, current_user = Depe
     # It is now RECORDED rather than merely logged in passing. The key is what
     # a later sweep needs, and an ERROR line carrying it is the difference
     # between a reclaimable object and an unknown one.
-    if r2_key and not r2_deleted and _r2_client and R2_BUCKET_NAME:
+    if r2_key and not r2_deleted and not r2_shared and _r2_client and R2_BUCKET_NAME:
         logger.error(
             f"[file-delete] ORPHANED R2 OBJECT — the row is gone and the bytes "
             f"are not. bucket={R2_BUCKET_NAME} key={r2_key} "
@@ -30996,6 +31038,7 @@ async def delete_project_file(project_id: str, file_id: str, current_user = Depe
                 "name": rec.get("name"),
                 "r2_key": r2_key or None,
                 "r2_source_deleted": r2_deleted,
+                "r2_source_shared": r2_shared,
                 "index_rows_deleted": idx_deleted,
                 "page_objects_deleted": pages_deleted,
             },
@@ -86819,7 +86862,8 @@ async def repair_file_names(project_id: str, current_user=Depends(get_admin_user
         if not _r2_client:
             continue
         old_key = f.get("r2_key") or f"{f.get('company_id', '')}/{project_id}/{raw}"
-        new_key = f"{f.get('company_id', '')}/{project_id}/{decoded}"
+        # Under the row's own id: a decoded name may be another file's name.
+        new_key = f"{f.get('company_id', '')}/{project_id}/f/{f['_id']}/{decoded}"
         try:
             # Copy to new key (R2 is S3-compatible)
             await asyncio.to_thread(
@@ -86829,10 +86873,11 @@ async def repair_file_names(project_id: str, current_user=Depends(get_admin_user
                 Key=new_key,
                 ContentType="application/pdf",
             )
-            # Delete old
-            await asyncio.to_thread(
-                _r2_client.delete_object, Bucket=R2_BUCKET_NAME, Key=old_key
-            )
+            # Delete old, unless another row opens it
+            if not await _object_in_use(old_key, but=f["_id"]):
+                await asyncio.to_thread(
+                    _r2_client.delete_object, Bucket=R2_BUCKET_NAME, Key=old_key
+                )
         except Exception as e:
             err_msg = f"copy/delete failed: old_key={old_key!r} new_key={new_key!r} error={str(e)[:300]}"
             logger.warning(f"repair_file_names: {err_msg}")

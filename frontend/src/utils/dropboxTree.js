@@ -23,17 +23,11 @@
  *
  * ── THE TREE MUST NOT ASSERT THAT TWO FILES ARE TWO FILES ──────────────────
  *
- * The sync writes R2 under `{company_id}/{project_id}/{filename}` from a
- * RECURSIVE listing (server.py, _sync_project_to_r2). The folder a file came
- * from is not in that key. So `Plans/A/plan.pdf` and `Plans/B/plan.pdf` are two
- * rows in project_files over ONE object in R2, and opening either one opens
- * whichever was copied last.
- *
- * A flat list hid this. A tree renders them side by side in two folders, which
- * is a stronger claim than the data supports. `collidingNames` finds them so
- * the screen can say what is actually true instead. The fix is the R2 key's,
- * and it is a backend change; until then the rule here is: do not assert
- * distinctness.
+ * The sync used to store every file as `{company}/{project}/{filename}` from a
+ * recursive listing, so two folders' `plan.pdf` were two rows over one stored copy.
+ * Each file now has its own; a row from before can still share, the server marks it
+ * (`shares_stored_copy`), and `collidingNames` finds those so the screen says what
+ * is true of them.
  */
 
 export const UNFILED = '__unfiled__';
@@ -103,39 +97,33 @@ export function treeCounts(files) {
 }
 
 /**
- * Basenames held by more than one row.
- *
- * Returns a Set of lowercased names. Case-insensitive because R2 keys are
- * built from the Dropbox `name` while Dropbox itself matches case-insensitively
- * — `Plan.pdf` and `plan.pdf` in two folders are the same collision.
+ * Names of the rows the server says were saved as one copy with another
+ * (`shares_stored_copy`). Only rows from before each file had its own stored
+ * copy can; a shared name alone no longer means anything.
  */
 export function collidingNames(files) {
   const list = Array.isArray(files) ? files : [];
-  const seen = new Map();
+  const seen = new Set();
   for (const f of list) {
     const n = String((f && f.name) || '').toLowerCase();
-    if (!n) continue;
-    seen.set(n, (seen.get(n) || 0) + 1);
+    if (n && f.shares_stored_copy) seen.add(n);
   }
-  const out = new Set();
-  for (const [n, count] of seen) if (count > 1) out.add(n);
-  return out;
+  return seen;
 }
 
-/** True when this row shares its filename with another row in the tree. */
+/** True when this row was saved as one copy with another. */
 export function isColliding(file, colliding) {
   const n = String((file && file.name) || '').toLowerCase();
-  return Boolean(n && colliding && colliding.has(n));
+  return Boolean(n && file.shares_stored_copy && colliding && colliding.has(n));
 }
 
 /**
- * What to say about a colliding row. States the consequence, not the cause —
- * the reader cannot act on an R2 key, but he can act on "these open the same
- * document".
+ * What to say about such a row: what he will see, and what to do.
  */
 export const COLLISION_NOTE =
-  'Another file in this project has this name. The app stores one copy per '
-  + 'filename, so both entries open the same document.';
+  'This file and another one were saved as one copy, so both open the same '
+  + 'document and one of them is wrong. Delete both, then add them again '
+  + '(or press Sync).';
 
 /** "3:04 PM", or null when there is nothing to format. */
 export function formatSyncedAt(value) {
