@@ -69,7 +69,7 @@ def lines_from_words(words: Iterable[tuple]) -> List[Dict[str, Any]]:
         for w in ws:
             mid, size = (w[0] + w[1]) / 2, w[1] - w[0]
             if rows:
-                last = rows[-1][-1]
+                last = rows[-1][0]
                 if abs(mid - (last[0] + last[1]) / 2) <= 0.45 * max(size, last[1] - last[0]):
                     rows[-1].append(w)
                     continue
@@ -170,7 +170,7 @@ def is_number(text: str) -> bool:
 def _is_label(text: str) -> bool:
     t = text.strip()
     return bool(_BARE_LABEL.match(t.rstrip(":").strip()) or _LABEL.match(t) or _NUMBER_LABEL.match(t)
-                or (t.endswith(":") and len(t) <= 30))
+                or (t.endswith((":", "#")) and len(t) <= 30))
 
 
 def _value_like(text: str) -> bool:
@@ -315,7 +315,8 @@ def _labelled_title(page, strip) -> Optional[tuple]:
                 continue                              # a label beside the title, not a line of it
             if _DATE.match(t) or _REVISION.search(t) or (_PAGE_COUNT.match(t) and "(" not in t):
                 continue
-            if not (_value_like(t) or _PAGE_COUNT.match(t)):
+            open_bracket = bool(got) and got[-1]["text"].count("(") > got[-1]["text"].count(")")
+            if not (_value_like(t) or _PAGE_COUNT.match(t) or (open_bracket and t.endswith(")") and len(t) <= 8)):
                 whole = False
                 continue
             got.append(ln)
@@ -339,6 +340,10 @@ def _labelled_title(page, strip) -> Optional[tuple]:
     return None
 
 
+#: a drawing's caption says its scale; a sheet's title does not
+_NOT_TO_SCALE = re.compile(r"\bN\.\s?T\.\s?S\b|\bNTS\b", re.I)
+
+
 def _adjacent_title(page, number, strip, repeated) -> Optional[tuple]:
     """No label: the block beside the number. Lines that most sheets repeat
     (firm, address, project) are not a sheet's title."""
@@ -347,7 +352,7 @@ def _adjacent_title(page, number, strip, repeated) -> Optional[tuple]:
     def ok(ln, repeats=False):
         t = ln["text"].strip()
         return (ln["dir"] == number["dir"] and _inside(strip, ln) and _value_like(t) and not _is_label(t)
-                and not _REVISION.search(t) and (repeats or _squash(t) not in repeated or _DRAWING_WORD.search(t)) and abs(ln["v0"] - number["v0"]) <= 0.25 * span
+                and not _REVISION.search(t) and not _NOT_TO_SCALE.search(t) and (repeats or _squash(t) not in repeated or _DRAWING_WORD.search(t)) and abs(ln["v0"] - number["v0"]) <= 0.25 * span
                 and abs((ln["u0"] + ln["u1"]) / 2 - (number["u0"] + number["u1"]) / 2) <= 0.22 * span)
 
     near = [ln for ln in page["lines"] if ln is not number and ok(ln)]
@@ -357,7 +362,11 @@ def _adjacent_title(page, number, strip, repeated) -> Optional[tuple]:
     pool = named or (own if repeated else [])
     if not pool:
         return None
-    seed = min(pool, key=lambda ln: (-round(ln["size"]), abs(ln["v0"] - number["v0"])))
+    # a title sits in the number's column: a drawing's own caption beside the block, however big, comes after it
+    def aside(ln):
+        return abs((ln["u0"] + ln["u1"]) - (number["u0"] + number["u1"])) / 2 > (number["u1"] - number["u0"]) / 2 + 0.03 * span
+
+    seed = min(pool, key=lambda ln: (aside(ln), -round(ln["size"]), abs(ln["v0"] - number["v0"])))
     # a line most sheets repeat CONTINUES a title when it is set as one with it: the same size, tight and under it
     also = [ln for ln in page["lines"] if ln is not number and ok(ln, repeats=True) and ln not in near]
 

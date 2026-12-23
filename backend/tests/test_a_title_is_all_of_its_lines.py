@@ -103,3 +103,28 @@ def test_without_a_label_the_lines_every_sheet_repeats_still_finish_the_title():
 def test_an_approval_stamp_is_not_part_of_the_title():
     got = read(block("A-101", [("PLOT PLAN", 1475, 18), ("PE'S APPROVAL", 1500, 18)]), other())[0]
     assert got["sheet_title"] == "PLOT PLAN"
+
+
+def test_words_elsewhere_on_the_sheet_never_chain_two_lines_into_one():
+    words = [("SPRINKLER", 2300, 1100, 2400, 1119, "ltr"), ("RISER", 2405, 1100, 2450, 1119, "ltr"),
+             ("PLOT", 2340, 1123, 2390, 1142, "ltr"), ("PLAN", 2395, 1123, 2440, 1142, "ltr")]
+    words += [("x", 100, y, 110, y + 19, "ltr") for y in (1107, 1114)]
+    said = [ln["text"] for ln in tb.lines_from_words(words) if ln["u0"] > 2000]
+    assert said == ["SPRINKLER RISER", "PLOT PLAN"]
+
+
+def test_the_next_cells_label_ends_the_title():
+    got = read(block("A-101", [("1ST FLOOR PLAN", 1475, 18), ("DOB JOB #", 1520, 12), ("123456-I1", 1540, 18)]), other())[0]
+    assert (got["sheet_title"], got["title_read"]["status"]) == ("1ST FLOOR PLAN", "single")
+
+
+def test_a_sheet_count_broken_over_two_lines_is_whole():
+    got = read(block("P-501", [("RISER DIAGRAMS (SHEET 1 OF", 1475, 18), ("6)", 1498, 18)]), other("P-502"))[0]
+    assert (got["sheet_title"], got["title_read"]["status"]) == ("RISER DIAGRAMS (SHEET 1 OF 6)", "single")
+
+
+def test_a_bigger_caption_beside_the_block_is_not_the_title():
+    own = [("GENERAL", "NOTES"), ("BEAM", "SCHEDULE"), ("COLUMN", "DETAILS"), ("ROOF", "PLAN")]
+    pages = [page([L(a, 2400, 1500, 14), L(b, 2405, 1516, 14), L("PLOT N.T.S. PLAN" if k == 0 else f"STAIR {k} DETAIL",
+                   2100, 1620, 19), L(f"S-10{k}", 2380, 1600, 60)]) for k, (a, b) in enumerate(own)]
+    assert [r["sheet_title"] for r in read(*pages)[:2]] == ["GENERAL NOTES", "BEAM SCHEDULE"]
