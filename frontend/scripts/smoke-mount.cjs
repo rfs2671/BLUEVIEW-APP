@@ -945,11 +945,12 @@ function apiHandler(req, res) {
   // IS THIS A COLUMN (backend lib/plan_column_questions.py): one question per place the structural reader could not measure.
   else if (/\/column-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'c1h' };
   else if (/\/column-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
-  else if (/\/column-questions(\?|$)/.test(url)) body = PLAN_TOOLS.column_questions || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  // "nothing to ask at all" (the noslab pages) has no column question either
+  else if (/\/column-questions(\?|$)/.test(url)) body = (!/^noslab/.test(current.pt || '') && PLAN_TOOLS.column_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   // ARE THESE WALLS (backend lib/plan_layer_questions.py): one question per layer per set; none on the fixture projects
   else if (/\/layer-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'l1h' };
   else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
-  else if (/\/layer-questions(\?|$)/.test(url)) body = PLAN_TOOLS.layer_questions || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  else if (/\/layer-questions(\?|$)/.test(url)) body = (!/^noslab/.test(current.pt || '') && PLAN_TOOLS.layer_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
   // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
   else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
@@ -1017,7 +1018,8 @@ function apiHandler(req, res) {
   }
   else if (/\/(logbooks|checkins|nfc|site-devices|documents|reports|notifications|annotations|admins|companies)/.test(url)) body = [];
   res.writeHead(200, cors);
-  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall)-questions(\?|$)/.test(url)) {
+  // every list of questions reads back answered, the column and layer questions too (the server's do after "Not sure")
+  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall|column|layer)-questions(\?|$)/.test(url)) {
     body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
   }
   res.end(JSON.stringify(body));
