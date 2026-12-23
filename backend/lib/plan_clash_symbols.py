@@ -487,8 +487,8 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
         read[track] = read.get(track, 0) + len(row["symbols"])
         named = [s for s in row["symbols"] if s["kind"] != Y.PIPE]
         pipes = len(row["symbols"]) - len(named)
-        if pipes:
-            did[track].append(f"{p_no}: {_s(pipes, 'pipe')} that no round tag was followed to, named by the drawing's layers, against the concrete with the pipe runs")
+        if not row["symbols"] and not row.get("unread"):
+            continue
 
         def not_done(what, why, row=row, track=track, p_no=p_no):
             lines.append(M.not_compared(KIND, track=track, what=f"{p_no}: {what}", why=why, page_id=row.get("plumbing_page_id"),
@@ -505,15 +505,16 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
         if (track, str(row.get("plumbing_page_id")), str(row.get("arch_page_id"))) not in lined:
             not_done(whole, "this plan and the floor plan are not proven to be the same floor")
             continue
-        if not named:
-            continue
+        floors = _floors(row)
+        if pipes and any(_elements(ctx, track, str(row.get("arch_page_id")), f) for f in floors):
+            # their circles are among the sheet's pipe runs, which plan_clash_concrete puts beside the concrete
+            did[track].append(f"{p_no}: {_s(pipes, 'pipe')} that no round tag was followed to, named by the drawing's layers, against the concrete")
         beside = [s for s in named if not s.get("through")]
         if beside:
             not_done(_names(beside), "read, but it does not go through this slab, so there is no hole to compare"
                      if len(beside) == 1 else "read, but they do not go through this slab, so there is no hole to compare")
         if not through:
             continue
-        floors = _floors(row)
         if not floors:
             not_done(_names(through), "read, but the sheet's title does not say which floor it is")
             continue

@@ -377,6 +377,16 @@ class TheComparison(unittest.TestCase):
         self.assertEqual(items, [])
         self.assertTrue(any("wider than 24 in" in l["why"] for l in lines if l["state"] == "not_compared"), lines)
 
+    def test_untagged_pipes_are_called_compared_only_where_their_plan_was(self):
+        """A plan the gate refused, or a floor with no concrete read, has compared nothing."""
+        pipe = _symbol("pipe", 1000, 800, "sanitary", None, None)
+        row = _row([pipe])
+        self.assertFalse([l for l in _run(row)[1] if l["state"] == "compared" and "1 pipe" in l["text"]])
+        ctx = _ctx(row)
+        ctx.gated["plumbing"] = []
+        lines = _mod("plan_clash_symbols").clash_more(ctx)["lines"]
+        self.assertEqual([l["state"] for l in lines], ["not_compared"])
+
     def test_a_drain_of_another_sort_says_nothing(self):
         far = [_w("R.D.", 1000 + FAR, 800)]
         items, lines = _run(_row([_symbol("area drain", 1000, 800)]), arch=far)
