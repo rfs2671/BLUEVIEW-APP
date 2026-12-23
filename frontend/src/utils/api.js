@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
 import { clearAccountQueues } from './accountQueues';
 import Constants from 'expo-constants';
+import { uploadIdFor, uploadDone, uploadTimeoutMs } from './uploadIdentity';
 import {
   refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
@@ -1007,7 +1008,7 @@ export const dropboxAPI = {
     return { ...data, url: data.path ? `${API_BASE_URL}${data.path}` : data.url };
   },
 
-  uploadFile: async (projectId, formData) => {
+  uploadFile: async (projectId, formData, file) => {
     // Web:   axios auto-sets `multipart/form-data; boundary=...` when the body
     //        is a browser FormData, BUT only if the header is absent. Our default
     //        `Content-Type: application/json` would otherwise stick, so we pass
@@ -1020,11 +1021,14 @@ export const dropboxAPI = {
     const headers = isWeb
       ? { 'Content-Type': undefined }
       : { 'Content-Type': 'multipart/form-data' };
+    // The same file tried again is the same upload (src/utils/uploadIdentity).
+    formData.append('upload_id', uploadIdFor(projectId, file));
     const response = await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
-      timeout: 120000,
+      timeout: uploadTimeoutMs(file && file.size),
       headers,
       transformRequest: (data) => data,
     });
+    uploadDone(projectId, file);
     return response.data;
   },
 

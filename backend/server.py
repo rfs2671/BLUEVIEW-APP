@@ -29853,6 +29853,55 @@ async def _log_upload_attempt(record: dict):
         pass  # never let logging break the request
 
 
+#: one row per upload id a project has been sent: the insert is the claim
+UPLOAD_CLAIMS = "upload_claims"
+UPLOAD_CLAIM_STALE_SECONDS = 15 * 60
+
+
+async def _upload_id(request) -> str:
+    try:
+        value = str((await request.form()).get("upload_id") or "")
+    except Exception:
+        return ""
+    return value if re.fullmatch(r"[A-Za-z0-9_-]{4,80}", value) else ""
+
+
+async def _claim_upload(project_id: str, upload_id: str, size: int) -> Tuple[Optional[str], Optional[dict]]:
+    """(claim, None): save the file. (None, answer): this id's file is saved
+    already. 409 while another request is still saving it. A claim whose file
+    was deleted, or that nothing finished in 15 minutes, is taken over."""
+    if not upload_id:
+        return None, None
+    cid = f"{project_id}:{upload_id}"
+    now = datetime.now(timezone.utc)
+    try:
+        await db[UPLOAD_CLAIMS].insert_one({"_id": cid, "at": now, "file_id": None})
+        return cid, None
+    except DuplicateKeyError:
+        pass
+    saved = await db.project_files.find_one(
+        {"project_id": project_id, "upload_id": upload_id, "size": size, "is_deleted": {"$ne": True}})
+    if saved:
+        fid = str(saved["_id"])
+        return None, {"id": fid, "name": saved.get("name"),
+                      "r2_url": f"/api/projects/{project_id}/files/{fid}/content",
+                      "size": saved.get("size"), "source": "direct_upload"}
+    held = await db[UPLOAD_CLAIMS].find_one({"_id": cid}) or {}
+    at = run_queue.as_utc(held.get("at"))
+    if held.get("file_id") or (at and (now - at).total_seconds() > UPLOAD_CLAIM_STALE_SECONDS):
+        res = await db[UPLOAD_CLAIMS].update_one({"_id": cid, "at": held.get("at")},
+                                                 {"$set": {"at": now, "file_id": None}})
+        if res.matched_count:
+            return cid, None
+    raise HTTPException(status_code=409,
+                        detail="This file is still being saved. Wait a minute, then look in the file list.")
+
+
+async def _release_upload(claim: Optional[str]) -> None:
+    if claim:
+        await db[UPLOAD_CLAIMS].delete_many({"_id": claim})
+
+
 @api_router.post("/projects/{project_id}/upload-file", dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def upload_project_file(project_id: str, request: Request, file: UploadFile = File(...), current_user = Depends(get_current_user)):
     """Upload a file directly to R2 storage for a project (PDF only, max 100 MB)."""
@@ -29901,6 +29950,11 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
         await _log_upload_attempt({**_log_base, "outcome": "503_r2_not_configured", "size": len(file_bytes)})
         raise HTTPException(status_code=503, detail="File storage (R2) is not configured")
 
+    # A RETRY IS THE SAME UPLOAD: the app sends an id it made for the file.
+    claim, saved = await _claim_upload(project_id, await _upload_id(request), len(file_bytes))
+    if saved is not None:
+        return saved
+
     # De-dup: if a record with the same name already exists on this project,
     # suffix with a timestamp so we don't overwrite the original in R2.
     existing_same = await db.project_files.find_one({
@@ -29918,6 +29972,7 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
         r2_url = await asyncio.to_thread(_upload_to_r2, file_bytes, r2_key, "application/pdf")
     except Exception as e:
         logger.error(f"Direct upload R2 error (key={r2_key}): {e}", exc_info=True)
+        await _release_upload(claim)
         await _log_upload_attempt({**_log_base, "outcome": "500_r2_error", "r2_key": r2_key, "error": str(e)[:500]})
         raise HTTPException(status_code=500, detail=f"Storage error: {str(e)[:200]}")
 
@@ -29938,13 +29993,18 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
         "updated_at": now,
         "uploaded_by": current_user.get("id"),
     }
+    if claim:
+        file_record["upload_id"] = claim.split(":", 1)[1]
     try:
         result = await db.project_files.insert_one(file_record)
     except Exception as e:
         logger.error(f"project_files insert failed: {e}", exc_info=True)
+        await _release_upload(claim)
         await _log_upload_attempt({**_log_base, "outcome": "500_mongo_error", "error": str(e)[:500]})
         raise HTTPException(status_code=500, detail=f"Metadata write error: {str(e)[:200]}")
     file_record["_id"] = str(result.inserted_id)
+    if claim:
+        await db[UPLOAD_CLAIMS].update_one({"_id": claim}, {"$set": {"file_id": file_record["_id"]}})
     file_record.pop("created_at", None)
     file_record.pop("updated_at", None)
 

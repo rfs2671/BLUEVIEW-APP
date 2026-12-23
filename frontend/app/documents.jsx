@@ -389,7 +389,7 @@ export default function DocumentsScreen() {
         } else {
           formData.append('file', { uri: file.uri, name: file.name, type: 'application/pdf' });
         }
-        await dropboxAPI.uploadFile(pid, formData);
+        await dropboxAPI.uploadFile(pid, formData, file);
       });
       if (files.length === 1) {
         if (res.failed.length) {

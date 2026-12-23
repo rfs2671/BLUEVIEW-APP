@@ -701,7 +701,7 @@ export default function ProjectFilesScreen() {
         toast.info(tUp('uploadingTitle'), tUp('uploadingMany').replace('{n}', String(files.length)));
       }
       const res = await uploadEach(files, async (file) => {
-        await dropboxAPI.uploadFile(projectId, await formDataFor(file));
+        await dropboxAPI.uploadFile(projectId, await formDataFor(file), file);
       });
       if (files.length === 1) {
         if (res.failed.length) {
