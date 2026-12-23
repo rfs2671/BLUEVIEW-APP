@@ -931,6 +931,8 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         elif h.get("class") == "tag_no_door":
             item, shown = "Door tags with no door drawn", tag
             said = str(h.get("detail"))
+        elif h.get("kind_of") == "elevator door":
+            item, shown, said = "Elevator doors", tag, str(h.get("detail"))
         elif h.get("class") == "untagged":
             item, shown = "Doors with no tag, by width", tag
             said = f"counted from the drawing: {h.get('detail')}"
@@ -943,7 +945,8 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
             for lv in levels:
                 ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level if len(levels) == 1 else _floor_word(lv),
                                     n, "ea", label, sheet, sheet, said,
-                                    f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
+                                    f'{n} drawn on {sheet}' if h.get("kind_of") == "elevator door"
+                                    else f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
                                     else f'{n} tags reading {tag} on {sheet}'))
         elif h.get("counted"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",

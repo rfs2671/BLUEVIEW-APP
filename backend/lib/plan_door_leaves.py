@@ -174,23 +174,26 @@ def swing_of(leaf: Dict[str, Any], ink: _Ink, ppi: float) -> Optional[Point]:
 
 def _facing(a: Dict[str, Any], b: Dict[str, Any], ppi: float, angles: Sequence[float] = ()
             ) -> Optional[Tuple[Point, Point]]:
-    """Two leaves of one opening: hinged the sum of their lengths apart, each reaching toward the other's hinge,
+    """Two leaves of one opening, open at any one angle: hinged the sum of their lengths apart, mirroring each other,
     both on one side of the opening, the hinges on one wall: two single doors meeting at a corner mirror each other
     too, across a line at 45 degrees. Returns the two hinges, else None."""
     if abs(a["len"] - b["len"]) > 2.0:
         return None
-    for ha, ta in ((a["a"], a["b"]), (a["b"], a["a"])):
-        for hb, tb in ((b["a"], b["b"]), (b["b"], b["a"])):
+    # the end a swing is drawn round is tried as the hinge first: at 90 degrees the free ends span the same
+    ends = [sorted(((lf["a"], lf["b"]), (lf["b"], lf["a"])), key=lambda e: e[0] != lf.get("hinge")) for lf in (a, b)]
+    for ha, ta in ends[0]:
+        for hb, tb in ends[1]:
             span = math.dist(ha, hb)
             # two swung leaves may stand a frame further apart than two bare ones can be trusted to
-            if abs(span - (a["len"] + b["len"])) > (5.0 if a.get("hinge") and b.get("hinge") else 3.0) * ppi:
+            if abs(span - (a["len"] + b["len"])) > (5.0 if a.get("hinge") and b.get("hinge") else 4.0) * ppi:
                 continue
             ux, uy = (hb[0] - ha[0]) / span, (hb[1] - ha[1]) / span
             along_a = (ta[0] - ha[0]) * ux + (ta[1] - ha[1]) * uy
             along_b = -((tb[0] - hb[0]) * ux + (tb[1] - hb[1]) * uy)
             side_a = -(ta[0] - ha[0]) * uy + (ta[1] - ha[1]) * ux
             side_b = -(tb[0] - hb[0]) * uy + (tb[1] - hb[1]) * ux
-            if (along_a >= -1 and along_b >= -1 and abs(along_a - along_b) <= 0.25 * a["len"]
+            # a leaf swung past square leans back, up to 120 degrees of opening
+            if (along_a >= -0.5 * a["len"] - 1 and along_b >= -0.5 * a["len"] - 1 and abs(along_a - along_b) <= 0.25 * a["len"]
                     and abs(side_a - side_b) <= 0.25 * a["len"] and _runs_as_a_wall(ha, hb, angles)):
                 return ha, hb
     return None
@@ -432,7 +435,7 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     for o in out:
         if o["sliding"]:
             o["width_in"], o["why"] = None, "two sliding panels are drawn here: whether this is a door to count is not said"
-            o["elevator"] = any(str(w[0]).upper().startswith("ELEV")
+            o["elevator"] = any(re.fullmatch(r"(?i)ELEV(ATORS?)?", str(w[0]).strip())
                                 and math.hypot((w[1] + w[3]) / 2 - o["centre"][0], (w[2] + w[4]) / 2 - o["centre"][1])
                                 <= ELEVATOR_REACH_IN * ppi for w in boxes)
     return sorted(out, key=lambda o: (o["centre"][1], o["centre"][0]))

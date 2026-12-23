@@ -280,3 +280,25 @@ def test_a_door_tag_with_no_door_drawn_is_named(tmp_path, monkeypatch):
                         lambda p: ([{"text": "D-7", "x": 1500, "y": 1100, "shape": "stadium", "layer_kind": None}], False))
     items = ppt.page_items(page, [], {"door"}, [])
     assert [(i["subject"], i["count"]) for i in items if i["class"] == "tag_no_door"] == [("D-7", 1)]
+
+
+@pytest.mark.parametrize("deg", [30, 45, 60, 75, 90, 120])
+@pytest.mark.parametrize("arc", [True, False])
+def test_a_pair_is_one_opening_at_any_angle(tmp_path, deg, arc):
+    s = Sheet(layered=False)
+    for k in range(4):
+        s.origin = (200 + 400 * k, 600)
+        s.door(32, None, pair=True, style={"frame": 2, "arc": arc, "deg": deg})
+    items = ppt.page_items(s.read(tmp_path), [], set(), [])
+    assert [(i["subject"], i["count"], i["counted"]) for i in items if i["class"] == "untagged"] \
+        == [('pair of 32" doors', 4, True)]
+
+
+@pytest.mark.parametrize("word,is_lift", [("ELEVATOR", True), ("ELEV.", False), ("CLOSET", False)])
+def test_sliding_panels_at_an_elevator_are_an_elevator_door_on_their_own_line(word, is_lift):
+    a = {"a": (0.0, 0.0), "b": (54.0, 0.0), "len": 54.0}
+    o = {"n": 2, "tags": [], "gaps": [], "on_layer": False, "width_in": None, "centre": (40.0, 0.0),
+         "box": (0.0, 0.0, 80.0, 3.0), "drawn_in": 36.0, "leaves": [a], "why": "two sliding panels", "elevator": is_lift}
+    items = ppt.untagged_items([o])
+    assert [(i["kind_of"] == "elevator door", i["counted"]) for i in items] == [(is_lift, is_lift)]
+    assert bool(__import__("re").fullmatch(r"(?i)ELEV(ATORS?)?", word)) is is_lift
