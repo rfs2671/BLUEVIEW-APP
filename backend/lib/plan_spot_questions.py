@@ -53,6 +53,8 @@ import re
 from datetime import date, datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_dates import local_day
+
 COLLECTION = "plan_spot_questions"
 KIND = "tag_count_refused"
 
@@ -354,14 +356,10 @@ def role_name(role: Any) -> str:
 
 
 def when(d: Any) -> str:
-    if isinstance(d, str):
-        try:
-            d = datetime.fromisoformat(d.replace("Z", "+00:00"))
-        except ValueError:
-            return d
-    if isinstance(d, (datetime, date)):
-        return f"{d.day} {d.strftime('%b %Y')}"
-    return ""
+    day = local_day(d)
+    if day:
+        return f"{day.day} {day.strftime('%b %Y')}"
+    return d if isinstance(d, str) else ""
 
 
 def people(group: Dict[str, Any]) -> List[Tuple[str, str, str]]:

@@ -39,6 +39,8 @@ async def get_or_build(pid: str, fingerprint: Callable[[], Awaitable[str]],
         if got is not None and got[0] == fp:
             return got[1], True
         value = await build()
+        if isinstance(value, dict) and value.pop("_do_not_keep", False):
+            return value, False
         if len(store) >= MAX_ENTRIES and key not in store:
             store.pop(next(iter(store)))
         store[key] = (fp, value)

@@ -245,6 +245,9 @@ function buildStyles(colors, isDark) {
     zIndex: 99999,
     elevation: 99999,
     gap: spacing.sm,
+    // A toast slides in from the right. Unclipped, that widens the page on a
+    // phone browser, and every full-screen dialog grows past the screen.
+    overflow: 'hidden',
     // Modal content fills the OS window; box-none on the wrapper
     // lets underlying touches pass through while this stays tappable.
   },

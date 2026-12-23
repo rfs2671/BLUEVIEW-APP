@@ -31,9 +31,9 @@ class Replay(unittest.TestCase):
                                            "trade": "General Construction"}]
         at = datetime.now(timezone.utc) - timedelta(hours=2)
         db.whatsapp_messages.rows += [
-            {"_id": "m1", "group_id": CHAT, "is_dm": True, "sender": "1", "body": "hi",
+            {"_id": "m1", "group_id": CHAT, "is_dm": True, "dm_accounts": ["u_admin"], "sender": "1", "body": "hi",
              "created_at": at - timedelta(minutes=5)},
-            {"_id": "m2", "group_id": CHAT, "is_dm": True, "sender": "1", "body": "Arkon is framer",
+            {"_id": "m2", "group_id": CHAT, "is_dm": True, "dm_accounts": ["u_admin"], "sender": "1", "body": "Arkon is framer",
              "created_at": at - timedelta(seconds=3)}]
         db.whatsapp_dm_answers.rows.append({
             "_id": "a1", "user_id": "u_admin", "path": "job_agent", "question": "Arkon is framer",
