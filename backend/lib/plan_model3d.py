@@ -595,6 +595,14 @@ def _page_of(row: dict) -> Optional[str]:
     return str(row.get("page_id") or "") or None
 
 
+def _read_sheet_of(row: dict) -> Optional[str]:
+    """The drawing a part was READ from when it is not the plan it stands on: the structural sheet of a beam, the plumbing sheet
+    of a pipe. It is the one a person opens to check the part."""
+    got = (row.get("s_sheet") or {}).get("sheet_number") if row.get("record_type") == "structure" else \
+        row.get("plumbing_sheet") if row.get("record_type") == "stack" else None
+    return str(got) if got and str(got) != _sheet_of(row) else None
+
+
 def _sheet_of(row: dict) -> str:
     rt = row.get("record_type")
     if rt == "structure":
@@ -1281,6 +1289,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
               "wall_type": e.get("wall_type"),
               "z_bottom_ft": round(e["z0"], 4), "z_top_ft": None if e["z1"] is None else round(e["z1"], 4),
               "height_confirmed": e["height_status"].startswith("printed wall height")}
+        if _read_sheet_of(row):
+            ex["read_sheet"] = _read_sheet_of(row)
         ex.update(e.get("extra") or {})
         e["name"], e["extras"] = name, ex
         outs.append(e)

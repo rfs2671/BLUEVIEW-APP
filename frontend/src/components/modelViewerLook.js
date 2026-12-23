@@ -53,7 +53,7 @@ const STRUCTURE = {
 };
 const OUTLINE = {
   beam: [['#2F6C9E', 0.5], ['#74B7E8', 0.5]],
-  header: [['#2F6C9E', 0.5], ['#74B7E8', 0.5]],
+  header: [['#A8457E', 0.5], ['#EE9CC8', 0.5]],
   'joist bay': [['#6E8291', 0.08], ['#9DB6C8', 0.08]],
 };
 
@@ -141,12 +141,12 @@ export function roomName(extras) {
 }
 
 /**
- * The floor a person lands on: the lowest one. A building opens one floor at a time, not as a heap of every floor.
- * `floors` is bottom to top. Returns null for a one-floor model (there is nothing to pick between).
+ * The floor a person lands on: the lowest one. A building opens one floor at a time, not as a heap of every floor; a building of
+ * one floor opens on it, with its name, its rooms and its view from above. `floors` is bottom to top; null when it holds none.
  */
 export function openingFloor(floors) {
   const list = Array.isArray(floors) ? floors : [];
-  return list.length > 1 ? list[0] : null;
+  return list.length ? list[0] : null;
 }
 
 /**

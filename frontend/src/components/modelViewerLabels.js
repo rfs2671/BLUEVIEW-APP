@@ -70,6 +70,26 @@ export function bestTags(items, opt = {}, fresh = false) {
   return n(again) > n(got) ? again : got;
 }
 
+const floorNo = (l) => { const m = /(\d+)/.exec(String(l == null ? '' : l)); return m ? Number(m[1]) : null; };
+/**
+ * WHICH FLOORS OF THE STACK ARE NAMED. `ys` where each floor's name would stand (its middle, in dots), bottom floor first. A name is
+ * only ever put level with its own floor, never pushed up beside another one: when there is no room for all of them, the bottom
+ * floor, the top floor and every 2nd, 5th or 10th floor are named. Returns the indexes to name.
+ */
+export function namedFloors(ys, floors, { gap = 36, top = -Infinity, bottom = Infinity } = {}) {
+  const inside = (ys || []).map((y, i) => i).filter((i) => ys[i] >= top && ys[i] <= bottom);
+  if (inside.length < 2) return inside;
+  const first = inside[0]; const last = inside[inside.length - 1];
+  const apart = (i, j) => Math.abs(ys[i] - ys[j]) >= gap;
+  if (inside.every((i, k) => !k || apart(i, inside[k - 1]))) return inside;
+  if (!apart(first, last)) return [last];
+  for (const step of [2, 5, 10, 20, 50]) {
+    const mid = inside.filter((i) => i !== first && i !== last && floorNo(floors[i]) != null && floorNo(floors[i]) % step === 0);
+    if (mid.every((i, k) => !k || apart(i, mid[k - 1]))) return [first, ...mid.filter((i) => apart(i, first) && apart(i, last)), last];
+  }
+  return [first, last];
+}
+
 /** "Stair 1", "Stairs 1 and 2", "Stairs 1, 2 and 3". */
 export function stairsTag(nos) {
   const n = [...new Set(nos)].sort((a, b) => a - b);

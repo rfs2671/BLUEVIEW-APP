@@ -35,7 +35,7 @@ ok(s0.floor === null && !s0.split && !s0.above && s0.kind === null, 'starts on t
 const sp = A.viewReducer(s0, { type: 'split' });
 ok(sp.split && sp.floor === null && A.viewReducer(sp, { type: 'split' }) === sp, 'split pulls the floors apart (and again changes nothing)');
 const fl = A.viewReducer(sp, { type: 'floor', level: 'FLOOR_2' });
-ok(fl.floor === 'FLOOR_2' && fl.split === true, 'picking a floor from the stack keeps the stack');
+ok(fl.floor === 'FLOOR_2' && fl.split === false, 'picking a floor from the stack ends the stack: its names, its tags and its ten-foot bar are there again');
 ok(A.viewReducer(fl, { type: 'floor', level: 'FLOOR_2' }) === fl, 'picking the same floor changes nothing');
 ok(A.viewReducer(s0, { type: 'above' }) === s0, 'look from above needs a floor');
 const up = A.viewReducer(fl, { type: 'above' });
@@ -70,8 +70,9 @@ ok(A.splitLabel(s0) === 'Split floors apart' && A.splitLabel(sp) === 'Put floors
 // floors group by the model's own level, in building order (shared with the buttons)
 ok(W.orderFloors(['ROOF', 'FLOOR_2', 'MEZZANINE', 'FLOOR_4', 'FLOOR_1', 'FLOOR_3'], null).join() === levels.join(), 'floor order for the stack is the same order as the buttons');
 ok(W.legendRows(new Map([['post', '#111'], ['structural post', '#222']]))[0].kinds.slice().sort().join() === 'post,structural post', 'a legend row knows every kind it covers');
-ok(W.legendNote('Posts', 45, 'FLOOR_2') === 'Posts: 45 on the 2nd floor.' && W.legendNote('Pipes going up through floors', 8, null) === 'Pipes going up through floors: 8 in the whole building.'
-  && W.legendNote('Shear walls (extra-strong walls)', 0, 'ROOF') === 'Shear walls: none on the roof.', 'the legend note says how many, and where');
+ok(W.legendNote('Posts', 45, 'FLOOR_2') === 'Posts: 45 drawn on the 2nd floor.' && W.legendNote('Pipes going up through floors', 8, null) === 'Pipes going up through floors: 8 drawn in the whole building.'
+  && W.legendNote('Shear walls (extra-strong walls)', 0, 'ROOF') === 'Shear walls: none drawn on the roof.', 'the legend note says how many are drawn, and where');
+ok(/3 drawn on the 1st floor\. The drawings may show more\.$/.test(W.legendNote('Doors', 3, 'FLOOR_1')), 'the doors drawn are never given as the doors there are');
 
 // the top view lines up with the paper plan: yaw 0, straight down, X to the right, -Z (north) up the screen
 const topView = A.viewReducer(A.viewReducer(s0, { type: 'floor', level: 'FLOOR_2' }), { type: 'above' });
@@ -81,10 +82,12 @@ ok(dTop.x === 0 && dTop.z > 0 && dTop.z < 0.1 && dTop.y > 0.99, 'top view: yaw 0
 ok(Math.abs(upTop.x) < 1e-9 && upTop.z < -0.99, 'top view: the sheet\'s up (-Z, north) is up the screen and X is not rotated');
 const dSide = A.viewDirection(A.viewReducer(topView, { type: 'side' }), 0.72, false);
 ok(Math.abs(dSide.x) > 0.3 && dSide.y < 0.8, 'the side view is the normal slanted angle again, at the angle it had');
-const fitD = A.topFitDistance(70, 10, 110, 40 * Math.PI / 180, 0.9, 0.8);
-const half = (fitD - 5) * Math.tan(20 * Math.PI / 180);
-ok(Math.abs(55 / (half * 0.8) - 1) < 1e-9 || (110 / 2) / half <= 0.8 + 1e-9, 'top view: the floor fills about 80% of the picture');
-ok(A.splitLabel(A.viewReducer(A.viewReducer(s0, { type: 'split' }), { type: 'floor', level: 'FLOOR_2' })) === 'Put floors back together', 'with a floor picked from the stack, "Put floors back together" is still offered');
+{
+  const tower = A.explodeOffsets(Array(30).fill(10), 1.3, 12, 130);
+  ok(tower[29] <= 29 * A.LEAST_GAP_FT + 1e-9 && A.gapOf(tower) >= 6.5, `a tower of 30 floors is not a thread in the picture: ${tower[29]} ft tall pulled apart, and no floor reaches the board above it`);
+  ok(A.explodeOffsets([10, 10, 10], 1.3, 0, 130).join() === A.explodeOffsets([10, 10, 10]).join(), 'a low building is pulled apart as before');
+}
+ok(A.splitLabel(A.viewReducer(A.viewReducer(s0, { type: 'split' }), { type: 'floor', level: 'FLOOR_2' })) === 'Split floors apart', 'with a floor picked from the stack the floors can be split again');
 
 // the viewer uses them, moves only transforms and opacity, and respects reduced motion
 const web = read('src/components/ModelViewer.web.jsx');

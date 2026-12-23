@@ -47,21 +47,55 @@ ok(L.shade('#808080', 0.5) === '#404040' && L.shade('#ffffff', 2) === '#ffffff',
 // ── the short words ──────────────────────────────────────────────────────────
 const sw = new Map([['wall', { side: '#1', top: '#2' }], ['post', { side: '#3', top: '#4' }], ['structural post', { side: '#5', top: '#6' }], ['window', { side: '#7', top: '#7' }]]);
 const cnt = new Map([['wall', 14], ['lighter wall', 3], ['post', 2], ['structural post', 4], ['door', 5], ['area label', 9]]);
-ok(G.keyRows(cnt, sw).map((q) => q.text).join('|') === '14 walls|6 posts', 'the key counts what is there, posts once, and has no row for what has no colour');
-ok(G.keyRows(new Map(), sw).length === 0 && G.keyRows(cnt, sw, 1).length === 1, 'nothing there, no key; at most as many as asked');
-ok(/^No windows are drawn\./.test(G.gapsLine(['wall', 'door'], [])) && /does not mean/.test(G.gapsLine(['wall', 'door'], [])), 'walls and no windows: said, so nobody thinks the building has none');
-ok(/^No windows or doors are drawn\./.test(G.gapsLine(['bearing wall'], [])) && G.gapsLine(['wall', 'door', 'window'], []) === '', 'nothing missing, nothing said');
-ok(G.gapsLine(['wall', 'door'], [{ what: 'Windows', why: 'x' }]) === '' && G.gapsLine(['column'], []) === '', 'what the server gave a reason for is not said twice; a model of posts says it has no walls elsewhere');
+ok(G.keyRows(cnt, sw).rows.map((q) => q.text).join('|') === 'Walls|Posts' && G.keyRows(cnt, sw).more === 0, 'the key names what is there, posts once, with no figures, and has no row for what has no colour');
+{
+  const many = ['wall', 'door', 'window', 'column', 'post', 'stair', 'shear wall', 'bearing wall', 'beam', 'hold-down zone', 'gizmo'];
+  const all = new Map(many.map((k) => [k, { side: '#1', top: '#2' }]));
+  const got = G.keyRows(many, all, 6);
+  ok(got.rows.length === 6 && got.more === 5 && G.keyRows(many.slice(0, 7), all, 6).rows.length === 7 && G.keyRows(many.slice(0, 7), all, 6).more === 0, 'kinds that do not fit are counted out loud, never dropped');
+  ok(G.keyRows(['wall', 'hold-down zone'], all, 6).rows.map((q) => q.text).join() === 'Walls' && G.keyRows(['wall', 'hold-down zone'], all, 6).more === 1, 'anchor spots lie under the posts: they are in the list below, not in the picture\'s key');
+  ok(G.keyRows([], all).rows.length === 0, 'nothing there, no key');
+}
+ok(G.shortGaps(['wall', 'door'], []) === 'No windows are drawn here. Some doors may be missing.' && G.shortGaps(['wall'], []) === 'No doors or windows are drawn here.' && G.shortGaps(['wall', 'door', 'window'], []) === 'Some doors and windows may be missing.', 'under every floor with walls: what is not drawn, and that what is drawn may not be all');
+ok(G.shortGaps(['column', 'stair'], []) === '' && G.shortGaps(['wall', 'door'], [{ what: 'Doors and windows', why: 'x' }]) === '', 'a floor with no walls says that instead; what the server gave a reason for is not said twice');
+ok(G.shortGaps(['area label'], []) === 'Only the drawing is here. No parts of this floor could be read.', 'a floor with nothing but names says why it is flat');
+ok(/does not mean the building has none/.test(G.gapsLine(['wall'], [])) && /Count them on the drawings, not here/.test(G.gapsLine(['wall', 'door', 'window'], [])) && /plain wall or a gap/.test(G.gapsLine(['wall', 'door'], [])), 'in full: why, where to count, and what stands in a missing one\'s place');
+ok(G.arriveLine([1, 2]) === 'Stairs 1 and 2 come up to this floor. No stair is drawn going on from here.' && /^Stair 3 comes/.test(G.arriveLine([3])) && G.arriveLine([]) === '', 'a floor the stairs only come up to says so');
+{
+  const K = new Map([['A', ['wall', 'plumbing stack']], ['B', ['wall']], ['C', ['wall', 'plumbing stack']], ['D', ['wall']]]);
+  ok(/^No pipes are drawn on the B/i.test(G.skippedLine(K, ['A', 'B', 'C', 'D'], 'B')) && G.skippedLine(K, ['A', 'B', 'C', 'D'], 'D') === '' && G.skippedLine(K, ['A', 'B', 'C', 'D'], 'A') === '', 'pipes below and above but not here: said; at the top or the bottom of the building nothing is claimed');
+}
+ok(G.cutLine(['column', 'stair']) === 'Columns are cut low so you can see inside.' && G.cutLine(['wall', 'shear wall', 'post']) === 'Walls and posts are cut low so you can see inside.' && G.cutLine(['stair', 'door']) === '', 'only what is there is said to be cut low');
+ok(/glass shows where a window is, not how tall/.test(G.heightLine(true, true)) && G.heightLine(false, true) === '', 'heights that no drawing confirms are said to be so');
 ok(G.flatLine(['beam']) === 'Beams are shown as stripes on the floor, because the drawings do not say how high.' && /^Beams, headers and floor framing are/.test(G.flatLine(['joist bay', 'header', 'beam'])) && G.flatLine([]) === '' && G.flatLine(['hold-down zone']) === '', 'what is only an outline on the floor is said to be so');
 ok(G.shortFloor('FLOOR_1') === '1st' && G.shortFloor('ROOF') === 'Roof' && G.shortFloor('FLOOR_12') === '12th', 'a floor on a small button');
 const C = new Map([['FLOOR_1', new Map([['column', 37], ['shear wall', 10], ['stair', 2]])]]);
 const steps = TT.buildTour(['FLOOR_1', 'FLOOR_2', 'FLOOR_3'], C, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2', outline: true, readText: 'outline and 13 treads read on A-101; same stair on A-102' }]);
-const said = steps.map((q, i) => G.guideLine(q, i, C));
-ok(said[0].title === '1st floor' && said[0].say === 'We start here. You can see 37 columns, 2 stairs and 10 shear walls.', `the guide starts with one sentence of real counts ("${said[0].say}")`);
+const about = { kinds: new Map([...C].map(([l, m]) => [l, [...m.keys()]])), arrive: new Map([['FLOOR_3', [1]]]), notDrawn: [], all: ['column', 'shear wall', 'stair'] };
+const said = steps.map((q, i) => G.guideLine(q, i, about));
+ok(said[0].title === '1st floor' && said[0].say === 'We start here. You can see columns, stairs and shear walls.', `the guide starts with one sentence of what is there ("${said[0].say}")`);
 const up = said[steps.findIndex((q) => q.type === 'glide')];
 ok(up.title === 'Stair 1' && up.say === 'This stair goes up to the 2nd floor.' && up.more === 'Read from drawings A-101 and A-102.', 'a stair: where it goes, and the drawings as small print');
-ok(said[steps.findIndex((q) => q.type === 'floor' && q.level === 'FLOOR_2')].say === 'Nothing could be read on this floor yet.' && said[steps.findIndex((q) => q.type === 'lift')].say === 'Next, the 3rd floor.', 'an empty floor says so; a floor with no stair up is just next');
+ok(said[steps.findIndex((q) => q.type === 'floor' && q.level === 'FLOOR_2')].say === 'This floor has only its drawing.' && said[steps.findIndex((q) => q.type === 'lift')].say === 'Next, the 3rd floor.', 'an empty floor says so; a floor with no stair up is just next');
 ok(said[said.length - 1].say === "That's the whole building: 3 floors." && said.every((q) => q.title && q.say && !/undefined|null/.test(q.say + q.more)), 'the closing words are the tour\'s own');
+
+// ── the names beside a stack ─────────────────────────────────────────────────
+{
+  let bad = '';
+  for (let n = 1; n <= 60; n++) for (const room of [260, 420, 700]) for (const gap of [32, 36]) {
+    const fl = Array.from({ length: n }, (_, i) => `FLOOR_${i + 1}`);
+    const ys = fl.map((_, i) => 40 + room - (i * room) / Math.max(n - 1, 1));
+    const got = T.namedFloors(ys, fl, { gap, top: 18, bottom: room + 62 });
+    if (!got.includes(n - 1)) bad = bad || `${n} floors: the top one has no name`;
+    if (n > 1 && !got.includes(0)) bad = bad || `${n} floors: the bottom one has no name`;
+    for (let k = 1; k < got.length; k++) if (Math.abs(ys[got[k]] - ys[got[k - 1]]) < gap) bad = bad || `${n} floors: two names over each other`;
+    if ((n - 1) * gap <= room && got.length !== n) bad = bad || `${n} floors fit and are not all named`;
+  }
+  ok(!bad, `1 to 60 floors in three sizes: names never meet, top and bottom are always named (${bad || 'none'})`);
+  const fl = Array.from({ length: 30 }, (_, i) => `FLOOR_${i + 1}`); const ys = fl.map((_, i) => 600 - i * 18);
+  ok(T.namedFloors(ys, fl, { gap: 36 }).slice(1, -1).every((i) => (i + 1) % 2 === 0 || (i + 1) % 5 === 0) && T.namedFloors(ys, fl, { gap: 60 }).slice(1, -1).every((i) => (i + 1) % 5 === 0), 'with no room for all, every 2nd or every 5th floor is named');
+  ok(T.namedFloors([600, 300, -20], ['FLOOR_1', 'FLOOR_2', 'FLOOR_3'], { gap: 36, top: 18, bottom: 700 }).join() === '0,1', 'a floor outside the picture is not named inside it');
+}
 
 // ── one shape a floor ───────────────────────────────────────────────────────
 const m = M.mergeParts(parts);

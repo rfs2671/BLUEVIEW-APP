@@ -1,31 +1,32 @@
 /**
- * THE SHORT WORDS ON AND UNDER THE PICTURE. Pure: what the model holds in, plain sentences out. Every number is a real count.
+ * THE SHORT WORDS ON AND UNDER THE PICTURE. Pure: what the model holds in, plain sentences out.
  *
- *   guideLine(step, i, counts)   what the guide says at a step of the tour: { title, say, more }
- *   keyRows(counts, swatches)    the line under the picture: "37 columns", each with the colour it is drawn in
- *   gapsLine(kinds, notDrawn)    what a person would look for and not find: "No windows are drawn. ..."
- *   flatLine(kinds)              what is only an outline on the floor, and why it is not a standing thing
+ *   guideLine(step, i, about)    what the guide says at a step of the tour: { title, say, more }
+ *   keyRows(kinds, swatches)     the line under the picture: "Columns", each with the colour it is drawn in, and how many more there are
+ *   shortGaps(kinds, notDrawn)   the one line that is always there: "No windows are drawn here. Some doors may be missing."
+ *   gapsLine(all, notDrawn)      the same thing in full: why, and what stands in a missing one's place
+ *   arriveLine, skippedLine      stairs and pipes a person would look for on this floor and not find
+ *   cutLine, heightLine, flatLine   how the parts are drawn, where that is not how they are built
+ *
+ * NO NUMBER ON THE SCREEN READS AS THE FLOOR'S COUNT. What is drawn is what could be read; a door that was missed is on the drawing all
+ * the same. So the kinds are named without figures, and a figure is only ever "3 drawn", on a tap.
  */
-import { floorName } from './modelViewerWords';
-import { CAPTION_KINDS, countPhrase, partsLine, thePhrase } from './modelViewerTour';
+import { KIND_WORDS, andWords, floorName, kindWords } from './modelViewerWords';
+import { partsLine, thePhrase } from './modelViewerTour';
 
-/** ['a','b','c'] -> "a, b and c". */
-export function andWords(xs) {
-  const l = (xs || []).filter(Boolean);
-  return l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`;
-}
+const list = (kinds) => (kinds instanceof Map ? [...kinds.keys()] : [...(kinds || [])]);
+const cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const lower = (level) => floorName(level).replace(/^./, (c) => c.toLowerCase());
 
-/** "37 columns, 10 shear walls, 2 stairs" -> "37 columns, 10 shear walls and 2 stairs". */
-export function andList(line) {
-  return andWords(String(line || '').split(', '));
-}
-
-export function guideLine(step, i, counts) {
+/** `about` { kinds: Map(level -> kinds drawn there), arrive: Map(level -> stair numbers), notDrawn: the server's rows, all: kinds of the whole model }. */
+export function guideLine(step, i, about) {
   const s = step || {};
-  const c = (counts instanceof Map ? counts.get(s.level) : null) || new Map();
-  const seen = andList(partsLine(c));
+  const a = about || {};
+  const here = (a.kinds && a.kinds.get(s.level)) || [];
+  const seen = partsLine(here);
   if (s.type === 'floor') {
-    return { title: floorName(s.level), say: `${i === 0 ? 'We start here. ' : ''}${seen ? `You can see ${seen}.` : 'Nothing could be read on this floor yet.'}`, more: '' };
+    const more = [shortGaps(here, a.notDrawn), arriveLine((a.arrive && a.arrive.get(s.level)) || [])].filter(Boolean).join(' ');
+    return { title: floorName(s.level), say: `${i === 0 ? 'We start here. ' : ''}${seen ? `You can see ${seen}.` : 'This floor has only its drawing.'}`, more };
   }
   if (s.type === 'glide' || s.type === 'rise') {
     // The caption is "Stair 1 – goes up to the 2nd floor. <what was read>": the first sentence is said, the drawings' numbers are the small print.
@@ -36,32 +37,85 @@ export function guideLine(step, i, counts) {
   }
   if (s.type === 'lift') return { title: 'Going up', say: `Next, ${thePhrase(s.to)}.`, more: '' };
   // The closing words are the tour's own, whole: they are where what is missing is said.
-  return { title: 'All the floors', say: String(s.caption || '').replace(/([^.])$/, '$1.'), more: '' };
+  return { title: 'All the floors', say: String(s.caption || '').replace(/([^.])$/, '$1.'), more: shortGaps(a.all || [], a.notDrawn, 'at all') };
 }
 
 /**
- * The line under the picture. `counts` Map kind -> n; `swatches` Map kind -> { side, top }. Two kinds that are one thing in words
- * (posts) are one row. A kind with no colour (nothing of it is drawn) has no row.
+ * The key under the picture. `kinds` what is drawn on the floor on show; `swatches` Map kind -> { side, top }. Never cut short in
+ * silence: `more` is how many further kinds the colour list names. Anchor spots lie under the posts, so they are never in the picture's
+ * own key (tapping their colour brings them out).
  */
-export function keyRows(counts, swatches, max = 6) {
+export function keyRows(kinds, swatches, max = 6) {
+  const have = new Set(list(kinds));
   const rows = [];
-  for (const [kind, noun] of CAPTION_KINDS) {
-    const n = (counts && counts.get(kind)) || 0;
-    if (!n || !swatches || !swatches.has(kind)) continue;
-    const old = rows.find((r) => r.noun === noun);
-    if (old) { old.n += n; continue; }
-    rows.push({ noun, n, ...swatches.get(kind) });
+  for (const [ks, word] of KIND_WORDS) {
+    const kind = ks.find((k) => have.has(k) && swatches && swatches.has(k));
+    if (kind) rows.push({ text: cap1(word), kind, ...swatches.get(kind) });
   }
-  return rows.slice(0, max).map((r) => ({ text: countPhrase(r.noun, r.n), side: r.side, top: r.top }));
+  const seen = rows.filter((r) => r.kind !== 'hold-down zone');
+  // one place short is no reason to hide one kind: "and 1 more" takes as much room as its name
+  const shown = seen.length <= max + 1 ? seen : seen.slice(0, max);
+  const unknown = [...have].filter((k) => k && swatches && swatches.has(k) && !/ label$/.test(k) && !KIND_WORDS.some(([ks]) => ks.includes(k))).length;
+  return { rows: shown.map(({ text, side, top }) => ({ text, side, top })), more: rows.length + unknown - shown.length };
 }
 
-/** A model with walls and no windows must not look like a building with none. What the server already gave a reason for is left out. */
-export function gapsLine(kinds, notDrawn) {
-  const have = new Set(kinds || []);
-  if (!have.has('wall') && !have.has('bearing wall')) return '';
+function gone(kinds, notDrawn) {
+  const have = new Set(list(kinds));
+  if (!have.has('wall') && !have.has('lighter wall') && !have.has('bearing wall')) return null;      // no walls: that is said instead
   const told = (Array.isArray(notDrawn) ? notDrawn : []).map((n) => String((n && n.what) || '').toLowerCase()).join(' ');
-  const gone = [['window', 'windows'], ['door', 'doors']].filter(([k, w]) => !have.has(k) && !told.includes(w)).map(([, w]) => w);
-  return gone.length ? `No ${gone.join(' or ')} are drawn. None could be read from these drawings, so this does not mean the building has none.` : '';
+  const rows = [['door', 'doors'], ['window', 'windows']].filter(([, w]) => !told.includes(w));
+  return { none: rows.filter(([k]) => !have.has(k)).map(([, w]) => w), some: rows.filter(([k]) => have.has(k)).map(([, w]) => w) };
+}
+
+/** The line that is never folded away: a floor with three doors drawn must not look like a floor that has three doors. */
+export function shortGaps(kinds, notDrawn, where = 'here') {
+  if (where === 'here' && !kindWords(list(kinds)).length) return 'Only the drawing is here. No parts of this floor could be read.';
+  const g = gone(kinds, notDrawn);
+  if (!g) return '';
+  return [g.none.length ? `No ${g.none.join(' or ')} are drawn${where === 'here' ? ' here' : ''}.` : '', g.some.length ? `Some ${andWords(g.some)} may be missing.` : ''].filter(Boolean).join(' ');
+}
+
+/** In full, for the box under the picture. `all` the kinds of the whole model. What the server already gave a reason for is left out. */
+export function gapsLine(all, notDrawn) {
+  const g = gone(all, notDrawn);
+  if (!g) return '';
+  const none = g.none.length ? `No ${g.none.join(' or ')} are drawn. None could be read from these drawings, so this does not mean the building has none.` : '';
+  const some = g.some.length ? `Some ${g.some.join(' or ')} may not have been read. Count them on the drawings, not here.` : '';
+  return `${[none, some].filter(Boolean).join(' ')} Where one is missing you see a plain wall or a gap.`;
+}
+
+/** Stairs that come up to a floor that has none drawn on it. */
+export function arriveLine(nos) {
+  const n = nos || [];
+  if (!n.length) return '';
+  return `${n.length === 1 ? 'Stair' : 'Stairs'} ${andWords(n.map(String))} ${n.length === 1 ? 'comes' : 'come'} up to this floor. No stair is drawn going on from here.`;
+}
+
+/**
+ * A kind drawn on a floor below AND on a floor above but not on this one: pipes do not stop for two floors. Doors and windows have
+ * their own line. `kindsOf` Map(level -> kinds), `floors` bottom to top.
+ */
+export function skippedLine(kindsOf, floors, level) {
+  const at = (floors || []).indexOf(level);
+  if (at < 1 || at > floors.length - 2) return '';
+  const on = (l) => new Set(kindWords(list(kindsOf.get(l))));
+  const here = on(level);
+  const below = floors.slice(0, at).map(on); const above = floors.slice(at + 1).map(on);
+  const out = ['walls', 'columns', 'posts', 'shear walls', 'load-bearing walls', 'pipes'].filter((w) => !here.has(w) && below.some((s) => s.has(w)) && above.some((s) => s.has(w)));
+  return out.length ? `No ${out.join(' or ')} are drawn on the ${lower(level)}, but there are some on the floors below and above it. They could not be placed on this one.` : '';
+}
+
+/** What is cut low, by name: only what stands on the floor on show. */
+export function cutLine(kinds) {
+  const up = kindWords(kinds).filter((w) => ['walls', 'columns', 'posts', 'shear walls', 'load-bearing walls', 'steel braces', 'pipes'].includes(w));
+  const said = up.includes('walls') ? up.filter((w) => !/ walls$/.test(w)) : up;
+  return said.length ? `${cap1(andWords(said))} are cut low so you can see inside.` : '';
+}
+
+/** Said when the model has standing parts whose height no drawing confirms. `glass` true when there are windows among them. */
+export function heightLine(open, glass) {
+  if (!open) return '';
+  return glass ? 'Heights are not confirmed. The glass shows where a window is, not how tall it is.' : 'Heights are not confirmed: parts are drawn from floor to floor.';
 }
 
 const FLAT_WORDS = [['beam', 'beams'], ['header', 'headers'], ['joist bay', 'floor framing']];
@@ -70,8 +124,7 @@ export function flatLine(flat) {
   const have = new Set(flat || []);
   const said = FLAT_WORDS.filter(([k]) => have.has(k)).map(([, w]) => w);
   if (!said.length) return '';
-  const t = andWords(said);
-  return `${t.charAt(0).toUpperCase()}${t.slice(1)} ${said.length === 1 && said[0] === 'floor framing' ? 'is' : 'are'} shown as stripes on the floor, because the drawings do not say how high.`;
+  return `${cap1(andWords(said))} ${said.length === 1 && said[0] === 'floor framing' ? 'is' : 'are'} shown as stripes on the floor, because the drawings do not say how high.`;
 }
 
 /** The floor on a small button: "1st", "Roof", "All". The whole name is read out to those who listen. */

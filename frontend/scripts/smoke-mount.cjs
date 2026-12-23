@@ -520,11 +520,7 @@ function glbParts(buf) {
 }
 const V3_PARTS = glbParts(PLAN_TOOLS_GLB_V3);
 const v3Count = (level, f) => V3_PARTS.filter((x) => x.level === level && f(x)).length;
-const V3_WALLS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status !== 'window');
 const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'unproven');
-const V3_DOORS = (level) => v3Count(level, (x) => x.kind === 'door');
-const V3_COLUMNS = (level) => v3Count(level, (x) => x.kind === 'column');
-const V3_WINDOWS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'window');
 // a 2x2 grey PNG for the picture of a question: what matters is that the screen mounts and shows it
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
@@ -743,24 +739,36 @@ async function modelLookChecks(page, errors, phone, theme) {
     }
   };
   await checkNames('first open');
+  // THE FLOOR BUTTONS DO NOT MOVE when "All" is tapped, and a floor picked from the stack has its names again.
+  const allAt = () => page.evaluate(() => { const e = [...document.querySelectorAll('[role="radio"]')][0]; const c = document.querySelector('[data-testid="model-canvas"]'); return e && c ? e.getBoundingClientRect().top - c.getBoundingClientRect().top : NaN; });
+  const before = await allAt();
+  const chips = page.locator('[role="radio"]');
+  await chips.nth(0).click({ timeout: 4000 }).catch(() => null);
+  await page.waitForTimeout(700);
+  const after = await allAt();
+  if (!(Math.abs(after - before) < 1)) errors.push(`${tag}: the floor buttons moved ${Math.round(after - before)}px when "All" was tapped`);
+  await chips.nth(1).click({ timeout: 4000 }).catch(() => null);
+  await checkNames('a floor picked after "All"');
   // 1. THE NAMES ARE THE APARTMENTS, once each. A room word printed all over the floor ("Bathroom") is not shown by default.
   const shown = first.rooms.map((r) => r.t);
   for (const apt of ['1A', '1B', '1C']) if (!shown.includes(apt)) errors.push(`${tag}: the apartment name ${apt} is not on the floor (shows: ${shown.join(', ') || 'nothing'})`);
   const said = new Set();
   for (const t of shown) { if (said.has(t)) errors.push(`${tag}: the name "${t}" is shown more than once on the floor`); said.add(t); }
   if (shown.some((t) => /bathroom|kitchenette/i.test(t))) errors.push(`${tag}: a room name printed over and over is shown by default (${shown.join(', ')})`);
-  // 2. A PHONE'S PICTURE IS THE FLOOR'S SHAPE: the floor covers most of its width and height, with no empty dark bands.
+  // 2. THE FLOOR FILLS A PHONE'S PICTURE one way or the other (the picture keeps one height for every floor, so the buttons never move),
+  // and no part of it runs off the picture.
   if (phone && first.info && !first.info.fill) errors.push(`${tag}: the viewer does not measure how much of the picture the floor covers`);
-  if (phone && first.info && first.info.fill && (first.info.fill.w < 0.85 || first.info.fill.h < 0.7)) {
-    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% and 70%)`);
+  if (phone && first.info && first.info.fill && ((first.info.fill.w < 0.85 && first.info.fill.h < 0.7) || !first.info.fill.inside)) {
+    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% or 70%, and nothing cut off)`);
   }
   // 5. THE STRUCTURE (framing, beams) is muted until asked for, and there is a button to ask.
   await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
   const ways = await page.waitForFunction(() => (document.body.innerText || '').includes('Show the structure in colour'), null, { timeout: 4000 }).then(() => true).catch(() => false);
   if (!ways) errors.push(`${tag}: no button to show the structure in colour under "More ways to look"`);
   await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
-  // THE LINE UNDER THE PICTURE counts what is on the floor, from the file, beside the colour it is drawn in.
-  if (!first.body.includes(`${V3_WALLS(L1)} walls`) || !first.body.includes(`${V3_DOORS(L1)} doors`)) errors.push(`${tag}: the line under the picture does not count the walls and doors of the 1st floor`);
+  // THE LINES UNDER THE PICTURE name what is drawn, with no figure a person could take for the floor's own count, and say what may be missing.
+  if (/\d+ (walls|doors|windows)\b/.test(first.body)) errors.push(`${tag}: a number of walls, doors or windows stands under the picture: what is drawn is not the floor's own count`);
+  if (!first.body.includes('Some doors and windows may be missing.')) errors.push(`${tag}: nothing under the picture says that doors and windows may be missing`);
   if (!/Drawing A-101\.00/.test(first.body)) errors.push(`${tag}: no tag on the picture says which drawing the floor was read from`);
   // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
   if (!first.body.includes('Columns (concrete)')) errors.push(`${tag}: the legend has no line for columns`);
@@ -789,19 +797,20 @@ async function modelLookChecks(page, errors, phone, theme) {
   const gap = await tapSays('opening');
   if (!gap || !/Opening in a wall, 4 ft wide, 1st floor\. No door is drawn here\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
   const col = await tapSays('column');
-  if (!col || !/Column, 1st floor\. Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
+  if (!col || !/Column, 1st floor\.( Its height is not confirmed\.)? Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
   const lw = await tapSays('lighter wall');
   if (!lw || !/Lighter wall: read from the drawing, length not confirmed\./.test(lw) || !/Drawing A-101\.00\./.test(lw)) errors.push(`${tag}: tapping a lighter wall did not say why it is lighter and which drawing (got: ${String(lw).slice(0, 160)})`);
   // The answer stands on the picture and can be closed.
   await page.locator('[aria-label="Close this answer"]').first().click({ timeout: 3000 }).catch(() => null);
   await page.waitForTimeout(150);
   if (await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].some((e) => /^Wall, 1st floor/.test(e.innerText)))) errors.push(`${tag}: the answer to a tap could not be closed`);
-  // THE TOUR counts what is in the file, floor by floor, and never makes a door of a gap.
+  // THE TOUR names what is in the file, floor by floor, without figures.
+  await page.waitForTimeout(400);                 // (right after an answer is closed the tour button lets the second half of a double tap pass)
   await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
   await page.waitForFunction(() => (document.body.innerText || '').includes('We start here.'), null, { timeout: 8000 }).catch(() => null);
   const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
-  const want = `You can see ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows and ${V3_COLUMNS(L1)} columns.`;
-  if (!cap.includes(want)) errors.push(`${tag}: the tour's first sentence should say "${want}" (the file's own counts); it said "${cap.slice(0, 160)}"`);
+  const want = 'You can see walls, doors, windows, columns';
+  if (!cap.includes(want)) errors.push(`${tag}: the tour's first sentence should say "${want}" (the kinds in the file); it said "${cap.slice(0, 160)}"`);
   await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
   await page.waitForTimeout(300);
   // A printed box that serves two floors reads "2M,3M": each floor shows only its own.

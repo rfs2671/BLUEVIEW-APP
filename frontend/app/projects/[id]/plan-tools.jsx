@@ -457,9 +457,11 @@ const calmScreen = () => {
   try { return !!window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_e) { return false; }
 };
 
-function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
+// Making a window narrower or wider lays the whole page out afresh (the side menu comes or goes): what was open is open again.
+let lastOpen = null;
+
+function ModelPanel({ track, isDesktop, active, onRetry }) {
   const { height: winH } = useWindowDimensions();
-  const [failed, setFailed] = useState(false);
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
   return (
@@ -475,9 +477,9 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
         typical={track.typical}
         floorPlans={track.floorPlans}
         fileBytes={track.bytes}
-        onFail={() => setFailed(true)}
+        onRetry={onRetry}
+        active={active}
       />
-      {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
     </View>
   );
 }
@@ -552,16 +554,23 @@ export default function ProjectPlanToolsScreen() {
   const dateNote = (card) => (card.note && readOn && card.note === `Updated ${readOn}` ? '' : card.note);
 
   // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
-  const [picked, setPicked] = useState(undefined);       // undefined = nobody chose yet
+  // (The new page is made while the old one is still there: `lastOpen` is only ever the old one's then, and is let go when a page is left.)
+  const [picked, setPicked] = useState(() => (lastOpen && lastOpen.job === projectId ? lastOpen.card : undefined));       // undefined = nobody chose yet
+  useEffect(() => {
+    const mine = { job: projectId, card: picked };
+    lastOpen = mine;
+    return () => { if (lastOpen === mine) lastOpen = null; };
+  }, [projectId, picked]);
   const openCard = picked !== undefined ? picked : (cardP.canOpen && cardP.count > 0 ? 'problems' : null);
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
   // A tap on the 3D card brings the building to the top of the screen: under a long list it would open out of sight.
   const box3d = useRef(null);
+  const view3d = useRef(null);
   useEffect(() => {
     if (openCard !== '3d' || !seen3d || Platform.OS !== 'web') return undefined;
     const t = setTimeout(() => {
-      const el = box3d.current;
+      const el = window.innerHeight < 520 && view3d.current ? view3d.current : box3d.current;      // a phone on its side has room for the picture only
       if (!el || !el.getBoundingClientRect) return;
       // Only the page's own list is moved: scrollIntoView would also push the frame round it, and the top bar with it.
       let list = el.parentElement;
@@ -612,7 +621,8 @@ export default function ProjectPlanToolsScreen() {
     setConfirmRun(true);
   };
 
-  const pageWidth = { maxWidth: 1180, alignSelf: 'center', width: '100%' };
+  const { width: pageW } = useWindowDimensions();
+  const pageWidth = { maxWidth: pageW >= 1680 ? 1480 : 1180, alignSelf: 'center', width: '100%' };      // on a big screen the building gets the room
 
   const header = (
     <View style={styles.header}>
@@ -670,8 +680,10 @@ export default function ProjectPlanToolsScreen() {
       <OpenPanel title="The building" picture wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
-          <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                      online={isOnline} onRetry={reloadModel} />
+          <View ref={view3d}>
+            <ModelPanel key={track.track} track={track} isDesktop={isDesktop}
+                        active={openCard === '3d'} onRetry={reloadModel} />
+          </View>
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
         )}

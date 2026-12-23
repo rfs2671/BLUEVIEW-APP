@@ -21,7 +21,7 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: raised whenever `picture` would draw the same patch differently: it is part of the stored name, so an old one is never served
-PICTURE_VERSION = 2
+PICTURE_VERSION = 3
 #: the longest side of the picture, in dots
 MAX_EDGE = 2048
 #: the patch reaches this far past the parts of the model, in feet
@@ -32,6 +32,10 @@ SMALL_MARK_PT = 15.0
 INKS = 7
 #: a small mark with ink along at least this much of all four sides is a drawn box (a column standing on its own), not a letter
 BOXED = 0.86
+#: letters are this tall (sheet points); a mark beside a letter, in line with it and as tall, is the next letter of the word
+LETTER_PT = (4.0, 13.0)
+#: a loose outline up to this size both ways with writing in it is a tag's bubble: without its writing it says nothing, so it goes too
+BUBBLE_PT = 40.0
 
 
 def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -93,6 +97,81 @@ def _boxed(m) -> bool:
             and all(c.any() for c in (m[:2, :2], m[:2, -2:], m[-2:, :2], m[-2:, -2:])))
 
 
+def _marks(dark):
+    import numpy as np
+    from scipy import ndimage
+    lab, _ = ndimage.label(dark, np.ones((3, 3), bool))
+    return lab, ndimage.find_objects(lab)
+
+
+def _touching_letters(dark, gone, k: float):
+    """Letters of a word that run into a drawn line (a door's number across its leaf): the word's other letters are `gone`, this one
+    was kept with the line. The straight lines are lifted off, and what is left standing in line with the word, as tall as its letters
+    and right beside them, is a letter. Anything else that touches a line stays. Returns where they are."""
+    import numpy as np
+    from scipy import ndimage
+    lo, hi, gap, run = LETTER_PT[0] * k, LETTER_PT[1] * k, max(2, int(4 * k)), max(3, int(17 * k))
+    out = np.zeros_like(dark)
+    left = dark & ~gone
+    lines = np.zeros_like(dark)
+    for ax in (0, 1):
+        lines |= ndimage.maximum_filter1d(ndimage.minimum_filter1d(left.view(np.uint8), run, axis=ax), run, axis=ax).astype(bool)
+    left &= ~lines
+    lab, found = _marks(left)
+    words, letters = _marks(dark & gone)
+    tall = [[s[ax].stop - s[ax].start for s in letters] for ax in (0, 1)]
+    for _ in range(3):                       # one letter after another along the word
+        more = False
+        for i, s in enumerate(found, 1):
+            if s is None:
+                continue
+            h, w = s[0].stop - s[0].start, s[1].stop - s[1].start
+            for ax, (across, along) in enumerate(((h, w), (w, h))):       # a word read left to right, and one read upwards
+                if not (lo <= across <= hi and along <= hi):
+                    continue
+                r = [slice(s[0].start, s[0].stop), slice(s[1].start, s[1].stop)]
+                r[1 - ax] = slice(max(0, r[1 - ax].start - gap), r[1 - ax].stop + gap)
+                ids = [j for j in np.unique(words[tuple(r)]) if j]
+                ok = any(lo <= tall[ax][j - 1] <= hi and abs(tall[ax][j - 1] - across) <= 0.35 * across
+                         and abs((letters[j - 1][ax].start + letters[j - 1][ax].stop) - (s[ax].start + s[ax].stop)) <= 0.5 * across for j in ids)
+                if ok:
+                    here = lab[s] == i
+                    out[s] |= here
+                    letters.append(s)
+                    tall[0].append(h)
+                    tall[1].append(w)
+                    words[s][here] = len(letters)
+                    found[i - 1], more = None, True
+                    break
+        if not more:
+            break
+    # the grey rim of the letter goes with it; the line it stood on does not
+    return ndimage.binary_dilation(out, iterations=2) & ~lines
+
+
+def _bubbles(dark, gone, k: float):
+    """The circles, diamonds and boxes that held a tag: loose, small, thin, with letters inside. A sink with its drain, a burner, a
+    column drawn as an outline hold no letters: they stay."""
+    import numpy as np
+    from scipy import ndimage
+    out = np.zeros_like(dark)
+    lab, found = _marks(dark & ~gone)
+    inked = dark & gone
+    most, lo, hi = BUBBLE_PT * k, LETTER_PT[0] * k, LETTER_PT[1] * k
+    for i, s in enumerate(found, 1):
+        h, w = s[0].stop - s[0].start, s[1].stop - s[1].start
+        if not (lo * 1.5 < h <= most and lo * 1.5 < w <= most):
+            continue
+        ring = lab[s] == i
+        inside = ndimage.binary_fill_holes(ring) & ~ring
+        if ring.mean() > 0.45 or inside.mean() < 0.3:
+            continue
+        _, held = _marks(inked[s] & inside)
+        if any(lo <= q[0].stop - q[0].start <= hi or lo <= q[1].stop - q[1].start <= hi for q in held):
+            out[s] |= ring
+    return ndimage.binary_dilation(out, iterations=2)
+
+
 def _writing(dark, k: float):
     """Where the loose small writing of `dark` (True = ink, `k` dots a point) is. A mark is writing when it is small both
     ways and not a box: a column standing on its own is as small, but it has ink all the way round, and it stays. The stroke
@@ -114,21 +193,30 @@ def _writing(dark, k: float):
         drop = np.zeros(n + 1, bool)
         for i, (sh, sw) in enumerate(size, 1):
             drop[i] = sh < small and sw < small and not (min(sh, sw) >= 4.5 * k and _boxed(lab[found[i - 1]] == i))
-        marks = drop[lab]
-        for i, (sh, sw) in enumerate(size, 1):
-            if drop[i] or not ((sh < small and sw <= longest) or (sw < small and sh <= longest)):
-                continue
-            s = found[i - 1]
-            if sw >= sh:
-                near = marks[max(0, s[0].start - reach):s[0].stop, s[1]].any(axis=0)
-            else:
-                near = marks[s[0], max(0, s[1].start - reach):s[1].stop + reach].any(axis=1)
-            drop[i] = near.mean() > 0.3
+        def under(marks):                          # the stroke under a name, with whatever letters touch it
+            for i, (sh, sw) in enumerate(size, 1):
+                if drop[i] or not ((sh < small and sw <= longest) or (sw < small and sh <= longest)):
+                    continue
+                s = found[i - 1]
+                if sw >= sh:
+                    near = marks[max(0, s[0].start - reach):s[0].stop, s[1]].any(axis=0)
+                else:
+                    near = marks[s[0], max(0, s[1].start - reach):s[1].stop + reach].any(axis=1)
+                drop[i] = near.mean() > 0.3
+        under(drop[lab])
+        band = dark[y0:y1]
+        touching = _touching_letters(band, drop[lab], k)
+        under(drop[lab] | (touching & band))         # its letters may only now be known as letters
         for i, s in enumerate(found, 1):          # cut through by the band's own edge: the next band sees it whole
             if drop[i] and ((s[0].start == 0 and y0 > 0) or (s[0].stop == y1 - y0 and y1 < h)):
                 drop[i] = False
         out = drop[lab]
-        gone[y0:y1] |= ndimage.binary_dilation(out, iterations=2) & (out | (lab == 0))
+        lost = ndimage.binary_dilation(out, iterations=2) & (out | (lab == 0))
+        lost |= touching
+        lost |= _bubbles(band, lost, k)
+        # what the band's own edge cuts through is left to the next band, which sees it whole
+        edge = int(BUBBLE_PT * k) + 2
+        gone[y0:y1][(0 if y0 == 0 else edge):(None if y1 == h else -edge)] |= lost[(0 if y0 == 0 else edge):(None if y1 == h else -edge)]
     return gone
 
 

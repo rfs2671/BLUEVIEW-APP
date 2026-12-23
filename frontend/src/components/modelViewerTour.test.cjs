@@ -23,21 +23,20 @@ const C3 = new Map([
 ]);
 const types = (steps) => steps.map((s) => s.type).join(' ');
 
-// captions are built from the real counts, in words
-ok(T.floorCaption('FLOOR_1', C3.get('FLOOR_1')) === '1st floor: 14 walls, 6 posts, 2 stairs', 'caption: "1st floor: 14 walls, 6 posts, 2 stairs"');
-ok(T.floorCaption('FLOOR_2', C3.get('FLOOR_2')) === '2nd floor: 12 walls, 1 post', 'caption: one is "1 post", not "1 posts"');
-ok(T.floorCaption('FLOOR_3', counts({ 'area label': 4 })) === '3rd floor', 'caption: a floor with nothing named says only its name (labels are not counted as parts)');
-ok(T.floorCaption('ROOF', counts({ wall: 3 })) === 'Roof: 3 walls', 'caption: the roof is "Roof"');
-ok(T.partsLine(counts({ wall: 10, 'structural post': 4, stair: 1, 'shear wall': 2, beam: 9 })) === '10 walls, 4 posts, 1 stair, 2 shear walls', 'caption: at most four kinds, in a fixed order, so it stays one short line');
-ok(T.partsLine(counts({ 'plumbing stack': 3, 'shear wall': 1 })) === '1 shear wall, 3 pipe runs', 'caption: other kinds in plain words');
-ok(T.partsLine(counts({ post: 2, 'structural post': 3 })) === '5 posts', 'caption: two names for a post are one count');
-ok(T.partsLine(null) === '' && T.partsLine(new Map()) === '', 'caption: no counts, no parts line');
+// captions name what is drawn, and never a number a person could take for the floor's own count
+ok(T.floorCaption('FLOOR_1', C3.get('FLOOR_1')) === '1st floor: walls, posts and stairs', 'caption: "1st floor: walls, posts and stairs"');
+ok(T.floorCaption('FLOOR_3', counts({ 'area label': 4 })) === '3rd floor', 'caption: a floor with nothing named says only its name (labels are not parts)');
+ok(T.floorCaption('ROOF', ['wall']) === 'Roof: walls', 'caption: the roof is "Roof"; a plain list of kinds will do');
+ok(T.partsLine(counts({ wall: 10, 'structural post': 4, stair: 1, 'shear wall': 2, beam: 9 })) === 'walls, posts, stairs, shear walls and beams', 'caption: five kinds are all named, in a fixed order');
+ok(T.partsLine(['wall', 'post', 'stair', 'shear wall', 'beam', 'header']) === 'walls, posts, stairs, shear walls and more', 'caption: with more kinds than fit it says "and more", never a silent cut');
+ok(T.partsLine(counts({ post: 2, 'structural post': 3, 'plumbing stack': 3 })) === 'posts and pipes', 'caption: two names for a post are one, and a stack is a pipe');
+ok(T.partsLine(null) === '' && T.partsLine(new Map()) === '', 'caption: nothing there, no parts line');
 
 // the order: lowest floor first, each floor in the order given (the viewer gives elevation order), whole building last
 const noStairs = T.buildTour(F3, C3, []);
 ok(types(noStairs) === 'floor lift floor lift floor whole', `no stairs: floors with a lift between them (${types(noStairs)})`);
 ok(noStairs.filter((s) => s.type === 'floor').map((s) => s.level).join() === 'FLOOR_1,FLOOR_2,FLOOR_3', 'it starts at the lowest floor and goes up in order');
-ok(noStairs[0].caption === '1st floor: 14 walls, 6 posts, 2 stairs', 'the first step is the lowest floor with its real counts');
+ok(noStairs[0].caption === '1st floor: walls, posts and stairs' && noStairs.every((q) => q.type !== 'floor' || !/\d+ (wall|post|door)/.test(q.caption)), 'the first step is the lowest floor, with no figure in it');
 ok(noStairs[1].type === 'lift' && noStairs[1].to === 'FLOOR_2' && noStairs[1].caption === 'Going up to the 2nd floor', 'with no proven stair the tour lifts to the next floor and says so');
 const last = noStairs[noStairs.length - 1];
 ok(last.type === 'whole' && last.caption === "That's the whole building: 3 floors", 'it ends on the whole building: "That\'s the whole building: 3 floors"');
@@ -67,6 +66,7 @@ const t6all = T.timeline(T.buildTour(F6, C6, s6)).total;
 ok(t6none >= 20000 && t6none <= 40000, `six floors, no stairs: ${(t6none / 1000).toFixed(1)} s (20 to 40)`);
 ok(t6all >= 20000 && t6all <= 40000, `six floors, a stair at every floor: ${(t6all / 1000).toFixed(1)} s (20 to 40)`);
 ok(t6all > t6none, 'a stair step takes longer than a plain lift');
+ok(T.lengthWords(195000) === 'about 3 minutes' && T.lengthWords(80000) === 'about 80 seconds' && T.lengthWords(95000) === 'about 2 minutes', 'a long tour is told in minutes');
 ok(T.lengthWords(t6none) === 'about 25 seconds' && /^about \d+ seconds$/.test(T.lengthWords(t6all)), `the button says how long: ${T.lengthWords(t6none)}`);
 
 // the clock
@@ -122,7 +122,7 @@ const tgt = M.targetsFor(v, ['FLOOR_1', 'FLOOR_2'], [0, 13]);
 ok(tgt.alpha[0] === 1 && tgt.dim === 0 && tgt.ghost === 0, 'a floor shown for its stair step is fully solid (alpha 1, no dimming, no see-through walls)');
 const rise = M.targetsFor(M.viewReducer(v, { type: 'floor', level: 'FLOOR_2' }), ['FLOOR_1', 'FLOOR_2'], [0, 13]);
 ok(rise.alpha[0] === 0 && rise.alpha[1] === 1, 'only at the rise does the floor being left fade, and the next one appear');
-ok(/stairPlaces\(here\)/.test(scene) && /stairsTag\(p\.nos\)/.test(scene) && /tour \? !\(g\.nos && g\.nos\.includes\(tour\.no\)\)/.test(scene), 'the stairs of one shaft share one tag, and on the tour only the stair being talked about is named');
+ok(/stairPlaces\(here\)/.test(scene) && /stairsTag\(p\.nos\)/.test(scene) && /tour \? g\.tour == null \|\| g\.tour !== tour\.no/.test(scene) && /newTag\(`Stair \$\{q\.no\}`/.test(scene), 'the stairs of one shaft share one tag; on the tour the stair being talked about has a tag in the guide\'s own words');
 ok(/stairRunLine\(ex\.stair_no, ex\.run_from, ex\.run_to/.test(web) && /glowStair\(Number\(ex\.stair_no\)\)/.test(scene) && /q\.stair === glowNo/.test(scene), 'tapping a stair lights the whole stair on every floor and says the whole run');
 
 // THE CAMERA PATH: centred and the same size across a lift (a stair step does not move the camera at all)
@@ -152,8 +152,8 @@ ok(T.stairRunLine(2, 'FLOOR_1', 'FLOOR_2', 1) === 'Stair 2: from the 1st floor t
 ok(/its size is not read/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)) && /named on 2 sheets/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)), 'a stair that is only named says so');
 ok(T.stairCaption(1, 'FLOOR_2', { outline: true, readText: 'outline and 14 treads read on A-102; same stair on A-103' }) === 'Stair 1 – goes up to the 2nd floor. Outline and 14 treads read on A-102; same stair on A-103.', 'an outlined stair says what was read');
 ok(/size isn't read yet/.test(T.stairCaption(1, 'FLOOR_2', { outline: false, readText: 'x' })) && /size isn't read yet/.test(T.stairCaption(1, 'FLOOR_2')), 'a stair only named keeps the honest old words');
-const spf = T.stairsPerFloor([{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2' }, { no: 1, level: 'FLOOR_2', to: 'ROOF' }, { no: 2, level: 'FLOOR_1', to: 'FLOOR_2' }]);
-ok(spf.get('FLOOR_1') === 2 && spf.get('FLOOR_2') === 2 && spf.get('ROOF') === 1, 'a floor counts each real stair once, however many shafts touch it');
+const arr = T.arrivingStairs([{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2' }, { no: 1, level: 'FLOOR_2', to: 'ROOF' }, { no: 2, level: 'FLOOR_2', to: 'ROOF' }]);
+ok(arr.size === 1 && arr.get('ROOF').join() === '1,2', 'the floor stairs only come up to is known by their numbers; a floor with a stair of its own is not one of them');
 const stairTour = T.buildTour(['FLOOR_1', 'FLOOR_2'], new Map(), [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2', outline: true, readText: 'outline and 13 treads read on A-101; same stair on A-102' }]);
 ok(stairTour.some((s) => s.type === 'glide' && /Outline and 13 treads read on A-101/.test(s.caption)), 'the tour stair step carries the real reading');
 ok(W.whyText('the outline overlaps the nearest stair on floor 2 by 20%') === 'the stair does not line up with the one on the floor above or below' && W.whyText('two different stairs: STAIR 1 and STAIR 2') === 'the drawings name this stair differently on the floor above or below', 'new refusal reasons are said plainly');
@@ -169,7 +169,7 @@ ok(closing.type === 'whole' && !/whole building/.test(closing.caption) && /4 flo
 ok(T.buildTour(F4, new Map(), [], false)[T.buildTour(F4, new Map(), []).length - 1].caption === "That's the whole building: 4 floors", 'a complete model still ends on the whole building');
 ok(W.missingLevelRows(MISSING)[0].text === '5th floor' && /no plan of it could be read/.test(W.missingLevelRows(MISSING)[0].why), 'each missing level has its reason, said plainly');
 const webSrc = read('src/components/ModelViewer.web.jsx');
-ok(/levels,\s*notDrawn,\s*scaleNote,\s*typical,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList, notDrawnText\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /\{missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
+ok(/levels,\s*notDrawn,\s*scaleNote,\s*typical,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList, notDrawnText\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
 
 ok(/levels=\{track\.levels\}/.test(read('app/projects/[id]/plan-tools.jsx')), 'the plan-tools screen passes the track levels to the viewer');
 
@@ -181,12 +181,13 @@ const walled = T.buildTour(F4, new Map(), [], false, '', W.notDrawnLines(NOT_DRA
 ok(!/whole building/.test(walled[walled.length - 1].caption) && /4 floors\. Walls are not drawn: these drawings have no wall layers/.test(walled[walled.length - 1].caption), `a model without walls does not end "the whole building": "${walled[walled.length - 1].caption}"`);
 const both = T.buildTour(F4, new Map(), [], false, W.missingLevelsList(MISSING), W.notDrawnLines(NOT_DRAWN).join(' '));
 ok(/Not in this model: 5th floor, 6th floor, 7th floor and roof\. Walls are not drawn/.test(both[both.length - 1].caption), 'missing levels and missing walls are both said at the end');
-ok(W.whatIsHere(['stair', 'stair treads', 'area label']) === 'What you can see: the stairs and the room names the plans print.' && W.whatIsHere([]) === '', 'what IS in the model is said too');
+ok(W.whatIsHere(['stair', 'stair treads', 'area label']) === 'What you can see: stairs and the room names the plans print.' && W.whatIsHere([]) === '', 'what IS in the model is said too');
 ok(!/walls/.test(W.whatIsHere(['stair'])) && /walls/.test(W.whatIsHere(['wall', 'stair'])), 'walls are named as seen only when the model holds some');
 ok(W.legendRows(new Map([['area label', '#abc']])).length === 0 && W.legendRows(new Map([['wall', '#abc'], ['area label', '#abc']])).length === 1, 'a printed-area box is not painted, so the legend has no colour row for it (its words are on the picture)');
 ok(/no wall layers/.test('x') === false && /table, not on the room/.test(W.whyText('the figure is printed in the apartment table, which has no position in the room: not drawn')), 'the table-figure refusal is plain');
 ok(/notDrawn=\{track\.notDrawn\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /notDrawnLines\(notDrawn\)/.test(webSrc) && /whatIsHere\(/.test(webSrc), 'the screen hands what is not drawn to the viewer, which says it above the building');
 
+ok(W.whatIsHere(['column', 'stair']) === 'What you can see: columns and stairs.' && !/post|wall/.test(W.whatIsHere(['column', 'stair', 'area label'])), 'only what is really there is said to be seen');
 ok(!/Not in this model[^\n]*per level/.test(webSrc) && !/\{missingRows\.map\(\(r\) => \(\s*<Text key=\{r\.text\}/.test(webSrc) && /Not in this model, \$\{r\.text\}/.test(webSrc), 'the card says the missing levels once; each level\'s reason is under More detail');
 ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\. The drawings show these levels\./.test(W.missingLevelsLine(MISSING)) && !/could not be read in/.test(W.missingLevelsLine(MISSING)), 'the one line does not claim a reason that is not true of every level');
 

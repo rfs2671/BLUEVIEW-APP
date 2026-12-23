@@ -49,7 +49,7 @@ ok(L.roomName({ label: 'area' }) === '' && L.roomName({}) === '' && L.roomName(n
 ok(L.roomName({ label: `area ${'LONGNAME '.repeat(6)}` }).length <= 22, 'a very long name is cut');
 
 // ── the opening floor ───────────────────────────────────────────────────────────────────────────────────────────────────
-ok(L.openingFloor(['FLOOR_1', 'FLOOR_2', 'ROOF']) === 'FLOOR_1' && L.openingFloor(['FLOOR_1']) === null && L.openingFloor([]) === null, 'a building opens on its lowest floor; a one-floor model has nothing to pick');
+ok(L.openingFloor(['FLOOR_1', 'FLOOR_2']) === 'FLOOR_1' && L.openingFloor(['FLOOR_1']) === 'FLOOR_1' && L.openingFloor([]) === null, 'a building opens on its lowest floor, a one-floor building on its floor');
 
 // ── fitting a floor to the picture ──────────────────────────────────────────────────────────────────────────────────────
 const vfov = (40 * Math.PI) / 180;
@@ -95,9 +95,8 @@ ok(W.tapSentence({ kind: 'door' }, 'Door', feet) === 'Door.' && W.tapSentence({ 
 
 // ── the tour counts only what the model holds ──────────────────────────────────────────────────────────────────────────
 const cm = (o) => new Map(Object.entries(o));
-ok(T.partsLine(cm({ wall: 40, door: 6, window: 6, column: 6, opening: 3 })) === '40 walls, 6 doors, 6 windows, 6 columns', 'a floor caption counts walls, doors, windows and columns from the parts of those kinds (a column is never a wall)');
-ok(!/door/.test(T.partsLine(cm({ wall: 40, opening: 3 }))) && T.partsLine(cm({ opening: 3 })) === '3 openings', 'openings are counted as openings: never as doors');
-ok(T.floorCaption('FLOOR_1', cm({ wall: 33, door: 2, window: 2 })) === '1st floor: 33 walls, 2 doors, 2 windows', 'a floor caption with real counts');
+ok(T.partsLine(cm({ wall: 40, door: 6, window: 6, column: 6 })) === 'walls, doors, windows and columns', 'a floor caption names walls, doors, windows and columns from the parts of those kinds (a column is never a wall)');
+ok(!/door/.test(T.partsLine(cm({ wall: 40, opening: 3 }))) && T.partsLine(cm({ opening: 3 })) === 'openings', 'openings are openings: never doors');
 
 // ── the counts, from the invented model file itself ────────────────────────────────────────────────────────────────────
 function glbNodes(file) {
@@ -128,13 +127,14 @@ ok(/type: 'reset', floor: openFloorRef\.current/.test(web), '"Start over" goes b
 ok(/mergeParts\(/.test(scene) && /pickPart\(/.test(scene), 'the parts of a floor are one shape, and a tap finds its part in it');
 ok(/partStyle\(x, p\.matName\)/.test(scene) && /paintOf\(/.test(scene), 'the look is chosen from the part\'s kind and status');
 ok(/drawnStyle = \(pt\) => pt\.style !== 'area' && pt\.style !== 'apartment'/.test(scene) && /roomName\(pt\.extras\)/.test(scene) && /nameTags\(cands\)/.test(scene), 'a printed-area box is not drawn; its name is (apartments first)');
-ok(/lighterLine/.test(web) && !/lighterLine[^\n]*more/i.test(web) && (web.match(/\{lighterView\}/g) || []).length === 2 && web.lastIndexOf('{lighterView}') < web.lastIndexOf('{waysView}'), 'the lighter-walls note is on the first screen in both layouts, above everything folded away');
+ok(/lighterLine/.test(web) && !/lighterLine[^\n]*more/i.test(web) && web.lastIndexOf('lighterView}') < web.lastIndexOf('{waysView}') && /\{beside && !wide \? null : lighterView\}/.test(web) && /\{wide \? null : lighterView\}/.test(web), 'the lighter-walls note is on the first screen in every layout, above everything folded away');
+ok((web.match(/\{stageView\}/g) || []).length === 1, 'the picture stands in one place of the tree: turning the phone or making the window narrow never makes it anew');
 ok(/LIGHTER_WALLS_LEGEND/.test(read('src/components/modelViewerWords.js')) && !/lighter walls/i.test(code.slice(code.indexOf('const notShownView'))), 'the lighter-walls legend line is in the legend, not folded away under More detail');
 ok(/Hide room names/.test(web) && /Show room names/.test(web) && /setNames\(names\)/.test(web), 'room names can be hidden and shown again');
 ok(/bestTags\(items, \{ w: W\.w, h: W\.h, blocks: OBSTACLES/.test(scene), 'room names and stair tags are placed together, so none sits on another');
 ok(/if \(touch\) dom\.style\.touchAction = SCROLL_UP_DOWN/.test(scene) && /touchAction: touchScreen\(\) \? SCROLL_UP_DOWN : 'none'/.test(web), 'vertical swipes on a phone still scroll the page (#1123 is kept)');
 ok(/touches\.length > 1 && e\.cancelable\) e\.preventDefault\(\)/.test(scene), 'two fingers zoom the building and are not taken for a scroll');
-ok(/flushSync\(\(\) => setPictureAspect\(a\)\)/.test(web) && scene.indexOf('on.shape(bestA)') < scene.indexOf('const firstFrame'), 'a phone\'s picture has its shape before the first picture is drawn');
+ok(/flushSync\(\(\) => \{ setPictureAspect\(a\);/.test(web) && scene.indexOf('on.shape(bestA)') < scene.indexOf('const firstFrame'), 'a phone\'s picture has its shape before the first picture is drawn');
 
 ok(/above_opening === true\) continue;/.test(scene), 'the piece of wall over a door is never counted as a wall (captions, floor counts)');
 ok(/^Wall above a door or opening, 2nd floor\./.test(W.tapSentence({ kind: 'wall', above_opening: true, status: 'typed', level: 'FLOOR_2' }, 'Wall', feet)), 'tapping a header says it is over a gap, not a wall');
@@ -160,12 +160,12 @@ ok(nt2.length === 2 && nt2.find((t) => t.tier === 0) && nt2.find((t) => t.tier =
   ok(L.fitDistance(bc, ctr, dir, 40 * Math.PI / 180, A * 0.8, 0.92) > dTall * 1.02, 'a narrower picture than that would have to back away');
 }
 ok(/let full = false/.test(scene) && /Show the structure in colour/.test(web) && /setStructure/.test(web), 'structure is quiet by default, with a button to show it in colour');
-ok(/aspectRatio: lvl == null && ready \? Math\.min\(pictureAspect, 0\.66\) : touring \? pictureAspect \* 0\.76 : pictureAspect/.test(web) && /expectRefit/.test(web) && /fitAspect\(uCorners/.test(scene), 'a phone\'s picture takes the shape of the floors (taller for the stack)');
+ok(!/aspectRatio/.test(web) && !/expectRefit/.test(web + scene) && /stageW \|\| winW - 68\) \/ pictureAspect \+ 104/.test(web) && /fitAspect\(uCorners/.test(scene), 'a phone\'s picture has one height for every floor, for All and for the tour: no button moves away from the finger');
 ok(/Column\b/.test(W.tapSentence({ kind: 'column', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Column', feet)) && /^Column, 1st floor\. Drawing A-101\.00\.$/.test(W.tapSentence({ kind: 'column', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Column', feet)), 'tapping a column says it is a column and which drawing');
 ok(W.legendRows(new Map([['column', '#aaa'], ['wall', '#bbb']])).some((r) => r.label === 'Columns (concrete)'), 'the legend names columns');
 
 ok(/addPointer\(1\)/.test(scene) && /aimPointer\(g\.tag, p, g\.ax, g\.ay\)/.test(scene), 'every name on the picture has a line to a dot on the place it names');
-ok(/apartments named\. Zoom in\./.test(scene) && /names-note/.test(scene), 'when not every apartment name fits, the picture says how many are shown');
+ok(/Zoom in for more names\./.test(scene) && /Some names do not fit\./.test(scene) && /names-note/.test(scene) && !/ named\. Zoom/.test(scene), 'when not every home\'s name fits the picture says so, with no figure to puzzle over, and asks for a zoom only while there is one');
 ok(/labelShort/.test(scene) && /W\.w < 600 && nShown > 1/.test(scene), 'beside a stack on a small picture the floor names are short');
 ok(/camera\.updateMatrixWorld\(\);\s*\n\s*placeLabels\(\);\s*\n\s*placeNames\([^)]*\);/.test(scene), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
 ok(/OBSTACLES\.push/.test(scene) && /note: true/.test(scene), 'no name sits under the floor\'s name, a card or the apartments note');

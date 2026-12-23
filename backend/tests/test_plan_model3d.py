@@ -217,6 +217,19 @@ class Build(unittest.TestCase):
                 self.assertIn(k, n["extras"])
             self.assertTrue(n["name"].startswith(n["extras"]["kind"]))
 
+    def test_a_part_read_from_another_drawing_names_it(self):
+        # `sheet` is the plan it stands on; the drawing a person opens to check a beam is the structural one
+        said = {}
+        js, _b = M.read_glb(self.m["glb"])
+        for n in M.element_nodes(js):
+            x = n["extras"]
+            said.setdefault(x["kind"], set()).add((x["sheet"], x.get("read_sheet")))
+        for kind, first in (("structural post", "S-"), ("beam", "S-"), ("plumbing stack", "P-")):
+            self.assertTrue(said[kind])
+            for sheet, read in said[kind]:
+                self.assertEqual(read, first + sheet)
+        self.assertEqual({r for _s, r in said["wall"]}, {None})
+
     def test_walls_are_level_to_level_and_say_the_height_is_not_confirmed(self):
         w = [e for e in self.m["elements"] if e["kind"] == "wall" and e["level"] == "FLOOR_2"]
         self.assertTrue(w)

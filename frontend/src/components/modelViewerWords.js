@@ -87,17 +87,39 @@ export function legendRows(found) {
   return rows;
 }
 
+// What each kind of part is called in a sentence, in the order a person would look for it. Kinds that are one thing in words share a row.
+export const KIND_WORDS = [
+  [['wall', 'lighter wall'], 'walls'], [['door'], 'doors'], [['window'], 'windows'], [['column'], 'columns'],
+  [['structural post', 'post'], 'posts'], [['stair', 'stair treads'], 'stairs'], [['shear wall'], 'shear walls'],
+  [['bearing wall'], 'load-bearing walls'], [['braced frame'], 'steel braces'], [['opening'], 'openings'],
+  [['plumbing stack'], 'pipes'], [['beam'], 'beams'], [['header'], 'headers'], [['joist bay'], 'floor framing'],
+  [['hold-down zone'], 'anchor spots'],
+];
+
+/** ['a','b','c'] -> "a, b and c". */
+export function andWords(xs) {
+  const l = (xs || []).filter(Boolean);
+  return l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`;
+}
+
+/** The kinds a floor really holds, as words in that order: ["walls", "doors", "stairs"]. Labels are not parts and are left out. */
+export function kindWords(kinds) {
+  const have = new Set([...(kinds || [])].map((k) => legendKey(k)));
+  return KIND_WORDS.filter(([ks]) => ks.some((k) => have.has(k))).map(([, w]) => w);
+}
+
 const NOUNS = [
   [/shear walls?/, 'shear wall'], [/braced frames?/, 'steel brace'], [/bearing walls?/, 'load-bearing wall'],
   [/structural posts?|posts?/, 'post'], [/beams?/, 'beam'], [/headers?/, 'header'],
   [/joist bays?/, 'floor-framing area'], [/hold-down zones?/, 'anchor spot'],
-  [/plumbing stacks?/, 'pipe run'], [/stairs?/, 'stair'], [/area labels?/, 'room label'], [/stack tags?/, 'pipe tag'],
+  [/plumbing stacks?/, 'pipe'], [/slab openings?/, 'opening in a floor'], [/stairs?/, 'stair'], [/area labels?/, 'room label'], [/stack tags?/, 'pipe tag'],
   [/columns?/, 'column'], [/doors?/, 'door'], [/windows?/, 'window'], [/openings?/, 'opening'],
   [/walls?/, 'wall'],
 ];
 
 function plural(noun, n) {
   if (n === 1) return noun;
+  if (noun === 'opening in a floor') return 'openings in floors';
   if (/(ss|ch|sh|x)$/.test(noun)) return `${noun}es`;
   return `${noun}s`;
 }
@@ -129,9 +151,12 @@ export function whyText(why) {
   if (/no plan in the model/.test(t)) return 'this is the highest floor of the stair that has a plan in the model; the floor above has none, so nothing above it is drawn';
   if (/apartment table|no position in the room/.test(t)) return 'its size is printed in a table, not on the room itself, so it has no place to draw';
   if (/no pipe circle/.test(t)) return 'we could not follow the pipe from its tag to the pipe itself';
+  if (/below the slab/.test(t)) return 'they are under the lowest floor, and the drawings give no height there';
+  if (/covered by other walls/.test(t)) return 'they are the same walls, drawn twice';
+  if (/does not register|not placed on the architectural plan|registration not/.test(t)) return 'we could not line this drawing up with the floors under it';
   if (/no model of this kind/.test(t)) return 'we do not draw this kind of part yet';
   if (/names no level/.test(t)) return 'the drawing does not say which floor it is';
-  if (/not placed on the architectural plan|does not register|no registered polygon/.test(t)) return 'we could not tell where it sits on the floor plan';
+  if (/no registered polygon/.test(t)) return 'we could not tell where it sits on the floor plan';
   if (/scale/.test(t)) return 'the drawing does not say its size clearly';
   if (/not convex/.test(t)) return 'the shape is too complicated to draw yet';
   if (/a line, not an outline/.test(t)) return 'the drawing shows only a line';
@@ -144,11 +169,18 @@ export function whyText(why) {
 export function notShownLine(refused) {
   const rows = Array.isArray(refused) ? refused.filter((r) => r && (r.what || r.why)) : [];
   if (!rows.length) return '';
-  const names = [];
+  // One figure for each kind, whatever drawings it is on; the parts of the building first, the most of them first, and the printed
+  // names last: what a person would miss is what is said.
+  const by = new Map();
   for (const r of rows) {
     const t = partsText(r.what).replace(/\s*\(drawing [^)]*\)/, '');
-    if (t && !names.includes(t)) names.push(t);
+    const m = t.match(/^(\d+)\s+(.*)$/);
+    const noun = m ? (NOUNS.find(([, w]) => w === m[2] || plural(w, 2) === m[2]) || [null, m[2]])[1] : t;
+    if (!by.has(noun)) by.set(noun, { noun, n: 0, bare: !m });
+    by.get(noun).n += m ? Number(m[1]) : 0;
   }
+  const names = [...by.values()].sort((a, b) => /label|tag$/.test(a.noun) - /label|tag$/.test(b.noun) || b.n - a.n)
+    .map((q) => (q.bare ? q.noun : `${q.n} ${plural(q.noun, q.n)}`)).filter(Boolean);
   const shown = names.slice(0, 3).join(', ');
   return `Some parts are not shown yet${shown ? ` (${shown}${names.length > 3 ? ', and more' : ''})` : ''}.`;
 }
@@ -187,21 +219,13 @@ export function notDrawnLines(notDrawn) {
   });
 }
 
-/** What IS in the model, from the kinds it holds (the server's own plain names): "the stairs and the printed room areas". */
+/** What IS drawn, from the kinds a floor (or the building) holds, each named only when it is there: "the stairs and the room names". */
 export function whatIsHere(kinds) {
   const have = new Set([...(kinds || [])].map((k) => legendKey(k)));
-  const parts = [];
-  if (have.has('stair') || have.has('stair treads')) parts.push('the stairs');
-  if (have.has('wall') || have.has('lighter wall') || have.has('shear wall') || have.has('bearing wall') || have.has('braced frame')) parts.push('walls');
-  if (have.has('window') || have.has('door') || have.has('opening')) parts.push([have.has('door') ? 'doors' : '', have.has('window') ? 'windows' : '', have.has('opening') ? 'openings' : ''].filter(Boolean).join(' and '));
-  if (have.has('structural post') || have.has('post') || have.has('beam') || have.has('header')) parts.push('posts and beams');
-  if (have.has('plumbing stack')) parts.push('pipes');
-  if (have.has('column')) parts.push('columns');
+  const parts = kindWords(kinds);
   if (have.has('apartment label')) parts.push('the apartment names the plans print');
   else if (have.has('area label')) parts.push('the room names the plans print');
-  if (!parts.length) return '';
-  const said = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
-  return `What you can see: ${said}.`;
+  return parts.length ? `What you can see: ${andWords(parts)}.` : '';
 }
 
 /** The rows under "More detail": [{ text, why }]. */
@@ -243,11 +267,15 @@ export function orderFloors(levels, elevation) {
   return list.sort((a, b) => elevation.get(a) - elevation.get(b) || rank(a, b));
 }
 
-/** What a tapped legend row says: "Posts: 45 on the 2nd floor." / "... in the whole building." */
+/**
+ * What a tapped legend row says: "Posts: 45 drawn on the 2nd floor." / "... in the whole building." It is what is DRAWN, never the
+ * floor's own count: a door or a window the reader missed is on the drawing all the same, and the answer says so.
+ */
 export function legendNote(label, count, level) {
   const name = String(label).replace(/\s*\(.*\)\s*$/, '');
   const where = level == null ? 'in the whole building' : `on the ${floorName(level).toLowerCase() === 'roof' ? 'roof' : floorName(level).replace(/^./, (c) => c.toLowerCase())}`;
-  return count > 0 ? `${name}: ${count} ${where}.` : `${name}: none ${where}.`;
+  const missed = /^(Doors|Windows|Openings in walls)$/.test(name) ? ' The drawings may show more.' : '';
+  return count > 0 ? `${name}: ${count} drawn ${where}.${missed}` : `${name}: none drawn ${where}.${missed}`;
 }
 
 // ── a tap on a part: what it is, where, and which drawing it is on ───────────────────────────────────────────────────
@@ -256,6 +284,24 @@ function sheetSaid(sheet) {
   return t ? `Drawing ${t}.` : '';
 }
 const cap1 = (t) => String(t).replace(/^./, (c) => c.toUpperCase());
+
+/**
+ * The drawing a part was READ from, and the plan it stands on. The structure and the pipes are read from their own drawings and laid
+ * on the architect's plan: `sheet` is that plan, `read_sheet` (or the start of the part's label, in a model made before it was
+ * written: "S-104.00 beam") the drawing somebody has to open to check the part.
+ */
+export function sheetWords(ex) {
+  const x = ex || {};
+  const on = String(x.sheet == null ? '' : x.sheet).trim();
+  const m = /^\s*([A-Z]{1,3}-?\d+(?:\.\d+)?)\s+\S/.exec(String(x.label == null ? '' : x.label));
+  const from = String(x.read_sheet || (m ? m[1] : '')).trim();
+  if (from && on && from !== on) return `Read from drawing ${from} and placed on the floor plan, drawing ${on}.`;
+  if (!from && on && legendKey(x.kind || x.class) === 'plumbing stack') return `Read from the plumbing drawings and placed on the floor plan, drawing ${on}.`;
+  return sheetSaid(from || on);
+}
+
+// The names of the kinds that have no sentence of their own, the same words the colour list uses.
+const TAP_NAMES = { 'plumbing stack': 'Pipe', 'joist bay': 'Floor framing', 'hold-down zone': 'Anchor spot', 'structural post': 'Post', post: 'Post', 'bearing wall': 'Load-bearing wall', 'braced frame': 'Steel brace' };
 
 /**
  * What a tap on a part says, in plain words, from the part's own extras. Never a door unless the part's kind is "door".
@@ -269,7 +315,7 @@ export function tapSentence(ex, name, inches) {
   const status = legendKey(x.status);
   const where = x.level ? `, ${floorName(x.level)}` : '';
   const note = x.typical_note ? ` ${cap1(String(x.typical_note).trim().replace(/\.$/, ''))}.` : '';
-  const sheet = sheetSaid(x.sheet);
+  const sheet = sheetWords(x);
   const tail = `${note}${sheet ? ` ${sheet}` : ''}`;
   const wide = (w) => {
     const n = Number(w);
@@ -282,7 +328,7 @@ export function tapSentence(ex, name, inches) {
     const swing = x.swing === 'drawn' ? ' The open door is shown the way the drawing draws it.' : '';
     return `Door${wide(x.width_in)}${where}.${swing}${unconfirmed}${tail}`;
   }
-  if (kind === 'column') return `Column${where}.${tail}`;
+  if (kind === 'column') return `Column${where}.${unconfirmed}${tail}`;
   if (kind === 'window' || (kind === 'wall' && status === 'window')) return `Window${wide(x.width_in)}${where}.${unconfirmed}${tail}`;
   if (kind === 'opening') return `Opening in a wall${wide(x.width_in)}${where}. No door is drawn here.${tail}`;
   if (kind === 'wall' && x.above_opening === true) return `Wall above a door or opening${where}. It is the part over the gap, not a wall of its own.${tail}`;
@@ -292,5 +338,8 @@ export function tapSentence(ex, name, inches) {
     const lead = type ? `Wall of type ${type}${where}.` : `Wall${where}. Its type is not stated.`;
     return `${lead}${unconfirmed}${tail}`;
   }
-  return `${tappedLine(name || 'Part of the building', x.level, '')}.${tail}`;
+  const own = TAP_NAMES[kind] ? `${TAP_NAMES[kind]}${x.tag ? ` ${String(x.tag)}` : ''}` : name || 'Part of the building';
+  // An outline lying on the floor has no height at all to confirm; what stands up is drawn floor to floor.
+  const height = x.z_top_ft == null && 'z_top_ft' in x ? ' Only its outline is drawn: the drawing does not say how high it is.' : unconfirmed;
+  return `${tappedLine(own, x.level, '')}.${kind === 'stair' || kind === 'stair treads' ? '' : height}${tail}`;
 }

@@ -125,6 +125,39 @@ class Picture(unittest.TestCase):
         self.assertLess(box(110, 200.5, 155, 202.5).mean(), 90)
         self.assertLess(box(305, 240, 355, 242).mean(), 110)
 
+    def test_a_letter_run_into_a_line_goes_with_its_word_and_the_line_stays(self):
+        def d_(d):
+            rect(d, 100, 150, 220, 151)                                  # a door's leaf, a line
+            for i in range(4):
+                letter(d, 120 + i * 9, 154)
+            letter(d, 156, 150.5, 6, 13)                                 # the last letter stands on the line
+            rect(d, 300, 100, 301, 260)                                  # a wall's line, with a jamb on it and no writing near
+            rect(d, 301, 180, 306, 188)
+        a = shade(F.picture(page(d_), DPI, (50, 50, 450, 350)))
+        s = a.shape[1] / 400.0
+        box = lambda x0, y0, x1, y1: a[int((y0 - 50) * s):int((y1 - 50) * s), int((x0 - 50) * s):int((x1 - 50) * s)]  # noqa: E731
+        self.assertGreater(box(118, 153, 170, 168).min(), 200)
+        self.assertLess(box(105, 149.8, 215, 151.4).min(axis=0).max(), 120)
+        self.assertLess(box(302, 181, 305, 187).mean(), 60)
+
+    def test_an_emptied_bubble_goes_a_sink_and_a_column_stay(self):
+        def d_(d):
+            at = lambda *v: [q * K for q in v]  # noqa: E731
+            d.polygon(at(100, 112, 112, 100, 124, 112, 112, 124), outline=0, width=3)      # a door tag's diamond
+            letter(d, 109, 108, 5, 8)
+            d.ellipse(at(150, 100, 176, 126), outline=0, width=3)                          # a window tag's circle
+            letter(d, 157, 108, 5, 9)
+            letter(d, 165, 108, 5, 9)
+            d.ellipse(at(200, 100, 226, 122), outline=0, width=3)                          # a sink and its drain
+            d.ellipse(at(212, 110, 214.5, 112.5), outline=0, width=3)
+            d.rectangle(at(250, 100, 274, 124), outline=0, width=3)                        # a column drawn as an outline
+        a = shade(F.picture(page(d_), DPI, (50, 50, 450, 350)))
+        s = a.shape[1] / 400.0
+        box = lambda x0, y0, x1, y1: a[int((y0 - 50) * s):int((y1 - 50) * s), int((x0 - 50) * s):int((x1 - 50) * s)]  # noqa: E731
+        self.assertGreater(box(98, 98, 180, 128).min(), 200)
+        self.assertLess(box(198, 98, 228, 124).min(), 90)
+        self.assertLess(box(248, 98, 276, 126).min(), 90)
+
     def test_the_bands_a_tall_sheet_is_read_in_leave_no_seam(self):
         def d_(d):
             for y in range(20, 1180, 14):
