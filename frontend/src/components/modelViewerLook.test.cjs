@@ -131,7 +131,7 @@ ok(/drawnStyle = \(pt\) => pt\.style !== 'area' && pt\.style !== 'apartment'/.te
 ok(/lighterLine/.test(web) && !/lighterLine[^\n]*more/i.test(web) && (web.match(/\{lighterView\}/g) || []).length === 2 && web.lastIndexOf('{lighterView}') < web.lastIndexOf('{waysView}'), 'the lighter-walls note is on the first screen in both layouts, above everything folded away');
 ok(/LIGHTER_WALLS_LEGEND/.test(read('src/components/modelViewerWords.js')) && !/lighter walls/i.test(code.slice(code.indexOf('const notShownView'))), 'the lighter-walls legend line is in the legend, not folded away under More detail');
 ok(/Hide room names/.test(web) && /Show room names/.test(web) && /setNames\(names\)/.test(web), 'room names can be hidden and shown again');
-ok(/placeTags\(items, \{ w: W\.w, h: W\.h, blocks: OBSTACLES/.test(scene), 'room names and stair tags are placed together, so none sits on another');
+ok(/bestTags\(items, \{ w: W\.w, h: W\.h, blocks: OBSTACLES/.test(scene), 'room names and stair tags are placed together, so none sits on another');
 ok(/if \(touch\) dom\.style\.touchAction = SCROLL_UP_DOWN/.test(scene) && /touchAction: touchScreen\(\) \? SCROLL_UP_DOWN : 'none'/.test(web), 'vertical swipes on a phone still scroll the page (#1123 is kept)');
 ok(/touches\.length > 1 && e\.cancelable\) e\.preventDefault\(\)/.test(scene), 'two fingers zoom the building and are not taken for a scroll');
 ok(/flushSync\(\(\) => setPictureAspect\(a\)\)/.test(web) && scene.indexOf('on.shape(bestA)') < scene.indexOf('const firstFrame'), 'a phone\'s picture has its shape before the first picture is drawn');
@@ -167,7 +167,7 @@ ok(W.legendRows(new Map([['column', '#aaa'], ['wall', '#bbb']])).some((r) => r.l
 ok(/addPointer\(1\)/.test(scene) && /aimPointer\(g\.tag, p, g\.ax, g\.ay\)/.test(scene), 'every name on the picture has a line to a dot on the place it names');
 ok(/apartments named\. Zoom in\./.test(scene) && /names-note/.test(scene), 'when not every apartment name fits, the picture says how many are shown');
 ok(/labelShort/.test(scene) && /W\.w < 600 && nShown > 1/.test(scene), 'beside a stack on a small picture the floor names are short');
-ok(/camera\.updateMatrixWorld\(\);\s*\n\s*placeLabels\(\);\s*\n\s*placeNames\(\);/.test(scene), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
+ok(/camera\.updateMatrixWorld\(\);\s*\n\s*placeLabels\(\);\s*\n\s*placeNames\([^)]*\);/.test(scene), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
 ok(/OBSTACLES\.push/.test(scene) && /note: true/.test(scene), 'no name sits under the floor\'s name, a card or the apartments note');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -59,6 +59,17 @@ export function placeTags(items, { w, h, blocks = [], was = null, max = 60, gap 
   return out;
 }
 
+/** placeTags, and when `fresh` a second try that forgets where the names were: taken when it names more homes (rank 10 to 999). */
+export function bestTags(items, opt = {}, fresh = false) {
+  const got = placeTags(items, opt);
+  if (!fresh || !opt.was || !opt.was.size) return got;
+  const homes = (items || []).filter((q) => q.rank >= 10 && q.rank < 1000);
+  const n = (m) => homes.reduce((a, q) => a + (m.has(q.id) ? 1 : 0), 0);
+  if (n(got) === homes.length) return got;
+  const again = placeTags(items, { ...opt, was: null });
+  return n(again) > n(got) ? again : got;
+}
+
 /** "Stair 1", "Stairs 1 and 2", "Stairs 1, 2 and 3". */
 export function stairsTag(nos) {
   const n = [...new Set(nos)].sort((a, b) => a - b);

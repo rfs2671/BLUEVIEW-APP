@@ -569,7 +569,8 @@ const ModelViewer = forwardRef(function ModelViewer(
   const canTour = ready && hasFloors && !touring && info.floors.length > 1;
   if (canTour) shownKeys.push('go');
   if (ready && tag) shownKeys.push('tag');
-  if (ready && info.noWalls && !touring) shownKeys.push('walls');
+  const saysNoWalls = ready && info.noWalls && !touring && (wide || !saidLow);      // on a phone the answer lies where it stands
+  if (saysNoWalls) shownKeys.push('walls');
   if (ready && !touring && said) shownKeys.push('tap');
   if (ready && touring && tour.line) shownKeys.push('tour');
   const shownKey = shownKeys.join();
@@ -614,8 +615,8 @@ const ModelViewer = forwardRef(function ModelViewer(
           <Text style={[styles.tagText, { color: ink }]}>{tag}</Text>
         </View>
       ) : null}
-      {ready && info.noWalls && !touring ? (
-        <View style={[chipBox, styles.wallsPlace]} pointerEvents="none" onLayout={standing('walls')}>
+      {saysNoWalls ? (
+        <View style={[chipBox, wide ? styles.wallsWide : styles.wallsPlace]} pointerEvents="none" onLayout={standing('walls')}>
           <Text style={[styles.tagText, { color: ink }]}>Walls not drawn</Text>
         </View>
       ) : null}
@@ -872,6 +873,7 @@ const styles = StyleSheet.create({
   tagText: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
   tagPlace: { right: 10, bottom: 10 },
   wallsPlace: { left: 10, bottom: 10 },
+  wallsWide: { left: 10, top: 52 },
   goPlace: { right: 10, top: 10 },
   goBtn: { minHeight: 48, paddingHorizontal: 14, borderRadius: 13 },
   tapCard: { left: 10, right: 10, borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 4, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 56, maxWidth: 620, zIndex: 6 },

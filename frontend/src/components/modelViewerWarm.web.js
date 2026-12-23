@@ -16,6 +16,7 @@ import { makeStage } from './modelViewerStage';
  */
 const KEEP_MS = 5 * 60 * 1000;
 let three = null;
+const opened = new Set();                // addresses a viewer asked for before the quiet fetch began
 const early = new Map();                 // address -> { promise, seen, tell, at }
 
 export function loadThree() {
@@ -33,6 +34,7 @@ export function setStage(lib, make = makeStage) {
 }
 export function dropStage() {
   wanted = false;
+  opened.clear();                       // the page is left: the next visit is made ready again
   clearTimeout(stageT);
   const s = stage; stage = null;
   if (s) s.drop();
@@ -62,7 +64,7 @@ export function fetchEarly(url, get) {
 
 export function takeEarly(url, onProgress) {
   const e = early.get(url);
-  if (!e) return null;
+  if (!e) { opened.add(url); return null; }        // the viewer fetches it itself: a quiet fetch that has not started yet must not fetch it again
   early.delete(url);
   clearTimeout(e.timer);
   if (onProgress) { e.tell = onProgress; if (e.seen) onProgress(e.seen); }
@@ -75,7 +77,7 @@ const idle = (f) => new Promise((r) => {
 });
 
 export function warmBuilding({ url, plans } = {}) {
-  if (!url || early.has(url) || !mayFetchAhead(typeof navigator !== 'undefined' ? navigator.connection : null)) return Promise.resolve(null);
+  if (!url || early.has(url) || opened.has(url) || !mayFetchAhead(typeof navigator !== 'undefined' ? navigator.connection : null)) return Promise.resolve(null);
   wanted = true;
   const first = openingPlan(plans);
   const all = [loadThree().then((lib) => idle(() => setStage(lib))), fetchEarly(url, (tell) => planToolsAPI.modelFile(url, tell))];

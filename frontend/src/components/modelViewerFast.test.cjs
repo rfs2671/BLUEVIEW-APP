@@ -125,6 +125,17 @@ const st = (no, x, z) => ({ no, box: { min: { x, y: 0, z }, max: { x: x + 8, y: 
 const places = T.stairPlaces([st(1, 0, 0), st(2, 3, 2), st(3, 60, 0)]);
 ok(places.length === 2 && places[0].nos.join() === '1,2' && places[1].nos.join() === '3', 'two stairs in one shaft are one place, a stair across the building is another');
 
+// A name keeps its side while the picture moves; at rest a home is never left out only because a name stayed where it was.
+{
+  const box = { w: 200, h: 120 };
+  const two = [{ id: 's', ax: 100, ay: 60, w: 90, h: 26, rank: 5 }, { id: '1A', ax: 100, ay: 84, w: 40, h: 26, rank: 10 }];
+  const below = [...Array(12).keys()].find((n) => { const g = T.placeTags([two[0]], { ...box, was: new Map([['s', n]]) }).get('s'); return g && g.place === n && g.y > 60 && !T.placeTags(two, { ...box, was: new Map([['s', n]]) }).has('1A'); });
+  const was = new Map([['s', below]]);
+  ok(below != null && !T.bestTags(two, { ...box, was }, false).has('1A') && T.bestTags(two, { ...box, was }, true).has('1A'), 'at rest the names are placed anew when that names one more home');
+  const fine = T.placeTags(two, box); const keep = new Map([...fine].map(([k, v]) => [k, v.place]));
+  ok([...T.bestTags(two, { ...box, was: keep }, true)].every(([k, v]) => v.place === fine.get(k).place), 'nothing left out, nothing moves');
+}
+
 // ── which drawing lies under the floor ──────────────────────────────────────
 const box_ft = { x0: 0, z0: -9, x1: 9, z1: 0 };
 const rows = [{ level: 'ROOF', url: 'r', sheet: 'A-9', box_ft }, { level: 'FLOOR_2', url: 'b', sheet: 'A-2', box_ft }, { level: 'FLOOR_1', url: 'a', sheet: 'A-1', box_ft }];
@@ -164,6 +175,10 @@ ok(/did not download/.test(P.planLine(pl, 'FLOOR_1', ['a'])) && /did not downloa
   await W.warmBuilding({ url: 'm4', plans: [] });
   const bad = stageOf('d'); W.setStage({}, () => bad); bad.gone = true;
   ok(W.takeStage() === null && told.join() === 'make d,drop d', 'a surface the phone took back while waiting is not used');
+  asked.length = 0;
+  ok(W.takeEarly('quick') === null && (await W.warmBuilding({ url: 'quick', plans: rows })) === null && !asked.length, 'a tap quicker than the quiet fetch: nothing comes down twice');
+  W.dropStage(); await W.warmBuilding({ url: 'quick', plans: [] });
+  ok(asked.join() === 'quick', 'the next visit to the page is made ready again');
   asked.length = 2;
   await W.warmBuilding({});
   ok(asked.length === 2, 'no building, nothing fetched');

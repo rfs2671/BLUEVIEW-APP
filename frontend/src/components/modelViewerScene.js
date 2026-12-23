@@ -15,7 +15,7 @@ import { apartmentName, boxCorners, fitAspect, fitDistance, nameTags, openingFlo
 import { stairsPerFloor } from './modelViewerTour';
 import { boundsOf } from './modelViewerFile';
 import { mergeParts, pickPart } from './modelViewerMerge';
-import { placeTags, stairPlaces, stairsTag } from './modelViewerLabels';
+import { bestTags, stairPlaces, stairsTag } from './modelViewerLabels';
 import { BAR_FT, BAR_Z, BOARD_MARGIN, BOARD_T, makeStudio } from './modelViewerStudio';
 import { CUT_FT, fetchOrder, planOf } from './modelViewerPlans';
 
@@ -274,7 +274,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   const dress = (el) => { el.style.background = look.tag; el.style.color = look.tagInk; el.style.borderColor = look.tagLine; };
   const TAG_H = 26;
   const addPointer = (z) => {
-    const line = newEl(`position:absolute;left:0;top:0;height:2px;transform-origin:0 1px;display:none;pointer-events:none;z-index:${z};`);
+    const line = newEl(`position:absolute;left:0;top:0;width:1px;height:2px;transform-origin:0 1px;display:none;pointer-events:none;z-index:${z};`);
     const dot = newEl(`position:absolute;left:0;top:0;width:10px;height:10px;box-sizing:border-box;border-radius:5px;border:2px solid;display:none;pointer-events:none;z-index:${z};`);
     return { line, dot };
   };
@@ -300,8 +300,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     g.x0 = p.x; g.y0 = p.y; g.ax = ax; g.ay = ay;
     g.el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px)`;
     const len = Math.hypot(ax - p.lx, ay - p.ly);
-    g.ptr.line.style.width = `${len.toFixed(1)}px`;
-    g.ptr.line.style.transform = `translate(${p.lx.toFixed(1)}px,${(p.ly - 1).toFixed(1)}px) rotate(${Math.atan2(ay - p.ly, ax - p.lx).toFixed(4)}rad)`;
+    // stretched, not made wider: a change of width would have the page laid out again in every frame of a turn
+    g.ptr.line.style.transform = `translate(${p.lx.toFixed(1)}px,${(p.ly - 1).toFixed(1)}px) rotate(${Math.atan2(ay - p.ly, ax - p.lx).toFixed(4)}rad) scaleX(${len.toFixed(1)})`;
     g.ptr.dot.style.transform = `translate(${(ax - 5).toFixed(1)}px,${(ay - 5).toFixed(1)}px)`;
   };
   // The room names, where the plans print them: apartments first, and only as many as fit without sitting on each other.
@@ -379,7 +379,9 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     frameId = requestAnimationFrame(frameCb);
   };
   controls.addEventListener('change', wake);
-  controls.addEventListener('start', () => { anim.cam = false; turnLeft = 0; });     // a hand on the picture ends the camera's own move
+  let hand = false;
+  controls.addEventListener('end', () => { hand = false; wake(); });
+  controls.addEventListener('start', () => { hand = true; anim.cam = false; turnLeft = 0; });     // a hand on the picture ends the camera's own move
 
   const W = { w: 1, h: 1 };
   let refitNow = () => {};
@@ -598,7 +600,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let sides = new Map();                           // the side each tag hangs on, kept while it fits
   const items = [];                                // reused every frame
   const OBSTACLES = [];
-  const placeNames = () => {
+  const placeNames = (resting) => {
     if (!noteW) fitNote(W.w < 500 ? '00 of 00 named. Zoom in.' : '00 of 00 apartments named. Zoom in.');
     items.length = 0; OBSTACLES.length = 0;
     const one = view.floor != null && !view.split ? slotOf.get(view.floor) : -1;
@@ -621,7 +623,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     }
     // Not every apartment fits on a small picture: say so, so nobody thinks one is missing. The note's own place is kept free from the start.
     if (aptTotal && !tour) OBSTACLES.push({ l: 0, t: W.h - noteH - (noWalls ? 48 : 12), r: noteW + 14, b: W.h, note: true });
-    const got = placeTags(items, { w: W.w, h: W.h, blocks: OBSTACLES, was: sides, max: W.w < 600 ? 14 : 60 });
+    // While the picture moves a name keeps its side, so nothing jumps about. Once it rests, a fresh try is taken when it names more homes.
+    const got = bestTags(items, { w: W.w, h: W.h, blocks: OBSTACLES, was: sides, max: W.w < 600 ? 14 : 60 }, resting && !hand);
     const next = new Map();
     let aptShown = 0;
     for (const g of allTags) {
@@ -671,7 +674,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     // (The suite's stale switch turns this off, to measure what the bug did.)
     if (!(stats && window.__mvStale)) camera.updateMatrixWorld();
     placeLabels();
-    placeNames();
+    placeNames(!more);
     const tStep = stats ? performance.now() - t0 : 0;
     renderer.render(scene, camera);
     busy = false;
@@ -957,6 +960,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     zoom: (f) => {
       anim.cam = false;
       off.copy(camera.position).sub(controls.target).multiplyScalar(f);
+      if (turnLeft) { off.applyAxisAngle(UP, turnLeft); turnLeft = 0; }      // zoom pressed in the middle of a turn: both happen
       off.setLength(Math.min(Math.max(off.length(), controls.minDistance), controls.maxDistance));
       toTarget.copy(controls.target); toPos.copy(controls.target).add(off);
       if (calm()) { camera.position.copy(toPos); controls.update(); wake(); return; }
