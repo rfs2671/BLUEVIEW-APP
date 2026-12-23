@@ -90406,11 +90406,8 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
     from lib import plan_takeoff_export as _tx
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
-    from lib import plan_sheet_check as sc
-    checks, _unbuilt = await _sheet_checks_now(str(project_id), await _spot_health_docs(str(project_id)))
     content = await asyncio.to_thread(_tx.write, takeoff, project_name=name,
-                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha(), only=only,
-                                      not_counted=sc.not_counted(checks))
+                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha(), only=only)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,

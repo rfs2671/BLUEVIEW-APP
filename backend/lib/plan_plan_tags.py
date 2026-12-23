@@ -93,11 +93,15 @@ def page_tags(page) -> Tuple[List[Dict[str, Any]], bool]:
 def door_rows(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The door rows of every schedule that can be read."""
     out, seen = [], set()
+    fams = popen.families(schedules or [])              # whose width a mark has is decided there, once
     for s in psa.expand_schedules(schedules or []):     # the families' own records, so a line joins by their names
         name = str(s.get("name") or "").strip().upper()
         if not popen.schedule_kind(name) or psa.is_hardware(name) or not schedule_proven(s.get("tier")):
             continue
         for e in psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]:
+            f = fams.get(name) or {}
+            two = e["mark"] in (f.get("two_rows") or {})
+            e = dict(e, width_in=(f.get("widths") or {}).get(e["mark"]), height_in=None if two else e["height_in"])
             if e["kind"] == "door" and (e["mark"], e["width_in"]) not in seen:
                 seen.add((e["mark"], e["width_in"]))
                 out.append(dict(e, family=name, sheet=s.get("sheet_number")))

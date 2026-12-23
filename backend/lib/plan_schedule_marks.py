@@ -262,6 +262,10 @@ def read_table(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]],
         if why:
             return _refuse(why, "not counted")
         cands = psa.mark_columns(columns, rows)
+        lost = psa.lost_mark_column(columns, rows)
+        if lost:
+            return _refuse(f"its {lost!r} column cannot be read whole, and no other column is taken for the marks",
+                           "not counted")
         if len(cands) > 1:
             got = _refuse(psa.ask_reason(cands), "neither is taken")
             got["ask"] = [c["header"] for c in cands]
