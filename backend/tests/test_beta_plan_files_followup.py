@@ -699,6 +699,171 @@ class MissingPagesAreSaidAtTheNumbers(unittest.TestCase):
         self.assertNotIn("Delete", states(h)["ST.pdf"]["next_step"])
 
 
+class Reader:
+    """The real reading of a file, with the page reader replaced: each page
+    becomes a read row and one record. `fail` names pages that are not read."""
+
+    def __init__(self, h, fail=()):
+        self.h, self.fail = h, set(fail)
+
+    def run(self):
+        h, fail = self.h, self.fail
+
+        async def one(*, project_id, company_id, file_id, file_hash, page_number, **kw):
+            key = {"file_id": file_id, "page_number": page_number}
+            ok = page_number not in fail
+            doc = {**key, "project_id": project_id, "file_hash": file_hash, "superseded_by": None,
+                   "page_complete": ok, "read_tries": 1, "index_version": server.PLAN_INDEX_VERSION,
+                   "sheet_number": f"A-{100 + page_number}.00", "discipline": "A"}
+            await server.db.document_page_index.update_one(key, {"$set": doc}, upsert=True)
+            row = await server.db.document_page_index.find_one(key)
+            await server.db[server.PLAN_RECORDS].delete_many(key)
+            await server.db[server.PLAN_RECORDS].insert_many([
+                {**key, "project_id": project_id, "page_id": str(row["_id"]), "record_type": "schedule",
+                 "tier": "schedule_cell", "mark": f"{file_hash[:4]}-{page_number}"}])
+
+        job = h.db[server.PLAN_INDEX_JOBS].docs[-1]
+        job.update(status="running", attempts=1)
+        server._PDF_INDEX_FILE_SEMAPHORE = asyncio.Semaphore(1)
+        server._PLAN_PAGE_PREP_SEMAPHORE = asyncio.Semaphore(1)
+        with h.patched(), patch.object(server, "_index_single_page", one), \
+                patch.object(server, "_render_pdf_page", lambda *a, **k: b"jpeg"), keyed():
+            asyncio.run(server._run_plan_index_job(job, "w"))
+            asyncio.run(server._supersede_plan_pages(h.pid))
+
+
+def put(h, pages, width=612, fail=()):
+    h.dropbox = {"/Job/AR.pdf": pdf(pages, width=width)}
+    with keyed():
+        sync(h)
+    Reader(h, fail).run()
+
+
+def inputs(h):
+    """The page numbers each reader is given: (takeoff schedules, takeoff
+    records' scope, drawing pass for clash, 3D and questions, search,
+    the sheet list)."""
+    number = {str(r["_id"]): r["page_number"] for r in h.db.document_page_index.docs}
+
+    async def go():
+        tracks, _files = await server._glyph_pages(h.pid)
+        return {
+            "takeoff schedules": sorted(number[r["page_id"]] for r in
+                                        (await server._takeoff_settings_inputs(h.pid))["schedules"]),
+            "takeoff scope": sorted(number[i] for i in await server._glyph_page_ids(h.pid)),
+            "clash, 3d, questions": sorted(p["page_number"] for _t, ps in tracks for p in ps),
+            "search": sorted(number[i] for i in await server._current_record_page_ids(h.pid)),
+            "sheet list": len(await server._sheet_index_lines(h.pid)),
+        }
+    with h.patched():
+        return asyncio.run(go())
+
+
+def only(*pages):
+    return {"takeoff schedules": list(pages), "takeoff scope": list(pages),
+            "clash, 3d, questions": list(pages), "search": list(pages), "sheet list": len(pages)}
+
+
+class OnlyThePagesOfTheCurrentContent(unittest.TestCase):
+
+    def test_fewer_pages(self):
+        h = linked()
+        put(h, 4)
+        self.assertEqual(inputs(h), only(1, 2, 3, 4))
+        put(h, 2, width=700)
+        self.assertEqual(inputs(h), only(1, 2))
+        self.assertEqual(len(h.db.document_page_index.docs), 4, "nothing is deleted")
+        with h.patched():
+            asyncio.run(server._supersede_plan_pages(h.pid))
+        self.assertEqual(inputs(h), only(1, 2), "a later pass does not bring them back")
+
+    def test_the_first_content_put_back(self):
+        h = linked()
+        put(h, 4)
+        put(h, 2, width=700)
+        put(h, 4)
+        self.assertEqual(inputs(h), only(1, 2, 3, 4))
+
+    def test_more_pages_and_the_same_number(self):
+        for before, after in ((2, 4), (3, 3)):
+            h = linked()
+            put(h, before)
+            put(h, after, width=700)
+            self.assertEqual(inputs(h), only(*range(1, after + 1)))
+
+    def test_old_pages_stay_until_the_new_reading_is_done(self):
+        h = linked()
+        put(h, 4)
+        h.dropbox = {"/Job/AR.pdf": pdf(2, width=700)}
+        with keyed():
+            sync(h)
+        with h.patched():
+            asyncio.run(server._supersede_plan_pages(h.pid))
+        self.assertEqual(inputs(h), only(1, 2, 3, 4), "not read yet")
+        Reader(h, fail=(1, 2)).run()
+        self.assertEqual(inputs(h), only(1, 2, 3, 4), "the new reading read nothing")
+
+    def test_a_longer_file_half_read_does_not_mix(self):
+        h = linked()
+        put(h, 2)
+        h.dropbox = {"/Job/AR.pdf": pdf(4, width=700)}
+        with keyed():
+            sync(h)
+        fid = str(h.rows()[0]["_id"])
+        for n in (3, 4):
+            h.db.document_page_index.docs.append(
+                {"_id": ObjectId(), "project_id": h.pid, "file_id": fid, "page_number": n,
+                 "page_complete": True, "file_hash": "newer", "sheet_number": f"A-{100 + n}.00"})
+        with h.patched():
+            asyncio.run(server._supersede_plan_pages(h.pid))
+        self.assertEqual(inputs(h)["search"], [1, 2])
+
+    def test_a_row_from_before_hashes_stays(self):
+        h = linked()
+        put(h, 2)
+        fid = str(h.rows()[0]["_id"])
+        h.db.document_page_index.docs.append(
+            {"_id": ObjectId(), "project_id": h.pid, "file_id": fid, "page_number": 3,
+             "sheet_number": "A-103.00"})
+        with h.patched():
+            asyncio.run(server._supersede_plan_pages(h.pid))
+        self.assertEqual(inputs(h)["search"], [1, 2, 3])
+
+
+class AFileThatHeldOneContentReadsAsBefore(unittest.TestCase):
+    """The 588 sets of the supersession tests: recording what each file holds
+    changes nothing where no file held two contents."""
+
+    def test_the_same_winners_and_the_same_pass_pages(self):
+        import test_index_supersession_is_per_track as sets
+        rows, plain = sets._pages(), sets._files()
+        kept = [dict(f, read_hash=f"h-{f['_id']}",
+                     read_pages=max((r["page_number"] for r in rows if r["file_id"] == f["_id"]), default=0))
+                for f in plain]
+        self.assertEqual(server._supersession_winners(rows, kept),
+                         server._supersession_winners(rows, plain))
+        live = {f["_id"] for f in plain}
+
+        def track_pages(files):
+            return server._glyph_track_pages(rows, {f["_id"]: f for f in files}, live)
+        self.assertEqual(track_pages(kept), track_pages(plain))
+
+
+class ADownloadDuringARetrySaysIt(unittest.TestCase):
+
+    def test_the_sentence_stays_while_it_is_read_again(self):
+        h = a_read_project()
+        h.upload("ST.pdf", pdf(3))
+        two_of_three(h, h.rows()[-1]["_id"])
+        h.db[server.PLAN_INDEX_JOBS].docs.append(
+            {"_id": str(h.rows()[-1]["_id"]), "project_id": h.pid, "status": "running", "resume": True})
+        got = h.send("admin", "GET", "drawing-files-status").json()
+        self.assertEqual(got["files"][-1]["label"], "Reading")
+        self.assertEqual(got["missing_pages"], MissingPagesAreSaidAtTheNumbers.SENTENCE)
+        self.assertIn(MissingPagesAreSaidAtTheNumbers.SENTENCE,
+                      workbook_text(h.send("admin", "GET", "takeoff.xlsx").content))
+
+
 class OnlyOneReaderCallsItDamaged(unittest.TestCase):
 
     def test_it_is_queued_and_the_index_decides(self):

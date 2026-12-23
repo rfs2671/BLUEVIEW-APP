@@ -18502,8 +18502,9 @@ async def get_suggested_building_levels(
     rows = await db.document_page_index.find(
         {"project_id": str(project_id), **_not_ignored},
         {"sheet_number": 1, "sheet_title": 1, "floor": 1, "floors": 1,
-         "discipline": 1},
+         "discipline": 1, "file_id": 1, "superseded_by": 1},
     ).to_list(3000)
+    rows = [r for r in rows if not drawing_files.replaced_by_its_own_file(r)]
     if not rows:
         file_docs = await db.project_files.find(
             {"project_id": str(project_id)}, {"_id": 1},
@@ -69217,7 +69218,9 @@ async def _glyph_inputs(pid: str) -> Tuple[List[dict], Dict[str, dict], set]:
     files = {str(f["_id"]): f for f in await db.project_files.find(
         {"project_id": pid, "is_deleted": {"$ne": True}},
         {"r2_key": 1, "name": 1, "created_at": 1, "drawing_track": 1,
-         "drawing_track_label": 1}).to_list(2000)}
+         "drawing_track_label": 1, "read_hash": 1, "read_pages": 1}).to_list(2000)}
+    # Not even a drawing-set answer brings back a page the file no longer has.
+    raw = [r for r in raw if not drawing_files.replaced_by_its_own_file(r)]
     return raw, files, live
 
 
@@ -71624,10 +71627,10 @@ async def _discipline_sets(project_id: str, file_id: str) -> Tuple[Dict[str, Lis
         return {}, False
     rows = await db.document_page_index.find(
         {"project_id": project_id, "file_id": {"$in": list(others)}},
-        {"file_id": 1, "sheet_number": 1},
+        {"file_id": 1, "sheet_number": 1, "superseded_by": 1},
     ).to_list(50000)
     by_file: Dict[str, list] = {}
-    for r in rows:
+    for r in (r for r in rows if not drawing_files.replaced_by_its_own_file(r)):
         by_file.setdefault(r.get("file_id"), []).append(r.get("sheet_number"))
     sets: Dict[str, List[str]] = {}
     pending = False
@@ -72266,6 +72269,9 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     )
                     await _plan_job_progress(job, project_id, file_id,
                                              pages_done=total, pages_total=total)
+                    if done is not None and file_record.get("read_hash") != file_hash:
+                        await _record_content_read(project_id, file_id, file_hash, total)
+                        await _supersede_plan_pages(project_id)
                     return {"outcome": "done"}
                 todo = [p for p in todo if p not in done]
                 logger.info(f"Plan index: {file_name} resuming — {len(todo)} of {total} pages left")
@@ -72385,6 +72391,7 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
 
         logger.info(f"Plan index complete: {file_name} ({total} pages)")
 
+        await _record_content_read(project_id, file_id, file_hash, total)
         try:
             await _supersede_plan_pages(project_id)
         except Exception as e:
@@ -72397,6 +72404,22 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
         # never waits on, or fails because of, aggregation.
         asyncio.create_task(_auto_aggregate_project_model(project_id))
         return {"outcome": "done"}
+
+
+async def _record_content_read(project_id: str, file_id: str, file_hash: str, total: int) -> None:
+    """A reading of this content went through the file. Kept on the file row,
+    so _supersede_plan_pages can tell the pages of an older, longer content. A
+    reading that read no page records nothing: the old pages stay. Never
+    raises."""
+    try:
+        rows = await db.document_page_index.find(
+            {"file_id": file_id, "file_hash": file_hash}, {"page_complete": 1}).to_list(5000)
+        if any(r.get("page_complete") is not False for r in rows):
+            await db.project_files.update_one(
+                {"_id": to_query_id(file_id), "project_id": project_id},
+                {"$set": {"read_hash": file_hash, "read_pages": total}})
+    except Exception as e:
+        logger.warning("read content of file %s not recorded: %r", file_id, e)
 
 
 async def _pages_already_indexed(file_id: str, file_hash: str) -> Optional[set]:
@@ -72485,7 +72508,13 @@ def _supersession_winners(rows: List[dict], files: List[dict],
     """
     tracks = {str(f["_id"]): (f.get("drawing_track") or "filed") for f in files}
     live_files = [f for f in files if tracks[str(f["_id"])] != IGNORED_TRACK]
-    out: Dict[Any, str] = {}
+    # A page past the end of its file's current content is superseded by its
+    # own file, and takes no part in choosing between files.
+    by_id = {str(f["_id"]): f for f in files}
+    out: Dict[Any, str] = {
+        r["_id"]: str(r.get("file_id")) for r in rows
+        if drawing_files.past_the_end(r, by_id.get(str(r.get("file_id"))) or {})}
+    rows = [r for r in rows if r["_id"] not in out]
     for t in sorted({tracks[str(f["_id"])] for f in live_files}):
         mine = {str(f["_id"]) for f in live_files if tracks[str(f["_id"])] == t}
         out.update(_supersession_winners_in_one_track(
@@ -72664,7 +72693,8 @@ async def _supersede_plan_pages(project_id: str) -> dict:
     files = await db.project_files.find(
         {"project_id": project_id, "is_deleted": {"$ne": True},
          "drawing_track": {"$ne": IGNORED_TRACK}},      # an ignored file supersedes nothing
-        {"_id": 1, "created_at": 1, "name": 1, "drawing_track": 1},
+        {"_id": 1, "created_at": 1, "name": 1, "drawing_track": 1,
+         "read_hash": 1, "read_pages": 1},
     ).to_list(2000)
     if not files:
         return {"superseded": 0}
@@ -89213,6 +89243,10 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
     proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
     schedules = await db[PLAN_RECORDS].find(
         {"project_id": pid, "tier": "schedule_cell"}, {"_id": 0, "embedding": 0}).to_list(2000)
+    gone = {str(p["_id"]) for p in await db.document_page_index.find(
+        {"project_id": pid}, {"file_id": 1, "superseded_by": 1}).to_list(50000)
+        if drawing_files.replaced_by_its_own_file(p)}
+    schedules = [s for s in schedules if str(s.get("page_id")) not in gone]
     level_in: list = []
     try:
         level_in = [float(x) for x in _f2f.stated_floor_to_floor(await _level_evidence(pid, False))]
@@ -89795,7 +89829,7 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
     Sync and delete; None for words kept for anyone."""
     files = await _drawing_rows(pid)
     jobs = {str(j["_id"]): j for j in await db[PLAN_INDEX_JOBS].find(
-        {"project_id": str(pid)}, {"status": 1, "error": 1}).to_list(5000)}
+        {"project_id": str(pid)}, {"status": 1, "error": 1, "resume": 1}).to_list(5000)}
     count = await _page_counts(pid, files, summary)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"dropbox_folder_path": 1})
     linked = bool((project or {}).get("dropbox_folder_path"))
@@ -90191,7 +90225,7 @@ async def get_document_index_status(
             # Spec pages ARE indexed pages. Leaving them out made ST read
             # 13/14 and AR 24/26 on a run where every page was done.
             indexed = await db.document_page_index.count_documents({
-                "file_id": file_id,
+                "file_id": file_id, "superseded_by": {"$ne": file_id},
             })
             total_pages = int(fr.get("page_count") or 0)
             queue_status = "indexed" if indexed else "not_queued"

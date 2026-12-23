@@ -519,8 +519,11 @@ async def manifest_for(db: Any, project_id: str, file_rec: Dict[str, Any]) -> Di
 async def registry_for(db: Any, project_id: str) -> List[Dict[str, Any]]:
     """The project's sheets: {sheet_number, file_id, page_number} from the plan index."""
     rows = await db.document_page_index.find(
-        {"project_id": str(project_id)}, {"sheet_number": 1, "file_id": 1, "page_number": 1}).to_list(5000)
-    return [r for r in rows if r.get("sheet_number")]
+        {"project_id": str(project_id)},
+        {"sheet_number": 1, "file_id": 1, "page_number": 1, "superseded_by": 1}).to_list(5000)
+    # A page past the end of its file's current content is not a place to link to.
+    return [r for r in rows if r.get("sheet_number")
+            and str(r.get("superseded_by")) != str(r.get("file_id"))]
 
 
 async def index_for(db: Any, fetch_object: Callable[[str], Awaitable[Optional[bytes]]], project_id: str,

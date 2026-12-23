@@ -97,6 +97,25 @@ def current_rows(rows: list) -> list:
             or r["file_hash"] == now[str(r.get("file_id"))]]
 
 
+# ── pages of a content the file no longer holds ─────────────────────────────
+#
+# A shorter set read under the same file leaves the old pages past its end.
+# They are marked superseded by their OWN file, which is live, so every reader
+# that skips superseded pages skips them; nothing is deleted.
+
+def past_the_end(row: dict, rec: dict) -> bool:
+    """True for a page row of an older content, past the last page of the
+    content last read (`read_hash`, `read_pages` on the file row). False while
+    no reading of the file recorded them, and for a row with no hash."""
+    return bool(rec.get("read_hash") and row.get("file_hash")
+                and row["file_hash"] != rec["read_hash"]
+                and (row.get("page_number") or 0) > (rec.get("read_pages") or 0))
+
+
+def replaced_by_its_own_file(row: dict) -> bool:
+    return str(row.get("superseded_by")) == str(row.get("file_id"))
+
+
 def missing_pages_sentence(files: list) -> Optional[str]:
     """For the screen and the downloads. `files` is [(name, pages not read)]."""
     out = [f"{pages_words(n)} of {name} could not be read. "
@@ -161,7 +180,10 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
         return _state("not_used", "Not read on purpose: its sheets are already in other files")
     status = (job or {}).get("status")
     if status in ("queued", "running"):
-        return _state("reading", "Reading", "This can take a while. You can leave this screen.", pages)
+        # `resume`: pages that failed are being tried again, and until they
+        # are read they are still not in the numbers.
+        return {**_state("reading", "Reading", "This can take a while. You can leave this screen.", pages),
+                "missing": unopened if (job or {}).get("resume") else 0}
     if not rec.get("r2_key"):
         return _could_not("it did not finish copying", again)
     if rec.get("copy_failed"):
