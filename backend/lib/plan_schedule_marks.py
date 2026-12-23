@@ -275,7 +275,8 @@ def read_table(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]],
                 return MarkRead(marks=marks, numeric=[m for m in marks if is_numeric(m)],
                                 qty=_qty([list(r or []) for r in rows],
                                          dict(zip(cands[0]["marks"], cands[0]["rows"])), col),
-                                form="by_content", column=cands[0]["column"], why_not=None,
+                                form=("header_variant" if _MARK_HEADER.match(cands[0]["header"]) and not any(cands[0]["notes"])
+                                      else "by_content"), column=cands[0]["column"], why_not=None,
                                 entries=more["entries"],
                                 found=f"{len(marks)} marks read {more['layout']} the table")
     headers = _headers(columns)
