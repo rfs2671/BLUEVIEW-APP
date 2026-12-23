@@ -86,7 +86,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from lib.plan_space_layers import is_known_not_wall, is_removal_layer, own_layer_name, role_of
+from lib.plan_space_layers import PLAIN_OTHER_ROLES, is_known_not_wall, is_removal_layer, own_layer_name, role_of
 
 # ── constants (inches are REAL inches, converted by the viewport's scale) ──
 
@@ -328,12 +328,11 @@ def jamb_stubs(lines: Dict[str, Sequence[Tuple[float, float, float]]], doors: Se
     return out
 
 
-def opening_role(layer, plain: bool = False) -> Optional[str]:
-    """"door" / "glaz" / None. plain: also a layer named only DOOR(S) / WINDOW(S) / GLAZING (OPENING_LAYER_NAMES)."""
+def opening_role(layer, plain: bool = True) -> Optional[str]:
+    """"door" / "glaz" / "wall" / None: the layer's one role (lib.plan_space_layers.role_of - NCS or a plain DOOR(S) /
+    WINDOW(S) / GLAZING), a column's none. `plain` is kept for its callers: a layer's role is decided once."""
     r = role_of(layer)
-    if r is None and plain:
-        r = OPENING_LAYER_NAMES.get(own_layer_name(layer).strip().upper())
-    return r
+    return None if r == "column" else r
 
 
 def opening_boxes(page, roles: Sequence[str] = ("door", "glaz"), plain: bool = False
@@ -544,10 +543,10 @@ def corner_mate(tag: Dict[str, Any], i: int, pieces: Sequence[Piece], ppi: float
 # standing in the gap (where the thickness or the hatch changes the line is another wall), and where the walls carry
 # different tags - a wall between two of them is asked, never given either (lib.plan_layer_questions BETWEEN_Q).
 #
-# An opening is read from a layer named for it: NCS (A-DOOR, A-GLAZ, by lib.plan_space_layers.role_of) or plainly
-# (OPENING_LAYER_NAMES, layered set A's "DOORS" and "WINDOW") - a closed vocabulary. The plain names are read HERE
-# only: the jamb and opening joins of join_runs still read role_of alone (moving them moves lengths; not ruled).
-OPENING_LAYER_NAMES = {"DOOR": "door", "DOORS": "door", "WINDOW": "glaz", "WINDOWS": "glaz", "GLAZING": "glaz"}
+# An opening is read from a layer named for it: NCS (A-DOOR, A-GLAZ) or plainly (layered set A's "DOORS" and
+# "WINDOW") - a closed vocabulary, decided once in lib.plan_space_layers.role_of and read by every rule here: the door
+# jambs, the opening joins of join_runs and the openings that pass a type along (ruled 2026-12-23).
+OPENING_LAYER_NAMES = {k: v for k, v in PLAIN_OTHER_ROLES.items() if v in ("door", "glaz")}
 #: openings explain a gap when their boxes together cover this share of the gap along the line, each no longer than
 #: the gap and two wall thicknesses (never a path that spans the sheet) and within one wall thickness of the band
 OPENING_SPAN_SHARE = 0.8

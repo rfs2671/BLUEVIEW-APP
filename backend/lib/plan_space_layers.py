@@ -60,6 +60,16 @@ ANNOTATION = {"IDEN", "TEXT", "DIMS", "DIM", "NOTE", "NOTES", "ANNO", "PATT"}
 # XREF PREFIXES: "<xref>|<layer>" (an attached reference) and "<xref>$0$<layer>" (a bound one) - the layer is the part
 # after the last "|" and the last "$<n>$".
 PLAIN_ROLES = {"WALL": "wall", "WALLS": "wall", "PARTITION": "wall", "PARTITIONS": "wall"}
+#: A LAYER'S ROLE IS DECIDED ONCE (ruled 2026-12-23): a layer whose WHOLE own name is one of these words has that role,
+#: for every reader (role_of, ncs_role_of, lib.plan_walls.opening_role) - layered set A's DOORS, WINDOW and PARTITION
+PLAIN_OTHER_ROLES = {"DOOR": "door", "DOORS": "door", "WINDOW": "glaz", "WINDOWS": "glaz", "GLAZING": "glaz",
+                     "COLUMN": "column", "COLUMNS": "column", "COL": "column", "COLS": "column"}
+
+
+def plain_role(layer_name):
+    """The role of a layer named plainly (the whole own name one word of PLAIN_ROLES / PLAIN_OTHER_ROLES), else None."""
+    u = own_layer_name(layer_name).upper()
+    return PLAIN_ROLES.get(u) or PLAIN_OTHER_ROLES.get(u)
 #: the NCS minors (and status fields) of a wall layer that still draws this floor's walls
 WALL_MINORS = frozenset("""FULL PRHT PART PARTIAL MOVE EXTR EXT EXTERIOR INTR INT INTERIOR CORE SHFT FIRE RATE RATED
     CMU MASN CONC STUD MTL GYP NEW NEWW N EXST EXIST EXISTING E DEMO D""".split())
@@ -76,7 +86,11 @@ def own_layer_name(layer_name) -> str:
 def ncs_role_of(layer_name):
     """'wall' / 'glaz' / 'door' / None for an NCS layer name, as every reading but the wall count has always read it
     (the room outlines, the plan's extent for registration, the structural wall check): the part after the last "|",
-    any minor but annotation. The WALL COUNT reads role_of, the closed vocabulary."""
+    any minor but annotation. The WALL COUNT reads role_of, the closed vocabulary. A plainly named layer has the role
+    its name says, for this reader as for every other (plain_role)."""
+    plain = plain_role(layer_name)
+    if plain:
+        return plain
     short = (layer_name or "").split("|")[-1].strip()
     m = re.fullmatch(r"([A-Za-z])-(WALL|GLAZ|DOOR)((?:-[A-Za-z0-9]+)*)", short,
                      re.I)
@@ -92,7 +106,7 @@ def role_of(layer_name):
     """'wall' / 'glaz' / 'door' / None for a layer name in the closed vocabulary (NCS, or a plain WALL / PARTITION),
     after every xref prefix. A wall layer's every minor is in WALL_MINORS; doors and glazing read as ncs_role_of."""
     short = own_layer_name(layer_name)
-    plain = PLAIN_ROLES.get(short.upper())
+    plain = plain_role(layer_name)
     if plain:
         return plain
     m = re.fullmatch(r"([A-Za-z])-(WALL|GLAZ|DOOR)((?:-[A-Za-z0-9]+)*)", short,

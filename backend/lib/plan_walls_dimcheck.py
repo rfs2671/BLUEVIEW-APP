@@ -171,16 +171,12 @@ def line_for_person(q: Dict[str, Any]) -> str:
             f"opening on that line ({fmt_in(q['uncounted_gap_in'])} between walls holds {held}); check.")
 
 
-#: a layer named for columns (closed: its own name's words), or a dark solid fill: a column's box
-COLUMN_WORDS = frozenset({"COL", "COLS", "COLUMN", "COLUMNS"})
-
-
 def column_boxes(page) -> List[tuple]:
+    """A column's box: a layer whose role is column (lib.plan_space_layers.role_of: decided once), or a dark solid fill."""
     from lib import plan_walls as pw
-    from lib.plan_space_layers import _WORDS
     out = list(pw.solid_boxes(page))
     for d in getattr(page, "drawings", None) or ():
-        if any(w.upper() in COLUMN_WORDS for w in _WORDS.findall(pw.own_layer_name(d.get("layer")))):
+        if pw.role_of(d.get("layer")) == "column":
             out.append(tuple(d["rect"]))
     return out
 

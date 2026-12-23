@@ -115,7 +115,9 @@ class OneWallBrokenByItsOpenings(unittest.TestCase):
                          ["door", "door", "glaz", "glaz", "glaz", "door", "glaz", "door"])
         self.assertEqual([opening_role(n, plain=True) for n in ("DOOR TAGS", "WINDOW-IDEN", "DOORS2", "A-WALL")],
                          [None, None, None, "wall"])
-        self.assertIsNone(opening_role("DOORS"))                            # plain names only where asked for
+        # A LAYER'S ROLE IS DECIDED ONCE (ruled 2026-12-23): DOORS is a door for every rule, not only where asked for -
+        # the old "plain names only where asked for" left set A's doorway headers out of the framing gross
+        self.assertEqual(opening_role("DOORS"), "door")
 
 
 def pier(x0, x1, t=10.0):
