@@ -252,7 +252,8 @@ def _stored(name, number, units=None, space=None):
             "drawing_track_label": None}
     floor = {"arch_p": arch, "a_sheet": f"p{number}", "space": space,
              "units": units if units is not None else {"tags": None, "why": "test: sheet scope"}}
-    res = P.run_openings([floor], lambda _p: _page(name, number), fams)
+    page = _page(name, number)        # here, so a missing drawing SKIPS (the pass itself swallows one floor's failure)
+    res = P.run_openings([floor], lambda _p: page, fams)
     out = {n: [] for n in fams}
     for r in res["rows"]:
         pay = r.get("payload") or {}
