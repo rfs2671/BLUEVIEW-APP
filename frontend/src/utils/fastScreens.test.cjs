@@ -106,6 +106,19 @@ const when = () => 'on Dec 18';
     ok(/if \(bannerWords\(d\)\) keepLast\(key/.test(code('src/components/PlanQuestionsBanner.jsx')), 'the questions box stands in its place from the start, and goes when there is nothing to ask');
   });
 
+  await section('no screen sends a signed-in person away before the router is up', async () => {
+    const O = loadEsm('src/utils/openFromStored.js', {});
+    const yes = ['/', '/projects', '/projects/', '/project/a1', '/projects/a1/files', '/projects/a1/plan-tools', '/projects/a1/plan-questions', '/logbooks'];
+    const no = ['/login', '/register', '/demo', '/onboarding', '/site', '/site/logbooks', '/admin/users', '/admin/site-devices', '/project/a1/report-settings', '/projects/a1/reports', '/logbooks/review', '/checkin', '', null, '/something/new'];
+    ok(yes.every(O.inFirstDrawing) && !no.some(O.inFirstDrawing), 'a closed list: an address nobody thought of waits');
+    ok(/!inFirstDrawing\(window\.location\.pathname\)\) return null/.test(code('src/context/AuthContext.js')), 'and the account at the start asks it');
+    for (const f of ['app/index.jsx', 'app/projects/index.jsx', 'app/project/[id].jsx', 'app/projects/[id]/files.jsx', 'app/projects/[id]/plan-tools.jsx', 'app/projects/[id]/plan-questions.jsx', 'app/logbooks/index.jsx']) {
+      const effects = [...code(f).matchAll(/useEffect\(\(\) => \{([\s\S]*?)\n  \}, \[/g)].map((m) => m[1]).filter((b) => /router\.(replace|push|navigate)\(|<Redirect/.test(b));
+      const bad = effects.filter((b) => [...b.matchAll(/router\.\w+\(\s*([^)]*)\)/g)].some((m) => !(m[1] === "'/login'" && /!isAuthenticated|isAuthenticated === false/.test(b)) && !/if \(!layoutReady\) return;/.test(b)));
+      ok(!bad.length && !/<Redirect/.test(code(f)), `${f}: only a signed-out person is sent away at the start`);
+    }
+  });
+
   await section('the questions are fetched ahead', async () => {
     const calls = [];
     const wait = { spot: deferred(), deck: deferred(), walls: deferred() };

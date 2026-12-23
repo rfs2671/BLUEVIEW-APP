@@ -4,7 +4,7 @@ import {
   registerAuthRejectedHandler, expireSession,
 } from '../utils/api';
 import { isTokenExpired, isSiteDeviceToken } from '../utils/sessionSurvival';
-import { mayOpenFromStored, sameAccount } from '../utils/openFromStored';
+import { mayOpenFromStored, sameAccount, inFirstDrawing } from '../utils/openFromStored';
 import { readNow, readNowJson } from '../utils/readNow';
 import { setSentryUser, clearSentryUser } from '../lib/sentryLazy';
 import { drainAccountQueues, drainAndClearAccountQueues } from '../utils/logoutQueues';
@@ -14,6 +14,7 @@ const AuthContext = createContext(null);
 
 // The stored account, when it may be used from the first drawing on (openFromStored has the rule), else null.
 const accountAtStart = () => {
+  if (typeof window === 'undefined' || !window.location || !inFirstDrawing(window.location.pathname)) return null;
   const token = readNow('blueview_token');
   const stored = readNowJson('blueview_user');
   if (!token || token.split('.').length !== 3 || isTokenExpired(token) || isSiteDeviceToken(token)) return null;

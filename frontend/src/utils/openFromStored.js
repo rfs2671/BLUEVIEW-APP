@@ -24,6 +24,18 @@ export function mayOpenFromStored(user) {
   return true;
 }
 
+// THE SCREENS THAT MAY HAVE THE ACCOUNT IN THEIR VERY FIRST DRAWING. A screen that sends a signed-in person somewhere
+// else (sign in, register, the gate tablet's, the office ones) would do so before the router is up, and that crashes the
+// app. So this is a closed list of screens that stay where they are; every other address gets the stored account a
+// moment later, once the router is there. fastScreens.test.cjs reads these screens' own code to keep it true.
+const FIRST_DRAWING = [
+  /^\/$/, /^\/projects$/, /^\/project\/[^/]+$/, /^\/projects\/[^/]+\/(files|plan-tools|plan-questions)$/, /^\/logbooks$/,
+];
+export const inFirstDrawing = (path) => {
+  const p = String(path || '').replace(/(.)\/+$/, '$1');
+  return FIRST_DRAWING.some((r) => r.test(p));
+};
+
 // The same person with the same rights: the screens already on show keep the object they have and load nothing twice.
 export function sameAccount(a, b) {
   if (!a || !b) return false;
