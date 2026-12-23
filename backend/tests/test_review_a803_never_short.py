@@ -245,3 +245,11 @@ def test_a_legend_sample_drawn_smaller_with_a_leader_is_still_read():
     mid = [(200.0, 190.0), (190.0, 200.0), (200.0, 210.0), (210.0, 200.0)]
     plan = op._outline_of({"layer": "x", "items": [("l", mid[i], mid[(i + 1) % 4]) for i in range(4)], "rect": (190, 190, 210, 210)})
     assert la.another_kind(plan, [t]) == "WALL"
+
+
+@pytest.mark.parametrize("kind", T.KINDS)
+def test_a_printed_mark_alone_with_nothing_round_it_is_asked(kind):
+    """no words on its line, no table, no outline, no door: nothing proves it is not a tag"""
+    ws, dr, _at = T.real(kind)
+    counted, open_, excused, _res = T.run([(ws + [word("D3", T.X - 4, T.Y - 2.5, T.X + 4, T.Y + 2.5)], dr)])
+    assert not excused["A-100"] and open_["A-100"] == {"D3"} and counted["A-100"]["D3"] == 4
