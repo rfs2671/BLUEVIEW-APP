@@ -42,5 +42,5 @@ const styles = StyleSheet.create({
   box: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md },
   text: { fontSize: 16, lineHeight: 23, fontWeight: '700' },
   line: { marginBottom: spacing.xs },
-  list: { fontSize: 15, lineHeight: 22, marginBottom: spacing.xs },
+  list: { fontSize: 16, lineHeight: 23, marginBottom: spacing.xs },
 });
