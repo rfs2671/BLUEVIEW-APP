@@ -55958,9 +55958,11 @@ async def _dm_history_allowed(rows: list, dm_chat: str) -> list:
     digits = wa_dm.phone_digits(dm_chat)
     mine = await _active_optins_for_phone(digits)
     numbers = sorted({digits, *[r.get("phone") for r in mine if r.get("phone")]})
-    ever = await db[WA_OPTINS].find(
-        {"$or": [{"phone": {"$in": numbers}},
-                 {"chat_digits": {"$in": numbers}}]}).to_list(50)
+    ever = []
+    for number in numbers:
+        if number:
+            ever += await db[WA_OPTINS].find(
+                {"$or": [{"phone": number}, {"chat_digits": number}]}).to_list(50)
     since = None
     if any(r.get("user_id") and str(r["user_id"]) not in users
            and r.get("opted_in_at") for r in ever):
@@ -84157,10 +84159,10 @@ async def _group_job_clause(project_id: Any, gids: List[str]) -> dict:
                for x in [r.get("project_id"), *(r.get("past_project_ids") or [])] if x):
             continue
         never_moved.append(gid)
-    return {"$and": [{"$or": [
+    return {"$or": [
         {"project_id": pid},
         {"group_id": {"$in": never_moved}, "project_id": {"$in": [None, ""]}},
-    ]}]}
+    ]}
 
 
 @api_router.post("/whatsapp/group-link/initiate", dependencies=[Depends(require_approved)])
@@ -84737,7 +84739,11 @@ async def whatsapp_pending_groups(current_user=Depends(get_current_user)):
     ).sort("first_seen", -1).to_list(200)
     await _ensure_group_names(rows, coll=PENDING_GROUPS, key="group_id")
 
-    projects = await _linkable_projects(company_id, current_user)
+    projects = _jobs_the_caller_may_open(await db.projects.find(
+        {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
+        {"name": 1, "address": 1, "location": 1, "nickname": 1,
+         "nyc_bin": 1, "bbl": 1, "company_id": 1},
+    ).to_list(500), current_user)
 
     out = []
     for r in rows:
@@ -84767,13 +84773,9 @@ async def whatsapp_pending_groups(current_user=Depends(get_current_user)):
     }
 
 
-async def _linkable_projects(company_id: str, current_user: dict) -> list:
-    """The company's jobs this person may open, as the link screens offer them."""
-    rows = await db.projects.find(
-        {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
-        {"name": 1, "address": 1, "location": 1, "nickname": 1,
-         "nyc_bin": 1, "bbl": 1, "company_id": 1},
-    ).to_list(500)
+def _jobs_the_caller_may_open(rows: list, current_user: dict) -> list:
+    """These project rows, only the ones this person may open, as the link
+    screens offer them."""
     out = []
     for p in rows:
         pid = str(p.pop("_id"))
@@ -85070,7 +85072,11 @@ async def whatsapp_pending_group_by_token(
     if not row:
         raise HTTPException(status_code=404, detail="Link expired or invalid")
 
-    projects = await _linkable_projects(company_id, current_user)
+    projects = _jobs_the_caller_may_open(await db.projects.find(
+        {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
+        {"name": 1, "address": 1, "location": 1, "nickname": 1,
+         "nyc_bin": 1, "bbl": 1, "company_id": 1},
+    ).to_list(500), current_user)
     suggestion = suggest_project_for_group(projects, row.get("group_name"))
     return {
         "pending": [{

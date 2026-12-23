@@ -373,6 +373,36 @@ class LinkingTakesTheJobsAccess(_Base):
             self.assertEqual((st, body["status"]), (200, "linked"), body)
         self.assertEqual(self.linked(), {(G1, A1), (G2, A2)})
 
+    async def test_everyone_with_the_job_links_and_reads_its_groups(self):
+        full = str(ObjectId())
+        self.db.users.docs.append({
+            "_id": ObjectId(full), "company_id": CA, "role": "pm", "pm_access": "full",
+            "name": "Full Manager", "email": "full@example.invalid",
+            "account_status": "approved", "assigned_projects": [], "phone": "15550100099"})
+        people = ((ADMIN, "admin"), (PM, "pm"), (full, "pm"), (CP, "cp"),
+                  (SUPER, "superintendent"))
+        for n, (uid, role) in enumerate(people):
+            gid = "12036300000000001%d@g.us" % n
+            code = await self.code_for(A1, uid, role)
+            await self.say(gid, f"our code is {code}")
+            st, body = await self.confirm(code, A1, uid, role)
+            self.assertEqual((st, body["status"]), (200, "linked"), (role, body))
+            st, body = await self.web("GET", f"/api/whatsapp/groups/{A1}", uid, role)
+            self.assertEqual(st, 200, (role, body))
+            self.assertIn(gid, [g["wa_group_id"] for g in body])
+
+    async def test_admin_and_assigned_cp_link_a_waiting_group(self):
+        for gid, uid, role in ((G1, ADMIN, "admin"), (G2, CP, "cp")):
+            self.db.whatsapp_pending_groups.docs.append({
+                "_id": ObjectId(), "group_id": gid, "company_id": CA,
+                "status": "pending", "group_name": "Site chat"})
+            st, body = await self.web("GET", "/api/whatsapp/pending-groups", uid, role)
+            self.assertIn(A1, [p["id"] for p in body["projects"]], (role, st, body))
+            st, body = await self.web("POST", f"/api/whatsapp/pending-groups/{gid}/link",
+                                      uid, role, json={"project_id": A1})
+            self.assertEqual(st, 200, (role, body))
+        self.assertEqual(self.linked(), {(G1, A1), (G2, A1)})
+
 
 class LinkCodes(_Base):
 

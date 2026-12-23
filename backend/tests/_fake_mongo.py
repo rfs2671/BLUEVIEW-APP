@@ -34,11 +34,13 @@ def _cmp(val, cond):
     if isinstance(cond, dict) and any(str(k).startswith("$") for k in cond):
         for op, arg in cond.items():
             if op == "$in":
-                vals = val if isinstance(val, list) else [val]
+                # As Mongo: a missing field is null to $in and $nin.
+                vals = val if isinstance(val, list) else [None if val is _MISSING else val]
                 if not any(v in arg for v in vals):
                     return False
             elif op == "$nin":
-                vals = val if isinstance(val, list) else [val]
+                # As Mongo: a missing field is null to $in and $nin.
+                vals = val if isinstance(val, list) else [None if val is _MISSING else val]
                 if any(v in arg for v in vals):
                     return False
             elif op == "$ne":
