@@ -587,6 +587,9 @@ def _picture_rows(name: str, f: dict) -> List[dict]:
         item(PICTURE_READS, mark, f"{mark} was read from a picture of the schedule.{check}")
     for mark, (theirs, own) in sorted((f.get("differs") or {}).items()):
         item(PICTURE_READS, mark, f"{reads}{theirs}. The schedule's own text reads {own}.{check}")
+    if f.get("other_table_lists"):
+        item(PICTURE_ALSO, name, f"Another table under this heading also lists {', '.join(f['other_table_lists'])}, "
+                                 f"which the table read does not.{check}")
     if f.get("also_listed"):
         item(PICTURE_ALSO, name, f"The picture of the schedule also lists {', '.join(f['also_listed'])}, which its "
                                  f"own text does not.{check}")

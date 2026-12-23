@@ -205,6 +205,11 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
             best[name] = s
     out: Dict[str, Dict[str, Any]] = {}
     for name, s in sorted(best.items()):
+        if psa.is_hardware(name):               # named as not read, never a door family
+            out[name] = {"tags": [], "corroborations": {}, "tier": s.get("tier"), "kind": "hardware",
+                         "sheet": s.get("sheet_number") or s.get("sheet"), "qty": {}, "numeric": [], "proof": False,
+                         "form": None, "why_not": "it lists hardware, not doors"}
+            continue
         tags, _corr = psym.closed_set_from_schedule(s.get("columns") or [], s.get("rows") or [])
         if not tags:
             tags = panel_tags(s.get("columns") or [], s.get("rows") or [])
@@ -220,15 +225,16 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
         out[name].update(psa.sizes(name, s))       # each mark's width, and the marks whose size is not read
+        grilles = dict(out[name].get("types") or {})
         for key, put in (("units", "units"), ("types", "types"), ("size_not_read", "no_size")):
             if s.get(key):                          # a captioned panel: its unit size and its type
-                out[name][put] = dict(s[key])
+                out[name][put] = {**(grilles if put == "types" else {}), **s[key]}
         unproven = not schedule_proven(s.get("tier"))
         partly = [t for t in s.get("picture_marks") or [] if t in tags]
-        for key in ("widths", "no_size", "units", "types", "sizes"):     # no size is taken off a picture
+        for key in ("widths", "no_size", "no_unit", "sizes_not_read", "two_rows", "units", "types", "sizes"):
             if unproven:
                 out[name].pop(key, None)
-            elif partly and key in out[name]:
+            elif partly and isinstance(out[name].get(key), dict):
                 out[name][key] = {t: v for t, v in out[name][key].items() if t not in partly}
         if unproven:
             out[name].update(picture=True, qty={})
@@ -273,8 +279,14 @@ def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
             if cls != "window":
                 item("schedule_unit_type", t, f"grille: the schedule's TYPE reads {said}" if cls == "grille"
                      else f"Schedule type: {said}")
+        for t, rows in sorted((f.get("two_rows") or {}).items()):
+            item("schedule_two_rows", t, f"{t}: two rows under this heading disagree: {rows}. Its size is not given")
+        if f.get("sizes_not_read"):
+            item("schedule_sizes_not_read", name, f"{name}: its sizes were not read: {f['sizes_not_read']}")
         for t, cell in sorted((f.get("no_size") or {}).items()):
             says = f'its schedule cell reads "{cell}"' if cell else "its schedule row states none"
+            if t in (f.get("no_unit") or ()):
+                says += " (unit not stated)"
             item("schedule_size_not_read", t, f"{t}: size not read, {says}; see the {name}{at}")
     return out
 

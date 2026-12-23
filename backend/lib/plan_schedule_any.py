@@ -162,6 +162,36 @@ def inches(text: Any) -> Optional[float]:
     return v or None
 
 
+#: a cell that says "as the row above"
+_DITTO = re.compile(r"""^\s*(?:"|''|\u201d|\u3003|do\.?|ditto|same)\s*$""", re.I)
+_BARE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
+_BARE_UNIT = re.compile(r"(?i)^\s*(\d+(?:\.\d+)?)\s*(mm|in)\s*$")
+_UNIT_HEAD = re.compile(r"(?i)\(\s*(mm|in|inches)\.?\s*\)")
+
+
+def unit_of(header: str) -> Optional[str]:
+    """"mm" or "in" where the column heading says which; else None."""
+    m = _UNIT_HEAD.search(header or "")
+    return None if not m else ("mm" if m.group(1).lower() == "mm" else "in")
+
+
+def length(cell: Any, header: str = "") -> Optional[float]:
+    """Inches: a printed length, or a bare number whose unit the heading (or the cell) says."""
+    got = inches(cell)
+    if got:
+        return got
+    s = _clean(cell)
+    m = _BARE_UNIT.match(s)
+    if m:
+        value, unit = float(m.group(1)), m.group(2).lower()
+    else:
+        m, unit = _BARE.match(s), unit_of(header)
+        if not (m and unit):
+            return None
+        value = float(m.group(1))
+    return (round(value / 25.4, 4) if unit == "mm" else value) or None
+
+
 def size_of(cell: Any, header: str = "") -> Tuple[Optional[float], Optional[float]]:
     """(width, height) of a size cell. Width x height unless the heading says height first. A side the cell does
     not print ("VARIES X 8'-0\"") stays None."""
@@ -173,7 +203,7 @@ def size_of(cell: Any, header: str = "") -> Tuple[Optional[float], Optional[floa
         parts = re.split(r"\s[xX\u00d7]\s", s)
         if len(parts) != 2:
             return None, None
-        w, h = inches(parts[0]), inches(re.sub(r"\s*@.*$", "", parts[1]))
+        w, h = length(parts[0], header), length(re.sub(r"\s*@.*$", "", parts[1]), header)
     if re.search(r"(?i)\bh\w*\s*[x\u00d7]\s*w", header or ""):
         w, h = h, w
     return w, h
@@ -186,11 +216,12 @@ def _value(cell: Any) -> Optional[str]:
 
 def _roles(headers: Sequence[str]) -> Dict[str, Optional[int]]:
     def first(pattern: str) -> Optional[int]:
-        return next((i for i, h in enumerate(headers) if re.match(pattern, h, re.I)), None)
+        return next((i for i, h in enumerate(headers) if re.match(pattern, _UNIT_HEAD.sub("", h).strip(), re.I)), None)
     return {"size": first(r"^(?:(?:overall|unit|door|window|opening|nominal)\s+)?size\b"),
             "width": first(r"^(?:(?:door|window|opening)\s+)?(?:width|w)\.?$"),
             "height": first(r"^(?:(?:door|window|opening)\s+)?(?:height|hgt|ht|h)\.?$"),
             "type": first(r"^(?:(?:door|window)\s+)?(?:type|description|style|operation)$"),
+            "qty": first(r"^(?:qty|quantity)\.?$"),
             "rating": first(r"^(?:(?:fire|f\.?)\s*)?(?:rating|rated|f\.?r\.?r?)\.?(?:\s*\(.*\))?$|^label$")}
 
 
@@ -221,11 +252,19 @@ def _entry(mark: str, note: str, name: str, sub: Optional[str], header: str, cel
     size_text = _value(cells.get("size"))
     if size_text:
         w, h = size_of(size_text, cells.get("size_head") or "")
+    said = {}
+    for side, head in (("width", "width_head"), ("height", "height_head")):
+        cell, unit = _value(cells.get(side)), unit_of(cells.get(head) or "")
+        said[side] = f"{cell} {unit}" if cell and unit and _BARE.match(cell) else cell
     if w is None:
-        w = inches(cells.get("width"))
+        w = length(said["width"])
     if h is None:
-        h = inches(cells.get("height"))
+        h = length(said["height"])
+    shown = size_text or " x ".join(x for x in (_value(cells.get("width")), _value(cells.get("height"))) if x)
+    bare = any(_BARE.match(x.strip()) for x in re.split(r"\s[xX\u00d7]\s", shown or ""))
     return {"mark": mark, "note": note or None, "kind": _kind_for(name, sub, header, mark, words),
+            "width_said": said["width"], "height_said": said["height"], "said": shown,
+            "no_unit": bool(bare and not (w and h)), "qty": _value(cells.get("qty")),
             "width_in": w, "height_in": h, "size_text": size_text, "type": _value(cells.get("type")),
             "rating": _value(cells.get("rating")), "words": words}
 
@@ -236,11 +275,17 @@ def _read_down(name: str, headers: List[str], rows: Sequence[Sequence[Any]], can
     at = _roles(headers)
     out = []
     subs = {n: s for n, _c, s in _body(headers, rows)}
+    above: Dict[str, Any] = {}
     for mark, note, n in zip(cand["marks"], cand["notes"], cand["rows"]):
         row = [_clean(c) for c in rows[n]]
         cells = {k: (row[i] if i is not None and i < len(row) and i != cand["column"] else None)
                  for k, i in at.items()}
-        cells["size_head"] = headers[at["size"]] if at["size"] is not None else ""
+        for k, v in list(cells.items()):            # a ditto takes the value above
+            if v and _DITTO.match(v):
+                cells[k] = above.get(k) or v         # nothing above: shown as written
+        above = dict(cells)
+        for k in ("size", "width", "height"):
+            cells[f"{k}_head"] = headers[at[k]] if at[k] is not None else ""
         words = " ".join(c for i, c in enumerate(row) if i != cand["column"])
         out.append(_entry(mark, note, name, subs.get(n), cand["header"], cells, words))
     return out
@@ -271,9 +316,15 @@ def _read_across(name: str, rows: Sequence[Sequence[Any]]) -> Tuple[List[Dict[st
             for key, at in _roles([label.rstrip(":")]).items():
                 if at == 0 and key not in attrs:
                     attrs[key], heads[key] = r, label
+        above: Dict[str, Any] = {}
         for j, (mark, note) in codes:
             cells = {key: (r[j] if j < len(r) else None) for key, r in attrs.items()}
-            cells["size_head"] = heads.get("size", "")
+            for key, v in list(cells.items()):
+                if v and _DITTO.match(v):
+                    cells[key] = above.get(key) or v
+            above = dict(cells)
+            for key in ("size", "width", "height"):
+                cells[f"{key}_head"] = heads.get(key, "")
             words = " ".join(r[j] for r in grid[i + 1:end] if j < len(r))
             out.append(_entry(mark, note, name, None, "", cells, words))
     if len({e["mark"] for e in out}) != len(out):
@@ -337,6 +388,15 @@ def picture_copies(out: Dict[str, Any], winner: Dict[str, Any], others: Sequence
     own text)) and the marks only the picture lists (`also_listed`)."""
     from lib.plan_records import schedule_proven
     mine = row_figures(winner.get("columns"), winner.get("rows"), out.get("tags") or [])
+    printed = {m: v["qty"] for m, v in mine.items() if v.get("qty")}
+    if printed and schedule_proven(winner.get("tier")):
+        out["printed_qty"] = printed
+    # another table under the same heading that was not joined to the one read: its own marks are named
+    same_kind = [s for s in others if s is not winner
+                 and schedule_proven(s.get("tier")) == schedule_proven(winner.get("tier"))]
+    more = {m for s in same_kind for m in marks_of(s)} - set(out.get("tags") or [])
+    if more and out.get("tags"):
+        out["other_table_lists"] = sorted(more)
     if not schedule_proven(winner.get("tier")):
         if mine:
             out["reads"] = {m: figures_text(v) for m, v in mine.items()}
@@ -362,15 +422,28 @@ def sizes(name: str, s: Dict[str, Any]) -> Dict[str, Any]:
     """{"widths": {mark: inches}, "no_size": {mark: what the cell says}} for one schedule. A mark is in `no_size`
     when its width or height is not read and the same schedule does state sizes for others (a table with no size
     column at all says nothing about any one mark)."""
-    entries = read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]
-    widths = {e["mark"]: e["width_in"] for e in entries if e.get("width_in")}
-    missing = {e["mark"]: e.get("size_text") or "" for e in entries
-               if not (e.get("width_in") and e.get("height_in"))}
+    got = read_entries(name, s.get("columns") or [], s.get("rows") or [])
+    entries, two = got["entries"], dict(s.get("two_rows") or {})
+    at = _roles([_head(c) for c in s.get("columns") or []])
+    across = got["layout"] == "across" and any(e.get("said") for e in entries)
+    sized = across or any(at[k] is not None for k in ("size", "width", "height"))
+    widths = {e["mark"]: e["width_in"] for e in entries if e.get("width_in") and e["mark"] not in two}
+    missing = [e for e in entries if not (e.get("width_in") and e.get("height_in")) and e["mark"] not in two]
     out: Dict[str, Any] = {}
     if widths:
         out["widths"] = widths
-    if missing and len(missing) < len(entries):
-        out["no_size"] = missing
+    if missing and sized:
+        out["no_size"] = {e["mark"]: e.get("said") or "" for e in missing}
+        if any(e.get("no_unit") for e in missing):
+            out["no_unit"] = sorted(e["mark"] for e in missing if e.get("no_unit"))
+    if sized and not entries and got["why_not"]:
+        out["sizes_not_read"] = got["why_not"]
+    grilles = {e["mark"]: e["type"] for e in entries
+               if e["kind"] == "window" and e.get("type") and type_class(e["type"]) == "grille"}
+    if grilles:
+        out["types"] = grilles
+    if two:
+        out["two_rows"] = two
     return out
 
 
@@ -391,9 +464,13 @@ def _refusal(s: Dict[str, Any], name: str, why: str) -> Dict[str, Any]:
 
 
 def _normal(s: Dict[str, Any], name: str, entries: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    cols = [{"header": h, "role": "text"} for h in ("TAG NO", "SIZE", "DESCRIPTION", "FIRE RATING")]
+    kept = [(h, k, r) for h, k, r in (("WIDTH", "width_said", "text"), ("HEIGHT", "height_said", "text"),
+                                      ("QTY", "qty", "quantity")) if any(e.get(k) for e in entries)]
+    cols = [{"header": h, "role": "text"} for h in ("TAG NO", "SIZE", "DESCRIPTION", "FIRE RATING")] + \
+        [{"header": h, "role": r} for h, _k, r in kept]
     return dict(s, name=name, columns=cols,
-                rows=[[e["mark"], e["size_text"] or "", e["type"] or "", e["rating"] or ""] for e in entries])
+                rows=[[e["mark"], e["size_text"] or "", e["type"] or "", e["rating"] or ""]
+                      + [e.get(k) or "" for _h, k, _r in kept] for e in entries])
 
 
 def _split(s: Dict[str, Any], name: str) -> List[Dict[str, Any]]:
@@ -437,6 +514,18 @@ def _partial_column_cleared(s: Dict[str, Any]) -> Dict[str, Any]:
     return dict(s, columns=[dict(c, role="text") if i == at else c for i, c in enumerate(cols)])
 
 
+#: a hardware schedule lists hinges and locksets under a door heading: not doors
+_HARDWARE = re.compile(r"(?i)\bhardware\b")
+
+
+def is_hardware(name: str) -> bool:
+    return bool(_HARDWARE.search(name or ""))
+
+
+#: "DOOR SCHEDULE (CONT.)" is the DOOR SCHEDULE: one schedule carried onto another sheet
+_CONTINUED = re.compile(r"(?i)\s*[(\[,\u2013\u2014-]*\s*\bCONT(?:INUED|INUATION|['\u2019]?D)?\b\.?\s*[)\]]?\s*:?\s*$")
+
+
 def expand_schedules(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The schedule records, normalised for lib.plan_openings.families(). A record that needs none of this comes
     back as the SAME object.
@@ -449,8 +538,11 @@ def expand_schedules(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]
     out: List[Dict[str, Any]] = []
     for s in schedules or []:
         name = _clean(s.get("name")).upper()
+        whole = _CONTINUED.sub("", name)
+        if whole != name and kind_of(whole) and _SCHEDULE_WORD.search(whole):
+            name, s = whole, dict(s, name=whole)
         if not name or not kind_of(name) or not _SCHEDULE_WORD.search(name) or s.get("form") \
-                or psm.may_infer(name, s.get("tier")):
+                or _HARDWARE.search(name) or psm.may_infer(name, s.get("tier")):
             out.append(s)
         elif len(kind_of(name)) == 2:
             out.extend(_split(s, name))
@@ -459,7 +551,7 @@ def expand_schedules(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]
     groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for s in out:
         name = _clean(s.get("name")).upper()
-        if kind_of(name) and not s.get("form") and not psm.may_infer(name, s.get("tier")):
+        if kind_of(name) and not s.get("form") and not _HARDWARE.search(name) and not psm.may_infer(name, s.get("tier")):
             groups.setdefault((name, str(s.get("tier"))), []).append(s)
     for (name, _tier), recs in groups.items():
         if len(recs) < 2:
@@ -467,20 +559,24 @@ def expand_schedules(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]
         reads = [read_entries(name, r.get("columns") or [], r.get("rows") or []) for r in recs]
         if not all(g["entries"] for g in reads):
             continue                      # one reading of the schedule cannot be read: families() decides as before
+        tables = [{e["mark"]: e for e in g["entries"]} for g in reads]
+        if all(t == tables[0] for t in tables[1:]):
+            continue                      # the same table read twice: equal marks and equal cells
         seen: Dict[str, Dict[str, Any]] = {}
-        clash: List[str] = []
-        for g in reads:
-            for e in g["entries"]:
-                if e["mark"] in seen and seen[e["mark"]] != e:
-                    clash.append(e["mark"])
-                seen.setdefault(e["mark"], e)
-        if len(seen) == len(reads[0]["entries"]):
-            continue                      # the same table read twice
-        if clash:
-            joined = _refusal(recs[0], name, f"two tables under this heading both list {', '.join(clash)} "
-                                             f"with different rows")
-        else:
-            joined = _normal(recs[0], name, list(seen.values()))
+        two: Dict[str, str] = {}
+        for r, table in zip(recs, tables):
+            for mark, e in table.items():
+                if mark not in seen:
+                    seen[mark] = dict(e, on=r.get("sheet_number"))
+                elif any(seen[mark].get(k) != e.get(k) for k in ("width_in", "height_in", "said", "type", "qty")):
+                    rows = [f"{x.get('said') or 'no size'}{', QTY ' + x['qty'] if x.get('qty') else ''} on sheet {w}" for x, w in
+                            ((seen[mark], seen[mark].get("on")), (e, r.get("sheet_number")))]
+                    two.setdefault(mark, "; ".join(rows))
+        for mark in two:                  # which row is the door's is not said: no size and no QTY of either
+            seen[mark] = dict(seen[mark], size_text="", width_said="", height_said="", qty="")
+        joined = _normal(recs[0], name, list(seen.values()))
+        if two:
+            joined["two_rows"] = two
         first = True
         for i, s in enumerate(out):
             if any(s is r for r in recs):

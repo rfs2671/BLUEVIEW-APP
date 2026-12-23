@@ -74049,10 +74049,14 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
             best[nm] = s
     obest: Dict[str, dict] = {}
     if owant:
-        for r in await db[PLAN_RECORDS].find(
-                {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids},
-                 "sheet_number": {"$regex": "^A"}},
-                {"tier": 1, "payload.name": 1, "payload.columns": 1, "payload.rows": 1}).to_list(500):
+        orows = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids},
+             "sheet_number": {"$regex": "^A"}},
+            {"tier": 1, "payload.name": 1, "payload.columns": 1, "payload.rows": 1}).to_list(500)
+        from lib import plan_schedule_any as _psa
+        # the families' own records (a combined heading is split), so a family finds its QTY by its name
+        for r in [{"tier": x.get("tier"), "payload": x} for x in _psa.expand_schedules(
+                [dict(o.get("payload") or {}, tier=o.get("tier")) for o in orows])]:
             nm = str((r.get("payload") or {}).get("name") or "").strip().upper()
             if nm in owant and (nm not in obest or _rank(r) < _rank(obest[nm])):
                 obest[nm] = r

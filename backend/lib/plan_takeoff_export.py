@@ -681,7 +681,7 @@ def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
     for h in records:
         if h.get("record_type") == "set_health" and h.get("kind") in (
                 "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type", "schedule_plan_width_disagrees",
-                "schedule_picture_reads"):
+                "schedule_picture_reads", "schedule_two_rows"):
             key = (str(h.get("family")), S._type_name(str(h.get("subject"))))
             if h["kind"] == "schedule_unit_type" and str(h.get("detail")).startswith("grille"):
                 grilles.add(key)
