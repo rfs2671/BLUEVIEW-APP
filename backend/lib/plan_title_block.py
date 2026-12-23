@@ -402,6 +402,10 @@ def captions(page, strip=None) -> List[str]:
 
 # ── the drawing list ─────────────────────────────────────────────────────
 
+#: a title-block field with its value ("DRAWN: ED"), which sits beside a sheet number as a drawing list's row does
+_FIELD = re.compile(r"^\s*(?:DRAWN|DRN|CHECKED|CHK|APPROVED|DESIGNED|DATE|SCALE|JOB|PROJECT|PROJ|DWG|SHEET|REV|SEAL)\b[^:]{0,12}:", re.I)
+
+
 def drawing_list(page) -> Dict[str, str]:
     """sheet id -> title, from a page that prints at least five id rows."""
     rows: Dict[str, str] = {}
@@ -419,7 +423,7 @@ def drawing_list(page) -> Dict[str, str]:
                             and 0 <= o["u0"] - ln["u1"] <= 0.3 * page["w"]), key=lambda o: o["u0"])
             right = [o for o in right if not _DATE.match(o["text"])]
             rest = right[0]["text"].strip(" :-") if right else ""
-        if rest and _value_like(rest) and not _is_label(rest):
+        if rest and _value_like(rest) and not _is_label(rest) and not _FIELD.match(rest):
             rows.setdefault(sid, rest)
     return rows if len(rows) >= 5 else {}
 
@@ -471,16 +475,50 @@ def agree(a: str, b: str) -> bool:
     return wa <= wb or wb <= wa or len(wa & wb) / len(wa | wb) >= 0.4
 
 
+#: a caption that points at a drawing or names a piece of one: never the sheet's title, and it confirms nothing
+_NOT_THE_SHEETS_NAME = re.compile(r"\bKEY\s*PLAN\b|\bENLARGED\b|\bSEE\b|\bREFER\b|\bSIM(?:ILAR)?\b", re.I)
+
+#: what makes two plans of one floor different drawings
+_KINDS = (("demolition", r"\bDEMO(?:LITION)?\b"), ("reflected ceiling", r"\bREFLECTED\b|\bCEILING\b|\bRCP\b"),
+          ("egress", r"\bEGRESS\b|\bOCCUPANCY\b"), ("enlarged", r"\bENLARGED\b"), ("partial", r"\bPARTIAL\b"),
+          ("existing", r"\bEXISTING\b|\bEXIST\b"), ("partition", r"\bPARTITIONS?\b"), ("construction", r"\bCONSTRUCTION\b"),
+          ("power", r"\bPOWER\b"), ("lighting", r"\bLIGHTING\b"), ("framing", r"\bFRAMING\b"),
+          ("foundation", r"\bFOUNDATION\b"), ("furniture", r"\bFURNITURE\b"), ("finish", r"\bFINISH(?:ES)?\b"))
+
+
+def meaning(title: str) -> Dict[str, Any]:
+    """What a title says its sheet is: which floors, which building, which part, which kind of plan."""
+    t = str(title or "").upper()
+    part = frozenset(re.findall(r"\b(?:PART|AREA|SECTOR|WING|ZONE)\s+([A-Z0-9]{1,2})\b", t)
+                     + (re.findall(r"\b(EAST|WEST|NORTH|SOUTH)\b", t) if "PARTIAL" in t or "PART " in t else []))
+    return {"floors": frozenset(_floors(title)) | frozenset(_levels(title)),
+            "building": frozenset(re.findall(r"\b(?:BUILDING|BLDG\.?|TOWER)\s+([A-Z0-9]{1,2})\b", t)),
+            "part": part, "kinds": frozenset(name for name, rx in _KINDS if re.search(rx, t))}
+
+
+def differ(a: str, b: str) -> bool:
+    """Two titles that cannot be one sheet's name: another kind of plan, or each names a floor, building or part and not the same."""
+    x, y = meaning(a), meaning(b)
+    return x["kinds"] != y["kinds"] or any(x[k] and y[k] and x[k] != y[k] for k in ("floors", "building", "part"))
+
+
+def _confirms(a: str, b: str) -> bool:
+    """`b` is a second reading of the floor `a` names, not merely no contradiction of it."""
+    return not differ(a, b) and meaning(a)["floors"] == meaning(b)["floors"] and agree(a, b)
+
+
 def settle(sources: Dict[str, Any]) -> Dict[str, Any]:
     """{"status", "title", "sources"} from any of title_block / drawing_list /
     model (a str each) and caption (a list: the drawings on the sheet).
 
-    A caption names a drawing, not the sheet: it can confirm the sheet's title,
-    it contradicts it only by naming other floors, and it stands for the sheet
-    only when the sheet has one caption and nothing else names it."""
+    SETTLED needs a second source that says the same floors; SINGLE is one
+    source's word. A caption names a drawing, not the sheet: it can confirm the
+    sheet's title, it contradicts it only by naming other floors, and it stands
+    for the sheet only when the sheet has one caption and nothing else names
+    it. A key plan, an enlarged piece or a "see sheet" note is no caption."""
     named = {k: str(sources[k]).strip() for k in ("model", "title_block", "drawing_list")
              if str(sources.get(k) or "").strip()}
-    caps = [c for c in sources.get("caption") or [] if c]
+    caps = [c for c in sources.get("caption") or [] if c and not _NOT_THE_SHEETS_NAME.search(c)]
     kept = dict(named)
     if caps:
         kept["caption"] = caps
@@ -488,25 +526,23 @@ def settle(sources: Dict[str, Any]) -> Dict[str, Any]:
     keys = list(named)
     for i, a in enumerate(keys):
         for b in keys[i + 1:]:
-            if not agree(named[a], named[b]):
+            if differ(named[a], named[b]) or not agree(named[a], named[b]):
                 return dict(res, status=CONFLICT)
     if named:
         first = named[keys[0]]
-        status = SETTLED if len(named) > 1 else SINGLE
-        cap_floors = set()
-        for c in caps:
-            cap_floors |= _floors(c)
-        own = _floors(first)
-        if own and cap_floors:
-            if own == cap_floors:
-                status = SETTLED
-            elif not cap_floors <= own:
+        # of names that agree, the one that says which floor
+        title = next((named[k] for k in keys if meaning(named[k])["floors"]), first)
+        own = meaning(title)["floors"]
+        confirmed = sum(1 for k in keys if _confirms(title, named[k])) > 1
+        floors_of_caps = frozenset().union(*[meaning(c)["floors"] for c in caps]) if caps else frozenset()
+        if own and floors_of_caps:
+            if floors_of_caps == own:
+                confirmed = confirmed or any(_confirms(title, c) for c in caps)
+            elif not floors_of_caps <= own:
                 return dict(res, status=CONFLICT)
-        elif any(agree(first, c) for c in caps):
-            status = SETTLED
-        elif _levels(first) and caps and all(_levels(c) and not _levels(c) & _levels(first) for c in caps):
-            return dict(res, status=CONFLICT)
-        return dict(res, status=status, title=first)
+        elif not own:
+            confirmed = confirmed or any(_confirms(title, c) for c in caps)
+        return dict(res, status=SETTLED if confirmed else SINGLE, title=title)
     if len(caps) == 1:
         return dict(res, status=SINGLE, title=caps[0])
     return res
