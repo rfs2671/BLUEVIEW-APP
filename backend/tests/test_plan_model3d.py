@@ -22,6 +22,7 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lib import plan_model3d as M  # noqa: E402
 
@@ -663,6 +664,13 @@ class Route(unittest.TestCase):
         q = patch.object(server, "_assert_project_access", lambda pid, user: _ok())
         q.start()
         self.addCleanup(q.stop)
+        # the routes keep the built file against its stored inputs (test_plan_model3d_served_from_store.py): none here
+        from async_fake_mongo import AsyncFakeDB
+        d = patch.object(server, "db", AsyncFakeDB())
+        d.start()
+        self.addCleanup(d.stop)
+        server._MODEL3D_SERVED.clear()
+        self.addCleanup(server._MODEL3D_SERVED.clear)
         return TestClient(server.app)
 
     def _inputs(self, levels=LEVELS):
@@ -678,7 +686,7 @@ class Route(unittest.TestCase):
         self.assertEqual(j["status"], "ready")
         self.assertEqual([t["track"] for t in j["tracks"]], ["filed"])      # post_co has no rows
         t = j["tracks"][0]
-        self.assertEqual(t["url"], "/api/projects/p1/plan-model3d/filed.glb")
+        self.assertRegex(t["url"], r"^/api/projects/p1/plan-model3d/filed\.glb\?v=[0-9a-f]{32}$")
         self.assertIn("wall", t["elements"])
         g = c.get(t["url"])
         self.assertEqual(g.status_code, 200)

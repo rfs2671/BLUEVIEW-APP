@@ -25,8 +25,10 @@ def digest(*parts: Any) -> str:
 
 
 async def get_or_build(pid: str, fingerprint: Callable[[], Awaitable[str]],
-                       build: Callable[[], Awaitable[Any]], *, cache: Optional[dict] = None):
-    """(value, hit). `hit` is True when the stored value was built from the same fingerprint."""
+                       build: Callable[[], Awaitable[Any]], *, cache: Optional[dict] = None,
+                       max_entries: int = MAX_ENTRIES):
+    """(value, hit). `hit` is True when the stored value was built from the same fingerprint. A caller whose values are
+    big (the 3D file) passes its own `cache` and a smaller `max_entries`."""
     store = CACHE if cache is None else cache
     key = str(pid)
     fp = await fingerprint()
@@ -39,7 +41,7 @@ async def get_or_build(pid: str, fingerprint: Callable[[], Awaitable[str]],
         if got is not None and got[0] == fp:
             return got[1], True
         value = await build()
-        if len(store) >= MAX_ENTRIES and key not in store:
+        if len(store) >= max_entries and key not in store:
             store.pop(next(iter(store)))
         store[key] = (fp, value)
         return value, False

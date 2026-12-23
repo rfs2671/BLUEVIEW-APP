@@ -157,6 +157,7 @@ from lib.logbook.signature_provenance import (  # noqa: E402
     SIGNED_AT_TIMESTAMP as PROVENANCE_SIGNED_AT_TIMESTAMP,
 )
 import re
+import gzip
 import hashlib
 import hmac
 from urllib.parse import quote_plus
@@ -87905,6 +87906,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
             await _record_glyph_pass_result(pid, tracker)
             if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
                 await _warm_takeoff_summary(pid)
+                await _warm_model3d(pid)
 
     asyncio.create_task(_go())
     return {"started": True}
@@ -88187,8 +88189,8 @@ async def _spot_blockers(pid: str) -> Dict[Tuple[str, str], List[str]]:
     answer changes none of THESE reasons, so the result is kept against the
     takeoff's own fingerprint WITHOUT the answers (the same inputs, so a new
     reading or new drawings still rebuild it) and warmed when the questions
-    are prepared."""
-    from lib import plan_takeoff_export as _tx
+    are prepared. The reasons come with the takeoff summary (_takeoff_built):
+    the screen asks for both at once, and the takeoff is built once for them."""
     pid = str(pid)
     try:
         key = await _takeoff_summary_fingerprint(pid, with_answers=False)
@@ -88197,20 +88199,30 @@ async def _spot_blockers(pid: str) -> Dict[Tuple[str, str], List[str]]:
     held = _SPOT_BLOCKERS.get(pid)
     if key and held and held[0] == key:
         return {k: list(v) for k, v in held[1].items()}
-    out: Dict[Tuple[str, str], List[str]] = {}
     try:
-        takeoff, _name, _now = await _takeoff_for(pid, queue=False)
+        out = (await _takeoff_built(pid))[_BLOCKERS_KEY]
     except Exception as e:
         logger.warning("spot questions: takeoff unreadable for %s: %r", pid, e)
-        return out
+        return {}
+    if key:
+        _SPOT_BLOCKERS[pid] = (key, {k: list(v) for k, v in out.items()})
+    return {k: list(v) for k, v in out.items()}
+
+
+#: where the built takeoff summary carries _blockers_of (never sent to anybody: _takeoff_summary_for leaves it out)
+_BLOCKERS_KEY = "_blockers"
+
+
+def _blockers_of(takeoff) -> Dict[Tuple[str, str], List[str]]:
+    """_spot_blockers' reasons, read off one built takeoff."""
+    from lib import plan_takeoff_export as _tx
+    out: Dict[Tuple[str, str], List[str]] = {}
     for ln in takeoff.refused:
         if ln.trade == _tx.DOORS_WINDOWS and ln.scope == _tx.BUILDING \
                 and str(ln.reason).startswith("sheets that could carry these symbols could not be read"):
             track = "filed" if ln.set_label == plan_search._FILED_LABEL else "post_co"
             tag = str(ln.tag).replace("Type ", "")
             out.setdefault((track, tag), []).append(str(ln.reason).split(": ", 1)[-1][:200])
-    if key:
-        _SPOT_BLOCKERS[pid] = (key, {k: list(v) for k, v in out.items()})
     return out
 
 
@@ -89110,9 +89122,9 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     pid = str(project_id)
     by_project = {"project_id": pid}
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
-    marks = {c: await _coll_mark(c, by_project)
-             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH,
-                       OPENING_SCHEDULES)}
+    # asked together: ten collections one after the other is twenty round trips to the database on every page open
+    colls = (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH, OPENING_SCHEDULES)
+    marks = dict(zip(colls, await asyncio.gather(*(_coll_mark(c, by_project) for c in colls))))
     pages = await db.document_page_index.find(by_project, {
         "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
         "superseded_by": 1, "page_complete": 1}).to_list(50000)
@@ -89146,20 +89158,29 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
-    out = _pl.summary(_pl.plain(takeoff, takeoff.height), await _deck_height_progress(project_id))
+    progress = await _deck_height_progress(project_id)
+    # off the event loop: on a big set the plain page alone is long enough for every other request to wait on it
+    out = await asyncio.to_thread(lambda: _pl.summary(_pl.plain(takeoff, takeoff.height), progress))
+    out[_BLOCKERS_KEY] = _blockers_of(takeoff)
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
     return out
 
 
-async def _takeoff_summary_for(project_id: str) -> dict:
-    """The summary, from memory when no input changed since it was built (lib/plan_takeoff_cache.py)."""
+async def _takeoff_built(project_id: str) -> dict:
+    """_takeoff_summary_build's result, from memory when no input changed since it was built
+    (lib/plan_takeoff_cache.py). One build at a time per project: a second caller waits for the first one's."""
     from lib import plan_takeoff_cache as _tc
     pid = str(project_id)
     value, _hit = await _tc.get_or_build(
         pid, lambda: _takeoff_summary_fingerprint(pid), lambda: _takeoff_summary_build(pid))
-    return dict(value)
+    return value
+
+
+async def _takeoff_summary_for(project_id: str) -> dict:
+    """The summary the Quantities card shows."""
+    return {k: v for k, v in (await _takeoff_built(project_id)).items() if k != _BLOCKERS_KEY}
 
 
 async def _warm_takeoff_summary(project_id: str) -> None:
@@ -89239,8 +89260,9 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
 # (plan_walls, plan_structural, plan_stacks, plan_areas, plan_model3d) and the
 # level marks a section prints. READ-ONLY: nothing is written here and no PDF
 # is opened; the registrations the model stacks its levels with are the
-# glyph pass's model3d step (an operator action). Building is numpy over
-# about two thousand rows - well under a second - so it is built per request.
+# glyph pass's model3d step (an operator action). Building reads every row and
+# takes seconds on a real set (4,800 parts), so the finished file is kept and
+# served again until one of its inputs changes (_model3d_fingerprint).
 
 async def _model3d_inputs(pid: str) -> dict:
     """Every stored row the model reads, and each track's printed levels and
@@ -89303,34 +89325,107 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
         stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [])
 
 
+async def _model3d_fingerprint(project_id: str) -> str:
+    """A hash of every stored input _model3d_build reads, from cheap reads. The takeoff's own fingerprint already holds
+    most of them (walls, structure, stacks, areas, the printed level marks and wall-height notes in plan_records, the
+    pages, the files, people's answers, the project's settings, the code); the model adds the stairs and their switch,
+    its own registrations and doors, and the settings kept apart. An answer that changes nothing in the model rebuilds
+    it too: a second of work, and the file keeps its address when its bytes are the same.
+    tests/test_plan_model3d_served_from_store.py derives the list of collections from what the build really reads."""
+    from lib import plan_model3d as _m3, plan_stairs as _ps, plan_takeoff_cache as _tc
+    pid = str(project_id)
+    base, stairs, model, settings = await asyncio.gather(
+        _takeoff_summary_fingerprint(pid), _coll_mark(_ps.COLLECTION, {"project_id": pid}),
+        _coll_mark(_m3.COLLECTION, {"project_id": pid}),
+        db["plan_settings"].find({"project_id": pid}).to_list(100))
+    return _tc.digest(base, stairs, model, settings, _ps.enabled())
+
+
+#: {project_id: (fingerprint, what the two model routes send)}. The file is kept packed (about 0.25 MB for the biggest
+#: real set), so this holds a few MB; a project that falls out is simply built again.
+_MODEL3D_SERVED: Dict[str, tuple] = {}
+_MODEL3D_SERVED_MAX = 24
+
+
+def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str) -> dict:
+    """{"summary": the contract, "files": {track: {"etag", "gz"}}, "why": {track: the reason it has no file}}. Each
+    file's address carries the hash of its bytes: a browser that holds that address never has to ask again."""
+    from lib import plan_model3d as _m3
+    files = {t: {"etag": hashlib.sha256(m["glb"]).hexdigest()[:32], "gz": gzip.compress(m["glb"], 6, mtime=0)}
+             for t, m in models.items() if m.get("status") == "ready" and m.get("glb")}
+    out = _m3.summary(models, pid)
+    for t in out.get("tracks") or []:
+        if t["track"] in files:
+            t["url"] += "?v=" + files[t["track"]]["etag"]
+    return {"summary": out, "files": files,
+            "why": {t: m.get("reason") for t, m in models.items() if t not in files}}
+
+
+async def _model3d_served(project_id: str) -> dict:
+    """What the two routes send, built once per fingerprint; two people opening the screen together share one build."""
+    from lib import plan_takeoff_cache as _tc
+    pid = str(project_id)
+
+    async def _build() -> dict:
+        return await asyncio.to_thread(_model3d_pack, await _model3d_build(pid), pid)
+    value, _hit = await _tc.get_or_build(pid, lambda: _model3d_fingerprint(pid), _build,
+                                         cache=_MODEL3D_SERVED, max_entries=_MODEL3D_SERVED_MAX)
+    return value
+
+
+async def _warm_model3d(project_id: str) -> None:
+    """Called when a glyph pass ends, like _warm_takeoff_summary. Never raises."""
+    try:
+        await _model3d_served(project_id)
+    except Exception as e:
+        logger.warning("3D model warm-up for %s failed: %r", project_id, e)
+
+
 @api_router.get("/projects/{project_id}/plan-model3d",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_project_plan_model3d(project_id: str, current_user=Depends(get_project_admin_user)):
     """The 3D model's contract: {status: ready|not_ready, reason, tracks:
     [{track, label, url, elements: {kind: n}, refused: [{what, why}],
     heights_basis}]}. A track the rows cannot support is named with its
-    reason, never drawn broken; not_ready when none can be."""
-    from lib import plan_model3d as _m3
-    pid = str(project_id)
-    models = await _model3d_build(pid)
-    return _m3.summary(models, pid)
+    reason, never drawn broken; not_ready when none can be. `url` carries
+    ?v=<hash of the file>: the same address is always the same bytes."""
+    return (await _model3d_served(project_id))["summary"]
 
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_model3d_glb(project_id: str, track: str, current_user=Depends(get_project_admin_user)):
+async def get_project_plan_model3d_glb(project_id: str, track: str, request: Request, v: Optional[str] = None,
+                                       current_user=Depends(get_project_admin_user)):
     """One track's model file (glTF binary, feet, X east / Y up / Z south).
-    404 when the track has no model, and the reason says why."""
+    404 when the track has no model, and the reason says why.
+
+    `v` is the hash the plan-model3d answer put in the address. When it names the file sent, the browser may keep the
+    file for good and open the building with no download; any other address (none, or one from before a new reading) is
+    sent today's file and told to ask again next time. KEPT PER SIGNED-IN PERSON (Vary: Authorization): on a shared
+    computer the next account's request does not match, is asked again here, and passes this route's own access check."""
     if track not in DRAWING_TRACKS:
         raise HTTPException(status_code=404, detail="no such drawing track")
-    models = await _model3d_build(str(project_id))
-    m = models.get(track)
-    if not m or m["status"] != "ready" or not m.get("glb"):
+    held = (_MODEL3D_SERVED.get(str(project_id)) or (None, {}))[1].get("files", {}).get(track)
+    if v and held and held["etag"] == v:        # the very bytes asked for: nothing to look up
+        served, f = None, held
+    else:
+        served = await _model3d_served(project_id)
+        f = served["files"].get(track)
+    if not f:
         raise HTTPException(status_code=404,
-                            detail=(m or {}).get("reason") or "no plan rows are stored for this track")
-    return Response(content=m["glb"], media_type="model/gltf-binary",
-                    headers={"Content-Disposition": f'inline; filename="model_{track}.glb"',
-                             "Cache-Control": "private, no-store"})
+                            detail=served["why"].get(track) or "no plan rows are stored for this track")
+    tag = f'W/"{f["etag"]}"'
+    headers = {"ETag": tag, "Vary": "Authorization, Accept-Encoding",
+               "Cache-Control": ("private, max-age=31536000, immutable" if v == f["etag"] else "private, no-cache")}
+    if f["etag"] in (request.headers.get("if-none-match") or ""):
+        return Response(status_code=304, headers=headers)
+    headers["Content-Disposition"] = f'inline; filename="model_{track}.glb"'
+    if re.search(r"\bgzip\b(?!\s*;\s*q=0(?:\.0*)?(?:\s*,|\s*$))", request.headers.get("accept-encoding") or "", re.I):
+        return Response(content=f["gz"], media_type="model/gltf-binary",
+                        headers={**headers, "Content-Encoding": "gzip"})
+    return Response(content=await asyncio.to_thread(gzip.decompress, f["gz"]), media_type="model/gltf-binary",
+                    headers=headers)
+
 
 async def _clash_payload(project_id: str) -> dict:
     """The stored clash list as the route contract's JSON. Reads the pass's rows only."""
