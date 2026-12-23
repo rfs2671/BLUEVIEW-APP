@@ -1777,7 +1777,7 @@ def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
         elif kind == "missing_referenced_sheet":
             lines.append(f"- warning: {detail}.")
         else:
-            lines.append(f"- {detail}.")
+            lines.append(f"- {detail.rstrip('.')}.")
     return "\n".join(lines)
 
 

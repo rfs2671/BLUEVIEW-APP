@@ -131,3 +131,10 @@ def test_the_stored_schedules_carry_how_their_page_was_read(monkeypatch):
                                                {"_id": "p2", "text_source": "vector"}]))
     got = asyncio.run(server._opening_schedules("x", ["p1", "p2"]))
     assert [s.get("text_source") for s in got] == ["sparse", None]
+
+
+def test_the_agent_is_told_it_once_and_cleanly():
+    from lib import plan_search
+    hr = [dict(h, record_type="set_health") for h in health.picture_check([], _fams("ocr"))]
+    text = plan_search.render_set_health(hr)
+    assert "- The door " + SAYS + "\n" in text + "\n" and ".." not in text
