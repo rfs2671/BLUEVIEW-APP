@@ -17,6 +17,8 @@ const first = M.uploadIdFor('p1', file);
 ok(/^[A-Za-z0-9_-]{4,80}$/.test(first), 'the id is one the server accepts');
 ok(M.uploadIdFor('p1', { ...file }) === first, 'the same file picked again after a failure keeps its id');
 ok(M.uploadIdFor('p2', file) !== first && M.uploadIdFor('p1', { ...file, size: 1 }) !== first, 'another job or another file gets its own');
+const bare = { name: 'AR.pdf', size: 40 * 1024 * 1024 };
+ok(M.uploadIdFor('p1', bare) !== M.uploadIdFor('p1', { ...bare }), 'with no modified time a file is not matched: a corrected one must be saved');
 M.uploadDone('p1', file);
 ok(M.uploadIdFor('p1', file) !== first, 'after the server has it, a new upload is a new one');
 

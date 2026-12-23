@@ -14,6 +14,9 @@ const keyOf = (projectId, file) =>
 const newId = () => `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export function uploadIdFor(projectId, file) {
+  // Without a modified time, a corrected file of the same name and size would
+  // look like a retry and not be saved: it is not matched at all.
+  if (!file || file.lastModified == null) return newId();
   const key = keyOf(projectId, file);
   if (!pending.has(key)) pending.set(key, newId());
   return pending.get(key);

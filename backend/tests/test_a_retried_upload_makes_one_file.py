@@ -49,6 +49,12 @@ class TheSameUploadId(_Upload):
         self.assertEqual(one.json()["id"], two.json()["id"])
         self.assertEqual(len(r2.puts), 1)
 
+    def test_a_retry_says_what_the_first_answer_said_about_reading(self):
+        async def body(c, send):
+            return await send(c), await send(c)
+        _db, _r2, (one, two) = self.go(body)
+        self.assertEqual(two.json().get("read"), one.json()["read"])
+
     def test_a_retry_while_the_first_is_still_saving(self):
         async def body(c, send):
             await c.request("co-a@t.test", "GET", "/api/auth/me")

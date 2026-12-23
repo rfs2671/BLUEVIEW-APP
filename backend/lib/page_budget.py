@@ -6,7 +6,8 @@ PLAN_DAILY_PAGE_LIMIT, default 1500; 0 or less means no limit. A page is
 counted once, at the moment its first paid call is made (never from the
 index rows, which a re-index deletes). The day is New York's.
 
-    plan_page_usage   one row per (day, company), $inc only
+    plan_page_usage   one row per (day, company): one page is reserved on it, in
+                      one conditional write, before the page's first paid call
     plan_page_limits  a platform operator's lift for one company, until a day
 
 Over the limit nothing is refused: the file is kept and its indexing waits.
@@ -16,6 +17,8 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+from pymongo.errors import DuplicateKeyError
 
 from lib.vision_meter import eastern_day
 
@@ -54,12 +57,28 @@ async def pages_left(db, company_id: str) -> Optional[int]:
     return max(0, limit - await used_today(db, company_id))
 
 
-async def count_page(db, company_id: str) -> None:
+async def reserve_page(db, company_id: str) -> Optional[str]:
+    """Take one page of today's limit: the row it was taken from, or None when
+    none is left. Looking and taking are one write, so two processes that
+    overlap (a deploy) cannot both take the last one."""
+    limit = await limit_for(db, company_id)
     day = eastern_day()
-    await db[USAGE].update_one(
-        {"_id": f"{day}:{company_id or ''}"},
-        {"$inc": {"pages": 1}, "$set": {"date": day, "company_id": str(company_id or "")}},
-        upsert=True)
+    key = f"{day}:{company_id or ''}"
+    room = {"_id": key} if limit is None else {"_id": key, "pages": {"$lt": limit}}
+    take = {"$inc": {"pages": 1}}
+    if (await db[USAGE].update_one(room, take)).matched_count:
+        return key
+    try:                    # the day's first page of this company
+        await db[USAGE].insert_one(
+            {"_id": key, "pages": 1, "date": day, "company_id": str(company_id or "")})
+        return key
+    except DuplicateKeyError:
+        return key if (await db[USAGE].update_one(room, take)).matched_count else None
+
+
+async def release_page(db, key: str) -> None:
+    """The reserved page's call never went out."""
+    await db[USAGE].update_one({"_id": key, "pages": {"$gt": 0}}, {"$inc": {"pages": -1}})
 
 
 async def lift(db, company_id: str, *, limit: Optional[int], days: int, by: str) -> None:

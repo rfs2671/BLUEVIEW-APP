@@ -111,6 +111,20 @@ class _Coll:
                 return dict(r)
         return None
 
+    async def insert_one(self, d):
+        d = dict(d)
+        d.setdefault("_id", self._id())
+        self.rows.append(d)
+        return _Res(1)
+
+    async def find_one_and_update(self, q, u, **kw):
+        for r in self.rows:
+            if _matches(r, q):
+                for k, v in u.get("$inc", {}).items():
+                    r[k] = (r.get(k) or 0) + v
+                return dict(r)
+        return None
+
     async def update_one(self, q, u, upsert=False):
         for r in self.rows:
             if _matches(r, q):
@@ -663,8 +677,8 @@ class TheSkipThresholdDidNotMove(unittest.TestCase):
     def test_writer_is_3_and_skip_accepts_2(self):
         self.assertEqual(server.PLAN_INDEX_VERSION, 3)
         self.assertEqual(server.PLAN_INDEX_SKIP_MIN_VERSION, 2)
-        src = inspect.getsource(server._index_pdf_file)
-        self.assertIn('"index_version": {"$gte": PLAN_INDEX_SKIP_MIN_VERSION}', src)
+        src = inspect.getsource(server._pages_already_indexed)
+        self.assertIn('PLAN_INDEX_SKIP_MIN_VERSION <= (r.get("index_version") or 0)', src)
 
 
 class IndexingDoesNotLockOutWhatsApp(unittest.TestCase):

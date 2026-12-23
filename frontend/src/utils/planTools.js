@@ -694,7 +694,9 @@ export function describePlanReading(status) {
   const done = Number(p && p.sheets_done) || 0;
   const total = Number(p && p.sheets_total) || 0;
   const stamp = lr.result === 'ok' && lr.ended_at ? lr.ended_at : (s.last_written_at || null);
-  const hasData = lr.result === 'ok' || !!s.last_written_at || Number(s.rows) > 0;
+  // A reading over no usable page is not a reading, whatever it recorded.
+  const nothing = !!s.no_usable_pages && !(Number(s.rows) > 0);
+  const hasData = !nothing && (lr.result === 'ok' || !!s.last_written_at || Number(s.rows) > 0);
   const busyReindex = !!(s.reindex_in_flight && (!Array.isArray(s.reindex_in_flight) || s.reindex_in_flight.length));
   const running = !!s.running;
   // Waiting its turn: one reading runs at a time across all jobs.
@@ -714,6 +716,7 @@ export function describePlanReading(status) {
     waitingLine,
     running,
     hasData,
+    cannotRead: nothing && typeof s.refused_reason === 'string' ? s.refused_reason : '',
     updatedAt: hasData && stamp && !Number.isNaN(new Date(stamp).getTime()) ? String(stamp) : null,
     failedLast,
     stoppedLast: failedLast && lr.result === 'aborted',
@@ -762,7 +765,8 @@ export function runOutcome(body, error) {
   if (body && body.started === true) {
     return { started: true, text: `Reading started. It can take ${PLAN_READING_TAKES}. You can leave this screen.` };
   }
-  const why = body && body.reason ? plainReason(body.reason) : null;
+  // `plain`: the server wrote the reason for this screen (which file, why, what to do).
+  const why = body && body.reason ? (body.plain ? String(body.reason) : plainReason(body.reason)) : null;
   return { started: false, text: why ? `Did not start. ${why}` : 'The reading did not start. Tap the button to try again.' };
 }
 
@@ -814,6 +818,8 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
       note: 'You can leave this screen and come back. The reading starts by itself.', button: null,
     };
   }
+  // No page of any drawing could be read: say why, and offer no reading that would be refused.
+  if (r.cannotRead) return { kind: 'problem', title: 'The drawings cannot be read yet', body: r.cannotRead, note: noRun, button: null };
   if (r.interrupted) {
     const w = r.stoppedWords;
     return { kind: 'failed', title: w.title, body: w.body, note: noRun, button: runButton(w.startLabel) };

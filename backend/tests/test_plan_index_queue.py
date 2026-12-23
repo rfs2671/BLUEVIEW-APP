@@ -109,6 +109,9 @@ class _Coll:
                 return dict(r)
         return None
 
+    async def insert_one(self, doc):
+        self.rows.append(dict(doc))
+
     async def update_one(self, q, update, upsert=False):
         for r in self.rows:
             if _match(r, q):

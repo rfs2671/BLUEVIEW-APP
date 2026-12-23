@@ -1,0 +1,43 @@
+/**
+ * The drawing files, as GET /api/projects/{id}/drawing-files-status reports them:
+ *   { files: [{ file_id, name, state: 'reading'|'read'|'partial'|'waiting'|'not_used'|'failed',
+ *               label, next_step, pages, not_used }],
+ *     failed_count, drawings_changed: { sentence, on } | null }
+ * The words for one file and the "drawings changed" sentence are the server's; nothing
+ * is re-worded here. Anything missing reads as "nothing to say", never as "read".
+ */
+
+export function filesById(data) {
+  const out = new Map();
+  for (const f of (data && Array.isArray(data.files) ? data.files : [])) {
+    if (f && f.file_id) out.set(String(f.file_id), f);
+  }
+  return out;
+}
+
+/** The line beside the "Drawings read on ..." date, or '' when every file was read. */
+export function failedLine(data) {
+  const n = Math.max(0, Math.floor(Number(data && data.failed_count) || 0));
+  if (!n) return '';
+  return n === 1 ? '1 file could not be read. It is not in these numbers.'
+    : `${n} files could not be read. They are not in these numbers.`;
+}
+
+/** The pages of partly read files that are not in the numbers, named by the server. */
+export function missingLine(data) {
+  return String((data && data.missing_pages) || '');
+}
+
+/** True when a file needs a person to look: it failed, some of its pages did, or another file is used instead. */
+export function needsLooking(data) {
+  return [...filesById(data).values()].some((f) => f.state === 'failed' || f.state === 'partial' || !!f.not_used);
+}
+
+export function anyReading(data) {
+  return [...filesById(data).values()].some((f) => f.state === 'reading');
+}
+
+export function changedSentence(data) {
+  const c = data && data.drawings_changed;
+  return c && typeof c.sentence === 'string' ? c.sentence : '';
+}

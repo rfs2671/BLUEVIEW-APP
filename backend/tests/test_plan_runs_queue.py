@@ -113,12 +113,13 @@ class OneQueueAcrossProjects(_Case):
         self.assertEqual(second["message"], "Your drawings are next.")
         self.assertEqual(third["message"], "2 projects are ahead of yours.")
         self.assertEqual(st["queue"]["state"], "queued")
-        self.assertIsNone(st["queue"]["eta_s"], "an estimate with nothing to base it on")
+        # nothing measured: the general figure for each of the two ahead
+        self.assertAlmostEqual(st["queue"]["eta_s"], 2 * server.RUN_GENERAL_SECONDS, delta=60)
         self.assertFalse(st["running"])
         self.assertEqual(self.passes.started, [a, b, c_])
         self.assertEqual(self.passes.most, 1)
 
-    def test_an_estimate_only_from_measured_earlier_readings(self):
+    def test_an_estimate_uses_this_companys_own_measured_readings(self):
         db, pids = _world(("co-a",), 3)
         a, b, c_ = pids["co-a"]
         db["plan_glyph_pass_runs"].docs.append(
@@ -129,12 +130,10 @@ class OneQueueAcrossProjects(_Case):
             await self.run_for(c, "co-a", a)
             await self.run_for(c, "co-a", b)
             await self.run_for(c, "co-a", c_)
-            with patch.object(server, "_glyph_pass_estimate",
-                              lambda pid, tracker: asyncio.sleep(0, {"low_s": 100, "high_s": 600})):
-                return (await c.request("co-a@t.test", "GET",
-                                        f"/api/projects/{c_}/plan-glyphs/status")).json()
+            return (await c.request("co-a@t.test", "GET",
+                                    f"/api/projects/{c_}/plan-glyphs/status")).json()
         st = self.drive(db, go)
-        self.assertEqual(st["queue"]["eta_s"], 4200)
+        self.assertAlmostEqual(st["queue"]["eta_s"], server.RUN_GENERAL_SECONDS + 3600, delta=60)
 
     def test_the_env_variable_raises_it(self):
         db, pids = _world(("co-a",), 3)
