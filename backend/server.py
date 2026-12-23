@@ -89747,9 +89747,9 @@ async def _page_counts(pid: str, files: List[dict],
             out[fid] = (kept[fid], 0, 0)
             continue
         by = {"project_id": str(pid), "file_id": fid}
-        bad = await index.count_documents({**by, "page_complete": False})
-        out[fid] = (await index.count_documents({**by, "page_complete": _PAGE_READ}), bad,
-                    await index.count_documents({**by, "render_failed": True}) if bad else 0)
+        bad = await index.find({**by, "page_complete": False}, {"render_failed": 1}).to_list(5000)
+        out[fid] = (await index.count_documents({**by, "page_complete": _PAGE_READ}), len(bad),
+                    sum(1 for p in bad if p.get("render_failed")))
     return out
 
 
@@ -89787,10 +89787,15 @@ async def _no_usable_pages(pid: str, *, even_without_files: bool = False) -> Opt
                  if str(f.get("drawing_track") or "") != IGNORED_TRACK]
         if not files and not even_without_files:
             return None
-        if files and await db.document_page_index.count_documents(
-                {"project_id": str(pid), "file_id": {"$in": [str(f["_id"]) for f in files]},
-                 "render_failed": {"$ne": True}}):
-            return None
+        if files:
+            # A page that could not be drawn is not a page to read.
+            of = {"project_id": str(pid), "file_id": {"$in": [str(f["_id"]) for f in files]}}
+            index = db.document_page_index
+            if await index.count_documents({**of, "page_complete": _PAGE_READ}):
+                return None
+            rest = await index.find({**of, "page_complete": False}, {"render_failed": 1}).to_list(50000)
+            if any(not p.get("render_failed") for p in rest):
+                return None
         return await _nothing_to_read(pid)
     except Exception as e:
         logger.warning("usable pages of %s unreadable: %r", pid, e)
