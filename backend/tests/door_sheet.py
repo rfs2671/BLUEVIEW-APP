@@ -80,13 +80,15 @@ class Sheet:
         self.page.insert_text((c.x - fitz.get_text_length(words, fontsize=8) / 2, c.y + 3), words, fontsize=8)
 
     # ── doors, each in its own doorway starting at 0 ──
-    def door(self, w, text=None, tag=None, hand=1, x=0.0, walls=True):
-        """A leaf open square to its wall, with its swing. `hand` 1: hinged at the left jamb."""
+    def door(self, w, text=None, tag=None, hand=1, x=0.0, walls=True, swing=True, deg=90):
+        """A leaf open `deg` degrees, with its swing. `hand` 1: hinged at the left jamb."""
         if walls:
             self.walls(w)
         hinge = x if hand == 1 else x + w
-        self.leaf((hinge, 0), 90, w, -hand)
-        self.arc((hinge, 0), w, 0 if hand == 1 else 180, 90)
+        at = deg if hand == 1 else 180 - deg
+        self.leaf((hinge, 0), at, w, -hand)
+        if swing:
+            self.arc((hinge, 0), w, 0 if hand == 1 else 180, at)
         self.says(x + w / 2, w * 0.45 + 5, text, tag)
 
     def says(self, x, y, text, tag):

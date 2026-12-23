@@ -622,7 +622,7 @@ def _own_ink(ink: Tuple[float, float, float, float], o: Dict[str, Any], ppi: flo
 
 
 def _longest_piece(points: Sequence[Sequence[float]], link: float = 3.0) -> float:
-    """The longest side of the box round any connected run of `points`."""
+    """How far across (corner to corner of the box round it) the longest connected run of `points` is."""
     cells: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     for p in points:
         cells[(int(p[0] // link), int(p[1] // link))].append(p)
@@ -641,7 +641,7 @@ def _longest_piece(points: Sequence[Sequence[float]], link: float = 3.0) -> floa
                 if k in cells and k not in seen:
                     seen.add(k)
                     todo.append(k)
-        longest = max(longest, box[2] - box[0], box[3] - box[1])
+        longest = max(longest, math.hypot(box[2] - box[0], box[3] - box[1]))
     return longest
 
 
@@ -659,7 +659,7 @@ def ink_left(page, found: Sequence[Dict[str, Any]], ppi: float
     boxes = [(min(q[0] for q in ps), min(q[1] for q in ps), max(q[0] for q in ps), max(q[1] for q in ps))
              for _r, ps in inks]
     alone: List[List[float]] = []
-    hold: List[List[float]] = []
+    hold: List[Tuple[List[float], Tuple[float, ...]]] = []      # the symbol, and the part of it no door explains
 
     def beside(ps) -> bool:
         """Straight ink that runs along a read door's leaf, right beside it: its track, its pocket. Or its threshold."""
@@ -680,7 +680,8 @@ def ink_left(page, found: Sequence[Dict[str, Any]], ppi: float
         if _longest_piece(left) < LEFT_OVER_IN * ppi:
             continue
         if here:
-            hold.append([round(v, 1) for v in c])
+            hold.append((c, (min(p[0] for p in left), min(p[1] for p in left),
+                             max(p[0] for p in left), max(p[1] for p in left))))
         elif not beside(left):
             alone.append(list(c))
     # the lines of one door drawn apart from each other (a track, a panel, its place overhead) are one door
@@ -693,7 +694,9 @@ def ink_left(page, found: Sequence[Dict[str, Any]], ppi: float
         o.update(unread=True, why="drawn on the door layer in a way that could not be read", gaps=[], on_layer=True,
                  tags=[], doorways=[], box=tuple(c))
         out.append(o)
-    return out, hold
+    # (and when a line of it touches a read door's symbol, that symbol is not a second one to check)
+    return out, [[round(v, 1) for v in c] for c, part in hold
+                 if not any(popen._touch(part, o["box"], APART_IN * ppi) for o in out)]
 
 
 def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,

@@ -285,6 +285,9 @@ def _two_doors(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, Point]
     span = math.hypot(*d)
     if _wall_ends_between(ha, hb, walls, weight):
         return True
+    own = [[w for w in _doorways(lf, walls, weight) if _fits(lf, w, walls.ppi)] for lf in (a, b)]
+    if all(own) and not any(_same_doorway(v, w, walls.ppi) for v in own[0] for w in own[1]):
+        return True                                     # each stands in a doorway of its own width
     sides = ((a, ha, 1), (b, hb, -1))
     for lf, h, s in sides:
         tip = max((lf["a"], lf["b"]), key=lambda e: math.dist(e, h))
@@ -498,18 +501,21 @@ class _Walls:
                         seen.add(k)
                         yield self.segs[k]
 
-    def _face(self, end: Point, away: Point, weight: float) -> bool:
-        """A line of the wall leaves `end` in the direction `away`."""
+    def _face(self, end: Point, away: Point, weight: float, leaf: Optional[Dict[str, Any]] = None) -> bool:
+        """A line of the wall leaves `end` in the direction `away`. The lines of `leaf` are no wall."""
         ppi = self.ppi
         for a, b, w, n in self.near(end, 2.0 * ppi):
             if w < weight or n < FACE_IN * ppi or abs((b[0] - a[0]) * away[1] - (b[1] - a[1]) * away[0]) > 0.07 * n:
+                continue
+            if leaf and max(_seg_dist(a, leaf["a"], leaf["b"]), _seg_dist(b, leaf["a"], leaf["b"])) <= 2.2 * ppi:
                 continue
             if _seg_dist(end, a, b) <= 1.5 * ppi \
                     and max((p[0] - end[0]) * away[0] + (p[1] - end[1]) * away[1] for p in (a, b)) >= FACE_IN * ppi:
                 return True
         return False
 
-    def jambs(self, h: Point, u: Point, lo: float, hi: float, away: Point, weight: float):
+    def jambs(self, h: Point, u: Point, lo: float, hi: float, away: Point, weight: float,
+              leaf: Optional[Dict[str, Any]] = None):
         """[(how far along `u` from `h`, is it a cap)] of the wall ends between `lo` and `hi` points."""
         ppi, out = self.ppi, []
         mid = (h[0] + u[0] * (lo + hi) / 2, h[1] + u[1] * (lo + hi) / 2)
@@ -527,7 +533,8 @@ class _Walls:
             near_t = 0.0 if min(ta, tb) <= 0 <= max(ta, tb) else min(abs(ta), abs(tb))
             if near_t > 6.0 * ppi:
                 continue
-            if CAP_IN[0] * ppi <= n <= CAP_IN[1] * ppi and (self._face(a, away, weight) or self._face(b, away, weight)):
+            if CAP_IN[0] * ppi <= n <= CAP_IN[1] * ppi and (self._face(a, away, weight, leaf)
+                                                                or self._face(b, away, weight, leaf)):
                 out.append((s, True, min(ta, tb), max(ta, tb)))
             elif n >= 18.0 * ppi and near_t == 0.0:                      # a wall face across: the door is in a corner
                 out.append((s, False, 0.0, 0.0))
@@ -642,6 +649,8 @@ SAME_PLACE_IN = 5.0
 
 def _doorways(lf: Dict[str, Any], walls: _Walls, weight: float) -> List[Tuple[Point, Point]]:
     """The wall gaps a leaf's hinge stands at an end of: (the end at the hinge, the other end), the nearest across."""
+    if lf.get("ways") is not None:
+        return lf["ways"]
     ppi, out, sweep = walls.ppi, [], lf.get("sweep")
     ends = sorted(((lf["a"], lf["b"]), (lf["b"], lf["a"])), key=lambda e: e[0] != lf.get("hinge"))
     for h, tip in ends[:1] if lf.get("hinge") else ends:
@@ -651,8 +660,10 @@ def _doorways(lf: Dict[str, Any], walls: _Walls, weight: float) -> List[Tuple[Po
             cos = (u[0] * (tip[0] - h[0]) + u[1] * (tip[1] - h[1])) / lf["len"]
             if not -0.2 <= cos <= 0.985:
                 continue
-            near = walls.jambs(h, u, -7.0 * ppi, 4.0 * ppi, (-u[0], -u[1]), weight)
-            if not near:
+            back = (-u[0], -u[1])
+            near = walls.jambs(h, u, -7.0 * ppi, 4.0 * ppi, back, weight, lf)
+            # a post runs on past the hinge this way: its doorway is the one on the hinge's other side
+            if not near or any(cap for _s, cap, _a, _b in walls.jambs(h, u, 4.0 * ppi, 12.0 * ppi, back, weight, lf)):
                 continue
             far = walls.jambs(h, u, DOORWAY_IN[0] * ppi, DOORWAY_IN[1] * ppi, u, weight)
             ends_ = [(s1 - s0, s0, s1) for s0, cap0, a0, b0 in near for s1, cap1, a1, b1 in far
@@ -662,7 +673,13 @@ def _doorways(lf: Dict[str, Any], walls: _Walls, weight: float) -> List[Tuple[Po
                 _w, s0, s1 = min(ends_)
                 out.append((abs(s0), (h[0] + u[0] * s0, h[1] + u[1] * s0), (h[0] + u[0] * s1, h[1] + u[1] * s1)))
     # a post between two doorways has an end toward each: the leaf hangs at the one it stands at
-    return [(p, q) for off, p, q in out if off <= min(o[0] for o in out) + 1.5 * ppi]
+    lf["ways"] = [(p, q) for off, p, q in out if off <= min(o[0] for o in out) + 1.5 * ppi]
+    return lf["ways"]
+
+
+def _fits(lf: Dict[str, Any], way: Tuple[Point, Point], ppi: float) -> bool:
+    """The doorway is one leaf wide."""
+    return 0.85 * lf["len"] <= math.dist(*way) <= lf["len"] + 7.0 * ppi
 
 
 def _same_doorway(a: Tuple[Point, Point], b: Tuple[Point, Point], ppi: float) -> bool:
@@ -698,7 +715,7 @@ def _one_opening(left: List[Dict[str, Any]], walls: _Walls, weight: float
         return i
 
     def fits(i: int, w: Tuple[Point, Point]) -> bool:
-        return 0.85 * left[i]["len"] <= math.dist(*w) <= left[i]["len"] + 7.0 * ppi
+        return _fits(left[i], w, ppi)
 
     grid: Dict[Tuple[int, int], List[int]] = defaultdict(list)
     cell = 2 * LEAF_IN[1] * ppi
@@ -708,6 +725,9 @@ def _one_opening(left: List[Dict[str, Any]], walls: _Walls, weight: float
         cx, cy = int(a["a"][0] // cell), int(a["a"][1] // cell)
         for j in sorted(k for dx in (-1, 0, 1) for dy in (-1, 0, 1) for k in grid.get((cx + dx, cy + dy), ()) if k > i):
             b = left[j]
+            own = [[w for w in ways[k] if fits(k, w)] for k in (i, j)]
+            if all(own) and not all(_same_doorway(v, w, ppi) for v in own[0] for w in own[1]):
+                continue                                    # each can have a doorway of its own: two doors
             if _folded(a, b, ppi):
                 kinds[(i, j)] = "folding"
                 continue
@@ -807,11 +827,17 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
         if i not in used and j not in used:
             used |= {i, j}
             groups.append(([leaves[i], leaves[j]], {"hinges": hinges}))
-    # THE STRIP IN A DOORWAY is a threshold, not a second leaf
-    spans = [g[1]["hinges"] for g in groups] + [c for lf in leaves if (c := _closed_line(lf))]
-    spans += [w for lf in leaves if lf["hinge"] for w in _doorways(lf, walls, weight)
-              if 0.85 * lf["len"] <= math.dist(*w) <= lf["len"] + 7.0 * ppi]
+    # THE STRIP IN A DOORWAY is a threshold, not a second leaf. Where no wall gap says which of two is the strip (one
+    # stands open, one lies where it shuts), they are one door all the same
+    spans = [g[1]["hinges"] for g in groups]
+    spans += [w for lf in leaves for w in _doorways(lf, walls, weight) if _fits(lf, w, ppi)]
     strips = {i for i, lf in enumerate(leaves) if i not in used and _is_threshold(lf, spans, ppi)}
+    for i, a in enumerate(leaves):
+        shut = _closed_line(a) if i not in used | strips else None
+        if shut:
+            strips |= {j for j, b in enumerate(leaves) if j != i and j not in used | strips
+                       and math.dist(b["a"], a["hinge"]) <= 2 * b["len"] and _is_threshold(b, [shut], ppi)
+                       and not _doorways(b, walls, weight)}
     slid = []
     for i, a in enumerate(leaves):
         for j in range(i + 1, len(leaves)):

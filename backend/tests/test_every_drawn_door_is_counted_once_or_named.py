@@ -47,6 +47,21 @@ def test_two_doors_in_one_wall_are_two_doors(mode, hands, post, tmp_path):
 
 
 @pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("deg", [90, 45])
+def test_two_doors_on_one_post_with_no_swing_drawn_are_two_doors(mode, deg, tmp_path):
+    s = Sheet(mode)
+    s.cell(500, 500)
+    s.wall(-30, 0)
+    s.wall(30, 34)
+    s.wall(64, 94)
+    s.door(30, '30"', hand=-1, walls=False, swing=False, deg=deg)
+    s.door(30, '30"', hand=1, x=34, walls=False, swing=False, deg=deg)
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n + 2, 0), (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_two_doors_either_side_of_a_partition_are_two_doors(mode, tmp_path):
     s = Sheet(mode)
     s.cell(500, 500)
@@ -217,8 +232,8 @@ def test_a_closet_label_does_not_reach_through_a_wall(tmp_path):
     s = Sheet("ncs")
     s.cell(500, 500).door(36, tag='36"')
     s.wall(-30, 90, 38, 43)
-    s.text(18, 47, "CLOSET")                                # the closet of the next room
-    closet = schedule({"1": "3'-0\"", "7": ""}, **{"7": "CLOSET DOUBLE DOOR"})
+    s.text(18, 47, "HWH")                                # the closet of the next room
+    closet = schedule({"1": "3'-0\"", "7": ""}, **{"7": "HWH CLOSET DOUBLE DOOR"})
     got = _read(s, tmp_path, closet)
     assert not any("disagree" in str(i.get("detail")) for i in got.items if i["class"] == "width"), got.items
 

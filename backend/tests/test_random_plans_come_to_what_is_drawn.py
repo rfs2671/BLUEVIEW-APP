@@ -102,7 +102,7 @@ def _sliding(s, t, r):
 
 def _threshold(s, t, r):
     s.door(36, '36"')
-    s.leaf((0, -4), 0, 36, 1)
+    s.leaf((0, r.choice((-4.0, -3.5, -2.5))), 0, 36, 1)
     t.counted['Doors with no tag, by width 36" doors'] += 1
 
 
