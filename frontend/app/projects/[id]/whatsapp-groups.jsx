@@ -92,6 +92,8 @@ export default function WhatsAppGroupsScreen() {
   const [copied, setCopied] = useState(false);
   const [generatedCode, setGeneratedCode] = useState('');  // 6-digit code from initiate
   const [codeCopied, setCodeCopied] = useState(false);
+  // The group the code was posted in, waiting for "Link … to …?".
+  const [pendingLink, setPendingLink] = useState(null);
 
   // Countdown timer
   const [countdown, setCountdown] = useState(COUNTDOWN_SECONDS);
@@ -193,6 +195,7 @@ export default function WhatsAppGroupsScreen() {
     setLinkStep(1);
     setVerifyCode('');
     setCopied(false);
+    setPendingLink(null);
   };
 
   const handleCloseLinkModal = () => {
@@ -202,6 +205,7 @@ export default function WhatsAppGroupsScreen() {
     setCopied(false);
     setGeneratedCode('');
     setCodeCopied(false);
+    setPendingLink(null);
     if (timerRef.current) clearInterval(timerRef.current);
   };
 
@@ -238,13 +242,19 @@ export default function WhatsAppGroupsScreen() {
     }
     setVerifying(true);
     try {
-      await whatsappAPI.verifyLink(verifyCode, projectId);
+      const result = await whatsappAPI.verifyLink(
+        verifyCode, projectId, pendingLink?.group_id);
+      if (result?.status === 'confirm') {
+        setPendingLink(result);
+        return;
+      }
       handleCloseLinkModal();
       await fetchData();
       toast.success('Group Linked!', 'WhatsApp group has been linked to this project');
     } catch (error) {
       console.error('Failed to verify link:', error);
-      toast.error('Invalid or expired code', error.response?.data?.detail || 'Please try again');
+      setPendingLink(null);
+      toast.error('Group not linked', error.response?.data?.detail || 'Please try again');
     } finally {
       setVerifying(false);
     }
@@ -574,6 +584,12 @@ export default function WhatsAppGroupsScreen() {
                     </Text>
                   </View>
 
+                  {pendingLink ? (
+                    <Text style={s.modalDesc}>
+                      {`Link "${pendingLink.group_name}" to ${pendingLink.project_name}?`}
+                    </Text>
+                  ) : null}
+
                   <Pressable
                     onPress={handleVerifyLink}
                     disabled={verifying || verifyCode.length !== 6 || countdown === 0}
@@ -586,7 +602,9 @@ export default function WhatsAppGroupsScreen() {
                     {verifying ? (
                       <ActivityIndicator size="small" color="#fff" />
                     ) : (
-                      <Text style={s.whatsappActionBtnText}>Verify</Text>
+                      <Text style={s.whatsappActionBtnText}>
+                        {pendingLink ? 'Link group' : 'Verify'}
+                      </Text>
                     )}
                   </Pressable>
                 </View>

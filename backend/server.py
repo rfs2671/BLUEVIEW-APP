@@ -54094,9 +54094,11 @@ async def _chase_owner_messages(group_id: str, item: dict, after: datetime,
     if not ids:
         return []
     try:
+        job = (await _group_job_clause(item["project_id"], [group_id])
+               if item.get("project_id") else {})
         rows = await db.whatsapp_messages.find(
             {"group_id": group_id, "sender": {"$in": sorted(ids)},
-             "created_at": {"$gt": after, "$lte": until}}).sort(
+             "created_at": {"$gt": after, "$lte": until}, **job}).sort(
             [("created_at", 1)]).to_list(200)
     except Exception:
         return []
@@ -55899,6 +55901,87 @@ DM_SCOPE_NEUTRAL = "none"
 DM_ACCT_PICK_STATE = "dm_acct_pick"
 #: The open questions an answer belongs to the account that asked them.
 _DM_ACCT_FLOW_KINDS = ("dm_action", "dm_menu", "dm_clarify", "upcoming_remind", "dm_more")
+
+
+async def _dm_note_jobs(dm_chat: str, idents: List[dict]) -> Optional[datetime]:
+    """When an account on this chat last lost a job it could open (None:
+    never seen to). The jobs seen are kept on its opt-in row, and compared
+    here on every read and stamped write, whatever path changed them."""
+    lost: List[datetime] = []
+    now = datetime.now(timezone.utc)
+    for ident in idents:
+        jobs = sorted(str(p.get("_id")) for p in ident.get("projects") or [])
+        for row in await _active_optins_for_phone(dm_chat, ident["user_id"]):
+            seen, at = row.get("dm_jobs"), _utc(row.get("dm_jobs_lost_at"))
+            if seen != jobs:
+                if set(seen or []) - set(jobs):
+                    at = now
+                await db[WA_OPTINS].update_one(
+                    {"_id": row["_id"]},
+                    {"$set": {"dm_jobs": jobs,
+                              **({"dm_jobs_lost_at": at} if at else {})}})
+            if at:
+                lost.append(at)
+    return max(lost) if lost else None
+
+
+async def _dm_row_stamp(dm_chat: str, scope: Any = None) -> dict:
+    """What a stored DM row is stamped with: the account(s) it belongs to and
+    the jobs they could open then. {} when that cannot be told."""
+    try:
+        idents = await _dm_identities(dm_chat)
+        if scope and str(scope) not in (DM_SCOPE_MULTI, DM_SCOPE_NEUTRAL):
+            idents = [i for i in idents
+                      if wa_security.same_company(i.get("company_id"), scope)]
+        if not idents:
+            return {}
+        await _dm_note_jobs(dm_chat, idents)
+        jobs = sorted({str(p.get("_id")) for i in idents for p in i["projects"]})
+        return {"dm_accounts": sorted(i["user_id"] for i in idents),
+                **({"dm_projects": jobs} if jobs else {})}
+    except Exception as e:
+        logger.warning(f"[dm] row stamp failed: {type(e).__name__}")
+        return {}
+
+
+async def _dm_history_allowed(rows: list, dm_chat: str) -> list:
+    """The stored DM rows this chat's account(s) may still be answered from:
+    none of another account's, none written while a job now closed to them
+    was open. A row from before the stamp is left out if a job has been
+    closed to them since, or another account used this number then."""
+    idents = await _dm_identities(dm_chat)
+    if not idents:
+        return []
+    users = {i["user_id"] for i in idents}
+    jobs = {str(p.get("_id")) for i in idents for p in i["projects"]}
+    lost = await _dm_note_jobs(dm_chat, idents)
+    digits = wa_dm.phone_digits(dm_chat)
+    mine = await _active_optins_for_phone(digits)
+    numbers = sorted({digits, *[r.get("phone") for r in mine if r.get("phone")]})
+    ever = await db[WA_OPTINS].find(
+        {"$or": [{"phone": {"$in": numbers}},
+                 {"chat_digits": {"$in": numbers}}]}).to_list(50)
+    since = None
+    if any(r.get("user_id") and str(r["user_id"]) not in users
+           and r.get("opted_in_at") for r in ever):
+        since = min((_utc(r.get("opted_in_at")) for r in mine
+                     if str(r.get("user_id")) in users and r.get("opted_in_at")),
+                    default=None)
+    out = []
+    for r in rows:
+        at = _utc(r.get("created_at"))
+        accounts = r.get("dm_accounts") or ([str(r["user_id"])] if r.get("user_id") else [])
+        if accounts and not users.intersection(accounts):
+            continue
+        if not accounts and since and at and at < since:
+            continue
+        if r.get("dm_projects") is not None:
+            if not jobs.issuperset(r["dm_projects"]):
+                continue
+        elif lost and at and at <= lost:
+            continue
+        out.append(r)
+    return out
 
 
 def _dm_history_narrow(q: dict) -> None:
@@ -57820,6 +57903,7 @@ async def _dm_send_one_photo(dm_chat: str, short: str, jpeg: bytes, caption: str
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[Photo] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **await _dm_row_stamp(dm_chat, _DM_SCOPE.get()),
             **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
@@ -60383,16 +60467,17 @@ async def _memory_embed_one(text: str) -> Optional[list]:
     return got[0] if got else None
 
 
-async def _voice_rows_newest_first(company_id: str, gids: List[str], page: int = 80,
-                                   max_rows: int = 2000):
-    """The groups' voice-note rows, newest first, a page at a time (a
+async def _voice_rows_newest_first(company_id: str, project_id: str, gids: List[str],
+                                   page: int = 80, max_rows: int = 2000):
+    """This job's voice-note rows in the groups, newest first, a page at a time (a
     person's last note may be far down a busy job's history). Stops at
     max_rows."""
     before = None
     seen = 0
+    job = await _group_job_clause(project_id, gids)
     while seen < max_rows:
         q = {"group_id": {"$in": gids}, "company_id": _company_id_filter(company_id),
-             "has_audio": True, "sender": {"$ne": "bot"}}
+             "has_audio": True, "sender": {"$ne": "bot"}, **job}
         if before is not None:
             q["created_at"] = {"$lt": before}
         batch = await db.whatsapp_messages.find(q).sort(
@@ -60422,7 +60507,7 @@ async def _recent_voice_notes(company_id: str, project_id: str, n: int = 3,
         return "This job has no linked WhatsApp group."
     cache: Dict[str, Any] = {}
     notes = []
-    async for r in _voice_rows_newest_first(company_id, list(gnames)):
+    async for r in _voice_rows_newest_first(company_id, str(project_id), list(gnames)):
         if not r.get("voice") and not r.get("skipped"):
             continue
         jid = r.get("sender_jid") or (f"{r.get('sender')}@c.us" if r.get("sender") else "")
@@ -61769,6 +61854,7 @@ async def _dm_history(dm_chat: str, now: datetime) -> list:
         _dm_history_narrow(q)
         rows = await db.whatsapp_messages.find(q).sort(
             [("created_at", -1), ("_id", -1)]).to_list(wa_assistant.HISTORY_MAX)
+        rows = await _dm_history_allowed(rows, dm_chat)
     except Exception as e:
         logger.warning(f"[wa-assistant] history read failed: {type(e).__name__}")
         return []
@@ -61787,6 +61873,7 @@ async def _dm_store_inbound(ident: dict, dm_chat: str, text: str,
             "group_id": dm_chat, "is_dm": True,
             "company_id": None if scope == DM_SCOPE_MULTI else ident["company_id"],
             "dm_company": scope,
+            **await _dm_row_stamp(dm_chat, scope),
             "user_id": ident["user_id"], "sender": wa_dm.phone_digits(dm_chat),
             "body": text, "message_id": message_id, "from_me": False,
             "created_at": datetime.now(timezone.utc)})
@@ -64196,6 +64283,7 @@ async def _dm_brain_history(dm_chat: str, now: datetime, before: Optional[dateti
         _dm_history_narrow(q)
         rows = await db.whatsapp_messages.find(q).sort(
             [("created_at", -1), ("_id", -1)]).to_list(dm_brain.HISTORY_TURNS)
+        rows = await _dm_history_allowed(rows, dm_chat)
     except Exception as e:
         logger.warning(f"[dm-brain] history read failed: {type(e).__name__}")
         return []
@@ -65385,6 +65473,7 @@ async def send_whatsapp_message(
             scope = meta.get("history_company") or meta.get("company_id") or _DM_SCOPE.get()
             if scope:
                 row["dm_company"] = str(scope)
+            row.update(await _dm_row_stamp(chat_id, scope))
         else:
             binding = await _resolve_group_binding(chat_id)
             if binding.get("status") == wa_security.GROUP_OK:
@@ -66010,7 +66099,8 @@ async def _voice_prompt(company_id: Any, project_id: Any) -> Optional[str]:
                 {"wa_group_id": 1}).to_list(20) if g.get("wa_group_id")]
             recent = await db.whatsapp_messages.find(
                 {"group_id": {"$in": groups}, "sender": {"$ne": "bot"},
-                 "company_id": _company_id_filter(company_id)},
+                 "company_id": _company_id_filter(company_id),
+                 **await _group_job_clause(project_id, groups)},
                 {"sender_jid": 1, "sender_name": 1}).sort([("created_at", -1)]).limit(
                 300).to_list(None) if groups else []
             jids = list(dict.fromkeys(r.get("sender_jid") for r in recent if r.get("sender_jid")))
@@ -72989,6 +73079,7 @@ async def _dm_send_sheet(dm_chat: str, page: dict, *, jpeg: Optional[bytes] = No
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[Sheet] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **await _dm_row_stamp(dm_chat, _DM_SCOPE.get()),
             **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
@@ -73202,6 +73293,7 @@ async def _dm_send_document(dm_chat: str, media_url: str, media_name: str, capti
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[File] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **await _dm_row_stamp(dm_chat, _DM_SCOPE.get()),
             **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
@@ -76076,7 +76168,7 @@ _AGENT_SYSTEM_PROMPT_BASE = (
     "  • Active permits + who's expiring + renewal (active_permits, start_permit_renewal)\n"
     "  • DOB violations + complaints + 311 + BIN (dob_status)\n"
     "  • Open items / punch list / materials (open_items, material_status)\n"
-    "  • Crew roster + who's on site (list_workers, who_on_site)\n"
+    "  • Who's on site on this job (who_on_site)\n"
     "  • Project metadata — address/BIN/BBL (project_info)\n"
     "  • What the drawings SAY, quoted from the sheet (search_plans)\n"
     "  • Sending a drawing sheet to the group (query_plan)\n"
@@ -76089,7 +76181,8 @@ _AGENT_SYSTEM_PROMPT_BASE = (
     "  • 'violation', 'DOB status', 'complaints', '311', 'BIN' → dob_status.\n"
     "  • 'open items', 'punch list', 'to-do', 'outstanding' → open_items.\n"
     "  • 'who's on site', 'how many workers', 'trade count' → who_on_site.\n"
-    "  • 'list workers', 'all carpenters', 'roster' → list_workers.\n"
+    "  • 'list workers', 'all carpenters', 'roster' → who_on_site: you "
+    "    answer for this job's people only.\n"
     "  • 'materials', 'deliveries', 'on order' → material_status.\n"
     "  • 'address', 'BIN', 'BBL', 'project info' → project_info.\n"
     "  • A QUESTION about the drawings — 'how many PTAC units', 'what type of "
@@ -76306,9 +76399,9 @@ async def _get_checklist_candidates(
 ) -> list:
     """Return the list of people who can be assigned a checklist item.
 
-    Mix of:
-      - Company admins / owners / CPs (users with a role)
-      - Workers in the roster (db.workers) for this company
+    Mix of (people on THIS job only: the list is posted in its group):
+      - Company admins, and CPs / superintendents / PMs assigned to the job
+      - Workers who have checked in on the job
     Each entry: {id, kind: 'user'|'worker', name, trade, company}.
     """
     out = []
@@ -76345,6 +76438,9 @@ async def _get_checklist_candidates(
             if not is_company_admin(u) and role not in (
                     "cp", ROLE_SUPERINTENDENT, ROLE_PM):
                 continue
+            if (not is_company_admin(u)
+                    and str(project_id) not in assigned_project_ids(u)):
+                continue
             out.append({
                 "id":      str(u.get("_id")),
                 "kind":    "user",
@@ -76364,6 +76460,10 @@ async def _get_checklist_candidates(
         # revive it silently.
         wq: Dict[str, Any] = {"is_deleted": {"$ne": True},
                               "company_id": company_id}
+        on_job = {str(c.get("worker_id") or "") for c in await db.checkins.find(
+            {"project_id": str(project_id), "is_deleted": {"$ne": True}},
+            {"worker_id": 1}).to_list(20000)} - {""}
+        wq["_id"] = {"$in": [to_query_id(w) for w in sorted(on_job)]}
         workers = await db.workers.find(wq).to_list(200)
         for w in workers:
             out.append({
@@ -77119,7 +77219,9 @@ async def _run_group_agent(
             continue
         if name == "who_on_site" and not features.get("who_on_site", True):
             continue
-        if name == "list_workers" and not features.get("who_on_site", True):
+        # The company-wide roster is offered in no chat: a group answers for
+        # its own job (who_on_site), and a PM may not see every job.
+        if name == "list_workers":
             continue
         if name == "dob_status" and not features.get("dob_status", True):
             continue
@@ -77605,11 +77707,9 @@ async def _dispatch_agent_tool(
                 company_id=company_id,
             )
         if name == "list_workers":
-            return await _handle_list_workers(
-                company_id=company_id,
-                trade=args.get("trade"),
-                company=args.get("company"),
-            )
+            # Not offered anywhere; refused too, whatever name a model sends.
+            return ("Only the people on this job can be listed here "
+                    "(who_on_site).")
         if name == "project_info":
             return await _handle_project_info(project_id, company_id=company_id)
         if name == "dob_status":
@@ -82441,20 +82541,12 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
             # not a collision anybody will hit, and the operator still has to
             # confirm in the app before anything is bound.
             #
-            # Every run is tried, not just the first, because "job 4471 code
-            # 481920" has two.
-            body_for_code = parsed.get("body") or ""
-            for code_val in re.findall(r"\b(\d{6})\b", body_for_code):
-                code_doc = await db.whatsapp_link_codes.find_one({"code": code_val})
-                if code_doc and not code_doc.get("verified"):
-                    await db.whatsapp_link_codes.update_one(
-                        {"_id": code_doc["_id"]},
-                        {"$set": {"group_id": group_id, "group_verified": True}},
-                    )
-                    logger.info(
-                        f"whatsapp link: group {group_id} registered code {code_val}"
-                    )
-                    break
+            # Each run is tried, not just the first, because "job 4471 code
+            # 481920" has two. A message with more than two is a list of
+            # numbers, not a code.
+            #
+            # The first group to post a code owns it (_register_link_code).
+            await _register_link_code(group_id, parsed.get("body") or "", now)
 
             # ── WaAPI REDELIVERS, AND THE TEXT PATH HAD NO GUARD ───────────
             #
@@ -82858,7 +82950,7 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
             # voice notes, @mentions of the bot number, '@levelog' prefix, and
             # soft intent trigger phrases. The agent can call tools for
             # who_on_site, dob_status, open_items, material_status, query_plan,
-            # list_workers, and start_checklist.
+            # and start_checklist.
             bot_phone_digits = re.sub(
                 r"\D", "", os.environ.get("WAAPI_DISPLAY_NUMBER", "")
             )
@@ -83881,12 +83973,13 @@ GROUP_NOT_THIS_PROJECT = (
 
 async def _assert_link_project_owned(project_id: Any, current_user: dict,
                                      *, action: str) -> dict:
-    """The project, if and only if it belongs to the caller's company.
+    """The project, if and only if it belongs to the caller's company AND the
+    caller may open it (project_access_ok, the web routes' rule).
 
     Every way of binding a group to a project goes through this, server-side.
-    A project of another company, a missing one and a deleted one all get the
-    same 403 so the answer does not confirm another tenant's project exists;
-    the security log records which it was."""
+    A project of another company, one the caller may not open, a missing one
+    and a deleted one all get the same 403 so the answer does not confirm a
+    project exists; the security log records which it was."""
     company_id = str(get_user_company_id(current_user) or "")
     uid = actor_id(current_user)
     project = None
@@ -83898,18 +83991,21 @@ async def _assert_link_project_owned(project_id: Any, current_user: dict,
             })
         except Exception:
             project = None
+    refused = "whatsapp_link_project_not_found"
     if project:
         # The shared strict check (both sides present and equal, no operator
         # bypass) decides; this only adds the security log around it.
+        refused = "whatsapp_cross_company_link_attempt"
         try:
             _same_company_or_403(project, current_user,
                                  detail=LINK_PROJECT_REFUSED)
-            return project
+            if project_access_ok(project, str(project_id), current_user):
+                return project
+            refused = "whatsapp_link_project_not_assigned"
         except HTTPException:
             pass
     _security_event(
-        "whatsapp_cross_company_link_attempt" if project
-        else "whatsapp_link_project_not_found",
+        refused,
         company_id=company_id, project_id=project_id, user_id=uid,
         caller_company_id=company_id,
         project_company_id=(project or {}).get("company_id"),
@@ -83945,6 +84041,126 @@ async def _assert_group_not_owned_elsewhere(wa_group_id: str, company_id: Any,
             row_count=len(rows), reason=action,
         )
         raise HTTPException(status_code=409, detail=GROUP_OWNED_ELSEWHERE)
+
+
+# Link codes. A failed code (wrong, expired, taken) counts against the group
+# that posted it, in the database so a restart does not reset the count.
+LINK_ATTEMPTS = "whatsapp_link_attempts"
+LINK_ATTEMPT_MAX = 10
+LINK_ATTEMPT_WINDOW = timedelta(minutes=15)
+LINK_CODE_MAX_RUNS = 2
+LINK_CODE_SHARED = (
+    "This code was posted in more than one group. Get a new code and post it "
+    "in one group only."
+)
+LINK_GROUP_CHANGED = "This code is for a different group. Get a new code."
+
+
+async def _register_link_code(group_id: str, body: str, now: datetime) -> None:
+    """Record `group_id` on the live link code a group message carries."""
+    runs = re.findall(r"\b(\d{6})\b", body)
+    if not runs or len(runs) > LINK_CODE_MAX_RUNS:
+        return
+    for code_val in runs:
+        # Counted first, taken back on success: messages that arrive together
+        # cannot all slip under the limit. A refused try is not kept, so the
+        # limit lifts when the window passes.
+        attempt = {"group_id": group_id, "created_at": now,
+                   "expires_at": now + LINK_ATTEMPT_WINDOW}
+        await db[LINK_ATTEMPTS].insert_one(attempt)
+        tried = await db[LINK_ATTEMPTS].count_documents(
+            {"group_id": group_id,
+             "created_at": {"$gte": now - LINK_ATTEMPT_WINDOW}})
+        if tried > LINK_ATTEMPT_MAX:
+            await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
+            logger.info(f"whatsapp link: group {group_id} is over the code limit")
+            return
+        if await _claim_link_code(group_id, code_val, now):
+            await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
+            logger.info(f"whatsapp link: group {group_id} registered a code")
+            return
+
+
+async def _claim_link_code(group_id: str, code_val: str, now: datetime) -> bool:
+    """True when this group now holds the live code `code_val`.
+
+    The first group to post a code keeps it (one atomic write, only while no
+    group is set). A second group does not take it; the code is marked so
+    verify asks for a new one. A group another company has linked cannot hold
+    a code."""
+    code_doc = await db.whatsapp_link_codes.find_one(
+        {"code": code_val, "verified": False, "expires_at": {"$gt": now}})
+    if not code_doc:
+        return False
+    bound = await db.whatsapp_groups.find(
+        {"wa_group_id": group_id, "active": True}, {"company_id": 1}).to_list(20)
+    if any(not wa_security.same_company(r.get("company_id"),
+                                        code_doc.get("company_id")) for r in bound):
+        _security_event("whatsapp_duplicate_group_link_attempt",
+                        wa_group_id=group_id,
+                        company_id=code_doc.get("company_id"),
+                        reason="link_code_posted")
+        return False
+    res = await db.whatsapp_link_codes.update_one(
+        {"_id": code_doc["_id"], "verified": False, "group_id": None},
+        {"$set": {"group_id": group_id, "group_verified": True}})
+    if res.matched_count:
+        return True
+    held = await db.whatsapp_link_codes.find_one({"_id": code_doc["_id"]})
+    if (held or {}).get("group_id") == group_id:
+        return True
+    await db.whatsapp_link_codes.update_one(
+        {"_id": code_doc["_id"]}, {"$set": {"contested": True}})
+    return False
+
+
+async def _link_group_name(group_id: str) -> str:
+    """The group's WhatsApp name, for the person to confirm before linking."""
+    row = (await db[PENDING_GROUPS].find_one({"group_id": group_id})
+           or await db.whatsapp_groups.find_one({"wa_group_id": group_id}) or {})
+    name = row.get("group_name")
+    if not wa_groups.is_real_name(name):
+        probe = [{"wa_group_id": group_id}]
+        try:
+            await _ensure_group_names(probe)
+        except Exception as e:
+            logger.info(f"group name read skipped: {type(e).__name__}")
+        name = probe[0].get("group_name")
+    return wa_groups.display_name(name)
+
+
+async def _past_project_ids(company_id: Any, group_id: str, project_id: str) -> list:
+    """The jobs this group answered for before `project_id`, to store on a
+    link that moves it (rows written under them stay with them)."""
+    row = await db.whatsapp_groups.find_one(
+        {"company_id": company_id, "wa_group_id": group_id}) or {}
+    ids = [str(x) for x in [*(row.get("past_project_ids") or []),
+                            row.get("project_id")] if x]
+    return [x for x in dict.fromkeys(ids) if x != str(project_id)]
+
+
+async def _group_job_clause(project_id: Any, gids: List[str]) -> dict:
+    """The filter that keeps a read of these groups' whatsapp_messages to one
+    job. A row with no project id counts only for a group that has never
+    answered for another job."""
+    pid = str(project_id)
+    never_moved = []
+    for gid in gids:
+        if await db.whatsapp_messages.find_one(
+                {"group_id": gid, "project_id": {"$nin": [pid, None, ""]}},
+                {"_id": 1}):
+            continue
+        rows = await db.whatsapp_groups.find(
+            {"wa_group_id": gid},
+            {"project_id": 1, "past_project_ids": 1}).to_list(20)
+        if any(str(x) != pid for r in rows
+               for x in [r.get("project_id"), *(r.get("past_project_ids") or [])] if x):
+            continue
+        never_moved.append(gid)
+    return {"$and": [{"$or": [
+        {"project_id": pid},
+        {"group_id": {"$in": never_moved}, "project_id": {"$in": [None, ""]}},
+    ]}]}
 
 
 @api_router.post("/whatsapp/group-link/initiate", dependencies=[Depends(require_approved)])
@@ -84088,8 +84304,10 @@ async def whatsapp_group_link_verify(
         raise HTTPException(status_code=404, detail="Invalid or expired code")
     # Re-checked at verify, not trusted from initiate: the project could have
     # been deleted or moved since, and a code row is not proof of anything.
-    await _assert_link_project_owned(project_id, current_user,
-                                     action="group_link_verify")
+    project = await _assert_link_project_owned(project_id, current_user,
+                                               action="group_link_verify")
+    if code_doc.get("contested"):
+        raise HTTPException(status_code=409, detail=LINK_CODE_SHARED)
     group_id = code_doc.get("group_id")
     if not group_id and not code_doc.get("group_verified"):
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
@@ -84097,14 +84315,40 @@ async def whatsapp_group_link_verify(
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
     await _assert_group_not_owned_elsewhere(group_id, company_id, current_user,
                                             action="group_link_verify")
+    # ── NOTHING IS LINKED UNTIL THE PERSON HAS SEEN WHICH GROUP ────────────
+    #
+    # The app asks with confirm_by_name, shows "Link <group> to <job>?" and
+    # sends the group back in confirm_group_id. An app from before this sends
+    # neither: its first Verify is answered with the question as an error it
+    # already shows, and pressing Verify again links.
+    confirm_group_id = str(body.get("confirm_group_id") or "")
+    if confirm_group_id:
+        if confirm_group_id != group_id:
+            raise HTTPException(status_code=409, detail=LINK_GROUP_CHANGED)
+    else:
+        group_name = await _link_group_name(group_id)
+        project_name = wa_assistant.street_label(project)
+        if body.get("confirm_by_name"):
+            return {"status": "confirm", "group_id": group_id,
+                    "group_name": group_name, "project_id": project_id,
+                    "project_name": project_name}
+        if code_doc.get("offered_group_id") != group_id:
+            await db.whatsapp_link_codes.update_one(
+                {"_id": code_doc["_id"]},
+                {"$set": {"offered_group_id": group_id}})
+            raise HTTPException(status_code=409, detail=(
+                f'This code was posted in the WhatsApp group "{group_name}". '
+                f"To link that group to {project_name}, press Verify again."))
     # Create group link. Seed bot_config on first insert only ($setOnInsert)
     # so re-linking an existing group doesn't clobber the admin's config.
     now = datetime.now(timezone.utc)
     linker_id = str(current_user.get("id") or current_user.get("_id") or "")
+    past = await _past_project_ids(company_id, group_id, project_id)
     await db.whatsapp_groups.update_one(
         {"company_id": company_id, "wa_group_id": group_id},
         {
             "$set": {
+                "past_project_ids": past,
                 "project_id": project_id,
                 "company_id": company_id,
                 "wa_group_id": group_id,
@@ -84178,6 +84422,9 @@ async def whatsapp_get_groups(project_id: str, current_user=Depends(get_current_
             status_code=403,
             detail="This account is not linked to a company yet.",
         )
+    if company_id:
+        await _assert_link_project_owned(project_id, current_user,
+                                         action="group_list")
     groups = await db.whatsapp_groups.find({
         "project_id": project_id,
         "company_id": company_id,
@@ -84188,7 +84435,8 @@ async def whatsapp_get_groups(project_id: str, current_user=Depends(get_current_
     for g in groups:
         # People's messages only: the bot's own rows are not "messages".
         msg_count = await db.whatsapp_messages.count_documents(
-            {"group_id": g["wa_group_id"], "sender": {"$ne": "bot"}})
+            {"group_id": g["wa_group_id"], "sender": {"$ne": "bot"},
+             **await _group_job_clause(project_id, [g["wa_group_id"]])})
         results.append({
             "id": str(g["_id"]),
             "wa_group_id": g["wa_group_id"],
@@ -84489,13 +84737,7 @@ async def whatsapp_pending_groups(current_user=Depends(get_current_user)):
     ).sort("first_seen", -1).to_list(200)
     await _ensure_group_names(rows, coll=PENDING_GROUPS, key="group_id")
 
-    projects = await db.projects.find(
-        {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
-        {"name": 1, "address": 1, "location": 1, "nickname": 1,
-         "nyc_bin": 1, "bbl": 1},
-    ).to_list(500)
-    for p in projects:
-        p["id"] = str(p.pop("_id"))
+    projects = await _linkable_projects(company_id, current_user)
 
     out = []
     for r in rows:
@@ -84523,6 +84765,22 @@ async def whatsapp_pending_groups(current_user=Depends(get_current_user)):
             for p in projects
         ],
     }
+
+
+async def _linkable_projects(company_id: str, current_user: dict) -> list:
+    """The company's jobs this person may open, as the link screens offer them."""
+    rows = await db.projects.find(
+        {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
+        {"name": 1, "address": 1, "location": 1, "nickname": 1,
+         "nyc_bin": 1, "bbl": 1, "company_id": 1},
+    ).to_list(500)
+    out = []
+    for p in rows:
+        pid = str(p.pop("_id"))
+        if project_access_ok(p, pid, current_user):
+            p["id"] = pid
+            out.append(p)
+    return out
 
 
 # Integrations → WhatsApp → Groups: what each group is to this company.
@@ -84568,8 +84826,10 @@ async def whatsapp_company_groups(current_user=Depends(get_current_user)):
         for p in await db.projects.find(
                 {"_id": {"$in": [to_query_id(x) for x in pids]},
                  "company_id": company_id, **ACTIVE_PROJECT_FILTER},
-                {"name": 1, "address": 1, "location": 1}).to_list(500):
-            projects[str(p["_id"])] = p
+                {"name": 1, "address": 1, "location": 1,
+                 "company_id": 1}).to_list(500):
+            if project_access_ok(p, str(p["_id"]), current_user):
+                projects[str(p["_id"])] = p
 
     out = []
     for g in linked:
@@ -84668,10 +84928,12 @@ async def whatsapp_pending_group_link(
         except Exception as e:
             logger.warning(f"conversation state clear failed for {group_id}: {e}")
 
+    past = await _past_project_ids(company_id, group_id, str(project_id))
     await db.whatsapp_groups.update_one(
         {"company_id": company_id, "wa_group_id": group_id},
         {
             "$set": {
+                "past_project_ids": past,
                 "project_id":  str(project_id),
                 "company_id":  company_id,
                 "wa_group_id": group_id,
@@ -84808,13 +85070,7 @@ async def whatsapp_pending_group_by_token(
     if not row:
         raise HTTPException(status_code=404, detail="Link expired or invalid")
 
-    projects = await db.projects.find(
-        {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
-        {"name": 1, "address": 1, "location": 1, "nickname": 1,
-         "nyc_bin": 1, "bbl": 1},
-    ).to_list(500)
-    for p in projects:
-        p["id"] = str(p.pop("_id"))
+    projects = await _linkable_projects(company_id, current_user)
     suggestion = suggest_project_for_group(projects, row.get("group_name"))
     return {
         "pending": [{
@@ -86534,9 +86790,10 @@ async def _people_senders(company_id: str, project_id: str,
     # THIS COMPANY'S ROWS ONLY. A group id can be unlinked from one company
     # and linked to another; the earlier company's history keeps its own
     # company_id and is never shown here.
+    job = {} if company_wide else await _group_job_clause(project_id, list(names))
     rows = await db.whatsapp_messages.find(
         {"group_id": {"$in": list(names)}, "sender": {"$ne": "bot"},
-         "company_id": _company_id_filter(company_id)},
+         "company_id": _company_id_filter(company_id), **job},
         {"sender": 1, "sender_jid": 1, "sender_name": 1, "group_id": 1,
          "created_at": 1, "timestamp": 1, "from_me": 1,
          "sender_phone": 1, "sender_phone_at": 1},
@@ -91951,6 +92208,8 @@ async def startup_event():
         unique=True,
     )
     await db.whatsapp_link_codes.create_index("expires_at", expireAfterSeconds=0)
+    await db[LINK_ATTEMPTS].create_index("expires_at", expireAfterSeconds=0)
+    await db[LINK_ATTEMPTS].create_index([("group_id", 1), ("created_at", 1)])
     # One row per group, enforced by the database rather than by the two call
     # sites that upsert into it. Two webhooks for one group arrive at once more
     # often than not.
