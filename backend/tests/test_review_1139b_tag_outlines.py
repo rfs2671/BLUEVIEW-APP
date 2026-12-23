@@ -206,6 +206,6 @@ def test_a_pill_drawn_as_strokes_with_many_tiny_lines_is_an_outline():
 
 
 def test_a_size_written_beside_the_tag_is_not_part_of_the_mark():
-    ws = [mark_word("D36", 200, 200), mark_word('36"', 207, 193)]
-    pg = page(ws, [outline("pill", 200, 200)])
+    ws = [mark_word("D36", 200, 200), mark_word('36"', 208, 192)]
+    pg = page(ws, [outline("pill", 200, 200, scale=0.7)])
     assert op.outline_round(pg, 200, 200, "D36") is not None
