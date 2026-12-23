@@ -75,7 +75,7 @@ ok(M.withAnswer(L, 0, 'yes', false, 'yes|u|t')[0].seen === 'yes|u|t' && M.withAn
 ok(/someone else answered/i.test(M.failWords({ response: { status: 409, data: { detail: 'someone else answered this since you loaded it' } } })), 'a stale screen is told plainly that someone else answered');
 const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
-ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');
+ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen, mark\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
 ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
@@ -181,13 +181,20 @@ const sup = M.dropReadByApp([{ kind: 'spot_group', group_id: 'gA', members: [{ g
 ok(sup.length === 1 && sup[0].group_id === 'gC', 'a tag the app now reads is never asked (a stale or mixed list cannot ask it)');
 ok(M.dropReadByApp(list, { read_by_app: [] }) === list, 'nothing read by the app, nothing dropped');
 const scrOnce = read('app/projects/[id]/plan-questions.jsx');
-ok(/spotAnswerMany\(projectId, q\.members, verdict, q\.shown\)/.test(scrOnce) && /const verdict = q\.verdicts \? q\.verdicts\[value\] : undefined/.test(scrOnce), 'the screen sends one verdict for a group, taken from the question as the server wrote it');
+ok(/spotAnswerMany\(projectId, q\.members, verdict, q\.shown\)/.test(scrOnce) && /const verdict = q\.verdicts \? q\.verdicts\[mark \? 'yes' : value\] : undefined/.test(scrOnce), 'the screen sends one verdict for a group, taken from the question as the server wrote it');
 ok(/isGroupQuestion\(q\) && verdict === 'open_one_by_one'/.test(scrOnce), 'only a button that says open_one_by_one opens the places one at a time, and saves nothing');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
 ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
 ok(/const heading = leftWords\(questions\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
 ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
 ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
+
+// a doubtful outline and the floor's "No, one has no circle"
+ok(M.markOf(M.markValue('D36')) === 'D36' && M.markOf('yes') === null, 'a mark button carries its mark');
+ok(M.answersMany({ kind: 'complete', members: [{}, {}] }) && !M.answersMany({ kind: 'complete' }) && M.answersMany({ kind: 'spot_group' }), 'a floor question of several lists is answered in one call');
+ok(/q\.marks\.map\(\(m\)/.test(scrOnce) && /text=\{`It is \$\{m\}`\}/.test(scrOnce), 'a doubtful outline offers each mark of the schedule');
+ok(/if \(q\.tap && value === 'no'\)/.test(scrOnce) && /spotMissing\(projectId, f\.id, f\.taps\)/.test(scrOnce), 'No on the floor question lets the person tap the tag with no circle');
+ok(/spot-questions\/missing/.test(read('src/utils/api.js')), 'the tapped places are sent');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
