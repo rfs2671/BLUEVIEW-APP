@@ -52,7 +52,7 @@ def tag(cx, cy, mark="D3", w=24, h=16, around=True):
 
 def run(page, mark="D3", fams=FAMS):
     with patch.object(op, "ocr_symbols_of", lambda p_, f_: {"symbols": [], "unread": [], "other": []}):
-        res = op.layerless_records(page, fams, {t: n for n, f in fams.items() for t in f["tags"]}, None, None)
+        res = op._stated(op.layerless_records(page, fams, {t: n for n, f in fams.items() for t in f["tags"]}, None, None))
     counted = sum(1 for rs in res["records"].values() for r in rs if r["tag"] == mark)
     refused = {c["tag"] for c in res.get("count_refused") or []}
     return counted, refused
