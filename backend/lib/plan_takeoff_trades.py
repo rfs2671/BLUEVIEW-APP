@@ -665,10 +665,14 @@ def _square_feet(agg, lines, refused, height, level_table_in, sizes, deck_height
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=_lab, unit="SF",
                       source=_src(sheet, a["file"], a["page"]),
                       evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
+        why = SF_REFUSED
+        if deck_height and deck_height.get("no_slab"):
+            from lib import plan_deck_height as _dh
+            why = _dh.no_slab_reason(deck_height, level, wt) or SF_REFUSED
         for basis in ("Gross SF (framing, plus headers)", "Net SF (sheetrock)"):
             refused.append(TLine(detail="", basis=basis, qty=None,
                                  method="not made: wall height is not read", status=REFUSED, note="",
-                                 reason=SF_REFUSED, **common))
+                                 reason=why, **common))
 
 
 def _deck_lines(deck_height: dict, k, a) -> List[TLine]:

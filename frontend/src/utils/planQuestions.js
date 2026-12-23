@@ -78,13 +78,16 @@ export function mergeDeck(spot, deck) {
   const d = deck && Array.isArray(deck.questions) ? deck.questions : [];
   // the floors the structural plans settle (nobody is asked): kept on the list so the screen can SHOW them
   const settled = deck && Array.isArray(deck.settled) ? deck.settled : [];
-  if (!d.length) return settled.length ? { ...(spot || { state: 'none', questions: [], summary: {} }), deck_settled: settled } : spot;
+  // the floors nothing gives the slab of: never silent
+  const noSlab = deck && Array.isArray(deck.no_slab) ? deck.no_slab : [];
+  const extra = { ...(settled.length ? { deck_settled: settled } : {}), ...(noSlab.length ? { deck_no_slab: noSlab } : {}) };
+  if (!d.length) return settled.length || noSlab.length ? { ...(spot || { state: 'none', questions: [], summary: {} }), ...extra } : spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const qs = [...(base.questions || []), ...d];
   const total = qs.length;
   const numbered = qs.map((q, i) => ({ ...q, number: i + 1, of: total }));
   const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
-  return { ...base, state, questions: numbered, ...(settled.length ? { deck_settled: settled } : {}) };
+  return { ...base, state, questions: numbered, ...extra };
 }
 
 /** The floors whose wall height the structural plans settle, ready to show: [{ floor, height, how }]. */
@@ -92,6 +95,14 @@ export function settledRows(data) {
   const s = data && Array.isArray(data.deck_settled) ? data.deck_settled : [];
   return s.filter((x) => x && x.floor && x.height).map((x) => ({ floor: String(x.floor), height: String(x.height), how: String(x.how || '') }));
 }
+
+/** The floors with full-height walls that have no slab question: each with its reason, ready to enter a thickness. */
+export function noSlabRows(data) {
+  const s = data && Array.isArray(data.deck_no_slab) ? data.deck_no_slab : [];
+  return s.filter((x) => x && x.line && x.question_id && x.other);
+}
+
+export const NO_SLAB_TITLE = 'Wall square feet can\'t be worked out for these floors';
 
 export const SETTLED_TITLE = 'Already worked out from the structural plans';
 export const SETTLED_HELP = 'Nobody needs to answer these. The engineer\'s drawing prints the slab, so the height is worked out. Tell the office if one looks wrong.';

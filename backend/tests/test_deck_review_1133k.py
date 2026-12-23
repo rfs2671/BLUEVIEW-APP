@@ -133,7 +133,7 @@ def test_k3_a_plan_the_app_cannot_tie_to_a_floor_is_named(title):
 def test_k3_the_words_for_an_untied_sheet():
     pages = [{"sheet_number": "S-203", "sheet_title": "FRAMING PLAN", "_id": "p3", "discipline": "ST"}]
     why = Job().build([], [iv(2, 3)], pages).built["not_asked"][0]["why"]
-    assert "The app could not tell which floor sheet S-203 covers" in why, why
+    assert "S-203 is a structural plan, but the app could not tell which floor it is." in why, why
 
 
 def test_k3_lost_keeps_every_note():

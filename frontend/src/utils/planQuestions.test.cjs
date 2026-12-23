@@ -183,5 +183,15 @@ ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLine
 // the earlier figure can be kept on a conflict, and Not sure on a floor that had a yes turns nothing down
 ok(block.indexOf('options.filter((o) => o.keep)') > 0 && block.indexOf('options.filter((o) => o.keep)') < block.indexOf("answer('unsure')")
   && /answer\(q\.answer === 'yes' \? 'unsure' : 'not_sure'\)/.test(block), 'a conflict offers to keep the earlier figure after Yes');
+// ── floors with no slab question are never silent ───────────────────────────
+const row = { floor: '3rd floor', line: 'The 3rd floor: no structural plan for this floor was found in the set.', question_id: 'x', other: { label: 'Another thickness' } };
+const none = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: [], settled: [], no_slab: [row] });
+ok(M.noSlabRows(none).length === 1 && none.state === 'done' && none.questions.length === 0, 'the floors are listed when nothing is left to ask, and are no open question');
+const some = M.mergeDeck({ state: 'none', questions: [], summary: {} }, { questions: [{ kind: 'deck_height', id: 'q', answer: null }], no_slab: [row] });
+ok(M.noSlabRows(some).length === 1 && some.questions.length === 1 && M.nextToAnswer(some.questions, 0) === 0, 'and beside the questions they are not one of them');
+ok(M.noSlabRows(M.mergeDeck({ state: 'done', questions: [] }, { questions: [] })).length === 0, 'no floors, no block');
+ok(M.NO_SLAB_TITLE === "Wall square feet can't be worked out for these floors", 'the words of the block');
+const noSlabScreen = read('app/projects/[id]/plan-questions.jsx');
+ok((noSlabScreen.match(/<NoSlabFloors /g) || []).length === 2 && /\{noSlabBlock\}/.test(noSlabScreen) && /index === questions\.length - 1/.test(noSlabScreen), 'shown after the last question and on the done screen');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

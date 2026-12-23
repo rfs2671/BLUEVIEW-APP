@@ -23,7 +23,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, SETTLED_HELP, SETTLED_TITLE, failWords, isDeckQuestion, mergeDeck, sameAsFor, settledRows,
+  NOTHING_TO_ASK, SAVE_NOTE, SETTLED_HELP, SETTLED_TITLE, failWords, isDeckQuestion, mergeDeck, sameAsFor, settledRows, noSlabRows, NO_SLAB_TITLE,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
@@ -187,6 +187,26 @@ export default function PlanQuestionsScreen() {
 
   const questions = (data && data.questions) || [];
   const q = questions[index] || null;
+
+  // A floor with no question: a person who knows its slab enters it. Stored like any entered thickness; the screen stays
+  // where it was.
+  const enterSlab = useCallback(async (row, choice) => {
+    setSaving(true);
+    setNoteFor('');
+    try {
+      await planToolsAPI.deckAnswer(projectId, row.question_id, choice, undefined, row.evidence, row.floor_revs);
+      const d = await load();
+      const list = (d && d.questions) || [];
+      startedFor.current = list.map((x) => x.spot_id).join(',');
+      const at = q ? list.findIndex((x) => x.id === q.id) : -1;
+      setIndex(at >= 0 ? at : list.length);
+      setSaved({ text: 'Saved.', n: Date.now() });
+    } catch (e) {
+      setNoteFor(failWords(e));
+    } finally {
+      setSaving(false);
+    }
+  }, [projectId, load, q]); // eslint-disable-line react-hooks/exhaustive-deps
   const scrollRef = useRef(null);
   const win = useWindowDimensions();
   const phone = win.width < PHONE_MAX;
@@ -457,6 +477,8 @@ export default function PlanQuestionsScreen() {
         <PlanButton big variant="primary" title="Back to Takeoff & Model" onPress={() => router.back()} />
       </GlassCard>
       <SettledHeights rows={settledRows(data)} text={text} sub={sub} />
+      <NoSlabFloors projectId={projectId} rows={noSlabRows(data)} saving={saving} onUse={enterSlab} text={text} sub={sub} />
+      {note.text ? <Notice tone="error">{note.text}</Notice> : null}
       </View>);
   }
 
@@ -732,6 +754,9 @@ export default function PlanQuestionsScreen() {
 
   // the floors the structural plans settled: shown under a height question, so a person sees what they were NOT asked
   const settledBlock = deck ? <SettledHeights rows={settledRows(data)} text={text} sub={sub} /> : null;
+  // after the last question: the floors that have none
+  const noSlabBlock = index === questions.length - 1
+    ? <NoSlabFloors projectId={projectId} rows={noSlabRows(data)} saving={saving} onUse={enterSlab} text={text} sub={sub} /> : null;
 
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
@@ -798,6 +823,7 @@ export default function PlanQuestionsScreen() {
                   {deckBlock}{proposalBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
+                  {noSlabBlock}
                   {settledBlock}
                 </View>
               )}
@@ -843,6 +869,7 @@ export default function PlanQuestionsScreen() {
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}
       {extras}
+      {noSlabBlock}
       {settledBlock}
       {index > 0 ? (
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={goBack} />
@@ -859,6 +886,56 @@ export default function PlanQuestionsScreen() {
         </View>
       ) : (<View>{pictureCard}{asking}</View>)}
     </View>);
+}
+
+const SLAB_NOTES_SHOWN = 6;
+
+/** The floors with no slab question: one line each with the reason, and "Another thickness" for a person who knows it. */
+function NoSlabFloors({ projectId, rows, saving, onUse, text, sub }) {
+  const [picking, setPicking] = useState('');
+  const [all, setAll] = useState('');          // the floor whose slab notes are all shown
+  const [pic, setPic] = useState({ key: '', uri: '', state: 'idle', width: 0, height: 0 });
+  if (!rows.length) return null;
+  const show = async (r, p) => {
+    const key = `${r.question_id}:${p.n}`;
+    setPic({ key, uri: '', state: 'loading', width: 0, height: 0 });
+    try {
+      const got = await planToolsAPI.deckCrop(projectId, r.question_id, p.part, p.n, p.k);
+      setPic({ key, uri: got.image, state: 'ok', width: got.width, height: got.height });
+    } catch (e) {
+      setPic({ key, uri: '', state: 'failed', width: 0, height: 0 });
+    }
+  };
+  const row = rows.find((r) => r.question_id === picking);
+  return (
+    <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
+      <Text style={[styles.label, text]} accessibilityRole="header">{NO_SLAB_TITLE}</Text>
+      {rows.map((r) => (
+        <View key={r.question_id} style={styles.optionBox}>
+          <Text style={[styles.body2, text]}>{r.line}</Text>
+          {(all === r.question_id ? r.notes || [] : (r.notes || []).slice(0, SLAB_NOTES_SHOWN)).map((n) => (
+            <Text key={`${n.sheet}|${n.quote}`} style={[styles.small, sub]}>{`${n.sheet}: "${n.quote}"`}</Text>
+          ))}
+          {(r.notes || []).length > SLAB_NOTES_SHOWN && all !== r.question_id ? (
+            <PlanButton variant="plain" title={`Show all ${r.notes.length} slab notes`} onPress={() => setAll(r.question_id)} />) : null}
+          {(r.pictures || []).map((p) => (
+            <View key={p.n}>
+              <PlanButton variant="plain" title={`See sheet ${p.sheet}`} disabled={saving} onPress={() => show(r, p)} />
+              {pic.key === `${r.question_id}:${p.n}` ? (
+                <ZoomPicture uri={pic.uri} state={pic.state} width={pic.width || 0} height={pic.height || 0}
+                             startZoom={1} bigName="Make the picture bigger" label={`Sheet ${p.sheet}.`} />) : null}
+            </View>
+          ))}
+          <PlanButton variant="tonal" title={r.other.label} disabled={saving} onPress={() => setPicking(r.question_id)} />
+        </View>
+      ))}
+      <Text style={[styles.small, sub]}>Enter a slab only if you know it. This does not have to be answered.</Text>
+      {row ? (
+        <ThicknessPicker visible floor={row.floor ? `${row.floor[0].toUpperCase()}${row.floor.slice(1)}` : ''}
+                         floorToFloorIn={row.other.floor_to_floor_in} floorToFloor={feetInches(row.other.floor_to_floor_in)}
+                         prefill={row.other.prefill} note={row.other.note} saving={saving} onClose={() => setPicking('')}
+                         onUse={(choice) => { setPicking(''); onUse(row, choice); }} />) : null}
+    </GlassCard>);
 }
 
 /** The floors the structural plans settle: shown plainly (floor, height, which plan), so a person can see what they were NOT asked. */

@@ -693,6 +693,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) else w, n, "gap",
                        nouns.get((sk, t, w), ())) for (sk, t, w), n in sorted(
         nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
+    # a floor nothing gives the slab of says so by name, with its reason
+    from lib.plan_deck_height import NO_SLAB_MARK
+    said = dict.fromkeys((which_set(l.track), str(l.reason)) for l in (tr.refused if tr is not None else [])
+                         if is_sf_refusal(l.reason) and NO_SLAB_MARK in str(l.reason))
+    for sk, why in said:
+        notc.append(NotChecked(sk, TRADE_NAME["Walls"], "Wall square feet: " + why.replace("Square feet not given: ", ""), 1, "sf"))
     for sk in sorted(sf_types, key=lambda k: rank[k]):
         n = len(sf_types[sk])
         notc.append(NotChecked(sk, TRADE_NAME["Walls"], f"Wall square feet: {WALL_HEIGHT_WHY[0].lower() + WALL_HEIGHT_WHY[1:]} ({n} wall type{'s' if n != 1 else ''})", n, "sf"))

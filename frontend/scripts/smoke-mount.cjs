@@ -1442,6 +1442,29 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (ov.none) errors.push('the 409 notice has no alert role');
             else if (ov.imgs || ov.btns) errors.push(`the 409 notice overlaps the picture or a button (${JSON.stringify(ov)})`);
           }
+          // the floors with no slab question are never silent: after the last question they are named with their reason
+          for (let i = 0; i < 4; i += 1) {
+            if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(700);
+          }
+          const ns = await page.evaluate(() => document.body.innerText || '');
+          await bannedWords(page, errors, 'floors with no slab question');
+          for (const w of ['Wall square feet can\'t be worked out for these floors', 'The 3rd floor: the app could not read a slab thickness on S-203.00, the structural plan for this floor.',
+            'The bulkhead: S', 'but the app could not tell which floor it is.', 'Another thickness',
+            'S-001.00: "ALL SLABS 10" THK. U.O.N."', 'S-002.00: "SLAB: SEE SCHEDULE"', 'S-203.00: "10" FLAT PLATE"', 'See sheet S-203.00']) {
+            if (!ns.includes(w)) errors.push(`floors with no slab question did not show: ${w}`);
+          }
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.getByText('Wall square feet can\'t be worked out for these floors', { exact: true }).first().evaluate((e) => e.scrollIntoView({ block: 'start' })).catch(() => null);
+            await page.waitForTimeout(400);
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-slab-floors-${theme}.png`), fullPage: false });
+          }
+          // a person who knows the slab enters it from its line
+          seen.deckPosts = [];
+          await pickThickness(page, errors, 'no-slab picker', { inches: 8, use: true });
+          const entered = (seen.deckPosts || []).map((p) => p.choice);
+          if (!entered.includes('slab:8')) errors.push(`floors with no slab question: the answer sent was ${JSON.stringify(entered)}, not slab:8`);
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);

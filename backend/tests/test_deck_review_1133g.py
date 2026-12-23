@@ -190,11 +190,11 @@ def test_b3_anchored_non_figures_are_not_counted_and_can_still_be_opened():
 def test_b4_no_thickness_is_printed_only_when_nothing_was_left_unread():
     pages = [{"sheet_number": "S-203", "sheet_title": S3[1], "_id": "p3", "discipline": "ST"}]
     said = lambda j: j.built["not_asked"][0]["why"]       # ruled 2026-12-22: no head and no figure: not asked, and it says why
-    assert "could not be read" in said(Job().build([], [iv(2, 3)], pages=pages)) and "S-203" in said(Job().build([], [iv(2, 3)], pages=pages))
+    assert "could not read" in said(Job().build([], [iv(2, 3)], pages=pages)) and "S-203" in said(Job().build([], [iv(2, 3)], pages=pages))
     for t in SWALLOWED[:4] + ["SLAB ZONE 7"]:
         j = Job().build([rec(*S3[:2], t, "p3")], [iv(2, 3)], pages=pages)
         assert all("no slab thickness is printed" not in x["why"] for x in j.built["not_asked"]), (t, j.built["not_asked"])
-    assert "no slab thickness is printed" in said(Job().build([], [iv(2, 3)]))
+    assert "No structural plan for this floor was found" in said(Job().build([], [iv(2, 3)]))
 
 
 def test_b5_two_asks_on_one_page_survive_whatever_the_order():

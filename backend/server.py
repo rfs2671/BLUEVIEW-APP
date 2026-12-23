@@ -88860,7 +88860,17 @@ async def _deck_build(pid: str):
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
     unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
-    built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages))
+    # every structural slab note, figure or not: shown word for word under a floor that has no question (never read for one)
+    said = rows
+    try:
+        if page_ids:
+            said = rows + await db[PLAN_RECORDS].find(
+                {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": dh.SLAB_MENTION, "$options": "i"}},
+                {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX).to_list(LEVEL_EVIDENCE_MAX)
+    except Exception:
+        logger.exception("deck height: slab notes read failed for %s", pid)
+    built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
+                               mentions=dh.slab_mentions(said))
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
     built["levels"], built["facts"] = levels, facts
@@ -88885,8 +88895,53 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
                for q, r in plan["settled"]]
     return {"state": "ready" if out else ("none" if inp["built"].get("why_none") else "done"),
             "questions": out, "settled": settled, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
+            "no_slab": await _deck_no_slab(str(project_id), inp),
             "types": dh.type_names(inp["types"]),
             "ceiling_height_note": dh.NO_CEILING_HEIGHT}
+
+
+async def _deck_walls(pid: str) -> Optional[dict]:
+    """{level token: the wall types measured on that floor, "" for a wall of no type}, from the stored wall rows. None when
+    nothing is measured or it cannot be read: no floor is then ruled out."""
+    from lib import plan_wall_confirm as wc
+    from lib.plan_walls import COLLECTION as _WALLS
+    from lib.plans.level_suggestion import tokens_in
+    out: dict = {}
+
+    def add(token, wall_type):
+        out.setdefault(token, set()).add(str(wall_type or ""))
+    try:
+        for r in await _takeoff_pass_rows(pid, _WALLS):
+            p = r.get("payload") or {}
+            if p.get("kind") != "wall":
+                continue
+            for token in tokens_in(str(r.get("sheet_title") or ""), field_is_a_level=False)[0]:
+                add(token, p.get("wall_type") if r.get("status") == "typed" else "")
+        inp = await _wall_inputs(pid)
+        for u in wc.questions(inp["rows"], inp["answers"])["units"]:
+            for floor in u.get("floors") or []:
+                for piece in u.get("pieces") or []:
+                    add(f"FLOOR_{floor}", piece.get("type"))
+    except Exception:
+        logger.exception("deck height: measured walls could not be read for %s", pid)
+        return None
+    return out or None
+
+
+async def _deck_no_slab(pid: str, inp: dict) -> list:
+    """The floors with full-height walls that have no slab question: each named with its reason, and with what the screen
+    needs to take a thickness from a person who knows it. Never counted as an open question."""
+    from lib import plan_deck_height as dh
+    rows = dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], None)
+    if rows:
+        rows = dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], await _deck_walls(pid))
+    out = []
+    for x in rows:
+        shown = dh.person_question(x["question"], inp["answers"])
+        out.append({"floor": x["floor"], "line": dh.no_slab_line(x), "question_id": x["question"]["id"], "notes": x["notes"],
+                    "pictures": [p for p in shown.get("pictures") or [] if p["part"] == "unread"],
+                    "evidence": shown["evidence"], "floor_revs": shown["floor_revs"], "other": shown["other"]})
+    return out
 
 
 def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[dict]:
@@ -88897,6 +88952,10 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
     for q in inp["built"]["questions"]:
         if q["id"] == question_id and (q.get("state") != "settled" or dh.resolve(q, inp["answers"])["state"] != "propose"):
             return q
+    # a floor with no question: its own plan's sheet opens from its line under the list
+    none_ = next((q for q in inp["built"].get("quiet") or [] if q["id"] == question_id), None)
+    if none_ is not None:
+        return none_
     plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
     hit = next((a for a in plan["asks"] if a["id"] == question_id), None)
     if hit is not None:
@@ -89066,11 +89125,15 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     company = await _project_company_id(pid)
     doc_id = dh.floors_doc_id(pid)
+    # a floor with no question takes a thickness a person enters, by the id its line on the screen carries
+    asked = {dh.floor_key(q) for q in inp["built"]["questions"]}
+    floors = list(inp["built"]["questions"]) + [q for q in inp["built"].get("quiet") or []
+                                                if q["id"] == question_id and dh.floor_key(q) not in asked]
     for _attempt in range(12):
         answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
         stored = answers.get(doc_id)
         try:
-            doc, changed = dh.write_answer(pid, company, stored, inp["built"]["questions"], answers, body.choice,
+            doc, changed = dh.write_answer(pid, company, stored, floors, answers, body.choice,
                                            question_id=question_id, evidence=body.evidence, floor_revs=body.floor_revs,
                                            user_id=who, name=name, role=str((current_user or {}).get("role") or ""),
                                            now=datetime.now(timezone.utc), same_as_floor=body.same_as or "")
@@ -89102,7 +89165,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
                         {"project_id": pid, "floors": sorted(body.floor_revs), "answer": dh.PICK if picked else dh.NOT_SURE,
                          "against_structural_slab_in": row.get("against_structural_slab_in"), "split": body.choice == dh.SPLIT,
                          "picked_slab_in": row.get("picked_slab_in") if picked else None, "evidence": body.evidence})
-    at = next((q for q in inp["built"]["questions"] if picked and dh.floor_key(q) == row.get("key")), None)
+    at = next((q for q in floors if picked and dh.floor_key(q) == row.get("key")), None)
     return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows},
             "answer": "split" if body.choice == dh.SPLIT else "yes" if picked else "not_sure",
             "picked": dh.pick_of(row, at).get("height_text") if at else None, "provenance": dh.provenance(row) if picked else ""}
@@ -89119,9 +89182,12 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
         logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
         return None
     qs = inp["built"]["questions"]
-    if not qs or not any(dh.applied(q, inp["answers"]) for q in qs):
+    # the floors nothing gives the slab of: their takeoff lines say why
+    no_slab = {x["level_token"]: (x["floor"], x["why"]) for x in dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], None)
+               if x["level_token"]}
+    if not no_slab and not any(dh.applied(q, inp["answers"]) for q in qs):
         return None
-    return {"questions": qs, "answers": inp["answers"], "types": inp["types"]}
+    return {"questions": qs, "answers": inp["answers"], "types": inp["types"], "no_slab": no_slab}
 
 
 async def _deck_height_progress(project_id: str) -> Optional[dict]:
