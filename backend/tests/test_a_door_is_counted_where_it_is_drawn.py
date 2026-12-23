@@ -404,15 +404,15 @@ def test_sliding_panels_beside_an_elevator_label_are_elevator_doors_outside_the_
     assert not [i for i in items if i["class"] == "untagged"]
 
 
-@pytest.mark.parametrize("families,layered,why", [
-    ({"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"], "widths": {"D-1": 36.0}}}, True, "door tag layers")])
-def test_a_set_where_doors_with_no_tag_are_not_looked_for_says_so(tmp_path, monkeypatch, families, layered, why):
-    page = Plan().read(tmp_path)
-    _tagged(monkeypatch, [], layered)
+def test_a_layered_sheet_is_looked_at_too(tmp_path, monkeypatch):
+    plan = Plan()
+    plan.door((300, 300), 36)
+    page = plan.read(tmp_path)
+    _tagged(monkeypatch, [], True)
     floors = [{"arch_p": {"sheet_number": "A-1", "page_number": 1, "sheet_title": "1ST FLOOR PLAN"}}]
-    said = [h for h in ppt.census(floors, lambda p: page, [], families) if h.get("class") == "untagged"]
-    assert len(said) == 1 and not said[0]["counted"]
-    assert said[0]["detail"].startswith("Doors with no tag were not looked for on this set") and why in said[0]["detail"]
+    families = {"DOOR SCHEDULE": {"kind": "door", "tags": [], "numeric": ["101"], "widths": {"101": 36.0}}}
+    (said,) = [h for h in ppt.census(floors, lambda p: page, [], families) if h.get("class") == "untagged"]
+    assert said["counted"] and said["count"] == 1 and said["sheet"] == "A-1"
 
 
 @pytest.mark.parametrize("families", [{"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"]}}, {}])

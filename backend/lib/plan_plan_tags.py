@@ -371,8 +371,29 @@ def disagreements(items: Sequence[Dict[str, Any]], track: str) -> List[Dict[str,
     return out
 
 
+def listed_already(found: Sequence[Dict[str, Any]], records: Sequence[Dict[str, Any]]) -> set:
+    """The places in `found` of the doors with no tag that the layer path already lists, by a tag or as a symbol no
+    tag names: none of them is listed again. One symbol lists one door: a symbol drawn round a tagged door is that
+    door's, so the untagged door whose frame touches it is not listed by it."""
+    def touching(r):
+        return [i for i, o in enumerate(found) if popen._touch(o["box"], r["symbol_bbox"], 1.0)]
+
+    have = [r for r in records if r.get("symbol_bbox")]
+    taken: set = set()
+    for r in sorted(have, key=lambda r: not r.get("tag")):        # the named symbols first
+        here = touching(r)
+        if not r.get("tag") and any(found[i]["tags"] for i in here):
+            continue
+        b = r["symbol_bbox"]
+        free = sorted((math.dist(found[i]["centre"], ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)), i)
+                      for i in here if i not in taken)
+        if free:
+            taken.add(free[0][1])
+    return {i for i in taken if not found[i]["tags"]}
+
+
 def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
-               door_marks: Sequence[str] = ()) -> List[Dict[str, Any]]:
+               door_marks: Sequence[str] = (), records: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
     """[{"subject", "class": "width" | "mark" | "untagged", "count", "counted", "detail", ...}] for one plan page."""
     tags, layered = page_tags(page)
     widths: Dict[float, List[Tuple[float, float]]] = defaultdict(list)
@@ -393,21 +414,17 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
             if kind not in listed_kinds:
                 marks[t["text"]].append(dict(t, kind=kind))
     out: List[Dict[str, Any]] = []
-    # THE DRAWN DOORS: on a plan with no tag layers, to count what no tag names; on any plan, to say whether two
-    # width tags side by side are two doors or one pair. A layered plan's untagged symbols are the layer path's.
+    # THE DRAWN DOORS: to count what no tag names, and to say whether two width tags side by side are two doors or
+    # one pair
     found, unread = None, None
     missed: List[Dict[str, Any]] = []
-    # DOORS WITH NO TAG are read on every plan but one: a tag-layered plan of a set with a door schedule, where the
-    # layer path already names every door symbol no tag answers
-    look = not layered or not (door_marks or "door" in listed_kinds)
     doubles = _double_rows(rows)
-    if look or any(_paired(p) for p in widths.values()) or (doubles and widths):
-        # only a tag that is counted as a door may take a drawn door: a printed length that is a dimension may not,
-        # or the door beside it would be in neither list
-        named = [{"text": printed_as[v], "x": x, "y": y} for v, places in widths.items() for x, y in places]
-        named += [t for t in tags if _door_tag(t["text"], door_marks)
-                  and (t.get("shape") != "diamond" or t["text"] in door_marks)]
-        found, unread = drawn_doors(page, named, door_marks, missed)
+    # only a tag that is counted as a door may take a drawn door: a printed length that is a dimension may not,
+    # or the door beside it would be in neither list
+    named = [{"text": printed_as[v], "x": x, "y": y} for v, places in widths.items() for x, y in places]
+    named += [t for t in tags if _door_tag(t["text"], door_marks)
+              and (t.get("shape") != "diamond" or t["text"] in door_marks)]
+    found, unread = drawn_doors(page, named, door_marks, missed)
     stated = sorted({r["width_in"] for r in rows if r.get("width_in")})
     words = (pts.word_frame(page)[0] or []) if found is not None else []
 
@@ -477,17 +494,21 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
             out.append({"subject": mark, "class": "mark", "kind_of": got[0]["kind"], "count": len(got),
                         "counted": why is None, "mark": None,
                         "detail": why or f"no {got[0]['kind']} schedule was read: size not shown"})
-    if look:
-        if found is not None and not understood(found):
-            out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
-                        "mark": None, "places": _places([o for o in found if not o["tags"]]),
-                        "detail": "doors with no tag were not counted here: most of what is drawn like a door has "
-                                  "neither a tag nor a printed width that agrees"})
-        elif found is not None:
-            out += untagged_items(found) + tags_with_no_door(missed)
-        elif unread:
-            out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
-                        "mark": None, "detail": f"doors with no tag were not counted here: {unread}"})
+    there = listed_already(found, records) if found is not None and records else set()
+    unlisted = [o for i, o in enumerate(found or []) if i not in there]
+    if found is not None and not understood(found):
+        out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
+                    "mark": None, "places": _places([o for o in unlisted if not o["tags"]]),
+                    "detail": "doors with no tag were not counted here: most of what is drawn like a door has "
+                              "neither a tag nor a printed width that agrees"})
+    elif found is not None:
+        drawn = untagged_items(unlisted) + tags_with_no_door(missed)
+        if any(found[i].get("elevator") for i in there):      # the layer path lists those: no count of them here
+            drawn = [it for it in drawn if it["class"] != "elevator"]
+        out += drawn
+    elif unread:
+        out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
+                    "mark": None, "detail": f"doors with no tag were not counted here: {unread}"})
     if found is not None:
         out += _marked_widths(found, rows)
     return out
@@ -500,8 +521,8 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
     skipped in silence."""
     rows = door_rows(schedules)
     listed = {f.get("kind") for f in families.values() if f.get("tags") or f.get("numeric") or f.get("unproven")}
-    # DOORS WITH NO TAG are read only on a set whose door schedule states door sizes: the same schedule that says
-    # what a door tag is
+    # DOORS WITH NO TAG are read on every plan, a door tag being known by any mark the schedules declare; on a plan
+    # with door tag layers the doors the layer path already lists (`records`) are left to it
     doors_ = [f for f in families.values() if f.get("kind") == "door"]
     declared = sorted({str(t) for f in doors_ for t in list(f.get("tags") or []) + list(f.get("numeric") or [])
                        + [u[0] for u in f.get("unproven") or []] + list(f.get("widths") or {})})
@@ -510,9 +531,8 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
                          if _MARK.match(t)})
     out: List[Dict[str, Any]] = []
     differ: List[Dict[str, Any]] = []
-    looked = False                      # whether doors with no tag were looked for on any sheet
-    layers: List[bool] = []
-    unlooked: List[Tuple[str, str]] = []
+    looked = False                      # whether any sheet could be read for doors with no tag
+    listed_tags = {n: f for n, f in families.items() if f.get("kind") == "door" and f.get("tags")}
     seen: set = set()
     for f in floors or []:
         p = f.get("arch_p") or {}
@@ -522,13 +542,12 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
         seen.add(sheet)
         try:
             page = open_page(p)
-            items = page_items(page, rows, listed, declared)
-            layered = page_tags(page)[1]
-            layers.append(layered)
-            here = not layered or not (declared or "door" in listed)
-            looked = looked or here
-            if not here:
-                unlooked.append((sheet, str(p.get("sheet_title") or "")))
+            records: List[Dict[str, Any]] = []
+            if listed_tags and page_tags(page)[1]:
+                got = popen.floor_records(page, families, None, "")["records"]
+                records = [r for n in listed_tags for r in got.get(n) or []]
+            items = page_items(page, rows, listed, declared, records)
+            looked = True
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("plan tags on %s not counted: %r", sheet, e)
             out.append({"kind": KIND, "sheet": sheet, "subject": "(all)", "track": track, "class": "unread",
@@ -543,11 +562,6 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
                 out.append(dict(it, kind=KIND, sheet=sheet, track=track, floor=str(p.get("sheet_title") or ""),
                             levels=levels))
     out += disagreements(differ, track)
-    if looked:                          # some sheets were read and some were not: each of those is named
-        out += [{"kind": KIND, "sheet": s, "track": track, "subject": "(all)", "class": "untagged",
-                 "kind_of": "door", "count": 0, "counted": False, "mark": None, "floor": title, "levels": [],
-                 "detail": f"Doors with no tag were not looked for on sheet {s}: its plan draws door tag layers, and "
-                           f"doors with no tag are not read on such plans"} for s, title in unlooked]
     if seen and not looked:                 # silence is an undercount nobody sees
         if not any(f.get("kind") == "door" for f in families.values()):
             why = "no door schedule was read"
@@ -555,8 +569,6 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
             why = "the door schedule was read from a picture, so its sizes are not used to know a door tag by"
         elif not door_marks:
             why = "the door schedule read for this set states no door sizes to know a door tag by"
-        elif layers and all(layers):
-            why = "its plans draw door tag layers, and doors with no tag are not read on such plans"
         else:
             why = "its floor plans could not be read for them"
         out.append({"kind": KIND, "sheet": "(set)", "track": track, "subject": "(all)", "class": "untagged",

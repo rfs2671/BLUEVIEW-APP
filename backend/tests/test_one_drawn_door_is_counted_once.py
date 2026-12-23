@@ -135,14 +135,38 @@ def test_a_row_that_names_a_place_needs_that_place(tmp_path, monkeypatch, label,
         assert "cannot be said" in pair["detail"]
 
 
-def test_a_sheet_not_looked_at_is_named_on_a_set_where_others_were(tmp_path, monkeypatch):
-    a, b = Plan().read(tmp_path), Plan().read(tmp_path)
-    monkeypatch.setattr(ppt, "page_tags", lambda p: ([], p is b))
-    floors = [{"arch_p": {"sheet_number": n, "page_number": k, "sheet_title": "PLAN"}} for k, n in ((1, "A-1"), (2, "A-2"))]
-    fams = {"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"], "widths": {"D-1": 36.0}}}
-    said = [h for h in ppt.census(floors, lambda p: a if p["page_number"] == 1 else b, [], fams)
-            if "not looked for" in h["detail"]]
-    assert [h["sheet"] for h in said] == ["A-2"] and "A-2" in said[0]["detail"] and not said[0]["counted"]
+def _layer_record(box, tag=None):
+    return {"tag": tag, "symbol_bbox": box}
+
+
+def test_a_layered_sheet_lists_only_the_doors_the_layer_path_does_not(tmp_path, monkeypatch):
+    plan = Plan()
+    for x in (300, 700, 1100):
+        plan.door((x, 300), 36)
+    pg = plan.read(tmp_path)
+    _tagged(monkeypatch, [], True)
+    rows, marks = [_row("D-1", 36.0)], ["D-1"]
+
+    def untagged(records):
+        return _untagged(ppt.page_items(pg, rows, {"door"}, marks, records))
+    assert untagged([]) == 3
+    boxes = [(x - 5, 240, x + 60, 310) for x in (300, 700, 1100)]
+    assert untagged([_layer_record(boxes[0])]) == 2                    # a symbol no tag names
+    assert untagged([_layer_record(boxes[0]), _layer_record(boxes[1], "D-1")]) == 1
+    assert untagged([_layer_record(b) for b in boxes]) == 0
+    assert untagged([_layer_record((295, 240, 760, 310))]) == 2        # one symbol lists one door, not the two in it
+
+
+def test_a_symbol_round_a_tagged_door_does_not_list_the_untagged_door_beside_it(tmp_path, monkeypatch):
+    plan = Plan()
+    for x in (300, 370):
+        plan.door((x, 300), 36)
+    pg = plan.read(tmp_path)
+    _tagged(monkeypatch, [_tag("D-1", 318, 270, None)], True)
+    found, _why = ppt.drawn_doors(pg, [_tag("D-1", 318, 270, None)], ["D-1"])
+    assert sorted(bool(o["tags"]) for o in found) == [False, True]
+    round_both = (min(o["box"][0] for o in found), 240, max(o["box"][2] for o in found), 310)
+    assert ppt.listed_already(found, [_layer_record(round_both)]) == set()
 
 
 def test_a_dimension_line_and_the_car_inside_a_shaft_are_not_a_wall(tmp_path, monkeypatch):

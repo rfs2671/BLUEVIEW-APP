@@ -291,7 +291,7 @@ def test_tags_on_a_set_with_no_readable_schedule_are_counted_size_not_shown(monk
     assert (got["D-1"]["count"], got["D-1"]["counted"], got["D-2"]["count"]) == (2, True, 1)
     assert "size not shown" in got["D-1"]["detail"]
     listed = {"DOOR SCHEDULE": {"kind": "door", "tags": [], "numeric": [], "unproven": [("D-9", "x")]}}
-    assert not _census(_Page([("D-1", 100, 100)]), [], listed)
+    assert set(_census(_Page([("D-1", 100, 100)]), [], listed)) <= {"(all)"}     # no unlisted-mark line
 
 
 def test_the_takeoff_lists_width_tags_and_says_what_is_not_settled():

@@ -997,9 +997,8 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "
                                         f"is for is not read"))
         elif h.get("class") == "untagged" and str(h.get("detail")).startswith("Doors with no tag were not looked"):
-            on = "" if sheet == "(set)" else sheet
-            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR if on else BUILDING, level if on else "", None,
-                                    "ea", label, on, "", "", "", str(h.get("detail"))))
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, "", "", "",
+                                    "", str(h.get("detail"))))
         elif h.get("class") in ("untagged", "tag_no_door", "elevator"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})"))
