@@ -310,4 +310,6 @@ def test_a_typical_plan_counts_once_for_each_floor_it_names_and_an_unnamed_floor
         items = ppt.census([{"arch_p": plan}], lambda _p: page, _doors(36), {})
         out = export.build([dict(i, record_type="set_health") for i in items])
         assert [ln.qty for ln in out.lines] == want
-        assert bool(out.refused) is not bool(want)
+        assert bool([ln for ln in out.refused if ln.tag != "(all)"]) is not bool(want)
+        # this page prints no scale, so the untagged doors are said to be uncounted, never passed over
+        assert [ln for ln in out.refused if ln.tag == "(all)" and "were not counted here" in ln.reason]
