@@ -713,3 +713,147 @@ def test_a_joined_column_that_reaches_a_door_stays_an_item_that_makes_no_size_cl
     it = [i for i in out["items"] if i["element"] == "column"]
     assert len(it) == 1 and "joined into a wall strip" in it[0]["sentence"] and "not compared" in it[0]["sentence"]
     assert "larger" not in it[0]["differences"]
+
+
+# ── a sheet with no wall legend of its own ───────────────────────────────────────────────────────────────────
+
+def on(row, page_id, sheet, level):
+    r = dict(row, level=level)
+    r["a_sheet"] = dict(row["a_sheet"], page_id=page_id, sheet_number=sheet)
+    return r
+
+
+def run_pages(rows, pages):
+    summary = {"pairs": [{"level": lv, "registration": {"rms_in": 0.4, "max_in": 1.0}} for lv in sorted({x["level"] for x in rows})]}
+    return V.check({"rows": rows, "summary": summary}, lambda ref: pages[ref["page_id"]])
+
+
+def roof_set(gaps=((40.0, 36.0),), roof_paint=CONC, first_words=None, extra=(), length=160.0, first_paint=CONC, words=()):
+    """Floor 1 with a legend, and a roof plan with none: four columns and one 12 in wall, open at `gaps` (start, width) in inches."""
+    wall = wall_row("FLOOR_1", 200, 300, length, 12)
+    rows = [on(r, "A1", "A-101", "FLOOR_1") for r in four() + [wall]] + [on(r, "A6", "A-106", "ROOF") for r in four() + [wall]]
+    d, w = legend(concrete_fill=first_paint)
+    cols = lambda fill: [body(400 + 60 * i, 600, 12, 24, fill) for i in range(4)]
+    pieces, at = [], 0.0
+    for g, gw in sorted(gaps):
+        pieces.append(body(200 + at * PPI, 300, g - at, 12, roof_paint))
+        at = g + gw
+    pieces.append(body(200 + at * PPI, 300, length - at, 12, roof_paint))
+    first = Page(d + cols(first_paint) + [body(200, 300, length, 12, first_paint)], w)
+    return rows, {"A1": first, "A6": Page(cols(roof_paint) + pieces + list(extra), list(words))}
+
+
+def size_label(x, y, w_in, h_in, tag):
+    return [(f'{w_in}"', x - 15, y - 4, x - 6, y + 4, "ltr"), ("x", x - 2, y - 4, x + 2, y + 4, "ltr"), (f'{h_in}"', x + 6, y - 4, x + 15, y + 4, "ltr"),
+            (tag, x - 6, y - 13, x + 6, y - 5, "ltr")]
+
+
+def cores(out):
+    return [i for i in out["items"] if i["element"] == "shear_wall_core"]
+
+
+def test_the_paint_another_plan_proves_is_used_on_a_plan_with_no_legend():
+    rows, pages = roof_set()
+    out = run_pages(rows, pages)
+    assert len(cores(out)) == 1 and "ROOF" in cores(out)[0]["floors"] and "FLOOR_1" not in cores(out)[0]["floors"]
+    assert cores(out)[0]["stretches"][0]["long_in"] == pytest.approx(36.0, abs=1.5)
+    assert out["not_checked"] == [] and "A-106" in out["paint_lent"][0]["why"]
+
+
+def test_a_lent_paint_that_does_not_cover_the_structural_walls_is_not_used():
+    rows, pages = roof_set(roof_paint=(200, 180, 180))
+    out = run_pages(rows, pages)
+    assert cores(out) == [] and [n["sheet"] for n in out["not_checked"]] == ["A-106"] and not out.get("paint_lent")
+
+
+def test_two_legends_that_disagree_lend_nothing():
+    rows, pages = roof_set()
+    other = (180, 180, 180)
+    rows += [on(r, "A2", "A-102", "FLOOR_2") for r in four()]
+    d, w = legend(concrete_fill=other, other_fill=CONC)
+    pages["A2"] = Page(d + [body(400 + 60 * i, 600, 12, 24, other) for i in range(4)], w)
+    out = run_pages(rows, pages)
+    assert [n["sheet"] for n in out["not_checked"]] == ["A-106"]
+
+
+def test_a_printed_size_goes_to_the_gap_it_fits():
+    """A 36 in door and a 20 in window side by side in one wall, both sizes printed near both gaps."""
+    y = 300 - 12
+    words = size_label(200 + 58 * PPI, y, 36, 84, "FE2") + size_label(200 + 100 * PPI, y, 20, 60, "W0")
+    rows, pages = roof_set(gaps=((40.0, 36.0), (90.0, 20.0)), words=words)
+    it = cores(run_pages(rows, pages))[0]
+    doors = [(round(s["long_in"]), [d["tag"] for d in s["door_labels"]], [d["tag"] for d in s["window_labels"]]) for s in it["stretches"]]
+    assert sorted(doors) == [(20, [], ["W0"]), (36, ["FE2"], [])]
+    assert "a 36 x 84 door (FE2) and a window (W0)" in it["sentence"]
+
+
+def two_floors(tags=("F2", "FE2"), rooms=(None, None)):
+    """One wall with a gap at the same place on two plans, each with its own door tag, and a room name printed at it (or none)."""
+    y = 300 - 12
+    words = [size_label(200 + 58 * PPI, y, 36, 84, t) for t in tags]
+    rows, pages = roof_set(words=words[1])
+    first = pages["A1"]
+    first.drawings[:] = [d for d in first.drawings if not (d["rect"][1] == 300 and d["rect"][2] - d["rect"][0] > 150 * PPI)] + \
+        [body(200, 300, 40, 12, CONC), body(200 + 76 * PPI, 300, 84, 12, CONC)]
+    first.directed_word_boxes += words[0]
+    for pg, room in zip((first, pages["A6"]), rooms):
+        if room:
+            pg.directed_word_boxes += [(room[0], 275, 330, 305, 338, "ltr"), (room[1] + "SF", 280, 341, 300, 349, "ltr")]
+    return cores(run_pages(rows, pages))
+
+
+def test_a_wall_that_differs_on_two_plans_never_takes_the_door_of_one_plan_as_its_place_on_the_other():
+    it, = two_floors()
+    assert it["floors"] == ["FLOOR_1", "ROOF"]
+    assert "FE2" not in it["place"] or it["place"].endswith("on the roof")
+    assert it["by_floor"] == "1st floor: 1 door F2 (A-101); roof: 1 door FE2 (A-106)" and it["sheets_all"] == ["A-101", "A-106"]
+    from lib import plan_clash_concrete as X
+    v, = X.plan_difference_views({"applicable": True, "items": [it]}, "t")
+    assert it["by_floor"] in v["story"][0] and v["sheets"] == ["A-101", "A-106"] and "ROOF" not in v["title"] + v["place"] + v["floors_text"]
+
+
+def test_a_room_name_both_plans_print_there_is_the_place():
+    it, = two_floors(rooms=(("STAIRS", "67"), ("STAIRS", "53")))
+    assert it["place"] == "by STAIRS"
+
+
+def test_with_no_legend_in_the_set_a_door_that_stands_in_a_concrete_wall_is_still_found(monkeypatch):
+    rows, pages = roof_set()
+    rows = [r for r in rows if r["level"] == "ROOF"]
+    from lib import plan_doors as PD
+    door = {"kind": "door", "axis": "h", "c": 300 + 6 * PPI, "t": 12 * PPI, "a0": 200 + 40 * PPI, "a1": 200 + 76 * PPI, "frame_deg": 0.0, "hinge": "a0",
+            "swing_side": -1, "width_in": 36.0, "leaf_in": 36.0, "arc": True}
+    beside = dict(door, c=300 + 60 * PPI)                                 # the same door in a partition five feet off
+    seen = {}
+
+    def found(drawings, rects, ppi, labels=(), skewed=None):
+        seen["rects"] = rects
+        return {"doors": seen["doors"], "openings": [], "windows": []}
+    monkeypatch.setattr(PD, "find_doors", found)
+    seen["doors"] = [door]
+    out = run_pages(rows, {"A6": pages["A6"]})
+    assert len(cores(out)) == 1 and cores(out)[0]["hits"][0]["what"] == "door" and "draws a door" in cores(out)[0]["sentence"]
+    assert "only the doors the app could read" in out["not_checked"][0]["why"] and seen["rects"]
+    for none in ([beside], [dict(door, arc=False)], [dict(door, a1=200 + 170 * PPI, a0=200 + 134 * PPI)], []):
+        seen["doors"] = none
+        assert cores(run_pages(rows, {"A6": pages["A6"]})) == []
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_random_walls_on_a_plan_with_no_legend_find_every_gap_and_no_other(seed):
+    import random
+    rnd = random.Random(seed)
+    gaps, at = [], 0.0
+    for _ in range(rnd.randint(0, 4)):
+        g, w = at + rnd.uniform(18, 60), rnd.choice([20.0, 24.0, 32.0, 36.0, 40.0, 72.0])
+        gaps.append((g, w))
+        at = g + w
+    rows, pages = roof_set(gaps=gaps, length=at + rnd.uniform(18, 60))
+    got = sorted(round(s["long_in"]) for c in cores(run_pages(rows, pages)) for s in c["stretches"] if s["side"] == "structural_only")
+    assert len(got) == len(gaps) and all(abs(a - b) <= 2 for a, b in zip(got, sorted(w for _g, w in gaps)))
+
+
+def test_a_set_whose_concrete_was_not_read_is_not_called_a_steel_building():
+    rows = [dict(r, polygon_a=None, placement="refused", attrs={}) for r in four()]
+    why = run_pages(rows, {})["not_checked"][0]["why"]
+    assert "was read" in why and "is not cast-in-place" not in why
