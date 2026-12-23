@@ -97,7 +97,7 @@ def _hashes(recs):
 
 
 @pytest.mark.parametrize("seed", range(200))
-def test_property_a_note_without_numbers_never_re_asks_and_gaining_or_losing_one_always_does(seed):
+def test_property_a_note_without_numbers_never_reasks_and_gaining_or_losing_one_always_does(seed):
     rnd = random.Random(seed)
     words = lambda: "SLAB " + " ".join(rnd.choice(WORDS) for _ in range(rnd.randint(1, 8)))
     table = rnd.random() < 0.5

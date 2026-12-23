@@ -44,7 +44,7 @@ def test_a_failure_marker_is_never_done(monkeypatch):
     assert row["index_state"] == "failed" and 2 not in done
 
 
-def test_a_failed_re_read_keeps_the_last_good_row(monkeypatch):
+def test_a_failed_reread_keeps_the_last_good_row(monkeypatch):
     good = {"page_number": 3, "file_id": "f", "file_hash": "h1", "index_version": 1, "page_complete": True,
             "sheet_number": "A-103.00", "sheet_title": "3RD FLOOR PLAN", "superseded_by": None}
     row, done = run(monkeypatch, [good], 3)
