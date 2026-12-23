@@ -1561,8 +1561,15 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         if got.get("texture_pieces") is not None:
             # settled on the members as they STAND: after a member drawn below was corroborated or dropped
             from lib import plan_structural_concrete as SC
+            around = got.get("around_areas") or []
             pair_summary["unread_areas"] = SC.unread_concrete(
-                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els)
+                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around
+            pair_summary["reader"] = "concrete"
+            pair_summary["note_symbols"] = got.get("note_symbols") or 0
+            pair_summary["untied_marks"] = got.get("untied_marks") or []
+            if not (got.get("evidence") or {}).get("ppi"):
+                pair_summary["unreadable"] = ("prints two scales" if got.get("printed_scales", 0) > 1
+                                              else "prints no scale")
         summary["pairs"].append(pair_summary)
         for floor in levels:
             for e in els:

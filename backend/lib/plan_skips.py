@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 SAME, INSIDE, OUTSIDE, THIN, BIG, UNREAD = ("same_as_member", "inside_member", "outside_drawing", "too_thin", "too_big", "unread")
-CLASSES = (SAME, INSIDE, OUTSIDE, THIN, BIG, UNREAD)
+#: what the reader has SHOWN to be something else than a member: a note symbol, the end of a wall drawn below
+NOTE, WALL_END = "note_symbol", "wall_end"
+CLASSES = (SAME, INSIDE, OUTSIDE, THIN, BIG, NOTE, WALL_END, UNREAD)
+#: the reader's `what` for them
+SHOWN = {"note symbol": NOTE, "end of a hatched wall": WALL_END}
 #: a shape with a side shorter than this is no member (a line, a strip); one with a side longer than LONG_IN is no column
 THIN_IN = 6.0
 LONG_IN = 60.0
@@ -66,6 +70,8 @@ def _iou(a, b) -> float:
 
 
 def _class_of(skip: Dict[str, Any], solid: List[tuple], beams: List[List[float]], viewport) -> str:
+    if skip.get("what") in SHOWN:
+        return SHOWN[skip["what"]]
     shape = skip_shape(skip)
     if shape is None:
         return UNREAD
@@ -118,4 +124,4 @@ def settle_skips(members: Iterable[Dict[str, Any]], skips: Iterable[Dict[str, An
     return [dict(k, **{"class": _class_of(k, solid, beams, viewport)}) for k in skips]
 
 
-__all__ = ["settle_skips", "skip_shape", "CLASSES", "SAME", "INSIDE", "OUTSIDE", "THIN", "BIG", "UNREAD", "THIN_IN", "LONG_IN"]
+__all__ = ["settle_skips", "skip_shape", "CLASSES", "SAME", "INSIDE", "OUTSIDE", "THIN", "BIG", "NOTE", "WALL_END", "UNREAD", "THIN_IN", "LONG_IN"]

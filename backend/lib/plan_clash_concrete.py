@@ -145,6 +145,11 @@ def level_name(floor: str) -> str:
     return f"FLOOR_{f}" if f.isdigit() else f.upper()
 
 
+def floor_of_level(level: str) -> str:
+    m = re.fullmatch(r"FLOOR_(\d+)", str(level))
+    return m.group(1) if m else str(level).lower()
+
+
 def floor_words(floor: str) -> str:
     f = str(floor)
     if f.isdigit():
@@ -638,6 +643,7 @@ def _thing_label(t: dict) -> dict:
 
 UNREAD_WHAT = "concrete not read"
 UNREAD_WHY = "Concrete here the app could not read. Check on site."
+AROUND_WHY = "Check on site: concrete around a round column."
 
 
 def _plain_sheet_no(ref: Optional[dict]) -> str:
@@ -658,7 +664,8 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
         sheet = _plain_sheet_no(pr.get("s_sheet"))
         reg = pr.get("registration") or {}
         for k in pr.get("areas") or []:
-            counts[(track, sheet)].add(tuple(k["box"]))
+            if not k.get("round"):
+                counts[(track, sheet)].add(tuple(k["box"]))
             if not a_pid:
                 continue
             polys = [S.to_arch([[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]], reg) for c in k["cells"]]
@@ -666,7 +673,14 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
                 continue
             b = k["box"]
             shape = S.to_arch([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], reg)
-            by[(track, a_pid)].append({"polys": polys, "shape": shape, "levels": set(pr.get("levels") or []),
+            ring = None
+            if k.get("round"):
+                cx_, cy_, r_ = k["round"]
+                c_ = S.to_arch([[cx_, cy_]], reg)[0]
+                ring = (c_[0], c_[1], r_)
+                polys = [S.to_arch(k["square"], reg)]
+                shape = polys[0]
+            by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "levels": set(pr.get("levels") or []),
                                        "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
     rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     return by, rows
@@ -693,9 +707,12 @@ def _along(points: Sequence[Sequence[float]], step: float = 1.0):
 
 
 def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_rows: Sequence[dict], elements: Sequence[dict],
-                flagged: set, ppi: float) -> List[Tuple[dict, dict]]:
-    """[(area, hit)] for every riser, sleeve and pipe run that crosses concrete the app could not read and is not already
-    listed against a member at that place. A hit is {"label", "marks": [[x, y, r]], "run": [points] or None}."""
+                ppi: float) -> List[Tuple[dict, dict]]:
+    """[(area, hit)] for every riser, sleeve and pipe run that crosses concrete the app could not read. A hit is
+    {"label", "marks": [[x, y, r]], "run": [points] or None}.
+
+    Each is tested on its own, whatever else is listed about it, with the same geometry as against a member that was read
+    (vertical_entry: a riser's symbol, an opening's whole drawn shape; a run along its whole drawn length)."""
     # the members a run is compared with (one drawn below is not: a run over it was never looked at)
     solid = [e["polygon_a"] for e in elements if e.get("element") in ("column", "shear_wall")
              and (e.get("attrs") or {}).get("drawn_as") != "below"]
@@ -705,25 +722,41 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
             continue
         bx0, by0 = min(q[0] for q in z["shape"]) - _FAR_PT, min(q[1] for q in z["shape"]) - _FAR_PT
         bx1, by1 = max(q[0] for q in z["shape"]) + _FAR_PT, max(q[1] for q in z["shape"]) + _FAR_PT
+        ring = z.get("ring")
         for t in things:
             fp = t.get("footprint_arch") or {}
-            if id(t) in flagged:
+            if fp.get("x") is None:
                 continue
-            if fp.get("type") == "circle" or not fp.get("polygon"):
-                if fp.get("x") is None:
-                    continue
-                pt, r = (fp["x"], fp["y"]), float(fp.get("r") or 0.0)
-            else:
-                xs, ys = [q[0] for q in fp["polygon"]], [q[1] for q in fp["polygon"]]
-                pt = (sum(xs) / len(xs), sum(ys) / len(ys))
-                r = min(max(xs) - min(xs), max(ys) - min(ys)) / 2
             res = _scaled_residual(t.get("registration"), z["s_view"], ppi)
-            tol = r + ((res or {}).get("residual_in") or 0.0) * ppi
-            if _crosses(pt, tol, z["polys"]):
-                what = "riser" if t.get("source") == "riser" else ("opening" if t.get("kind") == "opening" else "sleeve")
-                sheet = t.get("plumbing_sheet") or t.get("sheet")
-                name = " ".join(str(v) for v in (t.get("system"), what, t.get("tag_id")) if v and v != "unknown")
-                out.append((z, {"label": f"{name} ({sheet})" if sheet else name, "marks": [[pt[0], pt[1], r or 2.25]], "run": None}))
+            tol = ((res or {}).get("residual_in") or 0.0) * ppi
+            circle = fp.get("type") == "circle" or not fp.get("polygon")
+            if circle:
+                r = float(fp.get("r") or 0.0)
+                fp = {"type": "circle", "x": fp["x"], "y": fp["y"], "r": r}
+                reach = r + tol
+            else:
+                reach = tol + max(math.hypot(q[0] - fp["x"], q[1] - fp["y"]) for q in fp["polygon"])
+            if not (bx0 <= fp["x"] + reach and fp["x"] - reach <= bx1 and by0 <= fp["y"] + reach and fp["y"] - reach <= by1):
+                continue
+            # a circle in a square: what touches the round column is that column's flag, only the rest of the square is asked here
+            if ring and math.hypot(fp["x"] - ring[0], fp["y"] - ring[1]) <= ring[2] + (fp.get("r") or 0.0):
+                continue
+
+            def touches(p, fp=fp):
+                if vertical_entry(dict(t, footprint_arch=fp), p, ppi, res) is not None:
+                    return True
+                if fp["type"] == "circle":
+                    return C.boundary_dist((fp["x"], fp["y"]), p) <= fp["r"] + tol
+                return C.poly_poly_dist(fp["polygon"], p) <= tol
+            if not any(touches(p) for p in z["polys"]):
+                continue
+            what = "riser" if t.get("source") == "riser" else ("opening" if t.get("kind") == "opening" else "sleeve")
+            sheet = t.get("plumbing_sheet") or t.get("sheet")
+            name = " ".join(str(v) for v in (t.get("system"), what, t.get("tag_id")) if v and v != "unknown")
+            mark = [fp["x"], fp["y"], (fp.get("r") or min(max(q[0] for q in fp["polygon"]) - min(q[0] for q in fp["polygon"]),
+                                                            max(q[1] for q in fp["polygon"]) - min(q[1] for q in fp["polygon"])) / 2
+                                      if fp.get("polygon") else fp.get("r")) or 2.25]
+            out.append((z, {"label": f"{name} ({sheet})" if sheet else name, "marks": [mark], "run": None}))
         for prow in pipe_rows:
             res = _scaled_residual(prow.get("registration") and C._margin_view(prow["registration"]), z["s_view"], ppi)
             tol = ((res or {}).get("residual_in") or 0.0) * ppi
@@ -732,6 +765,8 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
                         or max(q[1] for q in pts) < by0 or min(q[1] for q in pts) > by1):
                     continue
                 if min(C.path_poly_dist(pts, p) for p in z["polys"]) > tol:
+                    continue
+                if ring and any(math.hypot(q[0] - ring[0], q[1] - ring[1]) <= ring[2] for q in _along(pts, 0.5)):
                     continue
                 # what lies inside a column or wall that was read is that member's business (flagged above, or a riser there)
                 inside_ = [q for q in _along(pts, 0.5) if _crosses(q, tol, z["polys"])]
@@ -768,7 +803,8 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
                 "member": [], "tint": [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]], "hits": [],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
         crosses = sorted(f["labels"])
-        item = C._not_checked(UNREAD_WHAT, floors_words(floors), track, level_name(floors[0]), C._sheet(a_ref), UNREAD_WHY,
+        item = C._not_checked(UNREAD_WHAT, floors_words(floors), track, level_name(floors[0]), C._sheet(a_ref),
+                              AROUND_WHY if z.get("ring") else UNREAD_WHY,
                               material=CONCRETE, floors=floors, floors_text=floors_words(floors), place=place,
                               crosses=crosses, crop=crop, structural_sheet=_plain_sheet_no(z["s_sheet"]))
         item["id"] = C._flag_id("unread", track, a_pid, cx, cy)
@@ -1041,7 +1077,6 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             elements = floor_real if real_els else [e for e in redraw_els if str(e.get("level")) == fl]
             using_redraw = bool(elements) and not real_els
             in_struct: List[dict] = []
-            listed: set = set()
             n0f, n0t = len(flags), len(tol_items)
             my_sleeves = _sleeve_things([r for r in sl_by.get(key, []) if str(r.get("floor")) == fl])
             sheet_in = sorted({str(t["sheet"]) for t in my_sleeves if t.get("sheet")})
@@ -1125,7 +1160,6 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                             if not part:
                                 continue
                             things_hit = [p_.pop("_thing") for p_ in part]
-                            listed.update(id(t_) for t_ in things_hit)
                             rs = [p_.get("residual") for p_ in part]
                             res0 = None if any(r_ is None for r_ in rs) else min(rs, key=lambda r_: r_["residual_in"])
                             for p_ in part:
@@ -1191,7 +1225,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 differences += [rd["summary"]] + rd["groups"]
             # ── concrete the reader could not read: what crosses it is not checked, by name ──
             areas = unread_by.get(key) or []
-            for z, hit in unread_hits(areas, fl, list(risers) + my_sleeves, pipe_rows, elements, listed, ppi):
+            for z, hit in unread_hits(areas, fl, list(risers) + my_sleeves, pipe_rows, elements, ppi):
                 xs_, ys_ = [q[0] for q in z["shape"]], [q[1] for q in z["shape"]]
                 f = found.setdefault((track, a_pid, round((min(xs_) + max(xs_)) / 8), round((min(ys_) + max(ys_)) / 8)),
                                      {"z": z, "floors": set(), "labels": set(), "marks": [], "runs": []})
@@ -1202,11 +1236,21 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     f["runs"].append(hit["run"])
             here: Dict[str, int] = defaultdict(int)
             for z in areas:
-                if level_name(fl) in z["levels"]:
+                if level_name(fl) in z["levels"] and not z.get("ring"):
                     here[_plain_sheet_no(z["s_sheet"])] += 1
             for row_ in unread_sheets:
                 if row_["track"] == track and row_["sheet"] in here:
                     nc.insert(0, unread_line(row_) + ": a pipe or sleeve crossing one is listed to check on site")
+            for sk_ in skips or ():
+                if sk_.get("untied_marks") and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
+                        and level_name(fl) in (sk_.get("levels") or []):
+                    for m_ in sk_["untied_marks"]:
+                        nc.insert(0, f"{_plain_sheet_no(sk_.get('s_sheet'))}: {m_['kind']} {m_['mark']} could not be read")
+                if sk_.get("note_symbols") and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
+                        and level_name(fl) in (sk_.get("levels") or []):
+                    n_ = sk_["note_symbols"]
+                    nc.append(f"{_plain_sheet_no(sk_.get('s_sheet'))}: {n_} note symbol{'s' if n_ != 1 else ''}, "
+                              "not checked as concrete")
             labels_here = (facts.get("labels") or {}).get(str(a_pid)) or []
             for it_ in flags[n0f:] + tol_items[n0t:]:
                 _attach_surroundings(it_, elements, labels_here, ppi)
@@ -1214,6 +1258,15 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
     # a plan with nothing near any structure is simply absent from the flags
     for it in flags + tol_items:
         it["approval"] = opening_for(facts, it.get("track")).get("approval_note")
+    # every unread area is listed with its place and picture, crossed or not
+    for (track, a_pid), areas in unread_by.items():
+        for z in areas:
+            if z.get("ring") or not z["levels"]:
+                continue
+            xs_, ys_ = [q[0] for q in z["shape"]], [q[1] for q in z["shape"]]
+            f = found.setdefault((track, a_pid, round((min(xs_) + max(xs_)) / 8), round((min(ys_) + max(ys_)) / 8)),
+                                 {"z": z, "floors": set(), "labels": set(), "marks": [], "runs": []})
+            f["floors"].update(floor_of_level(v) for v in z["levels"])
     # structure differences (the sleeve sheet's redraw against the structural sheets)
     differences += structure_differences(g["structure"], scales, idx)
     not_checked += unread_items(found, facts.get("labels") or {}, scales, C.floors_words)

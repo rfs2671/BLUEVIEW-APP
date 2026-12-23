@@ -33,7 +33,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  coverageFor, limitsFor, unreadFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  coverageFor, limitsFor, unreadFor, floorsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -427,6 +427,8 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const cov = coverageFor(clash, set);
   const limits = limitsFor(clash, set);
   const unread = unreadFor(clash, set);
+  const floors = floorsFor(clash, set);
+  const missed = floors.some((f) => f.status === 'not_checked');
   return (
     <View style={styles.panelBody}>
       {sum.headline ? (
@@ -440,9 +442,10 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           <Text style={[styles.small, { color: colors.text.primary }]}>This list is not complete. Check those on site.</Text>
         </View>
       ) : null}
+      <FloorLines floors={floors} colors={colors} />
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
-          {unread.lines.length ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
+          {unread.lines.length || missed ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
             : `Nothing found for the ${trackLabel(set).toLowerCase()}.`}
         </Text>
       ) : null}
@@ -461,7 +464,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
       {unread.places.length ? (
-        <Collapsible title={`Check on site: not read (${unread.places.length})`} colors={colors}>
+        <Collapsible title={`Concrete the app could not read (${unread.places.length})`} colors={colors}>
           {unread.places.map((p, n) => (
             <View key={p.id} style={styles.gap2}>
               {n > 0 ? <Rule colors={colors} /> : null}
@@ -524,7 +527,21 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   );
 }
 
-function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
+/** One line for every floor: what was checked, what was not and why. */
+function FloorLines({ floors, colors }) {
+  if (!floors.length) return null;
+  return (
+    <View style={styles.gap2}>
+      {floors.map((f) => (
+        <Text key={`${f.track}-${f.level}`} style={[styles.small, { color: f.status === 'not_checked' ? colors.status.error : colors.text.primary }]}>
+          {plain(f.text)}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+function ModelPanel({ track, colors, isDesktop, online, onRetry, floors }) {
   const [failed, setFailed] = useState(false);
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
@@ -541,6 +558,11 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
         typical={track.typical}
         onFail={() => setFailed(true)}
       />
+      {floors.length ? (
+        <Collapsible title="Pipes against structure, by floor" colors={colors}>
+          <FloorLines floors={floors} colors={colors} />
+        </Collapsible>
+      ) : null}
       {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
     </View>
   );
@@ -719,7 +741,7 @@ export default function ProjectPlanToolsScreen() {
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                      online={isOnline} onRetry={reloadModel} />
+                      online={isOnline} onRetry={reloadModel} floors={floorsFor(clash, activeSet)} />
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
         )}

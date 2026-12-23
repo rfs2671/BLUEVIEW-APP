@@ -69453,7 +69453,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                     _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
                     sleeves=sleeve_read["sleeves"], scales=clash_scales,
                     sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts,
-                    skips=clash_skips,
+                    skips=clash_skips, page_tracks={str(p.get("page_id")): t for t, ps in by_track for p in ps},
                     pair_refusals=[dict(r, track=t) for t, _res in structure_results.items()
                                    for r in ((_res.get("summary") or {}).get("refused") or [])])
                 # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list;

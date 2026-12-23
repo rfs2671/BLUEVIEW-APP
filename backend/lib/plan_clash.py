@@ -1169,6 +1169,7 @@ def rows_for_store(result: Dict[str, Any], *, project_id: str,
                   + list(result.get("within_tolerance") or [])
                   + list(result.get("not_checked") or [])
                   + list(result.get("coverage") or [])
+                  + list(result.get("floors") or [])
                   + [dict(x, record_type="clash_sleeve_sheet") for x in result.get("sleeve_sheets") or []]
                   + [dict(x, record_type="clash_plan_difference") for x in result.get("plan_differences") or []])]
 
@@ -1543,7 +1544,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
                 tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
                 sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
                 facts: Optional[Dict[str, Any]] = None, pair_refusals: Iterable[dict] = (),
-                skips: Iterable[dict] = ()) -> Dict[str, Any]:
+                skips: Iterable[dict] = (), page_tracks: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """THE ENTRY POINT THE ROUTE AND THE PASS USE. `pair_refusals` are the structure pairing's own refusals
     ([{"track", "sheet", "reason"}], run_track's summary "refused"): every one reaches not_checked with its reason, never dropped.
 
@@ -1555,8 +1556,10 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     paper points per real inch} for every plan the concrete rules measure on (a 3/16" plan is not the 1/4"
     default); `sleeve_sheets` are plan_sleeves' sheet rows (what each sheet read, or why not); `redraw` the structure
     redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on."""
+    structure, plumbing, pages, skips = list(structure), list(plumbing), list(pages), list(skips or ())
+    sleeves, sleeve_sheets, pair_refusals = list(sleeves or []), list(sleeve_sheets or []), list(pair_refusals or ())
     res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
-                            redraw=redraw, facts=facts, skips=list(skips or ()))
+                            redraw=redraw, facts=facts, skips=skips)
     extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
                           "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
              for r in pair_refusals or ()]
@@ -1564,6 +1567,12 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
         res["not_checked"] = list(res["not_checked"]) + extra
         res["summary"]["not_checked"] = len(res["not_checked"])
         res["summary"]["pairs_refused"] = res["summary"].get("pairs_refused", 0) + len(extra)
+    if not (structure or plumbing or sleeves or sleeve_sheets or skips):
+        return res                                  # nothing at all to check: no floor to name
+    from lib import plan_clash_floors as F
+    res["floors"] = F.floor_statuses(structure=structure, plumbing=plumbing, sleeves=sleeves, sleeve_sheets=sleeve_sheets,
+                                     pages=pages, coverage=res.get("coverage") or [], not_checked=res.get("not_checked") or [],
+                                     reads=skips, pair_refusals=pair_refusals, page_tracks=page_tracks)
     return res
 
 
@@ -1965,6 +1974,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     nc = [r for r in rows if r.get("record_type") == "clash_not_checked"]
     cov = [r for r in rows if r.get("record_type") == "clash_coverage"]
     shs = [r for r in rows if r.get("record_type") == "clash_sleeve_sheet"]
+    floors_ = [{k: r.get(k) for k in ("track", "floor", "level", "status", "count", "reasons", "text")}
+               for r in rows if r.get("record_type") == "clash_floor"]
     items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order)])
     items = _order_items(items)
     # the structure-against-architect items: the ones for an engineer first (a door through a solid wall, a column in a door), then
@@ -2002,6 +2013,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                                    "plan_pick": r.get("plan_pick"),
                                    "scale_note_matches_drawing": r.get("scale_note_matches_drawing")}
                                   for r in shs]} if (cov or shs) else {})}
+    if floors_:
+        payload["floors"] = floors_
     if sm.get("unread_sheets"):
         from lib import plan_clash_concrete as _X
         payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]
@@ -2072,6 +2085,11 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.append(["Not all read", f"{u['text']} ({SET_NAME[which_set(u.get('track'))]}). This list is not complete."])
         for col in (1, 2):
             ws.cell(row=ws.max_row, column=col).font = Font(bold=True, color="8A1C1C")
+    for f in payload.get("floors") or []:
+        ws.append(["Floor checked", f"{f['text']} ({SET_NAME[which_set(f.get('track'))]})"])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        if f.get("status") != "full":
+            ws.cell(row=ws.max_row, column=2).font = Font(bold=True, color="8A1C1C")
     ws.append([])
     if payload.get("status") != "ready":
         ws.append([payload.get("reason") or "Nothing has been checked yet."])
@@ -2171,11 +2189,12 @@ def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
     out: List[dict] = []
     for t, res in (results or {}).items():
         for p in ((res or {}).get("summary") or {}).get("pairs") or []:
-            if not p.get("unread_areas"):
+            if not p.get("unread_areas") and p.get("reader") != "concrete":
                 continue
             out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
                         "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
-                        "areas": p["unread_areas"]})
+                        "areas": p.get("unread_areas") or [], "elements": p.get("elements"), "unreadable": p.get("unreadable"),
+                        "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or []})
     return out
 
 

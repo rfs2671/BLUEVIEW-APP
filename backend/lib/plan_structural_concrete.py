@@ -46,6 +46,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib.plan_member_marks import census as member_census
+
 #: a stroke/fill is ink when its mean channel is at most this (0-255)
 DARK_MAX = 90.0
 #: ... underlay when it is between these (light grey; white is a mask, not ink)
@@ -78,8 +80,10 @@ TEXTURE_ACCOUNT_MAX_IN = 60.0
 #: an unread area: this far round each of its pieces, rastered in cells of AREA_CELL_IN
 AREA_PAD_IN = 4.0
 #: a dotted line: all dots, this thin, where at least this share of the sheet's pieces are not dots
-DOTTED_LINE_MAX_IN = 6.0
 DOTTED_MIXED_SHARE = 0.2
+#: a dotted line has ONE row of dots: across its own direction they stand within this. Two rows are a width, and a width between long
+#: edges is a wall
+DOTTED_ROW_IN = 1.0
 AREA_CELL_IN = 2.0
 #: a kind of piece is concrete fill when the sheet's read members hold at least KIND_MIN of it, and this share of theirs
 KIND_MIN = 3
@@ -110,9 +114,8 @@ _SCALE = re.compile(r"^(\d+)(?:/(\d+))?\"$")
 # scale
 # ══════════════════════════════════════════════════════════════════════════
 
-def sheet_pt_per_in(page) -> Optional[float]:
-    """Page points per REAL inch, from the scale the sheet prints ('3/16"' '=' "1'-0\\"").
-    None when the sheet prints none or prints two different ones: sizes are then unknown."""
+def printed_scales(page) -> set:
+    """The different scales the sheet prints ('3/16"' '=' "1'-0\""), as page points per real inch."""
     words = list(page.directed_words)
     seen = set()
     for i, (t, *_r) in enumerate(words):
@@ -125,6 +128,13 @@ def sheet_pt_per_in(page) -> Optional[float]:
         num, den = int(m.group(1)), int(m.group(2) or 1)
         if num and den:
             seen.add(72.0 * (num / den) / 12.0)
+    return seen
+
+
+def sheet_pt_per_in(page) -> Optional[float]:
+    """Page points per REAL inch, from the scale the sheet prints. None when the sheet prints none or prints two different
+    ones: sizes are then unknown."""
+    seen = printed_scales(page)
     return seen.pop() if len(seen) == 1 else None
 
 
@@ -523,14 +533,35 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             els.append(r)
         if made and len(parts) == 1:
             seen[key] = made[0]
-    els += _round_members(ink, ppi, skipped, els + [{"polygon": p} for p in joined.values()])
+    around: List[dict] = []
+    els += _round_members(ink, ppi, skipped, els + [{"polygon": p} for p in joined.values()], around)
+    els = [e for e in els if not any(e is a["square"] for a in around)]
+    before = list(els)
     els, skipped = _drop_containers(els, skipped, ppi)
+    els += _strip_walls([e for e in before if not any(e is k for k in els)], els, ink, ppi)
     # the JOINED outline of a shape read as several parts, stored once (on the first part kept): one column, one perimeter
     for e in els:
         g = e["attrs"].get("outline_group")
         if g in joined:
             e["attrs"]["outline_polygon"] = joined.pop(g)
-    return {"elements": els, "skipped": skipped, "ppi": ppi}
+    return {"elements": els, "skipped": skipped, "ppi": ppi,
+            "around": [{"polygon": a["square"]["polygon"], "round": a["round"]} for a in around]}
+
+
+#: a square outline with a circle centred in it: sides within this ratio, centres within this many inches
+SQUARE_ASPECT_MAX = 1.15
+CENTRED_IN = 2.0
+
+
+def _square_round(e: dict, cx: float, cy: float, r: float, ppi: Optional[float]) -> bool:
+    """`e` is a roughly square outline with this circle centred in it: a pedestal or drop panel round a column, or a column with a
+    circle drawn on it - which one cannot be told."""
+    P = np.array(e["polygon"], dtype=float)
+    if not ppi or len(P) != 4 or e["element"] != "column" or e["attrs"].get("shape") == "round":
+        return False
+    sides = np.hypot(*(np.roll(P, -1, axis=0) - P).T)
+    return bool(sides.max() <= SQUARE_ASPECT_MAX * sides.min() and math.dist(P.mean(axis=0), (cx, cy)) <= CENTRED_IN * ppi
+                and 2 * r <= sides.min() + 1.5)
 
 
 def _within(poly, outer, tol: float = 1.5) -> bool:
@@ -550,7 +581,8 @@ def _within(poly, outer, tol: float = 1.5) -> bool:
     return True
 
 
-def _round_members(ink: dict, ppi: Optional[float], skipped: List[dict], taken: Sequence[dict] = ()) -> List[dict]:
+def _round_members(ink: dict, ppi: Optional[float], skipped: List[dict], taken: Sequence[dict] = (),
+                   around_out: Optional[List[dict]] = None) -> List[dict]:
     """Columns drawn as circles (curves or many sides), from the same textured outlines as the rectangular ones. The member
     is its true circle; a circle that is no column is recorded. A circle that stands inside a column or wall (`taken`, or a
     bigger circle) is recorded and is no member of its own: it never replaces what it stands in. A circle's texture is its
@@ -565,6 +597,10 @@ def _round_members(ink: dict, ppi: Optional[float], skipped: List[dict], taken: 
             continue
         seen.add(key)
         at = [round(cx, 1), round(cy, 1)]
+        square = next((e for e in taken if "element" in e and _square_round(e, cx, cy, r, ppi)), None)
+        if square is not None and around_out is not None and r * 2 / ppi >= MIN_SIDE_IN:
+            around_out.append({"square": square, "round": [cx, cy, r]})
+            taken = [e for e in taken if e is not square]
         around = [e["polygon"] for e in [*taken, *out] if area(e["polygon"]) > area(ring)]
         if any(_within(ring, p) for p in around):
             skipped.append({"what": "concrete outline", "why": "circle inside a column or wall", "at": at,
@@ -609,10 +645,12 @@ def _unread_outlines(ink: dict, ppi: Optional[float], read: Sequence[dict], skip
     solid = [_bbox_of(e["polygon"]) for e in read if e["element"] in ("column", "shear_wall")]
     out = []
     least = MIN_SIDE_IN * ppi if ppi else SPECKLE_MAX_PT
+    S_ = ink["speckle"]
+    texture = [S_[g] for g in _groups(S_, ppi) if len(g) >= SPECKLE_MIN] if len(S_) else []
     for run, box, how in ink["unread"]:
         if min(box[2] - box[0], box[3] - box[1]) < least or key(box) in have:
             continue
-        if _count_inside(run["samples"], ink["speckle"]) < SPECKLE_MIN:
+        if _count_inside(run["samples"], ink["speckle"]) < SPECKLE_MIN or not _own_texture(box, texture):
             continue
         # wholly within a column or wall already read: the same concrete, recorded as that member (a shape that reaches
         # past it is recorded)
@@ -623,6 +661,81 @@ def _unread_outlines(ink: dict, ppi: Optional[float], read: Sequence[dict], skip
                     "at": [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)], **_box_size(box, ppi),
                     **_shape(run["samples"])})
     return out
+
+
+#: a group of texture belongs to a shape when this share of its pieces stands inside the shape's box
+OWN_SHARE = 0.8
+
+
+def _own_texture(box, texture: Sequence[np.ndarray], tol: float = 4.0) -> bool:
+    """The shape holds a texture group OF ITS OWN: not the edge of a wall strip it straddles, not stray pieces of a patch that
+    goes on far outside it. Such a patch is listed as texture itself (_texture_left)."""
+    for P in texture:
+        inn = ((P[:, 0] >= box[0] - tol) & (P[:, 0] <= box[2] + tol) & (P[:, 1] >= box[1] - tol) & (P[:, 1] <= box[3] + tol))
+        if int(inn.sum()) >= SPECKLE_MIN and float(inn.mean()) >= OWN_SHARE:
+            return True
+    return False
+
+
+#: a note symbol is small
+NOTE_SYMBOL_MAX_IN = 40.0
+
+
+def note_symbols(page, ink: dict, ppi: Optional[float]) -> List[tuple]:
+    """The boxes of note symbols: a small textured blob with a CURVED, IRREGULAR outline (not a circle, not straight sides)
+    that a leader line ENDS IN. It takes both: an irregular outline alone may be any fill, and a line may end at any column.
+    The outline may be drawn as one path or as several arcs."""
+    S = np.asarray(ink["speckle"], dtype=float).reshape(-1, 2)
+    if not ppi or len(S) < SPECKLE_MIN:
+        return []
+    curves, lines = [], []
+    for d in page.drawings:
+        for it in d["items"]:
+            if it[0] == "l":
+                lines.append((it[1][0], it[1][1], it[2][0], it[2][1]))
+            elif it[0] == "c" and not d.get("filled"):
+                curves.append((it[1][0], it[1][1], it[-1][0], it[-1][1]))
+    if not curves or not lines:
+        return []
+    Q, L = np.array(curves, dtype=float), np.array(lines, dtype=float)
+    out = []
+    for g in _groups(S, ppi):
+        if len(g) < SPECKLE_MIN:
+            continue
+        x0, y0 = S[g].min(axis=0)
+        x1, y1 = S[g].max(axis=0)
+        w, h = x1 - x0, y1 - y0
+        if min(w, h) <= 0 or max(w, h) / ppi > NOTE_SYMBOL_MAX_IN:
+            continue
+        pad = 0.35 * max(w, h)
+
+        def within(P, p=pad):
+            return (P[:, 0] >= x0 - p) & (P[:, 0] <= x1 + p) & (P[:, 1] >= y0 - p) & (P[:, 1] <= y1 + p)
+
+        mine = Q[within(Q[:, :2]) & within(Q[:, 2:])]
+        if len(mine) < 4:
+            continue
+        ends = np.vstack([mine[:, :2], mine[:, 2:]])
+        r = np.hypot(*(ends - ends.mean(axis=0)).T)
+        if r.min() <= 0 or r.max() / r.min() < 1.12:          # a round column's own circle is regular
+            continue
+        centre = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+
+        def far(P):                             # the other end stands well clear: a leader, not a line of the blob itself
+            return np.hypot(*(P - centre).T) > 2 * max(w, h)
+
+        A, B = L[:, :2], L[:, 2:]
+        if bool(((within(A, 0.0) & far(B)) | (within(B, 0.0) & far(A))).any()):
+            box = np.vstack([ends, S[g]])
+            out.append(tuple(float(v) for v in [*box.min(axis=0), *box.max(axis=0)]))
+    return out
+
+
+def _in_boxes(pts: np.ndarray, boxes: Sequence[tuple], tol: float = 2.0) -> np.ndarray:
+    hit = np.zeros(len(pts), dtype=bool)
+    for b in boxes:
+        hit |= (pts[:, 0] >= b[0] - tol) & (pts[:, 0] <= b[2] + tol) & (pts[:, 1] >= b[1] - tol) & (pts[:, 1] <= b[3] + tol)
+    return hit
 
 
 def _solid_members(els: Sequence[dict]) -> List[list]:
@@ -677,11 +790,13 @@ def _is_dot(kind) -> bool:
 
 
 def _dotted_line(Q: np.ndarray, ppi: float, mixed: bool) -> bool:
-    """A group that is a DOTTED LINE, not fill: nothing but dots, and thin, on a sheet whose concrete fill is dots mixed with
+    """A group that is a DOTTED LINE, not fill: nothing but dots, in ONE row, on a sheet whose concrete fill is dots mixed with
     other pieces (a section cut or a hidden edge drawn as dots)."""
-    if not mixed or not Q[:, 2].all():
+    if not mixed or not Q[:, 2].all() or len(Q) < 2:
         return False
-    return min(np.ptp(Q[:, 0]), np.ptp(Q[:, 1])) <= DOTTED_LINE_MAX_IN * ppi
+    X = Q[:, :2] - Q[:, :2].mean(axis=0)
+    across = X @ np.linalg.svd(X, full_matrices=False)[2][-1]          # each dot's distance off the row's own direction
+    return float(np.ptp(across)) <= DOTTED_ROW_IN * ppi
 
 
 def _mixed_fill(P: np.ndarray) -> bool:
@@ -750,6 +865,17 @@ def _hull_cells(P: np.ndarray, ppi: float) -> List[List[float]]:
                               round(float(x0 + key[1] * cell), 1), round(float(y0 + (j + 1) * cell), 1)]
             else:
                 box[3] = round(float(y0 + (j + 1) * cell), 1)
+    return out
+
+
+def _around_areas(around: Sequence[dict], ppi: Optional[float]) -> List[dict]:
+    """The squares round a round column, as areas to test against: kept beside the column, never a member."""
+    out = []
+    for a in around:
+        box = [round(float(v), 1) for v in _poly_box(a["polygon"])]
+        out.append({"box": box, "size_in": [round((box[2] - box[0]) / ppi), round((box[3] - box[1]) / ppi)], "cells": [box], "pieces": 0,
+                    "round": [round(float(v), 2) for v in a["round"]],
+                    "square": [[round(float(x), 2), round(float(y), 2)] for x, y in a["polygon"]]})
     return out
 
 
@@ -845,6 +971,90 @@ def _drop_containers(els: List[dict], skipped: List[dict], ppi: Optional[float] 
         else:
             keep.append(e)
     return keep, out
+
+
+def _strip_walls(containers: Sequence[dict], members: Sequence[dict], ink: dict, ppi: Optional[float]) -> List[dict]:
+    """A long thin textured outline that was refused because members stand in it: what is left between them is concrete wall
+    with no mark when its texture runs unbroken from end to end between the outline's two parallel edges, so at one width.
+    Where any of the three does not agree nothing is read (the texture stays listed as unread)."""
+    out: List[dict] = []
+    if not ppi:
+        return out
+    for e in containers:
+        P = np.array(e["polygon"], dtype=float)
+        lo, hi = P.min(axis=0), P.max(axis=0)
+        if len(P) != 4 or abs(area(e["polygon"]) - float(np.prod(hi - lo))) > 0.02 * area(e["polygon"]):
+            continue                                          # two parallel edges, square to the page
+        u = int(np.argmax(hi - lo))                           # along the strip
+        v = 1 - u
+        L, T = (hi - lo)[u] / ppi, (hi - lo)[v] / ppi
+        if not (MIN_SIDE_IN <= T <= WALL_THICK_MAX_IN and L / T >= WALL_ASPECT_MIN):
+            continue
+        taken = []
+        for m in members:
+            Q = np.array(m["polygon"], dtype=float)
+            a, b = Q.min(axis=0), Q.max(axis=0)
+            if m.get("element") == "slab_opening" or b[v] <= lo[v] + 1.0 or a[v] >= hi[v] - 1.0 or b[u] <= lo[u] or a[u] >= hi[u]:
+                continue
+            taken.append((a[u], b[u]))
+        if not taken:
+            continue
+        at = float(lo[u])
+        for a, b in sorted(taken) + [(float(hi[u]), float(hi[u]))]:
+            if (a - at) / ppi >= WALL_ASPECT_MIN * T:
+                box = [[0.0, 0.0], [0.0, 0.0]]
+                box[0][u], box[1][u], box[0][v], box[1][v] = at, float(a), float(lo[v]), float(hi[v])
+                poly = [(box[0][0], box[0][1]), (box[1][0], box[0][1]), (box[1][0], box[1][1]), (box[0][0], box[1][1])]
+                sp = _count_inside(poly, ink["speckle"])
+                inn = ink["speckle"][inside(poly, ink["speckle"])] if sp else ink["speckle"][:0]
+                along = np.sort(np.concatenate([[at], inn[:, u], [float(a)]])) if sp else np.array([at, float(a)])
+                if sp >= SPECKLE_MIN and float(np.diff(along).max()) <= SPECKLE_LINK_IN * ppi:
+                    out.append(_member_row("shear_wall", poly, 0.0, ppi, speckle=sp,
+                                           hatch=_count_inside(poly, ink["hatch"], mids=True), width=0.0,
+                                           extra={"system": "concrete_wall", "no_mark": True}))
+            at = max(at, float(b))
+    return out
+
+
+def _hatched_ends(skipped: List[dict], ppi: Optional[float]) -> List[dict]:
+    """A compact patch of hatch that touches a long band is that band's end (a wall drawn below), never a column."""
+    if not ppi:
+        return skipped
+
+    def long_(k):
+        b = k.get("box")
+        if not b:
+            return False
+        L, T = max(b[2] - b[0], b[3] - b[1]), min(b[2] - b[0], b[3] - b[1])
+        return L / ppi > COLUMN_MAX_IN and L >= WALL_ASPECT_MIN * T
+
+    bands = [k["box"] for k in skipped if long_(k)]
+    out = []
+    for k in skipped:
+        b = k.get("box")
+        if k.get("what") == "hatched area" and b and max(b[2] - b[0], b[3] - b[1]) / ppi <= COLUMN_MAX_IN and any(
+                b[0] <= z[2] + 2.0 and b[2] >= z[0] - 2.0 and b[1] <= z[3] + 2.0 and b[3] >= z[1] - 2.0 for z in bands):
+            k = dict(k, what="end of a hatched wall", why="the end of a long hatched band (a wall drawn below), not a column")
+        out.append(k)
+    return out
+
+
+_FAMILY_KIND = {"column": "column", "shear_wall": "shear wall", "beam": "beam"}
+
+
+def _untied_marks(page, elements: Sequence[dict], ppi: Optional[float]) -> List[dict]:
+    """The member marks printed on the plan that no member answers to, from the page's own TEXT. (A plan whose lettering is
+    drawn as outlines has no text here; nothing is claimed for it.) The kind is the kind of the members the family is tied to."""
+    words = [{"text": t, "x": x, "y": y} for t, x, y in (getattr(page, "words", None) or [])]
+    got = member_census(words, elements, ppi)
+    kinds: Dict[str, str] = {}
+    members = [e for e in elements if e.get("element") in _FAMILY_KIND]
+    for f in got["tied"]:
+        if members:
+            near = min(members, key=lambda e: math.dist((f["x"], f["y"]), np.mean(np.array(e["polygon"], dtype=float), axis=0)))
+            kinds.setdefault(f["family"], _FAMILY_KIND[near["element"]])
+    return [{"mark": f["mark"], "kind": kinds.get(f["family"], "member"), "at": [round(f["x"], 1), round(f["y"], 1)]}
+            for f in got["untied"]]
 
 
 def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) -> Dict[str, Any]:
@@ -989,6 +1199,9 @@ DASH_LEN_PT = (2.5, 40.0)
 DASH_GAP_PT = 6.0
 #: ... or this many times the longer of the two dashes (a long-dash line: 14pt dash, 10pt gap)
 DASH_GAP_RATIO = 1.25
+#: a dashed line this long is fitted to its own dash centres, and may differ from its group's angle by FIT_MAX_DEG
+FIT_MIN_PT = 20.0
+FIT_MAX_DEG = 4.0
 #: a dashed side must hold at least this many dashes
 DASH_MIN_PIECES = 2
 #: the two long sides of a dashed box are this far apart (real inches)
@@ -1079,10 +1292,20 @@ def _chains(pieces: np.ndarray) -> List[dict]:
             for r in runs:
                 if len(r) < DASH_MIN_PIECES:
                     continue
-                tm = float(np.mean([t[i] for i in r]))
-                s0 = float(min(s[i] - sub[i, 3] / 2 for i in r))
-                s1 = float(max(s[i] + sub[i, 3] / 2 for i in r))
-                chains.append({"theta": th, "a": s0 * u + tm * nrm, "b": s1 * u + tm * nrm, "n": len(r)})
+                # THE LINE'S OWN ANGLE. The angle groups above chain neighbour to neighbour, so on a sheet with dashes at
+                # many angles a skewed line lands in the group of the sheet's axis: it is fitted to its own dash centres.
+                lu, ln_, lth = u, nrm, th
+                C_ = sub[r, :2]
+                if len(r) >= 3 and float(np.ptp(C_ @ u)) >= FIT_MIN_PT:
+                    ax = np.linalg.svd(C_ - C_.mean(0))[2][0]
+                    ax = ax if float(ax @ u) >= 0 else -ax
+                    if float(ax @ u) >= math.cos(math.radians(FIT_MAX_DEG)):
+                        lu, ln_ = ax, np.array([-ax[1], ax[0]])
+                        lth = math.degrees(math.atan2(ax[1], ax[0])) % 180.0
+                tm = float(np.mean(C_ @ ln_))
+                s0 = float(min(sub[i, :2] @ lu - sub[i, 3] / 2 for i in r))
+                s1 = float(max(sub[i, :2] @ lu + sub[i, 3] / 2 for i in r))
+                chains.append({"theta": lth, "a": s0 * lu + tm * ln_, "b": s1 * lu + tm * ln_, "n": len(r)})
     return chains
 
 
@@ -1426,19 +1649,37 @@ def read_concrete(page) -> Dict[str, Any]:
     mem["skipped"] = [k for k in mem["skipped"] if not (k.get("box") and any(
         all(abs(k["box"][i] - b[i]) <= 1.5 for i in range(4)) for b in ob))]
     els = mem["elements"] + opn["elements"] + dsh["elements"] + blw["elements"]
+    squares = _around_areas(mem.get("around") or [], mem.get("ppi"))
     skipped = mem["skipped"] + opn["skipped"] + dsh["skipped"] + blw["skipped"]
+    notes = note_symbols(page, ink, mem.get("ppi"))
+    # a note symbol is not concrete: its pieces count nowhere, and it is named as what it is
+    skipped = [k for k in skipped if not (k.get("box") and any(all(abs(k["box"][i] - b[i]) <= 3.0 for i in range(4))
+                                                                for b in notes))]
+    skipped += [{"what": "note symbol", "why": "note symbol, not checked as concrete",
+                 "at": [round((b[0] + b[2]) / 2, 1), round((b[1] + b[3]) / 2, 1)], **_box_size(b, mem.get("ppi"))} for b in notes]
+    if notes:
+        keep = ~_in_boxes(ink["speckle"], notes)
+        ink = dict(ink, speckle=ink["speckle"][keep], kinds=[k for k, f in zip(ink["kinds"], keep) if f],
+                   unread=[u for u in ink["unread"] if not any(all(abs(u[1][i] - b[i]) <= 3.0 for i in range(4)) for b in notes)])
     skipped += _unread_outlines(ink, mem.get("ppi"), els, skipped)
     from lib import plan_sheet as PS
     skipped += _texture_left(ink, mem.get("ppi"), PS.pc.title_block_edge(PS.display_segments(page), page.width, page.height),
                              els, skipped)
     edge = PS.pc.title_block_edge(PS.display_segments(page), page.width, page.height)
+    skipped = _hatched_ends(skipped, mem.get("ppi"))
     pieces = concrete_pieces(ink, els)
     pieces = pieces[pieces[:, 0] < edge]
+    if squares:
+        pieces = pieces[~_in_members(pieces[:, :2], [a["square"] for a in squares])]
     return {"elements": els, "unassigned_tags": [],
             "skipped": skipped,
             "viewport": [0.0, 0.0, round(float(edge), 1), round(float(page.height), 1)],
             "texture_pieces": pieces.round(2).tolist(),
             "unread_areas": unread_concrete(pieces, mem.get("ppi"), els),
+            "around_areas": squares,
+            "note_symbols": len(notes),
+            "printed_scales": len(printed_scales(page)),
+            "untied_marks": _untied_marks(page, els, mem.get("ppi")),
             "evidence": {"reader": "concrete", "ppi": mem.get("ppi"), "outlines": len(ink["outlines"])}}
 
 

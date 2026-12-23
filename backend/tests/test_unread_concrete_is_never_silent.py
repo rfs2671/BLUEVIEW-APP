@@ -4,6 +4,7 @@ checked" by name. All drawings are synthetic (the repo is public)."""
 from __future__ import annotations
 
 import io
+import math
 import random
 import unittest
 from datetime import datetime, timezone
@@ -43,6 +44,11 @@ def check(drawings, plumbing=()):
 
 def places(res):
     return [n for n in res["not_checked"] if n.get("what") == "concrete not read"]
+
+
+def crossed(res):
+    """Every unread area is listed (ruling 2026-12-23); these are the ones something crosses."""
+    return [n for n in places(res) if n.get("crosses")]
 
 
 def run_pipe(points, sheet="P-103"):
@@ -104,12 +110,14 @@ class ACircleNeverReplacesTheConcrete(unittest.TestCase):
         _got, res = check(d, [stack(400 + 60 * PPI, 400 + 6 * PPI, 2.0)])
         self.assertEqual(len(res["flags"]), 1)
 
-    def test_a_square_column_with_a_circle_inside_stays_the_column(self):
+    def test_a_square_outline_with_a_circle_centred_in_it_keeps_both_shapes(self):
+        # ruling 2026-12-23: a pedestal or drop panel round a column cannot be told from a column with a circle on it
         c = (500.0, 500.0)
         d = [rect_path(c[0] - 12 * PPI, c[1] - 12 * PPI, c[0] + 12 * PPI, c[1] + 12 * PPI), circle_path(8, c=c)]
         got = read(d + speckle(c[0] - 12 * PPI, c[1] - 12 * PPI, c[0] + 12 * PPI, c[1] + 12 * PPI, 200))
         self.assertEqual([(e["element"], e["attrs"].get("shape"), e["attrs"]["length_in"]) for e in got["elements"]],
-                         [("column", None, 24.0)])
+                         [("column", "round", got["elements"][0]["attrs"]["diameter_in"])])
+        self.assertEqual(len(got["around_areas"]), 1)
 
     def test_of_two_concentric_circles_the_outer_one_is_the_column(self):
         d = [circle_path(24), circle_path(16)] + speckle(486, 486, 514, 514, 200)
@@ -176,7 +184,7 @@ class NotReadReachesTheList(unittest.TestCase):
 
     def test_a_run_beside_it_is_not(self):
         _got, res = check(open_column(400, 400), [run_pipe([(350, 480), (470, 480)])])
-        self.assertEqual(places(res), [])
+        self.assertEqual(crossed(res), [])
         self.assertEqual(res["summary"]["unread_sheets"], [{"track": "t", "sheet": "S-202", "count": 1}])
 
     def test_a_floor_plate_a_stall_and_a_note_box_are_no_obstacle(self):
@@ -209,9 +217,9 @@ class NotReadReachesTheList(unittest.TestCase):
         ring = speckle(300, 300, 900, 306, 120) + speckle(300, 894, 900, 900, 120) + speckle(300, 300, 306, 900, 120) \
             + speckle(894, 300, 900, 900, 120)
         _got, res = check(ring, [stack(600, 600, 2.0)])
-        self.assertEqual(places(res), [])
+        self.assertEqual(crossed(res), [])
         _got, res = check(ring, [stack(600, 303, 2.0)])
-        self.assertEqual(len(places(res)), 1)
+        self.assertEqual(len(crossed(res)), 1)
 
     def test_a_sheet_with_unread_shapes_and_no_flags_never_reads_as_clean(self):
         _got, res = check(open_column(400, 400), [stack(900, 900, 2.0)])
@@ -367,3 +375,38 @@ class MemberOutlinesArriveAsDrawn(unittest.TestCase):
         path = _d([("l", a, e_), ("l", e_, b), ("l", b, a), ("l", e_, b), ("l", b, c), ("l", c, e_)], width=0.3)
         runs = SC._closed_runs(path)
         self.assertEqual([len(r["vertices"]) for r in runs], [3, 3])
+
+
+def dash(cx, cy, deg, length=6.8, thick=1.14):
+    """One dash: a dark filled sliver."""
+    a = math.radians(deg)
+    u, n = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
+    pts = [(cx + u[0] * s * length / 2 + n[0] * t * thick / 2, cy + u[1] * s * length / 2 + n[1] * t * thick / 2)
+           for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    d = _d([("l", pts[i], pts[(i + 1) % 4]) for i in range(4)], width=0.0)
+    d["filled"] = True
+    return d
+
+
+def dashed_line(x, y, deg, n=26, step=10.1):
+    a = math.radians(deg)
+    return [dash(x + math.cos(a) * step * k, y + math.sin(a) * step * k, deg) for k in range(n)]
+
+
+class ASkewedDashedPairIsReadAtItsOwnAngle(unittest.TestCase):
+
+    def test_a_pair_a_little_off_the_sheet_axis_is_not_dragged_onto_it(self):
+        # the sheet has dashes at many angles between the pair's and the axis (a chain of neighbours, each within 0.8 deg)
+        others = [dash(1500 + 12 * i, 200, deg) for i, deg in enumerate((88.7, 89.3, 90.0, 90.0, 90.0, 90.0, 90.0, 90.0))]
+        for k in range(12):
+            others += [dash(1500 + 12 * k, 400, 90.0)]
+        deg = 88.1
+        pair = dashed_line(457.0, 1282.0, deg) + dashed_line(484.0, 1282.0, deg)
+        chains = [c for c in SC._chains(SC._dash_pieces(FakePage(others + pair))) if c["a"][0] < 600]
+        self.assertEqual(len(chains), 2)
+        for c in chains:
+            self.assertAlmostEqual(c["theta"], deg, delta=0.15)
+            want = 457.0 if c["a"][0] < 475 else 484.0
+            for end in (c["a"], c["b"]):
+                x = want + (end[1] - 1282.0) / math.tan(math.radians(deg))
+                self.assertAlmostEqual(end[0], x, delta=0.3)

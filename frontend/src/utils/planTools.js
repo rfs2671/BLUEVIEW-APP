@@ -237,6 +237,9 @@ export function normalizeClash(body) {
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
         hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null })),
+    // one status for every floor with something to check: in full, partly, or not checked with the reason
+    floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
     unreadLines: (Array.isArray(s.unread_lines) ? s.unread_lines : []).filter((u) => u && u.text)
       .map((u) => ({ track: typeof u.track === 'string' ? u.track : null, text: String(u.text) })),
     coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
@@ -595,6 +598,16 @@ export function unreadFor(clash, set) {
   const mine = (r) => !r.track || !set || r.track === set;
   return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
     places: ((clash && clash.unreadPlaces) || []).filter(mine) };
+}
+
+export function floorsFor(clash, set) {
+  return ((clash && clash.floors) || []).filter((f) => !f.track || !set || f.track === set);
+}
+
+/** "2 floors not checked", or '' when every floor was looked at. */
+export function floorsNotChecked(clash, set) {
+  const n = floorsFor(clash, set).filter((f) => f.status === 'not_checked').length;
+  return n ? `${n} floor${n === 1 ? '' : 's'} not checked` : '';
 }
 
 export function filterClash(items, { track, level } = {}) {
@@ -1114,7 +1127,7 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
   // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
-  const unread = unreadFor(clash, set).lines.length ? 'some concrete not read' : '';
+  const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : ''].filter(Boolean).join(', ');
   const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
   if (mine.length === 0) return { tone: unread ? 'warn' : 'none', badge: beside(unread ? 'Nothing found yet' : 'None found'), note, canOpen: true, count: 0 };
   if (mine.every((i) => i.title)) {
