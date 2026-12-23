@@ -404,6 +404,72 @@ class LinkingTakesTheJobsAccess(_Base):
         self.assertEqual(self.linked(), {(G1, A1), (G2, A1)})
 
 
+class MovingAGroupTakesBothJobs(_Base):
+
+    def waiting(self, gid):
+        self.db.whatsapp_pending_groups.docs.append({
+            "_id": ObjectId(), "group_id": gid, "company_id": CA,
+            "status": "pending", "group_name": "Site chat"})
+
+    async def pending_link(self, gid, pid, uid, role):
+        return await self.web("POST", f"/api/whatsapp/pending-groups/{gid}/link",
+                              uid, role, json={"project_id": pid})
+
+    async def code_link(self, gid, pid, uid, role):
+        code = await self.code_for(pid, uid, role)
+        await self.say(gid, f"our code is {code}")
+        return await self.confirm(code, pid, uid, role)
+
+    async def test_a_cp_who_cannot_open_the_groups_job_cannot_take_it(self):
+        self.bind(G2, A2)
+        self.waiting(G2)
+        code = await self.code_for(A1, CP, "cp")
+        # The group is busy answering A2; the code is still its own.
+        self.db.whatsapp_link_codes.docs[0]["group_id"] = G2
+        for st, body in (await self.verify(code, A1, CP, "cp", confirm_by_name=True),
+                         await self.verify(code, A1, CP, "cp", confirm_group_id=G2),
+                         await self.verify(code, A1, CP, "cp"),
+                         await self.pending_link(G2, A1, CP, "cp")):
+            self.assertEqual(st, 403, body)
+            self.assertIn("This group is linked to a job you can't open. "
+                          "Ask a company admin to move it.", body["detail"])
+            self.assertNotIn(A2_NAME, body["detail"])
+        self.assertEqual(self.linked(), {(G2, A2)})
+
+    async def test_an_admin_moves_it(self):
+        self.bind(G2, A2)
+        st, body = await self.code_link(G2, A1, ADMIN, "admin")
+        self.assertEqual((st, body["status"]), (200, "linked"), body)
+        self.assertEqual(self.linked(), {(G2, A1)})
+        self.waiting(G2)
+        st, body = await self.pending_link(G2, A2, ADMIN, "admin")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.linked(), {(G2, A2)})
+
+    async def test_someone_with_both_jobs_moves_it(self):
+        self.bind(G2, A2)
+        st, body = await self.code_link(G2, A1, PM, "pm")
+        self.assertEqual((st, body["status"]), (200, "linked"), body)
+        self.db.users.docs[1]["assigned_projects"] = [A1, A2]
+        self.waiting(G2)
+        st, body = await self.pending_link(G2, A2, CP, "cp")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.linked(), {(G2, A2)})
+
+    async def test_another_companys_group_is_only_in_use(self):
+        code = await self.code_for(A1)
+        self.db.whatsapp_link_codes.docs[0]["group_id"] = G2
+        self.bind(G2, B1, cid=CB)
+        self.waiting(G2)
+        for st, body in (await self.verify(code, A1, confirm_by_name=True),
+                         await self.pending_link(G2, A1, ADMIN, "admin"),
+                         await self.pending_link(G2, A1, CP, "cp")):
+            self.assertEqual(st, 409, body)
+            self.assertEqual(body["detail"],
+                             "This group is already in use. / Este grupo ya está en uso.")
+        self.assertEqual(self.linked(), {(G2, B1)})
+
+
 class LinkCodes(_Base):
 
     async def test_the_first_group_to_post_a_code_keeps_it(self):

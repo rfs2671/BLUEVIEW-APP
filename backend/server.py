@@ -84007,11 +84007,11 @@ LINK_PROJECT_REFUSED = (
     "That project is not available to your company. / "
     "Ese proyecto no está disponible para su empresa."
 )
-GROUP_OWNED_ELSEWHERE = (
-    "This WhatsApp group is already connected to another account. "
-    "Ask that account to disconnect it first. / "
-    "Este grupo de WhatsApp ya está conectado a otra cuenta. "
-    "Pida a esa cuenta que lo desconecte primero."
+GROUP_OWNED_ELSEWHERE = "This group is already in use. / Este grupo ya está en uso."
+GROUP_ON_A_CLOSED_JOB = (
+    "This group is linked to a job you can't open. Ask a company admin to "
+    "move it. / Este grupo está vinculado a una obra que usted no puede abrir. "
+    "Pida a un administrador de la empresa que lo mueva."
 )
 GROUP_CHECK_FAILED = (
     "Could not verify the group. Try again. / "
@@ -84066,24 +84066,35 @@ async def _assert_link_project_owned(project_id: Any, current_user: dict,
     raise HTTPException(status_code=403, detail=LINK_PROJECT_REFUSED)
 
 
-async def _assert_group_not_owned_elsewhere(wa_group_id: str, company_id: Any,
-                                            current_user: dict,
-                                            *, action: str) -> None:
-    """Refuse to create a second company's active binding for one group.
+async def _assert_group_may_move(wa_group_id: str, project_id: Any,
+                                 company_id: Any, current_user: dict,
+                                 *, action: str) -> None:
+    """May this group be linked to `project_id` by this person?
 
-    A group bound under two companies is a state the webhook can only refuse
-    to serve (see _resolve_group_binding); this keeps a link from creating it."""
+    Never a second company's active binding for one group: the webhook can
+    only refuse to serve that (see _resolve_group_binding). And moving a group
+    from one job to another takes access to both; the caller has already been
+    checked for the new one."""
     if not wa_group_id:
         return
     try:
         rows = await db.whatsapp_groups.find(
             {"wa_group_id": wa_group_id, "active": True},
-            {"company_id": 1},
+            {"company_id": 1, "project_id": 1},
         ).to_list(20)
+        # The jobs it answers for now, other than the one asked for. A job
+        # marked for deletion, or gone, is still the group's until moved.
+        jobs = {}
+        for r in rows:
+            pid = str(r.get("project_id") or "")
+            if pid and pid != str(project_id):
+                jobs[pid] = await db.projects.find_one({"_id": to_query_id(pid)})
     except Exception:
         raise HTTPException(status_code=503, detail=GROUP_CHECK_FAILED)
     others = [r for r in rows
               if not wa_security.same_company(r.get("company_id"), company_id)]
+    others += [j for j in jobs.values()
+               if j and not wa_security.same_company(j.get("company_id"), company_id)]
     if others:
         _security_event(
             "whatsapp_duplicate_group_link_attempt",
@@ -84093,6 +84104,15 @@ async def _assert_group_not_owned_elsewhere(wa_group_id: str, company_id: Any,
             row_count=len(rows), reason=action,
         )
         raise HTTPException(status_code=409, detail=GROUP_OWNED_ELSEWHERE)
+    for pid, job in jobs.items():
+        if not project_access_ok(job or {"company_id": company_id}, pid,
+                                 current_user):
+            _security_event(
+                "whatsapp_link_move_not_assigned",
+                wa_group_id=wa_group_id, company_id=company_id,
+                project_id=pid, user_id=actor_id(current_user), reason=action,
+            )
+            raise HTTPException(status_code=403, detail=GROUP_ON_A_CLOSED_JOB)
 
 
 # Link codes. A failed code (wrong, expired, taken) counts against the group
@@ -84365,8 +84385,8 @@ async def whatsapp_group_link_verify(
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
     if not group_id:
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
-    await _assert_group_not_owned_elsewhere(group_id, company_id, current_user,
-                                            action="group_link_verify")
+    await _assert_group_may_move(group_id, project_id, company_id, current_user,
+                                 action="group_link_verify")
     # ── NOTHING IS LINKED UNTIL THE PERSON HAS SEEN WHICH GROUP ────────────
     #
     # The app asks with confirm_by_name, shows "Link <group> to <job>?" and
@@ -84959,8 +84979,8 @@ async def whatsapp_pending_group_link(
     # input and the whole tenancy decision rests on it.
     project = await _assert_link_project_owned(project_id, current_user,
                                                action="pending_group_link")
-    await _assert_group_not_owned_elsewhere(group_id, company_id, current_user,
-                                            action="pending_group_link")
+    await _assert_group_may_move(group_id, project_id, company_id, current_user,
+                                 action="pending_group_link")
 
     now = datetime.now(timezone.utc)
     linker_id = str(current_user.get("id") or current_user.get("_id") or "")
