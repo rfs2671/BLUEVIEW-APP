@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, Text, Image, Pressable, StyleSheet } from 'react-native';
+import { View, Image, Pressable, StyleSheet } from 'react-native';
+import Text from './PlanText';
 import { useTheme } from '../context/ThemeContext';
 import { tapFraction, tapPosition } from '../utils/planQuestions';
 

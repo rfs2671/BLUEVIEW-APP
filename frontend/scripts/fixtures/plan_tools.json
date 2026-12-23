@@ -145,6 +145,7 @@
   "spot_questions": {"state": "ready", "questions": [{"group_id": "g1", "spot_id": "s1", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is this a D36 door?", "where": "2nd floor (sheet A-102.00)", "help": "The yellow box marks the printed word D36. Any green box is a D36 mark that is already counted. Is the yellow one a D36 door on the drawing?", "buttons": {"yes": "Yes, it is a D36 door", "no": "No, it is not", "not_sure": "Not sure"}, "answer": null, "finishes": "Answering these finishes the 2nd floor count of D36.", "building_blocked_by": [], "number": 1, "of": 3, "kind": "spot"}, {"group_id": "g1", "spot_id": "s2", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is this a D36 door?", "where": "2nd floor (sheet A-102.00)", "help": "The yellow box marks the printed word D36. Any green box is a D36 mark that is already counted. Is the yellow one a D36 door on the drawing?", "buttons": {"yes": "Yes, it is a D36 door", "no": "No, it is not", "not_sure": "Not sure"}, "answer": null, "finishes": "Answering these finishes the 2nd floor count of D36.", "building_blocked_by": [], "number": 2, "of": 3, "kind": "spot"}, {"kind": "complete", "group_id": "g1", "spot_id": "complete", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is every D36 tag on this floor boxed?", "where": "2nd floor (sheet A-102.00)", "help": "Every D36 that is counted has a green box. Make the picture bigger and look over the whole floor. If you can find a D36 with no box, answer \"No\".", "buttons": {"yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure"}, "answer": null, "finishes": "This last look is what lets the 2nd floor count of D36 count.", "building_blocked_by": [], "number": 3, "of": 3}], "progress": null, "summary": {"open": 3, "banner": "3 quick questions would finish the D36 counts for the whole building", "groups": 1, "more_to_prepare": false, "not_asked": [], "would_finish": {"building": ["D36"], "floors_only": []}}},
   "wall_questions": {"state": "ready", "questions": [{"kind": "wall_confirm", "id": "A-103.00:filed:PLAN:apartment:3M", "group_id": "walls", "spot_id": "A-103.00:filed:PLAN:apartment:3M", "name": "3M", "unit": "apartment", "title": "apartment 3M", "floors": [3], "typical": false, "sheet": "A-103.00", "lf": 87.0, "lf_unproven": 77.0, "geometry_hash": "abc1233M", "question": "Do the blue lines cover every wall inside apartment 3M?", "where": "Apartment 3M on the PROPOSED 3RD FLOOR PLAN", "help": "Look at the picture. Every wall inside the apartment should have a blue line on it. Grey walls: a name beside a grey wall is the apartment that is asked about it, and the outside walls are asked in their own question.", "buttons": {"yes": "Yes, all walls are there", "no": "No, some are missing or wrong", "not_sure": "Not sure"}, "finishes": "The blue lines add up to 87 ft of wall. Yes puts that length in the takeoff (a wall shared with a neighbouring apartment counts once).", "answer": null, "state": "not_confirmed", "reason": "not confirmed", "stale": false, "provenance": "", "number": 1, "of": 3}, {"kind": "wall_confirm", "id": "A-103.00:filed:PLAN:core:CORE", "group_id": "walls", "spot_id": "A-103.00:filed:PLAN:core:CORE", "name": "CORE", "unit": "core", "title": "the corridor, stairs and outer walls", "floors": [3], "typical": false, "sheet": "A-103.00", "lf": 84.5, "lf_unproven": 74.5, "geometry_hash": "abc123CORE", "question": "Do the blue lines cover every wall in the corridor, stairs and outer walls of the PROPOSED 3RD FLOOR PLAN?", "where": "The corridor, stairs and outside walls, PROPOSED 3RD FLOOR PLAN", "help": "Look at the picture. Every wall inside the apartment should have a blue line on it. Grey walls: a name beside a grey wall is the apartment that is asked about it, and the outside walls are asked in their own question.", "buttons": {"yes": "Yes, all walls are there", "no": "No, some are missing or wrong", "not_sure": "Not sure"}, "finishes": "The blue lines add up to 85 ft of wall. Yes puts that length in the takeoff.", "answer": null, "state": "not_confirmed", "reason": "not confirmed", "stale": false, "provenance": "", "number": 2, "of": 3}, {"kind": "wall_confirm", "id": "A-105.00:filed:PLAN:apartment:5C", "group_id": "walls", "spot_id": "A-105.00:filed:PLAN:apartment:5C", "name": "5C", "unit": "apartment", "title": "apartment 5C", "floors": [5, 6, 7], "typical": true, "sheet": "A-105.00", "lf": 86.1, "lf_unproven": 76.1, "geometry_hash": "abc1235C", "question": "Do the blue lines cover every wall inside apartment 5C?", "where": "Apartment 5C on the typical plan, floors 5, 6 and 7", "help": "Look at the picture. Every wall inside the apartment should have a blue line on it. Grey walls: a name beside a grey wall is the apartment that is asked about it, and the outside walls are asked in their own question.", "buttons": {"yes": "Yes, all walls are there", "no": "No, some are missing or wrong", "not_sure": "Not sure"}, "finishes": "The blue lines add up to 86 ft of wall. Yes puts that length in the takeoff.", "answer": null, "state": "not_confirmed", "reason": "not confirmed", "stale": false, "provenance": "", "number": 3, "of": 3}], "summary": {"apartments": 64, "settled": 0, "by_drawings": 0, "by_person": 0, "questions": 3, "answered": 0, "headline": "Walls: 0 of 64 apartments confirmed (0 proven by the drawings, 0 confirmed by a person); 3 questions left"}},
   "deck_height": {
+    "no_slab": [{"floor": "3rd floor", "line": "The 3rd floor: the app could not read a slab thickness on S-203.00, the structural plan for this floor.", "question_id": "ns1", "notes": [{"sheet": "S-001.00", "quote": "ALL SLABS 10\" THK. U.O.N."}, {"sheet": "S-002.00", "quote": "SLAB: SEE SCHEDULE"}, {"sheet": "S-203.00", "quote": "10\" FLAT PLATE"}], "pictures": [{"part": "unread", "n": 0, "k": 0, "sheet": "S-203.00"}], "evidence": "e", "floor_revs": {"FLOOR 3#1": 0}, "other": {"label": "Enter the slab thickness", "floor_to_floor_in": 124, "prefill": null, "note": ""}}, {"floor": "bulkhead", "line": "The bulkhead: S-205.00 has a slab note, but the app could not tell which floor it is.", "question_id": "ns2", "evidence": "e", "floor_revs": {"ROOF#1": 0}, "other": {"label": "Enter the slab thickness", "floor_to_floor_in": 124, "prefill": null, "note": ""}}],
     "state": "ready",
     "why_none": null,
     "not_asked": [],
@@ -159,28 +160,30 @@
         "tag": "",
         "sheet": "A-401.00",
         "floor": "2nd floor",
-        "question": "How tall are the full-height walls on the 2nd floor?",
-        "where": "The drawings print the floor-to-floor (10'-4\") but no ceiling height. These walls run from the slab up to the underside of the deck.",
-        "help": "The drawings print these slab thicknesses for a typical floor; pick the one the engineer confirms. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
+        "question": "The 2nd floor: how thick is the slab?",
+        "where": "The app could not be sure from the drawings.",
+        "help": "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer.",
         "types": "P1A (2hr fire rated drywall assembly)",
         "layers": "2 layer(s) on side 1 + 2 on side 2",
         "options": [
           {
             "id": "o1",
-            "label": "9'-8\"",
-            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per A-501.00, S-202.00)",
+            "label": "8\" slab",
+            "detail": "Walls would be 9'-8\" tall.",
             "sheets": [
               "A-501.00",
               "S-202.00"
-            ]
+            ],
+            "proposed": false
           },
           {
             "id": "o2",
-            "label": "9'-7 1/2\"",
-            "detail": "9'-7 1/2\" (10'-4\" floor to floor, 8.5\" slab per A-401.00)",
+            "label": "8.5\" slab",
+            "detail": "Walls would be 9'-7 1/2\" tall.",
             "sheets": [
               "A-401.00"
-            ]
+            ],
+            "proposed": false
           }
         ],
         "buttons": {
@@ -192,7 +195,34 @@
         "finishes": "This lets the wall square feet for the 2nd floor be worked out. Until somebody picks, they are not shown.",
         "number": 4,
         "of": 5,
-        "same_as": null
+        "same_as": null,
+        "slab_ask": true,
+        "rev": 0,
+        "pictures": [
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 0,
+            "sheet": "S-202.00",
+            "structural": true,
+            "label": "8\" slab"
+          },
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 1,
+            "sheet": "A-501.00",
+            "structural": false,
+            "label": "8\" slab"
+          }
+        ],
+        "why": "The structural and architect drawings print different slab thicknesses for these floors.",
+        "other": {
+          "label": "Another thickness",
+          "floor_to_floor_in": 124,
+          "prefill": null,
+          "note": ""
+        }
       },
       {
         "kind": "deck_height",
@@ -201,29 +231,31 @@
         "id": "dk1",
         "tag": "",
         "sheet": "A-401.00",
-        "floor": "3rd floor",
-        "question": "How tall are the full-height walls on the 3rd floor?",
-        "where": "The drawings print the floor-to-floor (10'-4\") but no ceiling height. These walls run from the slab up to the underside of the deck.",
-        "help": "The drawings print these slab thicknesses for a typical floor; pick the one the engineer confirms. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
+        "floor": "floors 3 and 8",
+        "question": "Floors 3 and 8: how thick is the slab?",
+        "where": "The app could not be sure from the drawings.",
+        "help": "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer.",
         "types": "P1A (2hr fire rated drywall assembly)",
         "layers": "2 layer(s) on side 1 + 2 on side 2",
         "options": [
           {
             "id": "o1",
-            "label": "9'-8\"",
-            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per A-501.00, S-202.00)",
+            "label": "8\" slab",
+            "detail": "Walls would be 9'-8\" tall.",
             "sheets": [
               "A-501.00",
               "S-202.00"
-            ]
+            ],
+            "proposed": false
           },
           {
             "id": "o2",
-            "label": "9'-7 1/2\"",
-            "detail": "9'-7 1/2\" (10'-4\" floor to floor, 8.5\" slab per A-401.00)",
+            "label": "8.5\" slab",
+            "detail": "Walls would be 9'-7 1/2\" tall.",
             "sheets": [
               "A-401.00"
-            ]
+            ],
+            "proposed": false
           }
         ],
         "buttons": {
@@ -232,16 +264,115 @@
         "answer": null,
         "picked_option": null,
         "provenance": "",
-        "finishes": "This lets the wall square feet for the 3rd floor be worked out. Until somebody picks, they are not shown.",
+        "finishes": "Until you answer, no wall square feet are shown for floors 3 and 8.",
         "number": 5,
         "of": 5,
-        "same_as": {
-          "floor": "2nd floor",
-          "option_id": "o1",
-          "label": "Same as the 2nd floor (9'-8\")"
+        "same_as": null,
+        "slab_ask": true,
+        "rev": 0,
+        "pictures": [
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 0,
+            "sheet": "S-202.00",
+            "structural": true,
+            "label": "8\" slab"
+          },
+          {
+            "part": "slab",
+            "n": 0,
+            "k": 1,
+            "sheet": "A-501.00",
+            "structural": false,
+            "label": "8\" slab"
+          }
+        ],
+        "why": "The structural and architect drawings print different slab thicknesses for these floors.",
+        "other": {
+          "label": "Another thickness",
+          "floor_to_floor_in": 124,
+          "prefill": null,
+          "note": ""
+        },
+        "floor_keys": [
+          "FLOOR_3",
+          "FLOOR_8"
+        ],
+        "split": {
+          "label": "These floors are different"
         }
+      },
+      {
+        "kind": "deck_height",
+        "group_id": "deck",
+        "spot_id": "dk3",
+        "id": "dk3",
+        "tag": "",
+        "sheet": "S-202.00",
+        "floor": "floors 5 and 6",
+        "proposal": true,
+        "one_figure": true,
+        "rev": 0,
+        "pictures": [{"part": "slab", "n": 0, "k": 0, "sheet": "S-202.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 0, "k": 1, "sheet": "S-203.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 0, "k": 2, "sheet": "A-501.00", "structural": false, "label": "8\" slab"}],
+        "question": "Floors 5 and 6: 8\" slab, read from S-202.00 and S-203.00. Correct?",
+        "where": "Then the full-height walls are 9'-8\" (floor to floor 10'-4\"). Nothing is counted until you confirm it.",
+        "help": "Look at the yellow box. Yes if it says that thickness. No if it says another one. Not sure leaves it open; nothing is counted until you answer.",
+        "types": "",
+        "layers": "",
+        "options": [
+          {
+            "id": "o1",
+            "label": "Yes, 8\" slab",
+            "proposed": true,
+            "detail": "",
+            "sheets": [
+              "S-202.00",
+              "S-203.00"
+            ]
+          }
+        ],
+        "buttons": {
+          "no": "No, that is not right",
+          "not_sure": "Not sure"
+        },
+        "answer": null,
+        "picked_option": null,
+        "provenance": "",
+        "finishes": "Until you answer, no wall square feet are shown for floors 5 and 6.",
+        "same_as": null
+      },
+      {
+        "kind": "deck_height",
+        "group_id": "deck",
+        "spot_id": "dk4",
+        "id": "dk4",
+        "tag": "",
+        "sheet": "S-201.00",
+        "floor": "floors 1 to 4",
+        "slab_ask": true,
+        "rejected": "8\"",
+        "floor_keys": ["FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4"],
+        "question": "Floors 1 to 4: how thick is the slab?",
+        "where": "The app could not be sure from the drawings. You said 8\" was not right.",
+        "why": "The app read 8\" slab (S-202.00 and S-203.00); you said that is not right, so it is not used. The structural plan S-201.00 covers these floors but its slab note could not be read; here it is.",
+        "help": "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer.",
+        "types": "",
+        "layers": "",
+        "pictures": [{"part": "unread", "n": 0, "k": 0, "sheet": "S-201.00", "structural": true, "label": "its slab note could not be read"}, {"part": "slab", "n": 0, "k": 0, "sheet": "S-202.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 1, "k": 0, "sheet": "A-401.00", "structural": false, "label": "8.5\" slab"}],
+        "other": {"label": "Another thickness", "floor_to_floor_in": 124, "prefill": null, "note": ""},
+        "options": [
+          {"id": "o1", "label": "8\" slab", "detail": "Walls would be 9'-8\" tall.", "sheets": ["S-202.00"], "proposed": false},
+          {"id": "o2", "label": "8.5\" slab", "detail": "Walls would be 9'-7 1/2\" tall.", "sheets": ["A-401.00"], "proposed": false}
+        ],
+        "buttons": {"not_sure": "Not sure"},
+        "answer": null,
+        "picked_option": null,
+        "provenance": "",
+        "finishes": "Until you answer, no wall square feet are shown for floors 1 to 4.",
+        "same_as": null
       }
     ]
   },
-  "drawing_disagreements": {"state": "found", "count": 3, "compared": {"size_labels_paired": 554, "light_air_rows": 150, "units_listed": 98}, "findings": [{"key": "k1", "kind": "drawings_disagree_size", "sheet": "A-101", "sentence": "A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.", "places": [{"n": 0, "sheet": "A-101", "printed": "36\" x 88\"", "role": "flagged"}, {"n": 1, "sheet": "A-402", "printed": "36\" x 100\"", "role": "reference"}]}, {"key": "k2", "kind": "drawings_disagree_light_air", "sheet": "A-104", "sentence": "Light & Air table: APT 5K, 6K, 7K BEDROOM #2 shows light provided 15.00 SF on A-104 but 40.00 SF on A-105. On A-104 the table itself shows 15.00 SF of light provided against 21.45 SF required. Check with the architect.", "places": [{"n": 0, "sheet": "A-104", "printed": "214 | 21.45 | 15.00", "role": "flagged", "what": "APT 5K, 6K, 7K BEDROOM #2 on A-104"}, {"n": 1, "sheet": "A-105", "printed": "214 | 21.45 | 40.00", "role": "flagged", "what": "APT 5K, 6K, 7K BEDROOM #2 on A-105"}]}, {"key": "k3", "kind": "light_air_marginal", "sheet": "A-102", "sentence": "A-102 to A-105: the table itself shows less light or air than it requires in 10 rooms, each short by only 0.02 to 0.23 SF. That is small enough to be rounding, but it is what the table says.", "places": [{"n": 0, "sheet": "A-102", "printed": "117 | 11.70 | 11.68", "role": "flagged", "what": "APT 2A BEDROOM #1: 11.68 SF provided, 11.70 SF required"}]}]}
+  "drawing_disagreements": {"state": "found", "count": 3, "compared": {"size_labels_paired": 554, "light_air_rows": 150, "units_listed": 98}, "findings": [{"key": "k1", "more": "A fact to check: the architect's 4 hour fire-rated floor assembly (UL design D502) is described with the 8.5 in slab.", "kind": "drawings_disagree_size", "sheet": "A-101", "sentence": "A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.", "places": [{"n": 0, "sheet": "A-101", "printed": "36\" x 88\"", "role": "flagged"}, {"n": 1, "sheet": "A-402", "printed": "36\" x 100\"", "role": "reference"}]}, {"key": "k2", "kind": "drawings_disagree_light_air", "sheet": "A-104", "sentence": "Light & Air table: APT 5K, 6K, 7K BEDROOM #2 shows light provided 15.00 SF on A-104 but 40.00 SF on A-105. On A-104 the table itself shows 15.00 SF of light provided against 21.45 SF required. Check with the architect.", "places": [{"n": 0, "sheet": "A-104", "printed": "214 | 21.45 | 15.00", "role": "flagged", "what": "APT 5K, 6K, 7K BEDROOM #2 on A-104"}, {"n": 1, "sheet": "A-105", "printed": "214 | 21.45 | 40.00", "role": "flagged", "what": "APT 5K, 6K, 7K BEDROOM #2 on A-105"}]}, {"key": "k3", "kind": "light_air_marginal", "sheet": "A-102", "sentence": "A-102 to A-105: the table itself shows less light or air than it requires in 10 rooms, each short by only 0.02 to 0.23 SF. That is small enough to be rounding, but it is what the table says.", "places": [{"n": 0, "sheet": "A-102", "printed": "117 | 11.70 | 11.68", "role": "flagged", "what": "APT 2A BEDROOM #1: 11.68 SF provided, 11.70 SF required"}]}]}
 }
