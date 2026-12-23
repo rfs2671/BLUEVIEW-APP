@@ -203,3 +203,9 @@ def test_a_pill_drawn_as_strokes_with_many_tiny_lines_is_an_outline():
     pg = page(ws, dr + _stroked_pill(400, 300))
     shapes = learn(pg, marks)
     assert shapes.get("DOOR") and places(pg, shapes) == [(400, 300)]
+
+
+def test_a_size_written_beside_the_tag_is_not_part_of_the_mark():
+    ws = [mark_word("D36", 200, 200), mark_word('36"', 207, 193)]
+    pg = page(ws, [outline("pill", 200, 200)])
+    assert op.outline_round(pg, 200, 200, "D36") is not None
