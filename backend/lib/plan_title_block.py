@@ -490,6 +490,14 @@ def settle(sources: Dict[str, Any]) -> Dict[str, Any]:
 
 # ── the set ──────────────────────────────────────────────────────────────
 
+def file_trade(numbers: Iterable[str]) -> str:
+    """The one trade the sheet numbers a file prints (its drawing list and its pages' own numbers) belong to, or "" when they
+    name none or more than one. Title and general sheets name no trade."""
+    from lib import plan_text as pt
+    trades = {pt.discipline_from_sheet_number(n) for n in numbers if n} - {None, "GN"}
+    return next(iter(trades)) if len(trades) == 1 else ""
+
+
 def read_set(pages: Sequence[Optional[Dict[str, Any]]],
              listed: Optional[Dict[str, str]] = None) -> Dict[int, Dict[str, Any]]:
     """{page number (1-based): {"number", "number_how", "title_block",
@@ -538,6 +546,10 @@ def read_set(pages: Sequence[Optional[Dict[str, Any]]],
             out[n] = got
         except Exception as e:                                  # noqa: BLE001
             log.warning("title block unread on page %d: %r", n, e)
+    # what the file's sheets print, read once for the whole file
+    trade = file_trade(list(index) + [g["number"] for g in out.values()])
+    for g in out.values():
+        g["file_trade"] = trade
     return out
 
 

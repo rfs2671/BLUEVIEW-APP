@@ -2323,7 +2323,8 @@ def set_prefix_count(set_prefixes: Optional[Iterable[str]]) -> Optional[int]:
 
 def discipline_for_page(sheet_number: str = "", sheet_title: str = "",
                         file_discipline: str = "",
-                        set_prefixes: Optional[Iterable[str]] = None) -> str:
+                        set_prefixes: Optional[Iterable[str]] = None,
+                        file_trade: str = "") -> str:
     """Sheet number, title, file — never the file first.
 
     `file_discipline` is what `detect_discipline(file_name)` returned. It is
@@ -2363,6 +2364,10 @@ def discipline_for_page(sheet_number: str = "", sheet_title: str = "",
     if by_number and (n is None or n >= 2):
         return by_number
     by_title = discipline_from_title(sheet_title)
+    # A PAGE WITH NO SHEET NUMBER, IN A FILE WHOSE OTHER SHEETS PRINT ONE TRADE: "FIRST FLOOR PLAN" in a plumbing set is that
+    # trade's plan, not the architect's. A title that names a trade of its own still wins.
+    if file_trade and not str(sheet_number or "").strip() and by_title in (None, "AR"):
+        return file_trade
     if by_title:
         return by_title
     if by_number:

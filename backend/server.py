@@ -68824,7 +68824,8 @@ async def _write_page_records(*, project_id: str, company_id: str, file_id: str,
                               file_hash: str, page_number: int, fields: dict,
                               boilerplate, page_id: str, discipline=None,
                               file_name=None, raw_text: str = "",
-                              title_text: str = "", set_prefixes=None) -> int:
+                              title_text: str = "", set_prefixes=None,
+                              file_trade: str = "") -> int:
     """Replace this page's typed records.
 
     ── WHY THESE EXIST BESIDE THE CHUNKS, FOR NOW ─────────────────────────
@@ -68860,7 +68861,7 @@ async def _write_page_records(*, project_id: str, company_id: str, file_id: str,
             fields.get("sheet_number") or "",
             fields.get("sheet_title") or "",
             discipline or fields.get("discipline") or "",
-            set_prefixes=set_prefixes),
+            set_prefixes=set_prefixes, file_trade=file_trade),
         "floors": fields.get("floors") or [],
         # Read off the title block. approval_status is deliberately absent:
         # it changes without the drawing changing, so dob_logs is the join.
@@ -70344,7 +70345,7 @@ async def _write_page_chunks(*, project_id: str, company_id: str, file_id: str,
                              file_hash: str, page_number: int, fields: dict,
                              boilerplate, discipline: Optional[str] = None,
                              file_name: Optional[str] = None,
-                             set_prefixes=None) -> int:
+                             set_prefixes=None, file_trade: str = "") -> int:
     """Replace this page's chunks AND its typed records.
 
     One call site, deliberately: records and chunks describe the same page and
@@ -70361,7 +70362,8 @@ async def _write_page_chunks(*, project_id: str, company_id: str, file_id: str,
             file_hash=file_hash, page_number=page_number, fields=fields,
             boilerplate=boilerplate, page_id=str(page["_id"]),
             discipline=discipline, file_name=file_name,
-            raw_text=page.get("raw_text") or "", set_prefixes=set_prefixes)
+            raw_text=page.get("raw_text") or "", set_prefixes=set_prefixes,
+            file_trade=file_trade)
     except Exception as e:
         # Never fail the page over the new writer while the old one is what
         # answers questions.
@@ -71135,7 +71137,8 @@ async def _index_single_page(
                                   legacy["sheet_number"],
                                   legacy["sheet_title"],
                                   discipline,
-                                  set_prefixes=set_prefixes),
+                                  set_prefixes=set_prefixes,
+                                  file_trade=(sheet_read or {}).get("file_trade") or ""),
         "floor":              legacy["floor"],
         "keywords":           legacy["keywords"],
         "summary":            legacy["summary"],
@@ -71204,7 +71207,7 @@ async def _index_single_page(
             project_id=project_id, company_id=company_id, file_id=file_id,
             file_hash=file_hash, page_number=page_number, fields=fields,
             boilerplate=boilerplate, discipline=discipline, file_name=file_name,
-            set_prefixes=set_prefixes,
+            set_prefixes=set_prefixes, file_trade=(sheet_read or {}).get("file_trade") or "",
         )
         # ── COMPLETE MEANS COMPLETE ────────────────────────────────────────
         #
