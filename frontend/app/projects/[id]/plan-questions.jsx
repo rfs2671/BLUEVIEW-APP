@@ -446,6 +446,7 @@ export default function PlanQuestionsScreen() {
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
       : thick && q.kind === 'tag_wall' ? `The floor plan ${q.where || ''}: each picture shows in red one wall tag ${q.tag || ''}'s leader reaches, the tag boxed.`
+      : thick && q.kind === 'wall_between_types' ? `The floor plan ${q.where || ''}: the wall in red lies between walls of two different tags, past doors or windows.`
       : thick ? `The floor plans ${q.where || ''}, one under the other. Every wall in red is drawn ${q.title || ''}: no wall-type tag reaches it.`
       : isLayerQuestion(q) ? (q.kind === 'layer_confirm' ? `The floor plan ${q.where || ''}. Everything in red is drawn on the layer "${q.layer || ''}": are these walls?`
         : `The wall legend ${q.where || ''}: the red box is the entry for wall type ${q.tag || ''}.`)

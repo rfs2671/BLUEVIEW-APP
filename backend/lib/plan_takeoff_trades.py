@@ -329,6 +329,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     thick_says = _lq.thickness_says(layer_answers or {})
     # WHICH WALL DOES THIS TAG NAME? (2026-12-23): a person's pick for a tag whose leader ends where walls meet
     tag_picks = _lq.tag_says(layer_answers or {})
+    between_picks = _lq.between_says(layer_answers or {})
     # EIGHT QUESTIONS AT MOST PER SET (2026-12-23): what is not asked is named "type not known", never waited on
     left_out = _lq.not_asked_ids(wall_rows)
     # what the set's legend leaves to ask, per (track, tag): two sheets disagree / a stud with no width (lib.plan_wall_legend)
@@ -636,7 +637,12 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             leg_note = ""
             by_answer = ""
             pick = tag_picks.get((track, _lq.wall_sig(r))) if layered and status == "untyped" else None
-            if pick:
+            bp = between_picks.get((track, _lq.wall_sig(r))) if layered and status == "ambiguous" else None
+            if bp:
+                wt, status = bp[0], "typed"
+                by_answer = (f"typed {bp[0]} by {bp[1] or 'a person'}'s answer: a wall between walls tagged "
+                             f"{' and '.join(p.get('between_types') or [])}, not tagged on the drawing")
+            elif pick:
                 # the person's pick for this very wall comes before the answer for every wall of its thickness
                 wt, status = pick[0], "typed"
                 by_answer = (f"typed {pick[0]} by {pick[1] or 'a person'}'s answer to which wall tag {pick[0]} names "

@@ -137,7 +137,8 @@ def units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Every question the stored rows raise: the layer questions (one per set and layer, every floor it draws paired
     faces on, the floor with the most first; largest first), then the legend questions (legend_units), then the
     questions per thickness about the walls no tag reaches (thickness_units)."""
-    return layer_units(wall_rows) + legend_units(wall_rows) + thickness_units(wall_rows) + tag_units(wall_rows)
+    return (layer_units(wall_rows) + legend_units(wall_rows) + thickness_units(wall_rows) + tag_units(wall_rows)
+            + between_units(wall_rows))
 
 
 def layer_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -302,6 +303,8 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         return _thickness_question(u, answers, number, of)
     if u.get("kind") == TAG_Q:
         return _tag_question(u, answers, number, of)
+    if u.get("kind") == BETWEEN_Q:
+        return _between_question(u, answers, number, of)
     if u.get("kind") != KIND:
         return _legend_question(u, answers, number, of)
     first = u["pages"][0]
@@ -328,7 +331,7 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
     """The answer document. A question per thickness (THICK) also stores the type picked (`choice`: one of the types the
     question offered, required with a yes - ValueError otherwise), the walls it covers, every earlier answer of the
     question (`history`, from `prior`) and whether it was given on a screen that showed a dispute (`settles`)."""
-    if u.get("kind") in (THICK, TAG_Q):
+    if u.get("kind") in (THICK, TAG_Q, BETWEEN_Q):
         if answer == YES and str(choice or "") not in (u.get("options") or {}):
             raise ValueError(f"pick one of the types offered: {', '.join(u.get('options') or {})}")
         hist = list((prior or {}).get("history") or []) + (
@@ -361,7 +364,7 @@ def crop_targets(u: Dict[str, Any]) -> List[Dict[str, Any]]:
     """What a question's picture shows, one tile each: {file_id, file_hash, page_number, rect, pieces, label}. A layer:
     the floor where it draws the most, its paired faces filled red. A legend question: each legend entry asked about
     boxed red (and, for walls drawn off their legend, the walls on the plan)."""
-    if u.get("kind") == TAG_Q:
+    if u.get("kind") in (TAG_Q, BETWEEN_Q):
         return [dict(t) for t in u.get("tiles") or []]
     out = []
     for pg in (u.get("pages") or [])[:None if u.get("kind") == THICK else 1]:
@@ -446,6 +449,9 @@ def unit_words(u: Dict[str, Any]) -> str:
                 f"{_fi(lg.get('thick_in'))}: type not known")
     if k == "legend_conflict":
         return f"walls tagged {u.get('tag')}, which two sheets define differently: type not known"
+    if k == BETWEEN_Q:
+        return (f"a wall on {u['pages'][0].get('sheet')} between walls tagged {' and '.join(u['options'])}: type not "
+                f"known")
     if k == TAG_Q:
         return (f"tag {u.get('tag')} on {u['pages'][0].get('sheet')}, whose leader ends where walls meet: which wall it "
                 f"names is not known")
@@ -456,7 +462,7 @@ def asked(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = True) -> Dict
     """{"units": the questions asked (at most MAX_PER_SET per set, most feet first), "not_asked": [{"id", "kind",
     "track", "what", "lf"}] (most feet first)}."""
     us = (layer_units(wall_rows) + legend_units(wall_rows) + thickness_units(wall_rows, evidence=evidence)
-          + tag_units(wall_rows))
+          + tag_units(wall_rows) + between_units(wall_rows))
     by: Dict[str, List[Tuple[float, Dict[str, Any]]]] = defaultdict(list)
     for u in us:
         by[str(u.get("track"))].append((feet(u, wall_rows), u))
@@ -876,7 +882,80 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
             **({"callout": " ".join(callout)} if callout else {})}
 
 
-__all__ = ["TAG_Q", "tag_units", "tag_says", "MAX_PER_SET", "asked", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
+# ── A WALL BETWEEN TWO TAGS OF DIFFERENT TYPES (ruled 2026-12-23) ───────────────────────────────────────────────────
+#
+# One wall broken by its own openings shares the tag of any of its pieces (lib.plan_walls.join_runs); a piece between
+# two pieces tagged differently, with no single joint to cut at, is never given either: it is asked which it is.
+
+BETWEEN_Q = "wall_between_types"
+BETWEEN_BUTTONS = {YES: "", NO: "Neither of these", NOT_SURE: "Not sure"}
+
+
+def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out = []
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "wall" or r.get("status") != "ambiguous" or len(p.get("between_types") or []) < 2 \
+                or p.get("source") == "unlayered" or not p.get("rect"):
+            continue
+        tr, sig = _track(r), wall_sig(r)
+        key = f"BETWEEN:{sig}"
+        tiles = [{"file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "page_number": r.get("page_number"),
+                  "rect": p["rect"], "pieces": p.get("pieces") or [p["rect"]], "label": str(r.get("sheet_number") or "")}]
+        out.append({"id": question_id(tr, key), "kind": BETWEEN_Q, "track": tr, "key": key, "tag": "", "layer": "",
+                    "options": {str(t): f"type {t}" for t in p["between_types"]}, "tiles": tiles,
+                    "pages": [{"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
+                               "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
+                               "page_number": r.get("page_number"), "paired_lf": float(p.get("lf") or 0)}],
+                    "thickness_in": p.get("thick_in"), "lf": round(float(p.get("lf") or 0), 2), "covers": [sig],
+                    "geometry_hash": hashlib.sha1(repr([key, sorted(p["between_types"])]).encode()).hexdigest()[:16]})
+    out.sort(key=lambda u: (-u["lf"], u["key"]))
+    return out
+
+
+def between_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tuple[str, str]]:
+    """{(track, wall place): (the type picked, who)} for every standing pick of a wall between two tags."""
+    out: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    for a in (answers or {}).values():
+        if a.get("kind") != BETWEEN_Q:
+            continue
+        st = _said(a)
+        if not st["disputed"] and st["answer"] == YES and st["choice"]:
+            for sig in a.get("covers") or ():
+                out[(str(a.get("track")), str(sig))] = (str(st["choice"]), st["who"])
+    return out
+
+
+def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
+    st = thickness_state(u, answers)
+    a = answer_of(u, answers)
+    sheet = str(u["pages"][0].get("sheet") or "")
+    tags = list(u["options"])
+    callout = []
+    if st["disputed"]:
+        callout.append("; ".join(st["sides"]) + ". These disagree, so the wall is counted as no type until it is "
+                       "settled: look at the picture, then answer.")
+    standing = a if (a and not st["stale"]) else None
+    return {"kind": BETWEEN_Q, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
+            "title": f"a wall on {sheet}", "layer": "", "track": u["track"], "tag": "",
+            "question": (f"The wall in red on {sheet} lies between walls tagged {' and '.join(tags)}, past doors or "
+                         f"windows. What type is it?"),
+            "where": sheet,
+            "help": ("The wall in red is one line with the walls on either side of it, broken only by doors or windows, "
+                     f"and those walls are tagged {' and '.join(tags)}. The drawing does not say which one this part is. "
+                     "Pick its type, or press Neither of these."),
+            "finishes": f"Your pick counts these {u['lf']:,.0f} ft as the type you pick, as your answer, never as a tag.",
+            "plans": [{"sheet": sheet, "lf": u["lf"]}], "floors": [sheet], "sheets": [sheet], "lf": u["lf"],
+            "choices": [{"value": t, "text": f"Type {t}"} for t in tags], "evidence": [], "prefill": None,
+            "buttons": dict(BETWEEN_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
+            "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
+            "answer": None if (st["disputed"] or not standing) else st["answer"],
+            "choice": None if (st["disputed"] or not standing) else st["choice"],
+            "provenance": provenance(standing) if standing and not st["disputed"] else "",
+            **({"callout": " ".join(callout)} if callout else {})}
+
+
+__all__ = ["BETWEEN_Q", "between_units", "between_says", "TAG_Q", "tag_units", "tag_says", "MAX_PER_SET", "asked", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
            "COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
            "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
            "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "legend_says", "mismatch_key"]

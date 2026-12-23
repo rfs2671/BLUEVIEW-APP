@@ -328,7 +328,16 @@ def jamb_stubs(lines: Dict[str, Sequence[Tuple[float, float, float]]], doors: Se
     return out
 
 
-def opening_boxes(page, roles: Sequence[str] = ("door", "glaz")) -> List[Tuple[float, float, float, float]]:
+def opening_role(layer, plain: bool = False) -> Optional[str]:
+    """"door" / "glaz" / None. plain: also a layer named only DOOR(S) / WINDOW(S) / GLAZING (OPENING_LAYER_NAMES)."""
+    r = role_of(layer)
+    if r is None and plain:
+        r = OPENING_LAYER_NAMES.get(own_layer_name(layer).strip().upper())
+    return r
+
+
+def opening_boxes(page, roles: Sequence[str] = ("door", "glaz"), plain: bool = False
+                  ) -> List[Tuple[float, float, float, float]]:
     """The bounding box of every door / glazing SUBPATH. A CAD path operator
     holds thousands of unrelated strokes; its drawing rect can span the sheet
     (it joined two bedroom walls 29 feet apart across the stair, measured)."""
@@ -336,7 +345,7 @@ def opening_boxes(page, roles: Sequence[str] = ("door", "glaz")) -> List[Tuple[f
     out = []
     for o in symbol_objects(page):
         # a door or window drawn to be removed opens no wall (#918)
-        if role_of(o.get("layer")) in roles and not is_removal_layer(o.get("layer"))                 and o.get("points"):
+        if opening_role(o.get("layer"), plain) in roles and not is_removal_layer(o.get("layer"))                 and o.get("points"):
             xs = [p[0] for p in o["points"]]
             ys = [p[1] for p in o["points"]]
             out.append((min(xs), min(ys), max(xs), max(ys)))
@@ -472,6 +481,127 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
 
 # ── runs ───────────────────────────────────────────────────────────────────
 
+# ── ONE WALL BROKEN BY ITS OWN OPENINGS (ruled 2026-12-23) ─────────────────────────────────────────────────────────
+#
+# Walls on one line, of one thickness and one construction (hatched or not), separated only by a drawn door, elevator
+# door or window, are one wall for its TYPE: the tag of any of them is the type of all (share_through_openings). It
+# moves no length: each keeps the length it was measured with. It stops at a gap no opening is drawn across, at a wall
+# standing in the gap (where the thickness or the hatch changes the line is another wall), and where the walls carry
+# different tags - a wall between two of them is asked, never given either (lib.plan_layer_questions BETWEEN_Q).
+#
+# An opening is read from a layer named for it: NCS (A-DOOR, A-GLAZ, by lib.plan_space_layers.role_of) or plainly
+# (OPENING_LAYER_NAMES, layered set A's "DOORS" and "WINDOW") - a closed vocabulary. The plain names are read HERE
+# only: the jamb and opening joins of join_runs still read role_of alone (moving them moves lengths; not ruled).
+OPENING_LAYER_NAMES = {"DOOR": "door", "DOORS": "door", "WINDOW": "glaz", "WINDOWS": "glaz", "GLAZING": "glaz"}
+#: openings explain a gap when their boxes together cover this share of the gap along the line, each no longer than
+#: the gap and two wall thicknesses (never a path that spans the sheet) and within one wall thickness of the band
+OPENING_SPAN_SHARE = 0.8
+#: a hatch subpath (a layer named for its pattern) whose centre lies this far inside a piece marks the piece hatched
+HATCH_WORDS = frozenset({"HATCH", "HATCHING", "PATT", "PATTERN", "POCHE"})
+
+
+def hatch_points(page) -> List[Tuple[float, float]]:
+    """The centre of every subpath on a layer named for its pattern (FIRE RATING HATCH, A-WALL-PATT)."""
+    from lib.plan_sheet import symbol_objects
+    from lib.plan_space_layers import _WORDS
+    out = []
+    for o in symbol_objects(page):
+        if o.get("points") and any(w.upper() in HATCH_WORDS for w in _WORDS.findall(own_layer_name(o.get("layer")))):
+            xs = [p[0] for p in o["points"]]
+            ys = [p[1] for p in o["points"]]
+            out.append(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
+    return out
+
+
+def _hatched(rects: Sequence[Tuple[float, float, float, float]], points: Sequence[Tuple[float, float]]) -> List[bool]:
+    """Per rect: does a hatch subpath (or a fill stroke dropped from the wall layer) lie inside it."""
+    cell = 24.0
+    grid: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
+    for x, y in points:
+        grid[(int(x // cell), int(y // cell))].append((x, y))
+    out = []
+    for x0, y0, x1, y1 in rects:
+        hit = False
+        for i in range(int(x0 // cell), int(x1 // cell) + 1):
+            for j in range(int(y0 // cell), int(y1 // cell) + 1):
+                if any(x0 + 0.5 < x < x1 - 0.5 and y0 + 0.5 < y < y1 - 0.5 for x, y in grid.get((i, j), ())):
+                    hit = True
+                    break
+            if hit:
+                break
+        out.append(hit)
+    return out
+
+
+def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple],
+                           hatch: Sequence[Tuple[float, float]], ppi: float, max_t_in: float) -> None:
+    """ONE WALL BROKEN BY ITS OWN OPENINGS (see the section note), in place: an untyped wall on one line with typed
+    walls, past openings only, takes their type when they agree, and is marked between_types when the nearest tagged
+    wall on each side differs (status stays AMBIGUOUS-asked: never chosen). No length moves."""
+    reach = 2 * (max_t_in + THICK_TOL_IN) * ppi
+    tol_t, tol_c = THICK_TOL_IN * ppi, CENTER_TOL_IN * ppi
+    live = [w for w in walls if w.get("status") in (TYPED, UNTYPED) and w.get("pieces")]
+    boxes = {id(w): _box(w["pieces"]) for w in walls if w.get("pieces")}
+    hatched = dict(zip((id(w) for w in live), _hatched([boxes[id(w)] for w in live], hatch)))
+
+    def line(w):
+        x0, y0, x1, y1 = boxes[id(w)]
+        return (x0, x1, y0, y1) if w["axis"] == "h" else (y0, y1, x0, x1)   # along a0..a1, across s0..s1
+    lines: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for w in live:
+        lines[w["axis"]].append(w)
+    for ax, ws in lines.items():
+        ws.sort(key=lambda w: line(w)[0])
+        nxt: Dict[int, Dict[str, Any]] = {}
+        prv: Dict[int, Dict[str, Any]] = {}
+        for i, w in enumerate(ws):
+            a0, a1, s0, s1 = line(w)
+            for o in ws[i + 1:]:
+                b0, b1, t0, t1 = line(o)
+                if b0 - a1 > 40 * 12 * ppi:
+                    break
+                if b0 <= a1 + EPS_PT or abs((s0 + s1) - (t0 + t1)) / 2 > tol_c \
+                        or abs((s1 - s0) - (t1 - t0)) > tol_t or hatched[id(w)] != hatched[id(o)]:
+                    continue
+                g0, g1, lo, hi = a1, b0, min(s0, t0), max(s1, t1)
+                near = max(1.0, hi - lo)          # a door drawn just outside the band (an elevator's, at the shaft)
+                # the openings' cover of the gap: a door drawn as two leaves, or as panel and frame, is many boxes
+                cover = _union([(max(c0 if ax == "h" else c2, g0), min(c1 if ax == "h" else c3, g1))
+                                for c0, c2, c1, c3 in openings
+                                if (c1 - c0 if ax == "h" else c3 - c2) <= (g1 - g0) + reach
+                                and (c2 if ax == "h" else c0) <= hi + near and (c3 if ax == "h" else c1) >= lo - near
+                                and min(c1 if ax == "h" else c3, g1) > max(c0 if ax == "h" else c2, g0)])
+                if _span_len(cover) < OPENING_SPAN_SHARE * (g1 - g0):
+                    continue
+                gap = (g0, lo, g1, hi) if ax == "h" else (lo, g0, hi, g1)
+                # a wall standing in the gap: the line is another wall past it
+                if any(x is not w and x is not o and _overlaps(boxes[id(x)], gap) for x in walls if id(x) in boxes):
+                    continue
+                if id(w) not in nxt and id(o) not in prv:
+                    nxt[id(w)], prv[id(o)] = o, w
+                break
+        for w in ws:
+            if w["status"] != UNTYPED or w.get("struct_mark"):
+                continue
+            sides = []
+            for step in (prv, nxt):
+                x, seen = step.get(id(w)), 0
+                while x is not None and x["status"] != TYPED and seen < 50:
+                    x, seen = step.get(id(x)), seen + 1
+                sides.append(x["type"] if x is not None and x["status"] == TYPED else None)
+            types = sorted({t for t in sides if t})
+            if len(types) == 1:
+                w.update(status=TYPED, type=types[0], type_from="opening",
+                         why=f"one wall with the wall tagged {types[0]} past a drawn door or window on its line")
+            elif len(types) == 2:
+                w.update(status=AMBIGUOUS, type=None, between_types=types,
+                         why=f"between walls tagged {types[0]} and {types[1]} past drawn doors or windows: asked")
+
+
+def _overlaps(a, b, e: float = 0.5) -> bool:
+    return a[0] < b[2] - e and b[0] < a[2] - e and a[1] < b[3] - e and b[1] < a[3] - e
+
+
 def join_runs(pieces: Sequence[Piece], ppi: float, openings: Sequence[tuple],
               lines: Dict[str, Sequence[tuple]], max_t_in: float,
               widest_door_in: Optional[float]) -> Tuple[List[int], List[Tuple[int, int, str, float]]]:
@@ -562,11 +692,26 @@ def absorb_short(short: Sequence[Piece], pieces: Sequence[Piece], run_of: Sequen
     return got, left
 
 
-def split_types(ids: Sequence[int], pieces: Sequence[Piece], joints, tags_on: Dict[int, List[str]]
+def split_types(ids: Sequence[int], pieces: Sequence[Piece], joints, tags_on: Dict[int, List[str]],
+                between: Optional[Dict[int, set]] = None, hatched: Optional[Sequence[bool]] = None
                 ) -> List[Tuple[List[int], Optional[List[str]]]]:
     """[(piece ids, types)] - a run cut where its type changes (see the
-    module note). types None: between two types with no single joint."""
+    module note). types None: between two types with no single joint. A run joined across a crossing wall where
+    the hatch changes (`hatched`: per piece) is cut there first: another construction, so a tag never crosses it."""
     order = sorted(ids, key=lambda i: pieces[i].a)
+    if hatched is not None:
+        at = {}
+        for i, j, why, _g in joints:
+            if i in ids and j in ids and why == "junction" and hatched[i] != hatched[j]:
+                at[min(order.index(i), order.index(j))] = True
+        if at:
+            out_, start_ = [], 0
+            for c in sorted(at) + [len(order) - 1]:
+                seg = order[start_:c + 1]
+                start_ = c + 1
+                if seg:
+                    out_ += split_types(seg, pieces, joints, tags_on, between)
+            return out_
     pos = {i: k for k, i in enumerate(order)}
     after = {}
     for i, j, why, _g in joints:
@@ -583,6 +728,9 @@ def split_types(ids: Sequence[int], pieces: Sequence[Piece], joints, tags_on: Di
         else:
             refused.update(range(k1 + 1, k2))
             cuts.update({k1, k2 - 1})
+            if between is not None:
+                for k in range(k1 + 1, k2):
+                    between.setdefault(order[k], set()).update({t1, t2})
     out, start = [], 0
     for c in sorted(cuts) + [len(order) - 1]:
         part = order[start:c + 1]
@@ -1477,6 +1625,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out["off_viewport_pt"] = round(out["off_viewport_pt"], 1)
     openings = opening_boxes(page)
     doors = opening_boxes(page, ("door",))
+    kin_openings = opening_boxes(page, plain=True)
+    hatch_pts = hatch_points(page)
     tags = read_tags(page, legend_tags)
     out["tags"] = [{"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1)} for t in tags]
     claimed = set()
@@ -1550,13 +1700,20 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         runs: Dict[int, List[int]] = defaultdict(list)
         for i, r in enumerate(run_of):
             runs[r].append(i)
+        fill_at = [((a + b) / 2, c) if ax == "h" else (c, (a + b) / 2)
+                   for ax in ("h", "v") for i_, (c, a, b) in enumerate(by_vp[k][ax]) if i_ in drop[ax]]
+        hatch_at = _hatched([p.rect() for p in pieces], hatch_pts + fill_at)
         vp_walls = []
         for r in sorted(runs, key=lambda r: (pieces[runs[r][0]].axis, round(pieces[runs[r][0]].c, 1),
                                              min(pieces[i].a for i in runs[r]))):
             if r in lone:
                 continue
-            for part, types in split_types(runs[r], pieces, joints, tags_on):
+            between: Dict[int, set] = {}
+            for part, types in split_types(runs[r], pieces, joints, tags_on, between, hatch_at):
                 vp_walls.append(_wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+                if types is None and any(i in between for i in part):
+                    # BETWEEN TWO TAGS of different types across openings: asked, never chosen (lib.plan_layer_questions)
+                    vp_walls[-1]["between_types"] = sorted(set().union(*(between.get(i, set()) for i in part)))
         # A STAIR'S RAIL IS NOT A WALL: named, in no figure
         fl = flights() if vp_walls else []
         if fl:
@@ -1592,6 +1749,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
         vp_walls = take_corners(vp_walls, ppi, space, stub_legs)
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
+        share_through_openings(vp_walls, kin_openings, hatch_pts + fill_at, ppi, max_t_in)
         out["walls"].extend(vp_walls)
     for ti, t in enumerate(tags):
         if ti not in claimed:
@@ -2279,6 +2437,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"parapet": w["parapet"]} if w.get("parapet") else {}),
                        # a structural wall's mark written on it (SW2): never asked its type (lib.plan_layer_questions)
                        **({"struct_mark": w["struct_mark"]} if w.get("struct_mark") else {}),
+                       # an untagged wall between two tags of different types (split_types): asked which it is
+                       **({"between_types": w["between_types"]} if w.get("between_types") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),

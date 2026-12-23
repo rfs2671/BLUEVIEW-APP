@@ -147,6 +147,9 @@ const TG = { kind: 'tag_wall', id: 'g1', prefill: null, choices: [{ value: 'a|1|
 ok(M.isLayerQuestion(TG) && M.isPickQuestion(TG) && M.isPickQuestion(TQ) && !M.isPickQuestion(LQ('l1')) && !M.isThicknessQuestion(TG),
   'a tag at a junction goes through the layer endpoints and is answered by picking a wall, as a thickness is by a type');
 ok(/const thick = isPickQuestion\(q\)/.test(scr), 'the screen shows the choices for both');
+const TB = { kind: 'wall_between_types', id: 'b1', prefill: null, choices: [{ value: '8', text: 'Type 8' }, { value: '9', text: 'Type 9' }] };
+ok(M.isLayerQuestion(TB) && M.isPickQuestion(TB) && !M.isThicknessQuestion(TB),
+  'a wall between two tags is a layer question whose type is picked');
 ok(/\(q\.evidence \|\| \[\]\)\.map/.test(scr), 'what the other floors tag at the same place is said on the question (evidence, never a pick)');
 ok(/thick \? thickBlock : deckBlock/.test(scr) && /\{thickBlock\}/.test(scr), 'the choices show on a laptop and on a phone');
 

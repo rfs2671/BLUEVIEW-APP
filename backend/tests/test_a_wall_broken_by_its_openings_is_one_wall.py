@@ -1,0 +1,188 @@
+"""ONE WALL BROKEN BY ITS OWN OPENINGS IS ONE WALL (ruled 2026-12-23, walls on any set; lib.plan_walls.join_runs).
+
+Pieces on one line, of one thickness and one construction, separated only by a drawn door, an elevator door or a window,
+are one wall: the tag on any one of them is the wall's tag. Layered set A drew a hatched corridor wall in three pieces
+between two elevator doors with an "8" diamond on the middle one, and the other two stayed untyped; a 2 ft piece beside a
+window stayed untyped though the wall it continues is tagged.
+
+  * A drawn opening explains a gap when it spans the gap along the wall and crosses its line: then it joins the pieces
+    however wide it is (an elevator door, a window is not on the door schedule). The opening is never wall length.
+  * Doors and windows are read from a layer named for them: NCS (A-DOOR, A-GLAZ) or a plain DOOR / DOORS / WINDOW /
+    WINDOWS / GLAZING - a closed vocabulary.
+  * THE THREE STOPS: at a crossing wall where the thickness or the hatch changes; at a gap with no opening drawn; and
+    where the pieces carry different tags - then the piece between them is asked, never chosen.
+
+INVARIANT: joining across openings never changes a wall's length.
+"""
+from __future__ import annotations
+
+import os
+import random
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+
+import test_a_wall_layer_is_named_or_asked as G  # noqa: E402
+
+Q = G.Q
+Y = 300.0
+
+
+def piece(x0, x1, t=6.0, y=Y, layer="A-WALL"):
+    return G._draw(layer, G._seg(x0, y, x1, y), G._seg(x0, y + t * Q, x1, y + t * Q))
+
+
+def door(x0, x1, t=6.0, layer="DOORS"):
+    """An elevator door: its panel drawn across the opening, a box spanning it on the wall's line."""
+    return G._draw(layer, G._seg(x0, Y + 2, x1, Y + 2), G._seg(x1, Y + 2, x1, Y + t * Q - 2),
+                   G._seg(x1, Y + t * Q - 2, x0, Y + t * Q - 2), G._seg(x0, Y + t * Q - 2, x0, Y + 2))
+
+
+def window(x0, x1, t=6.0, layer="WINDOW"):
+    """A window: its glass lines along the opening, inside the wall's thickness."""
+    return G._draw(layer, G._seg(x0, Y + t * Q / 2 - 1, x1, Y + t * Q / 2 - 1), G._seg(x1, Y + t * Q / 2 - 1, x1, Y + t * Q / 2 + 1),
+                   G._seg(x1, Y + t * Q / 2 + 1, x0, Y + t * Q / 2 + 1))
+
+
+def tag_on(text, x, t=6.0):
+    d, w = G.tag(text, x, Y - 50, leader_to=(x, Y + t * Q / 2))
+    return d, w
+
+
+def read(drawings, words, **kw):
+    return G.read(drawings, words, widest_door_in=36.0, **kw)
+
+
+def walls(res):
+    return sorted(res["walls"], key=lambda w: min(r[0] for r in w["pieces"]))
+
+
+# three pieces of a 6" wall, 100 pt each, two elevator doors 42" and 44" wide between them; "8" on the middle one
+P = [(100, 200), (263, 363), (429, 529)]
+LF_EACH = 100 / Q / 12
+
+
+def elevator_wall(doors=True, tags=(("8", 313),)):
+    dr = [piece(a, b) for a, b in P]
+    if doors:
+        dr += [door(200, 263), door(363, 429)]
+    ws = []
+    for text, x in tags:
+        d, w = tag_on(text, x)
+        dr.append(d)
+        ws.append(w)
+    return read(dr, ws)
+
+
+class OneWallBrokenByItsOpenings(unittest.TestCase):
+
+    def test_pieces_between_elevator_doors_share_the_tag_of_any_one(self):
+        res = elevator_wall()
+        got = [(w["status"], w.get("type")) for w in walls(res)]
+        self.assertEqual(got, [("typed", "8")] * 3, [(w["status"], w.get("type"), w["lf"]) for w in walls(res)])
+        self.assertAlmostEqual(sum(w["lf"] for w in walls(res)), 3 * LF_EACH, places=1)  # the doors are never length
+        self.assertEqual([w.get("type_from") for w in walls(res)], ["opening", None, "opening"])
+
+    def test_a_piece_beside_a_window_shares_the_wall_tag(self):
+        dr = [piece(100, 400), piece(508, 538), window(400, 508)]           # a 72" window, then a 20" piece
+        d, w = tag_on("2", 250)
+        res = read(dr + [d], [w])
+        self.assertEqual([(x["status"], x.get("type")) for x in walls(res)], [("typed", "2")] * 2)
+
+    def test_a_door_drawn_as_two_leaves_just_outside_the_band_explains_the_gap(self):
+        # layered set A's elevator door: two leaves, each half the opening, drawn 1-2 pt off the shaft wall's face
+        y0, y1 = Y + 6.0 * Q + 1.5, Y + 6.0 * Q + 3.0
+        leaf = lambda x0, x1: G._draw("DOORS", G._seg(x0, y0, x1, y0), G._seg(x1, y0, x1, y1), G._seg(x1, y1, x0, y1))
+        dr = [piece(a, b) for a, b in P] + [door(200, 263), leaf(363, 396), leaf(396, 429)]
+        dd, w = tag_on("8", 313)
+        got = [(x["status"], x.get("type")) for x in walls(read(dr + [dd], [w]))]
+        self.assertEqual(got, [("typed", "8")] * 3)
+
+    def test_a_door_across_half_the_gap_does_not_explain_it(self):
+        dr = [piece(a, b) for a, b in P] + [door(200, 263), door(363, 396)]          # the second gap half open
+        dd, w = tag_on("8", 313)
+        got = [(x["status"], x.get("type")) for x in walls(read(dr + [dd], [w]))]
+        self.assertEqual(got, [("typed", "8"), ("typed", "8"), ("untyped", None)])
+
+    def test_a_door_layer_named_plainly_is_a_door(self):
+        from lib.plan_walls import opening_role
+        self.assertEqual([opening_role(n, plain=True) for n in ("DOORS", "DOOR", "WINDOW", "WINDOWS", "GLAZING",
+                                                                 "A-DOOR", "A-GLAZ", "X|DOORS")],
+                         ["door", "door", "glaz", "glaz", "glaz", "door", "glaz", "door"])
+        self.assertEqual([opening_role(n, plain=True) for n in ("DOOR TAGS", "WINDOW-IDEN", "DOORS2", "A-WALL")],
+                         [None, None, None, "wall"])
+        self.assertIsNone(opening_role("DOORS"))                            # plain names only where asked for
+
+
+class TheThreeStops(unittest.TestCase):
+
+    def test_a_gap_with_no_opening_drawn_stops_it(self):
+        got = [(w["status"], w.get("type")) for w in walls(elevator_wall(doors=False))]
+        self.assertEqual(got, [("untyped", None), ("typed", "8"), ("untyped", None)])
+
+    def test_a_crossing_wall_where_the_thickness_changes_stops_it(self):
+        cross = G._draw("A-WALL", G._seg(200, 200, 200, 500), G._seg(209, 200, 209, 500))
+        dr = [piece(100, 200, t=6.0), piece(209, 309, t=8.0), cross]
+        d, w = tag_on("8", 260, t=8.0)
+        res = read(dr + [d], [w])
+        got = sorted((w_["thick_in"], w_["status"]) for w_ in res["walls"] if w_["axis"] == "h")
+        self.assertEqual(got, [(6.0, "untyped"), (8.0, "typed")])
+
+    def test_a_crossing_wall_where_the_hatch_changes_stops_it(self):
+        cross = G._draw("A-WALL", G._seg(200, 200, 200, 500), G._seg(209, 200, 209, 500))
+        hatch = G._draw("FIRE RATING HATCH", *[G._seg(x, Y + 1, x + 6, Y + 6 * Q - 1) for x in range(212, 306, 6)])
+        dr = [piece(100, 200), piece(209, 309), cross, hatch]               # the east piece hatched, the west not
+        d, w = tag_on("8", 260)
+        res = read(dr + [d], [w])
+        got = sorted((min(r[0] for r in w_["pieces"]), w_["status"]) for w_ in res["walls"] if w_["axis"] == "h")
+        self.assertEqual([s for _x, s in got], ["untyped", "typed"], got)
+
+    def test_different_tags_are_never_chosen_between(self):
+        res = elevator_wall(tags=(("8", 150), ("9", 479)))
+        got = [(w["status"], w.get("type")) for w in walls(res)]
+        self.assertEqual(got, [("typed", "8"), ("ambiguous", None), ("typed", "9")])
+
+    def test_the_piece_between_two_tags_is_asked(self):
+        from lib import plan_layer_questions as lq
+        rows = G._rows(elevator_wall(tags=(("8", 150), ("9", 479))))
+        us = [u for u in lq.units(rows) if u["kind"] == lq.BETWEEN_Q]
+        self.assertEqual(len(us), 1)
+        q = lq.person_question(us[0], {}, 1, 1)
+        self.assertEqual(sorted(c["value"] for c in q["choices"]), ["8", "9"])
+        self.assertIsNone(q["prefill"])
+        a = lq.make_answer("p", "c", us[0], "yes", user_id="u", name="Ann", role="pm", now="2026-12-23", choice="9")
+        from lib import plan_takeoff_trades as tt
+        res = tt.wall_lines(rows, [], {}, layer_answers={us[0]["id"]: a})
+        nine = sum(l.qty for l in res.lines if l.item == "Wall type 9" and l.qty and l.basis.startswith("Gross LF ("))
+        self.assertAlmostEqual(nine, 2 * LF_EACH, places=1)
+        self.assertIn("Ann", " ".join(l.note for l in res.lines if l.item == "Wall type 9"))
+
+
+class TheRuleOverRandomWalls(unittest.TestCase):
+
+    def test_joining_across_openings_never_changes_a_length(self):
+        rnd = random.Random(1223)
+        for _ in range(25):
+            xs, x, dr_open = [], 100.0, []
+            for _k in range(rnd.randint(2, 5)):
+                n = rnd.uniform(40, 160)
+                xs.append((x, x + n))
+                x += n
+                g = rnd.uniform(30, 140)
+                if rnd.random() < 0.7:
+                    dr_open.append((door if rnd.random() < 0.5 else window)(x, x + g))
+                x += g
+            base = [piece(a, b) for a, b in xs]
+            tg, w = tag_on("8", (xs[0][0] + xs[0][1]) / 2)
+            plain = read(base + [tg], [w])
+            joined = read(base + dr_open + [tg], [w])
+            self.assertAlmostEqual(sum(w_["lf"] for w_ in plain["walls"]), sum(w_["lf"] for w_ in joined["walls"]),
+                                   delta=0.05, msg=xs)           # (each wall's length is rounded to 0.01 ft)
+
+
+if __name__ == "__main__":
+    unittest.main()
