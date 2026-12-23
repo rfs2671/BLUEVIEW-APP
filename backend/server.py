@@ -88469,6 +88469,14 @@ async def _run_tick() -> None:
     await _run_dispatch()
 
 
+async def ensure_plan_run_indexes() -> None:
+    """Upload claims and sent-alert rows are bookkeeping and expire by themselves."""
+    await _ensure_index_resilient(db[UPLOAD_CLAIMS], keys=[("at", 1)], name="upload_claims_ttl_7d",
+                                  expireAfterSeconds=7 * 86400)
+    await _ensure_index_resilient(db[PLAN_ALERTS], keys=[("at", 1)], name="plan_alerts_ttl_90d",
+                                  expireAfterSeconds=90 * 86400)
+
+
 async def _run_loop() -> None:
     while True:
         try:
@@ -92729,6 +92737,8 @@ async def startup_event():
 
     global _SHEET_TILE_WORKER_TASK
     _SHEET_TILE_WORKER_TASK = asyncio.create_task(_sheet_tile_worker())
+
+    await ensure_plan_run_indexes()
 
     # The plan-reading queue: resumes what the last process was running.
     global _RUN_LOOP_TASK
