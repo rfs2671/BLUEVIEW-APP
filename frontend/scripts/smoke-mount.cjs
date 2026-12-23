@@ -242,6 +242,7 @@ const ROUTES = [
   // <Image> per plan — a thumbnail component that throws takes the whole list
   // with it, and every static gate here would still be green.
   '/projects/p1/files',
+  '/projects/p1/whatsapp-groups',       // a job's WhatsApp groups and the link-by-code steps
   // TAKEOFF & MODEL: nothing else executes it, and its 3D viewer is the one
   // screen that loads a library on demand (a dynamic import of three) and
   // draws a canvas. The stub below answers the model, clash and plan-reading

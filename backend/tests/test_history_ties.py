@@ -50,7 +50,7 @@ def _msgs(*bodies):
     ObjectIds that grow in that order (as Mongo's do)."""
     out = []
     for sender, body in bodies:
-        out.append({"_id": ObjectId(), "group_id": CHAT, "is_dm": True,
+        out.append({"_id": ObjectId(), "group_id": CHAT, "is_dm": True, "dm_accounts": ["u1"],
                     "sender": sender, "body": body, "created_at": T})
     return out
 
@@ -67,7 +67,13 @@ class TheDmHistoryKeepsWriteOrderOnATie(unittest.TestCase):
 
     def _read(self, fn, rows):
         db = FakeDb(whatsapp_messages=rows)
-        with patch.object(server, "db", db):
+
+        async def one_account(chat):
+            # History is read for a connected account; this test is about order.
+            return [{"user_id": "u1", "company_id": "co", "projects": []}]
+
+        with patch.object(server, "db", db), \
+                patch.object(server, "_dm_identities", one_account):
             return _run(fn(CHAT, T + timedelta(minutes=1)))
 
     def test_dm_history_returns_a_same_instant_question_and_reply_in_write_order(self):
