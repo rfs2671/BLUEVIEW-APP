@@ -371,10 +371,25 @@ def read_tags(page, legend_tags: Optional[Iterable[str]] = None) -> List[Dict[st
     if tags or not legend_tags:
         return tags
     known = {str(t).upper() for t in legend_tags}
-    got = [t for t in read_tags_on(page, _is_symbol_layer) if t["text"] in known]
+    got = []
+    for t in read_tags_on(page, _is_symbol_layer):
+        if t["text"] in known:
+            got.append(t)
+        elif not_in_legend(t["text"], known):
+            # A TAG THE LEGEND DOES NOT DEFINE (14A where the legend has 14): read to be named, never typed
+            t["not_in_legend"] = t["text"][:-1]
+            got.append(t)
     for t in got:
         t["on_symbol_layer"] = True
     return got
+
+
+def not_in_legend(text: str, known: Iterable[str]) -> bool:
+    """A legend tag and ONE capital letter (14A beside 14), itself no legend tag - a closed shape: 14AB, A14, 14-A
+    are no tag at all."""
+    known = set(known)
+    return len(text) >= 2 and text not in known and text[-1].isalpha() and text[-1].isupper() \
+        and text[-1].isascii() and text[:-1] in known
 
 
 def read_tags_on(page, layer_ok) -> List[Dict[str, Any]]:
@@ -467,6 +482,12 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
                 and p.e >= lo - tol and p.s <= hi + tol and p.a - tol <= along <= p.b + tol]
         if len(hits) == 1:
             return hits[0], "leader crosses it"
+        if not hits:
+            # a leader run ALONG a wall that ends inside it (layered set B's party wall, tagged above its end)
+            inside = [i for i, p in enumerate(pieces) if p.axis != axis
+                      and p.s + tol <= along <= p.e - tol and p.a + tol <= coord <= p.b - tol]
+            if len(inside) == 1:
+                return inside[0], "leader ends in it, along it"
         return None, (f"its leader reaches {len(hits)} walls" if hits else "its leader reaches no wall")
     x0, y0, x1, y1 = tag["box"]
     hits = []
@@ -477,6 +498,46 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
     if len(hits) == 1:
         return hits[0], "diamond on it"
     return None, f"no leader, and the diamond touches {len(hits)} walls"
+
+
+#: A TAG AT A CORNER NAMES BOTH ITS WALLS (ruled 2026-12-23): a diamond set in the inside of an L or T corner, its
+#: leader into one leg within CORNER_TAG_IN of the corner, names the other leg too when it is as thick. Layered set B draws the same plan
+#: on two sheets with the leader into the other leg: one wall was typed on one sheet, the other on the next.
+CORNER_TAG_IN = 18.0
+
+
+def corner_mate(tag: Dict[str, Any], i: int, pieces: Sequence[Piece], ppi: float) -> Optional[int]:
+    """The other leg of the corner whose inside the tag sits in (see CORNER_TAG_IN), or None."""
+    ld = tag.get("leader")
+    if not ld:
+        return None
+    p = pieces[i]
+    hit = (ld[2], ld[3])
+    along = hit[0] if p.axis == "h" else hit[1]
+    reach = CORNER_TAG_IN * ppi
+    best = None
+    for j, q in enumerate(pieces):
+        if q.axis == p.axis or j == i or abs(q.t - p.t) > THICK_TOL_IN * ppi:
+            continue                             # a leg of another thickness is another type: never named by it
+        # the legs meet: q's band touches p's end, and q's span reaches p's band (an L or a T)
+        for end in (p.a, p.b):
+            if not (q.s - 1.0 <= end <= q.e + 1.0 or abs(end - q.s) <= 1.0 or abs(end - q.e) <= 1.0):
+                continue
+            if not (q.a - 1.0 <= p.e and q.b + 1.0 >= p.s):
+                continue
+            gap = 0.0 if q.s <= along <= q.e else min(abs(along - q.s), abs(along - q.e))
+            if gap > reach:                      # from the leader to the other leg's nearer face
+                continue
+            # the diamond sits inside the corner: on q's side of p's end, beyond p's band on q's side
+            cx, cy = tag["x"], tag["y"]
+            u, w = (cx, cy) if p.axis == "h" else (cy, cx)
+            inside_end = (u <= end + 1.0) if end == p.b else (u >= end - 1.0)
+            q_mid = (q.a + q.b) / 2
+            on_q_side = (w <= p.s) if q_mid < p.s else (w >= p.e)
+            if inside_end and on_q_side:
+                if best is None or gap < best[0]:
+                    best = (gap, j)
+    return None if best is None else best[1]
 
 
 # ── runs ───────────────────────────────────────────────────────────────────
@@ -533,6 +594,101 @@ def _hatched(rects: Sequence[Tuple[float, float, float, float]], points: Sequenc
     return out
 
 
+# ── A WINDOW DRAWN IN A WALL IS NOT WALL (ruled 2026-12-23) ────────────────────────────────────────────────────────
+#
+# A set may draw a wall's two faces straight through its windows (layered set B): the pair never breaks. What marks
+# the window is the wall's own fill: it stops at the jambs, and a frame or glass is drawn between, as lines along the
+# wall inside its faces, whatever their layer is called. Solid feet end there: the piece is cut, and the window is
+# named in not_counted with its length (solid + windows = the run's length). Only a filled wall is cut, at a stretch
+# of at least WINDOW_MIN_IN, and only by lines lying within the stretch (a middle line the wall's whole length is
+# not glass).
+WINDOW_MIN_IN = 18.0
+#: fill strokes this close (inches) are one run of fill
+WINDOW_FILL_JOIN_IN = 4.0
+#: the frame or glass lines inside the faces cover at least this share of the stretch, and end within WINDOW_END_PT of it
+WINDOW_GLASS_SHARE = 0.5
+WINDOW_END_PT = 3.0
+
+
+def along_segments(page) -> Dict[str, List[Tuple[float, float, float]]]:
+    """{"h": [(y, x0, x1)], "v": [(x, y0, y1)]}: every straight horizontal / vertical stroke on the page, any layer but
+    the annotation ones (dimensions, text)."""
+    from lib.plan_space_layers import ANNOTATION, _WORDS
+    out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
+    for d in getattr(page, "drawings", None) or ():
+        words = {w.upper() for w in _WORDS.findall(own_layer_name(d.get("layer")))}
+        if words & ANNOTATION:
+            continue
+        for it in d.get("items") or ():
+            if not it or it[0] != "l":
+                continue
+            (x0, y0), (x1, y1) = it[1], it[2]
+            if abs(y0 - y1) <= 0.2 and abs(x1 - x0) > 0.5:
+                out["h"].append(((y0 + y1) / 2, min(x0, x1), max(x0, x1)))
+            elif abs(x0 - x1) <= 0.2 and abs(y1 - y0) > 0.5:
+                out["v"].append(((x0 + x1) / 2, min(y0, y1), max(y0, y1)))
+    return out
+
+
+def solid_boxes(page) -> List[Tuple[float, float, float, float]]:
+    """The box of every dark solid fill on the page (a concrete column's or wall's poche): never a window's inside."""
+    out = []
+    for d in getattr(page, "drawings", None) or ():
+        col = d.get("colour") or d.get("fill_colour")
+        if d.get("filled") and col is not None and sum(float(c) for c in col[:3]) < 1.5 * (255 if max(col[:3]) > 1 else 1):
+            out.append(tuple(d["rect"]))
+    return out
+
+
+def window_stretches(p: "Piece", fill_across: Sequence[Tuple[float, float, float]],
+                     hatch: Sequence[Tuple[float, float]], along: Sequence[Tuple[float, float, float]],
+                     ppi: float, solids: Sequence[Tuple[float, float, float, float]] = ()) -> List[Tuple[float, float]]:
+    """The spans [a, b] along piece `p` that are windows drawn in it (see the section note). fill_across: the dropped
+    fill strokes running across this axis (c, a, b); hatch: hatch subpath centres; along: strokes along this axis;
+    solids: dark solid fills (a stretch half filled solid is a column or poche, never a window)."""
+    s0, s1 = p.s, p.e
+    pos = [c for c, a, b in fill_across if p.a - 0.5 <= c <= p.b + 0.5 and a <= s1 + 1.0 and b >= s0 - 1.0
+           and min(b, s1) - max(a, s0) >= 0.3 * (s1 - s0)]
+    pos += [(x if p.axis == "h" else y) for x, y in hatch
+            if (s0 < (y if p.axis == "h" else x) < s1) and p.a <= (x if p.axis == "h" else y) <= p.b]
+    if not pos:
+        return []
+    pos.sort()
+    join = WINDOW_FILL_JOIN_IN * ppi
+    runs = [[pos[0], pos[0]]]
+    for c in pos[1:]:
+        if c - runs[-1][1] <= join:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c])
+    edges = [p.a] + [z for r in runs for z in r] + [p.b]
+    gaps = [(edges[i], edges[i + 1]) for i in range(0, len(edges) - 1, 2)]
+    out = []
+    for g0, g1 in gaps:
+        if g1 - g0 < WINDOW_MIN_IN * ppi:
+            continue
+        # the lines along the stretch (a skin line that only reaches past a jamb into the opening is not one of them)
+        inside = [(a, b) for c, a, b in along if s0 + 0.8 < c < s1 - 0.8
+                  and min(b, g1) - max(a, g0) > max(WINDOW_END_PT, 0.25 * (g1 - g0))]
+        # a line that runs on past the stretch into the wall's fill is a layer of the wall, never glass (past the
+        # piece's own end - a corner - it may run on)
+        lo_fill, hi_fill = g0 > p.a + EPS_PT, g1 < p.b - EPS_PT
+        if not inside or any((lo_fill and a < g0 - WINDOW_END_PT) or (hi_fill and b > g1 + WINDOW_END_PT)
+                             for a, b in inside):
+            continue
+        if _span_len(_union((max(a, g0), min(b, g1)) for a, b in inside)) >= WINDOW_GLASS_SHARE * (g1 - g0):
+            # the window runs jamb to jamb: its frame's ends, inside the stretch the fill leaves open
+            gr = (g0, s0, g1, s1) if p.axis == "h" else (s0, g0, s1, g1)
+            # a solid of its own in the stretch (it starts and ends there: a wall's poche along its whole run is not)
+            mine = [((b_[0], b_[2]) if p.axis == "h" else (b_[1], b_[3])) for b_ in solids if _overlaps(b_, gr, 0.5)]
+            mine = [(a, b) for a, b in mine if a >= g0 - WINDOW_END_PT and b <= g1 + WINDOW_END_PT]
+            if _span_len(_union((max(a, g0), min(b, g1)) for a, b in mine)) >= 0.5 * (g1 - g0):
+                continue                   # filled solid: a concrete column or poche, not a window
+            own = [(a, b) for a, b in inside if a >= g0 - WINDOW_END_PT and b <= g1 + WINDOW_END_PT] or inside
+            out.append((max(g0, min(a for a, _b in own)), min(g1, max(b for _a, b in own))))
+    return out
+
+
 def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple],
                            hatch: Sequence[Tuple[float, float]], ppi: float, max_t_in: float) -> None:
     """ONE WALL BROKEN BY ITS OWN OPENINGS (see the section note), in place: an untyped wall on one line with typed
@@ -565,29 +721,35 @@ def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple
                     continue
                 g0, g1, lo, hi = a1, b0, min(s0, t0), max(s1, t1)
                 near = max(1.0, hi - lo)          # a door drawn just outside the band (an elevator's, at the shaft)
+                gap = (g0, lo, g1, hi) if ax == "h" else (lo, g0, hi, g1)
+                # A PIER IN LINE is passed like an opening: a wall on this axis, thicker, whose band holds this line's
+                # whole band and whose length lies inside the gap (a column wrap in a facade keeps its own type)
+                piers = [x for x in walls if id(x) in boxes and x is not w and x is not o and x.get("axis") == ax
+                         and _overlaps(boxes[id(x)], gap) and _holds(boxes[id(x)], ax, lo, hi, g0, g1, tol_t)]
                 # the openings' cover of the gap: a door drawn as two leaves, or as panel and frame, is many boxes
                 cover = _union([(max(c0 if ax == "h" else c2, g0), min(c1 if ax == "h" else c3, g1))
-                                for c0, c2, c1, c3 in openings
+                                for c0, c2, c1, c3 in list(openings) + [boxes[id(x)] for x in piers]
                                 if (c1 - c0 if ax == "h" else c3 - c2) <= (g1 - g0) + reach
                                 and (c2 if ax == "h" else c0) <= hi + near and (c3 if ax == "h" else c1) >= lo - near
                                 and min(c1 if ax == "h" else c3, g1) > max(c0 if ax == "h" else c2, g0)])
                 if _span_len(cover) < OPENING_SPAN_SHARE * (g1 - g0):
                     continue
-                gap = (g0, lo, g1, hi) if ax == "h" else (lo, g0, hi, g1)
                 # a wall standing in the gap: the line is another wall past it
-                if any(x is not w and x is not o and _overlaps(boxes[id(x)], gap) for x in walls if id(x) in boxes):
+                if any(x is not w and x is not o and all(x is not y for y in piers) and _overlaps(boxes[id(x)], gap)
+                       for x in walls if id(x) in boxes):
                     continue
                 if id(w) not in nxt and id(o) not in prv:
                     nxt[id(w)], prv[id(o)] = o, w
                 break
         for w in ws:
-            if w["status"] != UNTYPED or w.get("struct_mark"):
+            if w["status"] != UNTYPED or w.get("struct_mark") or w.get("unknown_tags"):
                 continue
             sides = []
             for step in (prv, nxt):
                 x, seen = step.get(id(w)), 0
-                while x is not None and x["status"] != TYPED and seen < 50:
+                while x is not None and x["status"] != TYPED and not x.get("unknown_tags") and seen < 50:
                     x, seen = step.get(id(x)), seen + 1
+                # a wall tagged with a type the legend does not define stops it: the line past it is not known
                 sides.append(x["type"] if x is not None and x["status"] == TYPED else None)
             types = sorted({t for t in sides if t})
             if len(types) == 1:
@@ -598,15 +760,24 @@ def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple
                          why=f"between walls tagged {types[0]} and {types[1]} past drawn doors or windows: asked")
 
 
+def _holds(box, ax: str, lo: float, hi: float, g0: float, g1: float, tol: float) -> bool:
+    """Does the wall in `box` hold the band lo..hi across (within tol) and lie along inside the gap g0..g1."""
+    x0, y0, x1, y1 = box
+    a0, a1, s0, s1 = (x0, x1, y0, y1) if ax == "h" else (y0, y1, x0, x1)
+    return s0 <= lo + tol and s1 >= hi - tol and (s1 - s0) > (hi - lo) + tol and a0 >= g0 - EPS_PT and a1 <= g1 + EPS_PT
+
+
 def _overlaps(a, b, e: float = 0.5) -> bool:
     return a[0] < b[2] - e and b[0] < a[2] - e and a[1] < b[3] - e and b[1] < a[3] - e
 
 
 def join_runs(pieces: Sequence[Piece], ppi: float, openings: Sequence[tuple],
               lines: Dict[str, Sequence[tuple]], max_t_in: float,
-              widest_door_in: Optional[float]) -> Tuple[List[int], List[Tuple[int, int, str, float]]]:
+              widest_door_in: Optional[float], windows: Sequence[tuple] = ()
+              ) -> Tuple[List[int], List[Tuple[int, int, str, float]]]:
     """(run id per piece, joints [(i, j, why, gap_in)]): collinear pieces of
-    one thickness joined across the gaps the drawing explains."""
+    one thickness joined across the gaps the drawing explains. A gap that is a window cut out of a wall (`windows`,
+    window_stretches: rects) is joined as an opening, never as length: the faces drawn through it are its frame."""
     n = len(pieces)
     parent = list(range(n))
 
@@ -653,6 +824,10 @@ def join_runs(pieces: Sequence[Piece], ppi: float, openings: Sequence[tuple],
                 if b[0] < gr[2] and b[2] > gr[0] and b[1] < gr[3] and b[3] > gr[1]:
                     why = "opening"
                     break
+        if why and why != "opening" and windows:
+            gr = (g0, lo_s, g1, hi_e) if p.axis == "h" else (lo_s, g0, hi_e, g1)
+            if any(_overlaps(b, gr, 0.5) for b in windows):
+                why = "opening"          # one wall past its window: the window in opening_lf (gross), never in lf
         if why:
             parent[find(best)] = find(x)
             joints.append((x, best, why, (g1 - g0) / ppi))
@@ -1539,7 +1714,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         sym = read_tags(page, legend_tags)
         if any(t.get("on_symbol_layer") for t in sym):
             unl = unlisted_layers(page, sheet_of(), wall_layers, not_wall_layers, keep_all=True)
-            got = prove_layers(unl, sym, sheet_of(), {str(k).upper(): v for k, v in legend_tags.items()})
+            got = prove_layers(unl, [t for t in sym if not t.get("not_in_legend")], sheet_of(),
+                               {str(k).upper(): v for k, v in legend_tags.items()})
             if got:
                 out["proven_layers"] = [{k: p[k] for k in ("layer", "places", "why")} for p in got]
                 wall_layers = tuple(wall_layers) + tuple(p["layer"] for p in got)
@@ -1626,6 +1802,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     openings = opening_boxes(page)
     doors = opening_boxes(page, ("door",))
     kin_openings = opening_boxes(page, plain=True)
+    along = along_segments(page)
+    solids = solid_boxes(page)
     hatch_pts = hatch_points(page)
     tags = read_tags(page, legend_tags)
     out["tags"] = [{"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1)} for t in tags]
@@ -1652,6 +1830,32 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         across = inside_perpendicular(pieces)
         fill_lf = sum(p.length for p, x in zip(pieces, across) if x) / ppi / 12
         pieces = [p for p, x in zip(pieces, across) if not x]
+        # A WINDOW DRAWN IN A WALL: the piece is cut where its fill stops and glass is drawn (window_stretches)
+        vp_windows = []
+        if drop["h"] or drop["v"] or hatch_pts:
+            cut = []
+            for p in pieces:
+                other = "v" if p.axis == "h" else "h"
+                ws_ = window_stretches(p, [by_vp[k][other][i] for i in drop[other]], hatch_pts, along[p.axis], ppi,
+                                       solids)
+                a = p.a
+                for g0, g1 in ws_:
+                    if g0 - a > EPS_PT:
+                        cut.append(Piece(p.axis, p.s, p.e, a, g0, vp=k))
+                    a = g1
+                    rect = (g0, p.s, g1, p.e) if p.axis == "h" else (p.s, g0, p.e, g1)
+                    vp_windows.append(rect)
+                    out["not_counted"].append({
+                        "why": ("window: drawn in the wall - its fill stops at the jambs and a frame or glass is "
+                                "drawn between, so the solid wall ends there"),
+                        "lf": round((g1 - g0) / ppi / 12, 2), "axis": p.axis, "thick_in": round(p.t / ppi, 2),
+                        "rect": [round(z, 1) for z in rect], "viewport": v.title})
+                if ws_:
+                    if p.b - a > EPS_PT:
+                        cut.append(Piece(p.axis, p.s, p.e, a, p.b, vp=k))
+                else:
+                    cut.append(p)
+            pieces = cut
         if drop["h"] or drop["v"] or fill_lf:
             out["fill"].append({"viewport": v.title, "strokes": len(drop["h"]) + len(drop["v"]),
                                 "pieces_across_a_wall": int(sum(across)), "pieces_across_lf": round(fill_lf, 1)})
@@ -1661,7 +1865,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 for ax in (p.axis,) for c, a, b in stubs[ax])
         short = [p for p in pieces if p.length < p.t and not p.jamb]
         pieces = [p for p in pieces if p.length >= p.t or p.jamb]
-        run_of, joints = join_runs(pieces, ppi, openings, ink, max_t_in, widest_door_in)
+        run_of, joints = join_runs(pieces, ppi, openings, ink, max_t_in, widest_door_in, vp_windows)
         ends, short = absorb_short(short, pieces, run_of, ppi)
         stub_legs = list(short)                         # not a lone jamb return: those never take a corner
         # a jamb return that joined no wall is a short piece: listed, counted nowhere
@@ -1673,6 +1877,9 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["short_pieces"] += [{"axis": q.axis, "rect": [round(z, 1) for z in q.rect()],
                                  "length_in": round(q.length / ppi, 1)} for q in short]
         tags_on: Dict[int, List[str]] = defaultdict(list)
+        mates: List[Tuple[int, str]] = []
+        unknown_on: Dict[int, List[Tuple[str, str]]] = defaultdict(list)
+        corner_tags: Dict[int, List[str]] = defaultdict(list)
         for ti, t in enumerate(tags):
             if ti in claimed:
                 continue
@@ -1695,8 +1902,19 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                           "leaders": [[round(z, 1) for z in ld] for ld in
                                                       ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])],
                                           "box": [round(z, 1) for z in t["box"]]})
+            elif t.get("not_in_legend"):
+                unknown_on[i].append((t["text"], t["not_in_legend"]))
             else:
                 tags_on[i].append(t["text"])
+                j = corner_mate(t, i, pieces, ppi)
+                if j is not None:
+                    mates.append((j, t["text"]))
+        # A TAG AT A CORNER NAMES BOTH ITS WALLS (ruled 2026-12-23): only a leg no tag of its own names
+        for j, text in mates:
+            if not tags_on.get(j):
+                corner_tags[j].append(text)
+        for j, ts in corner_tags.items():
+            tags_on[j].extend(ts)
         runs: Dict[int, List[int]] = defaultdict(list)
         for i, r in enumerate(run_of):
             runs[r].append(i)
@@ -1711,6 +1929,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             between: Dict[int, set] = {}
             for part, types in split_types(runs[r], pieces, joints, tags_on, between, hatch_at):
                 vp_walls.append(_wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+                unk = sorted({u for i in part for u in unknown_on.get(i, ())})
+                if unk and vp_walls[-1]["status"] == UNTYPED:
+                    vp_walls[-1].update(
+                        unknown_tags=[u for u, _b in unk],
+                        why="tagged " + ", ".join(f"{u}, which the legend does not define (it defines {b})"
+                                                  for u, b in unk) + ": not typed, never read as the tag it has")
                 if types is None and any(i in between for i in part):
                     # BETWEEN TWO TAGS of different types across openings: asked, never chosen (lib.plan_layer_questions)
                     vp_walls[-1]["between_types"] = sorted(set().union(*(between.get(i, set()) for i in part)))
@@ -1718,8 +1942,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         fl = flights() if vp_walls else []
         if fl:
             keep = []
+            # a run with wall fill or a wall tag is never a rail (ruled 2026-12-23): layered set A's wall between two
+            # flights and its corridor wall carry the wall hatch and a type 9 diamond
+            filled = dict(zip((id(w) for w in vp_walls),
+                              _hatched([_box(w["pieces"]) for w in vp_walls], hatch_pts + fill_at)))
             for w in vp_walls:
-                if is_stair_line(w, fl, ppi):
+                if is_stair_line(w, fl, ppi) and not w.get("tags") and not filled[id(w)]:
                     out["not_counted"].append({"why": "stair: a pair of lines along a flight, starting and stopping with "
                                                       "it (a rail or the flight's open edge), not a wall",
                                                "lf": w["lf"], "axis": w["axis"], "thick_in": w["thick_in"],
@@ -1749,7 +1977,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
         vp_walls = take_corners(vp_walls, ppi, space, stub_legs)
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
-        share_through_openings(vp_walls, kin_openings, hatch_pts + fill_at, ppi, max_t_in)
+        share_through_openings(vp_walls, kin_openings + vp_windows, hatch_pts + fill_at, ppi, max_t_in)
         out["walls"].extend(vp_walls)
     for ti, t in enumerate(tags):
         if ti not in claimed:
@@ -2439,6 +2667,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"struct_mark": w["struct_mark"]} if w.get("struct_mark") else {}),
                        # an untagged wall between two tags of different types (split_types): asked which it is
                        **({"between_types": w["between_types"]} if w.get("between_types") else {}),
+                       # tagged with a type the legend does not define (14A beside 14): named, never typed
+                       **({"unknown_tags": w["unknown_tags"]} if w.get("unknown_tags") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),

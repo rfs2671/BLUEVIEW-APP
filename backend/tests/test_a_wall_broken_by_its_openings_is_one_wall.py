@@ -118,6 +118,52 @@ class OneWallBrokenByItsOpenings(unittest.TestCase):
         self.assertIsNone(opening_role("DOORS"))                            # plain names only where asked for
 
 
+def pier(x0, x1, t=10.0):
+    """A column wrap in the wall: thicker, one face on the wall's outer face, the rest standing proud inside."""
+    return G._draw("A-WALL", G._seg(x0, Y, x1, Y), G._seg(x0, Y + t * Q, x1, Y + t * Q),
+                   G._seg(x0, Y, x0, Y + t * Q), G._seg(x1, Y, x1, Y + t * Q))
+
+
+class APierInLineIsPassedThrough(unittest.TestCase):
+    """Layered set A's facade: tagged 2 at the ends, then window, column wrap (its own type 5), wall, window, wall,
+    column wrap... the walls between windows and piers are drawn exactly as the tagged 2 and were all left untyped."""
+
+    def facade(self, right_tag="2", cross=False):
+        dr = [piece(100, 200), window(200, 280), pier(280, 320), piece(320, 360), window(360, 440), piece(440, 480),
+              pier(480, 520), window(520, 600), piece(600, 700)]
+        ws = []
+        for text, x, t in (("2", 150, 6.0), ("5", 300, 10.0), ("5", 500, 10.0), (right_tag, 650, 6.0)):
+            d, w = tag_on(text, x, t=t)
+            dr.append(d)
+            ws.append(w)
+        if cross:          # a wall crossing the line in the gap: another wall past it
+            dr.append(G._draw("A-WALL", G._seg(400, Y - 200, 400, Y + 200), G._seg(406, Y - 200, 406, Y + 200)))
+        res = read(dr, ws, legend_tags={"2": 6.0, "5": 10.0})
+        return [(round(min(r[0] for r in w["pieces"])), w["status"], w.get("type")) for w in walls(res)
+                if w["axis"] == "h" and abs(w["thick_in"] - 6.0) < 0.6]
+
+    def test_the_walls_between_windows_and_piers_take_the_facade_type(self):
+        got = self.facade()
+        self.assertEqual([(s, t) for _x, s, t in got], [("typed", "2")] * 4, got)
+
+    def test_the_pier_keeps_its_own_type_and_length(self):
+        dr = [piece(100, 200), window(200, 280), pier(280, 320), piece(320, 360)]
+        d, w = tag_on("2", 150)
+        d5, w5 = tag_on("5", 300, t=10.0)
+        res = read(dr + [d, d5], [w, w5], legend_tags={"2": 6.0, "5": 10.0})
+        p5 = [x for x in res["walls"] if x["axis"] == "h" and x["thick_in"] > 8]
+        self.assertEqual([(x["type"], x["lf"]) for x in p5], [("5", round(40 / Q / 12, 2))], p5)
+
+    def test_different_tags_beyond_the_pier_are_asked(self):
+        got = self.facade(right_tag="9")
+        self.assertEqual([s for _x, s, _t in got][1:3], ["ambiguous", "ambiguous"], got)
+
+    def test_a_partition_standing_in_the_gap_still_stops_it(self):
+        # past the partition the line is another wall: each side takes its own neighbour's tag, nothing is asked
+        got = self.facade(right_tag="9", cross=True)
+        self.assertEqual([t for _x, _s, t in got], ["2", "2", "9", "9"], got)
+
+
 class TheThreeStops(unittest.TestCase):
 
     def test_a_gap_with_no_opening_drawn_stops_it(self):
