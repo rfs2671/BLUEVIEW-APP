@@ -354,6 +354,7 @@ export default function PlanQuestionsScreen() {
   // Start at the first question nobody has answered, once per list (or on the question that was on screen, after a refresh).
   const startedFor = useRef('');
   useEffect(() => {
+    if (data !== listNow.current) return;             // a newer list came before this one was drawn: that one decides, not the end of this one
     const key = listKey(data);
     const keep = keepId.current, floors = keepFloors.current;
     keepId.current = ''; keepFloors.current = [];     // for this list only

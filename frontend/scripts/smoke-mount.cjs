@@ -270,6 +270,7 @@ const ROUTES = [
   '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
   '/projects/p1/plan-questions?pt=visit',   // one round of every question, then the end, on a slow line too
   '/projects/p1/plan-questions?pt=ends',    // the end says only what is true: new questions, a change that was lost, a list that did not come
+  '/projects/p1/plan-questions?pt=floors',  // slab questions that get another name: refused for somebody else's answer, left Not sure
   // A SET THAT CHANGED AFTER THE READING, with a file that could not be read and one that is not used: said on
   // Files, on Takeoff & Model and on the questions.
   '/projects/p1/files?pt=changed',
@@ -981,6 +982,33 @@ function apiHandler(req, res) {
       if (v.slowList) { const late = JSON.stringify(body); setTimeout(() => { res.writeHead(200, cors); res.end(late); }, v.slowList); return undefined; }
     }
   }
+  // SLAB QUESTIONS THAT GET ANOTHER NAME (?pt=floors): floors 3 and 8 are one question until somebody else answers them, then one each;
+  // the 5th floor is asked together with the 6th once it was left "Not sure".
+  else if (seen.floors && /-questions(\?|$|\/.*\/(crop|answer)(\?|$))/.test(url)) {
+    const f = seen.floors;
+    if (/\/crop/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
+    else if (/\/answer/.test(url)) {
+      const id = url.match(/\/([a-z0-9]+)\/answer/)[1]; let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        f.sent.push(`${id}=${JSON.parse(raw).choice}`);
+        const no = id === 's38' && !f.taken;
+        if (no) f.taken = true; else f.unsure = true;
+        res.writeHead(no ? 409 : 200, cors);
+        res.end(JSON.stringify(no ? { code: 'answered_by_other', detail: 'Someone else just answered this, so your answer was not saved. Look at the question again.' }
+          : { id, answer: 'not_sure', saved: null, floor_revs: { FLOOR_5: 1 }, picked: null, provenance: '' }));
+      });
+      return undefined;
+    } else if (!/deck-height/.test(url)) body = { state: 'none', questions: [], summary: {} };
+    else {
+      const q = PLAN_TOOLS.deck_height.questions.find((x) => x.id === 'dk1');
+      const one = (id, floor, keys, more) => ({ ...q, id, spot_id: id, floor, question: `${floor}: how thick is the slab?`, floor_keys: keys, evidence: id, split: null, floor_revs: Object.fromEntries(keys.map((k) => [k, 0])), ...more });
+      const bo = { answer: 'yes', picked_option: 'o2', where: 'Saved: 8.5" slab (Bo, Dec 22, 2026).', help: 'This is saved. To change it, tap another answer.', finishes: '' };
+      body = { state: 'ready', no_slab: [], questions: [
+        ...(f.taken ? [one('s3', 'The 3rd floor', ['FLOOR_3'], bo), one('s8', 'The 8th floor', ['FLOOR_8'], bo)] : [one('s38', 'Floors 3 and 8', ['FLOOR_3', 'FLOOR_8'])]),
+        f.unsure ? one('s5again', 'The 5th floor again', ['FLOOR_5'], { answer: 'not_sure', tapped: 'not_sure' }) : one('s5', 'The 5th floor', ['FLOOR_5'])] };
+    }
+  }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
     body = { image: SPOT_PNG, width: 900 };
@@ -1164,6 +1192,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
       seen.visit = /pt=(visit|ends)/.test(route) ? { saved: {}, sent: [], slow: 0, lose: 0, n: 3, more: /pt=ends/.test(route), slowList: 0, drop: false, noPlaces: false } : null;
+      seen.floors = /pt=floors/.test(route) ? { taken: false, unsure: false, sent: [] } : null;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
@@ -1171,7 +1200,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
-        if ((seen.stuck || seen.visit) && /Failed to load resource/.test(t)) return;   // the failures this route is about
+        if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
@@ -1753,6 +1782,39 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (v.sent.join() !== 'w1=yes,w2=yes,w2=no,w3=not_sure') errors.push(`visit: sent ${v.sent.join()}`);
           }
         }
+        if (seen.floors) {
+          const f = seen.floors; const leave = theme === 'light';     // light: "Leave it as it is"; dark: "Skip this one"
+          const body = () => page.evaluate(() => document.body.innerText || '');
+          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 12000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`floors: the screen never showed ${w}`));
+          const tap = (w) => page.getByRole('button', { name: w, exact: true }).first().click({ timeout: 6000 }).catch(() => errors.push(`floors: could not tap ${w}`));
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          await until('Floors 3 and 8: how thick is the slab?');
+          await tap('8" slab');
+          // refused: what is saved for these floors is shown, though that question has another name now, with the way on that keeps it
+          await until('The 3rd floor: how thick is the slab?');
+          const no = await body();
+          for (const w of ['Someone else just answered this, so your answer was not saved.', 'Saved: 8.5" slab (Bo, Dec 22, 2026).', 'Leave it as it is']) if (!no.includes(w)) errors.push(`floors: after a refusal the screen did not show ${w}`);
+          if (/All done|no longer open/.test(no)) errors.push('floors: a refused tap is told as done, or as a question that is gone');
+          if ((no.match(/Someone else just answered this/g) || []).length !== 1) errors.push('floors: the refusal is said more than once');
+          const at = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].filter((e) => /^(8" slab|8\.5" slab|Leave it as it is)$/.test((e.getAttribute('aria-label') || e.textContent || '').trim()))
+            .map((e) => ({ w: (e.getAttribute('aria-label') || e.textContent).trim(), y: e.getBoundingClientRect().top, on: e.getAttribute('aria-selected') === 'true' || /"selected":true/.test(JSON.stringify(e.dataset)) || !!e.querySelector('svg') })));
+          if (!(at.length === 3 && at[0].w === 'Leave it as it is')) errors.push(`floors: "Leave it as it is" is not above the answers (${JSON.stringify(at)})`);
+          if (!at.some((b) => b.w === '8.5" slab' && b.on) || at.some((b) => b.w === '8" slab' && b.on)) errors.push(`floors: the tick is not on the saved answer (${JSON.stringify(at)})`);
+          await bannedWords(page, errors, 'floors: refused');
+          await grab('floors-1-refused');
+          await tap(leave ? 'Leave it as it is' : 'Skip this one');
+          await until('The 5th floor: how thick is the slab?');
+          if (/Someone else just answered/.test(await body())) errors.push('floors: the refusal is still said over the next question');
+          // left "Not sure": it comes back under another name, and is not asked a second time
+          await tap('Not sure');
+          await until(leave ? 'All done. Thank you.' : 'Your change to 1 question was not saved.');
+          const end = await body();
+          if (!/1 left as Not sure/.test(end) || /how thick is the slab/.test(end)) errors.push(`floors: the end is not the end (${end.slice(0, 200)})`);
+          if (!leave && /All done/.test(end)) errors.push('floors: says All done over a change that was lost');
+          await grab('floors-2-end');
+          if (!leave) { await tap('Change it now'); await until('The 3rd floor: how thick is the slab?'); }
+          if (f.sent.join() !== 's38=o1,s5=not_sure') errors.push(`floors: sent ${f.sent.join()}`);
+        }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
           const t = await page.evaluate(() => document.body.innerText || '');
@@ -1892,6 +1954,16 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), CHANGED_MUST_SHOW[route][0], { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
+          if (PHONE && /plan-questions/.test(route)) {
+            // the notice does not push the picture off the first screen: nobody answers about a drawing he has to look for
+            await page.waitForTimeout(1500);
+            const g = await page.evaluate(() => {
+              const pic = [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).find((b) => b.height > 40);
+              const yes = [...document.querySelectorAll('[role="button"]')].find((e) => /^Yes,/.test(e.getAttribute('aria-label') || ''));
+              return { top: pic && pic.top, foot: pic && pic.bottom, yes: yes && yes.getBoundingClientRect().top };
+            });
+            if (!g.foot || !g.yes || (page.viewportSize().height >= 700 && g.foot > g.yes + 1)) errors.push(`changed drawings: the picture is not whole over the answers (${JSON.stringify(g)})`);
+          }
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `changed-${route.split('/')[3].split('?')[0]}-${theme}.png`), fullPage: true });
           }

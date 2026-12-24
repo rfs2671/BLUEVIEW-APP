@@ -244,6 +244,7 @@ ok(way.see === 'floors' && !asks.see, 'See why asks for the floor list');
 ok(/see=\$\{box\.see\}/.test(read('src/components/PlanQuestionsBanner.jsx')) && /see !== 'floors'/.test(noSlabScreen) && /<NoSlabFloors /.test(noSlabScreen), 'the screen opens it');
 ok(/const pending = open >= 0;/.test(noSlabScreen) && /else if \(pending\) \{\s*cards\.push/.test(noSlabScreen) && /if \(!cards\.length && !waiting\) \{[^}]*doneWords\(data\)/.test(noSlabScreen) && !/floorsFirst/.test(noSlabScreen), 'never "All done" over an open question, however the screen got there');
 ok(/setFinished\(false\);\s*startedFor\.current = '';\s*setLoadState\('failed'\)/.test(noSlabScreen), 'a list that was not read leaves nothing finished');
+ok(/if \(data !== listNow\.current\) return;[^\n]*\n\s*const key = listKey\(data\);/.test(noSlabScreen), 'only the newest list decides where to start: an older one drawn late does not end the visit over a question that just came');
 ok(/const d = await load\(\);\s*if \(!d\) return;/.test(noSlabScreen), 'finished only after the list was read again');
 ok(/setFailSaid/.test(noSlabScreen), 'the reason the server gave is shown');
 ok(/slab_unread/.test(read('src/components/DrawingsDisagree.jsx')), 'the slab part alone says try again');
