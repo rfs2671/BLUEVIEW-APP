@@ -216,7 +216,7 @@ class PassProgress:
     def set_units(self, units: Dict[str, int]) -> None:
         """What the non-sheet stages work on (pages by discipline, tracks)."""
         with self._lock:
-            self.units = {str(k): int(v) for k, v in (units or {}).items()}
+            self.units = {str(k): (float(v) if k == "mb" else int(v)) for k, v in (units or {}).items()}
 
     @_safe
     def set_history(self, history: Sequence[Dict[str, Any]]) -> None:
@@ -418,6 +418,7 @@ class PassProgress:
                    # what the NEXT estimate is made from (lib.plan_eta), and where this run is
                    "stage_seconds": st["stage_seconds"],
                    "stage_units": stage_units(st["planned"], st["units"]),
+                   "weighed": bool(st["units"].get("mb")),
                    "history": [dict(h) for h in self.history],
                    "stage": self.stage, "heartbeat_at": _iso(self._now())}
             if self.error:

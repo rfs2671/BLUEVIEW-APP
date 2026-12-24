@@ -4,8 +4,9 @@ Roy: "loading bar with genuine estimate time ... so users wont wait for hours".
 
 - every stage's seconds and units are KEPT in the run document, and the earlier runs
   are carried forward, five of them;
-- the time left (lib.plan_eta) is a RANGE made from those measured seconds: this
-  project's own runs first, then other projects' seconds per unit, then the shipped
+- the time left (lib.plan_eta, the one estimate of the whole way since 2026-12-24; the way
+  before the reading is in test_the_set_progress_is_honest.py) is a RANGE made from those
+  measured seconds: this project's own runs first, then other projects' seconds per unit, then the shipped
   baseline; it is wider the less there is behind it, never zero or negative while
   the pass runs, says "taking longer than usual" past a stage's own high end, and a
   long stage's own loop (tags read of total) sets its remaining time;
@@ -59,7 +60,8 @@ PLANNED = {"sheet_scope": 4, "floors": 5, "openings": 5, "takeoff": 5, "plan_onl
 #: collection would error every test of the file on main instead of failing them by assertion)
 LAST_UNITS = {"sheet_scope": 4, "floors": 5, "openings": 5, "takeoff": 5, "plan_only": 1, "door": 1,
               "set_questions": 1, "seeding": 20, "areas": 20, "walls": 20, "stairs": 20, "voids": 20,
-              "set_health": 110, "stacks": 16, "structure": 27, "model3d": 20, "writing": 110}
+              "set_health": 110, "stacks": 16, "plumbing": 16, "structure": 27, "model3d": 20, "clash": 43,
+              "writing": 110}
 
 
 def _run(stage_seconds, units=LAST_UNITS):
@@ -67,10 +69,11 @@ def _run(stage_seconds, units=LAST_UNITS):
     return {"stage_seconds": stage_seconds, "stage_units": dict(units)}
 
 
-#: this project's last finished run: 1230 s, set_health and stacks the long ones
+#: this project's last finished run: 1590 s, set_health, stacks and the clash the long ones
 LAST = _run({"door": 3.0, "sheet_scope": 30.0, "floors": 60.0, "openings": 20.0, "takeoff": 25.0,
              "plan_only": 4.0, "seeding": 1.0, "areas": 6.0, "walls": 2.0, "stairs": 1.0, "voids": 1.0,
-             "set_health": 588.0, "stacks": 391.0, "structure": 0.0, "model3d": 98.0, "writing": 1.0})
+             "set_health": 588.0, "stacks": 391.0, "plumbing": 20.0, "structure": 40.0, "model3d": 98.0,
+             "clash": 300.0, "writing": 1.0})
 
 
 def _state(**kw):
@@ -86,7 +89,7 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
 
     def test_a_project_with_a_last_run_is_estimated_from_it(self):
         eta = _eta()
-        e = eta.estimate(_state(), [LAST], [])
+        e = eta.reading_only(_state(), [LAST], [])
         total = sum(LAST["stage_seconds"].values())
         self.assertEqual(e["basis"], "this_project")
         self.assertLess(e["low_s"], total)
@@ -97,51 +100,53 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
     def test_the_same_set_changed_in_size_scales_by_units(self):
         eta = _eta()
         half = dict(UNITS, p=8)                              # half the plumbing pages: stacks halves
-        a = eta.estimate(_state(), [LAST], [])
-        b = eta.estimate(_state(units=half), [LAST], [])
+        a = eta.reading_only(_state(), [LAST], [])
+        b = eta.reading_only(_state(units=half), [LAST], [])
         self.assertLess(b["high_s"], a["high_s"] - 391 * 0.5 * 1.35 + 5)
         self.assertGreater(b["high_s"], a["high_s"] - 391 * 1.35 - 5)
 
     def test_the_first_run_uses_other_projects_seconds_per_unit_and_a_wide_range(self):
         eta = _eta()
         other = _run({k: v * 2 for k, v in LAST["stage_seconds"].items()})   # a slower project, same units
-        e = eta.estimate(_state(), [], [other])
+        e = eta.reading_only(_state(), [], [other])
         self.assertEqual(e["basis"], "other_projects")
         total = 2 * sum(LAST["stage_seconds"].values())
         self.assertLess(e["low_s"], total)
         self.assertGreater(e["high_s"], total)
         self.assertGreater(e["high_s"] / e["low_s"], 2.0)      # nothing says how far one run strays
         # the same project, scaled: twice the pages, twice the time
-        big = eta.estimate(_state(units={k: v * 2 for k, v in UNITS.items() if k != "tracks"} | {"tracks": 1}),
+        big = eta.reading_only(_state(units={k: v * 2 for k, v in UNITS.items() if k != "tracks"} | {"tracks": 1}),
                            [], [other])
         self.assertGreater(big["low_s"], e["low_s"] * 1.4)
 
     def test_the_first_run_anywhere_is_estimated_from_the_shipped_baseline_and_says_so(self):
         eta = _eta()
-        e = eta.estimate(_state(), [], [])
+        e = eta.reading_only(_state(), [], [])
         self.assertEqual(e["basis"], "built_in")
         self.assertIsNotNone(e["low_s"])
-        self.assertTrue(e["partial"], "the early stages have nothing under them: say so")
         self.assertGreater(e["high_s"], e["low_s"] * 2)
 
     def test_the_baseline_is_the_production_run_and_adds_up(self):
         eta = _eta()
-        b = eta.BASELINE[0]
-        self.assertEqual(round(sum(b["stage_seconds"].values())), 1466)       # prod 2026-12-17 22:16-22:40
-        self.assertEqual(b["stage_seconds"]["stacks"], 240.0)                 # after #1100, not 2080
-        self.assertEqual(b["stage_seconds"]["set_health"], 657.0)
-        # the same set read first time: the truth (1466 s) is in the range at the start
-        e = eta.estimate(_state(), [], [])
-        self.assertLessEqual(e["low_s"], 1466)
-        self.assertGreaterEqual(e["high_s"], 1466)
+        self.assertEqual(set(eta.BASELINE), set(eta.ALL_STAGES), "no step is without a measured figure")
+        self.assertAlmostEqual(eta.BASELINE["stacks"][0] * 16, 240, delta=1)     # after #1100, not 2080
+        # the check in worker processes (measured 233 s on 286 MB), not the 657 s before them
+        self.assertAlmostEqual(eta.BASELINE["set_health"][0] * 286, 214, delta=25)
+        self.assertTrue(300 <= eta.BASELINE["clash"][0] * 43 <= 480, "5 to 8 minutes, measured live")
+        # the same set read first time: the live run (1466 s) with the check as it runs now and the clash
+        e = eta.reading_only(_state(units=dict(UNITS, mb=286.0)), [], [])
+        now = 1466 - 657 + 233 + 390
+        self.assertLessEqual(e["low_s"], now)
+        self.assertGreaterEqual(e["high_s"], now)
 
     def test_a_much_bigger_set_first_time_has_its_slow_old_run_inside_the_range(self):
         eta = _eta()
         # 588 Boyland: about 193 pages (57 A, 11 M, 21 P, 31 S), two tracks, 38 sheet steps; it took ~100 min
         big = {"a": 57, "m": 11, "p": 21, "s": 31, "all": 193, "tracks": 2}
-        e = eta.estimate(_state(units=big, tracks_total=2, planned={"sheet_scope": 1, "floors": 12, "openings": 12,
+        e = eta.reading_only(_state(units=big, tracks_total=2, planned={"sheet_scope": 1, "floors": 12, "openings": 12,
                                                                      "takeoff": 12, "plan_only": 1}), [], [])
-        self.assertGreaterEqual(e["high_s"], 6000)
+        # that run was before the check used worker processes and before #1100: of the 100 minutes about 50 are left
+        self.assertTrue(e["low_s"] <= 3000 <= e["high_s"], (e["low_s"], e["high_s"]))
 
     def test_units_count_pages_by_the_letter_of_their_sheet_number(self):
         eta = _eta()
@@ -153,17 +158,15 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
 
     def test_many_runs_behind_it_narrow_the_range(self):
         eta = _eta()
-        one = eta.estimate(_state(), [LAST], [])
-        three = eta.estimate(_state(), [LAST, LAST, LAST], [])
+        one = eta.reading_only(_state(), [LAST], [])
+        three = eta.reading_only(_state(), [LAST, LAST, LAST], [])
         self.assertLess(three["high_s"] - three["low_s"], one["high_s"] - one["low_s"])
 
-    def test_no_numbers_anywhere_is_no_estimate_not_a_guess(self):
+    def test_before_anything_is_planned_the_range_is_wide_and_never_nothing(self):
         eta = _eta()
-        with patch.object(eta, "BASELINE", []):
-            e = eta.estimate(_state(planned={}, units={}), [], [])
-        self.assertEqual(e["basis"], "none")
-        self.assertIsNone(e["low_s"])
-        self.assertIsNone(e["fraction"])
+        e = eta.reading_only(_state(planned={}, units=dict(UNITS)), [], [])
+        self.assertGreater(e["low_s"], 0)
+        self.assertGreater(e["high_s"] / e["low_s"], 1.5)
 
 
 # ── 2. while it runs: never zero, never a countdown that ends early ─────────
@@ -172,7 +175,7 @@ class WhileItRunsTheEstimateIsNeverZero(unittest.TestCase):
     def test_the_last_stage_still_says_something(self):
         eta = _eta()
         spent = dict(LAST["stage_seconds"], writing=0.0)
-        e = eta.estimate(_state(stage="writing", stage_kind="stage", stage_elapsed_s=0.5,
+        e = eta.reading_only(_state(stage="writing", stage_kind="stage", stage_elapsed_s=0.5,
                                 elapsed_s=1229.0, stage_seconds={k: v for k, v in spent.items() if k != "writing"},
                                 done=dict(PLANNED), occurrences={k: 1 for k in spent if k != "writing"}),
                          [LAST], [])
@@ -181,14 +184,13 @@ class WhileItRunsTheEstimateIsNeverZero(unittest.TestCase):
 
     def test_a_stage_past_its_own_high_end_is_taking_longer_than_usual(self):
         eta = _eta()
-        done = {k: v for k, v in LAST["stage_seconds"].items() if k not in ("stacks", "structure", "model3d", "writing")}
+        done = {k: v for k, v in LAST["stage_seconds"].items() if k not in ("stacks", "plumbing", "structure", "model3d", "clash", "writing")}
         occ = {k: 1 for k in done}
         # stacks usually takes 391 s: it has taken 2000
-        e = eta.estimate(_state(stage="stacks", stage_kind="stage", stage_elapsed_s=2000.0,
+        e = eta.reading_only(_state(stage="stacks", stage_kind="stage", stage_elapsed_s=2000.0,
                                 elapsed_s=2600.0, stage_seconds=done, done=dict(PLANNED), occurrences=occ),
                          [LAST], [])
-        self.assertTrue(e["overrun"])
-        self.assertEqual(e["overrun_stage"], "stacks")
+        self.assertEqual(e["slow"], "stacks")
         self.assertGreater(e["low_s"], 0)
         # it does not claim it is nearly done: the high end has moved with what has already been spent
         self.assertGreater(e["high_s"], 1000)
@@ -200,33 +202,35 @@ class WhileItRunsTheEstimateIsNeverZero(unittest.TestCase):
         st = _state(units={"a": 20, "m": 12, "p": 16, "s": 27, "all": 110, "tracks": 1}, planned={"floors": 5},
                     stage="floors", stage_kind="sheet", stage_elapsed_s=7.7, elapsed_s=120.9,
                     done={"floors": 1}, stage_seconds={"door": 3.0, "floors": 4.3}, occurrences={"door": 1})
-        self.assertFalse(eta.estimate(st, [], [])["overrun"])
+        self.assertFalse(eta.reading_only(st, [], [])["slow"])
 
     def test_nothing_is_an_overrun_before_ninety_seconds_in_the_step(self):
         eta = _eta()
         st = _state(units={"a": 20, "m": 12, "p": 16, "s": 27, "all": 110, "tracks": 1}, planned={},
                     stage="door", stage_kind="stage", stage_elapsed_s=80.0, elapsed_s=80.0)
-        self.assertFalse(eta.estimate(st, [], [])["overrun"])
+        self.assertFalse(eta.reading_only(st, [], [])["slow"])
 
     def test_a_stage_inside_its_range_is_not_an_overrun(self):
         eta = _eta()
-        done = {k: v for k, v in LAST["stage_seconds"].items() if k not in ("stacks", "structure", "model3d", "writing")}
-        e = eta.estimate(_state(stage="stacks", stage_kind="stage", stage_elapsed_s=300.0, elapsed_s=900.0,
+        done = {k: v for k, v in LAST["stage_seconds"].items() if k not in ("stacks", "plumbing", "structure", "model3d", "clash", "writing")}
+        e = eta.reading_only(_state(stage="stacks", stage_kind="stage", stage_elapsed_s=300.0, elapsed_s=900.0,
                                 stage_seconds=done, done=dict(PLANNED), occurrences={k: 1 for k in done}),
                          [LAST], [])
-        self.assertFalse(e["overrun"])
+        self.assertFalse(e["slow"])
 
     def test_the_bar_never_reaches_one_while_running_and_grows_with_the_work(self):
         eta = _eta()
-        early = eta.estimate(_state(elapsed_s=60.0), [LAST], [])
-        done = {k: v for k, v in LAST["stage_seconds"].items() if k not in ("model3d", "writing")}
-        late = eta.estimate(_state(stage="model3d", stage_kind="stage", stage_elapsed_s=50.0, elapsed_s=1100.0,
+        early = eta.reading_only(_state(elapsed_s=60.0), [LAST], [])
+        done = {k: v for k, v in LAST["stage_seconds"].items() if k not in ("model3d", "clash", "writing")}
+        late = eta.reading_only(_state(stage="model3d", stage_kind="stage", stage_elapsed_s=50.0, elapsed_s=1100.0,
                                    stage_seconds=done, done=dict(PLANNED), occurrences={k: 1 for k in done}),
                             [LAST], [])
-        self.assertLess(early["fraction"], late["fraction"])
-        self.assertLess(late["fraction"], 1.0)
-        self.assertGreater(late["fraction"], 0.8)
-        self.assertLess(early["fraction"], 0.2)
+        from lib.plan_set_run import _share
+        early, late = _share(early["pieces"]), _share(late["pieces"])
+        self.assertLess(early, late)
+        self.assertLess(late, 1.0)
+        self.assertGreater(late, 0.6)
+        self.assertLess(early, 0.05)
 
 
 # ── 3. inside a long stage ─────────────────────────────────────────────────
@@ -234,7 +238,7 @@ class ALongStageSaysHowFarItIs(unittest.TestCase):
 
     def _state_in_stacks(self, done, total, sub_s):
         stage_seconds = {k: v for k, v in LAST["stage_seconds"].items()
-                         if k not in ("stacks", "structure", "model3d", "writing")}
+                         if k not in ("stacks", "plumbing", "structure", "model3d", "clash", "writing")}
         return _state(stage="stacks", stage_kind="stage", stage_elapsed_s=sub_s + 10, elapsed_s=700.0,
                       stage_seconds=stage_seconds, done=dict(PLANNED), occurrences={k: 1 for k in stage_seconds},
                       sub={"stage": "stacks", "done": done, "total": total, "elapsed_s": sub_s})
@@ -242,17 +246,17 @@ class ALongStageSaysHowFarItIs(unittest.TestCase):
     def test_the_rate_of_the_loop_sets_the_time_left_in_it(self):
         eta = _eta()
         # 100 of 400 images in 100 s: 300 more, at a second each
-        with_sub = eta.estimate(self._state_in_stacks(100, 400, 100.0), [LAST], [])
-        without = eta.estimate(self._state_in_stacks(0, 0, 0.0) | {"sub": None}, [LAST], [])
-        # model3d 98 + writing 1 still to come, and the 300 s of loop (+ a tail): well over 400, nowhere near the 1230 s of the whole
+        with_sub = eta.reading_only(self._state_in_stacks(100, 400, 100.0), [LAST], [])
+        without = eta.reading_only(self._state_in_stacks(0, 0, 0.0) | {"sub": None}, [LAST], [])
+        # model3d 98, the clash 300 and writing 1 still to come, and the 300 s of loop (+ a tail): well over 400, nowhere near the 1590 s of the whole
         self.assertGreater(with_sub["low_s"], 300)
-        self.assertLess(with_sub["high_s"], 800)
+        self.assertLess(with_sub["high_s"], 1000)
         self.assertNotEqual((with_sub["low_s"], with_sub["high_s"]), (without["low_s"], without["high_s"]))
 
     def test_a_loop_that_is_slow_makes_the_estimate_longer_than_history_said(self):
         eta = _eta()
-        history = eta.estimate(self._state_in_stacks(0, 0, 0.0) | {"sub": None}, [LAST], [])
-        slow = eta.estimate(self._state_in_stacks(50, 1000, 100.0), [LAST], [])   # 2 s an image: 1900 s more
+        history = eta.reading_only(self._state_in_stacks(0, 0, 0.0) | {"sub": None}, [LAST], [])
+        slow = eta.reading_only(self._state_in_stacks(50, 1000, 100.0), [LAST], [])   # 2 s an image: 1900 s more
         self.assertGreater(slow["low_s"], history["high_s"])
 
 
@@ -309,7 +313,7 @@ class TheTrackerKeepsStageSecondsAndUnits(unittest.TestCase):
         self.assertEqual(doc["stage_units"]["floors"], 2)
         self.assertEqual(doc["stage_units"]["stacks"], 3)         # the plumbing pages
         self.assertEqual(doc["stage_units"]["model3d"], 2)        # the architectural pages
-        self.assertEqual(doc["stage_units"]["set_health"], 6)
+        self.assertAlmostEqual(doc["stage_units"]["set_health"], 8.4, places=1)   # megabytes, guessed by the page
 
     def test_a_tick_for_another_stage_or_after_the_end_is_ignored(self):
         _eta()

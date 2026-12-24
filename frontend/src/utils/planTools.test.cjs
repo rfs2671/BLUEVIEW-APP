@@ -393,9 +393,8 @@ const hUnread = hc({ reading: rd(none) });
 ok(hUnread.kind === 'unread' && hUnread.button.label === 'Read the drawings' && hUnread.button.action === 'run' && !hUnread.button.disabled
   && /up to an hour and a half/.test(hUnread.body) && /leave this screen/.test(hUnread.body), 'not read: one big button, what it does, how long, and that you can leave');
 const hRun = hc({ reading: rd({ running: true, progress: { sheets_done: 12, sheets_total: 35, eta_s: 1200 } }) });
-ok(hRun.kind === 'reading' && hRun.body === '12 of 35 sheets read. About 20 minutes left.' && hRun.button === null && /leave this screen and come back/.test(hRun.note)
-  && Math.abs(hRun.fraction - 12 / 35) < 1e-9, 'reading: plain progress, time left, and that you can leave and come back');
-ok(hc({ reading: rd({ running: true }) }).body.startsWith('Getting started'), 'reading with no numbers yet says so');
+ok(hRun.kind === 'reading' && hRun.button === null && /leave this screen and come back/.test(hRun.note) && !/\d/.test(hRun.body) && hRun.fraction === undefined,
+  'reading: how far and how long is the one progress bar\'s to say (readingProgress.js), no second number here');
 const hFail = hc({ reading: rd({ running: false, last_result: { result: 'failed', error: 'boom' } }) });
 ok(hFail.kind === 'failed' && hFail.title === 'The last reading did not finish' && hFail.button.label === 'Try again' && /tell the LeveLog office/.test(hFail.body), 'failed: a plain sentence and what to do');
 ok(M.describePlanReading({ running: false, last_result: { result: 'failed', error: 'boom' } }).technical === 'boom', 'the engineer\'s error text is kept for More detail');

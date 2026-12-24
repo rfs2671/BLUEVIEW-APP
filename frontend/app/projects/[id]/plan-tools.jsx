@@ -22,6 +22,8 @@ import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
+import useSetRun from '../../../src/hooks/useSetRun';
+import { partWhen } from '../../../src/utils/readingProgress';
 import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
 import { failedLine, missingLine, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
 import { useToast } from '../../../src/components/Toast';
@@ -169,7 +171,6 @@ function Rule({ colors, style }) {
 // The big box under the job's name: the one thing to do next, in plain words. Shown only until the drawings have
 // been read (then the answer is one quiet pill in the header, and this is gone).
 function Hero({ hero, onAction, colors, isDesktop }) {
-  const pct = hero.fraction == null ? null : Math.round(hero.fraction * 100);
   const bad = hero.kind === 'failed' || hero.kind === 'problem';
   const busy = hero.kind === 'checking' || hero.kind === 'reading' || hero.kind === 'waiting';
   const button = hero.button;
@@ -187,15 +188,6 @@ function Hero({ hero, onAction, colors, isDesktop }) {
           {hero.body ? <Text style={[styles.heroBody, { color: colors.text.secondary }]}>{hero.body}</Text> : null}
         </View>
       </View>
-      {pct != null ? (
-        <View style={styles.progressRow}>
-          <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}
-                style={[styles.barTrack, { backgroundColor: colors.border.medium }]}>
-            <View style={[styles.barFill, { width: `${Math.max(pct, 3)}%`, backgroundColor: colors.primary }]} />
-          </View>
-          <Text style={[styles.pct, { color: colors.text.primary }]}>{`${pct}%`}</Text>
-        </View>
-      ) : null}
       {hero.note && hero.kind !== 'ready' ? <Text style={[styles.heroBody, { color: colors.text.secondary }]}>{hero.note}</Text> : null}
       {button ? (
         <View style={styles.heroAction}>
@@ -538,13 +530,17 @@ export default function ProjectPlanToolsScreen() {
     : 'The name of this job did not load. Leave this screen and open it again.';
   const confirmBox = runConfirm(job);
 
+  // THE BAR: one run from the tap on Upload to the last result, worked out by the server (src/hooks/useSetRun).
+  const setRun = useSetRun(projectId, allowed);
+  const lookAtRun = setRun.again;
+
   // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
   const running = !!(readingPart.data && readingPart.data.running);
   const waiting = !!(readingPart.data && readingPart.data.queue && readingPart.data.queue.state === 'queued');
   // So is a start whose answer never came: the reading may have begun.
   const [runMessage, setRunMessage] = useState('');
   const [answerLost, setAnswerLost] = useState(false);
-  useFollow(readingPart, running || waiting || answerLost, useCallback(() => { reloadReading(true); }, [reloadReading]));
+  useFollow(readingPart, running || waiting || answerLost || setRun.live, useCallback(() => { reloadReading(true); }, [reloadReading]));
   const wasRunning = useRef(running);
   const answered = readingPart.data != null;     // no answer just now: the reading has not ended
   useEffect(() => {
@@ -619,6 +615,7 @@ export default function ProjectPlanToolsScreen() {
     if (outcome.started) toast?.success?.(heading, outcome.text);
     else { toast?.error?.(heading, outcome.text); setRunMessage(`${heading}. ${outcome.text}`); setAnswerLost(!!outcome.lost); }
     reloadReading();
+    lookAtRun();
   };
   // The line about a start goes when it is no longer true: a reading runs or waits, or the drawings are sorted.
   const sorting = reading.known ? reading.busyReindex : null;      // null: not known just now
@@ -634,6 +631,14 @@ export default function ProjectPlanToolsScreen() {
     if (action === 'retry') { reloadAll(); return; }
     setConfirmRun(true);
   };
+
+  // While a run goes on it says what happens, and the box offers a button only when the run waits for a person (a file
+  // that did not come) or will not read the drawings by itself. A run that stopped before any reading says why.
+  const run = setRun.run;
+  const stoppedRun = !!run && run.state === 'stopped' && hero.kind === 'unread';
+  const byHand = !!run && (run.state === 'waiting' || !run.reads_after) && ['unread', 'failed', 'problem'].includes(hero.kind);
+  const showHero = hero.kind !== 'ready' && (!setRun.live || byHand);
+  const comingWhen = partWhen(run, 'results');
 
   const pageWidth = { maxWidth: 1180, alignSelf: 'center', width: '100%' };
 
@@ -751,8 +756,8 @@ export default function ProjectPlanToolsScreen() {
             ) : null}
 
             {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
-            {hero.kind === 'reading' ? <ReadingProgress status={readingPart.data} job={job} />
-              : hero.kind !== 'ready' ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
+            {setRun.live || stoppedRun ? <ReadingProgress run={setRun.run} job={job} /> : null}
+            {showHero ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
             {readingPart.loadState === 'ok' && officeText(reading.technical)
               ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
@@ -769,7 +774,7 @@ export default function ProjectPlanToolsScreen() {
             {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
 
             {/* a few questions a person can answer by looking at the drawing */}
-            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} again={looks} onShown={setAskingQuestions} /> : null}
+            {hero.kind === 'ready' && !(setRun.live && run.step === 'questions') ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} again={looks} onShown={setAskingQuestions} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>
@@ -799,7 +804,7 @@ export default function ProjectPlanToolsScreen() {
                 title="Quantities"
                 meaning="Download the Excel list of what to order."
                 card={cardQ}
-                note={dateNote(cardQ)}
+                note={dateNote(cardQ) || (cardQ.canOpen ? '' : comingWhen)}
                 busy={takeoff.busy}
                 busyText="Getting the Excel list..."
                 colors={colors}
@@ -831,7 +836,7 @@ export default function ProjectPlanToolsScreen() {
                 meaning="See the building floor by floor."
                 card={cardM}
                 detail={firstTime ? '' : cardM.detail}
-                note={dateNote(cardM)}
+                note={dateNote(cardM) || (cardM.canOpen ? '' : comingWhen)}
                 open={cardM.canOpen && modelPart.loadState === 'ok' ? openCard === '3d' : undefined}
                 openWord="Open the 3D building"
                 closeWord="Close the 3D building"
@@ -846,7 +851,7 @@ export default function ProjectPlanToolsScreen() {
                 meaning="Places where pipes run through a steel brace or wall."
                 card={cardP}
                 detail={firstTime ? '' : cardP.detail}
-                note={dateNote(cardP)}
+                note={dateNote(cardP) || (cardP.canOpen ? '' : comingWhen)}
                 open={cardP.canOpen && clashPart.loadState === 'ok' ? openCard === 'problems' : undefined}
                 openWord="See the list"
                 closeWord="Hide the list"
@@ -930,10 +935,6 @@ const styles = StyleSheet.create({
   heroAction: { gap: spacing.sm, alignItems: 'flex-start' },
   heroButtonDesktop: { minWidth: 320 },
   heroButtonPhone: { alignSelf: 'stretch' },
-  progressRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  barTrack: { flex: 1, height: 14, borderRadius: 7, overflow: 'hidden' },
-  barFill: { height: 14, borderRadius: 7 },
-  pct: { fontSize: 20, fontWeight: '800', minWidth: 52, textAlign: 'right' },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg, alignItems: 'flex-start', marginBottom: spacing.md },
   tileSlot: { flexGrow: 1, flexBasis: 300, minWidth: 260 },
   // One column on a phone: the width is the card's own, and its height is whatever it holds (a basis of 300 would be a height here).

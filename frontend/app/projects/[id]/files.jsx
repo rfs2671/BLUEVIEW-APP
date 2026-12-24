@@ -12,11 +12,16 @@ import {
   Image,
   Modal,
   Alert,
+  Switch,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { readSiteReadiness, readinessForFilesScreen } from '../../../src/utils/siteDeviceReadiness';
 import { uploadEach, errorDetail, batchSummary } from '../../../src/utils/multiUpload';
+import { createSending } from '../../../src/utils/setSending';
+import { justEnded } from '../../../src/utils/readingProgress';
+import useSetRun from '../../../src/hooks/useSetRun';
+import ReadingProgress from '../../../src/components/ReadingProgress';
 import SiteReadinessNotice from '../../../src/components/SiteReadinessNotice';
 import SiteVisibilityPanel from '../../../src/components/SiteVisibilityPanel';
 import { noteProjectOpened } from '../../../src/utils/adminPlanPrefetch';
@@ -59,7 +64,7 @@ import OfflineNotice from '../../../src/components/OfflineNotice';
 import { useToast } from '../../../src/components/Toast';
 import { useAuth, isCompanyAdmin } from '../../../src/context/AuthContext';
 import { dropboxAPI, projectsAPI, planToolsAPI } from '../../../src/utils/api';
-import { canUsePlanTools } from '../../../src/utils/planTools';
+import { canUsePlanTools, canRunPlanReading } from '../../../src/utils/planTools';
 import { filesById, anyReading } from '../../../src/utils/drawingFiles';
 import { DrawingFileState } from '../../../src/components/DrawingFiles';
 import { settleFetch } from '../../../src/utils/offlineState';
@@ -322,6 +327,14 @@ export default function ProjectFilesScreen() {
     return () => clearTimeout(t);
   }, [drawings]);
   const drawingOf = filesById(drawings);
+
+  // THE PROGRESS OF THE WHOLE SET, the same bar as on Takeoff & Model. And the choice beside Upload: read the drawings
+  // (lists, 3D building, problems, questions) by itself when every file is in. On by default only for a job that was
+  // never read; a job with results is read again only when a person says so.
+  const setRun = useSetRun(projectId, seesDrawings);
+  const [readChoice, setReadChoice] = useState(null);        // null = nobody touched the switch
+  const mayRead = canRunPlanReading(user);
+  const readAfter = mayRead && (readChoice ?? setRun.readBefore === false);
 
   const scopeKey = `plans:${projectId}`;
 
@@ -725,10 +738,26 @@ export default function ProjectFilesScreen() {
       }
       // A file that is stored but cannot be read is not "uploaded successfully".
       const unreadable = [];
-      const res = await uploadEach(files, async (file) => {
-        const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file);
-        if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
-      });
+      // The server is told what is coming, so the bar counts from here and nothing is read before all files are in.
+      const sending = createSending(seesDrawings ? files : [], (body) => planToolsAPI.setRunSending(projectId, body), { readAfter });
+      await sending.begin();
+      setRun.again();
+      const alive = setInterval(sending.alive, 20000);
+      let res;
+      try {
+        res = await uploadEach(files, async (file) => {
+          try {
+            const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file, (bytes) => sending.sent(file, bytes));
+            if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
+          } catch (error) {
+            await sending.failed(file);
+            throw error;
+          }
+        });
+      } finally {
+        clearInterval(alive);
+        setRun.again();
+      }
       if (files.length === 1) {
         if (res.failed.length) {
           const error = res.failed[0].error;
@@ -1086,6 +1115,30 @@ export default function ProjectFilesScreen() {
                   style={s.mb12}
                 />
               )}
+
+              {setRun.live || justEnded(setRun.run) ? (
+                <ReadingProgress run={setRun.run} job={project?.name} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
+              ) : null}
+              {mayRead && isAdmin ? (
+                <View style={s.readAfterRow}>
+                  <Switch
+                    value={readAfter}
+                    onValueChange={setReadChoice}
+                    disabled={uploading}
+                    trackColor={{ false: colors.glass.border, true: colors.switchOn }}
+                    thumbColor={colors.switchThumb}
+                    activeThumbColor={colors.switchThumb}
+                    accessibilityLabel="Read the drawings when all files are uploaded"
+                  />
+                  <View style={s.readAfterText}>
+                    <Text style={s.readAfterTitle}>Read the drawings when all files are uploaded</Text>
+                    <Text style={s.readAfterHint}>
+                      {readAfter ? 'The lists, the 3D building, the problems to check and the picture questions are made by themselves.'
+                        : 'Off: every sheet is kept and can be searched. You start the reading in Takeoff & Model.'}
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
 
               {/* File list or empty state — the "No Files" cards render ONLY
                   when the server actually answered with none. */}
@@ -2032,6 +2085,10 @@ function buildStyles(colors, isDark) {
     fontSize: 12,
     color: colors.text.muted,
   },
+  readAfterRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, marginBottom: spacing.md },
+  readAfterText: { flex: 1, minWidth: 0 },
+  readAfterTitle: { fontSize: 17, lineHeight: 23, fontWeight: '700', color: colors.text.primary },
+  readAfterHint: { fontSize: 16, lineHeight: 22, color: colors.text.secondary },
   searchRow: {
     marginBottom: spacing.md,
   },

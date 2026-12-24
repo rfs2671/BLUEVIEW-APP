@@ -49,7 +49,7 @@ ok(/403|company admin/.test(M.failWords({ response: { status: 403 } })) && /not 
 // ── wired ───────────────────────────────────────────────────────────────────
 const tools = read('app/projects/[id]/plan-tools.jsx');
 ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.match(/<PlanQuestionsBanner/g) || []).length === 1, 'Takeoff & Model mounts the banner once (one import, one use)');
-ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( again=\{looks\})?( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
+ok(/hero\.kind === 'ready' && !\(setRun\.live && run\.step === 'questions'\) \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( again=\{looks\})?( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, only for who may use plan tools, and not while the set\'s own progress bar tells about them (one bar)');
 const api = read('src/utils/api.js');
 ok(['spotQuestions', 'spotPrepare', 'spotCrop', 'spotAnswer'].every((n) => api.includes(`${n}: async`)), 'the four calls exist');
 ok(/spot-questions\/\$\{encodeURIComponent\(groupId\)\}\/\$\{encodeURIComponent\(spotId\)\}\/answer`, \{ answer \}/.test(api), 'an answer is sent as { answer }');

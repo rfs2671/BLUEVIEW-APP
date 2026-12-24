@@ -179,6 +179,7 @@ async def dispatch_notification(
     metadata: Optional[Dict[str, Any]] = None,
     expires_at: Optional[datetime] = None,
     deeplink_anchor: Optional[str] = None,
+    only=None,
 ) -> List[str]:
     """Dispatch an in-app notification to all eligible users for
     a project. Returns the list of inserted notification ids
@@ -215,6 +216,8 @@ async def dispatch_notification(
     recipients = await _resolve_eligible_recipients(
         db, company_id=company_id, project_id=project_id,
     )
+    if only is not None:        # a notice about a screen not everybody may open: only(user) -> bool
+        recipients = [u for u in recipients if only(u)]
 
     if not recipients:
         logger.info(

@@ -839,12 +839,10 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
     return { label, action: 'run', disabled: false, why: '' };
   };
   if (r.running) {
-    const left = r.etaLine ? ` ${r.etaLine.charAt(0).toUpperCase()}${r.etaLine.slice(1)}.` : '';
+    // How far it is and how long it takes is the run's to say (readingProgress.js): one bar, one time.
     return {
-      kind: 'reading', title: 'Reading the drawings now',
-      body: r.total > 0 ? `${r.done} of ${r.total} sheets read.${left}` : 'Getting started. This can take a few minutes to show progress.',
-      note: 'You can leave this screen and come back. The reading keeps going.',
-      fraction: r.fraction, button: null,
+      kind: 'reading', title: 'Reading the drawings now', body: 'Getting how far it is.',
+      note: 'You can leave this screen and come back. The reading keeps going.', button: null,
     };
   }
   if (r.queued) {

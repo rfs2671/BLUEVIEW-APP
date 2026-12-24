@@ -273,6 +273,8 @@ const ROUTES = [
   // A SET THAT CHANGED AFTER THE READING, with a file that could not be read and one that is not used: said on
   // Files, on Takeoff & Model and on the questions.
   '/projects/p1/files?pt=changed',
+  '/projects/p1/files?pt=reading',
+  '/projects/p1/files?pt=setdone',
   '/projects/p1/plan-tools?pt=changed',
   '/projects/p1/plan-questions?pt=changed',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
@@ -552,8 +554,27 @@ const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take up to an hour and a half', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
-  reading: ['Reading the drawings for Smoke Site', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
+  reading: ['Reading the drawings for Smoke Site', 'Reading the floor plans', '12 of 35 sheets done', 'About 50 minutes to 1 hour 10 left', 'Everything should be ready', '42%',
+    'Looking for clashes and sleeves', 'Ready. You can open it now.', 'so there is more to read', 'You can leave this screen. We will keep going'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
+};
+// THE ONE PROGRESS BAR (GET plan-set-run, backend lib/plan_set_run.py): as the server says it, on both screens. The times are
+// taken from now, as the server's are.
+const setRun = (state) => {
+  const now = Date.now();
+  const iso = (minutes) => new Date(now + minutes * 60000).toISOString();
+  const live = state === 'working';
+  const words = [['send', 'Sending the files'], ['open', 'Opening the drawings'], ['sheets', 'Reading every sheet'], ['plans', 'Reading the floor plans'],
+    ['agree', 'Checking that the drawings agree with each other'], ['pipes', 'Finding pipes that run through floors'], ['structure', 'Reading the structure'],
+    ['model', 'Building the 3D model'], ['clash', 'Looking for clashes and sleeves'], ['saving', 'Saving the results'], ['questions', 'Getting the picture questions ready']];
+  return { read_before: !live, run: {
+    run_id: 'r1', state, bar: live ? 0.4231 : 1, step: 'plans', words: live ? 'Reading the floor plans' : 'Your drawings are ready', detail: live ? '12 of 35 sheets done' : 'The lists, the 3D building, the problems to check and the picture questions are ready.',
+    server_time: iso(0), computed_at: iso(0), opened_at: iso(-60), ended_at: live ? null : iso(-5), ready_from: live ? iso(51) : null, ready_to: live ? iso(69) : null, rough: false, asleep: false, asleep_words: '',
+    reads_after: true, missing: [], notes: [{ words: '1 more drawing file was added, so there is more to read.', at: iso(-20) }],
+    steps: words.map(([key, w], i) => ({ key, words: w, state: !live || i < 3 ? 'done' : i === 3 ? 'now' : 'next' })),
+    parts: [{ key: 'sheets', words: 'Every sheet, to look at and search', ready: true, ready_from: null, ready_to: null },
+      { key: 'results', words: 'The lists, the 3D building and the problems to check', ready: !live, ready_from: live ? iso(40) : null, ready_to: live ? iso(55) : null },
+      { key: 'questions', words: 'The picture questions', ready: !live, ready_from: live ? iso(51) : null, ready_to: live ? iso(69) : null }] } };
 };
 // The drawing files of the changed set (GET drawing-files-status), and the folder listing the Files screen shows.
 const CHANGED_SENTENCE = 'The drawings changed on Dec 22, after these numbers were read.';
@@ -573,6 +594,8 @@ const DRAWING_FILES = {
 const DRAWING_LIST = DRAWING_FILES.files.map((f, i) => ({ listed_twice: i === 0, gone_from_dropbox: i === 3, id: f.file_id, name: f.name, path: `/Job/${f.name}`, type: 'file', size: 1048576, modified: '2026-12-20T12:00:00Z', r2_url: 'x', cache_version: 1, source: 'direct_upload' }));
 const CHANGED_MUST_SHOW = {
   '/projects/p1/files?pt=changed': ['Read, 42 pages', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
+  '/projects/p1/files?pt=reading': ['Reading the drawings for Smoke Site', '42%', 'About 50 minutes to 1 hour 10 left', 'Read the drawings when all files are uploaded', 'Open Takeoff & Model'],
+  '/projects/p1/files?pt=setdone': ['The drawings for Smoke Site are ready', 'Open Takeoff & Model'],
   '/projects/p1/plan-tools?pt=changed': [CHANGED_SENTENCE, 'Update from drawings', '1 file could not be read. It is not in these numbers.', 'Could not be read: it is locked with a password', 'Read, 42 pages', '"Building B.pdf" is not used', 'Drawings read on Dec 3', '2 pages of Building B.pdf could not be read. They are not in these numbers.'],
   '/projects/p1/plan-questions?pt=changed': [CHANGED_SENTENCE, 'Go to Update from drawings'],
 };
@@ -1060,6 +1083,7 @@ function apiHandler(req, res) {
   }
   else if (/\/drawing-files-status(\?|$)/.test(url)) body = current.pt === 'changed' ? DRAWING_FILES : { files: [], failed_count: 0, drawings_changed: null };
   else if (current.pt === 'changed' && /\/dropbox-files(\?|$)/.test(url)) body = DRAWING_LIST;
+  else if (/\/plan-set-run(\?|$)/.test(url)) body = current.pt === 'reading' ? setRun('working') : current.pt === 'setdone' ? setRun('done') : { run: null, read_before: current.pt !== 'unread' };
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
     body = { unread: PLAN_TOOLS.reading_unread, reading: PLAN_TOOLS.reading_running, failed: PLAN_TOOLS.reading_failed }[current.pt] || PLAN_TOOLS.reading;
   }

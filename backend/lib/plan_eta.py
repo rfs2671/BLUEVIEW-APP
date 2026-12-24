@@ -1,100 +1,103 @@
-"""How long a reading of the drawings has left - from measurement (2026-12-17).
+"""How long a set of drawings has left, from the tap on Upload to the last result.
 
-Roy: "loading bar with genuine estimate time ... so users wont wait for hours".
+ONE ESTIMATE FOR THE WHOLE WAY. Uploading, opening the files, reading the pages,
+reading the plans, the clash and the picture questions are one run (lib.plan_set_run),
+and this module says how long is left of it. It replaces the estimate that covered
+only the reading of the plans (2026-12-17). Pure: no database, no clock of its own.
 
-THE PASS TIMES ITSELF. lib.plan_pass_progress records, per stage, the seconds
-it took (door, floors, openings, takeoff, areas, ..., set_health, stacks,
-structure, model3d, writing). The run document keeps them (stage_seconds) with
-the number of units each stage worked on (stage_units: sheets for a sheet
-stage, pages of the right discipline for the others). This module turns those
-into "about 20 to 30 minutes left". NOTHING HERE IS A CURVE: every number is a
-measured time of a finished stage, scaled by how many units it worked on.
+NOTHING HERE IS A TIMER. Every number is a count of real work still to do times a
+measured time for one piece of it:
 
-WHERE A STAGE'S EXPECTED TIME COMES FROM, best first:
-  this project   its own earlier finished runs (newest five), each scaled by
-                 this run's units / that run's units. One run: a band of
-                 x0.8 .. x1.35; several: their min..max, widened 10 %.
-  other projects the seconds-per-unit of every other project's finished run
-                 (and of BASELINE, the measured runs this module ships with,
-                 for the first run anywhere), times this project's units.
-                 One source: x0.6 .. x1.8 (nothing says how far one run
-                 strays); several: their min..max, widened 15 % / 20 %.
-  nothing        the stage adds 0 and the answer says it is partial.
-A SHEET STAGE that has finished a sheet uses its own measured mean instead
-(left x mean, x0.8 .. x1.3 until three sheets are in, then x0.9 .. x1.15).
+  sending   bytes left / the speed of this upload
+  opening   megabytes of page content x seconds a megabyte (our own processor)
+  pages     expected calls to the reading service x seconds a call, three pages at once
+  plans     each step of the reading x its own unit (sheets, megabytes, pages of a trade)
+  questions pages to look at x seconds a page
 
-INSIDE A LONG STAGE: when the stage reports sub-progress (tags read out of
-total) its remaining time is the rate so far (measured from when the loop
-began) x what is left, plus TAIL_SHARE of the stage's expected high for the
-work after the loop.
+OUR SPEED AND THE SERVICE'S SPEED ARE KEPT APART. Between two live sets the service
+differed more than two times while our own time could be told from the drawings.
+"Seconds a page" mixes the two and misleads.
 
-PACE: if the stages finished so far took LONGER than expected, the high end of
-the stages not yet started stretches toward that pace (high x r, r = actual /
-expected of the finished stages). A quick start never lowers the low end and
-the middle never moves with it: a faster run is not promised to stay fast, and
-an underestimate is the failure this exists to prevent.
+WHERE A PACE COMES FROM: the runs before (this project's, else other projects', else
+the measured figures in BASELINE) are the starting belief with a spread; what this run
+has finished pulls it over, piece by piece. A pace seen in this run also moves the
+steps still to come that depend on the same thing (our processor).
 
-OVERRUN: a stage past its own expected UPPER bound, and at least OVERRUN_MIN_S into the step, is "taking longer than usual" (one sheet: twice a sheet's upper bound) and
-nothing predicts it: its remaining is 25 % .. 100 % of the time it has
-already taken (a stage twice as long as usual is rarely done one minute
-later). The total never shows zero or less while the pass is running: it is
-floored at MIN_REMAINING_S.
-
-THE BAR (fraction) is time done / (time done + the middle of the time left),
-never 1.0 before the pass ends; None when nothing can be estimated.
+THE RANGE is made from the spread that is left: wide while little is known, narrower as
+work is finished, never narrower than MIN_SPREAD. A step past its usual time is not
+counted down: what is left of it is the average rest of a step that has lasted this long.
 """
 from __future__ import annotations
 
+import math
 import statistics
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
-#: A stage that cannot be put on a sheet count, and what it works on.
+# ── the steps of the reading ────────────────────────────────────────────────
+
+#: A stage that is not counted in sheets, and what it works on. "mb" is megabytes of page
+#: content, "sp" the structure and plumbing pages together.
 STAGE_UNIT = {
     "door": "tracks", "set_questions": "tracks",
     "seeding": "a", "areas": "a", "walls": "a", "stairs": "a", "voids": "a",
-    "set_health": "all", "stacks": "p", "plumbing": "p", "structure": "s", "model3d": "a", "writing": "all",
+    "set_health": "mb", "stacks": "p", "plumbing": "p", "structure": "s", "model3d": "a",
+    "clash": "sp", "writing": "all",
 }
 SHEET_STAGES = ("sheet_scope", "floors", "openings", "takeoff", "plan_only")
 #: Stages that run once per drawing track (the filed set, the owner's set).
 PER_TRACK = ("door", "seeding", "areas", "walls", "stairs", "voids", "set_questions")
 #: Stages that run once, after every track, in the server.
-SERVER = ("set_health", "stacks", "plumbing", "structure", "model3d", "writing")
+SERVER = ("set_health", "stacks", "plumbing", "structure", "model3d", "clash", "writing")
 ALL_STAGES = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only", "seeding", "areas",
               "walls", "stairs", "voids", "set_questions") + SERVER
 
-HISTORY_ONE = (0.8, 1.35)
-HISTORY_MANY = (0.9, 1.1)          # applied around min / max
-OTHER_ONE = (0.6, 2.5)             # widened 2026-12-17: 588 (about 100 min on older code) must be inside a first-run range
-OTHER_MANY = (0.85, 1.2)
-SHEET_FEW = (0.8, 1.3)
-SHEET_MANY = (0.9, 1.15)
-SUB_BAND = (0.85, 1.25)
-OVERRUN_BAND = (0.25, 1.0)
-OVERRUN_AT = 1.0                   # a stage past its own UPPER bound (and past OVERRUN_MIN_S) is "taking longer than usual"
-OVERRUN_MIN_S = 90.0               # and never before this long in the step: a claim of "slow" at two minutes would read as broken
-SHEET_OVERRUN_AT = 2.0             # one sheet: past twice the upper bound of a sheet (one early sheet is a thin sample)
-MIN_REMAINING_S = 30.0
-TAIL_SHARE = 0.1                   # of a stage's expected high: what follows its counted loop
-MIN_SUB_S = 20.0                   # sub-progress older than this is trusted for a rate
 KEEP_RUNS = 5
 
-#: The measured run the first run anywhere is estimated from: PRODUCTION, Baily (3846 Bailey: 110
-#: current pages, of them 20 A, 12 M, 16 P, 27 S), 2026-12-17 22:16-22:40 UTC, 1466 s in all, after
-#: #1100's stacks speed-up (the stage lines of that run's log). The 221 s the log does not name (the
-#: start-up before `door` and the sheet steps between the named stages) are the sheet work: they are
-#: put on `floors` (5 sheets), so a set of any size is scaled by its own sheet count. Older runs
-#: (stacks 2080 s before #1100) are not used: they are obsolete for stacks. Replaced, stage by
-#: stage, by the stored runs as they accumulate.
-BASELINE: List[Dict[str, Any]] = [{
-    "builtin": True,
-    "source": "Baily production pass 2026-12-17 22:16-22:40 UTC (1466 s)",
-    "stage_seconds": {"door": 3.0, "seeding": 0.0, "areas": 35.0, "walls": 30.0, "stairs": 46.0,
-                      "voids": 125.0, "set_health": 657.0, "stacks": 240.0, "structure": 0.0,
-                      "model3d": 107.0, "writing": 2.0, "floors": 221.0},
-    "stage_units": {"door": 1, "seeding": 20, "areas": 20, "walls": 20, "stairs": 20, "voids": 20,
-                    "set_health": 110, "stacks": 16, "structure": 27, "model3d": 20, "writing": 110,
-                    "floors": 5},
-}]
+#: Seconds for one unit and how far one run strays from it (spread of the logarithm), for the first
+#: run anywhere. Measured live on a set of 110 pages (20 A, 12 M, 16 P, 27 S; 286 MB of page content),
+#: 2026-12-17, 1466 s in all; the 221 s that log did not name are shared over the sheet steps in the
+#: proportions of a later run. set_health is the figure with worker processes (2026-12-20); clash is
+#: the 5 to 8 minutes measured live. Plumbing and structure had no live time and carry a wide spread.
+#: Stored runs replace all of it.
+BASELINE: Dict[str, Tuple[float, float]] = {
+    "door": (3.0, 0.5), "set_questions": (1.0, 0.8),
+    "sheet_scope": (12.0, 0.5), "floors": (19.0, 0.45), "openings": (6.4, 0.5), "takeoff": (8.0, 0.5),
+    "plan_only": (6.0, 0.6),
+    "seeding": (0.05, 0.8), "areas": (1.75, 0.45), "walls": (1.5, 0.45), "stairs": (2.3, 0.45),
+    "voids": (6.25, 0.45),
+    "set_health": (0.75, 0.45), "stacks": (15.0, 0.45), "plumbing": (3.0, 0.7), "structure": (2.5, 0.7),
+    "model3d": (5.35, 0.45), "clash": (9.0, 0.45), "writing": (0.03, 0.6),
+}
+#: of the architectural pages, how many each sheet step works on, until the reading has planned them
+SHEET_GUESS = {"sheet_scope": 0.1, "floors": 0.25, "openings": 0.25, "takeoff": 0.25, "plan_only": 0.05}
+
+#: seconds of our processor to open one megabyte of page content, and one page whatever its weight
+OPEN_S_PER_MB, OPEN_S_PER_PAGE, OPEN_SPREAD = 2.4, 0.3, 0.40
+#: drawing the picture of a page and its smaller copy
+DRAW_S, DRAW_SPREAD = 2.0, 0.4
+#: one call to the reading service with the storing around it. Two live sets: about 30 and about 80 s.
+CALL_S, CALL_SPREAD = 45.0, 0.50
+#: a page that makes no call still has its picture stored and its words written: this part of a call
+PAGE_BASE = 0.3
+#: one page's own scatter around the pace, and how far the service drifts within a run
+PAGE_SCATTER, CALL_DRIFT, OPEN_SCATTER, OPEN_DRIFT = 0.55, 0.15, 0.35, 0.08
+#: at the end of a file the last page of the three keeps the next file waiting: part of one page
+LAST_PAGE = 0.2
+#: calls a page makes when nothing is known of it but its file
+CALLS_GUESS = 1.6
+#: a page looked at again for the picture questions (our processor), and how many of a set's pages that is
+#: before the reading says which
+QUESTION_S, QUESTION_SPREAD, QUESTION_SHARE = 30.0, 0.4, 0.04
+#: the upload's speed before the first bytes are timed (bytes a second)
+UPLOAD_BPS, UPLOAD_SPREAD = 2.5e6, 0.8
+
+PAGES_AT_ONCE = 3
+#: how much of the likely ends the range covers, in standard deviations, and its least half width
+RANGE_Z = 1.65
+MIN_SPREAD = 0.06
+MIN_REMAINING_S = 30.0
+#: a step this many deviations past its usual time, and at least this long, is "taking longer than usual"
+OVERRUN_Z, OVERRUN_MIN_S = 1.6, 90.0
 
 
 def units_from_pages(by_track: Sequence[Tuple[str, Sequence[dict]]]) -> Dict[str, int]:
@@ -112,219 +115,458 @@ def units_from_pages(by_track: Sequence[Tuple[str, Sequence[dict]]]) -> Dict[str
     return out
 
 
-def stage_units(planned: Dict[str, int], units: Dict[str, int]) -> Dict[str, int]:
+def unit_count(stage: str, units: Dict[str, Any]) -> float:
+    u = STAGE_UNIT[stage]
+    units = units or {}
+    if u == "sp":
+        return float(units.get("s") or 0) + float(units.get("p") or 0)
+    if u == "mb":
+        return float(units.get("mb") or 0) or float(units.get("all") or 0) * MB_A_PAGE
+    return float(units.get(u) or 0)
+
+
+#: content of a page when nobody weighed it (the four measured sets: 1.0 to 2.6 MB a page)
+MB_A_PAGE = 1.4
+
+
+def stage_units(planned: Dict[str, int], units: Dict[str, int]) -> Dict[str, float]:
     """{stage: how many units it works on in THIS run}."""
-    out = {s: int(planned.get(s, 0)) for s in SHEET_STAGES}
+    out: Dict[str, float] = {s: int((planned or {}).get(s, 0)) for s in SHEET_STAGES}
     for s, u in STAGE_UNIT.items():
-        out[s] = int((units or {}).get(u, 0))
+        n = unit_count(s, units)
+        out[s] = round(n, 1) if u == "mb" else int(n)
     return out
 
 
-def _band(vals: List[float], one: Tuple[float, float], many: Tuple[float, float]) -> Tuple[float, float, float]:
-    mid = statistics.median(vals)
-    if len(vals) == 1:
-        return vals[0] * one[0], mid, vals[0] * one[1]
-    return min(vals) * many[0], mid, max(vals) * many[1]
+# ── small arithmetic ────────────────────────────────────────────────────────
+
+class Rest(NamedTuple):
+    """Seconds left of something: the mean, and the variance around it."""
+    mean: float
+    var: float
 
 
-def expected(stage: str, units_now: int, own: Sequence[dict], others: Sequence[dict]):
-    """(low, mid, high, source) seconds for the WHOLE stage in this run, or None."""
-    vals = []
-    for r in own[:KEEP_RUNS]:
-        sec = (r.get("stage_seconds") or {}).get(stage)
-        if sec is None:
+def _phi(x: float) -> float:
+    return 0.5 * math.erfc(-x / math.sqrt(2.0))
+
+
+def rest_of(mean: float, spread: float, spent: float) -> Rest:
+    """What is left of a step expected to take `mean` seconds (spread of its logarithm `spread`) that
+    has already taken `spent`: the average rest of such steps that lasted at least this long. It never
+    reaches zero while the step runs, and grows once a step is past its usual time."""
+    if mean <= 0:
+        return Rest(max(MIN_REMAINING_S / 6, spent * 0.5), (spent * 0.5) ** 2)
+    s = max(spread, 0.05)
+    if spent <= 0:
+        return Rest(mean, mean * mean * (math.exp(s * s) - 1))
+    # a step far past its usual time is not the step the spread was measured on: the further past, the less
+    # that spread is believed, so that what is left is never said to be moments
+    s = max(s, (math.log(spent) - math.log(mean)) / 2.5)
+    mu = math.log(mean) - s * s / 2
+    z = (math.log(spent) - mu) / s
+    if z > 4:
+        m = spent * s / z
+        return Rest(m, m * m)
+    tail = _phi(-z)
+    m1 = mean * _phi(s - z) / tail
+    m2 = mean * mean * math.exp(s * s) * _phi(2 * s - z) / tail
+    return Rest(max(m1 - spent, 1.0), max(m2 - m1 * m1, 1.0))
+
+
+def steps_past(mean: float, spread: float, spent: float) -> float:
+    if mean <= 0 or spent <= 0:
+        return 0.0
+    return (math.log(spent) - math.log(mean)) / max(spread, 0.05)
+
+
+def pull(prior: float, prior_spread: float, seen: float, seen_spread: float) -> Tuple[float, float]:
+    """The belief after something was seen, both given as a value and the spread of its logarithm."""
+    if seen <= 0:
+        return prior, prior_spread
+    a, b = 1 / max(prior_spread, 1e-3) ** 2, 1 / max(seen_spread, 1e-3) ** 2
+    return math.exp((a * math.log(prior) + b * math.log(seen)) / (a + b)), math.sqrt(1 / (a + b))
+
+
+def _from_history(values: Sequence[float], scatter: float) -> Optional[Tuple[float, float]]:
+    vals = [float(v) for v in values if v and v > 0]
+    if not vals:
+        return None
+    logs = [math.log(v) for v in vals]
+    own = statistics.pstdev(logs) if len(logs) > 1 else 0.0
+    return math.exp(statistics.median(logs)), math.sqrt(scatter ** 2 * (1 + 1 / len(logs)) + own ** 2)
+
+
+# ── what one step of the reading is expected to take ────────────────────────
+
+OWN_SCATTER, OTHER_SCATTER = 0.12, 0.28
+
+
+def _rate(run: dict, stage: str) -> Optional[float]:
+    """Seconds a unit of a stored run, or None when it has none (or counted another unit: until
+    2026-12-24 set_health was stored by the page, so its megabytes are worked out)."""
+    sec = (run.get("stage_seconds") or {}).get(stage)
+    n = (run.get("stage_units") or {}).get(stage)
+    if sec is None or not n or n <= 0:
+        return None
+    if STAGE_UNIT.get(stage) == "mb" and not run.get("weighed"):
+        n = n * MB_A_PAGE
+    return float(sec) / float(n)
+
+
+def expected(stage: str, n: float, own: Sequence[dict], others: Sequence[dict]) -> Tuple[float, float, str]:
+    """(mean seconds, spread, basis) of the whole stage in this run, before anything was seen of it."""
+    if n <= 0:
+        return 0.0, 0.3, "none"
+    ran_here = [r for r in own[-KEEP_RUNS:] if r.get("stage_seconds")]
+    got = _from_history([r for r in (_rate(r, stage) for r in ran_here) if r is not None], OWN_SCATTER)
+    if got:
+        return got[0] * n, got[1], "this_project"
+    got = _from_history([r for r in (_rate(r, stage) for r in others) if r is not None], OTHER_SCATTER)
+    if got:
+        return got[0] * n, got[1], "other_projects"
+    rate, spread = BASELINE[stage]
+    return rate * n, spread, "built_in"
+
+
+# ── one piece of the way ────────────────────────────────────────────────────
+
+class Piece(NamedTuple):
+    """One kind of work: how much of it is done, and what is left of it on the clock."""
+    key: str
+    done: float
+    total: float
+    unit_s: float          # clock seconds of one unit, as believed now
+    rest: Rest
+    slow: bool = False     # past its usual time
+
+
+class Pace(NamedTuple):
+    value: float
+    spread: float
+    prior: float           # what it was believed to be before this run
+
+
+def call_pace(facts: dict) -> Pace:
+    """Seconds a call of the reading service. The last twenty pages count most: the service drifts."""
+    prior = _from_history((facts.get("paces") or {}).get("call_s") or [], 0.38) or (CALL_S, CALL_SPREAD)
+    seen = [p for f in facts.get("files") or [] for p in f.get("timed") or [] if p.get("wait_s")]
+    seen.sort(key=lambda p: p.get("at") or 0)
+    if not seen:
+        return Pace(prior[0], prior[1], prior[0])
+    w = [0.93 ** (len(seen) - 1 - i) for i in range(len(seen))]
+    units = sum(k * (p.get("calls") or 0) + k * PAGE_BASE for k, p in zip(w, seen))
+    value = sum(k * p["wait_s"] for k, p in zip(w, seen)) / max(units, 1e-6)
+    n = sum(w) ** 2 / sum(k * k for k in w)
+    got = pull(prior[0], prior[1], value, math.sqrt(PAGE_SCATTER ** 2 / n + CALL_DRIFT ** 2))
+    return Pace(got[0], got[1], prior[0])
+
+
+def open_pace(facts: dict) -> Pace:
+    """Processor seconds a unit of opening (a megabyte, plus a small part for the page itself)."""
+    prior = _from_history((facts.get("paces") or {}).get("open_s") or [], 0.25) or (OPEN_S_PER_MB, OPEN_SPREAD)
+    work = spent = n = 0.0
+    for f in facts.get("files") or []:
+        work += f.get("opened_work") or 0.0
+        spent += f.get("open_cpu_s") or 0.0
+        n += f.get("opened_pages") or 0
+    if work <= 0 or spent <= 0:
+        return Pace(prior[0], prior[1], prior[0])
+    got = pull(prior[0], prior[1], spent / work, math.sqrt(OPEN_SCATTER ** 2 / max(n, 1) + OPEN_DRIFT ** 2))
+    return Pace(got[0], got[1], prior[0])
+
+
+def open_work(mb: float) -> float:
+    """A page's share of opening, in megabytes: its content and the fixed part."""
+    return max(float(mb or 0), 0.0) + OPEN_S_PER_PAGE / OPEN_S_PER_MB
+
+
+def guess_file(size_mb: float) -> List[dict]:
+    """The pages of a file nobody has looked into yet, from its size alone."""
+    n = max(1, int(round(8 * max(size_mb, 0.2) ** 0.4)))
+    mb = max(0.2, min(size_mb * 1.8, n * 4.0)) / n
+    return [{"mb": mb, "calls": CALLS_GUESS} for _ in range(n)]
+
+
+def _pages_clock(units: Sequence[float], going: Sequence[Tuple[float, float]], call_s: float, draw_s: float,
+                 at_once: int) -> float:
+    """Clock seconds to read pages of `units` calls: `at_once` side by side, each drawn first, one drawn
+    at a time. `going`: (units, seconds spent) of the pages under way."""
+    slots = [0.0] * max(1, at_once)
+    for i, (u, spent) in enumerate(list(going)[:len(slots)]):
+        want = u * call_s + draw_s
+        slots[i] = max(want - spent, 0.3 * want)
+    drawing = 0.0
+    for u in units:
+        i = min(range(len(slots)), key=slots.__getitem__)
+        begin = max(slots[i], drawing)
+        drawing = begin + draw_s
+        slots[i] = drawing + u * call_s
+    end = max(slots)
+    todo = list(units) + [u for u, _ in going]
+    if len(todo) > 1:
+        end += LAST_PAGE * call_s * sum(todo) / len(todo)
+    return end
+
+
+def _index_chain(facts: dict, call_s: float, open_s: float, draw_s: float, bps: float) -> Dict[str, float]:
+    """Walk the files in the order they are read: {'end', 'open', 'pages', 'sending'} seconds from now."""
+    at = float(facts.get("ahead_calls") or 0) * call_s / PAGES_AT_ONCE + float(facts.get("ahead_mb") or 0) * open_s
+    ahead = at
+    workers = max(1.0, float(facts.get("workers") or 1))
+    side = max(1, int(facts.get("pages_at_once") or PAGES_AT_ONCE))
+    arrives = opened = paged = 0.0
+    for f in facts.get("files") or []:
+        left_b = float(f.get("bytes_left") or 0)
+        if left_b > 0:
+            arrives += left_b / max(bps, 1.0)
+        if f.get("over"):
             continue
-        prev = (r.get("stage_units") or {}).get(stage) or 0
-        vals.append(float(sec) * units_now / prev if prev > 0 and units_now > 0 else
-                    (float(sec) if units_now > 0 or prev <= 0 else 0.0))
-    if vals:
-        lo, mid, hi = _band(vals, HISTORY_ONE, HISTORY_MANY)
-        return lo, mid, hi, "this_project"
-    rates, builtin_only = [], True
-    for r in others:
-        sec = (r.get("stage_seconds") or {}).get(stage)
-        prev = (r.get("stage_units") or {}).get(stage) or 0
-        if sec is None or prev <= 0:
+        if left_b > 0:
+            at = max(at, arrives + 5.0)
+        works = [open_work(p.get("mb")) for p in f.get("to_open") or []]
+        o = max(sum(works) / workers, max(works, default=0.0)) * open_s
+        units = [float(p.get("calls") or 0) + PAGE_BASE for p in f.get("to_read") or []]
+        going = [(float(p.get("calls") or 0) + PAGE_BASE, float(p.get("spent_s") or 0)) for p in f.get("going") or []]
+        r = _pages_clock(units, going, call_s, draw_s, side) if units or going else 0.0
+        at += o + r
+        opened += o
+        paged += r
+    return {"end": max(at, arrives), "open": opened, "pages": paged, "sending": arrives, "ahead": ahead}
+
+
+def index_pieces(facts: dict) -> Tuple[Rest, List[Piece], Dict[str, Any]]:
+    """(what is left until every page is read, the pieces of it, the paces)."""
+    calls, opens = call_pace(facts), open_pace(facts)
+    up = facts.get("upload") or {}
+    sent, took = float(up.get("sent") or 0), float(up.get("seconds") or 0)
+    bps, up_spread = UPLOAD_BPS, UPLOAD_SPREAD
+    if sent > 0 and took >= 2:
+        bps, up_spread = pull(bps, up_spread, sent / took, 0.25 + 0.5 / math.sqrt(1 + took))
+    draws = _from_history((facts.get("paces") or {}).get("draw_s") or [], 0.2) or (DRAW_S, DRAW_SPREAD)
+    seen = [p["draw_s"] for f in facts.get("files") or [] for p in f.get("timed") or [] if p.get("draw_s")]
+    if seen:
+        draws = pull(draws[0], draws[1], statistics.mean(seen), 0.5 / math.sqrt(len(seen)) + 0.05)
+    base = _index_chain(facts, calls.value, opens.value, draws[0], bps)
+
+    def moved(**k) -> float:
+        a = dict(call_s=calls.value, open_s=opens.value, draw_s=draws[0], bps=bps)
+        a.update(k)
+        return _index_chain(facts, **a)["end"] - base["end"]
+    var = moved(call_s=calls.value * math.exp(calls.spread)) ** 2
+    var += moved(open_s=opens.value * math.exp(opens.spread)) ** 2
+    var += moved(draw_s=draws[0] * math.exp(draws[1])) ** 2
+    var += moved(bps=bps * math.exp(-up_spread)) ** 2
+    var += (base["ahead"] * 0.4) ** 2
+    side = max(1, int(facts.get("pages_at_once") or PAGES_AT_ONCE))
+    guessed = 0.0
+    read_u = left_u = open_done = open_left = bytes_all = bytes_sent = 0.0
+    for f in facts.get("files") or []:
+        bytes_all += float(f.get("bytes") or 0)
+        bytes_sent += float(f.get("bytes") or 0) - float(f.get("bytes_left") or 0)
+        us = [float(p.get("calls") or 0) + PAGE_BASE for p in list(f.get("to_read") or []) + list(f.get("going") or [])]
+        left_u += sum(us)
+        var += sum((u * calls.value * PAGE_SCATTER / side) ** 2 for u in us)
+        works = [open_work(p.get("mb")) for p in f.get("to_open") or []]
+        open_left += sum(works)
+        open_done += float(f.get("opened_work") or 0)
+        read_u += float(f.get("read_units") or 0)
+        if f.get("guessed") and us:
+            guessed += (0.5 * (sum(us) * calls.value / side + sum(works) * opens.value)) ** 2
+        elif works and us:                       # the calls of a page are known once the file is open
+            guessed += (0.15 * sum(us) * calls.value / side) ** 2
+    var += guessed
+    pieces = []
+    if bytes_all > 0:
+        pieces.append(Piece("upload", bytes_sent, bytes_all, 1.0 / bps, Rest(base["sending"], 0.0)))
+    per_u = base["pages"] / left_u if left_u > 0 else calls.value / side
+    per_o = base["open"] / open_left if open_left > 0 else opens.value / max(1.0, float(facts.get("workers") or 1))
+    pieces.append(Piece("open", open_done, open_done + open_left, per_o, Rest(base["open"], 0.0)))
+    pieces.append(Piece("pages", read_u, read_u + left_u, per_u, Rest(base["pages"], 0.0)))
+    return Rest(base["end"], var), pieces, {"call": calls, "open": opens, "ahead_s": base["ahead"]}
+
+
+# ── the reading of the plans, the clash included ────────────────────────────
+
+def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[Rest, List[Piece], str, float]:
+    """(what is left, the steps, the basis, how fast our processor runs against what was expected).
+
+    `facts['reading']`: {state: none|queued|running|done, pass: lib.plan_pass_progress's estimate
+    state, units}. `cpu`: the pace of our processor seen while opening the files."""
+    rd = facts.get("reading") or {}
+    if rd.get("state") in ("done", "off"):
+        return Rest(0.0, 0.0), [], "none", cpu[0]
+    st = rd.get("pass") or {}
+    units = st.get("units") or rd.get("units") or {}
+    known = bool(st.get("planned"))
+    own = (facts.get("paces") or {}).get("own_runs") or []
+    others = (facts.get("paces") or {}).get("other_runs") or []
+    planned = st.get("planned") or {s: max(1, round(units.get("a", 0) * g)) if units.get("a") else 0
+                                    for s, g in SHEET_GUESS.items()}
+    done, spent, occ = st.get("done") or {}, st.get("stage_seconds") or {}, st.get("occurrences") or {}
+    tracks = max(1, int(st.get("tracks_total") or units.get("tracks") or 1))
+    cur, cur_s = st.get("stage"), float(st.get("stage_elapsed_s") or 0.0)
+    sub = st.get("sub") or {}
+    past = ALL_STAGES.index(cur) if cur in ALL_STAGES else -1
+    rows = []
+    for s in ALL_STAGES:
+        n = float(planned.get(s, 0)) if s in SHEET_STAGES else unit_count(s, units)
+        mean, spread, basis = expected(s, n, own, others)
+        if s not in SHEET_STAGES and n <= 0 and s != cur:
             continue
-        rates.append(float(sec) / prev)
-        builtin_only = builtin_only and bool(r.get("builtin"))
-    if rates:
-        lo, mid, hi = _band([x * units_now for x in rates], OTHER_ONE, OTHER_MANY)
-        return lo, mid, hi, ("built_in" if builtin_only else "other_projects")
-    return None
-
-
-def _round(x: float) -> int:
-    return int(round(x))
-
-
-def estimate(state: Dict[str, Any], own_runs: Sequence[dict] = (), other_runs: Sequence[dict] = ()) -> Dict[str, Any]:
-    """The time left of a running pass, from its measured state.
-
-    state (PassProgress.estimate_state): running, elapsed_s, stage, stage_kind
-    ('sheet'|'stage'|None), stage_elapsed_s, planned {sheet stage: n}, done
-    {sheet stage: n}, stage_seconds {stage: finished seconds}, occurrences
-    {non-sheet stage: finished n}, tracks_total, units {a,m,p,s,all,tracks},
-    sub {stage, done, total, elapsed_s} | None.
-
-    Returns {low_s, high_s, basis, fraction, overrun, overrun_stage, partial}.
-    low_s / high_s are None only when nothing can be said (basis 'none')."""
-    own = list(own_runs)
-    others = list(other_runs) + list(BASELINE)
-    planned = state.get("planned") or {}
-    done = state.get("done") or {}
-    spent = state.get("stage_seconds") or {}
-    occ = state.get("occurrences") or {}
-    tracks_total = max(1, int(state.get("tracks_total") or 1))
-    cur, kind = state.get("stage"), state.get("stage_kind")
-    cur_s = float(state.get("stage_elapsed_s") or 0.0)
-    sub = state.get("sub") or None
-    units_now = stage_units(planned, state.get("units") or {})
-
-    lo = mid = hi = 0.0
-    sources: List[str] = []
-    partial = False
-    overrun_stage: Optional[str] = None
-    # the pace of what has already finished, against what was expected of it
-    exp_done = act_done = 0.0
-    for s in ALL_STAGES:
-        e = expected(s, units_now.get(s, 0), own, others)
-        if e is not None and spent.get(s):
-            frac_done = (done.get(s, 0) / planned[s]) if s in SHEET_STAGES and planned.get(s) else (
-                min(1.0, occ.get(s, 0) / tracks_total) if s in PER_TRACK else (1.0 if occ.get(s) else 0.0))
-            if frac_done >= 1.0:
-                exp_done += e[1]
-                act_done += float(spent[s])
-    pace = (act_done / exp_done) if exp_done >= 30.0 else 1.0
-    pace_lo, pace_hi = 1.0, max(1.0, pace)      # only a SLOWER pace stretches the band: a quick start is not promised to last
-
-    for s in ALL_STAGES:
-        e = expected(s, units_now.get(s, 0), own, others)
-        in_stage = (s == cur)
-        # ── what fraction of the stage's whole is still to do ───────────────
         if s in SHEET_STAGES:
-            n = int(planned.get(s, 0))
-            if n <= 0:
-                continue
-            d = int(done.get(s, 0))
-            left = n - d
-            if left <= 0:
-                continue
-            if d >= 1 and spent.get(s):
-                m = float(spent[s]) / d
-                band = SHEET_MANY if d >= 3 else SHEET_FEW
-                per = (m * band[0], m, m * band[1])
-                src = "this_project"
-            elif e is not None:
-                per = (e[0] / n, e[1] / n, e[2] / n)
-                src = e[3]
-            else:
-                partial = True
-                continue
-            if in_stage and kind == "sheet":     # the sheet under way has used some of its time
-                left_eff = max(left - min(cur_s / per[1], 0.9) if per[1] > 0 else left, 0.1)
-                if per[2] > 0 and cur_s > max(per[2] * SHEET_OVERRUN_AT, OVERRUN_MIN_S):
-                    overrun_stage = overrun_stage or s
-                    r_lo, r_hi = cur_s * OVERRUN_BAND[0], cur_s * OVERRUN_BAND[1]
-                    lo += r_lo + (left - 1) * per[0] * pace_lo
-                    mid += (r_lo + r_hi) / 2 + (left - 1) * per[1]
-                    hi += r_hi + (left - 1) * per[2] * pace_hi
-                    sources.append(src)
-                    continue
-                lo += left_eff * per[0] * pace_lo
-                mid += left_eff * per[1]
-                hi += left_eff * per[2] * pace_hi
-            else:
-                lo += left * per[0] * pace_lo
-                mid += left * per[1]
-                hi += left * per[2] * pace_hi
-            sources.append(src)
-            continue
-        # ── the stages that are not counted in sheets ───────────────────────
-        if s in PER_TRACK:
-            total_occ, seen = tracks_total, int(occ.get(s, 0))
-            share = max(0, total_occ - seen) / total_occ
-            if in_stage and kind == "stage":
-                share = max(share, 1.0 / total_occ)
+            share = min(1.0, float(done.get(s, 0)) / n) if n > 0 else 1.0
         else:
-            if occ.get(s) and not in_stage:
-                continue
+            share = min(1.0, occ.get(s, 0) / (tracks if s in PER_TRACK else 1))
+        # a server step the pass has gone by without naming it is not still to come
+        if s in SERVER and share < 1 and s != cur and past >= 0 and ALL_STAGES.index(s) < past:
             share = 1.0
-        if share <= 0:
+        rows.append([s, n, mean, spread, basis, share])
+    # how fast this server is today against what was expected: the steps finished, and the opening
+    ratio, r_spread = cpu if cpu[1] > 0 else (1.0, 0.0)
+    exp_done = sum(m * sh for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)
+    act_done = sum(float(spent[s]) for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)
+    if exp_done >= 30 and act_done > 0:
+        ratio, r_spread = pull(ratio, max(r_spread, 0.25) if r_spread else 0.30, act_done / exp_done,
+                               0.22 + 3.0 / math.sqrt(exp_done))
+    else:
+        r_spread = r_spread or 0.30
+    known_here = all(b == "this_project" for s, n, m, sp, b, sh in rows if m > 5)
+    # with this project's own times the pace of today moves them less: they were measured here
+    lean = 0.5 if known_here else 0.75
+    f, f_spread = ratio ** lean, max(0.05, r_spread * (0.4 if known_here else 0.6))
+    total = var = common = 0.0
+    pieces: List[Piece] = []
+    bases = []
+    for s, n, mean, spread, basis, share in rows:
+        slow = False
+        mean *= f
+        if not known and s in SHEET_STAGES:
+            spread = math.hypot(spread, 0.25)
+        whole = max(n, 1.0)
+        if share >= 1.0 and s != cur:
+            pieces.append(Piece(s, whole, whole, max(mean, 1e-3) / whole, Rest(0.0, 0.0)))
             continue
-        if e is None:
-            # nothing anywhere has seen this stage. With this project's own earlier runs behind
-            # the estimate that means the stage does not run here (set_questions on a set with no
-            # question); with none it is a stage the answer cannot count, and says so
-            if not own:
-                partial = True
-            continue
-        e_lo, e_mid, e_hi = e[0] * share, e[1] * share, e[2] * share
-        if in_stage and kind == "stage":
-            sub_here = sub if sub and sub.get("stage") == s and int(sub.get("total") or 0) > 0 else None
-            sub_s = float((sub_here or {}).get("elapsed_s") or 0.0)
-            if sub_here and int(sub_here.get("done") or 0) >= 1 and sub_s >= MIN_SUB_S:
-                dn, tot = int(sub_here["done"]), int(sub_here["total"])
-                rem = sub_s / dn * max(tot - dn, 0)
-                rem = max(rem, 0.5 * sub_s / dn)             # the last item is still being read
-                tail = TAIL_SHARE * e_hi                     # the work after the loop
-                lo += rem * SUB_BAND[0]
-                mid += rem + tail / 2
-                hi += rem * SUB_BAND[1] + tail
-                sources.append("this_project")
-                continue
-            per_occ_hi = e_hi if s in SERVER else e[2] / tracks_total
-            per_occ_lo = e_lo if s in SERVER else e[0] / tracks_total
-            per_occ_mid = e_mid if s in SERVER else e[1] / tracks_total
-            if cur_s > max(per_occ_hi * OVERRUN_AT, OVERRUN_MIN_S):
-                overrun_stage = overrun_stage or s
-                r_lo, r_hi = cur_s * OVERRUN_BAND[0], cur_s * OVERRUN_BAND[1]
-                lo += r_lo
-                mid += (r_lo + r_hi) / 2
-                hi += r_hi
+        if s in SHEET_STAGES and done.get(s) and spent.get(s):
+            d = float(done[s])
+            each, spread = pull(mean / n, spread, float(spent[s]) / d, 0.4 / math.sqrt(d) + 0.05)
+            left = max(n - d, 0.0)
+            here = rest_of(each, 0.45, cur_s) if s == cur else Rest(0.0, 0.0)
+            more = max(left - (1 if s == cur else 0), 0.0)
+            rest = Rest(here.mean + more * each, here.var + (more * each * spread) ** 2 + more * (0.4 * each) ** 2)
+            pieces.append(Piece(s, d, max(n, d), each, rest))
+        elif s == cur:
+            once = mean / (n if s in SHEET_STAGES and n else tracks if s in PER_TRACK else 1)
+            k, d = float(sub.get("total") or 0), float(sub.get("done") or 0)
+            if sub.get("stage") == s and k > 0 and d >= 1 and float(sub.get("elapsed_s") or 0) > 0:
+                each, sp2 = pull(max(once, 1.0) * 0.92 / k, max(spread, 0.3), float(sub["elapsed_s"]) / d,
+                                 0.5 / math.sqrt(d) + 0.06)
+                left = max(k - d, 0.3)
+                tail = 0.08 * max(once, 1.0)
+                rest = Rest(each * left + tail, (each * left * sp2) ** 2 + tail ** 2)
+                slow = steps_past(once, spread, cur_s) > OVERRUN_Z and cur_s > OVERRUN_MIN_S
+                pieces.append(Piece(s, whole * min(d / k, 1.0) * 0.95, whole, once / whole, rest, slow))
             else:
-                lo += max(per_occ_lo - cur_s, MIN_REMAINING_S / 4)
-                mid += max(per_occ_mid - cur_s, MIN_REMAINING_S / 2)
-                hi += max(per_occ_hi - cur_s, MIN_REMAINING_S)
-            # the occurrences after this one (a second track) still to come
-            later = max(0.0, share - 1.0 / tracks_total) if s in PER_TRACK else 0.0
-            if later:
-                lo += e[0] * later * pace_lo
-                mid += e[1] * later
-                hi += e[2] * later * pace_hi
-            sources.append(e[3])
-            continue
-        lo += e_lo * pace_lo
-        mid += e_mid
-        hi += e_hi * pace_hi
-        sources.append(e[3])
+                rest = rest_of(once, spread, cur_s)
+                slow = steps_past(once, spread, cur_s) > OVERRUN_Z and cur_s > OVERRUN_MIN_S
+                gone = whole * share
+                pieces.append(Piece(s, gone, whole, mean / whole, rest, slow))
+            later = max(0.0, 1 - share - (1 / n if s in SHEET_STAGES and n else 1 / tracks if s in PER_TRACK else 1))
+            if later > 0:
+                rest = Rest(rest.mean + mean * later, rest.var + (mean * later * spread) ** 2)
+                pieces[-1] = pieces[-1]._replace(rest=rest)
+        else:
+            left = mean * (1 - share)
+            rest = Rest(left, (left * spread) ** 2)
+            common += left
+            pieces.append(Piece(s, whole * share, whole, mean / whole, rest))
+        total += rest.mean
+        var += rest.var
+        if mean > 5 and basis != "none":
+            bases.append(basis)
+    var += (common * f_spread) ** 2
+    order = {"built_in": 0, "other_projects": 1, "this_project": 2}
+    basis = min(bases, key=order.__getitem__) if bases else "none"
+    return Rest(total, var), pieces, basis, ratio
 
-    elapsed = float(state.get("elapsed_s") or 0.0)
-    if not sources:
-        return {"low_s": None, "high_s": None, "basis": "none", "fraction": None,
-                "overrun": False, "overrun_stage": None, "partial": True}
-    tier = {"this_project": 3, "other_projects": 2, "built_in": 1}
-    basis = min(sources, key=lambda x: tier[x]) if sources else "none"
-    # a stage with nothing under it widens the top: it cannot be left out of the honest answer
-    if partial:
-        hi *= 1.25
-    lo = max(lo, MIN_REMAINING_S)
-    hi = max(hi, lo + MIN_REMAINING_S)
-    mid = max(min(mid, hi), lo)
-    mid_rem = (lo + hi) / 2.0 if overrun_stage else mid
-    fraction = elapsed / (elapsed + mid_rem) if elapsed + mid_rem > 0 else 0.0
-    return {"low_s": _round(lo), "high_s": _round(hi), "basis": basis,
-            "fraction": round(max(0.0, min(0.99, fraction)), 4),
-            "overrun": overrun_stage is not None, "overrun_stage": overrun_stage, "partial": bool(partial)}
 
+# ── the whole way ───────────────────────────────────────────────────────────
+
+def span(rest: Rest) -> Tuple[float, float]:
+    """The range said for a rest: its middle is the average rest, its low end what a fast run would leave."""
+    m = max(rest.mean, 1.0)
+    s = math.sqrt(math.log(1 + max(rest.var, 0.0) / (m * m)))
+    s = max(s, MIN_SPREAD)
+    mu = math.log(m) - s * s / 2
+    lo = max(math.exp(mu - RANGE_Z * s), MIN_REMAINING_S)
+    return lo, max(2 * m - lo, lo + MIN_REMAINING_S)
+
+
+def estimate(facts: dict) -> Dict[str, Any]:
+    """Everything there is to say about the time left.
+
+    facts: files [{bytes, bytes_left, guessed, to_open [{mb}], opened_work, opened_pages, open_cpu_s,
+    to_read [{calls}], going [{calls, spent_s}], timed [{calls, wait_s, draw_s, at}], read_units, over}],
+    upload {sent, seconds}, workers, pages_at_once, ahead_calls, ahead_mb, wait_s (a known wait: the
+    company's page limit until midnight), reading {state, pass, units, ahead_s, ahead_spread, tap},
+    questions {state, pages, done, spent_s}, paces {call_s, open_s, draw_s, question_s, own_runs, other_runs}.
+
+    {low_s, high_s, read_low_s, read_high_s, pieces, parts, basis, slow, paces}. `read_*` is when the
+    lists, the 3D building and the problems are there; the other pair is the last result."""
+    index, pieces, seen = index_pieces(facts)
+    opens: Pace = seen["open"]
+    cpu = (opens.value / opens.prior, max(opens.spread, 0.15)) if opens.value != opens.prior else (1.0, 0.0)
+    wait = float(facts.get("wait_s") or 0.0)
+    rd = facts.get("reading") or {}
+    reading, r_pieces, basis, ratio = reading_pieces(facts, cpu)
+    ahead = Rest(float(rd.get("ahead_s") or 0.0), (float(rd.get("ahead_s") or 0.0) * 0.35) ** 2)
+    until = Rest(index.mean + wait, index.var)
+    # another project's reading runs while our pages are read: only what outlasts them is waited for
+    if ahead.mean > until.mean:
+        until = Rest(ahead.mean, max(ahead.var, until.var))
+    q = facts.get("questions") or {}
+    qr = Rest(0.0, 0.0)
+    if q.get("state") in ("later", "running"):
+        each, sp = _from_history((facts.get("paces") or {}).get("question_s") or [], 0.3) or (QUESTION_S, QUESTION_SPREAD)
+        each *= ratio ** 0.75
+        n, d = float(q.get("pages") or 0), float(q.get("done") or 0)
+        if not q.get("known") and not n:
+            n = QUESTION_SHARE * float((rd.get("units") or (rd.get("pass") or {}).get("units") or {}).get("all") or 0)
+        if d >= 1 and q.get("spent_s"):
+            each, sp = pull(each, sp, float(q["spent_s"]) / d, 0.4 / math.sqrt(d) + 0.08)
+        left = max(n - d, 0.5 if q.get("state") == "running" else 0.0)
+        qr = Rest(left * each, (left * each * math.hypot(sp, 0.0 if q.get("known") else 0.6)) ** 2)
+        pieces.append(Piece("questions", d, max(n, d, 1.0), each, qr))
+    pieces = pieces[:-1] + r_pieces + pieces[-1:] if qr.mean else pieces + r_pieces
+    until_read = Rest(until.mean + reading.mean, until.var + reading.var)
+    whole = Rest(until_read.mean + qr.mean, until_read.var + qr.var)
+    r_lo, r_hi = span(until_read)
+    lo, hi = span(whole)
+    i_lo, i_hi = span(until)
+    return {"low_s": lo, "high_s": hi, "mean_s": whole.mean,
+            "read_low_s": r_lo, "read_high_s": r_hi, "index_low_s": i_lo, "index_high_s": i_hi,
+            "pieces": pieces, "basis": basis if basis != "none" else "built_in",
+            "slow": next((p.key for p in pieces if p.slow), None),
+            "paces": {"call_s": seen["call"].value, "call_was": seen["call"].prior,
+                      "open_s": opens.value, "open_was": opens.prior, "server": ratio},
+            "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait), "wait": wait,
+                      **{p.key: p.rest.mean for p in pieces}}}
+
+
+# ── what a finished run leaves for the next ─────────────────────────────────
 
 def run_summary(doc: Dict[str, Any]) -> Dict[str, Any]:
     """What a finished run keeps for the next estimate."""
     return {"stage_seconds": dict(doc.get("stage_seconds") or {}),
-            "stage_units": dict(doc.get("stage_units") or {}),
+            "stage_units": dict(doc.get("stage_units") or {}), "weighed": bool(doc.get("weighed")),
             "duration_s": doc.get("duration_s"), "ended_at": doc.get("ended_at")}
 
 
 def usable(doc: Optional[Dict[str, Any]]) -> bool:
     """A finished (ok) run with stage seconds."""
     return bool(doc and doc.get("result") == "ok" and doc.get("stage_seconds"))
+
+
+def reading_only(state: Dict[str, Any], own_runs: Iterable[dict] = (), other_runs: Iterable[dict] = ()) -> Dict[str, Any]:
+    """The estimate of a reading alone, from its measured state."""
+    return estimate({"files": [], "reading": {"state": "running", "pass": state},
+                     "paces": {"own_runs": list(own_runs), "other_runs": list(other_runs)}})

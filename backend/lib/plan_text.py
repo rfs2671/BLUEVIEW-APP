@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import math
 import re
+import time as _time
 from collections import Counter
 from statistics import median
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
@@ -765,7 +766,58 @@ def _open_pdf(source):
     return pdfplumber.open(source)
 
 
-def file_context(pdf_path: str) -> Dict[str, Any]:
+def page_facts(page, number: int) -> Dict[str, Any]:
+    """What one OPEN page gives to the facts of its whole file (join_facts)."""
+    from lib import plan_outlined_sheet as _pos
+    L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
+                         height=float(page.height), page_number=number)
+    _note_origin(L, page)
+    return {"number": number, "text": L["text"], "profile": file_sheet_profile([L]), "vocab": set(tag_vocabulary([L])),
+            "index": drawing_list_index([L]), "title": title_region(L), "origin": bool(L.get("origin")),
+            "titles": _pos.drawing_list_titles([L])}
+
+
+def page_facts_at(pdf_path: str, number: int) -> Dict[str, Any]:
+    with _open_pdf(pdf_path) as pdf:
+        page = pdf.pages[number - 1]
+        try:
+            return page_facts(page, number)
+        finally:
+            page.close()
+
+
+def join_facts(facts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The whole file's facts from its pages', in page order: the first page to name a thing keeps it."""
+    title_prefixes: set = set()
+    text_prefixes: set = set()
+    vocab: set = set(SEED_TAGS)
+    drawing_index: Dict[str, int] = {}
+    drawing_titles: Dict[str, str] = {}
+    for f in facts:
+        title_prefixes |= set(f["profile"]["title_prefixes"])
+        text_prefixes |= set(f["profile"]["text_prefixes"])
+        vocab |= f["vocab"]
+        for sid, n in f["index"].items():
+            drawing_index.setdefault(sid, n)
+        for sid, t in f["titles"].items():
+            drawing_titles.setdefault(sid, t)
+    return {
+        "page_count": len(facts),
+        "texts": [f["text"] for f in facts],
+        "profile": {"vector_pages": sum(f["profile"]["vector_pages"] for f in facts),
+                    "title_id_pages": sum(f["profile"]["title_id_pages"] for f in facts),
+                    "title_prefixes": sorted(title_prefixes), "text_prefixes": sorted(text_prefixes)},
+        "tag_vocab": frozenset(vocab),
+        "drawing_index": drawing_index,
+        # The two facts lib.plan_outlined_sheet needs from the same pass: each page's title strip as
+        # text (to know which pages the text left without a number) and the drawing list's titles.
+        "title_texts": [f["title"] for f in facts],
+        "origin_pages": [f["number"] for f in facts if f["origin"]],
+        "drawing_titles": drawing_titles,
+    }
+
+
+def file_context(pdf_path: str, opened=None) -> Dict[str, Any]:
     """Whole-file facts from a PDF on disk, one page parsed and released at a
     time. Tables are not read here (they are read per page at index time).
 
@@ -774,57 +826,20 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
     588 Boyland SET_UPDATED 130 MB vs 22 MB, AR 391 MB vs 287 MB. pdfplumber
     keeps parser state across pages of an open document that page.close()
     does not release; reopening costs no measurable time."""
-    texts: List[str] = []
-    vector = title_pages = 0
-    title_prefixes: set = set()
-    text_prefixes: set = set()
-    vocab: set = set(SEED_TAGS)
-    drawing_index: Dict[str, int] = {}
-    # The two facts lib.plan_outlined_sheet needs from the same pass: each
-    # page's title strip as text (to know which pages the text left without a
-    # number) and the drawing list's titles. Additions only: nothing here
-    # changes what validate_sheet_number is given.
-    title_texts: List[str] = []
-    origin_pages: List[int] = []
-    drawing_titles: Dict[str, str] = {}
+    facts: List[Dict[str, Any]] = []
     with _open_pdf(pdf_path) as pdf:
         count = len(pdf.pages)
     for i in range(1, count + 1):
+        t0 = _time.monotonic()
         with _open_pdf(pdf_path) as pdf:
             page = pdf.pages[i - 1]
             try:
-                L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
-                                     height=float(page.height), page_number=i)
-                _note_origin(L, page)
+                facts.append(page_facts(page, i))
             finally:
                 page.close()
-            texts.append(L["text"])
-            p = file_sheet_profile([L])
-            vector += p["vector_pages"]
-            title_pages += p["title_id_pages"]
-            title_prefixes |= set(p["title_prefixes"])
-            text_prefixes |= set(p["text_prefixes"])
-            vocab |= tag_vocabulary([L])
-            for sid, n in drawing_list_index([L]).items():
-                drawing_index.setdefault(sid, n)
-            title_texts.append(title_region(L))
-            if L.get("origin"):
-                origin_pages.append(i)
-            from lib import plan_outlined_sheet as _pos
-            for sid, t in _pos.drawing_list_titles([L]).items():
-                drawing_titles.setdefault(sid, t)
-            del L
-    return {
-        "page_count": count,
-        "texts": texts,
-        "profile": {"vector_pages": vector, "title_id_pages": title_pages,
-                    "title_prefixes": sorted(title_prefixes), "text_prefixes": sorted(text_prefixes)},
-        "tag_vocab": frozenset(vocab),
-        "drawing_index": drawing_index,
-        "title_texts": title_texts,
-        "origin_pages": origin_pages,
-        "drawing_titles": drawing_titles,
-    }
+        if opened is not None:
+            opened(i, _time.monotonic() - t0)
+    return join_facts(facts)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -932,8 +947,9 @@ def _note_origin(L: Dict[str, Any], page) -> None:
         L["origin"] = [ox, oy]
 
 
-def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True) -> Dict[str, Any]:
-    """One page's full layout, tables included, from a PDF on disk.
+def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True, first=None) -> Dict[str, Any]:
+    """One page's full layout, tables included, from a PDF on disk. `first(page)` is called on the open page
+    before anything else (lib.open_pages takes the file's facts from the same parse).
 
     `ocr_grids` are the ruled grids with no characters inside them — printed
     schedules the text layer cannot read. They carry rectangles only; nothing
@@ -941,6 +957,8 @@ def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True) ->
     with _open_pdf(pdf_path) as pdf:
         page = pdf.pages[page_number - 1]
         try:
+            if first is not None:
+                first(page)
             tables: List[Dict[str, Any]] = []
             blind: List[Dict[str, Any]] = []
             if with_tables:
