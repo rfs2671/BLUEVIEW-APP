@@ -56,6 +56,11 @@ SWEEP_KIND = ("sheet_scope", "takeoff", "plan_only")
 READ_KIND = ("floors", "openings")
 #: What the result of an aborted pass says (server._plan_glyph_pass).
 ABORTED = "aborted: re-index during the pass"
+#: Every way a pass can end (PassProgress.finish). The screen gives a reason for
+#: each but the first (frontend src/utils/planTools.js describePlanReading):
+#: `summary["reason"]` when the server has one to give.
+OK, FAILED, STOPPED = "ok", "failed", "aborted"
+ENDS = (OK, FAILED, STOPPED, ABORTED)
 ETA_BASIS = ("sum over stages of (sheets remaining x mean seconds of that stage's finished "
              "sheets: this track's, else any track's, else its kind's - sweep: sheet_scope/"
              "takeoff/plan_only, read: floors/openings - else every sheet's), less the current "

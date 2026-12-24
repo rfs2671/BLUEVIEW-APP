@@ -101,6 +101,7 @@ const comp = read('src/components/ReadingProgress.jsx');
 ok((screen.match(/<ReadingProgress /g) || []).length === 1 && /hero\.kind === 'reading' \? <ReadingProgress status=\{readingPart\.data\}/.test(screen),
   'the screen mounts the progress block once, for the reading state, with the status it already loads');
 ok(/useReadingWatch\(projectId, allowed, \(\) => reloadReading\(\{ quiet: true \}\)\)/.test(screen) && /TICK_MS = 10000;/.test(read('src/hooks/useReadingWatch.js')), 'a running reading is looked at again every ten seconds');
+ok(/useFollow\(readingPart, waiting \|\| answerLost, useCallback\(\(\) => \{ reloadReading\(\{ quiet: true \}\); \}/.test(screen) && /setInterval\(look, 10000\)/.test(screen), 'and so is one that waits its turn, or whose start got no answer');
 const sizes = [...comp.matchAll(/fontSize: (\d+)/g)].map((m) => Number(m[1]));
 ok(sizes.length >= 6 && Math.min(...sizes) >= 16, `no word in the progress block is under 16 points (smallest: ${Math.min(...sizes)})`);
 ok(/accessibilityRole="progressbar"/.test(comp) && /accessibilityLiveRegion="polite"/.test(comp), 'the bar is a progress bar for a screen reader, and the words are announced politely');

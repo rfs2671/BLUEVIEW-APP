@@ -12,12 +12,8 @@
  *      "412 files in 9 folders" true of nothing — 412 from Dropbox, 9 from the
  *      rows that had arrived. The count climbing as rows arrive is correct.
  *
- *   2. `collidingNames` finds rows that share a filename. The sync writes R2
- *      under `{company}/{project}/{filename}` from a RECURSIVE listing, so
- *      `A/plan.pdf` and `B/plan.pdf` are two rows over ONE object. A flat list
- *      hid that; a tree renders them in two folders, which is a stronger claim
- *      than the data supports. The key fix is the backend's — until then the
- *      screen must not assert distinctness.
+ *   2. `collidingNames` finds rows the server marks as saved in one stored copy
+ *      (rows from before each file had its own). A shared name alone says nothing.
  *
  * Run:  node src/utils/dropboxTree.test.cjs
  */
@@ -156,31 +152,26 @@ ok(/never synced$/.test(treeHeadline([f('/A/x.pdf')], 'not a date')),
   'an unparseable timestamp falls back to the honest clause');
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 5. THE R2 COLLISION. Same filename in two folders is one object.
+// 5. ONE STORED COPY. Only rows the server marks as sharing one say so.
 // ═══════════════════════════════════════════════════════════════════════════
 {
-  const files = [
-    f('/Job/A/plan.pdf'), f('/Job/B/plan.pdf'), f('/Job/A/other.pdf'),
-  ];
+  const s = (p) => ({ ...f(p), shares_stored_copy: true });
+  const files = [s('/Job/A/plan.pdf'), s('/Job/B/plan.pdf'), f('/Job/A/other.pdf')];
   const colliding = collidingNames(files);
   ok(colliding.has('plan.pdf'),
-    'two rows sharing a filename are found');
+    'rows marked as sharing one stored copy are found');
   ok(!colliding.has('other.pdf'),
-    'a unique filename is not flagged');
-  ok(isColliding(f('/Job/B/plan.pdf'), colliding),
-    'both rows of a collision are flagged, not just the second');
-
-  // Dropbox matches case-insensitively and the R2 key is built from `name`.
-  const mixed = collidingNames([f('/A/Plan.pdf'), f('/B/plan.pdf')]);
-  ok(mixed.has('plan.pdf'),
-    'a collision differing only in case is still a collision');
-
-  ok(collidingNames([f('/A/one.pdf'), f('/B/two.pdf')]).size === 0,
-    'a tree with no repeated filenames flags nothing');
+    'an unmarked row is not flagged');
+  ok(isColliding(s('/Job/B/plan.pdf'), colliding),
+    'both rows of a shared copy are flagged, not just the second');
+  ok(collidingNames([f('/A/plan.pdf'), f('/B/plan.pdf')]).size === 0,
+    'two folders may hold the same name: each file has its own copy now');
+  ok(!isColliding(f('/C/plan.pdf'), colliding),
+    'a new file with a flagged name is not flagged');
 
   // The note must state the CONSEQUENCE. A reader cannot act on an R2 key.
-  ok(/open the same document/i.test(COLLISION_NOTE),
-    'the collision note says what the reader will actually experience');
+  ok(/open the same\s+document/i.test(COLLISION_NOTE) && /Delete both/.test(COLLISION_NOTE),
+    'the note says what the reader will experience and what to do');
   ok(!/r2|bucket|key/i.test(COLLISION_NOTE),
     'the collision note does not explain storage internals at the reader');
 }

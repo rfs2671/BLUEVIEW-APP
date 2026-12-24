@@ -6,6 +6,7 @@ import { wipeLast } from './lastKnown';
 import { clearKeptPages, pagesFor, noteAsker } from './keptPages';
 import { dropCachedProject } from './projectCache';
 import Constants from 'expo-constants';
+import { uploadIdFor, uploadDone, uploadTimeoutMs, uploadTimeoutError } from './uploadIdentity';
 import {
   refreshedTokenFrom, unauthorizedVerdict, samePerson, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
@@ -1047,7 +1048,7 @@ export const dropboxAPI = {
     return { ...data, url: data.path ? `${API_BASE_URL}${data.path}` : data.url };
   },
 
-  uploadFile: async (projectId, formData) => {
+  uploadFile: async (projectId, formData, file) => {
     // Web:   axios auto-sets `multipart/form-data; boundary=...` when the body
     //        is a browser FormData, BUT only if the header is absent. Our default
     //        `Content-Type: application/json` would otherwise stick, so we pass
@@ -1060,11 +1061,19 @@ export const dropboxAPI = {
     const headers = isWeb
       ? { 'Content-Type': undefined }
       : { 'Content-Type': 'multipart/form-data' };
-    const response = await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
-      timeout: 120000,
-      headers,
-      transformRequest: (data) => data,
-    });
+    // The same file tried again is the same upload (src/utils/uploadIdentity).
+    formData.append('upload_id', uploadIdFor(projectId, file));
+    let response;
+    try {
+      response = await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
+        timeout: uploadTimeoutMs(file && file.size),
+        headers,
+        transformRequest: (data) => data,
+      });
+    } catch (e) {
+      throw uploadTimeoutError(e);
+    }
+    uploadDone(projectId, file);
     return response.data;
   },
 
@@ -2189,6 +2198,12 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
     return response.data;
   },
+  // What each drawing file says about itself, and whether the set changed after the last reading
+  // (src/utils/drawingFiles.js).
+  drawingFiles: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/drawing-files-status`);
+    return response.data;
+  },
   // { checked, not_checked }: what the takeoff list holds (items checked / lines that could not be).
   takeoffSummary: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`);
@@ -2243,7 +2258,7 @@ export const planToolsAPI = {
   // The picture of one question: { image: 'data:image/png;base64,...' }
   spotCrop: async (projectId, groupId, spotId) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/crop`, { timeout: 60000 });
     return response.data;
   },
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings'
@@ -2255,7 +2270,7 @@ export const planToolsAPI = {
   // part: 'wall' (the wall-type detail) | 'slab' (the drawing of choice n, 0-based)
   deckCrop: async (projectId, id, part = 'wall', n = 0, k = 0) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/deck-height-questions/${id}/crop?part=${part}&n=${n}&k=${k}`, { timeout: 60000 });
+      `/api/projects/${projectId}/deck-height-questions/${encodeURIComponent(id)}/crop?part=${part}&n=${n}&k=${k}`, { timeout: 60000 });
     return response.data;
   },
   // choice: an option id ('o1'...) or 'not_sure'
@@ -2266,7 +2281,7 @@ export const planToolsAPI = {
     if (evidence) body.evidence = evidence;
     if (floorRevs) body.floor_revs = floorRevs;
     const response = await apiClient.post(
-      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, body);
+      `/api/projects/${projectId}/deck-height-questions/${encodeURIComponent(id)}/answer`, body);
     return response.data;
   },
   // DO THE BLUE LINES COVER EVERY WALL? (backend lib/plan_wall_confirm.py): one question per apartment per drawing, and one
@@ -2298,13 +2313,13 @@ export const planToolsAPI = {
   // The picture of one place of one finding: { image: 'data:image/png;base64,...', width, height }
   drawingDisagreementCrop: async (projectId, key, n) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/drawing-disagreements/${key}/${n}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/drawing-disagreements/${encodeURIComponent(key)}/${n}/crop`, { timeout: 60000 });
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   spotAnswer: async (projectId, groupId, spotId, answer) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/answer`, { answer });
+      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/answer`, { answer });
     return response.data;
   },
 };

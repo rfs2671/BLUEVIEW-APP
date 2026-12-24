@@ -63,6 +63,7 @@ import { settleFetch, failureDetail } from '../../src/utils/offlineState';
 import { asking, keepPage, readPage } from '../../src/utils/keptPages';
 
 import SheenView from '../../src/components/SheenView';
+import { backOr } from '../../src/utils/goBack';
 /**
  * OFFLINE SST/OSHA CARD.
  *
@@ -545,7 +546,7 @@ export default function WorkerDetailScreen() {
               <GlassButton
                 variant="icon"
                 icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-                onPress={() => router.back()}
+                onPress={() => backOr(router, '/workers')}
               />
               <HeaderBrand />
             </View>
@@ -588,7 +589,7 @@ export default function WorkerDetailScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, '/workers')}
             />
             <HeaderBrand />
           </View>

@@ -40,6 +40,7 @@ import { isAffirmedSignature, affirmationHintKey } from '../../src/utils/signatu
 import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
 import { chooseEditableLog } from '../../src/utils/logbookEditable';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * SSC / SSM DAILY SAFETY LOG — the daily narrative, on the shared stepper.
@@ -534,7 +535,7 @@ export default function SSCDailySafetyLog() {
       // above keeps its own split, which is where a server judgement still
       // reaches this screen.
       toast.success(t('submittedTitle'), t('signedStaysOpen'));
-      router.back();
+      backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error(t('saveFailedTitle'), t('saveFailedTitle'));

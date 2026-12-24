@@ -437,7 +437,7 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 22,
     position: 'relative',
-    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : null),
+    ...(Platform.OS === 'web' ? { outlineOffset: -3 } : null),      // the browser's own ring, inside: the rail cuts off what sticks out
   },
   // The icon and label, on top of the soft surface; the icon sits dead centre of the 48 wide resting item.
   railItemRow: {
@@ -482,7 +482,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : null),
+    ...(Platform.OS === 'web' ? { outlineOffset: -3 } : null),
   },
   switchSlot: {
     width: 48,

@@ -1,6 +1,6 @@
 import { planToolsAPI } from './api';
 import { onReading } from './readingWatch';
-import { isDeckQuestion, isWallQuestion, mergeDeck, mergeWalls, nextToAnswer } from './planQuestions';
+import { isDeckQuestion, isWallQuestion, mergeLists, nextOpen, pictureKey } from './planQuestions';
 
 /**
  * THE QUESTIONS, ASKED FOR BEFORE THEY ARE OPENED. Takeoff & Model asks for the tag questions as it opens, for the slab
@@ -15,12 +15,9 @@ import { isDeckQuestion, isWallQuestion, mergeDeck, mergeWalls, nextToAnswer } f
  * starts or ends throws them away (readingWatch), pictures included.
  */
 export const FRESH_MS = 2 * 60 * 1000;
-let held = null;                    // { who, projectId, at, spot, deck, walls, lists, pictures }
+let held = null;                    // { who, projectId, at, spot, deck, walls, pictures }
 
 const fresh = (who, projectId) => !!held && held.who === who && held.projectId === projectId && Date.now() - held.at < FRESH_MS;
-
-/** Which picture this is: the question, the walls it was drawn with (geometry_hash) and the slab notes it shows (evidence). */
-export const pictureKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
 
 /** The one picture a question opens with. A slab question's is the note it was read from, never the wall drawing. */
 export function askPicture(projectId, q) {
@@ -53,34 +50,22 @@ export function boxAhead(who, projectId) {
   return { spot, deck: part('deck', () => planToolsAPI.deckQuestions(projectId)) };
 }
 
-/**
- * All three lists at the same time. { spot, all }: `all` waits for every one. The drawings could not be read (503), or
- * nobody answered: the slab list is missing and `all` fails, never a partial list. Another refusal of it, or a wall list
- * that failed, is left out.
- */
+/** All three lists at the same time, { spot, deck, walls }: each its own promise, so one that fails never hides the others. */
 export function listsAhead(who, projectId) {
   const { spot, deck } = boxAhead(who, projectId);
-  const walls = part('walls', () => planToolsAPI.wallQuestions(projectId));
-  if (!held.lists) {
-    const slabs = deck.catch((e) => {
-      const status = e && e.response && e.response.status;
-      if (!status || status === 503) throw e;
-      return null;
-    });
-    held.lists = Promise.all([spot, slabs, walls.catch(() => null)]).then(([s, d, w]) => mergeWalls(mergeDeck(s, d), w));
-    held.lists.catch(() => null);
-  }
-  return { spot, all: held.lists };
+  return { spot, deck, walls: part('walls', () => planToolsAPI.wallQuestions(projectId)) };
 }
 
 /** The first picture as well: the tag questions come first, so it does not wait for the other lists when one of them is open. */
 export async function openAhead(who, projectId) {
   try {
-    const { spot, all } = listsAhead(who, projectId);
+    const { spot, deck, walls } = listsAhead(who, projectId);
     const mine = held;
-    const open = ((await spot) || {}).questions || [];
-    let q = open.find((x) => !x.answer);
-    if (!q) { const qs = ((await all) || {}).questions || []; q = qs[nextToAnswer(qs, 0)]; }
+    const got = (p) => p.catch(() => null);
+    got(deck); got(walls);
+    const tags = await got(spot);
+    let q = ((tags && tags.questions) || []).find((x) => !x.answer);
+    if (!q) { const qs = mergeLists(null, { spot: tags, deck: await got(deck), walls: await got(walls) }).questions; q = qs[nextOpen(qs, 0)]; }
     if (!q || held !== mine || mine.pictures.size) return;
     const p = askPicture(projectId, q);
     mine.pictures.set(pictureKey(q), p);

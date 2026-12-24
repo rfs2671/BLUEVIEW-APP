@@ -287,6 +287,14 @@ class AsyncFakeCollection:
         ids = [(await self.insert_one(d)).inserted_id for d in docs]
         return _Result(inserted_ids=ids)
 
+    async def delete_one(self, flt=None, **kw):
+        for i, d in enumerate(self.docs):
+            if matches(d, flt):
+                del self.docs[i]
+                self.writes.append(("delete_one", d.get("_id")))
+                return _Result(deleted_count=1)
+        return _Result(deleted_count=0)
+
     async def delete_many(self, flt=None, **kw):
         keep = [d for d in self.docs if not matches(d, flt)]
         n = len(self.docs) - len(keep)

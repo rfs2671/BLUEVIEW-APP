@@ -6,6 +6,7 @@ import {
 import { isTokenExpired, isSiteDeviceToken, samePerson } from '../utils/sessionSurvival';
 import { mayOpenFromStored, storedFor, sameAccount, inFirstDrawing } from '../utils/openFromStored';
 import { readNow, readNowJson } from '../utils/readNow';
+import { watchOtherTabs } from '../utils/otherTabs';
 import { setSentryUser, clearSentryUser } from '../lib/sentryLazy';
 import { drainAccountQueues, drainAndClearAccountQueues } from '../utils/logoutQueues';
 import { countPendingWrites } from '../utils/accountQueues';
@@ -66,6 +67,21 @@ export const AuthProvider = ({ children }) => {
     });
     return () => registerAuthRejectedHandler(null);
   }, []);
+
+  // SIGNED OUT, OR SOMEBODY ELSE SIGNED IN, IN ANOTHER TAB. This one goes to nobody at once and then starts again as
+  // whoever is signed in now. Starting again is the point: what the page fetched for the person before (his job, his
+  // building, his drawings) is held in memory, and only a new page is sure to hold none of it.
+  const userRef = useRef(null);
+  userRef.current = user;
+  useEffect(() => watchOtherTabs(() => userRef.current, () => {
+    endCheck();
+    setUser(null);
+    setIsAuthenticated(false);
+    setSiteMode(false);
+    setSiteProject(null);
+    clearSentryUser();
+    setTimeout(() => window.location.replace('/'), 0);
+  }), []);
 
   /**
    * Adopt the principal already on disk. Used by both offline paths: the

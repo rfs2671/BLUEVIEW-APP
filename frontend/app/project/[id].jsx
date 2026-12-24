@@ -92,6 +92,7 @@ import { useT } from '../../src/i18n';
 
 import SectionLabel from '../../src/components/SectionLabel';
 import SheenView from '../../src/components/SheenView';
+import { backOr } from '../../src/utils/goBack';
 // Site device API for project-specific devices
 const siteDevicesAPI = {
   getByProject: async (projectId) => {
@@ -848,7 +849,7 @@ export default function ProjectDetailScreen() {
               <GlassButton
                 variant="icon"
                 icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-                onPress={() => router.back()}
+                onPress={() => backOr(router, '/projects')}
               />
               <HeaderBrand />
             </View>
@@ -887,7 +888,7 @@ export default function ProjectDetailScreen() {
             ) : (
               <Text style={s.loadingText}>Project not found</Text>
             )}
-            <GlassButton title="Go Back" onPress={() => router.back()} />
+            <GlassButton title="Go Back" onPress={() => backOr(router, '/projects')} />
           </View>
         </SafeAreaView>
       </AnimatedBackground>
@@ -902,7 +903,7 @@ export default function ProjectDetailScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, '/projects')}
             />
             <HeaderBrand />
           </View>

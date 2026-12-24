@@ -18,11 +18,14 @@ const stampOf = (raw) => {
   return JSON.stringify([last.ended_at || null, raw.last_written_at || null, raw.rows == null ? null : raw.rows]);
 };
 
+// Drawings that a sync changed are being sorted in: they are read afterwards too, and until then nothing on the screen fits.
+const sorting = (raw) => !!(raw.reindex_in_flight && (!Array.isArray(raw.reindex_in_flight) || raw.reindex_in_flight.length));
+
 /** The server's own answer about the reading of this job. Returns it, so it can sit in a chain. */
 export function readingSeen(projectId, raw, now = Date.now()) {
   if (!raw || typeof raw !== 'object') return raw;
   const was = known.get(projectId);
-  const is = { running: !!raw.running, stamp: stampOf(raw), at: now };
+  const is = { running: !!raw.running || sorting(raw), stamp: stampOf(raw), at: now };
   known.set(projectId, is);
   const what = is.running ? (was && was.running ? '' : 'started')
     : was && (was.running || was.stamp !== is.stamp) ? 'ended' : '';
