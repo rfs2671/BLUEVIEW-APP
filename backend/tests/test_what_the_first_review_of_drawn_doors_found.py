@@ -551,6 +551,40 @@ def test_a_width_is_sure_when_the_door_left_out_is_another_size(mode, tmp_path):
     assert got.order == {W36: 4} and not got.at_least_widths, (got.order, got.left)
 
 
+@pytest.mark.parametrize("mode", ["", "doors"])
+@pytest.mark.parametrize("thick", [4.0, 5.0, 8.0])
+@pytest.mark.parametrize("between", [3.5, 5.0, 8.0])
+@pytest.mark.parametrize("across", [False, True])
+def test_two_one_line_doors_with_a_piece_of_wall_between_are_two(mode, thick, between, across, tmp_path):
+    """Hinged at the far sides, one swings into the room and one, `across`, out of it: two doorways, two doors."""
+    def two(s):
+        s.thick = thick
+        s.wall(-26, 0)
+        s.wall(32, 32 + between)
+        s.wall(64 + between, 90 + between)
+        far = 64 + between
+        y, way = (-thick, -1) if across else (0, 1)
+        s.line((0, 0), (0, 32))
+        s.arc((0, 0), 32, 0, 90)
+        s.line((far, y), (far, y + 32 * way))
+        s.arc((far, y), 32, 180, 180 - 90 * way)
+        s.thick = 5.0
+    got = _plan(tmp_path, mode, two)
+    assert got.order == {W36: 4} and got.named == 12, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", ["", "doors"])
+def test_two_one_line_leaves_in_one_doorway_that_swing_apart_are_one_pair(mode, tmp_path):
+    def pair(s):
+        s.walls(64)
+        s.line((0, 0), (0, 32))
+        s.arc((0, 0), 32, 0, 90)
+        s.line((64, -5), (64, -37))
+        s.arc((64, -5), 32, 180, 270)
+    got = _plan(tmp_path, mode, pair)
+    assert got.order == {W36: 4} and got.named == 6, (got.order, got.left)
+
+
 # ── 21. a wall tag and a section's line over a door's swing ───────────────
 
 @pytest.mark.parametrize("mode", MODES)

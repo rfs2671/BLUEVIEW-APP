@@ -1468,7 +1468,7 @@ def unread_doors(page, found: Sequence[Dict[str, Any]], ppi: float, boxes: Seque
         if k in theirs or known(s):
             continue
         ways = ways_of(s)
-        s = dict(s, in_wall=bool(ways) or s["layer"] in names,
+        s = dict(s, ways=ways, in_wall=bool(ways) or s["layer"] in names,
                  window=plw.is_window(s["layer"]) or bool(ways) and s["layer"] not in names and is_window_at(ways[0], walls))
         if s["leaf"] is None and not ways:              # a car, a basin, a turning space: an arc is no door by itself
             continue
@@ -1500,6 +1500,8 @@ def unread_doors(page, found: Sequence[Dict[str, Any]], ppi: float, boxes: Seque
                 continue
             u = b["hinge"][0] - a["hinge"][0], b["hinge"][1] - a["hinge"][1]
             mid = (a["hinge"][0] + u[0] * a["r"] / (a["r"] + b["r"]), a["hinge"][1] + u[1] * a["r"] / (a["r"] + b["r"]))
+            if a["ways"] and b["ways"] and not any(_same_doorway(v, w, ppi) for v in a["ways"] for w in b["ways"]):
+                continue                                # each closes a doorway of its own
             # both leaves close toward the middle of one doorway, and no wall stands between the hinges
             if all(min(math.dist(e, mid) for e in s["ends"]) <= 7 * ppi for s in (a, b)) \
                     and not _wall_ends_between(a["hinge"], b["hinge"], walls, weight):
