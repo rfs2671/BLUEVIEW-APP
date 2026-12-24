@@ -217,6 +217,10 @@ export const WALL_ANSWER_NOTES = {
 
 /** Zoom steps for the big picture: times the width of the screen. */
 export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4];
+// A short, wide window (a phone on its side, a zoomed laptop page): the picture goes beside the question. Under 480 wide it is a phone
+// held upright whose keyboard took the rest.
+export const lowWindow = (w, h) => w >= 480 && w > h && h < 600;
+
 export const zoomWidth = (viewWidth, zoom) => Math.round((Number(viewWidth) || 0) * (Number(zoom) || 1));
 export function nextZoom(zoom, dir) {
   const i = ZOOM_LEVELS.indexOf(zoom);

@@ -28,7 +28,7 @@ import {
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
   pictureKey, SKIP, SETTLE_MS, skippedOpen, skippedWords, skippedLine, pictureFailedWords, NO_PICTURE, NO_PICTURE_HELP, notTakenWords,
   notTakenBrief, mergeLists, wasRead, isWaiting, notAllWords, LOOKING, openWords, openFailWords, prepareFailWords, goneWords, goneDone, placesFailWords,
-  changesNotSaved, changeWords, LAST_NOT_SAVED,
+  changesNotSaved, changeWords, LAST_NOT_SAVED, lowWindow,
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
 import { listsAhead, pictureAhead, askPicture, forgetAhead, sendAnswer } from '../../../src/utils/questionsAhead';
@@ -49,6 +49,8 @@ import { backOr } from '../../../src/utils/goBack';
 //   middle the question and the picture, made as big as the screen allows (the page scrolls only for the extras)
 //   bottom the answers, pinned: Yes and No side by side and the same in every way, then "Go back one question", "Skip this one"
 //          and "Not sure"
+// ON ITS SIDE, or in a zoomed laptop window (low: under 600 tall), the picture stands on the left at the full height, the question and
+// its answers on the right.
 // An answer moves on by itself to the next question (its picture is already fetched), a line says it was saved, and
 // "Go back one question" opens the one before so it can be changed (the server keeps the latest answer).
 //
@@ -195,6 +197,7 @@ export default function PlanQuestionsScreen() {
   const [notLooked, setNotLooked] = useState(-1);   // the end: how many answers there were when looking for more questions failed
   const [changedWords, setChangedWords] = useState('');   // a save there was refused and there are questions again
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
+  const [picW, setPicW] = useState(0);              // low: the width the picture has on the left
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
   const seq = useRef(0);
@@ -402,7 +405,8 @@ export default function PlanQuestionsScreen() {
   }, [projectId, load, put, questions]);
   const scrollRef = useRef(null);
   const win = useWindowDimensions();
-  const phone = win.width < PHONE_MAX;
+  const low = lowWindow(win.width, win.height);
+  const phone = low || win.width < PHONE_MAX;
   // a new question starts at the top: the picture first (the buttons are far below it, so the page was left scrolled down). One that comes
   // back because its answer was not saved stands where it was: what happened is said beside its buttons, not out of sight below.
   const scrolledTo = useRef(0);
@@ -416,9 +420,9 @@ export default function PlanQuestionsScreen() {
   // a refusal over the answers takes room: a phone brings the foot of the picture back into sight above it
   const picFoot = useRef(0);
   useEffect(() => {
-    if (!phone || !note.text || !picFoot.current || !vp || !scrollRef.current || !scrollRef.current.scrollTo) return;
+    if (!phone || low || !note.text || !picFoot.current || !vp || !scrollRef.current || !scrollRef.current.scrollTo) return;
     if (picFoot.current > vp) scrollRef.current.scrollTo({ y: picFoot.current - vp, animated: false });
-  }, [phone, note, vp]);
+  }, [phone, low, note, vp]);
   // the line after an answer goes by itself
   useEffect(() => {
     if (!saved) return undefined;
@@ -946,7 +950,6 @@ export default function PlanQuestionsScreen() {
   const blind = checking || !(here && looked && (image.state === 'ok' || image.state === 'none'));
   const noPic = here && image.state === 'failed';                 // q.help says what to look at in the picture: not said without one
   const short = phone && win.height < 600;                        // a small phone, or one on its side
-  const low = short && win.width > win.height;                    // on its side: every answer in one row
   const myNote = note.text && (note.id === '*' || note.id === nameOf(q)) ? (short && note.brief) || note.text : '';
   // A laptop's slab question is a long column of buttons: a refusal is said under the one that was pressed. What is about the whole
   // screen (the list was read again) is said at the top.
@@ -967,8 +970,8 @@ export default function PlanQuestionsScreen() {
   const slabQ = deck && (q.one_figure || q.slab_ask);
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (myNote ? 0.2 : 0.28), avail));
-  const fitW = win.width - 2 * PAD;
-  const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
+  const fitW = low ? (picW || Math.round(win.width / 2)) - PAD : win.width - 2 * PAD;
+  const picHeight = low ? Math.max(120, (vp || win.height - 70) - PAD) : phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
   const hold = saving || checking;      // nothing on a slab question can be pressed while it is being saved, or checked
@@ -990,14 +993,14 @@ export default function PlanQuestionsScreen() {
     <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{picture}</GlassCard>);
 
   const answerRow = (
-    <View style={[styles.answers, low && styles.pairRow]}>
-      <View style={[styles.pairRow, low && styles.grow]}>
-        <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
+    <View style={styles.answers}>
+      <View style={styles.pairRow}>
+        <AnswerButton text={q.buttons.yes} minHeight={low ? 60 : phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
                       disabled={saving || blind} onPress={() => answer('yes')} />
-        <AnswerButton text={q.buttons.no} minHeight={phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
+        <AnswerButton text={q.buttons.no} minHeight={low ? 60 : phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
                       disabled={saving || blind} onPress={() => answer('no')} />
       </View>
-      <View style={[styles.pairRow, low && styles.grow]}>
+      <View style={styles.pairRow}>
         {phone ? (
           <AnswerButton small tight text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.3} />
         ) : null}
@@ -1252,14 +1255,22 @@ export default function PlanQuestionsScreen() {
 
   // ── a PHONE: top, the question and its picture, and the answers pinned at the bottom ───────────────────
   if (phone) {
+    const soFar = saved ? (
+      <View style={styles.savedRow} accessibilityLiveRegion="polite">
+        {saved.skipped ? null : <Check size={20} color={colors.status.success} strokeWidth={3} />}
+        <Text style={[styles.small, styles.savedText, text]}>{saved.text}</Text>
+      </View>
+    ) : savingWords || answeredWords ? <Text style={[styles.small, sub]} accessibilityLiveRegion="polite">{savingWords || answeredWords}</Text> : null;
     const topBar = (
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, low && styles.lowTop]}>
         <View style={styles.topRow}>
           <Pressable onPress={() => backOr(router, `/projects/${projectId}/plan-tools`)} accessibilityRole="button" accessibilityLabel="Back to Takeoff & Model" style={styles.topBack}>
             <ArrowLeft size={24} color={text.color} strokeWidth={2.2} />
             <Text style={[styles.label, text]}>Back</Text>
           </Pressable>
           <Text style={[styles.topStep, text]} accessibilityRole="header">{heading}</Text>
+          {low ? <View style={[styles.grow, styles.lowBar]}><Bar share={share} colors={colors} thin /></View> : null}
+          {low ? soFar : null}
           {following ? <View style={styles.topBack} /> : (
             <Pressable onPress={() => { const o = !helpOpen; setHelpOpen(o); if (o) setTimeout(() => scrollRef.current && scrollRef.current.scrollToEnd && scrollRef.current.scrollToEnd({ animated: true }), 60); }}
                        accessibilityRole="button" accessibilityLabel="How do I decide? Show or hide the help" accessibilityState={{ expanded: helpOpen }}
@@ -1268,50 +1279,72 @@ export default function PlanQuestionsScreen() {
               <Text style={[styles.label, text]}>Help</Text>
             </Pressable>)}
         </View>
-        <View style={styles.topRow2}>
-          <View style={styles.grow}><Bar share={share} colors={colors} thin /></View>
-          {saved ? (
-            <View style={styles.savedRow} accessibilityLiveRegion="polite">
-              {saved.skipped ? null : <Check size={20} color={colors.status.success} strokeWidth={3} />}
-              <Text style={[styles.small, styles.savedText, text]}>{saved.text}</Text>
-            </View>
-          ) : savingWords || answeredWords ? <Text style={[styles.small, sub]} accessibilityLiveRegion="polite">{savingWords || answeredWords}</Text> : null}
-        </View>
+        {low ? null : (
+          <View style={styles.topRow2}>
+            <View style={styles.grow}><Bar share={share} colors={colors} thin /></View>
+            {soFar}
+          </View>)}
       </View>);
+    const pic = following ? (
+      <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
+        maxHeight={low ? picHeight : Math.round(Math.max(win.height * 0.28, vp - 190 - 2 * PAD))} fitWidth={fitW}
+        label="The drawing. Tap on a wall the blue lines miss."
+        onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />) : picture;
+    const under = following ? null : (
+      <View>
+        {deckBlock}{proposalBlock}
+        {helpOpen || (deck && !noPic) ? <Text style={[styles.helpPhone, sub]}>{noPic ? NO_PICTURE_HELP : q.help}</Text> : null}
+        {extras}
+      </View>);
+    const answerBar = (
+      <View onLayout={(e) => setDockH(Math.round(e.nativeEvent.layout.height))} style={[styles.dock, low && styles.lowDock, { backgroundColor: colors.glass.background, borderTopColor: colors.glass.border }]}>
+        {myNote ? <Notice tone="error" style={styles.noticeDock}>{myNote}</Notice> : null}
+        {following ? tapButtons : yesNo ? answerRow : (
+          <View style={styles.pairRow}>
+            <AnswerButton small tight text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.3} />
+            <AnswerButton small tight text={SKIP} onPress={skip} />
+            {q.one_figure || q.slab_ask ? null : <AnswerButton small tight text={q.buttons.not_sure} disabled={hold || !settled} onPress={() => answer('not_sure')} grow={0.9} busy={saving && savingKey === 'not_sure'} />}
+          </View>)}
+      </View>);
+    const middle = (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - vp) > 2) setVp(h); };
+    if (low) return (
+      <AnimatedBackground>
+        <SafeAreaView style={styles.flex} edges={['top', 'bottom', 'left', 'right']}>
+          {topBar}
+          <View style={[styles.flex, styles.lowRow]} onLayout={middle}>
+            <View style={styles.lowPic} onLayout={(e) => { const w = Math.round(e.nativeEvent.layout.width); if (w && Math.abs(w - picW) > 2) setPicW(w); }}>{pic}</View>
+            <View style={styles.lowAsk}>
+              <ScrollView ref={scrollRef} onScroll={onScroll} scrollEventThrottle={100} style={styles.flex} contentContainerStyle={styles.lowBody}>
+                {following ? tapWordsBlock : words}
+                {under}
+              </ScrollView>
+              {answerBar}
+            </View>
+          </View>
+          {picker}
+        </SafeAreaView>
+      </AnimatedBackground>);
     return (
       <AnimatedBackground>
         <SafeAreaView style={styles.flex} edges={['top', 'bottom']}>
           {topBar}
-          <View style={styles.flex} onLayout={(e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - vp) > 2) setVp(h); }}>
+          <View style={styles.flex} onLayout={middle}>
             <ScrollView ref={scrollRef} onScroll={onScroll} scrollEventThrottle={100} style={styles.flex} contentContainerStyle={[styles.phoneBody, { paddingBottom: dockH + 24 }]} showsVerticalScrollIndicator={false}>
               {following ? (
                 <View>
-                  <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
-                    maxHeight={Math.round(Math.max(win.height * 0.28, vp - 190 - 2 * PAD))} fitWidth={fitW}
-                    label="The drawing. Tap on a wall the blue lines miss."
-                    onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
+                  {pic}
                   <View style={styles.afterPic}>{tapWordsBlock}</View>
                 </View>
               ) : (
                 <View>
                   {words}
-                  <View style={styles.picGap} onLayout={(e) => { const l = e.nativeEvent.layout; picFoot.current = Math.round(l.y + l.height) + 12; }}>{picture}</View>
-                  {deckBlock}{proposalBlock}
-                  {helpOpen || (deck && !noPic) ? <Text style={[styles.helpPhone, sub]}>{noPic ? NO_PICTURE_HELP : q.help}</Text> : null}
-                  {extras}
+                  <View style={styles.picGap} onLayout={(e) => { const l = e.nativeEvent.layout; picFoot.current = Math.round(l.y + l.height) + 12; }}>{pic}</View>
+                  {under}
                 </View>
               )}
             </ScrollView>
           </View>
-          <View onLayout={(e) => setDockH(Math.round(e.nativeEvent.layout.height))} style={[styles.dock, { backgroundColor: colors.glass.background, borderTopColor: colors.glass.border }]}>
-            {myNote ? <Notice tone="error" style={styles.noticeDock}>{myNote}</Notice> : null}
-            {following ? tapButtons : yesNo ? answerRow : (
-              <View style={styles.pairRow}>
-                <AnswerButton small tight text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.3} />
-                <AnswerButton small tight text={SKIP} onPress={skip} />
-                {q.one_figure || q.slab_ask ? null : <AnswerButton small tight text={q.buttons.not_sure} disabled={hold || !settled} onPress={() => answer('not_sure')} grow={0.9} busy={saving && savingKey === 'not_sure'} />}
-              </View>)}
-          </View>
+          {answerBar}
           {picker}
         </SafeAreaView>
       </AnimatedBackground>);
@@ -1470,6 +1503,14 @@ const styles = StyleSheet.create({
   topStep: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
   topRow2: { minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   phoneBody: { paddingHorizontal: PAD, paddingTop: 8, paddingBottom: 8 },
+  // low: the picture beside the question
+  lowTop: { paddingBottom: 4 },
+  lowBar: { marginHorizontal: spacing.md },
+  lowRow: { flexDirection: 'row' },
+  lowPic: { flex: 1.1, paddingLeft: PAD, paddingBottom: PAD },
+  lowAsk: { flex: 1 },
+  lowBody: { paddingHorizontal: PAD, paddingBottom: PAD },
+  lowDock: { paddingTop: 8, paddingBottom: 8 },
   picGap: { marginTop: 6 },
   afterPic: { marginTop: 8 },
   dock: { paddingHorizontal: PAD, paddingTop: PAD, paddingBottom: PAD, borderTopWidth: 1 },

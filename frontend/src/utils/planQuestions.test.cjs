@@ -172,6 +172,16 @@ ok((block.match(/q\.one_figure \? \(\s*<View style=\{styles\.buttons\}/g) || [])
   'a one-figure question has Yes, then No, then Not sure, and Not sure turns nothing down');
 ok(/phone && deck \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
   'on a phone the notes of a slab question (a conflict too) sit under its answers');
+// A SHORT, WIDE WINDOW: a phone on its side (844x390, 667x375, 568x320) or a zoomed laptop page (720x450, 1093x520). The picture was
+// above the answers there: after a Yes the next one came with its buttons in sight and its picture scrolled away.
+ok(M.lowWindow && [[844, 390], [667, 375], [568, 320], [720, 450], [1093, 520]].every(([w, h]) => M.lowWindow(w, h)), 'a phone on its side and a zoomed page are low windows');
+ok(M.lowWindow && [[390, 844], [320, 568], [320, 260], [430, 400], [768, 1024], [1280, 900], [1366, 657]].every(([w, h]) => !M.lowWindow(w, h)), 'a phone held upright (also with its keyboard up), a tablet and a laptop are not');
+ok(/const low = lowWindow\(win\.width, win\.height\);/.test(screen) && /const phone = low \|\| win\.width < PHONE_MAX;/.test(screen), 'the screen asks');
+{
+  const beside = screen.slice(screen.indexOf('if (low) return'), screen.indexOf('return (', screen.indexOf('if (low) return') + 20));
+  const [left, right] = [beside.slice(0, beside.indexOf('styles.lowAsk')), beside.slice(beside.indexOf('styles.lowAsk'))];
+  ok(/\{pic\}/.test(left) && !/ScrollView/.test(left) && /ScrollView/.test(right) && /\{answerBar\}/.test(right), 'the picture stands beside the question and its answers, and nothing scrolls it away');
+}
 // on a phone the zoom button is a magnifier and "Bigger", on one line; the full words are its accessibility label
 ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLines=\{1\}>Bigger</.test(screen) && !/whereStack/.test(screen),
   'the zoom button on a phone says "Bigger" on one line, in the same place on every question');
