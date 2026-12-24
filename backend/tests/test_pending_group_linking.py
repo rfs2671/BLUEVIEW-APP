@@ -535,7 +535,7 @@ class TheSixDigitFlowStillExists(unittest.TestCase):
         exactly the groups it is needed in."""
         import inspect
         src = inspect.getsource(server._process_whatsapp_message)
-        self.assertLess(src.index("whatsapp_link_codes"),
+        self.assertLess(src.index("_register_link_code("),
                         src.index("THE PRIMARY FRONT DOOR"))
 
 
