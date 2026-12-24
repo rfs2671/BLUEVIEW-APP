@@ -768,7 +768,7 @@ async function modelLookChecks(page, errors, phone, theme) {
   await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
   // THE LINES UNDER THE PICTURE name what is drawn, with no figure a person could take for the floor's own count, and say what may be missing.
   if (/\d+ (walls|doors|windows)\b/.test(first.body)) errors.push(`${tag}: a number of walls, doors or windows stands under the picture: what is drawn is not the floor's own count`);
-  if (!first.body.includes('Some doors and windows may be missing.')) errors.push(`${tag}: nothing under the picture says that doors and windows may be missing`);
+  if (!first.body.includes('Some doors and windows may be missing or wrong.')) errors.push(`${tag}: nothing under the picture says that doors and windows may be missing or wrong`);
   if (!/Drawing A-101\.00/.test(first.body)) errors.push(`${tag}: no tag on the picture says which drawing the floor was read from`);
   // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
   if (!first.body.includes('Columns (concrete)')) errors.push(`${tag}: the legend has no line for columns`);
@@ -831,7 +831,8 @@ async function modelLookChecks(page, errors, phone, theme) {
     body: document.body.innerText || '',
     canvas: !!document.querySelector('[data-testid="model-canvas"]'),
   }));
-  if (!old.canvas || old.on.join() !== '1st floor') errors.push(`${tag}: the older-shaped model did not open on the 1st floor (opened on "${old.on.join()}")`);
+  // Changing the set of drawings keeps the floor the person is on (the 3rd, from the check above).
+  if (!old.canvas || old.on.join() !== '3rd floor') errors.push(`${tag}: the older-shaped model did not keep the 3rd floor (opened on "${old.on.join()}")`);
   if (/(^|\n)(Doors|Windows)(\n|$)|Lighter walls: read from/.test(old.body)) errors.push(`${tag}: the older-shaped model (no doors, no windows) is shown with doors, windows or lighter walls`);
 }
 
@@ -1552,6 +1553,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-tools?pt=noslab') {
           await page.setViewportSize({ width: 390, height: 844 });   // a phone
           const want = 'Wall square feet can\'t be worked out for 2 floors';
+          await page.waitForTimeout(1500);   // the page is drawn anew when the laptop layout gives way to the phone's: the words are gone for a moment
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), want, { timeout: 20000 }).catch(() => null);
           if (!(await page.evaluate(() => document.body.innerText || '')).includes(want)) errors.push('no questions: Takeoff & Model has no way to the floors with no slab question');
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-banner-${theme}.png`), fullPage: false });

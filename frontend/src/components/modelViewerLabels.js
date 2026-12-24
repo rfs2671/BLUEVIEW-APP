@@ -59,15 +59,27 @@ export function placeTags(items, { w, h, blocks = [], was = null, max = 60, gap 
   return out;
 }
 
-/** placeTags, and when `fresh` a second try that forgets where the names were: taken when it names more homes (rank 10 to 999). */
+/**
+ * placeTags, and when `fresh` more tries, each taken only when it names more stairs and homes (rank under 1000): one that forgets where the
+ * names were, then some that put down first the ones that got no place (another's name was hanging over their spot).
+ */
 export function bestTags(items, opt = {}, fresh = false) {
   const got = placeTags(items, opt);
-  if (!fresh || !opt.was || !opt.was.size) return got;
-  const homes = (items || []).filter((q) => q.rank >= 10 && q.rank < 1000);
+  if (!fresh) return got;
+  const homes = (items || []).filter((q) => q.rank < 1000);
   const n = (m) => homes.reduce((a, q) => a + (m.has(q.id) ? 1 : 0), 0);
   if (n(got) === homes.length) return got;
-  const again = placeTags(items, { ...opt, was: null });
-  return n(again) > n(got) ? again : got;
+  let best = got;
+  let last = opt.was && opt.was.size ? placeTags(items, { ...opt, was: null }) : got;
+  const first = new Set();
+  for (let i = 0; i < 4; i++) {
+    if (n(last) > n(best)) best = last;
+    const more = homes.filter((q) => !last.has(q.id) && !first.has(q.id));
+    if (n(best) === homes.length || !more.length) break;
+    for (const q of more) first.add(q.id);
+    last = placeTags(items.map((q) => (first.has(q.id) ? { ...q, rank: q.rank - 1000 } : q)), { ...opt, was: null });
+  }
+  return best;
 }
 
 const floorNo = (l) => { const m = /(\d+)/.exec(String(l == null ? '' : l)); return m ? Number(m[1]) : null; };
@@ -88,6 +100,30 @@ export function namedFloors(ys, floors, { gap = 36, top = -Infinity, bottom = In
     if (mid.every((i, k) => !k || apart(i, mid[k - 1]))) return [first, ...mid.filter((i) => apart(i, first) && apart(i, last)), last];
   }
   return [first, last];
+}
+
+/**
+ * WHERE EACH FLOOR'S NAME STANDS beside the stack: { at: Map(floor -> its middle), left: how many floors have no name }. Every floor is
+ * named when moving the names a little does it (never as far as half way to the next floor, so a name is always nearest its own), else as
+ * namedFloors chooses.
+ */
+export function floorNames(ys, floors, { gap = 36, top = -Infinity, bottom = Infinity } = {}) {
+  const inside = (ys || []).map((y, i) => i).filter((i) => ys[i] >= top && ys[i] <= bottom);
+  const n = inside.length;
+  if (n > 1 && (n - 1) * gap <= bottom - top) {
+    // The nearest places that keep the names apart: neighbours that push each other settle around their common middle.
+    const heap = [];
+    inside.forEach((i, k) => {
+      heap.push({ sum: -ys[i] - k * gap, n: 1 });
+      for (let a = heap[heap.length - 2], b = heap[heap.length - 1]; a && a.sum / a.n > b.sum / b.n; a = heap[heap.length - 2], b = heap[heap.length - 1]) { a.sum += b.sum; a.n += b.n; heap.pop(); }
+    });
+    const at = new Map();
+    for (const h of heap) for (let q = 0; q < h.n; q++) { const k = at.size; at.set(inside[k], -(Math.min(Math.max(h.sum / h.n, -bottom), -top - (n - 1) * gap) + k * gap)); }
+    const room = (i) => Math.min(...[i - 1, i + 1].filter((j) => j >= 0 && j < ys.length).map((j) => Math.abs(ys[i] - ys[j])));
+    if (inside.every((i) => Math.abs(at.get(i) - ys[i]) <= room(i) * 0.42)) return { at, left: 0 };
+  }
+  const some = namedFloors(ys, floors, { gap, top, bottom });
+  return { at: new Map(some.map((i) => [i, ys[i]])), left: n - some.length };
 }
 
 /** "Stair 1", "Stairs 1 and 2", "Stairs 1, 2 and 3". */

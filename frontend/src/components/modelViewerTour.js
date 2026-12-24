@@ -156,6 +156,15 @@ export function timeline(steps) {
   return { steps: list, total: at };
 }
 
+/**
+ * How far the tour's clock goes on from one look at the watch to the next. A phone that was locked, a call, another tab: the page stood
+ * still, nobody was watching, and the tour goes on from the floor it was on.
+ */
+export const TICK_MAX_MS = 500;
+export function tickMs(now, last) {
+  return Math.min(TICK_MAX_MS, Math.max(0, now - last));
+}
+
 /** Which step the clock is in at `elapsed` ms (the last step once it is over), and how far into it. */
 export function stepAt(tl, elapsed) {
   const list = (tl && tl.steps) || [];

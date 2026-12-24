@@ -892,7 +892,7 @@ const styles = StyleSheet.create({
   tradeHead: { fontWeight: '800' },
   offlineBar: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
   switchBlock: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm, marginBottom: spacing.md },
-  switchTrack: { flexGrow: 1, maxWidth: 520 },
+  switchTrack: { flexGrow: 1, flexShrink: 1, maxWidth: 520 },
   hero: { padding: spacing.lg, gap: spacing.md },
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   heroTitle: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.3 },

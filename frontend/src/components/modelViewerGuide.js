@@ -5,6 +5,7 @@
  *   keyRows(kinds, swatches)     the line under the picture: "Columns", each with the colour it is drawn in, and how many more there are
  *   shortGaps(kinds, notDrawn)   the one line that is always there: "No windows are drawn here. Some doors may be missing."
  *   gapsLine(all, notDrawn)      the same thing in full: why, and what stands in a missing one's place
+ *   notAll(all, notDrawn)        what the closing words of the tour own up to: "Room walls, doors and windows are not drawn."
  *   arriveLine, skippedLine      stairs and pipes a person would look for on this floor and not find
  *   cutLine, heightLine, flatLine   how the parts are drawn, where that is not how they are built
  *
@@ -37,7 +38,8 @@ export function guideLine(step, i, about) {
   }
   if (s.type === 'lift') return { title: 'Going up', say: `Next, ${thePhrase(s.to)}.`, more: '' };
   // The closing words are the tour's own, whole: they are where what is missing is said.
-  return { title: 'All the floors', say: String(s.caption || '').replace(/([^.])$/, '$1.'), more: shortGaps(a.all || [], a.notDrawn, 'at all') };
+  const gaps = shortGaps(a.all || [], a.notDrawn, 'at all');
+  return { title: 'All the floors', say: String(s.caption || '').replace(/([^.])$/, '$1.'), more: /are not drawn\.$/.test(String(s.caption)) ? gaps.replace(/^No [^.]*\.\s*/, '') : gaps };
 }
 
 /**
@@ -59,29 +61,50 @@ export function keyRows(kinds, swatches, max = 6) {
   return { rows: shown.map(({ text, side, top }) => ({ text, side, top })), more: rows.length + unknown - shown.length };
 }
 
-function gone(kinds, notDrawn) {
+const orWords = (xs) => andWords(xs).replace(/ and ([^ ]+(?: [^ ]+)*)$/, ' or $1');
+const rowsOf = (notDrawn) => (Array.isArray(notDrawn) ? notDrawn : []).map((n) => String((n && n.what) || '').trim().toLowerCase()).filter(Boolean);
+
+// Room walls, doors and windows: which are not drawn at all, and which are drawn but may not be all of them. `told` what the server gave
+// a reason for, left out. The strong walls of the structure are no room walls: with only those drawn a floor has no rooms.
+function gone(kinds, told = []) {
   const have = new Set(list(kinds));
-  if (!have.has('wall') && !have.has('lighter wall') && !have.has('bearing wall')) return null;      // no walls: that is said instead
-  const told = (Array.isArray(notDrawn) ? notDrawn : []).map((n) => String((n && n.what) || '').toLowerCase()).join(' ');
-  const rows = [['door', 'doors'], ['window', 'windows']].filter(([, w]) => !told.includes(w));
-  return { none: rows.filter(([k]) => !have.has(k)).map(([, w]) => w), some: rows.filter(([k]) => have.has(k)).map(([, w]) => w) };
+  const said = told.join(' ');
+  const rows = [['wall', 'room walls', /(^|room |partition )walls/], ['door', 'doors', /doors/], ['window', 'windows', /windows/]].filter(([, , re]) => !re.test(said));
+  const drawn = (k) => have.has(k) || (k === 'wall' && have.has('lighter wall'));
+  return { none: rows.filter(([k]) => !drawn(k)).map(([, w]) => w), some: rows.filter(([k]) => k !== 'wall' && drawn(k)).map(([, w]) => w) };
+}
+
+/**
+ * What the closing words of the tour must own up to: every kind that is not drawn, the server's rows with it. '' when nothing is known to
+ * be missing; the tour may then call it the whole building.
+ */
+export function notAll(kinds, notDrawn) {
+  const none = gone(kinds).none;
+  for (const w of rowsOf(notDrawn).flatMap((t) => t.split(/,\s*| and /))) if (w && !none.includes(w) && w !== 'walls') none.push(w);
+  return none.length ? `${cap1(andWords(none))} are not drawn.` : '';
+}
+
+/** The tag on the picture of a model with no room walls. Where the strong walls ARE drawn it must not say there are no walls. */
+export function noWallsTag(kinds) {
+  const have = new Set(list(kinds));
+  return ['shear wall', 'bearing wall', 'braced frame'].some((k) => have.has(k)) ? 'Room walls not drawn' : 'Walls not drawn';
 }
 
 /** The line that is never folded away: a floor with three doors drawn must not look like a floor that has three doors. */
 export function shortGaps(kinds, notDrawn, where = 'here') {
   if (where === 'here' && !kindWords(list(kinds)).length) return 'Only the drawing is here. No parts of this floor could be read.';
-  const g = gone(kinds, notDrawn);
-  if (!g) return '';
-  return [g.none.length ? `No ${g.none.join(' or ')} are drawn${where === 'here' ? ' here' : ''}.` : '', g.some.length ? `Some ${andWords(g.some)} may be missing.` : ''].filter(Boolean).join(' ');
+  const g = gone(kinds);                            // always, also where the server gave the reason further down: this line is the one that is read
+  return [g.none.length ? `No ${orWords(g.none)} are drawn${where === 'here' ? ' here' : ''}.` : '', g.some.length ? `Some ${andWords(g.some)} may be missing${g.some.includes('windows') ? ' or wrong' : ''}.` : ''].filter(Boolean).join(' ');
 }
 
 /** In full, for the box under the picture. `all` the kinds of the whole model. What the server already gave a reason for is left out. */
 export function gapsLine(all, notDrawn) {
-  const g = gone(all, notDrawn);
-  if (!g) return '';
-  const none = g.none.length ? `No ${g.none.join(' or ')} are drawn. None could be read from these drawings, so this does not mean the building has none.` : '';
-  const some = g.some.length ? `Some ${g.some.join(' or ')} may not have been read. Count them on the drawings, not here.` : '';
-  return `${[none, some].filter(Boolean).join(' ')} Where one is missing you see a plain wall or a gap.`;
+  const g = gone(all, rowsOf(notDrawn));
+  const have = new Set(list(all));
+  const none = g.none.length ? `No ${orWords(g.none)} are drawn. None could be read from these drawings, so this does not mean the building has none.` : '';
+  const some = g.some.length ? `Some ${g.some.join(' or ')} may not have been read${g.some.includes('windows') ? ', and other lines on the drawing can be taken for a window' : ''}. Count them on the drawings, not here.` : '';
+  const said = [none, some].filter(Boolean).join(' ');
+  return said && (have.has('wall') || have.has('lighter wall')) ? `${said} Where one is missing you see a plain wall or a gap.` : said;
 }
 
 /** Stairs that come up to a floor that has none drawn on it. */

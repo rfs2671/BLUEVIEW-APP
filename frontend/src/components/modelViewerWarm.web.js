@@ -10,18 +10,46 @@ import { makeStage } from './modelViewerStage';
  *   takeEarly(url, onProgress)           what was fetched ahead for this address, once; null when nothing was
  *   takeStage()                          the drawing surface with its paints ready (modelViewerStage.js), once; null when there is none
  *   loadThree()                          the 3D library: the one door to it (modelViewerThree.js)
+ *   loadThreeAgain()                     somebody tapped "Try again" while it was still on its way: it is asked for once more beside the one that hangs
  *
  * What was fetched ahead is held for KEEP_MS and handed over once, so a big file does not sit in memory for the whole day; the
  * browser keeps its own copy anyway (the addresses name exactly what is in them).
  */
 const KEEP_MS = 5 * 60 * 1000;
 let three = null;
+let here = false;                        // the 3D library is in
+let asked = [];                          // the page's own scripts when it was asked for: any other one still on the page is it, on its way
 const opened = new Set();                // addresses a viewer asked for before the quiet fetch began
 const early = new Map();                 // address -> { promise, seen, tell, at }
 
 export function loadThree() {
-  if (!three) { three = import('./modelViewerThree'); three.catch(() => { three = null; }); }
+  if (!three) {
+    asked = scripts();
+    three = import('./modelViewerThree');
+    const mine = three;
+    mine.then(() => { here = true; }, () => { if (three === mine) three = null; });
+  }
   return three;
+}
+const scripts = () => (typeof document !== 'undefined' && document.head ? [...document.head.querySelectorAll('script[src]')] : []);
+
+/**
+ * A line that went dead in the middle leaves the library's file neither here nor failed, for minutes, and the browser gives every new try
+ * for the same address that same dead one. So it is asked for under an address of its own ("?again="); when that one is in, the page's
+ * loader, still waiting on the first script, is told its file has come, or that it failed.
+ */
+export function loadThreeAgain() {
+  if (here || !three) return;
+  for (const s of scripts()) {
+    if (asked.includes(s) || s.dataset.again) continue;
+    const next = document.createElement('script');
+    next.dataset.again = '1';
+    const say = (what) => () => { next.remove(); s.dispatchEvent(new Event(what)); };
+    next.onload = say('load');
+    next.onerror = say('error');
+    next.src = `${s.src.split('?')[0]}?again=${Date.now()}`;
+    document.head.appendChild(next);
+  }
 }
 
 /** The drawing surface, made ready on a page where a building can be opened, and given back if nobody opens it. */

@@ -73,6 +73,7 @@ ok(W.legendRows(new Map([['post', '#111'], ['structural post', '#222']]))[0].kin
 ok(W.legendNote('Posts', 45, 'FLOOR_2') === 'Posts: 45 drawn on the 2nd floor.' && W.legendNote('Pipes going up through floors', 8, null) === 'Pipes going up through floors: 8 drawn in the whole building.'
   && W.legendNote('Shear walls (extra-strong walls)', 0, 'ROOF') === 'Shear walls: none drawn on the roof.', 'the legend note says how many are drawn, and where');
 ok(/3 drawn on the 1st floor\. The drawings may show more\.$/.test(W.legendNote('Doors', 3, 'FLOOR_1')), 'the doors drawn are never given as the doors there are');
+ok(/The drawings may show more or fewer\.$/.test(W.legendNote('Windows', 3, 'FLOOR_1')), 'a window is read from lines: there may be fewer, too');
 
 // the top view lines up with the paper plan: yaw 0, straight down, X to the right, -Z (north) up the screen
 const topView = A.viewReducer(A.viewReducer(s0, { type: 'floor', level: 'FLOOR_2' }), { type: 'above' });

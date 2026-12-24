@@ -41,6 +41,11 @@ export function fetchOrder(plans, floors, level) {
   return urls;
 }
 
+/** How long to wait before a drawing that did not come is asked for again, by how often it failed: soon at first, then every minute. */
+export function retryWait(times) {
+  return Math.min(60000, 3000 * 2 ** Math.max(0, times - 1));
+}
+
 /** The address of the drawing under the floor the building opens on: the lowest numbered floor the server named one for. */
 export function openingPlan(rows) {
   const list = planOrder(rows);
@@ -51,12 +56,12 @@ export function openingPlan(rows) {
 
 /**
  * What is said about the drawing under the floor on show: where it comes from, or why there is none. '' with no plans at all.
- * `failed` the addresses that did not download; `refused` the ones the server looked at and would not show.
+ * `failed` the addresses that did not download yet (they are asked for again: retryWait); `refused` the ones the server looked at and would not show.
  */
 export function planLine(plans, level, failed = [], refused = []) {
   if (!plans || !plans.length || level == null) return '';
   const p = planOf(plans, level);
-  if (p && failed.includes(p.url)) return 'The floor plan picture did not download. Open the building again to try once more.';
+  if (p && failed.includes(p.url)) return 'The floor plan picture did not download. We are trying again.';
   if (p && !refused.includes(p.url)) return `Under the model: the architect's own floor plan${p.sheet ? `, drawing ${p.sheet}` : ''}. Small writing is left out, so do not read sizes from it.`;
   return 'No floor plan is shown under this floor: we could not line its drawing up with the model.';
 }

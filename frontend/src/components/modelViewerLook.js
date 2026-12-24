@@ -129,13 +129,14 @@ export function lighterNote(n, where = 'on this floor') {
 
 /**
  * The words printed for a room's area label: the model's label is "area 2B" or "area MECHANICAL ROOM"; the tag is the
- * apartment number when the drawing printed one. Returns '' when the label says nothing a person can read.
+ * apartment number when the drawing printed one. Returns '' when the label says nothing a person can read ("(label not read whole)" is
+ * the reader's note to itself, not a name).
  */
 export function roomName(extras) {
   const x = extras && typeof extras === 'object' ? extras : {};
   let t = String(x.tag == null ? '' : x.tag).trim();
   if (!t) t = String(x.label == null ? '' : x.label).replace(/^\s*area\s+/i, '').trim();
-  if (!t || /^(area|none|null|refused)$/i.test(t)) return '';
+  if (!t || /^(area|none|null|refused)$/i.test(t) || /^\(.*\)$/.test(t) || /not read/i.test(t)) return '';
   if (t.length > 3 && t === t.toUpperCase()) t = t.charAt(0) + t.slice(1).toLowerCase();   // MECHANICAL ROOM -> Mechanical room
   return t.length > 22 ? `${t.slice(0, 21)}…` : t;
 }
@@ -209,7 +210,7 @@ const APT_LIKE = /^\d{1,2}[A-Z]{1,2}$/;
 /**
  * WHICH NAMES THE PICTURE CAN SHOW. `cands` [{ text, cat, slot, x, y, z }]: cat 'apartment' (a part of kind "apartment label"),
  * 'tag' (a printed room box whose tag looks like an apartment number, "2B") or 'room' (a printed room box with a room's name).
- * Returns [{ text, x, y, z, slot, tier }]:
+ * Returns [{ text, x, y, z, slot, tier, sheet }] (`sheet` the drawing the name is printed on, when the cands say):
  *   tier 0  an apartment name, once per apartment per floor (several boxes for one apartment are put at their middle)
  *   tier 1  a room name that is printed once on its floor (a corridor, a mechanical room)
  *   tier 2  a room name printed more than once on its floor: shown only when the picture is zoomed in, and where each one sits
@@ -232,9 +233,9 @@ export function nameTags(cands) {
     const first = g.items[0];
     if (g.apt) {
       const n = g.items.length;
-      out.push({ text: first.text, slot: first.slot, tier: 0, x: g.items.reduce((a, c) => a + c.x, 0) / n, y: Math.min(...g.items.map((c) => c.y)), z: g.items.reduce((a, c) => a + c.z, 0) / n });
-    } else if (g.items.length === 1 && !APT_LIKE.test(first.text)) out.push({ text: first.text, slot: first.slot, tier: 1, x: first.x, y: first.y, z: first.z });
-    else for (const c of g.items) out.push({ text: c.text, slot: c.slot, tier: 2, x: c.x, y: c.y, z: c.z });
+      out.push({ text: first.text, slot: first.slot, tier: 0, x: g.items.reduce((a, c) => a + c.x, 0) / n, y: Math.min(...g.items.map((c) => c.y)), z: g.items.reduce((a, c) => a + c.z, 0) / n, sheet: first.sheet });
+    } else if (g.items.length === 1 && !APT_LIKE.test(first.text)) out.push({ text: first.text, slot: first.slot, tier: 1, x: first.x, y: first.y, z: first.z, sheet: first.sheet });
+    else for (const c of g.items) out.push({ text: c.text, slot: c.slot, tier: 2, x: c.x, y: c.y, z: c.z, sheet: c.sheet });
   }
   return out;
 }

@@ -89913,7 +89913,7 @@ async def _model3d_floor_picture(pid: str, page_id: str, name: str) -> Optional[
         dpi = _render_dpi_for(page.get("file_name") or rec.get("name") or "", n)
 
         def make():
-            pic = _fp.picture(jpeg, dpi, place["box_pt"])
+            pic = _fp.picture(jpeg, dpi, place["box_pt"], words=place.get("words") or ())
             return (pic, _fp.lines_up(pic, place["box_ft"], place["solids"])) if pic else (None, None)
         made, look = await asyncio.to_thread(make)
         if not made:

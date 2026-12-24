@@ -274,7 +274,7 @@ export function orderFloors(levels, elevation) {
 export function legendNote(label, count, level) {
   const name = String(label).replace(/\s*\(.*\)\s*$/, '');
   const where = level == null ? 'in the whole building' : `on the ${floorName(level).toLowerCase() === 'roof' ? 'roof' : floorName(level).replace(/^./, (c) => c.toLowerCase())}`;
-  const missed = /^(Doors|Windows|Openings in walls)$/.test(name) ? ' The drawings may show more.' : '';
+  const missed = /^(Doors|Windows|Openings in walls)$/.test(name) ? ` The drawings may show more${name === 'Windows' ? ' or fewer' : ''}.` : '';
   return count > 0 ? `${name}: ${count} drawn ${where}.${missed}` : `${name}: none drawn ${where}.${missed}`;
 }
 
@@ -288,12 +288,15 @@ const cap1 = (t) => String(t).replace(/^./, (c) => c.toUpperCase());
 /**
  * The drawing a part was READ from, and the plan it stands on. The structure and the pipes are read from their own drawings and laid
  * on the architect's plan: `sheet` is that plan, `read_sheet` (or the start of the part's label, in a model made before it was
- * written: "S-104.00 beam") the drawing somebody has to open to check the part.
+ * written: "S-104.00 beam") the drawing somebody has to open to check the part. A wall's label starts with its TYPE ("W2 wall"), and a
+ * post's can start with a mark ("HD4 post"): only a structural part whose label starts the way a drawing is numbered (a dash, or three
+ * figures) names a drawing.
  */
+const OWN_PLAN = new Set(['wall', 'lighter wall', 'door', 'window', 'opening', 'stair', 'stair treads', 'area label', 'apartment label', 'plumbing stack']);
 export function sheetWords(ex) {
   const x = ex || {};
   const on = String(x.sheet == null ? '' : x.sheet).trim();
-  const m = /^\s*([A-Z]{1,3}-?\d+(?:\.\d+)?)\s+\S/.exec(String(x.label == null ? '' : x.label));
+  const m = OWN_PLAN.has(legendKey(x.kind || x.class)) ? null : /^\s*([A-Z]{1,3}(?:-\d+|\d{3,})(?:\.\d+)?)\s+\S/.exec(String(x.label == null ? '' : x.label));
   const from = String(x.read_sheet || (m ? m[1] : '')).trim();
   if (from && on && from !== on) return `Read from drawing ${from} and placed on the floor plan, drawing ${on}.`;
   if (!from && on && legendKey(x.kind || x.class) === 'plumbing stack') return `Read from the plumbing drawings and placed on the floor plan, drawing ${on}.`;
@@ -329,9 +332,9 @@ export function tapSentence(ex, name, inches) {
     return `Door${wide(x.width_in)}${where}.${swing}${unconfirmed}${tail}`;
   }
   if (kind === 'column') return `Column${where}.${unconfirmed}${tail}`;
-  if (kind === 'window' || (kind === 'wall' && status === 'window')) return `Window${wide(x.width_in)}${where}.${unconfirmed}${tail}`;
+  if (kind === 'window' || (kind === 'wall' && status === 'window')) return `Window${wide(x.width_in)}${where}. Read from lines on the drawing, so check it there.${unconfirmed}${tail}`;
   if (kind === 'opening') return `Opening in a wall${wide(x.width_in)}${where}. No door is drawn here.${tail}`;
-  if (kind === 'wall' && x.above_opening === true) return `Wall above a door or opening${where}. It is the part over the gap, not a wall of its own.${tail}`;
+  if (x.above_opening === true && / ?wall$/.test(kind)) return `Wall above a door or opening${where}. It is the part over the gap, not a wall of its own.${tail}`;
   if (kind === 'wall') {
     if (status === 'unproven') return `Wall${where}. Lighter wall: read from the drawing, length not confirmed.${unconfirmed}${tail}`;
     const type = x.wall_type || (status === 'typed' && x.tag) || '';
@@ -341,5 +344,14 @@ export function tapSentence(ex, name, inches) {
   const own = TAP_NAMES[kind] ? `${TAP_NAMES[kind]}${x.tag ? ` ${String(x.tag)}` : ''}` : name || 'Part of the building';
   // An outline lying on the floor has no height at all to confirm; what stands up is drawn floor to floor.
   const height = x.z_top_ft == null && 'z_top_ft' in x ? ' Only its outline is drawn: the drawing does not say how high it is.' : unconfirmed;
-  return `${tappedLine(own, x.level, '')}.${kind === 'stair' || kind === 'stair treads' ? '' : height}${tail}`;
+  const solid = kind === 'shear wall' || kind === 'bearing wall' ? ' A doorway through it may not be shown.' : '';
+  return `${tappedLine(own, x.level, '')}.${kind === 'stair' || kind === 'stair treads' ? '' : height}${solid}${tail}`;
+}
+
+/** What a tap on a printed name says: that home or that room, never whatever stands behind the name. */
+export function nameSentence({ text, apartment, level, sheet } = {}) {
+  const where = level ? `, ${floorName(level)}` : '';
+  const on = sheetSaid(sheet);
+  const what = apartment ? `Apartment ${text}${where}.` : `${text}${where}. The drawing prints this name here. The room itself can be right beside it.`;
+  return `${what}${on ? ` ${on}` : ''}`;
 }

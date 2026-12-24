@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { loadEsm } = require('../utils/esmHarness.cjs');
 const T = loadEsm('src/components/modelViewerTour.js');
+const G = loadEsm('src/components/modelViewerGuide.js');
 const W = loadEsm('src/components/modelViewerWords.js');
 const ROOT = path.join(__dirname, '..', '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -76,6 +77,15 @@ ok(T.stepAt(tl, 0).index === 0 && T.stepAt(tl, tl.steps[1].at).index === 1 && T.
 ok(T.stepAt(tl, tl.total + 5000).done === true && T.stepAt(tl, tl.total + 5000).index === tl.steps.length - 1 && T.stepAt(tl, tl.total - 1).done === false, 'past the end it is on the last step, and done');
 ok(T.stepAt({ steps: [], total: 0 }, 10).index === -1, 'an empty tour is done at once');
 
+// the clock stands still while nobody is looking: a locked phone, a call, another tab
+ok(T.tickMs(1000, 900) === 100 && T.tickMs(26000, 1000) <= 1000 && T.tickMs(5, 10) === 0, 'after 25 seconds away the tour goes on from where it was, not five floors on');
+
+{
+  const about = { kinds: new Map(), arrive: new Map(), notDrawn: [], all: ['column', 'shear wall', 'stair'] };
+  const end = G.guideLine({ type: 'whole', caption: T.wholeCaption(7, '', G.notAll(about.all, [])) }, 9, about);
+  ok(/what could be read: 7 floors/.test(end.say) && /Room walls, doors and windows are not drawn\./.test(end.say) && !/whole building/.test(end.say) && end.more === '', 'with no room walls in it the tour does not end by calling it the whole building, and says it once');
+}
+
 // "Next floor" jumps to the next floor, skipping the stair step; at the last floor it goes to the whole building
 const ni = T.nextFloorStart(tl, 0);
 ok(ni.step.type === 'floor' && ni.step.level === 'FLOOR_2', 'next floor from the 1st floor goes to the 2nd, not to the stair');
@@ -103,7 +113,7 @@ ok(/calm: reducedMotion/.test(web) && /instant = !!o\.instant \|\| calm\(\)/.tes
 // The controls are PlanButton parts now (src/components/PlanUI.jsx): filled / tinted / plain, not outlined boxes. The tour button is
 // filled and stands ON the picture, 48 tall; what the guide says is read from a card on the picture.
 const ui = read('src/components/PlanUI.jsx');
-ok(/goBtn: \{ minHeight: 48/.test(web) && /tourTitle: \{ fontSize: 20/.test(web) && /<PlanButton variant="primary" title="Take the tour"/.test(web) && /styles\.goPlace/.test(web), 'the tour button is filled and stands on the picture');
+ok(/goBtn: \{ minHeight: 48/.test(web) && /tourTitle: \{ fontSize: 20/.test(web) && /<PlanButton variant="primary" title=\{[^}]*'Tour' : 'Take the tour'\}/.test(web) && /styles\.goPlace/.test(web), 'the tour button is filled and stands on the picture');
 ok(/ready && hasFloors && !touring/.test(web) && /info\.floors\.length > 1/.test(web) && /if \(!info\.floors \|\| info\.floors\.length < 2\) return/.test(web), 'a one-floor building has no tour button');
 // Roy 2026-12-16 dropped the old "bordered = tappable" rule: a real button is filled or tinted, the paused state is a filled Play.
 ok(/selected=\{tour\.state === 'paused'\}/.test(web) && /variant=\{tour\.state === 'paused' \? 'primary' : 'tonal'\}/.test(web), 'buttons are filled or tinted; the paused state shows as a filled Play');
@@ -122,8 +132,9 @@ const tgt = M.targetsFor(v, ['FLOOR_1', 'FLOOR_2'], [0, 13]);
 ok(tgt.alpha[0] === 1 && tgt.dim === 0 && tgt.ghost === 0, 'a floor shown for its stair step is fully solid (alpha 1, no dimming, no see-through walls)');
 const rise = M.targetsFor(M.viewReducer(v, { type: 'floor', level: 'FLOOR_2' }), ['FLOOR_1', 'FLOOR_2'], [0, 13]);
 ok(rise.alpha[0] === 0 && rise.alpha[1] === 1, 'only at the rise does the floor being left fade, and the next one appear');
+ok(/visibilitychange/.test(web) && /T\.elapsed \+= tickMs\(now, T\.last\)/.test(web), 'a locked phone holds the tour where it is');
 ok(/stairPlaces\(here\)/.test(scene) && /stairsTag\(p\.nos\)/.test(scene) && /tour \? g\.tour == null \|\| g\.tour !== tour\.no/.test(scene) && /newTag\(`Stair \$\{q\.no\}`/.test(scene), 'the stairs of one shaft share one tag; on the tour the stair being talked about has a tag in the guide\'s own words');
-ok(/stairRunLine\(ex\.stair_no, ex\.run_from, ex\.run_to/.test(web) && /glowStair\(Number\(ex\.stair_no\)\)/.test(scene) && /q\.stair === glowNo/.test(scene), 'tapping a stair lights the whole stair on every floor and says the whole run');
+ok(/stairRunLine\(ex\.stair_no, ex\.run_from, ex\.run_to/.test(web) && /glowStair\(\[Number\(ex\.stair_no\)\]\)/.test(scene) && /glowNo\.includes\(q\.stair\)/.test(scene) && /hit\.stairs\.map\(sayPart\)/.test(web), 'tapping a stair lights the whole stair on every floor and says the whole run');
 
 // THE CAMERA PATH: centred and the same size across a lift (a stair step does not move the camera at all)
 const A = { target: { x: 30, y: 105, z: -18 }, dist: 120 };

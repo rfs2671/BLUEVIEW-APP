@@ -522,7 +522,7 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines, labels=()) -> Dict[s
     if lines is not None:
         # the gap-forming reading stays for a window whose own drawing the symbol reading did not take
         for g in _windows(wb, ppi, drawings, doors, lines):
-            if not any(w["axis"] == g["axis"] and abs(w["c"] - g["c"]) <= 9.0
+            if not any(w["axis"] == g["axis"] and abs(w["c"] - g["c"]) <= ONE_WINDOW_IN * ppi
                        and min(w["a1"], g["a1"]) - max(w["a0"], g["a0"]) > 0.3 * (g["a1"] - g["a0"]) for w in windows):
                 windows.append(g)
     return {"doors": doors, "openings": openings, "windows": windows, "leaves": len(leaves), "leaves_unplaced": unplaced}
@@ -857,6 +857,9 @@ WINDOW_GAP_IN = (20.0, 150.0)
 
 
 WINDOW_BUNDLE_IN = (24.0, 110.0)
+# Two frames side by side in one wall, one behind the other within this many inches, are one window: the second set of lines is a heating
+# unit, a sill or a bench under it.
+ONE_WINDOW_IN = 18.0
 
 
 def _merged_rows(L, gap: float = 2.6):
@@ -910,6 +913,31 @@ def _window_bundles(lines: "_Lines", ppi: float) -> List[dict]:
                         "cspan": max(distinct) - min(distinct)})
     return out
 
+
+
+def _wall_behind(walls: "_Walls", fills: Sequence[Sequence[float]], bd: dict, ppi: float, t: float, printed: bool) -> bool:
+    """Does the wall run on where the frame `bd` would stand? A window is a gap in its wall. Lines drawn in FRONT of a whole wall (a
+    wheel stop, a bench, a radiator) and the faces of a thin partition between a wall and a column are as long and as many as a window's,
+    and end at the same places; what tells them apart is the wall itself, there over half of their length. With the window's size printed
+    beside it a thin lining along the frame does not count, only a body half as thick as the wall."""
+    k = 1 if bd["axis"] == "h" else 0
+    reach = max(bd.get("cspan", 0.0) / 2, 3.0)
+    thin = 0.5 * t if printed else 2.5
+    segs = []
+    for r in list(walls.r) + list(fills):
+        c0, c1, e0, e1 = r[k], r[k + 2], r[1 - k], r[3 - k]
+        if c1 - c0 < thin or e1 - e0 < c1 - c0 or c1 < bd["c"] - reach or c0 > bd["c"] + reach:
+            continue
+        lo, hi = max(e0, bd["a0"]), min(e1, bd["a1"])
+        if hi > lo:
+            segs.append((lo, hi))
+    segs.sort()
+    cov, cur = 0.0, bd["a0"]
+    for lo, hi in segs:
+        if hi > cur:
+            cov += hi - max(lo, cur)
+            cur = hi
+    return cov >= 0.5 * (bd["a1"] - bd["a0"])
 
 
 def _fill_share(fills: Sequence[Sequence[float]], bd: dict) -> float:
@@ -1096,15 +1124,18 @@ def _symbol_windows(walls: "_Walls", ppi: float, drawings: Sequence[dict], lines
     """Windows found by their own drawing (a frame's edges, sash and sill lines: `_window_bundles`), then
     accepted only where the wall stops on BOTH sides of the frame (an outside wall piece, a foot thick, ends
     at each edge: a pier, a frame, a cross wall), or where a printed window size label beside it agrees with its
-    width AND the wall stops on one side. Never over a wall's tan fill. Display only."""
+    width AND the wall stops on one side. Never over a wall's tan fill, never where the wall runs on behind the
+    lines (`_wall_behind`), and one window for one place in the wall. Display only."""
     out = []
     bundles = _window_bundles(lines, ppi)
     wlabels = [lb for lb in labels if lb[3] <= 72.0]
     fr, back = _frame_fns(theta)
 
     def stops(bd, end):
+        """(thickness, does that wall run the frame's own way) of what ends at this end of the frame, or None."""
+        got = None
         pos = bd["a0"] if end == 0 else bd["a1"]
-        for r_ in walls.r:
+        for i_, r_ in enumerate(walls.r):
             t = min(r_[2] - r_[0], r_[3] - r_[1])
             if t < 11.5:
                 continue
@@ -1117,8 +1148,10 @@ def _symbol_windows(walls: "_Walls", ppi: float, drawings: Sequence[dict], lines
                     continue
                 e0, e1 = r_[1], r_[3]
             if (end == 0 and abs(e1 - pos) <= 9.0) or (end == 1 and abs(e0 - pos) <= 9.0):
-                return t
-        return None
+                same = walls.ax[i_] == bd["axis"]
+                if got is None or (same and not got[1]):
+                    got = (t, same)
+        return got
 
     for bd in bundles:
         if bd["cspan"] > 15.0:
@@ -1135,14 +1168,21 @@ def _symbol_windows(walls: "_Walls", ppi: float, drawings: Sequence[dict], lines
         span = bd["a1"] - bd["a0"]
         if _fill_share(fills, bd) >= 0.5:
             continue
-        out.append({"kind": "window", "axis": bd["axis"], "c": bd["c"], "t": float(s0 or s1 or 13.5),
+        t = float((s0 or s1)[0])
+        if _wall_behind(walls, fills, bd, ppi, t, lab):
+            continue
+        ends = [s for s in (s0, s1) if s]
+        out.append({"_rank": (sum(1 for s in ends if s[1]), len(ends), span),
+                    "kind": "window", "axis": bd["axis"], "c": bd["c"], "t": t,
                     "a0": bd["a0"], "a1": bd["a1"], "width_in": round(w_in, 1), "sash_lines": bd["n"],
                     "frame_deg": theta})
-    # one window per frame: the widest of overlapping ones on one wall line
-    out.sort(key=lambda x: -(x["a1"] - x["a0"]))
+    # one window per place in the wall: of two that lie side by side, the one whose wall runs on in its own line, then the one closed at
+    # both ends (a heating unit stands in the room, past the end of the wall), then the widest
+    out.sort(key=lambda x: x["_rank"], reverse=True)
     keep: List[dict] = []
     for x in out:
-        if any(k["axis"] == x["axis"] and abs(k["c"] - x["c"]) <= 9.0
+        del x["_rank"]
+        if any(k["axis"] == x["axis"] and abs(k["c"] - x["c"]) <= ONE_WINDOW_IN * ppi
                and min(k["a1"], x["a1"]) - max(k["a0"], x["a0"]) > 0.5 * min(k["a1"] - k["a0"], x["a1"] - x["a0"])
                for k in keep):
             continue

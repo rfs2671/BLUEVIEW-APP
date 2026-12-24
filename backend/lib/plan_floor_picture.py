@@ -21,13 +21,15 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: raised whenever `picture` would draw the same patch differently: it is part of the stored name, so an old one is never served
-PICTURE_VERSION = 3
+PICTURE_VERSION = 4
 #: the longest side of the picture, in dots
 MAX_EDGE = 2048
 #: the patch reaches this far past the parts of the model, in feet
 MARGIN_FT = 1.5
 #: loose marks smaller than this both ways (sheet points) are writing, ticks and dots: they are left out
 SMALL_MARK_PT = 15.0
+#: darker than this is ink. A counter's or a wall's light shading is lighter: it is left as it is, never taken for specks of writing
+INK = 170
 #: greys kept, paper and full ink among them: a line drawing needs no more, and it packs to a fraction
 INKS = 7
 #: a small mark with ink along at least this much of all four sides is a drawn box (a column standing on its own), not a letter
@@ -36,6 +38,22 @@ BOXED = 0.86
 LETTER_PT = (4.0, 13.0)
 #: a loose outline up to this size both ways with writing in it is a tag's bubble: without its writing it says nothing, so it goes too
 BUBBLE_PT = 40.0
+#: a straight line longer than this (sheet points) is drawn, not written: it stays where it crosses a word
+LINE_PT = 17.0
+
+
+def pack_words(boxes: Sequence[Sequence[float]]) -> str:
+    """Where a page's printed words stand, in whole sheet points, as one short string: a page has a couple of thousand of them."""
+    return " ".join(f"{int(x0 // 1)},{int(y0 // 1)},{int(-(-x1 // 1))},{int(-(-y1 // 1))}" for x0, y0, x1, y1 in (b[:4] for b in boxes))
+
+
+def unpack_words(packed: Any) -> List[Tuple[int, int, int, int]]:
+    out = []
+    for q in str(packed or "").split():
+        v = q.split(",")
+        if len(v) == 4 and all(p.lstrip("-").isdigit() for p in v):
+            out.append(tuple(int(p) for p in v))
+    return out
 
 
 def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -56,6 +74,7 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
         regs.setdefault(str(r.get("sheet_number")), []).append(r)
     ft = {"x0": out["x0"] - MARGIN_FT, "z0": out["z0"] - MARGIN_FT, "x1": out["x1"] + MARGIN_FT, "z1": out["z1"] + MARGIN_FT}
     stands = result.get("solids") or {}
+    said: Dict[str, List[Tuple[int, int, int, int]]] = {}
     rows = []
     for level, sheets in parts.items():
         sheet = sheets.most_common(1)[0][0]
@@ -64,7 +83,10 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue                      # not proven to line up, or two pages carry the number: no picture
         dx, dy = float(got[0]["dx"]), float(got[0]["dy"])
         box = (ft["x0"] * ppf + o["x"] + dx, ft["z0"] * ppf + o["y"] + dy, ft["x1"] * ppf + o["x"] + dx, ft["z1"] * ppf + o["y"] + dy)
-        rows.append({"level": level, "sheet": sheet, "page_id": str(got[0]["page_id"]), "solids": sorted(map(tuple, stands.get(level) or [])),
+        pid = str(got[0]["page_id"])
+        if pid not in said:
+            said[pid] = unpack_words((result.get("writing") or {}).get(pid))
+        rows.append({"words": [q for q in said[pid] if q[0] < box[2] and q[2] > box[0] and q[1] < box[3] and q[3] > box[1]], "level": level, "sheet": sheet, "page_id": pid, "solids": sorted(map(tuple, stands.get(level) or [])),
                      "box_pt": tuple(round(v, 1) for v in box), "box_ft": {k: round(v, 3) for k, v in ft.items()}})
     # One sheet may be the plan of several floors: they share one picture, looked at with the parts of all of them.
     for p in rows:
@@ -76,7 +98,8 @@ def digest(p: Dict[str, Any]) -> str:
     """What the picture and the look at it depend on, as a short name: another page, patch, set of parts or way of drawing gives
     another name, and the same ones give the same name after a new reading of the drawings."""
     said = "|".join([str(PICTURE_VERSION), p["page_id"], *(f"{v:.1f}" for v in p["box_pt"]),
-                     *(f"{v:.2f}" for q in p.get("solids") or () for v in q)])
+                     *(f"{v:.2f}" for q in p.get("solids") or () for v in q)]
+                    + (["words", pack_words(p["words"])] if p.get("words") else []))
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
@@ -110,7 +133,7 @@ def _touching_letters(dark, gone, k: float):
     and right beside them, is a letter. Anything else that touches a line stays. Returns where they are."""
     import numpy as np
     from scipy import ndimage
-    lo, hi, gap, run = LETTER_PT[0] * k, LETTER_PT[1] * k, max(2, int(4 * k)), max(3, int(17 * k))
+    lo, hi, gap, run = LETTER_PT[0] * k, LETTER_PT[1] * k, max(2, int(4 * k)), max(3, int(LINE_PT * k))
     out = np.zeros_like(dark)
     left = dark & ~gone
     lines = np.zeros_like(dark)
@@ -149,6 +172,91 @@ def _touching_letters(dark, gone, k: float):
     return ndimage.binary_dilation(out, iterations=2) & ~lines
 
 
+def _tag_round(ink, word, most: float, stroke: int):
+    """The small outline a word stands in the middle of (a wall type in its diamond, a door's mark in its pill), as a patch of `ink` to
+    take out with it, or None. The outline is what shuts the word in: the letters may run into it, and a leader may join it to a wall."""
+    import numpy as np
+    from scipy import ndimage
+    iy, ix, ey, ex = word
+    lab, _ = ndimage.label(~ink)
+    open_ = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])))
+    ids = [j for j in np.unique(lab[max(0, iy):ey, max(0, ix):ex]) if j and j not in open_]
+    if not ids:                                    # nothing shuts it in
+        return None
+    held = np.isin(lab, ids)
+    ys, xs = np.where(held.any(axis=1))[0], np.where(held.any(axis=0))[0]
+    y0, y1, x0, x1 = ys[0], ys[-1] + 1, xs[0], xs[-1] + 1
+    off = stroke + 1
+    if (y1 - y0 > min(most, 2.8 * (ey - iy)) or x1 - x0 > min(most, 1.8 * (ex - ix)) or x1 - x0 < 0.7 * (ex - ix) or y1 - y0 < 0.9 * (ey - iy)
+            or abs(y0 + y1 - iy - ey) > 2 * off or abs(x0 + x1 - ix - ex) > 2 * off or held.sum() < 0.3 * (y1 - y0) * (x1 - x0)):
+        return None
+    out = np.zeros_like(ink)
+    out[max(0, y0 - stroke):y1 + stroke, max(0, x0 - stroke):x1 + stroke] = True
+    whole = ndimage.binary_closing(np.pad(held, stroke), iterations=stroke)[stroke:-stroke, stroke:-stroke]
+    near = ndimage.binary_dilation(whole, iterations=stroke)
+    round_ = ndimage.binary_dilation(near, iterations=2 * stroke) & ~near
+    if ink[round_].mean() > 0.35:                  # it stands in a shaded or hatched thing (a counter, a wall), not in an outline
+        return None
+    return out & near
+
+
+def _runs_on(lines, patch):
+    """The lines that go through `patch` and on past it on either side."""
+    import numpy as np
+    lab, found = _marks(lines)
+    on = np.zeros(len(found) + 1, bool)
+    for i in np.unique(lab[lines & ~patch]):
+        on[i] = True
+    return on[lab]
+
+
+def _printed(dark, words, k: float):
+    """The ink of the page's printed words, whose places (dots) the page itself gives: letters that touch each other, or a line, are one
+    mark too big to be told from the drawing by looking. The straight lines are lifted off, and what lies inside a word's place goes.
+    Whatever reaches out of it (a door's leaf, a wall, a hatch) is drawn and stays."""
+    import numpy as np
+    from scipy import ndimage
+    out = np.zeros_like(dark)
+    short = max(3, int(7.5 * k))                   # longer than a letter's upright
+    run, over, most = max(3, int(LINE_PT * k)), max(1, int(1.5 * k)), BUBBLE_PT * k
+    for x0, y0, x1, y1 in words:
+        a = (slice(max(0, y0 - run), max(0, y1 + run)), slice(max(0, x0 - run), max(0, x1 + run)))
+        d = dark[a]
+        if not d.any():
+            continue
+        iy, ix = y0 - a[0].start - over, x0 - a[1].start - over
+        ey, ex = iy + (y1 - y0) + 2 * over, ix + (x1 - x0) + 2 * over
+        inside = lambda s: s[0].start >= iy and s[0].stop <= ey and s[1].start >= ix and s[1].stop <= ex      # noqa: E731
+        lines = np.zeros_like(d)
+        for ax in (0, 1):
+            if d.shape[ax] <= run:
+                continue
+            one = ndimage.maximum_filter1d(ndimage.minimum_filter1d(d.view(np.uint8), run, axis=ax, mode="constant"), run, axis=ax,
+                                           mode="constant").astype(bool)
+            if one.any():
+                held, runs = _marks(one)               # a stroke that ends with the word is the word's own
+                for i, s in enumerate(runs, 1):
+                    if inside(s):
+                        one[s] &= held[s] != i
+                lines |= one
+        left = d & ~lines
+        lab, found = _marks(left)
+        keep = np.zeros(len(found) + 1, bool)
+        for i, s in enumerate(found, 1):
+            keep[i] = inside(s)
+        goes = ndimage.binary_dilation(keep[lab], iterations=2) & ~lines & ~(left & ~keep[lab])
+        tag = _tag_round(d & ~keep[lab], (iy, ix, ey, ex), most, over) if x1 - x0 <= most else None
+        if tag is not None:
+            tag &= ndimage.binary_dilation(d, iterations=2)      # its ink: the shading of the counter it stands on is not its
+            through = lines.copy()                              # nor is a line that runs on past the outline: a wall it stands across
+            for ax in (0, 1):
+                through |= ndimage.maximum_filter1d(ndimage.minimum_filter1d(d.view(np.uint8), short, axis=ax, mode="constant"), short,
+                                                    axis=ax, mode="constant").astype(bool)
+            goes |= tag & ~_runs_on(through, tag)
+        out[a] |= goes
+    return out
+
+
 def _bubbles(dark, gone, k: float):
     """The circles, diamonds and boxes that held a tag: loose, small, thin, with letters inside. A sink with its drain, a burner, a
     column drawn as an outline hold no letters: they stay."""
@@ -172,7 +280,7 @@ def _bubbles(dark, gone, k: float):
     return ndimage.binary_dilation(out, iterations=2)
 
 
-def _writing(dark, k: float):
+def _writing(dark, k: float, words: Sequence[Sequence[int]] = ()):
     """Where the loose small writing of `dark` (True = ink, `k` dots a point) is. A mark is writing when it is small both
     ways and not a box: a column standing on its own is as small, but it has ink all the way round, and it stays. The stroke
     under a room's name, with whatever letters touch it, goes with the name. Whatever touches a wall, a door or a long line
@@ -181,12 +289,16 @@ def _writing(dark, k: float):
     from scipy import ndimage
     h, w = dark.shape
     gone = np.zeros((h, w), bool)
+    printed = _printed(dark, words, k)
     small, longest, reach = SMALL_MARK_PT * k, 110.0 * k, int(12.0 * k)
     lap, step = int(longest) + reach + 2, max(1400, int(4 * longest))
     for y in range(0, h, step):
         y0, y1 = max(0, y - lap), min(h, y + step + lap)
-        lab, n = ndimage.label(dark[y0:y1], np.ones((3, 3), bool))
+        known = printed[y0:y1]
+        band = dark[y0:y1] & ~known
+        lab, n = ndimage.label(band, np.ones((3, 3), bool))
         if not n:
+            gone[y0:y1] |= known
             continue
         found = ndimage.find_objects(lab)
         size = [(s[0].stop - s[0].start, s[1].stop - s[1].start) for s in found]
@@ -203,26 +315,26 @@ def _writing(dark, k: float):
                 else:
                     near = marks[s[0], max(0, s[1].start - reach):s[1].stop + reach].any(axis=1)
                 drop[i] = near.mean() > 0.3
-        under(drop[lab])
-        band = dark[y0:y1]
-        touching = _touching_letters(band, drop[lab], k)
-        under(drop[lab] | (touching & band))         # its letters may only now be known as letters
+        under(drop[lab] | known)
+        touching = _touching_letters(dark[y0:y1], drop[lab] | known, k)
+        under(drop[lab] | known | (touching & band))         # its letters may only now be known as letters
         for i, s in enumerate(found, 1):          # cut through by the band's own edge: the next band sees it whole
             if drop[i] and ((s[0].start == 0 and y0 > 0) or (s[0].stop == y1 - y0 and y1 < h)):
                 drop[i] = False
         out = drop[lab]
         lost = ndimage.binary_dilation(out, iterations=2) & (out | (lab == 0))
-        lost |= touching
-        lost |= _bubbles(band, lost, k)
+        lost |= touching | known
+        lost |= _bubbles(dark[y0:y1], lost, k)
         # what the band's own edge cuts through is left to the next band, which sees it whole
         edge = int(BUBBLE_PT * k) + 2
         gone[y0:y1][(0 if y0 == 0 else edge):(None if y1 == h else -edge)] |= lost[(0 if y0 == 0 else edge):(None if y1 == h else -edge)]
     return gone
 
 
-def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge: int = MAX_EDGE) -> Optional[bytes]:
+def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge: int = MAX_EDGE,
+            words: Sequence[Sequence[float]] = ()) -> Optional[bytes]:
     """The patch `box_pt` (sheet points, top left origin) of a page image rendered at `dpi`, as a small lossless WebP of a few
-    greys: paper is white, ink is dark. A patch that reaches past the sheet's edge is paper there, so the picture always covers
+    greys: paper is white, ink is dark. `words` are the places (sheet points) of the words printed on the page: their ink goes. A patch that reaches past the sheet's edge is paper there, so the picture always covers
     exactly the patch asked for. None when nothing of the patch is on the page."""
     import numpy as np
     from PIL import Image
@@ -239,7 +351,8 @@ def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge:
     a = np.full((y1 - y0, x1 - x0), 255, np.uint8)
     a[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0] = np.asarray(img.crop((cx0, cy0, cx1, cy1)))
     del img
-    a[_writing(a < 190, k)] = 255
+    at = [(int(q[0] * k) - x0, int(q[1] * k) - y0, int(q[2] * k) + 1 - x0, int(q[3] * k) + 1 - y0) for q in words]
+    a[_writing(a < INK, k, [q for q in at if q[2] > 0 and q[3] > 0 and q[0] < a.shape[1] and q[1] < a.shape[0]])] = 255
     a[a > 235] = 255
     h, w = a.shape
     r = max(h, w) / float(max_edge)

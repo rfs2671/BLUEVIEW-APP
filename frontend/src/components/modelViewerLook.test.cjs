@@ -83,7 +83,7 @@ const door = W.tapSentence({ kind: 'door', width_in: 36, swing: 'drawn', level: 
 ok(door === 'Door, 3 ft wide, 2nd floor. The open door is shown the way the drawing draws it. Its height is not confirmed. Drawing A-102.00.', `a door: what it is, how wide, which floor, what the leaf shows, which drawing ("${door}")`);
 const gap = W.tapSentence({ kind: 'opening', width_in: 48, level: 'FLOOR_2', sheet: 'A-102.00' }, 'Opening', feet);
 ok(/^Opening in a wall, 48 in wide, 2nd floor\. No door is drawn here\. Drawing A-102\.00\.$/.test(gap) && !/\bdoor is shown|^Door/i.test(gap), `a gap says it is an opening and that no door is drawn ("${gap}")`);
-ok(/^Window, 2nd floor\. Drawing A-102\.00\.$/.test(W.tapSentence({ kind: 'wall', status: 'window', level: 'FLOOR_2', sheet: 'A-102.00' }, 'Wall', feet)), 'a window piece says it is a window');
+ok(/^Window, 2nd floor\. Read from lines on the drawing, so check it there\. Drawing A-102\.00\.$/.test(W.tapSentence({ kind: 'wall', status: 'window', level: 'FLOOR_2', sheet: 'A-102.00' }, 'Wall', feet)), 'a window piece says it is a window, and to check it');
 ok(/^Wall of type W1, 1st floor\. Drawing A-101\.00\.$/.test(W.tapSentence({ kind: 'wall', status: 'typed', wall_type: 'W1', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Wall', feet)), 'a typed wall says its type');
 ok(/Its type is not stated\./.test(W.tapSentence({ kind: 'wall', status: 'untyped', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Wall', feet)), 'an untyped wall says its type is not stated');
 const light = W.tapSentence({ kind: 'wall', status: 'unproven', level: 'FLOOR_3', sheet: 'A-103.00' }, 'Wall', feet);
@@ -148,6 +148,7 @@ const nt = L.nameTags([
   { text: 'Bathroom', cat: 'room', slot: 1, x: 1, y: 0, z: 1 }, { text: 'Bathroom', cat: 'room', slot: 1, x: 5, y: 0, z: 5 }, { text: 'Corridor', cat: 'room', slot: 1, x: 3, y: 0, z: 3 },
 ]);
 ok(nt.filter((t) => t.tier === 0).length === 1 && nt.find((t) => t.tier === 0).x === 5, 'without apartment labels, a tag is the apartment, once, at the middle of its boxes');
+ok(L.roomName({ tag: '(label not read whole)' }) === '' && L.roomName({ label: 'area (label not read whole)' }) === '' && L.roomName({ tag: 'LAUNDRY ROOM' }) === 'Laundry room', 'a note between programs is not a room\'s name');
 ok(nt.filter((t) => t.text === 'Bathroom').every((t) => t.tier === 2) && nt.find((t) => t.text === 'Corridor').tier === 1, 'a room name printed more than once is zoom-only; one printed once is shown');
 const nt2 = L.nameTags([{ text: '1A', cat: 'apartment', slot: 0, x: 0, y: 0, z: 0 }, { text: '1A', cat: 'tag', slot: 0, x: 3, y: 0, z: 3 }]);
 ok(nt2.length === 2 && nt2.find((t) => t.tier === 0) && nt2.find((t) => t.tier === 2), 'where apartment labels exist, a room box\'s tag is a room name (zoom-only), not a second apartment');
@@ -166,8 +167,10 @@ ok(W.legendRows(new Map([['column', '#aaa'], ['wall', '#bbb']])).some((r) => r.l
 
 ok(/addPointer\(1\)/.test(scene) && /aimPointer\(g\.tag, p, g\.ax, g\.ay\)/.test(scene), 'every name on the picture has a line to a dot on the place it names');
 ok(/Zoom in for more names\./.test(scene) && /Some names do not fit\./.test(scene) && /names-note/.test(scene) && !/ named\. Zoom/.test(scene), 'when not every home\'s name fits the picture says so, with no figure to puzzle over, and asks for a zoom only while there is one');
+ok(/tagUnder\(px, py\)/.test(scene) && scene.indexOf('tagUnder(px, py)') < scene.indexOf('let hit = partUnder(') && /nameSentence\(hit\.name\)/.test(web), 'a tap on a name is answered for that name, before anything behind it is looked for');
+ok(/if \(!e\.ctrlKey && !e\.metaKey\) return;\s*\n\s*e\.preventDefault\(\)/.test(scene) && /Hold Ctrl and roll the wheel/.test(web), 'the wheel is the page\'s both ways; with Ctrl it zooms, and the words say so');
 ok(/labelShort/.test(scene) && /W\.w < 600 && nShown > 1/.test(scene), 'beside a stack on a small picture the floor names are short');
-ok(/camera\.updateMatrixWorld\(\);\s*\n\s*placeLabels\(\);\s*\n\s*placeNames\([^)]*\);/.test(scene), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
+ok(/camera\.updateMatrixWorld\(\);\s*\n[^\n]*placeLabels\(\);\s*\n\s*placeNames\([^)]*\);/.test(scene), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
 ok(/OBSTACLES\.push/.test(scene) && /note: true/.test(scene), 'no name sits under the floor\'s name, a card or the apartments note');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

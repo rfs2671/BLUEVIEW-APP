@@ -904,11 +904,25 @@ class LayerlessScale(unittest.TestCase):
         self.assertEqual([x for x in m["not_drawn"] if x["kind"] == "wall"], [])
         self.assertEqual(m["not_drawn"], [])
 
+    def test_strong_walls_alone_are_not_the_rooms_walls_and_doors_windows_and_pipes_are_owned_up_to(self):
+        why = [self.refused_sheet("FLOOR_1")]
+        rows_ = {r["kind"]: r for r in M.not_drawn({"shear wall": 70, "column": 235}, why, [{"element": "shear_wall"}], [])}
+        self.assertEqual(list(rows_), ["wall", "door", "stack"])
+        self.assertEqual(rows_["wall"]["what"], "Room walls")
+        self.assertIn("no wall layers", rows_["wall"]["why"])
+        self.assertEqual(rows_["door"]["what"], "Doors and windows")
+        self.assertEqual(rows_["stack"]["what"], "Pipes")
+        self.assertIn("no plumbing drawing", rows_["stack"]["why"])
+        placed = {r["kind"]: r for r in M.not_drawn({"wall": 3, "shear wall": 1, "column": 1}, [], [{}], [{"status": "located"}])}
+        self.assertEqual(list(placed), ["stack"])
+        self.assertNotIn("no plumbing drawing", placed["stack"]["why"])
+        self.assertEqual(M.not_drawn({"wall": 3, "beam": 1, "plumbing stack": 4}, [], [{}], [{}]), [])
+
     def test_the_route_summary_carries_what_is_not_drawn_and_the_scale_sentence(self):
         st, ar = self.good()
         m = layerless(st, ar)
         t = M.summary({"filed": m}, "p1")["tracks"][0]
-        self.assertEqual([x["kind"] for x in t["not_drawn"]], ["wall", "structure"])
+        self.assertEqual([x["kind"] for x in t["not_drawn"]], ["wall", "door", "structure", "stack"])
         self.assertIn("3/16", t["scale"])
         self.assertIn("agree", t["scale"])
         self.assertNotIn("1/4", t["scale"])

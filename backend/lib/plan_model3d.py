@@ -1052,6 +1052,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # doors and openings: read off each plan's drawn swings (door_rows), drawn where the walls have a gap --------------
     _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h)
     _spread_typical(elements, lv)
+    _open_strong_walls(elements)
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(
             f"{g['what']}: {g['why']}" for g in refused.grouped()[:3]),
@@ -1315,11 +1316,12 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
-                "not_drawn": not_drawn(counts, wall_rows, structure_rows),
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows),
                 "typical": typical_sentences(outs),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
+                "writing": {str(r.get("page_id")): r["writing"] for r in door_rows if r.get("record_type") == RECORD_DOORS and r.get("writing")},
                 "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline, "solids": solids,
                 "origin_pt": {"x": x_min, "y": y_max, "pt_per_ft": ppf, "frame": f"{base.get('sheet_number')} display points"},
                 "registrations": [{k: r.get(k) for k in ("page_id", "created_at", "sheet_number", "level", "is_base", "usable", "dx", "dy",
@@ -1348,12 +1350,14 @@ def scale_sentence(scale: Optional[dict]) -> str:
     return f"Sizes follow the {sc['text']} scale printed on {sc.get('sheet')}: {how}."
 
 
-def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows: Sequence[dict]) -> List[Dict[str, str]]:
+def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows: Sequence[dict],
+              stack_rows: Sequence[dict] = ()) -> List[Dict[str, str]]:
     """The kinds of part the model holds NONE of, each with the plain reason, so a model of stairs and room
-    labels alone is never taken for a whole building: [{"kind", "what", "why"}]. Said only for walls and the
-    structure (the two a person expects first); the reason is the one the stored rows give, never a guess."""
+    labels alone is never taken for a whole building: [{"kind", "what", "why"}]. The strong walls of the structure are
+    not the walls of the rooms: a model with only those says the rooms' are missing, and the doors and windows that
+    stand in them. The reason is the one the stored rows give, never a guess."""
     out: List[Dict[str, str]] = []
-    if not any(k in counts for k in ("wall", "shear wall", "bearing wall", "braced frame")):
+    if "wall" not in counts:
         whys = sorted({str((r.get("payload") or {}).get("why") or "") for r in wall_rows
                        if (r.get("payload") or {}).get("kind") != "wall"} - {""})
         if not any((r.get("payload") or {}).get("kind") == "wall" for r in wall_rows) and whys \
@@ -1363,11 +1367,19 @@ def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows:
             why = "no wall could be read: " + "; ".join(whys)
         else:
             why = "no wall was read from these drawings"
-        out.append({"kind": "wall", "what": "Walls", "why": why})
+        strong = any(k in counts for k in ("shear wall", "bearing wall", "braced frame"))
+        out.append({"kind": "wall", "what": "Room walls" if strong else "Walls", "why": why})
+        if "door" not in counts and "window" not in counts:
+            out.append({"kind": "door", "what": "Doors and windows",
+                        "why": "each one is placed in the wall it stands in, and no such wall was read"})
     if not any(k in counts for k in ("structural post", "post", "beam", "header", "joist bay", "hold-down zone")) \
             and not structure_rows:
         out.append({"kind": "structure", "what": "Posts, beams and braces",
                     "why": "no structural drawing was read into this model"})
+    if "plumbing stack" not in counts:
+        out.append({"kind": "stack", "what": "Pipes",
+                    "why": "none of them could be placed on the floor plans" if stack_rows
+                    else "no plumbing drawing was read into this model"})
     return out
 
 
@@ -1845,6 +1857,16 @@ def _clean(v, nd=2):
     return v
 
 
+def _words_round(boxes, rects, quads) -> str:
+    from lib.plan_floor_picture import pack_words
+    xs = [v for r in rects for v in (r[0], r[2])] + [p[0] for q in quads for p in q]
+    ys = [v for r in rects for v in (r[1], r[3])] + [p[1] for q in quads for p in q]
+    if not xs:
+        return ""
+    x0, y0, x1, y1 = min(xs) - 60, min(ys) - 60, max(xs) + 60, max(ys) + 60
+    return pack_words([b[1:5] for b in boxes if b[1] < x1 and b[3] > x0 and b[2] < y1 and b[4] > y0])
+
+
 def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project_id: str,
               company_id: Optional[str]) -> List[dict]:
     """THE PASS STEP FOR DOORS: for each architectural plan page that has wall rows, read the doors and openings
@@ -1893,6 +1915,8 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
                 by_k = dict(pieces)
                 got["columns"] = [[round(v, 2) for v in by_k[k][0]] for k in PD.free_columns(pieces, drawings, ppi)]
                 got["apartments"] = PD.apartment_boxes(boxes)
+                # where the page's own words stand, on and round its walls: the plan printed under the 3D floor is cleaned of them
+                got["writing"] = _words_round(boxes, rects, quads)
             finally:
                 op.close()
         except Exception as e:      # a page that cannot be read says so; it never sinks the pass
@@ -1902,7 +1926,7 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
             continue
         base.update(pt_per_ft=ppf, doors=_clean(got["doors"]), openings=_clean(got["openings"]),
                     windows=_clean(got.get("windows") or []), columns=list(got.get("columns") or []),
-                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"])
+                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"], writing=got["writing"])
         out.append(base)
     return out
 
@@ -2049,7 +2073,8 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                         shapes.append(("prism", [pos(ha + nx, c + ny), pos(ea + nx, ec + ny),
                                                  pos(ea - nx, ec - ny), pos(ha - nx, c - ny)]))
                     hinge_word = {"a0": "low end of the gap", "a1": "high end of the gap", "both": "both ends (a pair)"}[d.get("hinge") or "a0"]
-                    elements.append({**base_el, "kind": "door", "shapes": shapes, "z0": li["bottom"], "z1": top,
+                    elements.append({**base_el, "kind": "door", "gap": _bbox([pos(a_, c_) for a_ in (a0, a1) for c_ in (c - t / 2, c + t / 2)]),
+                                     "gap_axis": ax if abs(th) <= 8.0 else None, "shapes": shapes, "z0": li["bottom"], "z1": top,
                                      "status": "swing drawn", "height_status": hs, "rid": rid, "label": "door",
                                      "extra": {"width_in": round(width_in, 1), "swing": "drawn",
                                                "swing_side": _SIDE_WORDS[ax][side], "open_deg": d.get("open_deg"),
@@ -2070,6 +2095,49 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                                      "rid": "head:" + rid, "label": f"wall above a {kind}",
                                      "extra": {"above_opening": True,
                                                "read_text": f"wall above a {kind}: drawn over the gap between the wall ends - length not confirmed"}})
+
+
+def _open_strong_walls(elements: List[dict]) -> None:
+    """A shear wall or a bearing wall is one long outline on the structural drawing, and runs straight through the doorways the plan draws in
+    it. Where a drawn door stands IN such a wall (the whole doorway within its length, its middle line within the wall's thickness or on its face) the wall is opened there,
+    and the piece over the door stays. A door beside the wall, across it or past its end opens nothing; no wall is moved or made longer."""
+    doors: Dict[Any, List[dict]] = defaultdict(list)
+    for e in elements:
+        if e["kind"] == "door" and e.get("gap_axis"):        # drawn along the wall, or a few degrees off it as a leaf's arc reads
+            doors[e["level"]].append(e)
+    over: List[dict] = []
+    for e in elements:
+        if e["kind"] not in ("shear_wall", "bearing_wall") or not doors.get(e["level"]):
+            continue
+        shapes: List[tuple] = []
+        for sh in e["shapes"]:
+            if sh[0] != "rect":
+                shapes.append(sh)
+                continue
+            pieces = [(min(sh[1], sh[3]), min(sh[2], sh[4]), max(sh[1], sh[3]), max(sh[2], sh[4]))]
+            for d in doors[e["level"]]:
+                gap = d["gap"]
+                k = 0 if d["gap_axis"] == "h" else 1
+                nxt: List[tuple] = []
+                for r in pieces:
+                    thick, mid, near = r[3 - k] - r[1 - k], (gap[1 - k] + gap[3 - k]) / 2, e["ppf"] / 6.0      # two inches
+                    if (r[k + 2] - r[k] <= thick or not r[1 - k] - near <= mid <= r[3 - k] + near
+                            or gap[k] < r[k] - 0.5 or gap[k + 2] > r[k + 2] + 0.5):
+                        nxt.append(r)
+                        continue
+                    cut = list(r)
+                    cut[k], cut[k + 2] = max(r[k], gap[k]), min(r[k + 2], gap[k + 2])
+                    nxt += [q for q in _rect_minus(r, tuple(cut)) if q[2] - q[0] >= _SLIVER_PT and q[3] - q[1] >= _SLIVER_PT]
+                    if e["z1"] - d["z1"] > 0.05:
+                        rid = e.get("rid") or _rid(e["row"])
+                        over.append({**e, "shapes": [("rect",) + tuple(cut)], "z0": d["z1"], "derived": True,
+                                     "rid": f"over:{rid}:{d.get('rid')}",
+                                     "extra": dict(e.get("extra") or {}, above_opening=True)})
+                pieces = nxt
+            shapes += [("rect",) + r for r in pieces]
+        if shapes:
+            e["shapes"] = shapes
+    elements.extend(over)
 
 
 def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=None, refused=None,

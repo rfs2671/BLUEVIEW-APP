@@ -56,8 +56,34 @@ ok(G.keyRows(cnt, sw).rows.map((q) => q.text).join('|') === 'Walls|Posts' && G.k
   ok(G.keyRows(['wall', 'hold-down zone'], all, 6).rows.map((q) => q.text).join() === 'Walls' && G.keyRows(['wall', 'hold-down zone'], all, 6).more === 1, 'anchor spots lie under the posts: they are in the list below, not in the picture\'s key');
   ok(G.keyRows([], all).rows.length === 0, 'nothing there, no key');
 }
-ok(G.shortGaps(['wall', 'door'], []) === 'No windows are drawn here. Some doors may be missing.' && G.shortGaps(['wall'], []) === 'No doors or windows are drawn here.' && G.shortGaps(['wall', 'door', 'window'], []) === 'Some doors and windows may be missing.', 'under every floor with walls: what is not drawn, and that what is drawn may not be all');
-ok(G.shortGaps(['column', 'stair'], []) === '' && G.shortGaps(['wall', 'door'], [{ what: 'Doors and windows', why: 'x' }]) === '', 'a floor with no walls says that instead; what the server gave a reason for is not said twice');
+{
+  // Two stairs side by side: the first one's name, hung in its first place, would cover the second one's spot, and that one had no name.
+  const two = [{ id: 'a', ax: 200, ay: 200, w: 122, h: 26, rank: 5 }, { id: 'b', ax: 152, ay: 172, w: 60, h: 26, rank: 5 }];
+  const room = { w: 780, h: 570 };
+  ok(T.placeTags(two, room).size === 1 && T.bestTags(two, room, true).size === 2, 'at rest every stair and home that can have a name has one, whichever is put down first');
+  ok(T.bestTags(two, room, false).size === 1, 'while the picture moves nothing is tried twice');
+}
+{
+  // The library's file hangs. "Try again" must ask under a new address: the browser gives a second request for the same one the same dead line.
+  const mk = (src) => ({ src, dataset: {}, told: [], dispatchEvent(e) { this.told.push(e.type); }, remove() { this.gone = true; } });
+  const page = [mk('/entry.js')];
+  global.document = { head: { querySelectorAll: () => page.slice(), appendChild: (s) => page.push(s) }, createElement: () => mk('') };
+  const W = loadEsm('src/components/modelViewerWarm.web.js', { stubs: { '../utils/api': { planToolsAPI: {} }, './modelViewerThree': { THREE: {} }, './modelViewerStage': { makeStage: () => null } } });
+  W.loadThree();
+  const hung = mk('/lib.js?x=1'); page.push(hung);
+  W.loadThreeAgain();
+  const next = page[2];
+  ok(page.length === 3 && /^\/lib\.js\?again=\d+$/.test(next.src) && !hung.told.length && !page[0].told.length, 'Try again asks for the hung library under an address of its own, and leaves the page\'s other scripts alone');
+  next.onload();
+  ok(hung.told.join() === 'load' && next.gone, 'when that one is in, the page\'s loader is told its file has come');
+  delete global.document;
+}
+ok(G.shortGaps(['wall', 'door'], []) === 'No windows are drawn here. Some doors may be missing.' && G.shortGaps(['wall'], []) === 'No doors or windows are drawn here.' && G.shortGaps(['wall', 'door', 'window'], []) === 'Some doors and windows may be missing or wrong.', 'under every floor with walls: what is not drawn, and that what is drawn may not be all');
+ok(G.shortGaps(['column', 'stair'], []) === 'No room walls, doors or windows are drawn here.' && G.shortGaps(['column', 'shear wall'], [], 'at all') === 'No room walls, doors or windows are drawn.', 'a floor with no room walls names them, and the doors and windows that went with them');
+ok(G.shortGaps(['wall', 'door'], [{ what: 'Windows', why: 'x' }]) === 'No windows are drawn here. Some doors may be missing.' && !/indow/.test(G.gapsLine(['wall', 'door'], [{ what: 'Windows', why: 'x' }])), 'the short line always says what is not there; the reason the server gave is not said twice in the long one');
+ok(/room walls, doors or windows/.test(G.gapsLine(['column', 'shear wall'], [])) && G.gapsLine(['column'], [{ what: 'Room walls', why: 'x' }, { what: 'Doors and windows', why: 'x' }]) === '', 'with no word from the server the long line names them as well');
+ok(G.notAll(['column', 'shear wall'], []) === 'Room walls, doors and windows are not drawn.' && G.notAll(['wall', 'door'], []) === 'Windows are not drawn.' && G.notAll(['wall', 'door', 'window'], []) === '', 'what the closing words of the tour must own up to');
+ok(G.noWallsTag(['shear wall', 'column']) === 'Room walls not drawn' && G.noWallsTag(['column']) === 'Walls not drawn', 'the tag on the picture never says "no walls" over a picture with red walls in it');
 ok(G.shortGaps(['area label'], []) === 'Only the drawing is here. No parts of this floor could be read.', 'a floor with nothing but names says why it is flat');
 ok(/does not mean the building has none/.test(G.gapsLine(['wall'], [])) && /Count them on the drawings, not here/.test(G.gapsLine(['wall', 'door', 'window'], [])) && /plain wall or a gap/.test(G.gapsLine(['wall', 'door'], [])), 'in full: why, where to count, and what stands in a missing one\'s place');
 ok(G.arriveLine([1, 2]) === 'Stairs 1 and 2 come up to this floor. No stair is drawn going on from here.' && /^Stair 3 comes/.test(G.arriveLine([3])) && G.arriveLine([]) === '', 'a floor the stairs only come up to says so');
@@ -94,6 +120,17 @@ ok(said[said.length - 1].say === "That's the whole building: 3 floors." && said.
   ok(!bad, `1 to 60 floors in three sizes: names never meet, top and bottom are always named (${bad || 'none'})`);
   const fl = Array.from({ length: 30 }, (_, i) => `FLOOR_${i + 1}`); const ys = fl.map((_, i) => 600 - i * 18);
   ok(T.namedFloors(ys, fl, { gap: 36 }).slice(1, -1).every((i) => (i + 1) % 2 === 0 || (i + 1) % 5 === 0) && T.namedFloors(ys, fl, { gap: 60 }).slice(1, -1).every((i) => (i + 1) % 5 === 0), 'with no room for all, every 2nd or every 5th floor is named');
+  // Seven floors, one pair a little too close: every one of them keeps its name, each nearest to its own floor.
+  for (const [what, got7, gap] of [['a laptop', [479, 443, 407, 371, 330, 289, 244], 36], ['a laptop, closer', [470, 440, 411, 383, 356, 330, 305], 29], ['a small phone', [390, 366, 339, 311, 281, 250, 217], 27]]) {
+    const f7 = got7.map((_, i) => `FLOOR_${i + 1}`);
+    const r = T.floorNames(got7, f7, { gap, top: 18, bottom: 600 });
+    const at = [...r.at]; const near7 = at.every(([i, y]) => got7.every((o, k) => k === i || Math.abs(y - o) > Math.abs(y - got7[i])));
+    ok(r.at.size === 7 && r.left === 0 && near7 && at.every(([, y], k) => !k || at[k - 1][1] - y >= gap - 0.01), `seven floors on ${what}: all named (${at.map(([, y]) => Math.round(y)).join()})`);
+  }
+  const f8 = Array.from({ length: 8 }, (_, i) => `FLOOR_${i + 1}`);
+  const tight = T.floorNames(f8.map((_, i) => 200 - i * 14), f8, { gap: 27, top: 0, bottom: 300 });
+  ok(tight.left === 8 - tight.at.size && tight.left > 0 && [...tight.at].every(([, y], k, a) => !k || a[k - 1][1] - y >= 27) && [...tight.at.keys()].every((i, k, a) => !k || i - a[k - 1] <= 3), 'where they cannot all fit no wide gap is left, and how many are left out is known');
+  ok(T.floorNames(ys, fl, { gap: 36, top: 0, bottom: 700 }).at.size < 30 && T.floorNames(ys, fl, { gap: 36, top: 0, bottom: 700 }).left > 0, 'a tower names every few floors and says so');
   ok(T.namedFloors([600, 300, -20], ['FLOOR_1', 'FLOOR_2', 'FLOOR_3'], { gap: 36, top: 18, bottom: 700 }).join() === '0,1', 'a floor outside the picture is not named inside it');
 }
 
@@ -177,6 +214,7 @@ ok(P.openingPlan(rows) === 'a' && P.openingPlan([]) === null && P.openingPlan(nu
 const pl = P.planOrder(rows);
 ok(P.planTag(pl, 'FLOOR_1') === 'Drawing A-1' && P.planTag(pl, 'FLOOR_3') === 'No floor plan shown' && P.planTag([], 'FLOOR_1') === '', 'the tag on the picture names the drawing, or says none is shown');
 ok(P.planTag(pl, 'FLOOR_1', [], ['a']) === 'No floor plan shown' && /could not line its drawing up/.test(P.planLine(pl, 'FLOOR_1', [], ['a'])), 'a drawing the server looked at and refused is said to be not lined up, not "did not download"');
+ok(!/[Oo]pen the building again/.test(P.planLine(pl, 'FLOOR_1', ['a'])) && /trying again/.test(P.planLine(pl, 'FLOOR_1', ['a'])), 'and that it is asked for again, with nothing for the person to do');
 ok(/did not download/.test(P.planLine(pl, 'FLOOR_1', ['a'])) && /did not download/.test(P.planTag(pl, 'FLOOR_1', ['a'])), 'one that did not come says so');
 
 // ── fetched before the tap ──────────────────────────────────────────────────

@@ -28,13 +28,13 @@ export const STUDIO = {
     page: 'radial-gradient(115% 95% at 50% 40%, #F1EEE7 0%, #E4DFD5 52%, #CFC9BC 100%)', solid: '#E4DFD5',
     board: '#FFFEFA', ink: '#2E3B48', sky: 0xffffff, ground: 0xe4dfd6, hemi: 1.6, sun: 1.7, sunColor: 0xfff9ef, table: 0.26,
     side: { ink: 0.62, shade: 0.55, contact: 0.36 }, top: { ink: 0.8, shade: 0.24, contact: 0.18 },
-    tag: '#FFFFFF', tagInk: '#1B2630', tagLine: '#51616E', hi: '#1F6FEB',
+    tag: '#FFFFFF', tagInk: '#1B2630', tagLine: '#51616E', hi: '#1F6FEB', hiInk: '#FFFFFF',
   },
   dark: {
     page: 'radial-gradient(120% 95% at 50% 40%, #1D3040 0%, #15232F 50%, #0E1820 100%)', solid: '#15232F',
     board: '#21394D', ink: '#B4D0E6', sky: 0xf2f6fa, ground: 0x8090a0, hemi: 1.7, sun: 1.6, sunColor: 0xffffff, table: 0.45,
     side: { ink: 0.5, shade: 0.6, contact: 0.42 }, top: { ink: 0.66, shade: 0.28, contact: 0.2 },
-    tag: '#0E1820', tagInk: '#F0F5F9', tagLine: '#9DB6C8', hi: '#6FB1FF',
+    tag: '#0E1820', tagInk: '#F0F5F9', tagLine: '#9DB6C8', hi: '#6FB1FF', hiInk: '#0E1820',
   },
 };
 

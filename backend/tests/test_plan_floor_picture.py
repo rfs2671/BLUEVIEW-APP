@@ -140,6 +140,50 @@ class Picture(unittest.TestCase):
         self.assertLess(box(105, 149.8, 215, 151.4).min(axis=0).max(), 120)
         self.assertLess(box(302, 181, 305, 187).mean(), 60)
 
+    def test_a_printed_word_goes_whole_even_run_together_and_what_it_crosses_stays(self):
+        words = [(100, 100, 130, 110), (200, 150, 230, 160), (300, 200, 330, 212), (369, 107, 391, 118)]
+
+        def d_(d):
+            for i in range(5):
+                letter(d, 100 + i * 5.5, 100)                            # letters that touch: one mark, wider than any letter
+            rect(d, 215, 80, 216, 260)                                   # a wall's line right through a word
+            for i in range(5):
+                letter(d, 200 + i * 5.5, 150)
+            d.line([v * K for v in (290, 190, 345, 225)], fill=0, width=int(2 * K))      # a door's leaf standing open across a word's place
+            d.polygon([v * K for v in (380, 100, 392, 112, 380, 124, 368, 112)], outline=0, width=3)     # a tag, its letters over its outline
+            letter(d, 369, 108, 8, 9)
+            letter(d, 383, 108, 8, 9)
+            rect(d, 379, 140, 440, 141.2)
+            rect(d, 379, 112, 380.2, 140)                                # a wall's short face, right through the tag
+        img = page(d_)
+        s, looks = None, []
+        for w in ((), words):
+            a = shade(F.picture(img, DPI, (50, 50, 450, 350), words=w))
+            s = a.shape[1] / 400.0
+            looks.append(a)
+        box = lambda a, x0, y0, x1, y1: a[int((y0 - 50) * s):int((y1 - 50) * s), int((x0 - 50) * s):int((x1 - 50) * s)]  # noqa: E731
+        self.assertLess(box(looks[0], 98, 98, 132, 112).min(), 90)       # without the words' places it stays
+        a = looks[1]
+        self.assertGreater(box(a, 98, 98, 132, 112).min(), 230)
+        self.assertGreater(box(a, 198, 148, 213, 162).min(), 230)
+        self.assertLess(box(looks[0], 366, 98, 394, 126).min(), 90)
+        self.assertGreater(box(a, 366, 98, 377, 126).min(), 200)
+        self.assertGreater(box(a, 383, 98, 394, 126).min(), 200)
+        self.assertLess(box(a, 379.2, 116, 380, 138).max(), 160)
+        self.assertLess(box(a, 215.2, 85, 215.8, 255).max(), 140)         # the line is whole
+        self.assertLess(box(a, 295, 192, 340, 222).min(axis=0).max(), 140)
+
+    def test_the_words_places_travel_with_the_placement_and_change_its_name(self):
+        r = [reg("A-1", "p1"), reg("A-2", "p2", dx=5.0)]
+        plain_ = F.placements(model(r))
+        m = dict(model(r), writing={"p1": F.pack_words([(120.2, 150.7, 140.1, 160.0), (9000, 9000, 9010, 9010)])})
+        got = {p["page_id"]: p for p in F.placements(m)}
+        self.assertEqual(got["p1"]["words"], [(120, 150, 141, 160)])     # only the words on the patch
+        self.assertEqual(got["p2"]["words"], [])
+        self.assertNotEqual(F.digest(got["p1"]), F.digest(plain_[0]))
+        self.assertEqual(F.digest(got["p2"]), F.digest(plain_[1]))
+        self.assertEqual(F.unpack_words("nonsense 1,2 1,2,3,4 a,b,c,d"), [(1, 2, 3, 4)])
+
     def test_an_emptied_bubble_goes_a_sink_and_a_column_stay(self):
         def d_(d):
             at = lambda *v: [q * K for q in v]  # noqa: E731
