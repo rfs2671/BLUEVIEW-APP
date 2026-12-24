@@ -55,6 +55,10 @@ class TheRunEndpointRefuses(unittest.TestCase):
         _guarded()
         db = AsyncFakeDB()
         db[server.PLAN_INDEX_JOBS].docs.extend(jobs)
+        # the file the job is on: one nobody has any more holds nothing
+        db.project_files.docs.append({"_id": "file-ar328", "project_id": PID, "name": "AR - 3.28.25.pdf"})
+        db.document_page_index.docs.append({"_id": "page-1", "project_id": PID, "file_id": "file-ar328",
+                                            "page_complete": True})
         started = []
 
         async def fake_pass(pid):

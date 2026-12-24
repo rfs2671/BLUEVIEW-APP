@@ -549,7 +549,7 @@ const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take up to an hour and a half', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
-  reading: ['Reading your drawings', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
+  reading: ['Reading the drawings for Smoke Site', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
 };
 // The drawing files of the changed set (GET drawing-files-status), and the folder listing the Files screen shows.

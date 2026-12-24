@@ -113,10 +113,18 @@ def unread(row: dict) -> bool:
     return row.get("page_complete") is False and not row.get("kept_reading")
 
 
-def newer_version_sentence(name: str, in_use_from, *, reading: bool) -> str:
-    """`in_use_from`: the date of the version the numbers still come from."""
+def old_copy_kept(rec: dict) -> bool:
+    """The PDF the pages in use were read from is still stored beside the new one."""
+    return bool(rec.get("read_r2_key")) and rec.get("read_r2_key") != rec.get("r2_key")
+
+
+def newer_version_sentence(name: str, in_use_from, *, reading: bool, stated: bool = True) -> str:
+    """`in_use_from`: the date of the version the numbers still come from.
+    Not `stated`: that version is not named, because it was not kept."""
     what = (f"A newer version of {name} is being read" if reading
             else f"The newer version of {name} is not fully read")
+    if not stated:
+        return f"{what}."
     when = _when(in_use_from)
     if when:
         local = when.astimezone(ZoneInfo("America/New_York"))
@@ -125,8 +133,10 @@ def newer_version_sentence(name: str, in_use_from, *, reading: bool) -> str:
 
 
 def earlier_version_sentence(files: list) -> Optional[str]:
-    """For the downloads. `files` is [(name, date of the version in use)]."""
-    return " ".join(newer_version_sentence(n, at, reading=False) for n, at in files) or None
+    """For the downloads. `files` is [(name, date of the version in use, whether
+    it is named)]."""
+    return " ".join(newer_version_sentence(n, at, reading=False, stated=bool(rest[0]) if rest else True)
+                    for n, at, *rest in files) or None
 
 
 def missing_pages_sentence(files: list) -> Optional[str]:
@@ -235,12 +245,18 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
     changed, read_at = rec.get("content_changed_at"), rec.get("read_at")
     active = status in ("queued", "running")
     if rec.get("next_pages") or (active and changed and read_at and changed > read_at):
+        unkept = not active and bool(rec.get("next_pages")) and not old_copy_kept(rec)
         label = newer_version_sentence(str(rec.get("name") or "this file"),
-                                       rec.get("read_version_at"), reading=active)
+                                       rec.get("read_version_at"), reading=active,
+                                       stated=not unkept)
         next_step = (waiting or "This can take a while. You can leave this screen." if active
                      else advice["pages"] or "Check the new version in the PDF.")
+        # every page out of tries: no Sync reads them again
+        if status == "failed" and (job or {}).get("tried_out"):
+            next_step = (f"The app tried {MAX_TRIES} times. The LeveLog office has been told. "
+                         f"Ask whoever sent it for a new copy. {advice['new']}")
         return {**_state("reading" if active else "partial", label, next_step, pages), "earlier": True,
-                "in_use_from": rec.get("read_version_at")}
+                "in_use_from": rec.get("read_version_at"), **({"unkept": True} if unkept else {})}
     if waiting:
         return {**_state("waiting", "Waiting for the daily page limit", waiting, pages),
                 "missing": unopened if pages else 0}

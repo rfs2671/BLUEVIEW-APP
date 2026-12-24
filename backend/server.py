@@ -29745,7 +29745,10 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     if existing and existing.get("r2_key"):
                         hashes = {r.get("file_hash") for r in await _rows_in_use(str(existing["_id"]))}
                         stale = bool(existing.get("read_hash")) and existing["read_hash"] not in hashes
-                        if hashes and (not existing.get("read_r2_key") or stale):
+                        # (with a newer version still beside it, the row's copy
+                        # is that version, not the one the pages came from)
+                        if (hashes and not existing.get("next_pages")
+                                and (not existing.get("read_r2_key") or stale)):
                             file_record["read_r2_key"] = existing["r2_key"]
                             # which content that copy is, when the pages say it
                             if len(hashes) == 1 and None not in hashes:
@@ -69441,13 +69444,62 @@ async def _reindex_in_flight(project_id: str, since: Optional[datetime] = None) 
     rows = await db[PLAN_INDEX_JOBS].find(
         q, {"file_name": 1, "status": 1, "enqueued_at": 1, "started_at": 1}).to_list(100)
     if rows:
-        # a new version read beside the one in use changes no page a reading
-        # sees; the switch to it waits for the reading (_finish_next_reading)
-        beside = {str(f["_id"]) for f in await db.project_files.find(
-            {"project_id": str(project_id), "next_pages": {"$gt": 0}}, {"_id": 1}).to_list(2000)}
-        rows = [r for r in rows if str(r["_id"]) not in beside]
+        files = {str(f["_id"]): f for f in await db.project_files.find(
+            {"project_id": str(project_id)},
+            {"next_pages": 1, "r2_key": 1, "read_r2_key": 1, "is_deleted": 1,
+             "drawing_track": 1}).to_list(10000)}
+
+        def holds(row: dict) -> bool:
+            f = files.get(str(row["_id"]))
+            # a new version read beside the one in use changes no page a
+            # reading sees, when the old PDF is kept for it to open; the switch
+            # waits for the reading (_finish_next_reading)
+            if f and (f.get("next_pages") or 0) > 0 and drawing_files.old_copy_kept(f):
+                return False
+            # a waiting job of a file no reading uses changes nothing either
+            return not (row.get("status") == "queued" and (
+                not f or f.get("is_deleted") or f.get("drawing_track") == IGNORED_TRACK))
+
+        rows = [r for r in rows if holds(r)]
     return [{"job_id": str(r["_id"]), "file_name": r.get("file_name"),
              "status": r.get("status")} for r in rows]
+
+
+NEWER_WHILE_READING = ("A newer version of a drawing was put in place while the drawings were "
+                       "being read, so nothing was saved. Press Update from drawings again.")
+NEWER_WHILE_PREPARING = ("A newer version of a drawing was put in place while the questions were "
+                         "being got ready, so nothing was saved. Press Get the questions ready "
+                         "again.")
+
+
+async def _page_hashes(pid: str) -> Dict[str, Any]:
+    return {str(p["_id"]): p.get("file_hash") for p in await db.document_page_index.find(
+        {"project_id": pid}, {"file_hash": 1}).to_list(5000)}
+
+
+async def _pages_replaced(pid: str, stored: Dict[str, Any], read: Dict[str, Any]) -> bool:
+    """Whether a page of `read` ({page id: file_hash}) that was `stored` before
+    it was read is gone or holds another content. A switch marked and not
+    finished is finished first."""
+    await _finish_switches(pid)
+    now = await _page_hashes(pid)
+    return any(i in stored and (i not in now or now[i] != h) for i, h in read.items())
+
+
+async def _unkept_copy_refusal(pid: str) -> Optional[str]:
+    """No reading when the pages in use of a drawing are of another content than
+    its only stored PDF: a newer version not fully read, no copy of the old."""
+    for f in await _drawing_rows(pid):
+        if (str(f.get("drawing_track") or "") == IGNORED_TRACK or not f.get("next_pages")
+                or drawing_files.old_copy_kept(f)):
+            continue
+        rows = await db.document_page_index.find(
+            {"project_id": pid, "file_id": str(f["_id"])}, {"file_hash": 1}).to_list(5000)
+        if any(r.get("file_hash") != f.get("next_hash") for r in rows):
+            return (f"The newer version of {f.get('name') or 'a drawing'} is not fully read, and "
+                    "the app kept no copy of the earlier one, so the drawings cannot be read "
+                    "again until it is. The Files screen says what to do.")
+    return None
 
 
 async def _held_for_pages(project_id: str, jobs: List[dict], *,
@@ -69508,6 +69560,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     except Exception as e:                  # no answers read: every question stays open
         logger.warning("plan set questions unreadable for %s: %r", pid, e)
         set_answers = {}
+    unkept = await _unkept_copy_refusal(pid)
+    if unkept:
+        return {"written": 0, "refused": unkept}
+    stored_pages = await _page_hashes(pid)     # before they are read
     tracks, files = await _glyph_pages(pid)
     # what the stored answers did to the track pages (_glyph_pages applied them):
     # kept in the result, so a replacement that could not be applied is read
@@ -69774,6 +69830,15 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         logger.warning("plan glyph pass %s aborted, nothing written: re-index during the pass %s",
                        pid, late)
         return summary
+    # A NEWER VERSION PUT IN PLACE DURING THE PASS (a switch whose check of the
+    # run queue came before this run was claimed): the same.
+    if await _pages_replaced(pid, stored_pages, {p["page_id"]: p.get("file_hash")
+                                                 for _t, ps in by_track for p in ps}):
+        summary["aborted"] = summary["newer"] = NEWER_WHILE_READING
+        logger.warning("plan glyph pass %s aborted, nothing written: a newer version was put in "
+                       "place during the pass", pid)
+        return summary
+    summary["sheets_read"] = sorted(_symbol_sheets(by_track), key=repr)
     if not any(rows_ for _t, rows_ in tracks):
         # NOTHING TO READ IS NOT A READING. It ended "ok" over no page and the
         # screen said "Drawings read on <date>". Where the job's files say why,
@@ -71400,7 +71465,7 @@ async def _index_single_page(
             await page_budget.release_page(db, reserved)
     fields = result["fields"]
     if away and not answered:
-        raise ProviderAway("the provider did not answer")
+        raise ProviderAway("the provider did not answer", sent=bool(went_out))
     if _sections_lost(result["flags"]) and await _keeps_a_reading(file_id, page_number):
         raise PageNotRead("calls never answered: " + ",".join(_sections_lost(result["flags"])))
 
@@ -72124,7 +72189,8 @@ def _not_switched(switched: str, pages_failed: Optional[list] = None) -> dict:
     if switched == "wait":
         return {"outcome": "switch_wait", "failed_pages": pages_failed or []}
     if switched == "unreadable":
-        return {"outcome": "failed", "error": "no page of the new version could be read"}
+        return {"outcome": "failed", "error": "no page of the new version could be read",
+                "tried_out": True}       # every page is out of tries
     return {"outcome": "another_pass", "failed_pages": []}
 
 
@@ -72139,7 +72205,7 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
     if int(job.get("attempts") or 0) > PLAN_INDEX_MAX_ATTEMPTS:
         await jobs.update_one(key, {"$set": {
             "status": "failed", "finished_at": now, "updated_at": now,
-            "worker": None, "lease_until": None,
+            "worker": None, "lease_until": None, "tried_out": False,
             "error": (f"stopped after {PLAN_INDEX_MAX_ATTEMPTS} attempts — the container "
                       f"restarted while this file was indexing each time"),
         }})
@@ -72225,7 +72291,8 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
     elif result.get("pages_failed"):
         await _plan_alert("index_pages_failed", project_id, f"index:{file_id}:{job.get('enqueued_at')}:pages")
     fields = {"status": status, "finished_at": now, "updated_at": now, "worker": None,
-              "lease_until": None, "error": result.get("error"), "rereading": False}
+              "lease_until": None, "error": result.get("error"), "rereading": False,
+              "tried_out": bool(result.get("tried_out"))}
     latest = await jobs.find_one(key, {"rerun": 1, "rerun_resume": 1, "rereading": 1})
     if latest and latest.get("rerun"):
         fields.update({"status": "queued", "rerun": False, "attempts": 0, "enqueued_at": now,
@@ -73027,8 +73094,12 @@ async def _rereading_now(file_id: str) -> bool:
 
 
 class ProviderAway(Exception):
-    """The provider answered no call of the page (no connection, or refused
-    outright): nothing was billed, so it is not a try."""
+    """The provider answered no call of the page. `sent`: some call still went
+    out (a timeout), so it counts as a try; with none, nothing was billed."""
+
+    def __init__(self, message: str, *, sent: bool = False):
+        super().__init__(message)
+        self.sent = sent
 
 
 #: statuses that say nothing about the page and are not billed
@@ -73122,7 +73193,7 @@ async def _index_page_or_mark(process, page_num: int, base: dict) -> bool:
         elif stored.get("page_complete") or stored.get("kept_reading"):
             failed["kept_reading"] = True       # the earlier reading still counts
         after = await db.document_page_index.find_one(key) or {}
-        if isinstance(e, ProviderAway):     # its try is given back
+        if isinstance(e, ProviderAway) and not e.sent:     # its try is given back
             await db[PAGE_TRIES].update_one(
                 {"_id": _try_key(base["file_id"], page_num, base["file_hash"]), "n": {"$gt": 0}},
                 {"$inc": {"n": -1}})
@@ -75065,15 +75136,35 @@ async def _current_record_page_ids(project_id: str, *, discipline: str = "",
     return [str(p["_id"]) for p in pages if str(p["_id"]) not in hidden]
 
 
+def _symbol_sheets(tracks) -> set:
+    """(content, page, sheet) of every architectural and mechanical page of the
+    tracks, their schedules included: what a reading takes symbols from. By
+    content, so a copy or a rename of a drawing is the same set."""
+    from lib.plan_derive import PLAN_TITLE
+    out = set()
+    for _track, rows in tracks:
+        for p in rows:
+            sheet = str(p.get("sheet_number") or "").strip().upper()
+            if sheet[:1] in ("A", "M") or (not sheet and PLAN_TITLE.search(
+                    str(p.get("sheet_title") or ""))):
+                out.add((p.get("file_hash"), p.get("page_number"), sheet))
+    return out
+
+
 async def _read_after_counts(pid: str) -> bool:
-    """A drawing file of the job was read (or replaced) after the last reading."""
+    """A drawing the counts come from was replaced, or one was added, after the
+    last reading: today's sheets (_symbol_sheets) hold one the reading did not
+    use. A reading that stored no set says nothing."""
     try:
-        since = run_queue.as_utc((await db[PLAN_READ_FILES].find_one({"project_id": pid}) or {})
-                                 .get("read_at"))
-        if not since:
+        kept = await db[PLAN_READ_FILES].find_one({"project_id": pid}) or {}
+        since = run_queue.as_utc(kept.get("read_at"))
+        if not since or kept.get("sheets") is None:
             return False
-        return any(f.get("read_at") and run_queue.as_utc(f["read_at"]) > since
-                   for f in await _drawing_rows(pid))
+        if not any(f.get("read_at") and run_queue.as_utc(f["read_at"]) > since
+                   for f in await _drawing_rows(pid)):
+            return False
+        tracks, _files = await _glyph_pages(pid)
+        return bool(_symbol_sheets(tracks) - {tuple(s) for s in kept["sheets"]})
     except Exception as e:
         logger.warning("could not tell whether %s was read after its counts: %r", pid, e)
         return False
@@ -89380,7 +89471,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
             "reason": "a re-index is in progress for this project; run the pass when it is "
                       "done (GET .../plan-index/jobs/{job_id})",
             "jobs": busy})
-    no_pages = await _no_usable_pages(pid)
+    no_pages = await _no_usable_pages(pid) or await _unkept_copy_refusal(pid)
     if no_pages:
         await run_queue.withdraw(db, "read", pid)
         return {"started": False, "reason": no_pages, "plain": True}
@@ -89425,10 +89516,12 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
         if summary.get("refused"):
             tracker.finish("failed", error=RuntimeError(summary["refused"]))
         elif summary.get("aborted"):
-            tracker.finish(ABORTED, summary=dict(counts, reindex=summary.get("reindex")))
+            tracker.finish("aborted" if summary.get("newer") else ABORTED, summary=dict(
+                counts, reindex=summary.get("reindex"),
+                **({"newer": summary["newer"]} if summary.get("newer") else {})))
             outcome = ("stopped", None)
         else:
-            await _record_reading_files(pid, read_from, read_pages)
+            await _record_reading_files(pid, read_from, read_pages, summary.get("sheets_read"))
             tracker.finish("ok", summary=counts)
             finished_ok = True
             outcome = ("done", None)
@@ -90157,6 +90250,7 @@ async def _spot_prepare(pid: str) -> dict:
     from lib import plan_spot_questions as psq
     from lib import plan_openings as _openings
     pid = str(pid)
+    stored_pages = await _page_hashes(pid)     # before they are read
     items, page_of, files = await _spot_current_items(pid)
     page_ids = await _glyph_page_ids(pid)
     ofams = _openings.families(await _opening_schedules_for_questions(pid, page_ids, []))
@@ -90166,6 +90260,7 @@ async def _spot_prepare(pid: str) -> dict:
     have = {str(d["_id"]): d for d in await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)}
     now = datetime.now(timezone.utc)
     todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
+    made: List[str] = []
     for it in items:
         page = page_of.get((str(it.get("track") or "filed"), str(it["sheet"])))
         fam = family_of.get(str(it["subject"]))
@@ -90184,8 +90279,10 @@ async def _spot_prepare(pid: str) -> dict:
                     "file_hash": page.get("file_hash"),
                     "created_at": now, "updated_at": now, "spots": [], "read_symbols": []}
             await db[psq.COLLECTION].insert_one(stub)
+            made.append(gid)
     done = 0
     unread = 0
+    listed = {w[1]["page_id"]: w[1].get("file_hash") for work in todo.values() for w in work}
     for (fid, pno), work in sorted(todo.items()):
         try:
             page = work[0][1]
@@ -90195,6 +90292,12 @@ async def _spot_prepare(pid: str) -> dict:
             logger.warning("spot questions: page %s p%s not read: %r", fid, pno, e)
             live = {}
             unread += 1
+        # a newer version put in place meanwhile (_plan_glyph_pass): nothing
+        # this run made is kept
+        if await _pages_replaced(pid, stored_pages, listed):
+            for gid in made:
+                await db[psq.COLLECTION].delete_one({"_id": gid})
+            return {"pages": 0, "groups": 0, "unread": 0, "newer": True}
         for it, page, fam in work:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
                                   now=datetime.now(timezone.utc), company_id=company_id,
@@ -90216,6 +90319,8 @@ async def _spot_prepare(pid: str) -> dict:
 async def _run_questions(pid: str) -> Tuple[str, Optional[str]]:
     """One queued question preparation."""
     summary = await _spot_prepare(pid)
+    if (summary or {}).get("newer"):
+        return "stopped", "newer_drawing"
     await _spot_blockers(pid)      # warm: the list answers at once
     if (summary or {}).get("unread"):
         job = await run_queue.get(db, "questions", pid)
@@ -90336,6 +90441,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     if not preparing and (pending or (st == "needs_prepare" and job
                                       and job.get("status") in ("failed", "stopped"))):
         problem = "The last try to get the questions ready did not finish. Tap the button to try again."
+    if not preparing and job and job.get("error_type") == "newer_drawing":
+        problem = NEWER_WHILE_PREPARING
     progress = None
     if preparing:
         progress = _spot_eta(groups, now, (job or {}).get("started_at"))
@@ -91935,7 +92042,8 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
     files = await _drawing_rows(pid)
     jobs = {str(j["_id"]): j for j in await db[PLAN_INDEX_JOBS].find(
         {"project_id": str(pid)},
-        {"status": 1, "error": 1, "resume": 1, "pages_total": 1}).to_list(5000)}
+        {"status": 1, "error": 1, "resume": 1, "pages_total": 1,
+         "tried_out": 1}).to_list(5000)}
     count = await _page_counts(pid, files, summary)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"dropbox_folder_path": 1})
     linked = bool((project or {}).get("dropbox_folder_path"))
@@ -91991,7 +92099,8 @@ async def _readable_pages(pid: str, file_ids) -> Dict[str, int]:
 
 
 async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]],
-                                read_pages: Optional[Dict[str, int]] = None) -> None:
+                                read_pages: Optional[Dict[str, int]] = None,
+                                sheets: Optional[list] = None) -> None:
     """Keep what a finished reading started from. Never raises."""
     if read_from is None:
         return
@@ -91999,7 +92108,8 @@ async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]],
         await db[PLAN_READ_FILES].delete_many({"project_id": str(pid)})
         await db[PLAN_READ_FILES].insert_one(
             {"project_id": str(pid), "files": read_from, "pages": read_pages or {},
-             "read_at": datetime.now(timezone.utc)})
+             "read_at": datetime.now(timezone.utc),
+             **({"sheets": [list(s) for s in sheets]} if sheets is not None else {})})
     except Exception as e:
         logger.warning("drawing files of the reading of %s not recorded: %r", pid, e)
 
@@ -92104,7 +92214,8 @@ def _missing_pages(states: List[Tuple[dict, dict]]) -> Optional[str]:
     said = [drawing_files.missing_pages_sentence(
         [(str(f.get("name") or "a file"), s.get("missing") or 0) for f, s in states]),
         drawing_files.earlier_version_sentence(
-            [(str(f.get("name") or "a file"), s.get("in_use_from")) for f, s in states if s.get("earlier")])]
+            [(str(f.get("name") or "a file"), s.get("in_use_from"), not s.get("unkept"))
+             for f, s in states if s.get("earlier")])]
     return " ".join(s for s in said if s) or None
 
 

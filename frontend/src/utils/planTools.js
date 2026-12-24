@@ -731,22 +731,38 @@ export function describePlanReading(status) {
     progressLine: running ? (total > 0 ? `Reading the drawings: ${done} of ${total} sheets done.` : 'Reading the drawings.') : '',
     // The engineer's text for "More detail": what the server said went wrong, if it said.
     technical: failedLast ? rawReason(err) : '',
+    // Why nothing was saved, when the server says it in words: a newer version of a drawing was put in place.
+    newerSaid: failedLast && lr.summary && typeof lr.summary.newer === 'string' ? lr.summary.newer : '',
   };
 }
 
-export const RUN_CONFIRM = {
-  title: 'Read the drawings?',
-  message: `This reads every sheet of the drawings. It can take ${PLAN_READING_TAKES}. You can leave this screen and come back.`,
-  details: [
-    'Your Excel list, the 3D building and the problem list are made from the new reading.',
-    'Only one reading can run at a time.',
-  ],
-  confirmLabel: 'Yes, read the drawings',
-  cancelLabel: 'Not now',
-};
+/** The job as the reading box names it: its name, else its address ('' while neither is loaded). A long one is its
+ *  first part before a comma, so it fits a phone; otherwise it is whole and wraps. Never cut inside a word. */
+export function jobLabel(project) {
+  const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+  const text = clean(project && project.name) || clean(project && project.address);
+  if (text.length <= JOB_LABEL_FITS) return text;
+  return text.split(',')[0].trim() || text;
+}
+const JOB_LABEL_FITS = 40;
+
+/** The box before a reading. It always names the job: with no job there is no box (null). */
+export function runConfirm(job) {
+  if (!job) return null;
+  return {
+    title: `Read the drawings for ${job}?`,
+    message: `This reads every sheet of the drawings. It can take ${PLAN_READING_TAKES}. You can leave this screen and come back.`,
+    details: [
+      'Your Excel list, the 3D building and the problem list are made from the new reading.',
+      'If another job is being read, this one waits its turn and starts by itself.',
+    ],
+    confirmLabel: `Yes, read ${job}`,
+    cancelLabel: 'Not now',
+  };
+}
 
 /** The server's answer to POST .../plan-glyphs/run, in words. */
-export function runOutcome(body, error) {
+export function runOutcome(body, error, job = '') {
   if (error) {
     const status = error.response && Number(error.response.status) > 0 ? error.response.status : 0;
     const detail = error.response && error.response.data && error.response.data.detail;
@@ -763,10 +779,10 @@ export function runOutcome(body, error) {
     return { started: false, text: 'The reading did not start. Tap the button to try again.' };
   }
   if (body && body.started === true && body.queued) {
-    return { started: true, text: `${body.message || 'Your drawings are waiting their turn.'} You can leave this screen; the reading starts by itself.` };
+    return { started: true, text: `${job ? `${job}: ` : ''}${body.message || 'Your drawings are waiting their turn.'} You can leave this screen; the reading starts by itself.` };
   }
   if (body && body.started === true) {
-    return { started: true, text: `Reading started. It can take ${PLAN_READING_TAKES}. You can leave this screen.` };
+    return { started: true, text: `Reading started${job ? ` for ${job}` : ''}. It can take ${PLAN_READING_TAKES}. You can leave this screen.` };
   }
   // `plain`: the server wrote the reason for this screen (which file, why, what to do).
   const why = body && body.reason ? (body.plain ? String(body.reason) : plainReason(body.reason)) : null;
@@ -782,7 +798,7 @@ export function runOutcome(body, error) {
  *   reason a button is switched off; it is always printed beside it.
  * `load` is the status part's load state; `mayRun` is the run gate; `online` the connection.
  */
-export function readingHero({ load, reading, mayRun, online, starting, now, known }) {
+export function readingHero({ load, reading, mayRun, online, starting, now, known, job, jobWhy }) {
   const offlineWhy = 'Connect to the internet first.';
   // `known` false = the real answer has not come yet: no read button may show before it does.
   if (load === 'loading' || known === false) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
@@ -803,6 +819,8 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
     if (!mayRun) return null;
     if (starting) return { label, action: 'run', disabled: true, busy: true, why: '' };
     if (!online) return { label, action: 'run', disabled: true, why: offlineWhy };
+    // The box behind the button names the job: until the job is known, the button waits (`job` '' = not loaded).
+    if (job === '') return { label, action: 'run', disabled: true, why: jobWhy || 'Getting the name of this job.' };
     if (r.busyReindex) return { label, action: 'run', disabled: true, why: r.heldWhy || 'The drawings are still being sorted. Try again in a little while.' };
     return { label, action: 'run', disabled: false, why: '' };
   };
@@ -817,7 +835,7 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
   }
   if (r.queued) {
     return {
-      kind: 'waiting', title: 'Waiting to read the drawings', body: r.waitingLine,
+      kind: 'waiting', title: `Waiting to read the drawings${job ? ` for ${job}` : ''}`, body: r.waitingLine,
       note: 'You can leave this screen and come back. The reading starts by itself.', button: null,
     };
   }
@@ -831,8 +849,8 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
     return {
       kind: 'failed',
       title: r.stoppedLast ? 'The last reading was stopped' : 'The last reading did not finish',
-      body: r.hasData ? 'The lists below are from the reading before. Tap the button to read the drawings again.'
-        : 'Nothing was made yet. Tap the button to try again. If it stops again, tell the LeveLog office.',
+      body: r.newerSaid || (r.hasData ? 'The lists below are from the reading before. Tap the button to read the drawings again.'
+        : 'Nothing was made yet. Tap the button to try again. If it stops again, tell the LeveLog office.'),
       note: noRun, button: runButton('Try again'),
     };
   }

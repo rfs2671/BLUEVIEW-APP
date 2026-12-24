@@ -199,7 +199,22 @@ ok(rd({ running: false, last_result: { result: 'unknown' } }).hasData === false,
 ok(rd({ running: false, last_written_at: '2026-12-03T15:00:00Z', last_result: { result: 'unknown' } }).hasData === true, 'data written without a recorded end still counts as data');
 ok(rd({ reindex_in_flight: [{ job_id: 1 }] }).busyReindex === true && rd({ reindex_in_flight: [] }).busyReindex === false, 're-index in flight blocks a start');
 ok(rd(null).known === false, 'no status read');
-ok(/up to an hour and a half/.test(M.RUN_CONFIRM.message) && !/start reading|read the plans/i.test(M.RUN_CONFIRM.title), 'the confirmation says how long it takes');
+const BOX = M.runConfirm('12 Main Street');
+ok(/up to an hour and a half/.test(BOX.message) && !/start reading|read the plans/i.test(BOX.title), 'the confirmation says how long it takes');
+ok(BOX.title === 'Read the drawings for 12 Main Street?' && BOX.confirmLabel === 'Yes, read 12 Main Street', 'the box and its yes button name the job');
+ok(/another job is being read, this one waits its turn/.test(BOX.details.join(' ')) && !/Only one reading/.test(BOX.details.join(' ')), 'the box says the truth about the line');
+ok(M.jobLabel({ name: '  12  Main Street  ' }) === '12 Main Street', 'the name is trimmed');
+ok(M.jobLabel({ name: '1234 Northern Boulevard Mixed Use Building, Queens, NY 11101' }) === '1234 Northern Boulevard Mixed Use Building', 'a long name: the part before the comma');
+const NOCOMMA = 'The New Residential And Community Facility Building At Northern Boulevard';
+ok(M.jobLabel({ name: NOCOMMA }) === NOCOMMA && M.runConfirm(M.jobLabel({ name: NOCOMMA })).title.includes(NOCOMMA), 'a long name with no comma is whole, never cut mid-word');
+ok(M.jobLabel({ name: '5 A St, Bronx' }) === '5 A St, Bronx', 'a short name keeps its comma part');
+ok(M.jobLabel({ name: '', address: '88 Elm Avenue' }) === '88 Elm Avenue' && M.jobLabel(null) === '' && M.jobLabel({}) === '', 'no name: the address; nothing loaded: nothing');
+ok(M.runConfirm('') === null, 'never a box with no job in it');
+ok(M.runOutcome({ started: true }, null, '12 Main Street').text.startsWith('Reading started for 12 Main Street.'), 'started: names the job');
+ok(M.runOutcome({ started: true, queued: true, message: 'Your drawings are next.' }, null, '12 Main Street').text.startsWith('12 Main Street: Your drawings are next.'), 'in line: names the job');
+const UNREAD = { load: 'ok', reading: M.describePlanReading({ running: false, rows: 0, last_written_at: null }), mayRun: true, online: true, known: true };
+ok(M.readingHero({ ...UNREAD, job: '' }).button.disabled === true && /name of this job/.test(M.readingHero({ ...UNREAD, job: '' }).button.why), 'no name yet: the button that opens the box waits');
+ok(M.readingHero({ ...UNREAD, job: '12 Main Street' }).button.disabled === false, 'name loaded: the button is on');
 ok(M.runOutcome({ started: true }, null).started === true, 'run: started');
 ok(/already running/.test(M.runOutcome({ started: false, reason: 'a pass is already running' }, null).text), 'run: the server\'s reason');
 ok(/cannot start/.test(M.runOutcome(null, http(403)).text) && /sorted/.test(M.runOutcome(null, { response: { status: 409, data: { detail: {} } } }).text),
@@ -245,7 +260,7 @@ const words = onScreenWords(screen) + '\n' + onScreenWords(read('src/components/
 const bad = words.split('\n').filter((l) => BANNED.test(l.replace(/width: '100%'/g, '').replace(/did not finish/g, '')));
 ok(bad.length === 0, `the screen and the viewers never say a word Roy banned: ${bad.slice(0, 3).join(' | ') || 'clean'}`);
 const helperWords = [
-  M.clashStatusLabel('flag'), M.clashStatusLabel('within_tolerance'), M.RUN_CONFIRM.title, M.RUN_CONFIRM.message, ...M.RUN_CONFIRM.details,
+  M.clashStatusLabel('flag'), M.clashStatusLabel('within_tolerance'), BOX.title, BOX.message, ...BOX.details,
   ...Object.values(M.STATE_WORDS), ...Object.values(M.TRACK_LABELS), ...M.SET_CHOICES.map((c) => c.label),
   M.quantitiesCard({ load: 'ok', reading: rd(none) }).badge, M.quantitiesCard({ load: 'ok', reading: rd({ running: true }) }).badge,
   M.downloadErrorText(http(404)),
@@ -378,6 +393,8 @@ ok(hFail.kind === 'failed' && hFail.title === 'The last reading did not finish' 
 ok(M.describePlanReading({ running: false, last_result: { result: 'failed', error: 'boom' } }).technical === 'boom', 'the engineer\'s error text is kept for More detail');
 ok(hc({ reading: rd({ running: false, last_result: { result: 'aborted' }, last_written_at: '2026-12-01T00:00:00Z' }) }).title === 'The last reading was stopped'
   && /from the reading before/.test(hc({ reading: rd({ running: false, last_result: { result: 'failed' }, last_written_at: '2026-12-01T00:00:00Z' }) }).body), 'a stopped reading with old results says the lists are the old ones');
+const hNewer = hc({ reading: rd({ running: false, last_result: { result: 'aborted', summary: { newer: 'A newer version of a drawing was put in place. Press Update from drawings again.' } }, last_written_at: '2026-12-01T00:00:00Z' }) });
+ok(hNewer.title === 'The last reading was stopped' && /newer version of a drawing was put in place/.test(hNewer.body), 'stopped by a newer version: the screen says so');
 const hDone = hc({ reading: rd(done), now: NOW });
 ok(hDone.kind === 'ready' && hDone.title === 'Drawings read on Dec 15' && hDone.button === null && hDone.again.label === 'Read the drawings again', 'done: the results lead; re-reading is the small secondary action');
 ok(hc({ reading: rd(none), mayRun: false }).button === null && /company admin/.test(hc({ reading: rd(none), mayRun: false }).note), 'no run permission: no button, and who to ask');
@@ -388,7 +405,7 @@ ok(M.readingHero({ load: 'loading' }).kind === 'checking' && M.readingHero({ loa
   && M.readingHero({ load: 'failed', online: true }).button.label === 'Try again' && M.readingHero({ load: 'forbidden' }).button === null, 'the status itself loading, offline, failed, refused');
 const heroWords = [hUnread, hRun, hFail, hDone, M.readingHero({ load: 'failed', online: true }), M.readingHero({ load: 'offline' })]
   .map((h) => [h.title, h.body, h.note, h.button && h.button.label, h.again && h.again.label].filter(Boolean).join('\n')).join('\n')
-  + '\n' + [M.RUN_CONFIRM.message, ...M.RUN_CONFIRM.details, M.RUN_CONFIRM.confirmLabel].join('\n')
+  + '\n' + [BOX.message, ...BOX.details, BOX.confirmLabel].join('\n')
   + '\n' + CENSUS.map(M.plainReason).join('\n');
 ok(!BANNED.test(heroWords.replace(/did not finish/g, '')) && !/\b(rows?|glyph|basis|computed|stored)\b/i.test(heroWords), 'none of the new words is a banned word');
 
