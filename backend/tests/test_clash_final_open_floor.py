@@ -221,3 +221,26 @@ def test_one_column_in_a_corridor_and_in_the_door_of_it_is_one_place(monkeypatch
                         or {"door": {"hinge": (0, 0), "shut": (36, 0), "leaf_in": 36.0}, "drawn_in": 36.0, "left_in": 29.0, "takes_in": 7.0, "past_both": False, "from": (0, 0), "to": (29, 0), "mid": (18, 0)})
     both, _ = width(p, [column(p, 200, 0, 224, 24)], [CORR(p)])
     assert len(both) == 1 and any(d["label"] == "Also at this place" and "door opening" in d["value"] for d in both[0]["detail"])
+
+
+@pytest.mark.parametrize("tilt", [0.0, 18.0])
+@pytest.mark.parametrize("half", [35, 45, 60])
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_door_drawn_half_open_across_a_stair_shuts_along_the_stair_edge(tilt, half, side):
+    """The leaf stands slanted, the edge of a stair lies where the door shuts and is as long: the opening is the edge, never the leaf."""
+    import math
+    ppi, leaf = 1.125, 36.0
+    at = lambda r, deg: (500 + r * ppi * math.cos(math.radians(side * deg + tilt)), 500 + r * ppi * math.sin(math.radians(side * deg + tilt)))
+    edge, slanted = [*at(0, 0), *at(leaf, 0)], [*at(0, 0), *at(leaf, half)]
+    walls = [[*at(0, 0), *at(150, 90)], [*at(0, 0), *at(150, -90)]]
+    walls += [[a + 40 * ppi * math.cos(math.radians(tilt)) * k, b + 40 * ppi * math.sin(math.radians(tilt)) * k, c + 40 * ppi * math.cos(math.radians(tilt)) * k,
+               d + 40 * ppi * math.sin(math.radians(tilt)) * k] for a, b, c, d in walls for k in (1,)]
+    arc = [[*at(leaf, d), *at(leaf, min(half, d + 4))] for d in range(0, half, 4)]
+    S = np.array([edge, slanted] + walls)
+    got = R.door_swings(S, np.array([edge, slanted] + walls + arc), 500, 500, ppi)
+    assert len(got) == 1
+    assert math.dist(got[0]["shut"], at(leaf, 0)) < 4 * ppi and math.dist(got[0]["open"], at(leaf, half)) < 4 * ppi
+    # with no line at the other end the drawn leaf is the leaf, however short the swing that is drawn
+    S = np.array([edge] + walls)
+    got = R.door_swings(S, np.array([edge] + walls + arc), 500, 500, ppi)
+    assert len(got) == 1 and math.dist(got[0]["open"], at(leaf, 0)) < 1

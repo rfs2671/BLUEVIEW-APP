@@ -1089,6 +1089,8 @@ def stands_alone(S: np.ndarray, x: float, y: float, ppi: float) -> bool:
 # doors and bathtubs, from the same lines
 # ══════════════════════════════════════════════════════════════════════════
 
+#: a swing drawn shorter than this is a door drawn half open: which end of it is the leaf is looked at
+HALF_OPEN_DEG = 75.0
 #: a door drawn open by less than this has a swing that a few stray lines can look like
 SHORT_SWING_DEG = 45.0
 
@@ -1192,12 +1194,40 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
                 s = math.radians(t0 + sg * (stop + 2.0))
                 shut = (hx + R * math.cos(s), hy + R * math.sin(s))
                 out.append({"hinge": (float(hx), float(hy)), "leaf_in": R / ppi, "open": (float(tx), float(ty)), "shut": shut, "turn": stop, "n": int(on.sum())})
+    out = [_leaf_and_opening(q, near, leaf, ppi) for q in out]
     out.sort(key=lambda q: -q["n"])
     keep: List[Dict[str, Any]] = []
     for q in out:
         if all(math.dist(q["hinge"], k["hinge"]) > 8.0 * ppi for k in keep):
             keep.append(q)
     return keep
+
+
+def _leaf_and_opening(q: Dict[str, Any], near: np.ndarray, leaf: np.ndarray, ppi: float) -> Dict[str, Any]:
+    """A door drawn half open has a line at each end of its swing: the leaf, and what lies in the opening (a sill, a stair's edge). The
+    opening runs the way the walls run: when the line taken for the leaf does and the one at the other end does not, they change places."""
+    if q["turn"] >= HALF_OPEN_DEG or not len(leaf):
+        return q
+    long_ = near[_lengths(near) >= DOOR_IN[0] * ppi]
+    if not len(long_):
+        return q
+    way = np.exp(4j * np.radians(_angles(long_)))                                    # four quarter turns are one direction of building
+    axis = math.degrees(float(np.angle((way * _lengths(long_)).sum()))) / 4.0
+    off = lambda a: abs((a - axis + 45.0) % 90.0 - 45.0)
+    hx, hy = q["hinge"]
+    R = q["leaf_in"] * ppi
+    turned = lambda p: math.degrees(math.atan2(p[1] - hy, p[0] - hx))
+    end = turned(q["shut"])
+    if off(turned(q["open"])) > 5.0 or off(end) <= 10.0:
+        return q
+    for a, b in ((leaf[:, :2], leaf[:, 2:]), (leaf[:, 2:], leaf[:, :2])):
+        far = np.degrees(np.arctan2(b[:, 1] - hy, b[:, 0] - hx))
+        ok = (np.hypot(a[:, 0] - hx, a[:, 1] - hy) <= 4.0 * ppi) & (np.abs(np.hypot(b[:, 0] - hx, b[:, 1] - hy) - R) <= 0.15 * R) \
+            & (np.abs((far - end + 180.0) % 360.0 - 180.0) <= 8.0)
+        for i in np.nonzero(ok)[0]:
+            if off(float(np.degrees(np.arctan2(b[i, 1] - a[i, 1], b[i, 0] - a[i, 0])))) > 10.0:
+                return dict(q, open=(float(b[i, 0]), float(b[i, 1])), shut=q["open"])
+    return q
 
 
 def without_doors(S: np.ndarray, doors: Sequence[dict], ppi: float) -> np.ndarray:
