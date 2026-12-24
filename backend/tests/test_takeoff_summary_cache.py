@@ -177,12 +177,16 @@ class EachInputRebuilds(_Harness):
             self.assertEqual(self.builds, n + 1)
         self.run_async(go())
 
-    def test_a_new_glyph_pass_run_record(self):
+    def test_the_record_of_a_reading_is_not_an_input_its_rows_are(self):
+        """No build reads the record: a reading that only began, or failed, leaves the same takeoff."""
         async def go():
             await server.db[server.GLYPH_PASS_RUNS].insert_one({"project_id": PID, "result": "ok", "ended_at": "2026-12-16T10:00:00"})
             await server._takeoff_summary_for(PID)
             n = self.builds
             await server.db[server.GLYPH_PASS_RUNS].update_one({"project_id": PID}, {"$set": {"ended_at": "2026-12-16T12:00:00"}})
+            await server._takeoff_summary_for(PID)
+            self.assertEqual(self.builds, n)
+            await server.db[WALLS].insert_one({"project_id": PID, "created_at": "2026-12-16T12:00:00"})
             await server._takeoff_summary_for(PID)
             self.assertEqual(self.builds, n + 1)
         self.run_async(go())

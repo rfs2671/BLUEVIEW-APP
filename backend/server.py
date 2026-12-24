@@ -24,7 +24,7 @@ from datetime import date as _Date  # noqa: E402  (Upcoming: a calendar day)
 from email.utils import parsedate_to_datetime
 # perf_counter only — `time` itself is deliberately not a module-level
 # import here (see the local `import time as _time` further down).
-from time import perf_counter
+from time import monotonic as _monotonic, perf_counter
 import jwt
 import bcrypt
 from bson import ObjectId
@@ -1665,6 +1665,11 @@ def sanitized_client_request_id(raw):
     return None
 
 
+#: the requests being answered now, and when the last one was done. The host's checks that the server is up are nobody.
+_SERVING: Dict[str, float] = {"now": 0, "last": 0.0}
+_ASKED_BY_NOBODY = frozenset({"/api/health", "/api/version", "/health", "/"})
+
+
 # REGISTERED BEFORE CORS ON PURPOSE. Starlette PREPENDS, so the block below
 # still wraps this one and the ordering CORS depends on is unchanged; this sits
 # OUTSIDE the rate limiter, which means a 429 is tagged and logged too — the
@@ -1682,7 +1687,16 @@ async def client_request_id_middleware(request: Request, call_next):
     request.state.client_request_id = request_id
     request.state.client_request_id_origin = "client" if supplied else "server"
 
-    response = await guard_hangup(request, lambda: call_next(request))
+    # WHO IS BEING ANSWERED NOW: work nobody asked for waits for them (_nobody_is_waiting).
+    person = request.method != "OPTIONS" and request.url.path not in _ASKED_BY_NOBODY
+    if person:
+        _SERVING["now"] += 1
+    try:
+        response = await guard_hangup(request, lambda: call_next(request))
+    finally:
+        if person:
+            _SERVING["now"] -= 1
+            _SERVING["last"] = _monotonic()
 
     # Echoed so a device — and a support call — can quote the id it was served
     # under. Needs the expose_headers entry below or the web build cannot read
@@ -74140,6 +74154,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     rows: List[dict] = []
     census: List[dict] = []
     for flt, (kind, name, tags, track, scope) in checks:
+        await _let_people_go_first()
         rows += await db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX)
         n = await db[PLAN_RECORDS].count_documents(flt)
         # A door/window schedule's QTY (none on A-400.00) is a cross-check
@@ -89192,8 +89207,8 @@ async def _deck_fingerprint(pid: str) -> str:
     mark = await _coll_mark(PLAN_RECORDS, by_project, strict=True)
     pages = await _whole_read(db.document_page_index, by_project, {"superseded_by": 1, "page_complete": 1}, 50000)
     # the live files too: which pages are current is read from them (_current_record_page_ids)
-    files = await _whole_read(db.project_files, by_project, None, 5000)
-    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), sorted(_tc.digest(f) for f in files), _code_sha())
+    files = await _whole_read(db.project_files, by_project, dict.fromkeys(_LIVE_FILE_FIELDS, 1), 5000)
+    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _tc.fields_of(files, _LIVE_FILE_FIELDS), _code_sha())
 
 
 async def _deck_inputs(pid: str) -> dict:
@@ -89892,6 +89907,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     for r in plumbing:
         fids.update(pl.get("file_id") for pl in (r.get("places") or []) if isinstance(pl, dict))
     sources = await _plan_file_sources(pid, fids)
+    await _let_people_go_first()
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
                                       light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
                                       stack_rows=stack_rows, structure_rows=structure_rows,
@@ -89933,6 +89949,35 @@ async def _coll_mark(collection: str, flt: dict, *, strict: bool = False) -> lis
     return [n, str((newest or {}).get("created_at"))]
 
 
+# ── WHAT A STORED RESULT IS KEPT AGAINST: WHAT IT IS MADE FROM, AND NOTHING ELSE ──────────────────────
+#
+# The file rows used to be hashed whole. Every Sync stamps `last_synced_at` on every one of them, changed or not, so one
+# press threw away the stored takeoff and building and the next open waited for the same bytes to be built again. So the
+# fields are named. They are the ones the builds ask the database for, and tests/test_a_sync_builds_no_plans_again.py
+# reads them off what the builds really ask: a build that starts to use another field fails there until it is added.
+# A changed file changes nothing here until its pages are read again, and that reading writes new rows.
+
+#: which files are live, and on which drawing track (_live_plan_file_ids, _file_tracks)
+_LIVE_FILE_FIELDS = ("is_deleted", "index_status.state", "drawing_track")
+#: the takeoff also names the files, and orders pages by them (_glyph_inputs, _plan_file_sources)
+_TAKEOFF_FILE_FIELDS = _LIVE_FILE_FIELDS + ("name", "drawing_track_label", "created_at", "r2_key")
+#: which page of a sheet is the current one
+_MODEL_PAGE_FIELDS = ("file_id", "sheet_number", "superseded_by")
+#: `indexed_at` stands for the page's whole text, which every reading writes with it: too much to fetch on every open
+_TAKEOFF_PAGE_FIELDS = _MODEL_PAGE_FIELDS + (
+    "company_id", "discipline", "file_hash", "file_name", "page_number", "page_complete", "revision_date",
+    "sheet_position", "sheet_title", "text_source", "indexed_at")
+
+
+async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fields: Tuple[str, ...]) -> list:
+    from lib import plan_takeoff_cache as _tc
+    by_project = {"project_id": pid}
+    files, pages = await asyncio.gather(
+        db.project_files.find(by_project, dict.fromkeys(file_fields, 1)).to_list(5000),
+        db.document_page_index.find(by_project, dict.fromkeys(page_fields, 1)).to_list(50000))
+    return [_tc.fields_of(files, file_fields), _tc.fields_of(pages, page_fields)]
+
+
 async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = True) -> str:
     """A hash of EVERY stored input _takeoff_for reads, from cheap reads only. Input -> what changes it:
 
@@ -89940,14 +89985,15 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
     plan_areas / plan_legend_symbols / plan_light_fixtures / plan_plumbing_counts / plan_set_health   same
     plan_opening_schedules (the schedules the pass read off sheets)            same
-    document_page_index (live pages, superseded_by)     hash of each page's id, file, page, sheet, discipline,
-                                                        floors, superseded_by, page_complete (updated in place)
-    project_files (live files, tracks, names)           hash of every file row of the project (updated in place)
+    document_page_index (live pages, superseded_by)     _TAKEOFF_PAGE_FIELDS of each page (updated in place)
+    project_files (live files, tracks, names)           _TAKEOFF_FILE_FIELDS of each file row (updated in place)
     plan_set_questions (answers shape the pages)        hash of every question row of the project
     plan_spot_questions (a person's counted places)     hash of every group's status, spots and page hash
     projects.plan_settings                              hash of the value
-    plan_glyph_pass_runs                                the last pass's result and times
     the code that builds it                             _code_sha()
+
+    The record of the last reading (plan_glyph_pass_runs) is not one: no build reads it, and the rows a reading wrote say
+    so themselves. With it, a reading that only began, or failed, had the same takeoff built again.
     """
     from lib import plan_takeoff_cache as _tc
     from lib.plan_areas import COLLECTION as AREAS
@@ -89970,11 +90016,8 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         return await db[coll].find(by_project, fields).to_list(cap) if with_answers else []
     colls = (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH, OPENING_SCHEDULES)
     # asked together: this is read on EVERY open, and one after the other it is thirty trips to the database
-    pages, files, questions, counted, heights, walls, project, run, *found = await asyncio.gather(
-        db.document_page_index.find(by_project, {
-            "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
-            "superseded_by": 1, "page_complete": 1}).to_list(50000),
-        db.project_files.find(by_project).to_list(5000),
+    drawings, questions, counted, heights, walls, project, *found = await asyncio.gather(
+        _files_and_pages_mark(pid, _TAKEOFF_FILE_FIELDS, _TAKEOFF_PAGE_FIELDS),
         db[_psq.COLLECTION].find(by_project).to_list(2000),
         # A PERSON'S ANSWERS CHANGE THE LIST (lib.plan_spot_questions): every answer is an input
         answers(_spq.COLLECTION, 5000, {"status": 1, "spots": 1, "page_hash": 1}),
@@ -89985,24 +90028,22 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         # A PERSON'S WALL CONFIRMATIONS (lib.plan_wall_confirm): every answer is an input
         answers(_wcc.COLLECTION, 5000, {"question_id": 1, "answer": 1, "geometry_hash": 1}),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
-        db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0}),
         *(_coll_mark(c, by_project) for c in colls))
     marks = dict(zip(colls, found))
     spots = counted + heights + walls
     return _tc.digest(
         marks,
-        sorted(_tc.digest(p) for p in pages),
-        sorted(_tc.digest(f) for f in files),
+        drawings,
         sorted(_tc.digest(q) for q in questions),
         sorted(_tc.digest(q) for q in spots),
         (project or {}).get("plan_settings"),
-        {k: (run or {}).get(k) for k in ("result", "ended_at", "started_at")},
         _code_sha())
 
 
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
+    await _let_people_go_first()
     progress = await _deck_height_progress(project_id)
     # off the event loop: on a big set the plain page alone is long enough for every other request to wait on it
     out = await asyncio.to_thread(lambda: _pl.summary(_pl.plain(takeoff, takeoff.height), progress))
@@ -90051,6 +90092,7 @@ async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_
     checked (the PDF's "Yes" rows). `not_checked`: the PDF's "Not checked (N)" count, the lines left
     out of the totals. `left_out`: [{trade, what, count}], one per Not-checked entry, in plain words.
     The cache key carries _code_sha(), so a deploy rebuilds it. Same gate as the downloads: admin or PM/SM."""
+    await _note_plans_opened(project_id, current_user)
     return await _takeoff_summary_for(project_id)
 
 
@@ -90109,9 +90151,10 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
 #
 # One GLB per drawing track, built from the rows the glyph pass stored
 # (plan_walls, plan_structural, plan_stacks, plan_areas, plan_model3d) and the
-# level marks a section prints. READ-ONLY: nothing is written here and no PDF
-# is opened; the registrations the model stacks its levels with are the
-# glyph pass's model3d step (an operator action). Building reads every row and
+# level marks a section prints. READ-ONLY on the plans: nothing is written here
+# but the time a person opened it (_note_plans_opened), and no PDF is opened;
+# the registrations the model stacks its levels with are the glyph pass's
+# model3d step (an operator action). Building reads every row and
 # takes seconds on a real set (4,800 parts), so the finished file is kept and
 # served again until one of its inputs changes (_model3d_fingerprint).
 
@@ -90182,6 +90225,7 @@ async def _model3d_inputs(pid: str) -> dict:
 async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     from lib import plan_model3d as _m3
     inp = await _model3d_inputs(pid)
+    await _let_people_go_first()
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
@@ -90190,19 +90234,27 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
 
 
 async def _model3d_fingerprint(project_id: str) -> str:
-    """A hash of every stored input _model3d_build reads, from cheap reads. The takeoff's own fingerprint already holds
-    most of them (walls, structure, stacks, areas, the printed level marks and wall-height notes in plan_records, the
-    pages, the files, the answers that shape them, the project's settings, the code); the model adds the stairs and their
-    switch, its own registrations and doors, and the settings kept apart. The counts, wall heights and walls a person
-    answers for the takeoff (with_answers) are not read here, so answering them does not make the building wait.
-    tests/test_plan_model3d_served_from_store.py derives the list of collections from what the build really reads."""
+    """A hash of every stored input _model3d_build reads, from cheap reads, and of nothing else: the walls, structure,
+    stacks, areas and stairs (and the stairs' switch), the model's own registrations and doors, the printed level marks and
+    wall-height notes (plan_records), which files and pages are current, the project's settings and the code. A legend read
+    again or a count a person answers changes the takeoff and not the building, so the building does not wait for it.
+    tests/test_plan_model3d_served_from_store.py and test_a_sync_builds_no_plans_again.py take the list from what the build
+    really reads, in both directions."""
     from lib import plan_model3d as _m3, plan_stairs as _ps, plan_takeoff_cache as _tc
+    from lib.plan_areas import COLLECTION as AREAS
+    from lib.plan_stacks import COLLECTION as STACKS
+    from lib.plan_structural import COLLECTION as STRUCT
+    from lib.plan_walls import COLLECTION as WALLS
     pid = str(project_id)
-    base, stairs, model, settings = await asyncio.gather(
-        _takeoff_summary_fingerprint(pid, with_answers=False), _coll_mark(_ps.COLLECTION, {"project_id": pid}),
-        _coll_mark(_m3.COLLECTION, {"project_id": pid}),
-        db["plan_settings"].find({"project_id": pid}).to_list(100))
-    return _tc.digest(base, stairs, model, settings, _ps.enabled())
+    by_project = {"project_id": pid}
+    colls = (PLAN_RECORDS, WALLS, STRUCT, STACKS, AREAS, _ps.COLLECTION, _m3.COLLECTION)
+    drawings, project, settings, *found = await asyncio.gather(
+        _files_and_pages_mark(pid, _LIVE_FILE_FIELDS, _MODEL_PAGE_FIELDS),
+        db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
+        db["plan_settings"].find(by_project).to_list(100),
+        *(_coll_mark(c, by_project) for c in colls))
+    return _tc.digest(dict(zip(colls, found)), drawings, (project or {}).get("plan_settings"), settings,
+                      _ps.enabled(), _code_sha())
 
 
 #: {project_id: (fingerprint, what the two model routes send)}. The file is kept packed (about 0.25 MB for the biggest
@@ -90256,25 +90308,132 @@ async def _warm_model3d(project_id: str) -> None:
         logger.warning("3D model warm-up for %s failed: %r", project_id, e)
 
 
-#: a deploy empties the memory: how long the new server settles first, and for how many projects it then builds
+# ── BUILT AHEAD, BEHIND EVERYBODY ELSE ──────────────────────────────────────────────────────────────────
+#
+# A deploy empties the memory, and the first person to open a building then waits for it. So the few projects somebody
+# opened last are built before anybody asks: one at a time, with a rest between two, only in a moment when nobody is being
+# answered, and never while a drawing reading runs. What nobody opens is not built.
+
+#: how long a new server settles first; how many projects it then builds, and how lately a person must have opened one
 PLAN_WARM_AFTER_S = 45
-PLAN_WARM_PROJECTS = 12
+PLAN_WARM_PROJECTS = 3
+PLAN_WARM_OPENED_DAYS = 14
+#: the rest between two projects; how long nobody must have asked for anything before a build begins; how often it looks
+PLAN_WARM_PAUSE_S = 20
+PLAN_WARM_QUIET_S = 3
+PLAN_WARM_LOOK_S = 1
+#: no quiet moment in this long: it stops, and whoever opens a project first waits for the build as before
+PLAN_WARM_GIVE_UP_S = 30 * 60
+#: a build under way never stands still longer than this at one place (somebody's upload may take minutes)
+PLAN_WARM_YIELD_S = 20
+
+#: an opening is written down once in this long for a project ({project: when}): it says which were opened lately, not how often
+PLANS_OPENED_EVERY_S = 6 * 3600
+_PLANS_OPENED: Dict[str, float] = {}
+
+
+async def _note_plans_opened(project_id: str, who: Any) -> None:
+    """A person asked for this project's takeoff or 3D building. Kept on the project, because the memory is what a deploy
+    empties. A demo account writes nothing. Never raises: nobody is refused their building over a note."""
+    pid, now = str(project_id), _monotonic()
+    if is_demo(who) or now - _PLANS_OPENED.get(pid, float("-inf")) < PLANS_OPENED_EVERY_S:
+        return
+    _PLANS_OPENED[pid] = now
+    try:
+        await db.projects.update_one({"_id": to_query_id(pid)}, {"$set": {"plans_opened_at": datetime.now(timezone.utc)}})
+    except Exception as e:
+        _PLANS_OPENED.pop(pid, None)                    # the next opening tries again
+        logger.warning("plans opened: not noted for %s: %r", pid, e)
+
+
+def _nobody_is_waiting(quiet_s: float = 0.0) -> bool:
+    """No request is being answered, and none was for `quiet_s` seconds."""
+    return _SERVING["now"] <= 0 and _monotonic() - _SERVING["last"] >= quiet_s
+
+
+async def _let_people_go_first() -> None:
+    """Called between the steps of a build. In one a person asked for it does nothing. One made ahead waits here while
+    anybody is being answered - unless somebody now waits for this very build: then it is theirs, and goes on."""
+    from lib import plan_takeoff_cache as _tc
+    pid = _tc.AHEAD.get()
+    if pid is None:
+        return
+    until = _monotonic() + PLAN_WARM_YIELD_S
+    while not _nobody_is_waiting() and not _tc.somebody_waits(pid) and _monotonic() < until:
+        await asyncio.sleep(0.05)
+
+
+async def _drawings_being_read() -> bool:
+    """A drawing reading runs, for any project: a pass here, a pass of the server this one replaces (its heartbeat is
+    fresh), or a file being read or waiting to be. True when it cannot tell."""
+    from lib.plan_pass_progress import still_alive_elsewhere
+    if _GLYPH_PASS_RUNNING:
+        return True
+    try:
+        if await db[PLAN_INDEX_JOBS].find_one({"status": {"$in": list(PLAN_INDEX_ACTIVE)}}, {"_id": 1}):
+            return True
+        running = await db[GLYPH_PASS_RUNS].find(
+            {"result": "running"}, {"result": 1, "heartbeat_at": 1, "started_at": 1}).to_list(200)
+        return any(still_alive_elsewhere(r, 3 * GLYPH_PASS_HEARTBEAT_S) for r in running)
+    except Exception as e:
+        logger.warning("plans built ahead: cannot tell whether a reading runs: %r", e)
+        return True
+
+
+async def _built_ahead(build, pid: str) -> bool:
+    """`build(pid)`, begun before anybody asked. False when a reading started meanwhile: the build is dropped, because its
+    rows are about to be replaced - unless somebody waits for it by now."""
+    from lib import plan_takeoff_cache as _tc
+
+    async def run():
+        _tc.AHEAD.set(pid)
+        await build(pid)
+    task = asyncio.create_task(run())
+    try:
+        while True:
+            done, _pending = await asyncio.wait({task}, timeout=PLAN_WARM_LOOK_S)
+            if done:
+                return True
+            if await _drawings_being_read() and not _tc.somebody_waits(pid):
+                return False
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def _plans_opened_lately() -> List[str]:
+    """The projects to build ahead: opened by a person in the last PLAN_WARM_OPENED_DAYS, the last one first, with a
+    finished reading to build from."""
+    since = datetime.now(timezone.utc) - timedelta(days=PLAN_WARM_OPENED_DAYS)
+    opened = await db.projects.find({"plans_opened_at": {"$gte": since}, "is_deleted": {"$ne": True}},
+                                    {"plans_opened_at": 1}).to_list(1000)
+    opened.sort(key=lambda p: p["plans_opened_at"], reverse=True)
+    pids = [str(p["_id"]) for p in opened]
+    read = {str(r.get("project_id")) for r in await db[GLYPH_PASS_RUNS].find(
+        {"project_id": {"$in": pids}, "result": "ok"}, {"project_id": 1}).to_list(1000)}
+    return [p for p in pids if p in read][:PLAN_WARM_PROJECTS]
 
 
 async def _warm_plans_after_a_deploy() -> None:
-    """The takeoff and the 3D building of the projects read last, built before anybody opens them: one project at a time,
-    newest reading first. Somebody who opens one meanwhile waits for that same build, never starts a second. READ ONLY.
-    Never raises."""
+    """The takeoff and the 3D building of the projects people opened last, built before anybody opens them again. Somebody
+    who opens one meanwhile waits for that same build, never starts a second. READ ONLY. Never raises."""
     try:
         await asyncio.sleep(PLAN_WARM_AFTER_S)
-        runs = await db[GLYPH_PASS_RUNS].find({"result": "ok"}, {"project_id": 1, "ended_at": 1}).to_list(1000)
-        runs.sort(key=lambda r: str(r.get("ended_at") or ""), reverse=True)
-        pids = list(dict.fromkeys(str(r["project_id"]) for r in runs if r.get("project_id")))
-        live = {str(p["_id"]) for p in await db.projects.find(
-            {"_id": {"$in": [to_query_id(p) for p in pids]}, "is_deleted": {"$ne": True}}, {"_id": 1}).to_list(1000)}
-        for pid in [p for p in pids if p in live][:PLAN_WARM_PROJECTS]:
-            await _warm_takeoff_summary(pid)
-            await _warm_model3d(pid)
+        until = _monotonic() + PLAN_WARM_GIVE_UP_S
+        for i, pid in enumerate(await _plans_opened_lately()):
+            if i:
+                await asyncio.sleep(PLAN_WARM_PAUSE_S)
+            for build in (_warm_takeoff_summary, _warm_model3d):
+                built = False
+                while not built:
+                    if _monotonic() >= until:
+                        logger.info("plans built ahead: stopped, the server was never quiet")
+                        return
+                    if _nobody_is_waiting(PLAN_WARM_QUIET_S) and not await _drawings_being_read():
+                        built = await _built_ahead(build, pid)
+                    else:
+                        await asyncio.sleep(PLAN_WARM_LOOK_S)
     except Exception as e:
         logger.warning("plans not built ahead after the deploy: %r", e)
 
@@ -90287,6 +90446,7 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     heights_basis}]}. A track the rows cannot support is named with its
     reason, never drawn broken; not_ready when none can be. `url` carries
     ?v=<hash of the file>: the same address is always the same bytes."""
+    await _note_plans_opened(project_id, current_user)
     return (await _model3d_served(project_id))["summary"]
 
 

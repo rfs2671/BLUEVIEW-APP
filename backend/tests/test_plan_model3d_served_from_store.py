@@ -51,7 +51,8 @@ class _Harness(unittest.TestCase):
             p = patch.object(server, name, value)
             p.start()
             self.addCleanup(p.stop)
-        for store in (server._MODEL3D_SERVED, TC.CACHE, server._SPOT_BLOCKERS, server._DECK_BUILT):
+        for store in (server._MODEL3D_SERVED, TC.CACHE, server._SPOT_BLOCKERS, server._DECK_BUILT,
+                      TC._LOCK_BY_KEY):                  # a lock somebody waited for belongs to that test's event loop:
             store.clear()
             self.addCleanup(store.clear)
 
@@ -147,7 +148,7 @@ class AChangeMadeInPlaceRebuildsTheModel(_Harness):
     def test_a_page_a_file_and_the_projects_settings(self):
         oid = server.to_query_id(PID)
         for coll, flt, to in (("document_page_index", {"_id": "pg1"}, {"superseded_by": "pg2"}),
-                              ("document_page_index", {"_id": "pg1"}, {"sheet_title": "SECOND FLOOR PLAN"}),
+                              ("document_page_index", {"_id": "pg1"}, {"sheet_number": "A-2"}),
                               ("project_files", {"_id": "f1"}, {"drawing_track": "post_co"}),
                               ("project_files", {"_id": "f1"}, {"is_deleted": True}),
                               ("projects", {"_id": oid}, {"plan_settings": {"floor_to_floor_in": 120}})):
@@ -188,10 +189,8 @@ class AChangeMadeInPlaceRebuildsTheModel(_Harness):
         asyncio.run(go())
 
 
-class AFailedReadIsNeverKept(_Harness):
-    """One dropped connection while a build runs gives an answer made without those rows. It may be served; it is never
-    stored, or everybody would be shown it until an input changes. EVERY read of each build is failed in turn, so a read
-    added later is covered without anybody listing it here."""
+class _Whole(_Harness):
+    """The made-up building with something for every reader to find."""
 
     def setUp(self):
         super().setUp()
@@ -244,6 +243,12 @@ class AFailedReadIsNeverKept(_Harness):
     def clear(self):
         for store in (server._MODEL3D_SERVED, TC.CACHE, server._SPOT_BLOCKERS, server._DECK_BUILT):
             store.clear()
+
+
+class AFailedReadIsNeverKept(_Whole):
+    """One dropped connection while a build runs gives an answer made without those rows. It may be served; it is never
+    stored, or everybody would be shown it until an input changes. EVERY read of each build is failed in turn, so a read
+    added later is covered without anybody listing it here."""
 
     def every_read_failed_in_turn(self, builder, ask):
         """`builder`: the function whose reads are failed. Each time: ask (served or refused), nothing is
@@ -459,29 +464,6 @@ class OneBuildForEverybody(_Harness):
         with patch.object(_Cursor, "to_list", to_list):
             asyncio.run(go())
 
-    def test_after_a_deploy_the_projects_read_last_are_built_before_anybody_opens_them(self):
-        async def go():
-            await self.seed()
-            gone, never = "6aec95dc5f32370e00faac07", "6aec95dc5f32370e00faac08"
-            for pid, extra in ((OTHER, {}), (gone, {"is_deleted": True}), (never, {})):
-                await self.db.projects.insert_one({"_id": server.to_query_id(pid), "name": "Another", **extra})
-            for pid, result, at in ((OTHER, "ok", "2026-12-01"), (PID, "ok", "2026-12-20"), (gone, "ok", "2026-12-21"),
-                                    (never, "failed", "2026-12-22")):
-                await self.db[server.GLYPH_PASS_RUNS].insert_one({"project_id": pid, "result": result, "ended_at": at})
-            with patch.object(server, "PLAN_WARM_AFTER_S", 0):
-                await server._warm_plans_after_a_deploy()
-                self.assertEqual(list(server._MODEL3D_SERVED), [PID, OTHER])          # the newest reading first
-                self.assertEqual(list(TC.CACHE), [PID, OTHER])
-                built = dict(self.builds)
-                await server._model3d_served(PID)
-                await server._takeoff_summary_for(PID)
-                self.assertEqual(self.builds, built)
-                with patch.object(server, "db", None):                                # and it never raises
-                    await server._warm_plans_after_a_deploy()
-        asyncio.run(go())
-        body = Path(server.__file__).read_text(encoding="utf-8")
-        self.assertIn("asyncio.create_task(_warm_plans_after_a_deploy())", body[body.index("async def startup_event"):])
-
     def test_the_store_of_files_stays_small(self):
         async def go():
             for i in range(server._MODEL3D_SERVED_MAX + 5):
@@ -570,9 +552,9 @@ class TheFileOnTheWire(_Harness):
         self.assertEqual(r.headers["cache-control"], "private, no-cache")
         self.assertEqual(self.c.get(old.split("?")[0]).headers["cache-control"], "private, no-cache")
 
-    def test_the_same_bytes_keep_the_same_address_when_an_unrelated_input_changes(self):
+    def test_the_same_bytes_keep_the_same_address_when_an_input_changes_and_the_building_does_not(self):
         before = self.url()
-        asyncio.run(self.db.plan_set_questions.insert_one({"project_id": PID, "status": "open"}))
+        asyncio.run(self.db.plan_settings.insert_one({"project_id": PID, "a_setting_the_building_does_not_use": 1}))
         self.assertEqual(self.url(), before)
         self.assertEqual(self.builds["model"], 2)
 

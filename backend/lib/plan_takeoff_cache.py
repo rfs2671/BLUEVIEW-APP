@@ -69,7 +69,15 @@ async def get_or_build(pid: str, fingerprint: Callable[[], Awaitable[str]],
     if got is not None and got[0] == fp:
         return got[1], True
     # one build at a time per project: a second caller waits for it and then finds it stored
-    async with _lock_for(store, key):
+    lock = _lock_for(store, key)
+    _WAITING[key] = _WAITING.get(key, 0) + 1
+    try:
+        await lock.acquire()
+    finally:
+        _WAITING[key] -= 1
+        if not _WAITING[key]:
+            del _WAITING[key]
+    try:
         got = store.get(key)
         if got is not None and got[0] == fp:
             return got[1], True
@@ -81,6 +89,32 @@ async def get_or_build(pid: str, fingerprint: Callable[[], Awaitable[str]],
             store.pop(next(iter(store)))
         store[key] = (fp, value)
         return value, False
+    finally:
+        lock.release()
+
+
+#: {project: how many callers wait for a build of it now under way}
+_WAITING: Dict[str, int] = {}
+
+
+def somebody_waits(pid: str) -> bool:
+    """A build of this project under way is wanted by somebody else than the one who began it."""
+    return bool(_WAITING.get(str(pid)))
+
+
+#: the project now being built before anybody asked for it; None in a build somebody asked for. A context variable, so the
+#: reads a build asks for together all know it.
+AHEAD: "ContextVar[Optional[str]]" = ContextVar("plan_built_ahead", default=None)
+
+
+def fields_of(rows: List[dict], fields: Tuple[str, ...]) -> List[str]:
+    """A digest of each row's `fields` (dotted for a field inside a field), sorted. Nothing else about a row counts: a
+    stamp some job leaves on it changes nothing that is built from it."""
+    def at(row: Any, path: str) -> Any:
+        for part in path.split("."):
+            row = row.get(part) if isinstance(row, dict) else None
+        return row
+    return sorted(digest(str(r.get("_id")), [at(r, f) for f in fields]) for r in rows)
 
 
 _LOCK_BY_KEY: Dict[Tuple[int, str], "asyncio.Lock"] = {}
