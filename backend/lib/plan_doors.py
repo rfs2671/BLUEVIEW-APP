@@ -262,9 +262,34 @@ def body_rects(drawings: Sequence[dict], max_pt: float, theta: float = 0.0) -> L
     return out
 
 
-def _concrete_bodies(drawings: Sequence[dict], min_marks: int = 12) -> List[Tuple[float, float, float, float]]:
+def _separate_parts(d: dict) -> List[Tuple[float, float, float, float]]:
+    """One filled shape can hold several closed outlines: a core wall above its doorway and the same wall below it, filled in one stroke.
+    The box round all of them runs straight through the doorway. The box of each part that stands clear of the others."""
+    loops: List[List[Tuple[float, float]]] = []
+    for it in d["items"]:
+        pts = [(float(p[0]), float(p[1])) for p in it[1:] if hasattr(p, "__len__") and len(p) == 2]
+        if len(pts) != len(it) - 1 or len(pts) < 2:
+            return [tuple(float(v) for v in d["rect"])]            # a rectangle or anything else: as it always was
+        if loops and math.dist(loops[-1][-1], pts[0]) <= 0.05:
+            loops[-1] += pts[1:]
+        else:
+            loops.append(pts)
+    parts = [(min(x for x, _ in q), min(y for _, y in q), max(x for x, _ in q), max(y for _, y in q)) for q in loops]
+    out: List[Tuple[float, float, float, float]] = []
+    touch = lambda r, q: r[0] <= q[2] + 0.5 and q[0] <= r[2] + 0.5 and r[1] <= q[3] + 0.5 and q[1] <= r[3] + 0.5      # noqa: E731
+    for r in parts:                                                # outlines that touch, or one inside another, are one part
+        q = next((q for q in out if touch(r, q)), None)
+        while q is not None:
+            out.remove(q)
+            r = (min(r[0], q[0]), min(r[1], q[1]), max(r[2], q[2]), max(r[3], q[3]))
+            q = next((q for q in out if touch(r, q)), None)
+        out.append(r)
+    return out if len(out) > 1 else [tuple(float(v) for v in d["rect"])]
+
+
+def _concrete_bodies(drawings: Sequence[dict], min_marks: int = 12, whole: bool = False) -> List[Tuple[float, float, float, float]]:
     """Concrete drawn as a grey filled body with black stipple marks inside it (a pier, a core wall): the same
-    reading the wall reader makes (CONCRETE_MARKS). A door may hang on one."""
+    reading the wall reader makes (CONCRETE_MARKS). A door may hang on one. `whole`: a shape of several parts as one box, as a column is asked for."""
     marks = np.array([((d["rect"][0] + d["rect"][2]) / 2, (d["rect"][1] + d["rect"][3]) / 2)
                       for d in drawings
                       if d.get("colour") == (0, 0, 0) and not d.get("filled") and len(d["items"]) <= 3
@@ -281,7 +306,7 @@ def _concrete_bodies(drawings: Sequence[dict], min_marks: int = 12) -> List[Tupl
             continue
         n = int(((marks[:, 0] >= a) & (marks[:, 0] <= c2) & (marks[:, 1] >= b) & (marks[:, 1] <= e)).sum())
         if n >= min_marks:
-            out.append((float(a), float(b), float(c2), float(e)))
+            out += [r for r in ([(float(a), float(b), float(c2), float(e))] if whole else _separate_parts(d)) if r[2] - r[0] >= 6 and r[3] - r[1] >= 6]
     return out
 
 
@@ -296,14 +321,12 @@ def _partner(rects: Sequence[Sequence[float]], ax: str, sign: int, h_a: float, h
         if ax == "h":
             if h > 1.4 * w and h > 2.5 * ppi * 12:     # a long upright piece is not a piece of a horizontal wall
                 continue
-            t = h
             c0, c1, a_lo, a_hi = r[1], r[3], r[0], r[2]
         else:
             if w > 1.4 * h and w > 2.5 * ppi * 12:
                 continue
-            t = w
             c0, c1, a_lo, a_hi = r[0], r[2], r[1], r[3]
-        if abs(h_c - (c0 + c1) / 2) > t / 2 + 3.0:         # the hinge sits ON this wall's line (its jamb face)
+        if abs(h_c - (c0 + c1) / 2) > min(w, h) / 2 + 3.0:         # the hinge sits ON this wall's line (its jamb face): a scrap beside it is passed over
             continue
         near = a_lo if sign > 0 else a_hi
         g = (near - h_a) * sign
@@ -1291,7 +1314,7 @@ def free_columns(wall_pieces: Sequence[Tuple[Any, Sequence[Tuple[float, float, f
     """The ids of wall rows that are free-standing concrete columns: a row of ONE small rectangle (no side over
     5 ft) that lies inside a closed concrete body drawn with its stipple (CONCRETE hatch), with no other wall piece
     touching it. A piece that does not meet all of that stays a wall. [(row id, [rect, ...])] -> [row id, ...]"""
-    bodies = [b for b in _concrete_bodies(drawings) if max(b[2] - b[0], b[3] - b[1]) <= COLUMN_MAX_IN * ppi]
+    bodies = [b for b in _concrete_bodies(drawings, whole=True) if max(b[2] - b[0], b[3] - b[1]) <= COLUMN_MAX_IN * ppi]
     if not bodies:
         return []
     out = []

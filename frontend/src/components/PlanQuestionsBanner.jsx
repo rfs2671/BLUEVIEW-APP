@@ -8,6 +8,7 @@ import { PlanButton, IconTile } from './PlanUI';
 import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
+import { wordColumn } from '../styles/wordWidth';
 import { bannerFor } from '../utils/planQuestions';
 
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
@@ -49,8 +50,8 @@ export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
 const styles = StyleSheet.create({
   gap: { marginBottom: spacing.md },
   pad: { padding: spacing.md, gap: spacing.md },
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  grow: { flex: 1 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
+  grow: wordColumn(150),
   title: { fontSize: 20, lineHeight: 26, fontWeight: '800' },
   small: { fontSize: 16, lineHeight: 24 },
 });

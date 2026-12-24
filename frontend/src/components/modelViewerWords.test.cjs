@@ -14,7 +14,7 @@ function ok(cond, label) {
 
 // floors
 const names = ['FLOOR_1', 'FLOOR_2', 'FLOOR_3', 'FLOOR_4', 'FLOOR_11', 'FLOOR_12', 'FLOOR_21', 'MEZZANINE', 'ROOF', 'CELLAR', '3'].map(W.floorName);
-ok(names.join('|') === '1st floor|2nd floor|3rd floor|4th floor|11th floor|12th floor|21st floor|Mezzanine|Roof|Basement|3rd floor', `floor names: ${names.join(', ')}`);
+ok(names.join('|') === '1st floor|2nd floor|3rd floor|4th floor|11th floor|12th floor|21st floor|Mezzanine|Roof|Cellar|3rd floor', `floor names: ${names.join(', ')}`);
 ok(W.floorName(null) === 'Floor not stated' && W.floorName('GARAGE_LEVEL') === 'Garage level', 'no floor, and an unknown floor keeps its own words');
 
 // legend: only what is present, plain words, matching colours, no duplicates

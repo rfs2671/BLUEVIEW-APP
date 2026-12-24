@@ -65,12 +65,12 @@ const d = A.introDelays(6);
 ok(d.join() === '0,260,520,780,1040,1300' && d.every((v, i) => i === 0 || v > d[i - 1]), 'intro: floors land bottom first, one after another');
 const total = A.introTotalMs(6);
 ok(total >= 2000 && total <= 3000, `intro lasts ${total} ms (about 2 to 3 seconds)`);
-ok(A.splitLabel(s0) === 'Split floors apart' && A.splitLabel(sp) === 'Put floors back together' && A.aboveLabel(s0) === 'Look from above' && A.aboveLabel(up) === 'Look from the side', 'the toggle words');
+ok(A.splitLabel(s0) === 'Split floors apart' && A.splitLabel(sp) === 'Put floors back together' && A.aboveLabel(s0) === 'Look from above' && A.aboveLabel(up) === 'Side view', 'the toggle words');
 
 // floors group by the model's own level, in building order (shared with the buttons)
 ok(W.orderFloors(['ROOF', 'FLOOR_2', 'MEZZANINE', 'FLOOR_4', 'FLOOR_1', 'FLOOR_3'], null).join() === levels.join(), 'floor order for the stack is the same order as the buttons');
 ok(W.legendRows(new Map([['post', '#111'], ['structural post', '#222']]))[0].kinds.slice().sort().join() === 'post,structural post', 'a legend row knows every kind it covers');
-ok(W.legendNote('Posts', 45, 'FLOOR_2') === 'Posts: 45 drawn on the 2nd floor.' && W.legendNote('Pipes going up through floors', 8, null) === 'Pipes going up through floors: 8 drawn in the whole building.'
+ok(W.legendNote('Posts', 45, 'FLOOR_2') === 'Posts: 45 drawn on the 2nd floor.' && W.legendNote('Pipes going up through floors', 8, null) === 'The pipes going up through floors in the whole building are lit up.'
   && W.legendNote('Shear walls (extra-strong walls)', 0, 'ROOF') === 'Shear walls: none drawn on the roof.', 'the legend note says how many are drawn, and where');
 ok(/3 drawn on the 1st floor\. The drawings may show more\.$/.test(W.legendNote('Doors', 3, 'FLOOR_1')), 'the doors drawn are never given as the doors there are');
 ok(/The drawings may show more or fewer\.$/.test(W.legendNote('Windows', 3, 'FLOOR_1')), 'a window is read from lines: there may be fewer, too');

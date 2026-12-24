@@ -26,8 +26,9 @@ export function guideLine(step, i, about) {
   const here = (a.kinds && a.kinds.get(s.level)) || [];
   const seen = partsLine(here);
   if (s.type === 'floor') {
-    const more = [shortGaps(here, a.notDrawn), arriveLine((a.arrive && a.arrive.get(s.level)) || [])].filter(Boolean).join(' ');
-    return { title: floorName(s.level), say: `${i === 0 ? 'We start here. ' : ''}${seen ? `You can see ${seen}.` : 'This floor has only its drawing.'}`, more };
+    const more = [shortGaps(here, a.notDrawn, 'here', { marks: a.marks && a.marks.get(s.level) }), arriveLine((a.arrive && a.arrive.get(s.level)) || [])].filter(Boolean).join(' ');
+    const bare = a.plan && a.plan(s.level) ? 'Only the floor plan is shown for this floor.' : 'Nothing on this floor could be read yet.';
+    return { title: floorName(s.level), say: `${i === 0 ? 'We start here. ' : ''}${seen ? `You can see ${seen}.` : bare}`, more: seen ? more : '' };
   }
   if (s.type === 'glide' || s.type === 'rise') {
     // The caption is "Stair 1 – goes up to the 2nd floor. <what was read>": the first sentence is said, the drawings' numbers are the small print.
@@ -38,7 +39,7 @@ export function guideLine(step, i, about) {
   }
   if (s.type === 'lift') return { title: 'Going up', say: `Next, ${thePhrase(s.to)}.`, more: '' };
   // The closing words are the tour's own, whole: they are where what is missing is said.
-  const gaps = shortGaps(a.all || [], a.notDrawn, 'at all');
+  const gaps = shortGaps(a.all || [], a.notDrawn, 'at all', { marks: a.marks && allMarks(a.marks) });
   return { title: 'All the floors', say: String(s.caption || '').replace(/([^.])$/, '$1.'), more: /are not drawn\.$/.test(String(s.caption)) ? gaps.replace(/^No [^.]*\.\s*/, '') : gaps };
 }
 
@@ -90,20 +91,36 @@ export function noWallsTag(kinds) {
   return ['shear wall', 'bearing wall', 'braced frame'].some((k) => have.has(k)) ? 'Room walls not drawn' : 'Walls not drawn';
 }
 
-/** The line that is never folded away: a floor with three doors drawn must not look like a floor that has three doors. */
-export function shortGaps(kinds, notDrawn, where = 'here') {
-  if (where === 'here' && !kindWords(list(kinds)).length) return 'Only the drawing is here. No parts of this floor could be read.';
+/** The door marks of every floor together: { marked, drawn }. `marks` Map(level -> { marked, drawn }). */
+export function allMarks(marks) {
+  return [...((marks && marks.values()) || [])].reduce((a, m) => ({ marked: a.marked + m.marked, drawn: a.drawn + m.drawn }), { marked: 0, drawn: 0 });
+}
+/** The drawings mark many more doors than are drawn here: that is not "some". */
+const mostDoorsGone = (m) => Boolean(m && m.marked >= 4 && m.drawn * 2 < m.marked);
+
+/**
+ * The line that is never folded away: a floor with three doors drawn must not look like a floor that has three doors. `marks` how many
+ * doors the drawings mark there and how many are drawn; `plan` whether the floor plan is really on show.
+ */
+export function shortGaps(kinds, notDrawn, where = 'here', { marks = null, plan = false } = {}) {
+  if (where === 'here' && !kindWords(list(kinds)).length) return `${plan ? 'Only the floor plan is shown here. ' : ''}No parts of this floor could be read.`;
   const g = gone(kinds);                            // always, also where the server gave the reason further down: this line is the one that is read
-  return [g.none.length ? `No ${orWords(g.none)} are drawn${where === 'here' ? ' here' : ''}.` : '', g.some.length ? `Some ${andWords(g.some)} may be missing${g.some.includes('windows') ? ' or wrong' : ''}.` : ''].filter(Boolean).join(' ');
+  return [g.none.length ? `No ${orWords(g.none)} are drawn${where === 'here' ? ' here' : ''}.` : '', ...someLines(g.some, marks)].filter(Boolean).join(' ');
+}
+function someLines(some, marks) {
+  const most = some.includes('doors') && mostDoorsGone(marks);
+  const rest = most ? some.filter((w) => w !== 'doors') : some;
+  return [most ? 'Most doors are not drawn.' : '', rest.length ? `Some ${andWords(rest)} may be missing${rest.includes('windows') ? ' or wrong' : ''}.` : ''];
 }
 
 /** In full, for the box under the picture. `all` the kinds of the whole model. What the server already gave a reason for is left out. */
-export function gapsLine(all, notDrawn) {
+export function gapsLine(all, notDrawn, marks = null) {
   const g = gone(all, rowsOf(notDrawn));
   const have = new Set(list(all));
   const none = g.none.length ? `No ${orWords(g.none)} are drawn. None could be read from these drawings, so this does not mean the building has none.` : '';
   const some = g.some.length ? `Some ${g.some.join(' or ')} may not have been read${g.some.includes('windows') ? ', and other lines on the drawing can be taken for a window' : ''}. Count them on the drawings, not here.` : '';
-  const said = [none, some].filter(Boolean).join(' ');
+  const most = g.some.includes('doors') && mostDoorsGone(marks) ? 'Most of the doors marked on the drawings are not drawn here.' : '';
+  const said = [none, most, some].filter(Boolean).join(' ');
   return said && (have.has('wall') || have.has('lighter wall')) ? `${said} Where one is missing you see a plain wall or a gap.` : said;
 }
 
@@ -116,16 +133,38 @@ export function arriveLine(nos) {
 
 /**
  * A kind drawn on a floor below AND on a floor above but not on this one: pipes do not stop for two floors. Doors and windows have
- * their own line. `kindsOf` Map(level -> kinds), `floors` bottom to top.
+ * their own line. `kindsOf` Map(level -> kinds), `floors` bottom to top. With no `level` every floor is on show: each such floor is named.
  */
 export function skippedLine(kindsOf, floors, level) {
+  if (level == null) {
+    const by = new Map();
+    for (const l of (floors || []).slice(1, -1)) for (const w of skipped(kindsOf, floors, l)) by.set(w, [...(by.get(w) || []), l]);
+    return [...by].map(([w, ls]) => `No ${w} are drawn on the ${floorsList(ls)}. They could not be placed there.`).join(' ');
+  }
+  const out = skipped(kindsOf, floors, level);
+  return out.length ? `No ${out.join(' or ')} are drawn on the ${lower(level)}, but there are some on the floors below and above it. They could not be placed on this one.` : '';
+}
+/** "5th and 6th floors", "2nd floor", "mezzanine and roof". */
+function floorsList(levels) {
+  const n = levels.map(lower);
+  return n.length > 1 && n.every((t) => / floor$/.test(t)) ? `${andWords(n.map((t) => t.replace(/ floor$/, '')))} floors` : andWords(n);
+}
+/** "One wall on the 1st floor stands far away from the building. It may have been read wrong." `strays` [{ kind, level }]. */
+export function strayLine(strays) {
+  const s = strays || [];
+  if (!s.length) return '';
+  const words = [...new Set(s.map((q) => { const w = kindWords([q.kind])[0]; return w ? w.replace(/s$/, '') : 'part'; }))];
+  const where = [...new Set(s.map((q) => q.level).filter(Boolean))];
+  const on = where.length === 1 ? ` on the ${lower(where[0])}` : '';
+  return s.length === 1 ? `One ${words[0]}${on} stands far away from the building. It may have been read wrong.` : `${s.length} parts${on} stand far away from the building. They may have been read wrong.`;
+}
+function skipped(kindsOf, floors, level) {
   const at = (floors || []).indexOf(level);
-  if (at < 1 || at > floors.length - 2) return '';
+  if (at < 1 || at > floors.length - 2) return [];
   const on = (l) => new Set(kindWords(list(kindsOf.get(l))));
   const here = on(level);
   const below = floors.slice(0, at).map(on); const above = floors.slice(at + 1).map(on);
-  const out = ['walls', 'columns', 'posts', 'shear walls', 'load-bearing walls', 'pipes'].filter((w) => !here.has(w) && below.some((s) => s.has(w)) && above.some((s) => s.has(w)));
-  return out.length ? `No ${out.join(' or ')} are drawn on the ${lower(level)}, but there are some on the floors below and above it. They could not be placed on this one.` : '';
+  return ['walls', 'columns', 'posts', 'shear walls', 'load-bearing walls', 'pipes'].filter((w) => !here.has(w) && below.some((s) => s.has(w)) && above.some((s) => s.has(w)));
 }
 
 /** What is cut low, by name: only what stands on the floor on show. */

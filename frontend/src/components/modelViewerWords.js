@@ -14,15 +14,28 @@ function ordinal(n) {
   return `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] || 'th'}`;
 }
 
-/** "FLOOR_3" -> "3rd floor", "ROOF" -> "Roof", "MEZZANINE" -> "Mezzanine". */
+// THE SERVER NAMES THE FLOORS: its list of the levels in the model ({ level, label }), learned when a model is opened. The words below are
+// for a level it gave no name.
+const LEARNED = new Map();
+export function learnFloors(shown) {
+  for (const f of Array.isArray(shown) ? shown : []) {
+    const label = f && f.level ? String(f.label || '').trim() : '';
+    if (label) LEARNED.set(String(f.level), label.charAt(0).toUpperCase() + label.slice(1).toLowerCase());
+  }
+}
+
+/** "FLOOR_3" -> "3rd floor", "ROOF" -> "Roof", "SUB_CELLAR" -> "Sub-cellar". A cellar, a sub-cellar and a basement are three floors. */
 export function floorName(level) {
   if (level == null || String(level).trim() === '') return 'Floor not stated';
   const s = String(level).trim();
+  if (LEARNED.has(s)) return LEARNED.get(s);
   const up = s.toUpperCase();
   const num = up.match(/(\d+)/);
   if (/ROOF/.test(up)) return 'Roof';
   if (/BULKHEAD/.test(up)) return 'Bulkhead';
-  if (/BELOW|BASEMENT|CELLAR/.test(up)) return 'Basement';
+  const under = up.match(/^(SUB[\s_-]*)?(CELLAR|BASEMENT)[\s_-]*(\d*)$/);
+  if (under) return `${under[1] ? `Sub-${under[2].toLowerCase()}` : under[2].charAt(0) + under[2].slice(1).toLowerCase()}${under[3] ? ` ${under[3]}` : ''}`;
+  if (/^GROUND([\s_-]*(FLOOR|LEVEL))?$/.test(up)) return 'Ground floor';
   if (/MEZZ/.test(up)) return num && Number(num[1]) > 1 ? `Mezzanine ${num[1]}` : 'Mezzanine';
   if (num && /^(FLOOR|LEVEL|LVL|FL|STORY|STOREY)?[\s_-]*\d+$/.test(up)) return `${ordinal(Number(num[1]))} floor`;
   const t = s.replace(/[_-]+/g, ' ').toLowerCase();
@@ -43,7 +56,7 @@ const LEGEND = [
   { key: 'opening', label: 'Openings in walls (no door drawn)' },
   { key: 'shear wall', label: 'Shear walls (extra-strong walls)' },
   { key: 'braced frame', label: 'Steel braces' },
-  { key: 'bearing wall', label: 'Walls that hold up the floors above' },
+  { key: 'bearing wall', label: 'Load-bearing walls (they hold up the floors above)' },
   { key: 'structural post', label: 'Posts' },
   { key: 'post', label: 'Posts' },
   { key: 'beam', label: 'Beams' },
@@ -195,10 +208,12 @@ export function missingLevelsList(missing) {
   return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
+const missingLevelsCount = (missing) => (Array.isArray(missing) ? missing : []).filter((m) => m && m.level).length;
+
 /** The one sentence above the building: it says the building shown is not the whole building. */
 export function missingLevelsLine(missing) {
   const list = missingLevelsList(missing);
-  return list ? `Not in this model: ${list}. The drawings show these levels. "More detail" below says why each is missing.` : '';
+  return list ? `Not in this model: ${list}. The drawings show ${missingLevelsCount(missing) === 1 ? 'this floor' : 'these floors'}. "More detail" below says why.` : '';
 }
 
 /** The rows under "More detail" for the missing levels: [{ text, why }]. */
@@ -241,13 +256,15 @@ export function tappedLine(name, where, note) {
   return note ? `${line}. ${String(note).replace(/^./, (c) => c.toUpperCase())}.` : line;
 }
 
-// Building order when the model carries no heights: basement, 1st..Nth, mezzanine above the
+// Building order when the model carries no heights: sub-cellar, cellar, basement, ground, 1st..Nth, mezzanine above the
 // highest numbered floor, roof, bulkhead.
-function buildingRank(level) {
+export function buildingRank(level) {
   const up = String(level == null ? '' : level).toUpperCase();
   const num = up.match(/(\d+)/);
   const n = num ? Number(num[1]) : 0;
-  if (/BELOW|BASEMENT|CELLAR/.test(up)) return -1000 + n;
+  if (/BELOW|FOUNDATION|FOOTING/.test(up)) return -6000;
+  if (/CELLAR|BASEMENT/.test(up)) return -1000 * (1 + (/CELLAR/.test(up) ? 1 : 0) + (/SUB/.test(up) ? 2 : 0)) - n;
+  if (/^GROUND/.test(up)) return 0.5;
   if (/BULKHEAD/.test(up)) return 3000;
   if (/ROOF/.test(up)) return 2000;
   if (/MEZZ/.test(up)) return 1000 + n;
@@ -268,13 +285,16 @@ export function orderFloors(levels, elevation) {
 }
 
 /**
- * What a tapped legend row says: "Posts: 45 drawn on the 2nd floor." / "... in the whole building." It is what is DRAWN, never the
- * floor's own count: a door or a window the reader missed is on the drawing all the same, and the answer says so.
+ * What a tapped legend row says: "Posts: 45 drawn on the 2nd floor." It is what is DRAWN, never the floor's own count: a door or a
+ * window the reader missed is on the drawing all the same, and the answer says so. A number is said only of things a person can count:
+ * a wall is drawn in as many pieces as its lines have, and one column stands on every floor of the building.
  */
 export function legendNote(label, count, level) {
   const name = String(label).replace(/\s*\(.*\)\s*$/, '');
   const where = level == null ? 'in the whole building' : `on the ${floorName(level).toLowerCase() === 'roof' ? 'roof' : floorName(level).replace(/^./, (c) => c.toLowerCase())}`;
   const missed = /^(Doors|Windows|Openings in walls)$/.test(name) ? ` The drawings may show more${name === 'Windows' ? ' or fewer' : ''}.` : '';
+  const things = /^(Doors|Windows|Openings in walls)$/.test(name) || (level != null && /^(Columns|Posts|Pipes going up through floors)$/.test(name));
+  if (count > 0 && !things) return `The ${name.replace(/^./, (c) => c.toLowerCase())} ${where} are lit up.`.replace(/framing (.*) are lit/, 'framing $1 is lit');
   return count > 0 ? `${name}: ${count} drawn ${where}.${missed}` : `${name}: none drawn ${where}.${missed}`;
 }
 
@@ -307,10 +327,28 @@ export function sheetWords(ex) {
 const TAP_NAMES = { 'plumbing stack': 'Pipe', 'joist bay': 'Floor framing', 'hold-down zone': 'Anchor spot', 'structural post': 'Post', post: 'Post', 'bearing wall': 'Load-bearing wall', 'braced frame': 'Steel brace' };
 
 /**
+ * THE SIZE OF A DOOR OR A WINDOW: only one the drawings PRINT, and where: beside it, or in the schedule row of its mark. Two printed
+ * sizes that differ are both said. A width measured off the lines is never a size: it is not said at all.
+ * { size: ", 3 ft wide and 7 ft high", said: "This size is printed beside it, on drawing A-102.00.", sheet }
+ */
+export function sizeWords(x, thing, inches) {
+  const len = (v) => { const n = Number(v); return v != null && Number.isFinite(n) && n > 0 ? (typeof inches === 'function' ? inches(n) : `${n} in`) : ''; };
+  const both = (w, h) => (len(w) ? `${len(w)} wide${len(h) ? ` and ${len(h)} high` : ''}` : '');
+  const size = both(x.size_w_in, x.size_h_in);
+  if (!size) return { size: '', said: 'Its size was not read.', sheet: '' };
+  const type = x[`${thing}_type`] ? `, type ${x[`${thing}_type`]}` : '';
+  const from = String(x.size_sheet || '').trim();
+  const on = from ? `${x.size_from === 'schedule' && !type ? '' : ','} on drawing ${from}` : '';
+  const said = x.size_from === 'schedule' ? `This size is in the ${thing} schedule${type}${on}.` : `This size is printed beside it${on}.`;
+  const other = both(x.size_other_w_in, x.size_other_h_in);
+  return { size: `, ${size}`, said: other ? `${said} The ${thing} schedule says ${other}. The two do not agree, so ask before you order.` : said, sheet: from };
+}
+
+/**
  * What a tap on a part says, in plain words, from the part's own extras. Never a door unless the part's kind is "door".
  * `name` is the generic name for kinds that have no sentence of their own (the app's plainPart name); `inches` turns
  * 36 into "3 ft" (the app's length words). Every sentence names the floor and the drawing when the model carries them.
- *   "Door, 3 ft wide, 2nd floor. The open door is shown the way the drawing draws it. Drawing A-102.00."
+ *   "Door, 3 ft wide and 7 ft high, 2nd floor. This size is printed beside it, on drawing A-102.00."
  */
 export function tapSentence(ex, name, inches) {
   const x = ex && typeof ex === 'object' ? ex : {};
@@ -320,20 +358,18 @@ export function tapSentence(ex, name, inches) {
   const note = x.typical_note ? ` ${cap1(String(x.typical_note).trim().replace(/\.$/, ''))}.` : '';
   const sheet = sheetWords(x);
   const tail = `${note}${sheet ? ` ${sheet}` : ''}`;
-  const wide = (w) => {
-    const n = Number(w);
-    if (!Number.isFinite(n) || n <= 0) return '';
-    const t = typeof inches === 'function' ? inches(n) : `${n} in`;
-    return t ? `, ${t} wide` : '';
-  };
   const unconfirmed = x.height_confirmed === false ? ' Its height is not confirmed.' : '';
   if (kind === 'door') {
+    const z = sizeWords(x, 'door', inches);
     const swing = x.swing === 'drawn' ? ' The open door is shown the way the drawing draws it.' : '';
-    return `Door${wide(x.width_in)}${where}.${swing}${unconfirmed}${tail}`;
+    return `Door${!z.size && x.door_type ? ` type ${x.door_type}` : ''}${z.size}${where}. ${z.said}${swing}${z.sheet && z.sheet === String(x.sheet || '').trim() ? note : tail}`;
   }
   if (kind === 'column') return `Column${where}.${unconfirmed}${tail}`;
-  if (kind === 'window' || (kind === 'wall' && status === 'window')) return `Window${wide(x.width_in)}${where}. Read from lines on the drawing, so check it there.${unconfirmed}${tail}`;
-  if (kind === 'opening') return `Opening in a wall${wide(x.width_in)}${where}. No door is drawn here.${tail}`;
+  if (kind === 'window' || (kind === 'wall' && status === 'window')) {
+    const z = sizeWords(x, 'window', inches);
+    return `Window${!z.size && x.window_type ? ` type ${x.window_type}` : ''}${z.size}${where}. ${z.said} The window was read from lines, so check it on the drawing.${tail}`;
+  }
+  if (kind === 'opening') return `Opening in a wall${where}. No door is drawn here. Its size was not read.${tail}`;
   if (x.above_opening === true && / ?wall$/.test(kind)) return `Wall above a door or opening${where}. It is the part over the gap, not a wall of its own.${tail}`;
   if (kind === 'wall') {
     if (status === 'unproven') return `Wall${where}. Lighter wall: read from the drawing, length not confirmed.${unconfirmed}${tail}`;

@@ -46,6 +46,11 @@ ok(m.tracks[0].track === 'post_co' && m.tracks[1].track === 'filed', 'the latest
 ok(m.tracks[1].label === 'Drawings filed with the city' && m.tracks[0].label === 'Latest drawings (after changes)', 'each set is named in plain words');
 const nd = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', not_drawn: [{ kind: 'wall', what: 'Walls', why: 'no wall layers' }, { what: 'x' }], scale: 'Sizes follow the 3/16" scale.' }] });
 ok(nd.tracks[0].notDrawn.length === 1 && nd.tracks[0].notDrawn[0].what === 'Walls' && nd.tracks[0].scaleNote === 'Sizes follow the 3/16" scale.', 'what the model leaves out and the scale sentence come through, junk dropped');
+{
+  const t = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', door_marks: [{ level: 'FLOOR_1', marked: 17, drawn: 3 }, { marked: 2 }, null], levels: { shown: [{ level: 'CELLAR', label: 'Cellar' }, {}] } }] }).tracks[0];
+  ok(t.doorMarks.length === 1 && t.doorMarks[0].marked === 17 && t.doorMarks[0].drawn === 3, 'how many doors the drawings mark and how many are drawn comes through, junk dropped');
+  ok(t.levels.shown.length === 1 && t.levels.shown[0].label === 'Cellar', 'and the floors\' own names');
+}
 ok(M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', typical: ['Floors 5, 6, 7 share one plan, A-105.00: it is one drawing, shown on each of them.', 3] }] }).tracks[0].typical.length === 1, 'the typical-floor sentences come through, junk dropped');
 ok(M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u' }] }).tracks[0].notDrawn.length === 0, 'an older answer leaves out nothing it did not say');
 ok(m.tracks[0].refused[0].why === 'no section printed' && m.tracks[0].heightsBasis === 'printed elevations',
@@ -258,7 +263,7 @@ ok(!BANNED.test(helperWords.replace(/did not finish/g, '')), 'the helper wording
 ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) 
   && /Which drawings\?/.test(screen) && /refused=\{track\.refused\}/.test(screen)
   && /More detail/.test(screen) && /Takeoff &amp; Model/.test(screen), 'the plain words Roy asked for are on the screen');
-ok(/seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
+ok(/const has3d = seen3d && cardM\.canOpen;/.test(screen) && /panel3d = has3d \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
   'the 3D viewer (and so three and the model file) mounts only after the 3D card is opened');
 ok(/useState\(false\);\s*\n\s*useEffect\(\(\) => \{ if \(openCard/.test(screen) && !/<ModelViewer[\s\S]{0,40}$/.test(screen.split('return (\n    <AnimatedBackground>')[0]),
   'nothing mounts the viewer before the screen has chosen what to show');

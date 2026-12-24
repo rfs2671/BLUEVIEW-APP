@@ -80,10 +80,10 @@ for (const aspect of [1.6, 0.75, 0.45]) {
 // ── what a tap says ─────────────────────────────────────────────────────────────────────────────────────────────────────
 const feet = (n) => (n === 36 ? '3 ft' : `${n} in`);
 const door = W.tapSentence({ kind: 'door', width_in: 36, swing: 'drawn', level: 'FLOOR_2', sheet: 'A-102.00', height_confirmed: false }, 'Door', feet);
-ok(door === 'Door, 3 ft wide, 2nd floor. The open door is shown the way the drawing draws it. Its height is not confirmed. Drawing A-102.00.', `a door: what it is, how wide, which floor, what the leaf shows, which drawing ("${door}")`);
+ok(door === 'Door, 2nd floor. Its size was not read. The open door is shown the way the drawing draws it. Drawing A-102.00.', `a door: what it is, that a width measured off the lines is no size, which floor, what the leaf shows, which drawing ("${door}")`);
 const gap = W.tapSentence({ kind: 'opening', width_in: 48, level: 'FLOOR_2', sheet: 'A-102.00' }, 'Opening', feet);
-ok(/^Opening in a wall, 48 in wide, 2nd floor\. No door is drawn here\. Drawing A-102\.00\.$/.test(gap) && !/\bdoor is shown|^Door/i.test(gap), `a gap says it is an opening and that no door is drawn ("${gap}")`);
-ok(/^Window, 2nd floor\. Read from lines on the drawing, so check it there\. Drawing A-102\.00\.$/.test(W.tapSentence({ kind: 'wall', status: 'window', level: 'FLOOR_2', sheet: 'A-102.00' }, 'Wall', feet)), 'a window piece says it is a window, and to check it');
+ok(/^Opening in a wall, 2nd floor\. No door is drawn here\. Its size was not read\. Drawing A-102\.00\.$/.test(gap) && !/\bdoor is shown|^Door/i.test(gap), `a gap says it is an opening and that no door is drawn ("${gap}")`);
+ok(/^Window, 2nd floor\. Its size was not read\. The window was read from lines, so check it on the drawing\. Drawing A-102\.00\.$/.test(W.tapSentence({ kind: 'wall', status: 'window', level: 'FLOOR_2', sheet: 'A-102.00' }, 'Wall', feet)), 'a window piece says it is a window, and to check it');
 ok(/^Wall of type W1, 1st floor\. Drawing A-101\.00\.$/.test(W.tapSentence({ kind: 'wall', status: 'typed', wall_type: 'W1', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Wall', feet)), 'a typed wall says its type');
 ok(/Its type is not stated\./.test(W.tapSentence({ kind: 'wall', status: 'untyped', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Wall', feet)), 'an untyped wall says its type is not stated');
 const light = W.tapSentence({ kind: 'wall', status: 'unproven', level: 'FLOOR_3', sheet: 'A-103.00' }, 'Wall', feet);
@@ -91,7 +91,7 @@ ok(/Lighter wall: read from the drawing, length not confirmed\./.test(light) && 
 ok(!/Door/.test(W.tapSentence({ kind: 'wall', status: 'untyped', tag: 'D1', label: 'door' }, 'Wall', feet)), 'nothing but kind "door" is ever called a door in a tap');
 ok(W.tapSentence({ kind: 'beam', level: 'FLOOR_2', sheet: 'S-102.00' }, 'Beam', feet) === 'Beam, 2nd floor. Drawing S-102.00.' && W.tapSentence({ kind: 'beam', level: 'FLOOR_2' }, 'Beam', feet) === 'Beam, 2nd floor.', 'other parts keep their words and gain the drawing when the model names one');
 ok(W.tapSentence({ kind: 'door', level: 'FLOOR_5', typical_note: 'typical floor - drawn once, shown on floors 5, 6, 7' }, 'Door', feet).includes('Typical floor - drawn once, shown on floors 5, 6, 7.'), 'a typical-floor part still says so');
-ok(W.tapSentence({ kind: 'door' }, 'Door', feet) === 'Door.' && W.tapSentence({ kind: 'door', width_in: 'x' }, 'Door', feet) === 'Door.' && !/undefined|null|NaN/.test(W.tapSentence({ kind: 'door', width_in: null, level: null, sheet: null }, 'Door', feet)), 'a door with nothing known says only "Door": no width, floor or sheet is made up');
+ok(W.tapSentence({ kind: 'door' }, 'Door', feet) === 'Door. Its size was not read.' && W.tapSentence({ kind: 'door', size_w_in: 'x' }, 'Door', feet) === 'Door. Its size was not read.' && !/undefined|null|NaN/.test(W.tapSentence({ kind: 'door', width_in: null, level: null, sheet: null }, 'Door', feet)), 'a door with nothing known says so: no width, floor or sheet is made up');
 
 // ── the tour counts only what the model holds ──────────────────────────────────────────────────────────────────────────
 const cm = (o) => new Map(Object.entries(o));
@@ -169,7 +169,7 @@ ok(/addPointer\(1\)/.test(scene) && /aimPointer\(g\.tag, p, g\.ax, g\.ay\)/.test
 ok(/Zoom in for more names\./.test(scene) && /Some names do not fit\./.test(scene) && /names-note/.test(scene) && !/ named\. Zoom/.test(scene), 'when not every home\'s name fits the picture says so, with no figure to puzzle over, and asks for a zoom only while there is one');
 ok(/tagUnder\(px, py\)/.test(scene) && scene.indexOf('tagUnder(px, py)') < scene.indexOf('let hit = partUnder(') && /nameSentence\(hit\.name\)/.test(web), 'a tap on a name is answered for that name, before anything behind it is looked for');
 ok(/if \(!e\.ctrlKey && !e\.metaKey\) return;\s*\n\s*e\.preventDefault\(\)/.test(scene) && /Hold Ctrl and roll the wheel/.test(web), 'the wheel is the page\'s both ways; with Ctrl it zooms, and the words say so');
-ok(/labelShort/.test(scene) && /W\.w < 600 && nShown > 1/.test(scene), 'beside a stack on a small picture the floor names are short');
+ok(/labelShort/.test(scene) && /slimStack = W\.w < 600;/.test(scene) && !/slimStack = /.test(scene.slice(scene.indexOf('const placeLabels'), scene.indexOf('let sides'))), 'beside a stack on a small picture the floor names are short, and long or short is never changed while it moves');
 ok(/camera\.updateMatrixWorld\(\);\s*\n[^\n]*placeLabels\(\);\s*\n\s*placeNames\([^)]*\);/.test(scene), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
 ok(/OBSTACLES\.push/.test(scene) && /note: true/.test(scene), 'no name sits under the floor\'s name, a card or the apartments note');
 console.log(`\n${pass} passed, ${fail} failed`);

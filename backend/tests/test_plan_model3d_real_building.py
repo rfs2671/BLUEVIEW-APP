@@ -130,6 +130,25 @@ class DoorsWhereSwingsAreDrawn(unittest.TestCase):
         self.assertAlmostEqual(d["width_in"], 36.0, delta=0.5)
         self.assertEqual(r["openings"], [])
 
+    def test_a_core_wall_filled_as_one_shape_keeps_its_doorway(self):
+        # the concrete left and right of a stair door drawn as ONE filled shape of two outlines: the box round both runs through the door
+        from lib import plan_doors as PD
+        ring = lambda a, b, c, d: [("l", p, q) for p, q in zip([(a, b), (c, b), (c, d), (a, d)], [(c, b), (c, d), (a, d), (a, b)])]      # noqa: E731
+        core = {"items": ring(40, 97, 100, 109) + ring(140.5, 97, 200, 109), "colour": (192, 192, 192), "width": None, "filled": True, "rect": (40, 97, 200, 109)}
+        dots = [self._line((x, 102 + k), (x + 1, 103 + k)) for x in list(range(44, 98, 6)) + list(range(145, 198, 6)) for k in (0, 3)]
+        r = PD.find_doors(self._leaf((100, 103), 60, 40.5) + [core] + dots, [], self.PPI)
+        self.assertEqual([(round(d["a0"], 1), round(d["a1"], 1)) for d in r["doors"]], [(100, 140.5)])
+        whole = dict(core, items=ring(40, 97, 200, 109))
+        self.assertEqual(PD.find_doors(self._leaf((100, 103), 60, 40.5) + [whole] + dots, [], self.PPI)["doors"], [])
+
+    def test_a_scrap_of_the_frame_off_the_wall_line_does_not_hide_the_wall_behind_it(self):
+        # a door stop, one point thick, stands just before the far jamb and off the line of the hinge: the jamb itself closes the door
+        from lib import plan_doors as PD
+        scrap = {"items": [("l", p, q) for p, q in zip([(138.9, 98.5), (140, 98.5), (140, 100.1), (138.9, 100.1)], [(140, 98.5), (140, 100.1), (138.9, 100.1), (138.9, 98.5)])],
+                 "colour": (90, 90, 90), "width": None, "filled": True, "rect": (138.9, 98.5, 140, 100.1)}
+        r = PD.find_doors(self._leaf((100, 103), 60, 40.5) + [scrap], self._walls(), self.PPI)
+        self.assertEqual([(d["a0"], d["a1"]) for d in r["doors"]], [(100, 140.5)])
+
     def test_the_other_hinge_and_the_other_side_are_read_as_drawn(self):
         from lib import plan_doors as PD
         r = PD.find_doors(self._leaf((140.5, 103), 120, 40.5), self._walls(), self.PPI)

@@ -377,6 +377,20 @@ def whole_plan(grey, core: Sequence[float], per_ft: float, words: Sequence[Seque
     return past(plan, 0) | past(plan, 1), q
 
 
+def frame_round(page, core: Sequence[float]) -> Tuple[float, float, float, float]:
+    """The part of a sheet the `core` rectangle (dots) stands in, bounded by the sheet's own frame: the lines that run its whole height or
+    width, round the drawing and along the title block. What lies beyond one of them belongs to no plan."""
+    import numpy as np
+    small = np.asarray(page.reduce(4)) < 215
+    out = []
+    for ax, lo, hi, size in ((0, core[0], core[2], page.width), (1, core[1], core[3], page.height)):
+        m = small if ax == 0 else small.T
+        n = m.mean(axis=0) if m.shape[1] < 3 else (m[:, :-2] | m[:, 1:-1] | m[:, 2:]).mean(axis=0)
+        at = [(int(i) + 1.5) * 4 for i in np.where(n >= 0.9)[0]]
+        out.append((max([0.0] + [v + 8 for v in at if v < lo]), min([float(size)] + [v - 8 for v in at if v > hi])))
+    return out[0][0], out[1][0], out[0][1], out[1][1]
+
+
 def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge: Optional[int] = None,
             words: Sequence[Sequence[float]] = (), core_pt: Optional[Sequence[float]] = None, ppf: Optional[float] = None) -> Optional[bytes]:
     """The patch `box_pt` (sheet points, top left origin) of a page image rendered at `dpi`, as a small lossless WebP of a few
@@ -392,7 +406,8 @@ def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge:
         img.draft("L", img.size)       # grey straight from the file. Never at half size: the letters of a word run together there
     img = img.convert("L")
     x0, y0, x1, y1 = (int(round(v * k)) for v in box_pt)
-    cx0, cy0, cx1, cy1 = max(x0, 0), max(y0, 0), min(x1, img.width), min(y1, img.height)
+    in_ = [int(v) for v in frame_round(img, [v * k for v in core_pt])] if core_pt and ppf else [0, 0, img.width, img.height]
+    cx0, cy0, cx1, cy1 = max(x0, in_[0]), max(y0, in_[1]), min(x1, in_[2]), min(y1, in_[3])
     if cx1 - cx0 < 8 or cy1 - cy0 < 8:
         return None
     a = np.full((y1 - y0, x1 - x0), 255, np.uint8)

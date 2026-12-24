@@ -132,7 +132,7 @@ export function splitLabel(view) {
   return view && view.split ? 'Put floors back together' : 'Split floors apart';
 }
 export function aboveLabel(view) {
-  return view && view.above ? 'Look from the side' : 'Look from above';
+  return view && view.above ? 'Side view' : 'Look from above';
 }
 
 /**

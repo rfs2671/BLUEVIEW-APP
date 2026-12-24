@@ -110,6 +110,9 @@ function cleanTracks(list) {
       levels: cleanLevels(t.levels),
       notDrawn: (Array.isArray(t.not_drawn) ? t.not_drawn : []).filter((n) => n && n.what && n.why)
         .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
+      // how many doors the drawings mark on each floor, and how many of them are drawn
+      doorMarks: (Array.isArray(t.door_marks) ? t.door_marks : []).filter((m) => m && m.level && Number(m.marked) >= 0)
+        .map((m) => ({ level: String(m.level), marked: Number(m.marked), drawn: Number(m.drawn) || 0 })),
       typical: (Array.isArray(t.typical) ? t.typical : []).filter((x) => typeof x === 'string' && x).map(String),
       scaleNote: typeof t.scale === 'string' ? t.scale : '',
       floorPlans: (Array.isArray(t.floor_plans) ? t.floor_plans : []).filter((p) => p && p.level && p.url && p.box_ft),
@@ -125,6 +128,8 @@ function cleanTracks(list) {
 function cleanLevels(l) {
   const o = l && typeof l === 'object' ? l : {};
   return {
+    // the floors that ARE in the model, by the names the drawings give them
+    shown: (Array.isArray(o.shown) ? o.shown : []).filter((m) => m && m.level && m.label).map((m) => ({ level: String(m.level), label: String(m.label) })),
     missing: (Array.isArray(o.missing) ? o.missing : [])
       .filter((m) => m && m.level)
       .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || '') })),

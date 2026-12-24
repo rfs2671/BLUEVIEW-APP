@@ -258,6 +258,19 @@ export function makeStudio(THREE, renderer, scene, slots, paintCount) {
 
   // ── the plan drawing printed on a board ──────────────────────────────────────────────────────────────────────────────
   /** `bitmap` an ImageBitmap (top row = the sheet's top); `r` = the part of the floor it covers, in feet. */
+  /** The ground the boards cover grew (`r`): this board gets its new size. Its soft shadows are made again when it is next shown. */
+  const growBoard = (slot, r) => {
+    const b = boards[slot];
+    if (!b) return;
+    const w = r.x1 - r.x0; const d = r.z1 - r.z0;
+    b.mesh.geometry.dispose();
+    b.mesh.geometry = new THREE.BoxGeometry(w, BOARD_T, d);
+    b.mesh.geometry.clearGroups();
+    b.mesh.position.set((r.x0 + r.x1) / 2, b.y - BOARD_T / 2, (r.z0 + r.z1) / 2);
+    b.r = r;
+    b.u.uBar.value.set(r.x0 + 1, r.z1 - BAR_Z, BAR_FT, 0.24);
+    if (b.soft) { b.soft.dispose(); b.soft = null; b.u.uSoftOn.value = 0; }
+  };
   const planTexture = (bitmap) => {
     const t = new THREE.Texture(bitmap);
     t.format = THREE.RedFormat; t.type = THREE.UnsignedByteType; t.colorSpace = THREE.NoColorSpace;
@@ -315,7 +328,7 @@ export function makeStudio(THREE, renderer, scene, slots, paintCount) {
   };
 
   return {
-    uni, paintFor, setPaints, depthFor, makeBoard, boards, makeSoft, prepare, prepared, planTexture, setPlan, aim, setTheme, mood, table, halo,
+    uni, paintFor, setPaints, depthFor, makeBoard, growBoard, boards, makeSoft, prepare, prepared, planTexture, setPlan, aim, setTheme, mood, table, halo,
     /** 0..1 of the lamp's shadow, 0..1 of everything but the lit parts gone pale, and how much the lit ones glow. */
     light: (k) => { sun.shadow.intensity = k * look.shade; },
     dim: (k) => { uTheme.dim.value = k; },

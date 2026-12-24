@@ -134,7 +134,7 @@ const rise = M.targetsFor(M.viewReducer(v, { type: 'floor', level: 'FLOOR_2' }),
 ok(rise.alpha[0] === 0 && rise.alpha[1] === 1, 'only at the rise does the floor being left fade, and the next one appear');
 ok(/visibilitychange/.test(web) && /T\.elapsed \+= tickMs\(now, T\.last\)/.test(web), 'a locked phone holds the tour where it is');
 ok(/stairPlaces\(here\)/.test(scene) && /stairsTag\(p\.nos\)/.test(scene) && /tour \? g\.tour == null \|\| g\.tour !== tour\.no/.test(scene) && /newTag\(`Stair \$\{q\.no\}`/.test(scene), 'the stairs of one shaft share one tag; on the tour the stair being talked about has a tag in the guide\'s own words');
-ok(/stairRunLine\(ex\.stair_no, ex\.run_from, ex\.run_to/.test(web) && /glowStair\(\[Number\(ex\.stair_no\)\]\)/.test(scene) && /glowNo\.includes\(q\.stair\)/.test(scene) && /hit\.stairs\.map\(sayPart\)/.test(web), 'tapping a stair lights the whole stair on every floor and says the whole run');
+ok(/stairsSay\(\[ex\]\)/.test(web) && /glowStair\(\[no\]\)/.test(scene) && /glowNo\.includes\(q\.stair\)/.test(scene) && /stairsSay\(hit\.stairs\)/.test(web), 'tapping a stair lights the whole stair on every floor and says the whole run');
 
 // THE CAMERA PATH: centred and the same size across a lift (a stair step does not move the camera at all)
 const A = { target: { x: 30, y: 105, z: -18 }, dist: 120 };
@@ -158,9 +158,9 @@ ok(W.whyText('the nearest stair on floor 2 is 4.0 in away; the same stair must s
 ok(!/registered|shaft|tolerance|plans are/.test(W.whyText('the nearest stair on floor 2 is 4.0 in away; registered shaft')), 'and the plain reason has no drawing jargon');
 
 // STAIRS READ FROM THE DRAWINGS: the run line, the caption that says what was read, the floor counts
-ok(T.stairRunLine(1, 'FLOOR_1', 'ROOF', 6) === 'Stair 1: from the 1st floor to the roof, read on 6 sheets', 'tapping a stair says the whole run and how many sheets show it');
-ok(T.stairRunLine(2, 'FLOOR_1', 'FLOOR_2', 1) === 'Stair 2: from the 1st floor to the 2nd floor, read on 1 sheet', 'one sheet is "1 sheet"');
-ok(/its size is not read/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)) && /named on 2 sheets/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)), 'a stair that is only named says so');
+ok(T.stairRunLine(1, 'FLOOR_1', 'ROOF', 6) === 'Stair 1: from the 1st floor to the roof. Shown on 6 drawings.', 'tapping a stair says the whole run and how many drawings show it');
+ok(T.stairRunLine(2, 'FLOOR_1', 'FLOOR_2', 1) === 'Stair 2: from the 1st floor to the 2nd floor. Shown on 1 drawing.', 'one drawing is "1 drawing"');
+ok(/Its size was not read/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)) && /Named on 2 drawings/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)), 'a stair that is only named says so');
 ok(T.stairCaption(1, 'FLOOR_2', { outline: true, readText: 'outline and 14 treads read on A-102; same stair on A-103' }) === 'Stair 1 – goes up to the 2nd floor. Outline and 14 treads read on A-102; same stair on A-103.', 'an outlined stair says what was read');
 ok(/size isn't read yet/.test(T.stairCaption(1, 'FLOOR_2', { outline: false, readText: 'x' })) && /size isn't read yet/.test(T.stairCaption(1, 'FLOOR_2')), 'a stair only named keeps the honest old words');
 const arr = T.arrivingStairs([{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2' }, { no: 1, level: 'FLOOR_2', to: 'ROOF' }, { no: 2, level: 'FLOOR_2', to: 'ROOF' }]);
@@ -200,7 +200,7 @@ ok(/notDrawn=\{track\.notDrawn\}/.test(read('app/projects/[id]/plan-tools.jsx'))
 
 ok(W.whatIsHere(['column', 'stair']) === 'What you can see: columns and stairs.' && !/post|wall/.test(W.whatIsHere(['column', 'stair', 'area label'])), 'only what is really there is said to be seen');
 ok(!/Not in this model[^\n]*per level/.test(webSrc) && !/\{missingRows\.map\(\(r\) => \(\s*<Text key=\{r\.text\}/.test(webSrc) && /Not in this model, \$\{r\.text\}/.test(webSrc), 'the card says the missing levels once; each level\'s reason is under More detail');
-ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\. The drawings show these levels\./.test(W.missingLevelsLine(MISSING)) && !/could not be read in/.test(W.missingLevelsLine(MISSING)), 'the one line does not claim a reason that is not true of every level');
+ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\. The drawings show these floors\./.test(W.missingLevelsLine(MISSING)) && !/could not be read in/.test(W.missingLevelsLine(MISSING)), 'the one line does not claim a reason that is not true of every level');
 
 ok(W.tappedLine('Room area', 'FLOOR_5', 'typical floor - drawn once, shown on floors 5, 6, 7') === 'Room area, 5th floor. Typical floor - drawn once, shown on floors 5, 6, 7.' && W.tappedLine('Room area', 'FLOOR_2') === 'Room area, 2nd floor', 'a part on a typical floor says it is drawn once and shown on each');
 ok(/typical=\{track\.typical\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /tapSentence\(ex, part\.name, inchesWords\)/.test(webSrc) && /share one plan|typical\.map|Array\.isArray\(typical\)/.test(webSrc), 'the viewer says which floors share one plan and says so on a tap');

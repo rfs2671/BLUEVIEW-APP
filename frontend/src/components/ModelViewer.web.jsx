@@ -13,20 +13,23 @@ import { plainPart, lengthWords as inchesWords } from '../utils/planTools';
 import { spacing } from '../styles/theme';
 import { withAlpha } from '../styles/semanticColors';
 import { PlanButton, useWash } from './PlanUI';
+import { LONGEST_WORD } from '../styles/wordWidth';
 import {
-  floorName, legendNote, legendRows, notShownLine, notShownRows,
+  floorName, learnFloors, legendNote, legendRows, notShownLine, notShownRows,
   missingLevelsList, missingLevelsLine, missingLevelRows, nameSentence, notDrawnLines, whatIsHere, tapSentence,
 } from './modelViewerWords';
 import { aboveLabel, initialView, splitLabel, viewReducer } from './modelViewerMotion';
 import { lighterNote } from './modelViewerLook';
-import { buildTour, lengthWords, nextFloorStart, stairRunLine, stepAt, tickMs, timeline } from './modelViewerTour';
-import { arriveLine, cutLine, flatLine, gapsLine, guideLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine } from './modelViewerGuide';
+import { buildTour, lengthWords, nextFloorStart, stairsSay, stepAt, tickMs, timeline } from './modelViewerTour';
+import { allMarks, arriveLine, cutLine, flatLine, gapsLine, guideLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
+import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
+import { SIGHT_MS, inSight, moveFor, sizeChanged } from './modelViewerSight';
 import { readModelFile } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
 import { SCROLL_UP_DOWN, makeScene } from './modelViewerScene';
 import { makeStage } from './modelViewerStage';
 import { loadThree, loadThreeAgain, takeEarly, takeStage } from './modelViewerWarm';
-import { openingPlan, planLine, planOf, planOrder, planTag } from './modelViewerPlans';
+import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag } from './modelViewerPlans';
 
 /**
  * THE 3D BUILDING, ON THE WEB. Everything a first-time person needs is here, in
@@ -54,10 +57,11 @@ import { openingPlan, planLine, planOf, planOrder, planTag } from './modelViewer
  *   onRetry       asked for with "Try again" when the building is not there yet: the screen looks for its new address
  *   active        false while the building is closed but kept: a tour does not go on out of sight
  *   refused       the server's "what is not drawn" rows [{ what, why }]; said as one calm line
- *   levels        the server's { missing: [{ level, label, why }] } - levels the drawings print a height for that are not in this
+ *   levels        the server's { shown: [{ level, label }], missing: [{ level, label, why }] } - the floors' own names, and the levels the drawings print a height for that are not in this
  *                 model; said beside the building and at the end of the tour
  *   notDrawn      the server's [{ kind, what, why }] for the kinds of part the model holds none of ("Walls are not drawn: these
  *                 drawings have no wall layers"); said on the picture, beside the building and at the end of the tour
+ *   doorMarks     the server's [{ level, marked, drawn }]: how many doors the drawings mark on a floor, and how many are drawn here
  *   typical       plain sentences for floors that share one typical plan ("Floors 5, 6, 7 share one plan...")
  *   scaleNote     one sentence on what the sizes rest on, under "More detail"
  *   floorPlans    the server's [{ level, url, sheet, box_ft: { x0, z0, x1, z1 } }]: each floor's own plan drawing, named only where
@@ -114,13 +118,37 @@ async function readWithLoader({ THREE, GLTFLoader }, bytes) {
 }
 
 const wait = (ms) => new Promise((r) => { setTimeout(() => r(null), ms); });
-const cap1 = (t) => String(t).replace(/^./, (c) => c.toUpperCase());
+
+/**
+ * A plan drawing as the scene wants it: { bmp, box, cut }. Where the room walls were not read the server sends a picture that reaches well
+ * past the building: it is trimmed here to the plan that is drawn on it, and `box` is the ground that plan really covers.
+ */
+async function planPicture(blob, plan) {
+  const bmp = await window.createImageBitmap(blob);
+  if (!plan || !plan.searched) return { bmp, box: null, cut: [] };
+  const k = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  const rgba = g.getImageData(0, 0, c.width, c.height).data;
+  const grey = new Uint8Array(c.width * c.height);
+  for (let i = 0; i < grey.length; i += 1) grey[i] = rgba[i * 4];
+  const ink = inkBox(grey, c.width, c.height, plan.box);
+  if (!ink) return { bmp, box: plan.box, cut: [] };
+  const [x0, y0, x1, y1] = ink.px.map((v) => Math.round(v / k));
+  const w = Math.min(x1, bmp.width) - x0; const h = Math.min(y1, bmp.height) - y0;
+  if (w < 2 || h < 2) return { bmp, box: plan.box, cut: ink.cut };
+  const own = await window.createImageBitmap(bmp, x0, y0, w, h);
+  bmp.close();
+  return { bmp: own, box: ink.box, cut: ink.cut };
+}
 
 /** What a tap says: a stair's whole run, or what the part is, where, and which drawing it is on. */
 function sayPart(ex) {
   if ((ex.kind === 'stair' || ex.kind === 'stair treads') && ex.stair_no != null) {
-    const run = stairRunLine(ex.stair_no, ex.run_from, ex.run_to, Array.isArray(ex.run_sheets) ? ex.run_sheets.length : 0, ex.outline_read !== false);
-    return `${run}.${ex.typical_note ? ` ${cap1(ex.typical_note)}.` : ''}`;
+    return stairsSay([ex]);
   }
   const part = plainPart(ex);
   return tapSentence(ex, part.name, inchesWords);
@@ -137,7 +165,7 @@ function FloorChips({ options, value, onChange, label, slim }) {
         return (
           <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="radio" accessibilityState={{ selected: on }} aria-checked={on}
                      accessibilityLabel={o.label}
-                     style={({ pressed }) => [styles.chip, { flexBasis: slim ? 70 : 96, backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }, pressed ? styles.pressed : null]}>
+                     style={({ pressed }) => [styles.chip, { minWidth: slim ? 70 : 96, backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }, pressed ? styles.pressed : null]}>
             <Text style={[styles.chipText, { color: on ? colors.onPrimary : colors.text.primary }]}>{slim ? o.short : o.label}</Text>
           </Pressable>
         );
@@ -148,13 +176,13 @@ function FloorChips({ options, value, onChange, label, slim }) {
 
 // A tool for the thumb: its picture above its word, four to a row on a phone. `slim`: its two words one under the other, so that all four are
 // one height on the narrowest phone.
-function ToolButton({ title, onPress, icon, selected, variant, slim }) {
+function ToolButton({ title, onPress, icon, selected, variant, slim, half }) {
   const { colors, isDark } = useTheme();
   const filled = variant === 'primary';
   const fg = filled ? colors.onPrimary : colors.text.primary;
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ selected: !!selected }}
-               style={({ pressed, hovered }) => [styles.tool, {
+               style={({ pressed, hovered }) => [styles.tool, half ? styles.toolHalf : null, {
                  backgroundColor: filled ? colors.primary : selected ? withAlpha(colors.primary, isDark ? 0.3 : 0.18) : colors.glass.backgroundHover,
                  borderColor: hovered ? colors.glass.borderHover : colors.glass.border }, pressed ? styles.pressed : null]}>
       {icon(fg)}
@@ -173,7 +201,7 @@ function Swatch({ side, top, size = 22 }) {
   );
 }
 
-const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], arrive: new Map(), flat: [], hasStructure: false, noWalls: false, heightsOpen: false };
+const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], strays: [], arrive: new Map(), flat: [], hasStructure: false, noWalls: false, heightsOpen: false };
 const STALL_MS = 8000;                 // nothing has come down for this long: the person is told, and can try again
 const NONE = [];
 // The page is laid out afresh when a window is made narrower or wider: the building then opens on the floor that was being looked at.
@@ -181,16 +209,18 @@ let lastLook = null;
 // What is being looked at right now, so that the same job's OTHER drawings open on that floor too (the new viewer is made while the old one
 // is still there). `job` the address up to the model's own part.
 let looking = null;
+// A window made wider or narrower, or a phone turned, may lay the page out anew: what was looked at a moment ago is what is shown.
+const sameLook = (url) => Boolean(lastLook && lastLook.url === url && Date.now() - lastLook.at < 15000);
 const jobOf = (url) => String(url || '').split('/plan-model3d')[0];
 function startView(url, level) {
   if (level != null) return { ...initialView(), floor: level };
-  if (lastLook && lastLook.url === url && Date.now() - lastLook.at < 4000) return lastLook.view;
+  if (sameLook(url)) return lastLook.view;
   if (looking && looking.url !== url && looking.job === jobOf(url)) return { ...initialView(), ...looking.view };
   return { ...initialView(), floor: null };
 }
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, fileBytes, onRetry, active = true }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, fileBytes, onRetry, active = true }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
@@ -224,7 +254,8 @@ const ModelViewer = forwardRef(function ModelViewer(
   const remadeAt = useRef(-1e9);                     // when it was last made again by itself
   const [info, setInfo] = useState(NO_INFO);
   const [tapped, setTapped] = useState(null);
-  const [tapLow, setTapLow] = useState(false);       // the tapped part is in the lower half of the picture: the answer then goes to the top
+  const [tapAt, setTapAt] = useState(null);          // where on the picture the tapped part is: the answer never lies over it
+  const [allSaid, setAllSaid] = useState(false);     // "More" was tapped: the whole answer is under the picture
   const [more, setMore] = useState(false);
   const [ways, setWays] = useState(false);           // "More ways to look", folded away
   const [tour, setTour] = useState(null);            // null | { state: playing | paused | done, line, floorNo, floorCount, part }
@@ -242,11 +273,18 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [low, setLow] = useState(true);              // the walls cut low, so every room can be looked into
   const [printed, setPrinted] = useState(true);      // the floor's own plan drawing, printed under the parts
   const [noPlan, setNoPlan] = useState([]);          // plan drawings that did not come down
+  const [herePlan, setHerePlan] = useState([]);      // plan drawings that lie under their floor now
+  const [planCuts, setPlanCuts] = useState({});      // where a plan runs off its own picture: address -> sides
   const [badPlan, setBadPlan] = useState([]);        // plan drawings the server looked at and would not show
   const [keyed, setKeyed] = useState(false);         // the picture was reached with the keyboard: show where the keys go
   const plans = useMemo(() => planOrder(floorPlans), [floorPlans]);
+  const herePlanRef = useRef(herePlan);
+  herePlanRef.current = herePlan;
   const plansRef = useRef(plans);
   plansRef.current = plans;
+
+  learnFloors(levels && levels.shown);               // the floors' own names, before any word is made
+  const marks = useMemo(() => new Map((Array.isArray(doorMarks) ? doorMarks : []).map((m) => [m.level, m])), [doorMarks]);
 
   // One way to change what is shown: the state machine says what the view becomes, the scene eases there.
   const act = useCallback((action, opts = {}) => {
@@ -255,7 +293,10 @@ const ModelViewer = forwardRef(function ModelViewer(
     if (next === prev && !opts.force) return;
     viewRef.current = next;
     setViewState(next);
-    if (next.floor !== prev.floor || action.type === 'reset') setTapped(null);
+    if (next.floor !== prev.floor || action.type === 'reset') {
+      setTapped(null);
+      if (ctlRef.current && !tourRef.current) ctlRef.current.clearTap();      // what was lit on the last floor does not stay lit on this one
+    }
     // A colour is asked for while an answer is open: the new answer takes the old one's place.
     if (action.type === 'kind' && action.kind != null) { setTapped(null); if (ctlRef.current) ctlRef.current.clearTap(); }
     if (ctlRef.current) ctlRef.current.setView(next, opts);
@@ -314,23 +355,34 @@ const ModelViewer = forwardRef(function ModelViewer(
       setTour((t) => ({ ...(t || {}), state: 'done' }));
     }
   };
-  const startTour = () => {
+  /** `from` { elapsed, state, before }: a tour that was cut off by the picture being made again goes on from the floor it was on. */
+  const startTour = (from) => {
     if (!info.floors || info.floors.length < 2) return;
-    if (performance.now() - closedAt.current < 400) return;      // the second half of a double tap on the X of an answer
+    const on = from && from.state ? from : null;
+    if (!on && performance.now() - closedAt.current < 400) return;      // the second half of a double tap on the X of an answer
     killTimer();
     const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion(), missingList, notDrawnText);
     const T = { tl: timeline(steps), elapsed: 0, fired: 0, last: performance.now(), state: 'playing', timer: 0,
-      slow: window.__mvSlow || 1, floorCount: info.floors.length, about: { kinds: new Map([...info.counts].map(([l, m]) => [l, [...m.keys()]])), arrive: info.arrive, notDrawn, all: allKinds } };
-    if (!tourRef.current) beforeTourRef.current = { floor: viewRef.current.floor, split: viewRef.current.split, above: viewRef.current.above };
+      slow: window.__mvSlow || 1, floorCount: info.floors.length, about: { kinds: new Map([...info.counts].map(([l, m]) => [l, [...m.keys()]])), arrive: info.arrive, notDrawn, all: allKinds, marks, plan: (l) => { const p = planOf(plansRef.current, l); return Boolean(p && herePlanRef.current.includes(p.url)); } } };
+    if (on) {
+      const at = stepAt(T.tl, Math.min(on.elapsed, T.tl.total - 1));
+      T.fired = at.index; T.elapsed = T.tl.steps[at.index].at; T.state = on.state;
+      beforeTourRef.current = on.before;
+    } else if (!tourRef.current) beforeTourRef.current = { floor: viewRef.current.floor, split: viewRef.current.split, above: viewRef.current.above };
     tourRef.current = T;
     setTapped(null);
     if (ctlRef.current) { ctlRef.current.clearTap(); ctlRef.current.setTour(true); }
     act({ type: 'join' });
     act({ type: 'side' });
-    setTour({ state: 'playing', line: null, floorNo: 0, floorCount: T.floorCount, part: 0 });
-    enterStep(T.tl.steps[0]);
+    setTour({ state: T.state, line: null, floorNo: 0, floorCount: T.floorCount, part: 0 });
+    enterStep(T.tl.steps[T.fired]);
     T.timer = setInterval(tourTick, 100);
   };
+  const tourLeft = () => {
+    const T = tourRef.current;
+    return T && T.state !== 'done' ? { elapsed: T.elapsed, state: T.state, before: beforeTourRef.current } : null;
+  };
+  const resumeRef = useRef(sameLook(url) ? lastLook.tour : null);
   const toggleTour = () => {
     const T = tourRef.current;
     if (!T || T.state === 'done') return;
@@ -392,20 +444,64 @@ const ModelViewer = forwardRef(function ModelViewer(
     zoom: (f) => ctlRef.current && ctlRef.current.zoom(f),
   }), [startOver]);
 
-  // THE TOUR STARTS WITH THE PICTURE IN ITS PLACE. The picture stays at the top while the page is scrolled, so "Take the tour" can be tapped
-  // half way down; the page under it then gets short, and would push the picture and its buttons off the top.
-  // Turning the phone on its side does the same: there is room for the picture and nothing above it.
+  // THE PICTURE AND THE FLOOR BUTTONS STAY IN SIGHT when the phone is turned, the window is made another size, the page is laid out anew or the
+  // tour begins (the page under it then gets short). What was in sight before is scrolled back into sight, again while the page settles, until
+  // somebody scrolls it themselves. A browser that holds the page's place by itself is not counted on: a phone may not have it.
   const touring = !!tour;
-  const onSide = beside && !wide;
-  useLayoutEffect(() => {
-    const el = rootRef.current;
-    if (!(touring || (onSide && active)) || !el || !el.getBoundingClientRect) return;
-    let list = el.parentElement;
+  const floorsRef = useRef(null);
+  const sight = useRef({ on: sameLook(url) ? lastLook.seen !== false : false, w: winW, h: winH, fit: { w: 0, h: 0 }, busy: 0 });
+  const listOf = () => {
+    let list = rootRef.current && rootRef.current.parentElement;
     while (list && !/auto|scroll/.test(window.getComputedStyle(list).overflowY)) list = list.parentElement;
-    if (!list) return;
-    const over = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
-    if (over < 0 ? touring || over > -list.clientHeight : onSide && over < list.clientHeight) list.scrollTop += over;
-  }, [touring, onSide]);
+    return list || null;
+  };
+  const placeOf = () => {
+    const list = listOf(); const el = rootRef.current;
+    if (!list || !el || !el.getBoundingClientRect || !hostRef.current) return null;
+    const l = list.getBoundingClientRect(); const s = hostRef.current.getBoundingClientRect(); const f = floorsRef.current && floorsRef.current.getBoundingClientRect();
+    return { list, top: l.top, bottom: Math.min(l.bottom, window.innerHeight), from: el.getBoundingClientRect().top, stage: s.bottom, seenTop: s.top, floorsTop: f && f.height ? f.top : s.top, floors: f && f.height ? f.bottom : s.bottom };
+  };
+  const bringBack = () => {
+    const end = performance.now() + SIGHT_MS;
+    let mine = true;
+    const stop = () => { mine = false; };
+    const id = performance.now();                    // the newest one holds the page, an older one lets go
+    sight.current.busy = id;
+    const say = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    for (const k of say) window.addEventListener(k, stop, { capture: true, passive: true });
+    const step = () => {
+      const over = !mine || id !== sight.current.busy || !rootRef.current;
+      const p = over ? null : placeOf();
+      if (p) { const d = moveFor(p); if (d) p.list.scrollTop += d; }
+      if (!over && performance.now() < end) { requestAnimationFrame(step); return; }
+      for (const k of say) window.removeEventListener(k, stop, { capture: true });
+      if (id === sight.current.busy) { Object.assign(sight.current, { busy: 0, w: window.innerWidth, h: window.innerHeight, fit: { w: window.innerWidth, h: window.innerHeight } }); }
+    };
+    step();
+  };
+  useEffect(() => {
+    if (!active) { sight.current.on = false; return undefined; }
+    // A page that moved because its size changed says nothing about what the person was looking at.
+    const look2 = () => {
+      const s = sight.current;
+      if (s.busy || window.innerWidth !== s.w || window.innerHeight !== s.h) return;
+      const p = placeOf();
+      if (p) s.on = inSight(p);
+    };
+    document.addEventListener('scroll', look2, { capture: true, passive: true });
+    const t = setInterval(look2, 700);
+    return () => { document.removeEventListener('scroll', look2, { capture: true }); clearInterval(t); };
+  }, [active]);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const s = sight.current;
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement && document.activeElement.tagName) || '');
+    const key = `${touring}|${phase}|${beside}`;
+    const why = s.key !== key || sizeChanged(s.fit, { w: winW, h: winH }, typing);
+    s.key = key;
+    if (why && (touring || s.on)) { s.on = true; bringBack(); return; }
+    if (!s.busy) { s.w = winW; s.h = winH; }
+  }, [touring, winW, winH, active, phase, beside]);
 
   // While the picture is held at the top the page runs on under it: its round corners would let scraps of words through, so they are square then.
   useEffect(() => {
@@ -428,6 +524,8 @@ const ModelViewer = forwardRef(function ModelViewer(
     setTour(null);
     setNoPlan([]);
     setBadPlan([]);
+    setHerePlan([]);
+    setPlanCuts({});
     const slowT = setTimeout(() => setSlowLoad(true), 250);
     let heard = Date.now();
     const stallT = setInterval(() => { if (!disposed) setStalled(Date.now() - heard > STALL_MS); }, 1000);
@@ -458,9 +556,9 @@ const ModelViewer = forwardRef(function ModelViewer(
       file.catch(() => {});
       // The drawing of the floor it opens on: asked for now, unless it is here already.
       const firstUrl = openingPlan(floorPlans);
-      const decode = (b) => window.createImageBitmap(b);
+      const decode = (u) => (b) => planPicture(b, plansRef.current.find((p) => p.url === u));
       const firstAhead = firstUrl ? takeEarly(firstUrl) : null;
-      const firstPlan = firstUrl ? (firstAhead ? firstAhead.catch(() => planToolsAPI.floorPicture(firstUrl)) : planToolsAPI.floorPicture(firstUrl)).then(decode) : null;
+      const firstPlan = firstUrl ? (firstAhead ? firstAhead.catch(() => planToolsAPI.floorPicture(firstUrl)) : planToolsAPI.floorPicture(firstUrl)).then(decode(firstUrl)) : null;
       if (firstPlan) firstPlan.catch(() => {});
       let lib;
       try {
@@ -515,25 +613,27 @@ const ModelViewer = forwardRef(function ModelViewer(
           early: (u) => (u === firstUrl ? firstBmp : null),
           getPlan: (u) => {
             if (u === firstUrl && !firstBmp && firstLeft) { firstLeft = false; return firstPlan; }      // the one asked for already; a second try asks anew
-            return planToolsAPI.floorPicture(u).then(decode);
+            return planToolsAPI.floorPicture(u).then(decode(u));
           },
           stats: window.__mvStats || null, slow: window.__mvSlow || 1,
           on: {
             tap: (hit) => {
-              setTapLow(!!(hit && hit.low));
-              setTapped(!hit ? null : hit.name ? nameSentence(hit.name) : hit.stairs ? hit.stairs.map(sayPart).join(' ') : sayPart(hit.ex));
+              setTapAt(hit ? { y: hit.y, y0: hit.y0, y1: hit.y1 } : null);
+              setTapped(!hit ? null : hit.name ? nameSentence(hit.name) : hit.stairs ? stairsSay(hit.stairs) : sayPart(hit.ex));
               if (cbRef.current.onPick) cbRef.current.onPick(hit && hit.ex ? hit.ex : null);
             },
             openFloor: (l) => userActRef.current({ type: 'floor', level: l }),
             // The picture takes the floors' shape before the first picture is drawn, so nothing jumps after it.
             shape: (a) => { if (besideRef.current) return false; flushSync(() => { setPictureAspect(a); if (hostRef.current) setStageW(hostRef.current.clientWidth); }); return true; },
-            plan: (u, how) => {
+            plan: (u, how, cut) => {
+              if (how === 'here') { setHerePlan((l) => (l.includes(u) ? l : [...l, u])); if (cut && cut.length) setPlanCuts((q) => ({ ...q, [u]: cut })); }
               setNoPlan((l) => (l.includes(u) === (how === 'failed') ? l : how === 'failed' ? [...l, u] : l.filter((q) => q !== u)));
               if (how === 'refused') setBadPlan((l) => (l.includes(u) ? l : [...l, u]));
             },
             // The phone took the graphics back. Out of sight: made again when it is looked at. In sight: made again at once, once; then the person is asked.
             lost: (e) => {
               if (disposed) return;
+              resumeRef.current = tourLeft() || resumeRef.current;      // a tour goes on when the picture is back
               if (!activeRef.current || document.hidden) { lostRef.current = true; return; }
               if (performance.now() - remadeAt.current < 20000) { fail('The 3D picture stopped. Tap Try again.', e); return; }
               remadeAt.current = performance.now();
@@ -554,7 +654,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       setViewState(ctl.first);
       setInfo({
         floors: ctl.floors, kinds: ctl.kinds(), swatches: ctl.swatches(), counts: ctl.counts, stairs: ctl.stairs, arrive: ctl.arrive, flat: ctl.flat,
-        hasStructure: ctl.hasStructure, noWalls: ctl.noWalls, heightsOpen: ctl.heightsOpen,
+        hasStructure: ctl.hasStructure, strays: ctl.strays, noWalls: ctl.noWalls, heightsOpen: ctl.heightsOpen,
       });
       setPhase('ready');
       if (cbRef.current.onLoaded) cbRef.current.onLoaded({ levels: ctl.floors, meshes: read.parts.length });
@@ -564,7 +664,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     return () => {
       disposed = true;
       clearTimeout(slowT); clearInterval(stallT);
-      if (ctl) lastLook = { url, view: tourRef.current && beforeTourRef.current ? { ...initialView(), ...beforeTourRef.current } : { ...viewRef.current, kind: null }, at: Date.now() };
+      if (ctl) lastLook = { url, tour: tourLeft(), seen: sight.current.on, view: tourRef.current && beforeTourRef.current ? { ...initialView(), ...beforeTourRef.current } : { ...viewRef.current, kind: null }, at: Date.now() };
       if (tourRef.current && tourRef.current.timer) clearInterval(tourRef.current.timer);
       tourRef.current = null;
       if (ctl) ctl.dispose();
@@ -572,6 +672,13 @@ const ModelViewer = forwardRef(function ModelViewer(
       ctlRef.current = null;
     };
   }, [url, attempt]);
+  // The picture was made again in the middle of a tour: it goes on from the floor it was on.
+  useEffect(() => {
+    if (phase !== 'ready' || !resumeRef.current || info.floors.length < 2) return;
+    const from = resumeRef.current;
+    resumeRef.current = null;
+    startTour(from);
+  }, [phase, info]);
   useEffect(() => {
     if (phase === 'ready') looking = { url, job: jobOf(url), view: tourRef.current && beforeTourRef.current ? beforeTourRef.current : { floor: view.floor, split: view.split, above: view.above } };
   }, [url, phase, view]);
@@ -617,19 +724,22 @@ const ModelViewer = forwardRef(function ModelViewer(
   const missingRows = missingLevelRows(levels && levels.missing);
   const kindsHere = useMemo(() => (lvl == null ? allKinds : [...(info.counts.get(lvl) || new Map()).keys()]), [info.counts, allKinds, lvl]);
   const hereLine = whatIsHere(kindsHere);
-  const gaps = gapsLine(allKinds, notDrawn);
+  const gaps = gapsLine(allKinds, notDrawn, allMarks(marks));
   const arriving = arriveLine((lvl != null && info.arrive.get(lvl)) || NONE);
-  const skipped = lvl == null ? '' : skippedLine(info.counts, info.floors, lvl);
+  const skipped = skippedLine(info.counts, info.floors, lvl);
   // THE LIGHTER-WALLS NOTE is on the first screen, never folded away: it is what a person must know to read the walls.
   const lighterLine = lighterNote(countsHere.get('lighter wall') || 0, lvl == null ? 'in the building' : 'on this floor');
   const allCounts = info.counts.get('') || new Map();
   const keys = useMemo(() => keyRows(kindsHere, info.swatches, wide ? 9 : 6), [kindsHere, info.swatches, wide]);
   // Never folded away, under the picture on every floor: what may be missing from it, and that a wall's height is only drawn, not read.
-  const mayMiss = [shortGaps(kindsHere, notDrawn, lvl == null ? 'at all' : 'here'), low ? '' : heightLine(info.heightsOpen, kindsHere.includes('window'))].filter(Boolean).join(' ');
+  const underNow = lvl == null ? null : planOf(plans, lvl);
+  const planHere = !!underNow && herePlan.includes(underNow.url);
+  const mayMiss = [shortGaps(kindsHere, notDrawn, lvl == null ? 'at all' : 'here', { marks: lvl == null ? allMarks(marks) : marks.get(lvl), plan: planHere && printed }),
+    strayLine(info.strays.filter((s) => lvl == null || s.level === lvl)), planHere && printed ? planCutLine(planCuts[underNow.url]) : '', low ? '' : heightLine(info.heightsOpen, kindsHere.includes('window'))].filter(Boolean).join(' ');
   // Whose drawing lies under the floor, and that the walls are cut: said under the picture, never left for somebody to guess.
   const apart = lvl != null || view.split;
   const underLine = [
-    printed ? planLine(plans, lvl, noPlan, badPlan) : '',
+    printed ? planLine(plans, lvl, noPlan, badPlan, herePlan) : '',
     apart && low ? cutLine(kindsHere) : '',
     flatLine(info.flat.filter((k) => kindsHere.includes(k))),
     low ? heightLine(info.heightsOpen, kindsHere.includes('window')) : '',
@@ -642,11 +752,9 @@ const ModelViewer = forwardRef(function ModelViewer(
     () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false, missingList, notDrawnText)).total) : ''),
     [hasFloors, info, missingList, notDrawnText],
   );
-  const underNow = lvl == null ? null : planOf(plans, lvl);
   const planShown = !!underNow && !noPlan.includes(underNow.url) && !badPlan.includes(underNow.url);
   const said = tapped || note;
-  const saidLow = !!said && !(tapped && tapLow);      // the answer lies along the bottom of the picture
-  const tag = lvl == null ? '' : printed || !planShown ? planTag(plans, lvl, noPlan, badPlan) : '';
+  const tag = lvl == null ? '' : printed || !planShown ? planTag(plans, lvl, noPlan, badPlan, herePlan) : '';
 
   const ink = look.tagInk;
   const ALL = '__all';
@@ -655,7 +763,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const tryAgain = () => { if (askAgain.current && onRetry) onRetry(); askAgain.current = false; loadThreeAgain(); setAttempt((a) => a + 1); };
   const doTurn = (d) => () => ctlRef.current && ctlRef.current.turn(d);
   const doZoom = (k) => () => ctlRef.current && ctlRef.current.zoom(k);
-  const closeTap = () => { closedAt.current = performance.now(); setTapped(null); if (ctlRef.current) ctlRef.current.clearTap(); if (view.kind) act({ type: 'kind', kind: null }); };
+  const closeTap = () => { closedAt.current = performance.now(); setTapped(null); setAllSaid(false); if (ctlRef.current) ctlRef.current.clearTap(); if (view.kind) act({ type: 'kind', kind: null }); };
 
   // The keys, for somebody at a laptop: the same things the buttons do.
   const onKey = (e) => {
@@ -677,6 +785,19 @@ const ModelViewer = forwardRef(function ModelViewer(
     does();
   };
 
+  // ONE HEIGHT FOR EVERY FLOOR, FOR "ALL" AND FOR THE TOUR: the buttons under the picture never move away from the finger. The floors'
+  // own shape, and a strip above and below it for the floor's name and the buttons, between two and a half fifths of the screen.
+  const stageSize = {
+    height: wide ? height : beside ? Math.max(210, Math.min(winH - 92, 460))
+      : Math.round(Math.min(Math.max(pictureAspect ? (stageW || winW - 68) / pictureAspect + 104 : 0, winH * 0.4), winH * 0.5)),
+  };
+
+  // THE ANSWER takes a third of the picture at most and never lies over what was tapped; the rest of it waits behind "More", under the picture.
+  const room = answerRoom(stageW || 320, stageSize.height);
+  const answer = splitAnswer(said, room);
+  const saidLow = !!said && !(tapped && tapAt && cardAtTop(tapAt.y, stageSize.height, tapAt));
+  useEffect(() => { setAllSaid(false); }, [said]);
+
   const card = { backgroundColor: look.tag, borderColor: look.tagLine };
   const chipBox = [styles.onPicture, styles.tagBox, card];
   const canTour = ready && hasFloors && !touring && info.floors.length > 1;
@@ -689,13 +810,6 @@ const ModelViewer = forwardRef(function ModelViewer(
     for (const k of [...over.current.keys()]) if (!shownKey.split(',').includes(k)) over.current.delete(k);
     tellOver();
   }, [shownKey, tellOver, phase]);
-
-  // ONE HEIGHT FOR EVERY FLOOR, FOR "ALL" AND FOR THE TOUR: the buttons under the picture never move away from the finger. The floors'
-  // own shape, and a strip above and below it for the floor's name and the buttons, between two and a half fifths of the screen.
-  const stageSize = {
-    height: wide ? height : beside ? Math.max(210, Math.min(winH - 92, 460))
-      : Math.round(Math.min(Math.max(pictureAspect ? (stageW || winW - 68) / pictureAspect + 104 : 0, winH * 0.4), winH * 0.5)),
-  };
 
   const stageView = (
     <View onLayout={(e) => setStageW(Math.round(e.nativeEvent.layout.width))} style={[styles.wrap, pinned ? styles.square : null, stageSize, { backgroundColor: look.solid, backgroundImage: look.page }, keyed ? { outlineStyle: 'solid', outlineWidth: 3, outlineColor: look.hi, outlineOffset: 2 } : null]}>
@@ -739,7 +853,13 @@ const ModelViewer = forwardRef(function ModelViewer(
       ) : null}
       {ready && !touring && said ? (
         <View key={saidLow ? 'low' : 'top'} style={[styles.onPicture, styles.tapCard, saidLow ? styles.tapBottom : styles.tapTop, card]} accessibilityLiveRegion="polite" onLayout={standing('tap')}>
-          <Text style={[styles.tapText, styles.grow, { color: ink }]}>{said}</Text>
+          <Text style={[styles.tapText, styles.grow, { color: ink }]} numberOfLines={room.lines}>{answer.more ? answer.say.replace(/([^.!?])$/, '$1…') : answer.say}</Text>
+          {answer.more ? (
+            <Pressable onPress={() => setAllSaid((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: allSaid }}
+                       accessibilityLabel={allSaid ? 'Show less of this answer' : 'Show all of this answer'} style={styles.moreBtn}>
+              <Text style={[styles.moreText, { color: ink }]}>{allSaid ? 'Less' : 'More'}</Text>
+            </Pressable>
+          ) : null}
           <Pressable onPress={closeTap} accessibilityRole="button" accessibilityLabel="Close this answer" style={styles.closeBtn}><X size={22} color={ink} /></Pressable>
         </View>
       ) : null}
@@ -749,7 +869,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   // THE GUIDE: what is said, and the three buttons, in one card right under the picture (beside it on a wide screen). Never over the
   // building, and never apart from it: on a phone the card stays on the screen with the picture.
   const tourView = ready && touring && tour.line ? (
-    <View style={[styles.tourCard, card]}>
+    <View ref={floorsRef} style={[styles.tourCard, card]}>
       <View accessibilityLiveRegion="polite" style={styles.tourWords}>
         <View style={styles.tourHead}>
           <Text style={[styles.tourTitle, styles.grow, { color: ink }]}>{tour.line.title}</Text>
@@ -780,6 +900,14 @@ const ModelViewer = forwardRef(function ModelViewer(
     </View>
   ) : null;
 
+  // All of a long answer, under the picture (beside it on a wide screen): never over the building.
+  const restView = ready && !touring && said && answer.more && allSaid ? (
+    <View style={[styles.restCard, card]} accessibilityLiveRegion="polite">
+      <Text style={[styles.tapText, styles.grow, { color: ink }]}>{said}</Text>
+      <Pressable onPress={() => setAllSaid(false)} accessibilityRole="button" accessibilityLabel="Show less of this answer" style={styles.closeBtn}><X size={22} color={ink} /></Pressable>
+    </View>
+  ) : null;
+
   // The picture's own key: whose drawing lies under it, what is drawn on it and in which colour, and what may be missing. Never folded away.
   const keyView = ready && (keys.rows.length || tag || mayMiss) ? (
     <View style={styles.keyBox}>
@@ -807,22 +935,22 @@ const ModelViewer = forwardRef(function ModelViewer(
   ) : null;
 
   const floorPicker = ready && hasFloors && !touring ? (
-    <FloorChips
+    <View ref={floorsRef}><FloorChips
       label="Which floor do you want to see?"
       slim={!wide}
       value={lvl == null ? ALL : lvl}
       onChange={pickFloor}
       options={[{ key: ALL, label: 'All floors', short: 'All' }, ...info.floors.map((f) => ({ key: f, label: floorName(f), short: shortFloor(f) }))]}
-    />
+    /></View>
   ) : null;
 
   const tools = ready && !touring ? (
     <View style={styles.gapS}>
-      <View style={styles.toolRow}>
-        <ToolButton slim={!beside} title="Turn left" onPress={doTurn(1)} icon={(c) => <RotateCcw size={20} color={c} />} />
-        <ToolButton slim={!beside} title="Turn right" onPress={doTurn(-1)} icon={(c) => <RotateCw size={20} color={c} />} />
-        <ToolButton slim={!beside} title="Zoom in" onPress={doZoom(0.75)} icon={(c) => <ZoomIn size={20} color={c} />} />
-        <ToolButton slim={!beside} title="Zoom out" onPress={doZoom(1.33)} icon={(c) => <ZoomOut size={20} color={c} />} />
+      <View style={[styles.toolRow, beside ? styles.toolWrap : null]}>
+        <ToolButton slim={!beside} half={beside} title="Turn left" onPress={doTurn(1)} icon={(c) => <RotateCcw size={20} color={c} />} />
+        <ToolButton slim={!beside} half={beside} title="Turn right" onPress={doTurn(-1)} icon={(c) => <RotateCw size={20} color={c} />} />
+        <ToolButton slim={!beside} half={beside} title="Zoom in" onPress={doZoom(0.75)} icon={(c) => <ZoomIn size={20} color={c} />} />
+        <ToolButton slim={!beside} half={beside} title="Zoom out" onPress={doZoom(1.33)} icon={(c) => <ZoomOut size={20} color={c} />} />
       </View>
       <View style={styles.btnRow}>
         {lvl != null ? (
@@ -943,7 +1071,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     <View ref={rootRef} style={beside ? styles.rootWide : styles.root}>
       <View ref={edgeRef} style={styles.edge} pointerEvents="none" />
       <View style={beside ? [styles.stageCol, wide ? null : styles.tallCol] : styles.gapM}>
-        <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : tourView}</View>
+        <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : tourView}{beside ? null : restView}</View>
         {beside ? null : floorPicker}
         {beside ? null : tools}
         {beside && !wide ? null : keyView}
@@ -957,6 +1085,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       {beside ? (
         <View style={[styles.sideCol, wide ? null : styles.sideColSlim]}>
           {tourView}
+          {restView}
           {floorPicker}
           {tools}
           {handView}
@@ -988,7 +1117,7 @@ const styles = StyleSheet.create({
   sticky: { position: 'sticky', top: 0, zIndex: 5 },
   gapS: { gap: spacing.sm },
   gapM: { gap: spacing.sm + 2 },
-  grow: { flex: 1 },
+  grow: { flex: 1, ...LONGEST_WORD },
   pressed: { opacity: 0.8, transform: [{ scale: 0.97 }] },
   wrap: { width: '100%', borderRadius: 18, overflow: 'hidden', position: 'relative' },
   center: {
@@ -1006,11 +1135,14 @@ const styles = StyleSheet.create({
   wallsPlace: { left: 10, bottom: 10 },
   goPlace: { right: 10, top: 10 },
   goBtn: { minHeight: 48, paddingHorizontal: 14, borderRadius: 13 },
-  tapCard: { left: 10, right: 10, borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 4, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 56, maxWidth: 620, zIndex: 6 },
-  tapBottom: { bottom: 10 },
-  tapTop: { top: 64 },              // under the floor's name and the tour button: an answer covers neither
+  tapCard: { left: ANSWER.edge, right: ANSWER.edge, borderWidth: 1, borderRadius: 14, paddingLeft: ANSWER.side, paddingRight: 2, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', minHeight: 56, maxWidth: 560, zIndex: 6 },
+  restCard: { borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 2, paddingVertical: 8, flexDirection: 'row', alignItems: 'flex-start' },
+  moreBtn: { minWidth: ANSWER.more, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  moreText: { fontSize: 16, lineHeight: 21, fontWeight: '800', textDecorationLine: 'underline' },
+  tapBottom: { bottom: ANSWER.edge },
+  tapTop: { top: ANSWER.top },              // under the floor's name and the tour button: an answer covers neither
   tapText: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
-  closeBtn: { width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-start' },
+  closeBtn: { width: 46, minHeight: 48, alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-start' },
   tourCard: { borderWidth: 1, borderRadius: 14, padding: 12, gap: spacing.sm },
   tourWords: { gap: 4, minHeight: 100 },
   tourHead: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
@@ -1024,10 +1156,12 @@ const styles = StyleSheet.create({
   keyText: { fontSize: 16, lineHeight: 23, fontWeight: '700' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { minHeight: 48, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, flexGrow: 1 },
-  chipText: { fontSize: 17, fontWeight: '800' },
+  chipText: { fontSize: 17, fontWeight: '800', textAlign: 'center', ...LONGEST_WORD },
   toolRow: { flexDirection: 'row', gap: 6 },
-  tool: { flex: 1, minHeight: 58, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  toolText: { fontSize: 16, lineHeight: 20, fontWeight: '600', letterSpacing: -0.2, textAlign: 'center' },
+  toolWrap: { flexWrap: 'wrap', gap: spacing.sm },
+  tool: { flexGrow: 1, flexShrink: 0, flexBasis: 60, minHeight: 72, paddingVertical: 7, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  toolHalf: { flexBasis: 130, minHeight: 52, flexDirection: 'row', gap: 10 },      // beside the picture: two and two, its picture before its word
+  toolText: { fontSize: 16, lineHeight: 20, fontWeight: '600', letterSpacing: -0.2, textAlign: 'center', ...LONGEST_WORD },
   wayBtn: { flexGrow: 1, flexBasis: 184, minHeight: 50, paddingHorizontal: 6 },
   homeBtn: { flexGrow: 1, flexBasis: 120, minHeight: 50, paddingHorizontal: 6 },
   btnRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
@@ -1037,7 +1171,7 @@ const styles = StyleSheet.create({
   bar: { width: 4, borderRadius: 2, alignSelf: 'stretch' },
   wordsCard: { flexDirection: 'row', gap: spacing.md, borderRadius: 14, padding: spacing.md, minHeight: 52, alignItems: 'center' },
   legendGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  legendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, borderRadius: 12, paddingHorizontal: spacing.sm, flexGrow: 1, flexBasis: 150 },
-  legendText: { fontSize: 16, lineHeight: 22, flex: 1 },
+  legendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 50, paddingVertical: 9, borderRadius: 12, paddingHorizontal: spacing.sm + 2, flexGrow: 1, flexBasis: 150 },
+  legendText: { fontSize: 16, lineHeight: 22, flex: 1, ...LONGEST_WORD },
   swatch: { overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(120,130,140,0.6)' },
 });

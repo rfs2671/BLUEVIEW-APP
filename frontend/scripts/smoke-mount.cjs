@@ -788,15 +788,24 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (!at) return null;
     await page.mouse.click(at.x, at.y);
     await page.waitForTimeout(250);
-    // the tapped part's card, not the standing lighter-walls note that shares the live-region marking
-    return page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText)
-      .filter((t) => !/^Lighter walls: read from the drawing, length not confirmed\. \d+ (on this floor|in the building)\.$/.test(t)).join(' | '));
+    // The answer takes a third of the picture at most and never lies over what was tapped; the rest of a long one is behind "More".
+    const lies = await page.evaluate(([x, y]) => {
+      const c = document.querySelector('[aria-label="Close this answer"]'); const p = document.querySelector('[data-testid="model-canvas"]').getBoundingClientRect();
+      const r = c && c.parentElement.getBoundingClientRect();
+      return r && { share: r.height / p.height, over: x > r.left && x < r.right && y > r.top && y < r.bottom };
+    }, [at.x, at.y]);
+    if (lies && (lies.share > 0.34 || lies.over)) errors.push(`${tag}: the answer to a tap (${kind}) takes ${Math.round(lies.share * 100)}% of the picture${lies.over ? ' and covers what was tapped' : ''}`);
+    await page.evaluate(() => { const b = document.querySelector('[aria-label="Show all of this answer"]'); if (b) b.click(); });
+    await page.waitForTimeout(120);
+    // the tapped part's card and the whole answer under it, not the standing lighter-walls note that shares the live-region marking
+    return page.evaluate(() => [...[...document.querySelectorAll('[aria-label="Show less of this answer"]')].map((e) => e.parentElement), ...document.querySelectorAll('[aria-live]')].map((e) => e.innerText.replace(/\s+/g, ' ').trim())
+      .filter((t) => t.length > 6 && !/^Lighter walls: read from the drawing, length not confirmed\. \d+ (on this floor|in the building)\.$/.test(t)).sort((a, b) => b.length - a.length).join(' | '));
   };
   const door = await tapSays('door');
-  if (!door || !/^Door, (3 ft|2 ft 10 in) wide, 1st floor\. The open door is shown the way the drawing draws it\./.test(door.split(' | ').find((t) => /^Door/.test(t)) || '')
-      || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, <width> wide, 1st floor ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
+  if (!door || !/^Door, 1st floor\. Its size was not read\. The open door is shown the way the drawing draws it\./.test(door.split(' | ').find((t) => /^Door/.test(t)) || '')
+      || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, 1st floor. Its size was not read. ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
   const gap = await tapSays('opening');
-  if (!gap || !/Opening in a wall, 4 ft wide, 1st floor\. No door is drawn here\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
+  if (!gap || !/Opening in a wall, 1st floor\. No door is drawn here\. Its size was not read\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
   const col = await tapSays('column');
   if (!col || !/Column, 1st floor\.( Its height is not confirmed\.)? Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
   const lw = await tapSays('lighter wall');

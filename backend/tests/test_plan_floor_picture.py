@@ -132,7 +132,20 @@ class WhereTheRoomWallsAreNotRead(unittest.TestCase):
         self.assertEqual((a[:, round(560 * k):] < 200).sum(), 0)
         dark = np.where((a < 120).any(axis=0))[0]
         self.assertAlmostEqual(dark[0] / k, 100, delta=1.5)            # and it stands where it stood
-        self.assertAlmostEqual(dark[-1] / k, 481, delta=1.5)
+        self.assertLess(dark[-1] / k, 481 + 1.7 * 12)                   # of the house next door only what lies within the margin
+
+    def test_the_sheets_title_block_is_no_part_of_the_plan(self):
+        def d2(d):
+            self.drawn(d)
+            for y in (200, 207):
+                rect(d, 473, y, 640, y + 1)                                # a balcony's rail runs right up to the title block
+            rect(d, 560, 0, 561, 400)                                      # the title block's line, the whole height of the sheet
+            for x in (566, 640):
+                rect(d, x, 0, x + 1, 400)
+        a = shade(F.picture(page(d2), DPI, (0, 0, 700, 400), core_pt=(240, 95, 485, 315), ppf=12.0))
+        k = a.shape[1] / 700
+        self.assertEqual((a[:, round(558 * k):] < 200).sum(), 0)
+        self.assertGreater((a[:, round(500 * k):round(550 * k)] < 200).sum(), 10)
 
     def test_a_plan_with_nothing_more_to_find_keeps_the_known_part(self):
         a = shade(F.picture(page(lambda d: rect(d, 250, 150, 257, 250)), DPI, (0, 0, 700, 400), core_pt=(240, 95, 485, 315), ppf=12.0))

@@ -37,7 +37,7 @@ export function placeTags(items, { w, h, blocks = [], was = null, max = 60, gap 
     if (out.size >= max) break;
     if (it.ax < edge || it.ax > w - edge || it.ay < edge || it.ay > h - edge) continue;
     const dot = { l: it.ax - DOT, r: it.ax + DOT, t: it.ay - DOT, b: it.ay + DOT };
-    if (blocks.some((b) => boxHit(dot, b, 0)) || kept.some((k) => boxHit(dot, k.box, 1) || boxHit(dot, k.dot, -3))) continue;   // hidden, or on the very spot of a kept one
+    if ((!it.force && blocks.some((b) => boxHit(dot, b, 0))) || kept.some((k) => boxHit(dot, k.box, 1) || boxHit(dot, k.dot, -3))) continue;   // hidden, or on the very spot of a kept one
     const old = was && was.has(it.id) ? was.get(it.id) : -1;
     const order = old >= 0 ? [old, ...PLACES.keys()] : [...PLACES.keys()];
     for (const n of order) {
@@ -55,31 +55,63 @@ export function placeTags(items, { w, h, blocks = [], was = null, max = 60, gap 
       out.set(it.id, { x: box.l, y: box.t, place: n, lx: px, ly });
       break;
     }
+    if (it.force && !out.has(it.id)) {
+      // What was tapped is named even where nothing fits: right over its place, or under it at the top of the picture.
+      const x = Math.min(Math.max(it.ax - it.w / 2, edge), w - it.w - edge);
+      const up = it.ay - 17 - it.h >= edge;
+      const y = up ? it.ay - 17 - it.h : it.ay + 17;
+      const lx = Math.min(Math.max(it.ax, x + 6), x + it.w - 6); const ly = up ? y + it.h : y;
+      kept.push({ box: { l: x, r: x + it.w, t: y, b: y + it.h }, dot, px: lx, py: ly, ax: it.ax, ay: it.ay });
+      out.set(it.id, { x, y, place: 0, lx, ly });
+    }
   }
   return out;
 }
 
 /**
  * placeTags, and when `fresh` more tries, each taken only when it names more stairs and homes (rank under 1000): one that forgets where the
- * names were, then some that put down first the ones that got no place (another's name was hanging over their spot).
+ * names were, then some that put down first the ones that got no place (another's name was hanging over their spot). A stair (`must`) is
+ * worth more than every home together: it is what a person looks for.
  */
 export function bestTags(items, opt = {}, fresh = false) {
   const got = placeTags(items, opt);
   if (!fresh) return got;
   const homes = (items || []).filter((q) => q.rank < 1000);
-  const n = (m) => homes.reduce((a, q) => a + (m.has(q.id) ? 1 : 0), 0);
-  if (n(got) === homes.length) return got;
+  const worth = (q) => (q.must ? homes.length + 1 : 1);
+  const n = (m) => homes.reduce((a, q) => a + (m.has(q.id) ? worth(q) : 0), 0);
+  const all = homes.reduce((a, q) => a + worth(q), 0);
+  if (n(got) === all) return got;
   let best = got;
   let last = opt.was && opt.was.size ? placeTags(items, { ...opt, was: null }) : got;
   const first = new Set();
   for (let i = 0; i < 4; i++) {
     if (n(last) > n(best)) best = last;
     const more = homes.filter((q) => !last.has(q.id) && !first.has(q.id));
-    if (n(best) === homes.length || !more.length) break;
+    if (n(best) === all || !more.length) break;
     for (const q of more) first.add(q.id);
-    last = placeTags(items.map((q) => (first.has(q.id) ? { ...q, rank: q.rank - 1000 } : q)), { ...opt, was: null });
+    last = placeTags(items.map((q) => (first.has(q.id) ? { ...q, rank: q.rank - (q.must ? 2000 : 1000) } : q)), { ...opt, was: null });
   }
   return best;
+}
+
+/**
+ * The names as they were placed at `rest`, with an answer now lying over part of the picture: every name stays exactly where it was and those
+ * under the answer are not shown. Only what was tapped (`force`) may get another place, and what stands in its way waits.
+ */
+export function keepTags(rest, items, opt = {}) {
+  const blocks = (opt.blocks || []).filter((b) => !b.note);
+  const size = new Map((items || []).map((q) => [q.id, q]));
+  const boxOf = (id, p) => ({ l: p.x, r: p.x + size.get(id).w, t: p.y, b: p.y + size.get(id).h });
+  const clear = (id, p) => { const q = size.get(id); const dot = { l: q.ax - DOT, r: q.ax + DOT, t: q.ay - DOT, b: q.ay + DOT }; return !blocks.some((b) => boxHit(boxOf(id, p), b, 0) || boxHit(dot, b, 0)); };
+  const out = new Map([...rest].filter(([id, p]) => size.has(id) && clear(id, p)));
+  const lit = (items || []).find((q) => q.force);
+  if (!lit || out.has(lit.id)) return out;
+  const p = placeTags([lit], { ...opt, blocks }).get(lit.id);
+  if (!p) return out;
+  const box = boxOf(lit.id, p);
+  for (const [id, o] of [...out]) { const q = size.get(id); if (boxHit(boxOf(id, o), box, 2) || boxHit({ l: q.ax - DOT, r: q.ax + DOT, t: q.ay - DOT, b: q.ay + DOT }, box, 1)) out.delete(id); }
+  out.set(lit.id, p);
+  return out;
 }
 
 const floorNo = (l) => { const m = /(\d+)/.exec(String(l == null ? '' : l)); return m ? Number(m[1]) : null; };
@@ -103,9 +135,9 @@ export function namedFloors(ys, floors, { gap = 36, top = -Infinity, bottom = In
 }
 
 /**
- * WHERE EACH FLOOR'S NAME STANDS beside the stack: { at: Map(floor -> its middle), left: how many floors have no name }. Every floor is
- * named when moving the names a little does it (never as far as half way to the next floor, so a name is always nearest its own), else as
- * namedFloors chooses.
+ * WHERE EACH FLOOR'S NAME STANDS beside the stack: { at: Map(floor -> its middle), left: how many floors have no name, lead }. Every floor
+ * is named when the picture is high enough for all the names. Where one stands more than half way to the next floor, `lead` is true: a
+ * line goes from each name to its own floor. Only a tower too high for that has some floors without a name, as namedFloors chooses.
  */
 export function floorNames(ys, floors, { gap = 36, top = -Infinity, bottom = Infinity } = {}) {
   const inside = (ys || []).map((y, i) => i).filter((i) => ys[i] >= top && ys[i] <= bottom);
@@ -120,10 +152,10 @@ export function floorNames(ys, floors, { gap = 36, top = -Infinity, bottom = Inf
     const at = new Map();
     for (const h of heap) for (let q = 0; q < h.n; q++) { const k = at.size; at.set(inside[k], -(Math.min(Math.max(h.sum / h.n, -bottom), -top - (n - 1) * gap) + k * gap)); }
     const room = (i) => Math.min(...[i - 1, i + 1].filter((j) => j >= 0 && j < ys.length).map((j) => Math.abs(ys[i] - ys[j])));
-    if (inside.every((i) => Math.abs(at.get(i) - ys[i]) <= room(i) * 0.42)) return { at, left: 0 };
+    return { at, left: 0, lead: !inside.every((i) => Math.abs(at.get(i) - ys[i]) <= room(i) * 0.42) };
   }
   const some = namedFloors(ys, floors, { gap, top, bottom });
-  return { at: new Map(some.map((i) => [i, ys[i]])), left: n - some.length };
+  return { at: new Map(some.map((i) => [i, ys[i]])), left: n - some.length, lead: false };
 }
 
 /** "Stair 1", "Stairs 1 and 2", "Stairs 1, 2 and 3". */

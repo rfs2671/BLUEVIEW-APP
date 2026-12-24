@@ -17,6 +17,7 @@
  * model, no stair step: the tour lifts, and never says a stair is there.
  */
 import { MOVE_MS } from './modelViewerMotion';
+import { stairsTag } from './modelViewerLabels';
 import { andWords, floorName, kindWords } from './modelViewerWords';
 
 export const HOLD_MS = 3000;          // a floor stays on screen this long once it has arrived (3 to 4 s)
@@ -66,14 +67,31 @@ export function stairCaption(no, toLevel, st) {
 }
 
 /**
- * What tapping a stair says: the whole run it makes, floor to floor, and how many sheets show it.
- * "Stair 1: from the 1st floor to the roof, read on 6 sheets". A stair named but not outlined says so.
+ * What tapping a stair says: the whole run it makes, floor to floor, and how many drawings show it.
+ * "Stair 1: from the 1st floor to the roof. Shown on 6 drawings." A stair named but not outlined says so.
  */
 export function stairRunLine(no, fromLevel, toLevel, sheets, outline = true) {
   const n = Math.max(0, Number(sheets) || 0);
-  const on = n > 0 ? `${outline ? 'read' : 'named'} on ${n} ${n === 1 ? 'sheet' : 'sheets'}` : '';
+  const on = n > 0 ? ` ${outline ? 'Shown' : 'Named'} on ${n} ${n === 1 ? 'drawing' : 'drawings'}.` : '';
   const span = fromLevel != null && toLevel != null ? `from ${thePhrase(fromLevel)} to ${thePhrase(toLevel)}` : 'between floors';
-  return `Stair ${no}: ${span}${on ? `, ${on}` : ''}${outline ? '' : '; its size is not read'}`;
+  return `${typeof no === 'string' ? no : `Stair ${no}`}: ${span}.${on}${outline ? '' : ' Its size was not read.'}`;
+}
+
+/**
+ * What a tap on a stair, or on the tag of stairs that share a shaft, says. `stairs` the extras of their parts. Stairs that make the same
+ * run are said together, and what they share (one drawing used for several floors) once, at the end.
+ */
+export function stairsSay(stairs) {
+  const by = new Map();
+  for (const x of stairs || []) {
+    if (!x || x.stair_no == null) continue;
+    const key = [x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false].join('|');
+    if (!by.has(key)) by.set(key, { x, nos: [] });
+    by.get(key).nos.push(Number(x.stair_no));
+  }
+  const runs = [...by.values()].map(({ x, nos }) => stairRunLine(stairsTag(nos), x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false));
+  const notes = [...new Set((stairs || []).map((x) => String((x && x.typical_note) || '').trim().replace(/\.$/, '')).filter(Boolean))];
+  return [...runs, ...notes.map((t) => `${t.charAt(0).toUpperCase()}${t.slice(1)}.`)].join(' ');
 }
 
 /**

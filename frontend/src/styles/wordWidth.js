@@ -1,0 +1,11 @@
+import { Platform } from 'react-native';
+
+/**
+ * NO COLUMN OF WORDS IS NARROWER THAN ITS LONGEST WORD. A column beside something else (an icon, a pill, a button) shrinks to whatever is
+ * left over, down to one letter a line. With this a column keeps the room its longest word needs, and a row that wraps (`flexWrap`) puts
+ * the neighbour on the next line instead. Only a browser has such a width to ask for; the phone app's rows wrap by `flexBasis`.
+ */
+export const LONGEST_WORD = Platform.OS === 'web' ? { minWidth: 'min-content' } : null;
+
+/** A column of words in a row: takes what is left, starts from `basis`, and never breaks a word into letters. */
+export const wordColumn = (basis = 180) => ({ flexGrow: 1, flexShrink: 1, flexBasis: basis, ...LONGEST_WORD });
