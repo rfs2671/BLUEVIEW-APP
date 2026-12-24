@@ -92,6 +92,19 @@ export function defaultSet(tracks) {
   return (tracks && tracks[0]) || null;
 }
 
+// A short stable fingerprint of a crop (page, box, outlines, marks): the same geometry always gives the same text.
+function cropFingerprint(crop) {
+  const sorted = (v) => {
+    if (Array.isArray(v)) return v.map(sorted);
+    if (v && typeof v === 'object') return Object.keys(v).sort().reduce((o, k) => { o[k] = sorted(v[k]); return o; }, {});
+    return v;
+  };
+  const text = JSON.stringify(sorted(crop));
+  let h = 5381;
+  for (let n = 0; n < text.length; n += 1) h = ((h * 33) ^ text.charCodeAt(n)) >>> 0;
+  return `${h.toString(36)}-${text.length}`;
+}
+
 function cleanTracks(list) {
   const seen = new Set();
   const out = [];
@@ -132,7 +145,8 @@ function cleanLevels(l) {
 function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
-    .map((r) => ({ what: String(r.what || ''), why: String(r.why || '') }));
+    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
+      ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}) }));
 }
 
 // ── reading a server answer ──────────────────────────────────────────────────
@@ -156,7 +170,7 @@ export function normalizeModel(body) {
   return { status: 'not_ready', reason: UNREADABLE, tracks: [] };
 }
 
-export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance' };
+export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance', planDifference: 'plan_difference' };
 
 /**
  * An item with a status this app does not know is kept as a FLAG: the cautious
@@ -172,36 +186,82 @@ export function normalizeClash(body) {
   if (b.status !== 'ready') {
     return { status: 'not_ready', reason: UNREADABLE, computedAt: null, summary: null, items: [], inconsistencies: [], notChecked: [] };
   }
-  const items = (Array.isArray(b.items) ? b.items : [])
-    .filter((i) => i && typeof i === 'object')
-    .map((i, n) => ({
+  const oneItem = (i, n) => ({
       id: String(i.id != null ? i.id : `item-${n}`),
       level: i.level == null || i.level === '' ? null : String(i.level),
       track: typeof i.track === 'string' ? i.track : null,
       a: String(i.a || ''),
       b: String(i.b || ''),
       where: String(i.where || ''),
-      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance : CLASH_STATUS.flag,
+      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance
+        : i.status === CLASH_STATUS.planDifference ? CLASH_STATUS.planDifference : CLASH_STATUS.flag,
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
-      basis: String(i.pair_basis || ''),
-    }));
+      basis: basisWords(i.pair_basis),
+      // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
+      floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
+      title: typeof i.title === 'string' ? i.title : '',
+      place: typeof i.place === 'string' ? i.place : '',
+      perFloor: Array.isArray(i.per_floor) ? i.per_floor.filter((p) => p && typeof p === 'object').map((p) => ({ floor: String(p.floor || ''), sheet: String(p.sheet || ''), text: String(p.text || '') })) : [],
+      lessCertain: Array.isArray(i.less_certain_floors) ? i.less_certain_floors.map(String) : [],
+      story: Array.isArray(i.story) ? i.story.map(String).filter(Boolean) : [],
+      detail: Array.isArray(i.detail) ? i.detail.filter((d) => d && typeof d === 'object').map((d) => ({ label: String(d.label || ''), value: String(d.value || '') })) : [],
+      hasCrop: !!(i.crop && typeof i.crop === 'object' && i.crop.page_id),
+      // the picture's own fingerprint: a rerun that moves an outline keeps the id and hasCrop, so the screen refetches on this
+      cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
+      spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
+      sizeConfirmed: i.size_confirmed === false ? false : null,
+      // a long list: the server marks the places past the first ones, by consequence
+      more: i.more === true,
+      typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
+      // one line can hold several places of one sort: each keeps its own words and picture
+      places: (Array.isArray(i.places) ? i.places : []).filter((p) => p && typeof p === 'object').map((p, k) => oneItem({ ...p, places: null }, `${n}-${k}`)),
+    });
+  const items = (Array.isArray(b.items) ? b.items : []).filter((i) => i && typeof i === 'object').map(oneItem);
   const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
   return {
     status: 'ready',
     reason: null,
     computedAt: madeOnIso(b),
-    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0,
-               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '' },
+    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0, headline: typeof s.headline === 'string' ? s.headline : '',
+               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '',
+               headlineByTrack: s.headline_by_track && typeof s.headline_by_track === 'object' ? s.headline_by_track : null,
+               sensitivityByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
       .filter((i) => i && typeof i === 'object')
       .map((i, n) => ({ id: String(i.id != null ? i.id : `inc-${n}`),
         level: i.level == null || i.level === '' ? null : String(i.level),
         track: typeof i.track === 'string' ? i.track : null,
-        where: String(i.where || ''), note: String(i.note || '') })),
-    notChecked: cleanReasons(b.not_checked),
+        where: String(i.where || ''), note: String(i.note || ''), plain: String(i.plain || '') })),
+    neverChecked: typeof b.never_checked === 'string' ? b.never_checked : '',
+    floorSummary: (Array.isArray(b.floor_summary) ? b.floor_summary : []).filter((f) => f && f.line)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, line: String(f.line) })),
+    floorGroups: (Array.isArray(b.floor_groups) ? b.floor_groups : []).filter((f) => f && f.text)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, status: String(f.status || ''), text: String(f.text) })),
+    // Places where the drawing has concrete the app could not read, and a pipe or sleeve crosses it: each with its picture.
+    notChecked: cleanReasons((Array.isArray(b.not_checked) ? b.not_checked : []).filter((r) => !(r && r.crop && r.id))),
+    unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
+      .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
+      .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
+        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true })),
+    // one status for every floor with something to check: in full, partly, or not checked with the reason
+    floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
+    unreadLines: (Array.isArray(s.unread_lines) ? s.unread_lines : []).filter((u) => u && u.text)
+      .map((u) => ({ track: typeof u.track === 'string' ? u.track : null, text: String(u.text) })),
+    comparisons: (Array.isArray(b.comparisons) ? b.comparisons : []).filter((c) => c && typeof c === 'object')
+      .map((c) => ({ track: typeof c.track === 'string' ? c.track : null, done: (Array.isArray(c.done) ? c.done : []).map(String) })),
+    coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
+    coverageCommonByTrack: b.coverage_common_by_track && typeof b.coverage_common_by_track === 'object'
+      ? Object.fromEntries(Object.entries(b.coverage_common_by_track).map(([t, l]) => [t, (Array.isArray(l) ? l : []).map(String)])) : null,
+    coverage: (Array.isArray(b.coverage) ? b.coverage : [])
+      .filter((c) => c && typeof c === 'object')
+      .map((c, n) => ({ id: `cov-${n}`, track: typeof c.track === 'string' && c.track ? c.track : null, level: c.level == null || c.level === '' ? null : String(c.level),
+        where: String(c.where || ''), typical: Array.isArray(c.typical_floors) ? c.typical_floors.map(String) : [],
+        checked: (Array.isArray(c.checked) ? c.checked : []).map(String),
+        notChecked: (Array.isArray(c.not_checked) ? c.not_checked : []).map(String) })),
   };
 }
 
@@ -229,6 +289,18 @@ export function startPart(prev) {
 }
 
 // ── the words ────────────────────────────────────────────────────────────────
+
+/** The pill on a concrete place (an item that has a title): never "probably fine". */
+export function placeStatusLabel(status) {
+  if (status === CLASH_STATUS.planDifference) return 'The plans differ';
+  return status === CLASH_STATUS.withinTolerance ? 'Check on site' : 'Needs an engineer';
+}
+
+/** What the Problems card says it is about: concrete places say so; the steel wording stays as it was. */
+export function problemsMeaning(clash) {
+  const concrete = clash && Array.isArray(clash.items) && clash.items.some((i) => i.title);
+  return concrete ? 'Places where pipes or holes meet concrete.' : 'Places where pipes run through a steel brace or wall.';
+}
 
 export function clashStatusLabel(status) {
   return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'An engineer should look at this one';
@@ -356,9 +428,15 @@ const REASON_RULES = [
   [/no plumbing sheet is placed|no shear wall or braced frame is placed/i, 'No matching drawing could be found to compare it with.'],
   [/not shown to be one floor|series offset|numbered plan sheet|not in the track's index/i, 'Two drawings could not be shown to be the same floor, so they were not compared.'],
   [/no sheet prints a wall height|different wall heights/i, 'One clear wall height could not be found on the drawings.'],
+  [/roof is checked only where/i, 'The roof is checked only where this list says so. Where it does not, no flag does not mean it is clear.'],
+  [/rebar/i, 'The steel bars inside the concrete are not read. A pipe near them is never marked.'],
+  [/slab penetrations|core or slab opening/i, 'We do not check whether each hole through a floor has been approved.'],
+  [/duct runs are not read/i, 'Ducts are not checked, except the duct openings the sleeve drawing shows.'],
+  [/scale could not be read/i, 'The scale of a drawing could not be found, so distances could not be worked out.'],
+  [/sleeve sheet is not read|sleeve sheet does not|sleeve reader failed|sleeves are not placed|exactly one floor|architectural plans are titled/i, 'A drawing of floor sleeves could not be read or matched to its floor plan, so it was left out.'],
   [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
-  [/sleeve through a concrete/i, 'Only plumbing against steel walls and braces is checked. Pipe sleeves through concrete are not looked at.'],
-  [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel walls. Only plumbing is.'],
+  [/sleeve through a concrete/i, 'In a building of steel studs, pipes are checked only against its braced walls, posts, beams and bearing walls. Pipe sleeves through concrete are not looked at.'],
+  [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel. Only plumbing is.'],
   [/plan-view comparison|height is proven/i, 'This compares the drawings from above. A pipe drawn through a wall may go above or below it, so every flag is for an engineer to look at.'],
   [/re-index is in progress|reindex/i, 'The drawings are still being sorted. Try again in a little while.'],
   [/already running/i, 'A reading is already running.'],
@@ -444,6 +522,19 @@ export function plainReasonRows(rows) {
   }));
 }
 
+/**
+ * The clash list's "could not check" rows: the real reason first. A row the server worded is shown as worded; any other real
+ * reason replaces the generic sentence. Only a raw exception keeps the generic one, with its text behind "More detail".
+ */
+export function clashReasonRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    if (row && row.line) return { what: '', why: row.line, raw: row.line, office: '' };
+    const r = plainReasonRows([row])[0];
+    if (r.why !== FALLBACK_REASON || !r.office || /(?:Error|Exception)\b/.test(String(row && row.why))) return r;
+    return { ...r, why: r.office.charAt(0).toUpperCase() + r.office.slice(1), office: '' };
+  });
+}
+
 /** "Moving any wall 1 in would change 3 of the 24 items listed." ->"3 of these 24 depend on less than an inch. Check those on site." */
 export function marginLine(sensitivity) {
   const t = String(sensitivity == null ? '' : sensitivity);
@@ -499,6 +590,110 @@ export function clashTracks(items) {
  * The items for one drawing set and (optionally) one level. A set is always
  * chosen: the two sets are never listed together.
  */
+/** The floor coverage and its common lines for ONE set (a floor of the other set is never shown as this set's). A list whose rows carry
+ *  no track (an older list, or one track) is shown whole. */
+export function coverageFor(clash, set) {
+  const cov = (clash && clash.coverage) || [];
+  const mine = cov.filter((c) => !c.track || !set || c.track === set);
+  const by = clash && clash.coverageCommonByTrack;
+  const common = by && set && Array.isArray(by[set]) ? by[set] : ((clash && clash.coverageCommon) || []);
+  return { coverage: mine, common };
+}
+
+/** What could not be checked for ONE set: that set's own entries plus those that name no set (the standing limits). */
+export function limitsFor(clash, set) {
+  return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
+}
+
+/** The headline and the sensitivity line of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
+ *  sets' counts); a list with one set shows its own as before. */
+export function summaryFor(clash, set) {
+  const s = (clash && clash.summary) || {};
+  const hb = s.headlineByTrack;
+  const sb = s.sensitivityByTrack;
+  return {
+    headline: hb && set ? (typeof hb[set] === 'string' ? hb[set] : '') : (s.headline || ''),
+    sensitivity: sb && set ? (typeof sb[set] === 'string' ? sb[set] : '') : (s.sensitivity || ''),
+  };
+}
+
+/** "S-200: 5 concrete shapes could not be read", for ONE set. A list with any of these is not complete. */
+export function unreadFor(clash, set) {
+  const mine = (r) => !r.track || !set || r.track === set;
+  return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
+    places: ((clash && clash.unreadPlaces) || []).filter(mine) };
+}
+
+export function floorsFor(clash, set) {
+  return ((clash && clash.floors) || []).filter((f) => !f.track || !set || f.track === set);
+}
+
+/** The one line under the headline: which floors were checked, checked in part, not checked. '' for an older list. */
+export function floorSummaryFor(clash, set) {
+  const hit = ((clash && clash.floorSummary) || []).find((f) => !f.track || !set || f.track === set);
+  return hit ? hit.line : '';
+}
+
+/** The floor lines with equal floors said once; an older list has one line per floor. */
+export function floorGroupsFor(clash, set) {
+  const mine = ((clash && clash.floorGroups) || []).filter((f) => !f.track || !set || f.track === set);
+  return mine.length ? mine : floorsFor(clash, set);
+}
+
+/** "2 floors not checked", or '' when every floor was looked at. */
+export function floorsNotChecked(clash, set) {
+  const n = floorsFor(clash, set).filter((f) => f.status === 'not_checked').length;
+  return n ? `${n} floor${n === 1 ? '' : 's'} not checked` : '';
+}
+
+/** "2 floors checked in part", or '' when no compared floor names a part that was left out (its sleeves, its steel, an unproven line-up). */
+export function floorsInPart(clash, set) {
+  const n = floorsFor(clash, set).filter((f) => f.status === 'partial').length;
+  return n ? `${n} floor${n === 1 ? '' : 's'} checked in part` : '';
+}
+
+/** The kinds of comparison that were made on ONE set, in words. [] for an older list. */
+export function comparedFor(clash, set) {
+  return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
+}
+
+/** The check says what it compared on each set, and for this one it says nothing: no row of it, or rows with no comparison made (a set
+ *  that lacks a drawing gets such a row). Nothing found there means nothing. False for an older list. */
+export function neverCompared(clash, set) {
+  const c = (clash && clash.comparisons) || [];
+  return c.length > 0 && !c.some((x) => (!x.track || !set || x.track === set) && x.done.length > 0);
+}
+
+/** The words of an empty list of ONE set, `label` being the set's name: never "nothing found" about what was not compared. */
+export function nothingFoundLine(clash, set, label) {
+  const name = String(label || 'drawings').toLowerCase();
+  if (neverCompared(clash, set)) {
+    const other = ((clash && clash.comparisons) || []).some((x) => x.track && x.track !== set && x.done.length > 0);
+    return `The ${name} were not compared.${other ? ' Pick the other set above to see its list.' : ' See what was not checked below.'}`;
+  }
+  if (unreadFor(clash, set).lines.length) return `Nothing found in what could be read of the ${name}.`;
+  return floorsNotChecked(clash, set) || floorsInPart(clash, set) ? `Nothing found in what was checked of the ${name}.` : `Nothing found for the ${name}.`;
+}
+
+/** The list a person sees first: without the places the server put under "more", until they ask for them. */
+export function firstPlaces(items, all) {
+  const list = items || [];
+  const first = list.filter((i) => !i.more);
+  return all || !first.length ? list : first;
+}
+
+/** Every place of a list, the ones a folded line holds in its stead: what the counts count. */
+export function everyPlace(items) {
+  return (items || []).flatMap((i) => (i.places && i.places.length ? i.places : [i]));
+}
+
+/** "See the 5 places" / "Hide the places" on a line that holds several; '' on any other. */
+export function placesTap(item, open) {
+  const n = item && item.places ? item.places.length : 0;
+  if (!n) return '';
+  return open ? 'Hide the places' : `See the ${n} places`;
+}
+
 export function filterClash(items, { track, level } = {}) {
   return (items || []).filter((i) => (!track || i.track === track)
     && (!level || i.level === level));
@@ -507,10 +702,13 @@ export function filterClash(items, { track, level } = {}) {
 export function countClash(items) {
   let flags = 0;
   let within = 0;
-  for (const i of items || []) {
-    if (i.status === CLASH_STATUS.withinTolerance) within += 1; else flags += 1;
+  let diffs = 0;
+  for (const i of everyPlace(items)) {
+    if (i.status === CLASH_STATUS.withinTolerance) within += 1;
+    else if (i.status === CLASH_STATUS.planDifference) diffs += 1;
+    else flags += 1;
   }
-  return { flags, withinTolerance: within };
+  return { flags, withinTolerance: within, planDifferences: diffs };
 }
 
 function plural(n, one, many) {
@@ -524,14 +722,20 @@ export function toCheckLine(flags) {
 
 /** Where an item is, in words: its floor and the place, without the drawing sheet (that is a detail). */
 export function whereWords(item) {
+  // a room's figure stays with its unit on a narrow screen (no-break space)
+  if (item && item.place) return plain(item.place).replace(/(\d) (SF|LF)\b/g, '$1\u00a0$2');
   const where = plain(item && item.where)
     .replace(/,?\s*\bsheets?\s+[A-Z0-9][A-Z0-9.\-]*/gi, '')
     .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
-  return [levelLabel(item && item.level), where].filter(Boolean).join(', ');
+  // no level is not a place: a line over several floors says its floors ("Floors 2 to 7"), never "No level"
+  const level = item && item.level ? levelLabel(item.level) : '';
+  const words = [level, where].filter(Boolean).join(', ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** "Duct D-1 meets Beam B-4". */
 export function meetsLine(item) {
+  if (item && item.title) return plain(item.title);
   const a = plain(item && item.a).trim();
   const b = plain(item && item.b).trim();
   if (a && b) return `${a} meets ${b}`;
@@ -542,10 +746,18 @@ export function meetsLine(item) {
 export function itemDetails(item) {
   const rows = [];
   const i = item || {};
-  if (i.where) rows.push({ label: 'Where', value: plain(i.where) });
-  if (i.overlapIn != null) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
+  if (i.title && i.detail && i.detail.length) {
+    for (const d of i.detail) rows.push({ label: d.label, value: plain(d.value) });
+  }
+  if (i.title && i.perFloor && i.perFloor.length) {
+    for (const p of i.perFloor) rows.push({ label: `Floor ${p.floor}${p.sheet ? ` (${p.sheet})` : ''}`, value: plain(p.text) });
+  }
+  if (i.where && !i.title) rows.push({ label: 'Where', value: plain(i.where) });
+  if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
   if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
+  if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });
+  if (i.typical && i.typical.length > 1) rows.push({ label: 'Same on several floors', value: `One drawing for floors ${i.typical.join(', ')}. It is listed once for each floor.` });
   if (i.note) rows.push({ label: 'Note', value: plain(i.note) });
   return rows;
 }
@@ -555,6 +767,15 @@ export function itemDetails(item) {
  * come first. [{ level, label, items }]
  */
 export function groupByFloor(items) {
+  if ((items || []).length && items.every((i) => i.title)) {
+    // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
+    const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
+    const site = items.filter((i) => i.status === CLASH_STATUS.withinTolerance);
+    const diff = items.filter((i) => i.status === CLASH_STATUS.planDifference);
+    return [eng.length ? { level: null, label: `Needs an engineer (${everyPlace(eng).length})`, items: eng } : null,
+            site.length ? { level: null, label: `Check on site (${everyPlace(site).length})`, items: site } : null,
+            diff.length ? { level: null, label: `Where the plans differ (${everyPlace(diff).length})`, items: diff } : null].filter(Boolean);
+  }
   const by = new Map();
   for (const it of items || []) {
     const key = it.level == null ? '' : it.level;
@@ -983,6 +1204,14 @@ export function modelCard({ load, model, now, finished }) {
            detail: model.note ? officeText(model.note) : '', canOpen: true };
 }
 
+/** What an item rests on, in words. The server sends the sheets and titles of its pair (or, for an older row, a line). */
+export function basisWords(b) {
+  if (!b) return '';
+  if (typeof b !== 'object') return String(b);
+  const sheets = (v) => (Array.isArray(v) ? v : [v]).filter(Boolean).map(String).join(', ');
+  return [sheets(b.s) ? `Structure: ${sheets(b.s)}` : '', sheets(b.p) ? `Pipes: ${sheets(b.p)}` : ''].filter(Boolean).join('. ');
+}
+
 /** `set`: the chosen drawing set; the count is for that set only. */
 export function problemsCard({ load, clash, set, now, finished }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
@@ -993,8 +1222,28 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const { flags } = countClash(mine);
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
-  if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
-  return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
+  // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
+  const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : ''].filter(Boolean).join(', ');
+  const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
+  // a place where a pipe goes into something the app could not name is counted beside the list, never left to "None found"
+  const spots = unreadFor(clash, set).places.filter((p) => p.crosses).length;
+  const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
+  if (mine.length === 0) {
+    if (neverCompared(clash, set)) return { tone: 'warn', badge: 'These drawings were not compared', note, canOpen: true, count: 0 };
+    const part = floorsInPart(clash, set);
+    const open = unread || toSee || part;
+    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee, part].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
+  }
+  if (mine.every((i) => i.title)) {
+    // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
+    const { withinTolerance, planDifferences } = countClash(mine);
+    const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : '',
+                   planDifferences ? `${planDifferences} where the plans differ` : ''].filter(Boolean);
+    if (toSee) parts.push(toSee);
+    return { tone: flags > 0 || unread || toSee ? 'warn' : 'none', badge: beside(parts.join(', ') || (unread ? '' : 'Nothing to check')), note, canOpen: true, count: flags };
+  }
+  const plain_ = unread && !flags ? '' : (toSee && !flags ? '' : toCheckLine(flags));
+  return { tone: flags > 0 || unread || toSee ? 'warn' : 'none', badge: beside([plain_, toSee].filter(Boolean).join(', ')), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────

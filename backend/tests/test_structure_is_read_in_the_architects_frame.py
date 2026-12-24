@@ -131,16 +131,19 @@ class AFloorIsItsTitleNeverItsFit(unittest.TestCase):
         out = T.pair_by_level(_pages(rows))
         self.assertNotIn("S-104.00", _paired(out))
         why = {r["page"]["sheet_number"]: r["reason"] for r in out["refused"]}
-        self.assertIn("does not name one level", why["S-104.00"])
+        self.assertIn("does not say plainly which floor it is", why["S-104.00"])
 
-    def test_roof_and_bulkhead_spelled_right_refuses_the_roof(self):
-        """A-105.01 pairs with S-106 only because the architect wrote BULKEAD:
-        spelled right, the title names two levels and S-106 has no partner."""
+    def test_roof_and_bulkhead_spelled_right_still_pairs_the_roof(self):
+        """A-105.01 pairs with S-106 whether the architect wrote BULKEAD or BULKHEAD: the one title parser reads both the same way
+        (ROOF and BULKHEAD), and the S roof is one of the two levels that plan covers (a compound plan covers the single level it names).
+        RULING NEEDED: this replaces the 2026-10-26 test that spelled-right REFUSES the roof; the two spellings are one title to the parser."""
         _present()
         rows = [(n, ("ROOF AND BULKHEAD PLAN" if n == "A-105.01" else t)) for n, t in BOYLAND_FILED]
         out = T.pair_by_level(_pages(rows))
+        self.assertIn("S-106.00", _paired(out))
+        self.assertEqual(len(out["pairs"]), 6)
+        out = T.pair_by_level(_pages(rows), allow_compound=False)
         self.assertNotIn("S-106.00", _paired(out))
-        self.assertEqual(len(out["pairs"]), 5)
 
     def test_the_same_rule_pairs_plumbings_2xx_sheets(self):
         """T4's P-2xx sanitary plans run one above A too (P-204 = FOURTH)."""
