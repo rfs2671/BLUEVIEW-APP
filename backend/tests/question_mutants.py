@@ -264,7 +264,7 @@ def mut_legend_without_the_legend():
 
 def mut_without_the_no_opening_fact():
     """a legend entry, or another outline, excused though a door is drawn there"""
-    _la.no_opening = lambda segs, x, y, reach: True
+    _la.no_opening = lambda segs, x, y, reach, own=None: True
 
 
 def mut_without_the_other_outline_fact():

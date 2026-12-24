@@ -14,6 +14,7 @@ sys.path.insert(0, str(HERE))
 
 from lib import plan_openings as op  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
+import spot_post  # noqa: E402
 import test_review_1139b_sheet_checks as SHEETS  # noqa: E402
 import test_review_1139b_tag_outlines as O  # noqa: E402
 from test_review_1136c_schedule_regions import word  # noqa: E402
@@ -232,22 +233,12 @@ def test_undo_leaves_the_place_as_if_nobody_had_said_anything():
     assert len([r for r in out if r["record_type"] == "glyph"]) == 1, "an undone yes took a real tag out of the count"
 
 
-def test_a_counted_tag_drawn_over_is_asked_about_and_a_no_takes_it_out():
-    reads = [{"x": x, "y": y, "mark": "D3", "noun": "door"} for x, y in ((100.0, 100.0), (200.0, 100.0))]
-    covered = [dict(r, family="DOOR SCHEDULE") for r in reads]
-    item = sc.health_item("A-101", "filed", "1ST FLOOR PLAN", [], reads, {"D3": "DOOR SCHEDULE"}, (), {}, (), covered=covered)
+def test_a_counted_tag_drawn_over_is_never_asked_about():
+    """the mark is read there and stands at a door: asking whether it is a tag would be asking about the obvious"""
+    reads = [{"x": x, "y": 100.0, "mark": "D3", "noun": "door"} for x in (100.0, 200.0)]
+    item = sc.health_item("A-101", "filed", "1ST FLOOR PLAN", [], reads, {"D3": "DOOR SCHEDULE"}, (), {}, ())
     doc = sc.build("p", item, {"file_hash": "h", "page_number": 1, "sheet_title": "1ST FLOOR PLAN"}, None, now=None)
-    (q,) = sc.questions([doc])
-    assert q["kind"] == "spot_group" and q["verdicts"] == {"yes": "tag", "no": "open_one_by_one", "not_sure": "not_sure"}
-    assert len(q["singles"]) == 2 and q["singles"][0]["question"] == "Is this a D3 tag?"
-    assert q["singles"][0]["verdicts"]["no"] == "not_a_tag" and "marks" not in q["singles"][0]
-    rows = [{"record_type": "glyph", "sheet_number": "A-101", "page_id": "pg", "label": "D3",
-             "payload": {"label_at": [x, 100.0], "family": "DOOR SCHEDULE", "mech_count": 2, "track": "filed"}}
-            for x in (100.0, 200.0)]
-    doc["places"][0]["answer"] = "no"
-    out = sc.apply(rows + [dict(item, record_type="set_health")], [doc], {("h", 1): {"file_hash": "h", "page_number": 1}})
-    left = [r for r in out if r["record_type"] == "glyph"]
-    assert len(left) == 1 and left[0]["payload"]["mech_count"] == 1
+    assert not sc.questions([doc]) and not sc.floor_questions([doc], ())
 
 
 # ── typical floors: one look covers plans that are one drawing ───────────────────────────────────────────────────────────
@@ -281,14 +272,14 @@ def test_one_yes_answers_every_floor_of_the_group():
     w.db[sc.COLLECTION].docs.append(second)
     places = [(d["_id"], SHEETS.psq.COMPLETE) for d in w.db[sc.COLLECTION].docs]
     body = SHEETS.server.SpotAnswerMany(shown=SHEETS.psq.shown_hash("floorset", places), members=[
-        {"group_id": d["_id"], "spot_id": SHEETS.psq.COMPLETE, "seen": sc.stamp(d, SHEETS.psq.COMPLETE),
+        {"group_id": d["_id"], "spot_id": SHEETS.psq.COMPLETE, "seen": spot_post.circled(w.db, d["_id"], SHEETS.psq.COMPLETE, sc.stamp(d, SHEETS.psq.COMPLETE)),
          "verdict": "all_marked"} for d in w.db[sc.COLLECTION].docs])
     w.run(lambda: SHEETS.server.answer_spot_questions_many(SHEETS.T.PID, body, current_user=SHEETS.T.MARIA))
     assert [d["completeness"]["answer"] for d in w.db[sc.COLLECTION].docs] == ["yes", "yes"]
 
 
 def test_many_tags_outside_the_shape_do_not_prove_it_for_the_floor():
-    """one or two drawn over are asked one by one; more than that and the shape is not proven on the plan"""
+    """one or two drawn over leave the shape proven; more than that and the shape is not proven on the plan"""
     def sheet_(odd):
         ws, dr, _at = real("pill", n=6)
         for i in range(odd):
@@ -296,9 +287,9 @@ def test_many_tags_outside_the_shape_do_not_prove_it_for_the_floor():
             ws, dr = ws + w, dr + d + [door(100 + 80 * i, 300)]
         _c, _o, _e, res = run([(ws, dr)])
         (h,) = [h for h in res["health"] if h["kind"] == "tag_sheet_check"]
-        return len(h["covered"]), h["unlearned"]
-    assert sheet_(2) == (2, [])
-    assert sheet_(4) == (0, ["DOOR SCHEDULE"])
+        return h["unlearned"]
+    assert sheet_(2) == []
+    assert sheet_(4) == ["DOOR SCHEDULE"]
 
 
 # ── the spreadsheet lists what was left out, from the same list the screen reads ─────────────────────────────────────────

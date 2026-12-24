@@ -1,71 +1,80 @@
 """A PRINTED PLACE THAT IS NOT A TAG, PROVEN - excused without a question (ruling 2026-12-23).
 
 The census (lib.plan_openings.layered_census) takes every printed place of a scheduled mark. A place nothing counted is
-asked about, unless TWO INDEPENDENT FACTS prove it is not a tag. The closed list:
+asked about, unless TWO INDEPENDENT FACTS prove it is not a tag. THE SECOND FACT IS ALWAYS THE SAME: no door or window is
+drawn there (lib.plan_drawn_openings: nothing that is, or could be, an opening within the reach a real tag has to its own).
+The first is one of a closed list:
 
-  legend   the whole text beside it is a legend entry, or it stands under a LEGEND heading,
-           AND no door or window is drawn there;
-  other    its outline differs from the shape this family's read tags are drawn in,
-           AND no opening is drawn within the reach the family's read tags have to theirs,
-           OR AND the legend of the same set names that outline as another kind of tag (WALL TAG, ROOM TAG);
-  table    it stands in a ruled table or a row of 3 or more aligned columns,
-           AND no outline of the family's shape is round it,
-           AND no door or window is drawn there;
-  note     it is part of a longer line of words (or one letter of a longer word),
-           AND no outline of the family's shape is round it,
-           AND no door or window is drawn there.
+  legend   its own line says so ("D3  DOOR TAG"), or it stands under a LEGEND heading;
+  other    its outline differs from the shape this family's read tags are drawn in;
+  table    it stands in a ruled table or a row of 3 or more aligned columns, and no outline of the family's shape is round it;
+  note     it is part of a longer line of words (or one letter of a longer word), and no outline of the family's shape is
+           round it.
 
-One fact alone asks. A family whose shape is not learned is asked (legend excepted: its second fact is not the shape).
-On a plan with no door and window layers the app cannot see that no opening is drawn, so nothing is excused there. An excused place is named with its picture and a person can say it IS a door or window (lib.plan_sheet_check)."""
+One fact alone asks. What the set's legend calls a shape is only a better word for the first fact, never a second one; but
+where the symbol also stands on that very thing's own layer (the legend shows the shape as a WALL tag, and the drafter put
+it on a wall layer), the layer is the second fact, and it may stand beside a window as wall tags do. A
+family whose shape is not learned is asked (legend excepted). On a plan with no door and window layers the app cannot see
+that no opening is drawn, so nothing is excused there. An excused place is named with its picture and a person can say it
+IS a door or window (lib.plan_sheet_check)."""
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
 from lib import plan_openings as op
+
+logger = logging.getLogger(__name__)
 
 LEGEND_HEADING = re.compile(r"(?i)^LEGENDS?:?$")
 ROOM_WORD = re.compile(r"(?i)^(?:ROOM|AREA|LIVING|KITCHEN|BEDROOM|BATH|CORRIDOR|LOBBY|CLOSET|OFFICE|DINING|HALL|STAIR)$")
 
 
 def openings_drawn(page) -> Optional[List[Any]]:
-    """Every segment of door and window ink, or None on a page whose openings cannot be told from its other lines."""
+    """Every segment that is, or could be, a door or window (plan_drawn_openings.ink), or None on a page whose openings
+    cannot be told from its other lines."""
     if not op.is_layered(page):
         return None
-    from lib.plan_sheet import symbol_objects
-    segs = []
-    for o in symbol_objects(page):
-        layer = o.get("layer") or ""
-        if not (op._symbol_kind(layer) and o.get("points")) or op.is_removal_layer(layer) or op.IDEN_LAYER.search(layer):
-            continue
-        pts = [tuple(p) for p in o["points"]]
-        segs += list(zip(pts, pts[1:])) or [(pts[0], pts[0])]
-    return segs or None
+    from lib import plan_drawn_openings as pdo
+    return pdo.ink(page) or None
 
 
-def _dist(x: float, y: float, a, b) -> float:
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    n = dx * dx + dy * dy
-    k = 0.0 if not n else max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / n))
-    return ((x - a[0] - k * dx) ** 2 + (y - a[1] - k * dy) ** 2) ** 0.5
+#: a tag stands at least this far from its door on some sheet of every set: the least reach a proof of "none there" takes
+LEAST_REACH_PT = 24.0
 
 
-def no_opening(segs, x: float, y: float, reach: Optional[float]) -> bool:
-    return segs is not None and reach is not None and all(_dist(x, y, a, b) > reach for a, b in segs)
+def no_opening(segs, x: float, y: float, reach: Optional[float], own=None) -> bool:
+    if segs is None or reach is None:
+        return False
+    from lib import plan_drawn_openings as pdo
+    return not pdo.drawn_within(segs, x, y, max(reach, LEAST_REACH_PT), own)
 
 
-def reaches(gots: Sequence[Dict[str, Any]]) -> Dict[str, float]:
-    """{family: the farthest one of its read tags stands from its own door or window}, over every plan."""
+def reaches(gots: Sequence[Dict[str, Any]], pages: Sequence[Any] = ()) -> Dict[str, float]:
+    """{family: the farthest one of its read tags stands from the LINES of its own door or window}, over every plan. A tag
+    inside a door's swing stands far from its lines though it is within its box, so the lines are what is measured - the
+    same thing no_opening measures."""
+    from lib import plan_drawn_openings as pdo
     out: Dict[str, float] = {}
-    for got in gots:
+    for i, got in enumerate(gots):
         if got.get("tag_symbols"):                      # no layers: a record's symbol is the tag itself, not an opening
             continue
+        try:
+            segs = pdo.ink(pages[i]) if i < len(pages) else []
+        except Exception as e:                          # one page that cannot be drawn again never stops the pass
+            logger.warning("the reach on one plan is taken from the openings' boxes: %r", e)
+            segs = []
         for fam, recs in (got.get("records") or {}).items():
             for r in recs:
                 b, at = r.get("symbol_bbox"), r.get("label_at")
-                if r.get("tag") and b and at:
+                if not (r.get("tag") and b and at):
+                    continue
+                own = [s for s in segs if all(b[0] - 1 <= p[0] <= b[2] + 1 and b[1] - 1 <= p[1] <= b[3] + 1 for p in s[:2])]
+                d = pdo.nearest(own, at[0], at[1], r.get("label_box"))
+                if d is None:
                     d = op._dist_to_box(at[0], at[1], b)
-                    out[fam] = max(d, out.get(fam, 0.0))
+                out[fam] = max(d, out.get(fam, 0.0))
     return {f: round(d + 6.0, 2) for f, d in out.items()}
 
 
@@ -104,10 +113,8 @@ def _in_table(page, words, x: float, y: float) -> bool:
     return any(r is not mine and sum(any(abs(c - d) <= 3 for d in cols(r)) for c in a) >= 3 for r in rows.values())
 
 
-def _legend(page, words, x: float, y: float, listed) -> bool:
+def _legend(page, words, x: float, y: float) -> bool:
     if op._is_legend_key(page, x, y):
-        return True
-    if any(l["box"][0] - 3 <= x <= l["box"][2] + 3 and l["box"][1] - 3 <= y <= l["box"][3] + 3 for l in listed):
         return True
     return any(LEGEND_HEADING.match(str(w[0])) and 0 < y - w[4] <= 220 and w[1] - 60 <= x <= w[3] + 60 for w in words)
 
@@ -172,6 +179,22 @@ def another_kind(o, tagged) -> Optional[str]:
     return sorted(kinds)[0] if kinds and not kinds & {"DOOR", "WINDOW"} else None
 
 
+#: the layer words that mean the same thing as the kind of tag a legend names (plan_openings.LEGEND_KINDS)
+KIND_LAYER = {"WALL": r"WALLS?|WAL|PART|PARTITIONS?", "PARTITION": r"WALLS?|WAL|PART|PARTITIONS?", "ROOM": r"ROOMS?|ROOMNAMES?|RMNAME|SPACES?",
+              "FINISH": r"FIN|FNSH|FINISH(?:ES)?", "KEYNOTE": r"KEYN|KEYNOTES?", "EQUIPMENT": r"EQPM|EQUIP(?:MENT)?", "FIXTURE": r"FIXT|FIXTURES?",
+              "CEILING": r"CLNG|CEILINGS?", "ELEVATION": r"ELEV|ELEVATIONS?", "SECTION": r"SECT|SECTIONS?"}
+
+
+def on_its_own_layer(o, kind: Optional[str], mine) -> bool:
+    """is the symbol drawn on a layer named for the kind of tag the legend says its shape is, and never used for this
+    family's read tags or for any opening?"""
+    from lib import plan_drawn_openings as pdo
+    layer = str((o or {}).get("layer") or "")
+    words = pdo.layer_words(layer)
+    return (kind in KIND_LAYER and any(re.fullmatch(KIND_LAYER[kind], w) for w in words) and pdo.layer_says(layer) != "opening"
+            and not any(pdo.OPENING_WORD.fullmatch(w) for w in words) and not any(layer in s["layers"] for s in mine))
+
+
 def family_shaped(o, mine) -> bool:
     """an outline of the family's tag shape is round the place"""
     return bool(o) and any(op.same_shape(o["shape"], s["shape"]) for s in mine)
@@ -182,39 +205,45 @@ def longer_line(line, x: float) -> bool:
     return len(line) >= 3 and any(re.search(r"[A-Za-z]{2}", str(w[0])) and not (w[1] - 2 <= x <= w[3] + 2) for w in line)
 
 
+def _a(kind: str) -> str:
+    return f"a{'n' if kind[0] in 'AEIOU' else ''} {kind.lower()}"
+
+
 def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional[float], segs, words,
-          listed=(), own_reach: float = 70.0, marks=(), tagged=()) -> Optional[Dict[str, str]]:
+          own_reach: float = 70.0, marks=(), tagged=()) -> Optional[Dict[str, str]]:
     """{"kind", "why"} when two facts prove the printed place (x, y) of mark `t` is not a tag, else None: ask. `why` is
     read by a builder, on the screen and in the spreadsheet: whole sentences, his words."""
     from lib.plan_spot_questions import noun
     it = noun(family)                                  # door | window
     none_near = "No door or window is drawn there."
-    if _legend(page, words, x, y, listed) and no_opening(segs, x, y, reach or own_reach):
-        return {"kind": "legend", "why": f"It's in the drawing's legend, not a real {it}. {none_near}"}
     mine = shapes.get(family) or []
-    if not mine:
-        return None
     o = op.outline_round(page, x, y, t)
-    if family_shaped(o, mine):
-        return None
     kind = another_kind(o, tagged)
-    if kind:
-        a = "an" if kind[0] in "AEIOU" else "a"
-        return {"kind": "other_symbol", "why": f"The drawing's legend shows this shape as {a} {kind.lower()} tag. This set draws "
-                                               f"its {it} tags in another shape."}
-    if o and no_opening(segs, x, y, reach):
+    if mine and not family_shaped(o, mine) and on_its_own_layer(o, kind, mine):
+        return {"kind": "other_symbol", "why": f"The drawing's legend shows this shape as {_a(kind)} tag, not a {it} tag. "
+                                               f"It's drawn with the {kind.lower()}s."}
+    # THE SECOND FACT, for every other first one: no door or window is drawn within a real tag's reach
+    if not no_opening(segs, x, y, reach or own_reach, (o or {}).get("rect")):
+        return None
+    if _legend(page, words, x, y):
+        return {"kind": "legend", "why": f"It's in the drawing's legend, not a real {it}. {none_near}"}
+    if not mine or family_shaped(o, mine):
+        return None
+    if o:
         theirs = [f for f in op.shapes_of(o, shapes) if f != family]
         room = [str(w[0]) for w in words if abs((w[1] + w[3]) / 2 - x) <= 50 and abs((w[2] + w[4]) / 2 - y) <= 30
                 and ROOM_WORD.match(str(w[0]))]
         other = noun(theirs[0]) if theirs else it
-        said = (f"It's drawn like a {other} tag, not a {it} tag" if other != it
-                else f"It's in another shape than this set's {it} tags")
-        if room:
+        if kind:
+            said = f"The drawing's legend shows this shape as {_a(kind)} tag, not a {it} tag"
+        elif other != it:
+            said = f"It's drawn like a {other} tag, not a {it} tag"
+        else:
+            said = f"It's in another shape than this set's {it} tags"
+        if room and not kind:
             said += f", and it stands on a room name ({' '.join(dict.fromkeys(room))})"
         return {"kind": "other_symbol", "why": f"{said}. {none_near}"}
     # words round a place prove nothing by themselves: a real tag stands beside a note or among dimension figures
-    if not no_opening(segs, x, y, reach):
-        return None
     if len(t) == 1:                                # one letter of a longer word ("SLOPE DN" set one letter at a time)
         from lib import plan_tag_symbols as pts
         here = [w for w in words if str(w[0]) == t and abs((w[1] + w[3]) / 2 - x) < 2 and abs((w[2] + w[4]) / 2 - y) < 2]
@@ -243,8 +272,7 @@ def excuse(page, got: Dict[str, Any], family_of: Dict[str, str], shapes, reach: 
         fam = family_of.get(t)
         left = []
         for x, y in row.get("uncounted_at") or []:
-            p = proof(page, t, x, y, fam, shapes, reach.get(fam), segs, words, got.get("legend") or [],
-                      marks=family_of, tagged=tagged)
+            p = proof(page, t, x, y, fam, shapes, reach.get(fam), segs, words, marks=family_of, tagged=tagged)
             if p is None:
                 left.append((x, y))
             else:

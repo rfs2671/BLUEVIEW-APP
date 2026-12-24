@@ -2240,9 +2240,9 @@ export const planToolsAPI = {
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   // seen: the version of the question this screen showed (the list's `seen`); the server refuses (409) if somebody else
   // answered it since.
-  spotMissing: async (projectId, groupId, taps) => {
+  spotMissing: async (projectId, groupId, taps, seen) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/spot-questions/missing`, { group_id: groupId, taps }, { timeout: 60000 });
+      `/api/projects/${projectId}/spot-questions/missing`, { group_id: groupId, taps, seen }, { timeout: 60000 });
     return response.data;
   },
 

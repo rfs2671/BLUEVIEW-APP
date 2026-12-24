@@ -205,6 +205,8 @@ def _sharp_corners(pts, window: float) -> int:
 def _join(ws: Sequence[WordBox]) -> str:
     """The words inside one outline as the label reads: left to right for
     upright text, bottom to top for text turned up, and so on."""
+    from lib.plan_openings import once
+    ws = once(ws)                       # a word printed twice on one spot (a bold look) is read once
     d = Counter(w[5] for w in ws).most_common(1)[0][0]
     if d == "ltr":
         key = lambda w: ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)
@@ -882,6 +884,9 @@ def _print_hits(boxes, mark: str):
     digit word - stacked or side by side - or, for any other split, two runs on one baseline within one character gap:
     "D3" + "A", "S" + "36"). A split tag is ONE place: runs are matched one-to-one, nearest pair first, so two stacked
     tags are two places and never three."""
+    # A WORD PRINTED TWICE ON ONE SPOT (a bold look) is one place, never two
+    from lib.plan_openings import once
+    boxes = once(boxes)
     # EVERY printed word: nothing drops out of the census. A word that is the mark only once normalised ("w1", "(W1)") is a
     # place like any other that no symbol was read for: asked, never counted by itself.
     hits = [w for w in boxes if w[0] == mark or normal_mark(w[0]) == mark]

@@ -2460,8 +2460,9 @@ def _floor_count(book: GlyphBook, fam: GlyphFamily, tags: Sequence[str],
                  k: str) -> Optional[int]:
     if fam.why or k in _refused_floors(book):
         return None
-    if book.opening and any(_unread(r) and _row_floor(r) == k for r in fam.rows):
-        return None                     # a tag or symbol there named nothing
+    if book.opening and any(_unread(r) and _row_floor(r) == k for r in fam.rows) and not _open(
+            [r for r in fam.rows if _row_floor(r) == k], tags, "open"):
+        return None                     # a tag or symbol there named nothing, and nothing says the count is "at least"
     n = sum(1 for r in _resolved(fam, tags) if _row_floor(r) == k)
     return n or None                    # zero rows never binds
 
@@ -2551,7 +2552,7 @@ def _building_count(book: GlyphBook, fam: GlyphFamily,
                     tags: Sequence[str]) -> Optional[int]:
     if fam.why or _building_refused(book):
         return None
-    if book.opening and any(_unread(r) for r in fam.rows):
+    if book.opening and any(_unread(r) for r in fam.rows) and not _open(fam.rows, tags, "open_any"):
         return None
     n = _resolved_n(fam, tags)
     if not n:
@@ -3654,7 +3655,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
     if (not fam.why and book.questions and book.reading is None
             and not _building_refused(_reading_book(book, frozenset()))):
         out.append(("building", _undecided_building(book, fam)))
-    elif fam.why or _building_refused(book) or any(_unread(r) for r in fam.rows):
+    elif fam.why or _building_refused(book) or (any(_unread(r) for r in fam.rows) and not _open(fam.rows, fam.tags, "open_any")):
         why = (fam.why or (f"{len(_blocking_refusals(book))} plan(s) carrying these tags were "
                            f"not read" if _blocking_refusals(book) or not book.refusals_complete
                            or book.invariant else

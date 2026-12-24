@@ -155,6 +155,18 @@ MINIMUM_CHECK = "at least this many: some tags on this floor could not be read"
 OPEN_CHECK = ("at least this many: places on the drawings that may be this tag are waiting for an answer")
 
 
+def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
+    """what is drawn with no tag the app can read, when that is all that keeps the count open"""
+    px = [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    if any(p.get("waiting_any" if whole else "waiting") for p in px):
+        return OPEN_CHECK
+    n = max((int(p.get("untagged_any" if whole else "untagged") or 0) for p in px), default=0)
+    if not n:
+        return OPEN_CHECK
+    return (f"at least this many: {n} {'is' if n == 1 else 'are'} drawn {'in this set' if whole else 'on this floor'} with no tag "
+            f"the app can read")
+
+
 def _is_open(rows: Sequence[Dict[str, Any]], key: str) -> bool:
     return any(isinstance(r.get("payload"), dict) and r["payload"].get(key) for r in rows)
 
@@ -485,7 +497,7 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
         minimum = bool(n) and _is_minimum(rows)
     if minimum:
         whole = scope == BUILDING
-        mc = (OPEN_CHECK if _is_open(rows, "open_any" if whole else "open")
+        mc = (_untagged_check(rows, whole) if _is_open(rows, "open_any" if whole else "open")
               else MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK))
         check = f"{check}; {mc}" if check else mc
     if why is None:

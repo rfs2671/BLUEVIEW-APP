@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE))
 
 import test_a_person_confirms_what_the_drawing_read_cannot_settle as T  # noqa: E402
 import server  # noqa: E402
+import spot_post  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_spot_questions as psq  # noqa: E402
 
@@ -254,8 +255,8 @@ def test_an_answer_given_while_another_person_taps_the_floor_is_kept():
 
     async def pdf(*a, **k):
         return "x"
-    body = server.SpotMissing(group_id=cid, taps=[{"x": 0.5, "y": 0.5}])
+    body = server.SpotMissing(group_id=cid, taps=[{"x": 0.5, "y": 0.5}], seen=spot_post.circled(w.db, cid, "complete", ""))
     with patch("lib.plan_page.open_page", lambda *a, **k: Pg()), patch.object(server, "_spot_pdf", pdf):
-        assert w.run(lambda: server.tap_missing_tags(T.PID, body, current_user=T.MARIA)) == {"added": 1}
+        assert w.run(lambda: server.tap_missing_tags(T.PID, body, current_user=T.MARIA)) == {"added": 1, "reopened": 0, "already": 0}
     now = next(d for d in w.db[sc.COLLECTION].docs if d["_id"] == cid)["places"]
     assert moved and [p.get("answer") for p in now] == ["no", None] and now[1]["tapped"] is True

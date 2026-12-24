@@ -229,7 +229,13 @@ def cover_of(words: Sequence[Sequence[Any]], drawings: Sequence[Dict[str, Any]],
     letters = mark.rstrip("0123456789")
     digits = mark[len(letters):]
     parts = {mark, letters, digits} - {""}
-    own = [w for w in words if w[0] in parts and abs((w[1] + w[3]) / 2 - x) < 16 and abs((w[2] + w[4]) / 2 - y) < 16]
+    from lib.plan_tag_symbols import normal_mark
+    holds = re.compile(rf"(?<![A-Z]){re.escape(mark)}(?![0-9])")
+
+    def is_own(t):
+        """the tag's own word: the mark however it is punctuated ("W1:"), or a text that holds it ("D3/D4")"""
+        return t in parts or normal_mark(t) in parts or bool(holds.search(str(t).upper()))
+    own = [w for w in words if is_own(w[0]) and abs((w[1] + w[3]) / 2 - x) < 16 and abs((w[2] + w[4]) / 2 - y) < 16]
     if own:
         box = (min(w[1] for w in own), min(w[2] for w in own), max(w[3] for w in own), max(w[4] for w in own))
     else:
@@ -237,7 +243,7 @@ def cover_of(words: Sequence[Sequence[Any]], drawings: Sequence[Dict[str, Any]],
     area = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
     over = []
     for w in words:
-        if w in own or w[0] in parts:
+        if w in own or is_own(w[0]):
             continue
         a = _overlap(box, (w[1], w[2], w[3], w[4]))
         if a / area >= COVER_FRACTION:
@@ -319,6 +325,10 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
                 sp["hidden_by"] = cover
                 if cover == "other text":
                     sp["unaskable"] = True
+        for jx, jy, text, times in live.get("compound") or []:
+            # ONE TAG THAT SAYS HOW MANY ("(2)D3"): a yes would count one of them, so nobody is asked; the count stays "at least"
+            if int(times) > 1 and abs(jx - sp["x"]) < 6 and abs(jy - sp["y"]) < 6:
+                sp.update(unaskable=True, says_many=str(text))
     doc: Dict[str, Any] = {
         "_id": gid, "project_id": str(project_id), "company_id": company_id, "kind": KIND,
         "track": track, "sheet_number": sheet, "sheet_title": page.get("sheet_title"),
@@ -356,6 +366,11 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
 
 
 def unaskable_sentence(group: Dict[str, Any]) -> str:
+    many = [str(s["says_many"]) for s in group.get("spots") or [] if s.get("says_many")]
+    if many:
+        return (f"{group['tag']} on the {floor_name(group.get('sheet_title'), group.get('sheet_number'))}: a tag reads "
+                f"\"{many[0]}\", and the app cannot tell how many that stands for. Count {'them' if len(many) > 1 else 'it'} on "
+                f"the drawing")
     n = int(group.get("unaskable_n") or len([s for s in group.get("spots") or [] if s.get("unaskable")]))
     return (f"{group['tag']} on the {floor_name(group.get('sheet_title'), group.get('sheet_number'))}: "
             f"{n} tag{'s are' if n != 1 else ' is'} printed under other text, so "
@@ -917,7 +932,7 @@ def refusal_changed(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> b
 def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     """`new` (built from the changed refusal) carrying what people already said: the answer of every place that is
     still a place, kept as given. A place that is no longer asked (the app reads it now) keeps its answer on record in
-    `earlier_spots`. The last question is asked again: the counts it was about have moved."""
+    `earlier_spots`. The last question is asked again only when what it was about has moved (_same_floor)."""
     done = {sp["id"]: sp for sp in old.get("spots") or []}
     # an answer given earlier to a place that was dropped and has come back is carried forward too: an earlier "no" is
     # never asked fresh and then silently outvoted
@@ -946,11 +961,23 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     out["spots"] = spots
     out["rev"] = max(int(old.get("rev") or 0), int(new.get("rev") or 0))
     left = [sp for sp in done.values() if sp.get("answer") is not None]
-    if left or old.get("completeness"):
+    looked = old.get("completeness")
+    if looked and not left and _same_floor(old, out):
+        out["completeness"] = looked            # the same tags, places and answers: the look that was given on them stands
+        looked = None
+    if left or looked:
         out["earlier_spots"] = left
-        if old.get("completeness"):
-            out["earlier_completeness"] = old["completeness"]
+        if looked:
+            out["earlier_completeness"] = looked
     return out
+
+
+def _same_floor(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """two readings of one drawing found the same tags, the same places to ask about and hold the same answers"""
+    def what(g):
+        return (sorted((round(float(r["x"])), round(float(r["y"]))) for r in g.get("read_symbols") or []),
+                sorted((sp["id"], str(sp.get("answer"))) for sp in g.get("spots") or []))
+    return a.get("page_hash") == b.get("page_hash") and what(a) == what(b)
 
 
 def current_reader(group: Dict[str, Any]) -> bool:
@@ -1280,6 +1307,14 @@ def person_note(rows: Sequence[Dict[str, Any]]) -> str:
         e["person" if p.get("count_basis") == PERSON_BASIS else "app"] += 1
     if not per_group:
         return ""
+    # the tags the app read on such a floor are its own rows, on the same sheet of the same set
+    on = {(str(r.get("sheet_number")), str(r["payload"].get("track") or "filed")): r["payload"]["person_group"]["id"]
+          for r in rows if isinstance(r.get("payload"), dict) and isinstance(r["payload"].get("person_group"), dict)}
+    for r in rows:
+        p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        gid = on.get((str(r.get("sheet_number")), str(p.get("track") or "filed")))
+        if gid and not isinstance(p.get("person_group"), dict) and r.get("label"):
+            per_group[gid]["app"] += 1
     segs = [f"{e['floor']}: {e['app']} read by the app, {e['person']} added by a person"
             for e in per_group.values()]
     who = list(dict.fromkeys(e["who"] for e in per_group.values() if e["who"]))
@@ -1465,10 +1500,13 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
                         and str(x.get("detail") or "") == g["refusal_detail"]):
                     recs[i] = dict(x, detail=f"{x['detail']}. {sentence}")
             continue
-        if g.get("status") != READY or not current_reader(g) or state(g) != "complete":
+        if g.get("status") != READY:
             continue
         nothing = not circled_count(g)
-        if confirmed_count(g) is None and not nothing:
+        # A YES COUNTS WHEN IT IS GIVEN: a floor whose other places are still open, or whose last look has not been taken, adds
+        # the places a person named and stays "at least" (its refusal stands) - never three answers that change nothing
+        partial = state(g) != "complete" or (confirmed_count(g) is None and not nothing)
+        if partial and not _counted_yes(g):
             continue
         page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
         if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
@@ -1476,10 +1514,15 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
         h = next((x for x in recs if x.get("record_type") == "set_health" and x.get("kind") == KIND
                   and str(x.get("sheet")) == g["sheet_number"] and str(x.get("subject")) == g["tag"]
                   and str(x.get("track") or "filed") == g["track"]
-                  and str(x.get("detail") or "") == g["refusal_detail"]), None)
+                  and (partial or str(x.get("detail") or "") == g["refusal_detail"])), None)
         if h is None:
             continue
-        if nothing:
+        if not current_reader(g) and not partial and (h.get("counted") is None
+                                                      or parse_numbers(h.get("detail")) != (g.get("symbols_read_n"), g.get("printed_n"))):
+            continue                                    # an older reader's group stands while this reading has its very numbers
+        if partial and h.get("counted") is None:
+            continue
+        if nothing and not partial:
             # EVERY PLACE ANSWERED "not a tag" AND NOTHING READ: the refusal is answered. A confirmed 0 only when the sheet
             # reconciles; otherwise "not found" on this floor (lib.plan_takeoff_export._not_found_lines)
             zero = confirmed_count(g)
@@ -1505,7 +1548,16 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
             # the pass stored a row for every tag it read: what a person said yes to is added, and a read one a person
             # said is not a tag is taken out
             located = [r for r in located if "_person" in r]
-            kept = [x for x in recs if not _withdrawn_row(x, g, str(page.get("page_id")), family)]
+            if partial:
+                here = [x for x in recs if _sheet_row(x, g, str(page.get("page_id")), family) and str(x.get("label")) == g["tag"]]
+                located = [r for r in located if not any(
+                    abs(x["payload"]["label_at"][0] - r["label_at"][0]) < 6 and abs(x["payload"]["label_at"][1] - r["label_at"][1]) < 6
+                    for x in here)]
+                for r in located:
+                    r["count_confirmed"] = False
+                if not located:
+                    continue
+            kept = recs if partial else [x for x in recs if not _withdrawn_row(x, g, str(page.get("page_id")), family)]
             removed = len(recs) - len(kept)
             recs = kept
             if removed or not located:
@@ -1553,7 +1605,7 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
         base = 0
         out_recs = []
         for x in recs:
-            if x is h:
+            if x is h and not partial:
                 continue
             px = x.get("payload") if isinstance(x.get("payload"), dict) else {}
             if (x.get("record_type") == "glyph" and str(x.get("page_id")) == str(page.get("page_id"))
@@ -1713,28 +1765,40 @@ def floor_marks(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]
     return counted, other
 
 
-def floor_box(width: float, height: float, groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]] = None
-              ) -> Tuple[float, float, float, float]:
-    """the plan itself: round every tag on the sheet, with room beyond them; the whole sheet when there is none"""
-    counted, other = floor_marks(groups, check)
-    xs = [c[0] for c in counted] + [o[0] for o in other]
-    ys = [c[1] for c in counted] + [o[1] for o in other]
-    if not xs:
-        return (0.0, 0.0, float(width), float(height))
-    mx, my = max(FLOOR_MARGIN_PT, 0.08 * width), max(FLOOR_MARGIN_PT, 0.08 * height)
-    return (max(0.0, min(xs) - mx), max(0.0, min(ys) - my), min(float(width), max(xs) + mx), min(float(height), max(ys) + my))
+def floor_box(page: Any) -> Tuple[float, float, float, float]:
+    """EVERYTHING DRAWN ON THE SHEET. A person who says "every tag has a circle" answers for the whole sheet, so the picture
+    is never cut to the tags the app happens to know: one outside that cut could not be seen, and an honest yes would make
+    a short count final."""
+    w, h = float(page.width), float(page.height)
+    boxes = [d["rect"] for d in getattr(page, "drawings", None) or [] if d.get("rect")]
+    if not boxes:
+        return (0.0, 0.0, w, h)
+    try:
+        from lib import plan_tag_symbols as pts
+        boxes += [(b[1], b[2], b[3], b[4]) for b in pts.word_frame(page)[0] or []]
+    except Exception:                       # the words' places are not known: the whole sheet
+        return (0.0, 0.0, w, h)
+    x0, y0, x1, y1 = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    got = (max(0.0, x0 - FLOOR_MARGIN_PT), max(0.0, y0 - FLOOR_MARGIN_PT), min(w, x1 + FLOOR_MARGIN_PT), min(h, y1 + FLOOR_MARGIN_PT))
+    return got if got[2] - got[0] > 1 and got[3] - got[1] > 1 else (0.0, 0.0, w, h)
+
+
+def circles(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]] = None) -> str:
+    """the circles a floor picture shows, as one short string: an answer about the picture holds for exactly these"""
+    counted, _other = floor_marks(groups, check)
+    return hashlib.sha1(repr(sorted((round(x), round(y), n) for x, y, n in counted)).encode()).hexdigest()[:12]
 
 
 def render_floor(page: Any, group: Optional[Dict[str, Any]] = None, *, width_px: int = 3200,
                  groups: Optional[Sequence[Dict[str, Any]]] = None, check: Optional[Dict[str, Any]] = None,
                  plan_only: bool = False) -> bytes:
-    """A PNG of the sheet (`plan_only`: cut to the plan itself, floor_box) with every tag counted so far circled: doors in
+    """A PNG of the sheet (`plan_only`: without the empty paper round what is drawn, floor_box) with every tag counted so far circled: doors in
     green, windows in blue. Nothing else is drawn. The person looks for a tag with no circle. `page` is a
     lib.plan_page.PlanPage."""
     from io import BytesIO
     from PIL import Image, ImageDraw
     groups = list(groups) if groups is not None else [group] if group is not None else []
-    clip = (floor_box(page.width, page.height, groups, check) if plan_only
+    clip = (floor_box(page) if plan_only
             else (0.0, 0.0, float(page.width), float(page.height)))
     dpi = max(24, int(72 * width_px / (clip[2] - clip[0])))
     img = page.render(clip, dpi)
@@ -1762,7 +1826,9 @@ def render_floor(page: Any, group: Optional[Dict[str, Any]] = None, *, width_px:
         ring(cx, cy, BLUE if what == "window" else (22, 163, 74))
     img = Image.alpha_composite(img.convert("RGBA"), over).convert("RGB")
     buf = BytesIO()
-    img.save(buf, "PNG", optimize=True)
+    if plan_only:                           # a whole sheet is a large picture: line work needs few colours
+        img = img.quantize(48, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+    img.save(buf, "PNG", optimize=not plan_only)
     return buf.getvalue()
 
 
@@ -1905,6 +1971,43 @@ def _aside_question(cid: str, members, singles, info) -> Dict[str, Any]:
         "finishes": f"One answer settles {n} place{'s' if n != 1 else ''}.",
         "building_blocked_by": info.get("building_blocked_by") or []},
         group_kind(members), [(m["_id"], sp["id"]) for m, sp in members])
+
+
+def fold_question(qs: Sequence[Dict[str, Any]], spot_of) -> Dict[str, Any]:
+    """Places that do NOT look alike as one question with every picture (plan_sheet_check.fold_to_fit), each picture named by
+    the tag it would be. "No" opens them one at a time."""
+    members = [dict(m, tag=q["tag"], label=f"{q['tag']}, {m.get('floor') or q.get('floor')}")
+               for q in qs for m in q.get("members") or [q]]
+    seen: Dict[str, int] = {}
+    for m in members:
+        seen[m["label"]] = seen.get(m["label"], 0) + 1
+    count: Dict[str, int] = {}
+    for m in members:
+        if seen[m["label"]] > 1:
+            count[m["label"]] = count.get(m["label"], 0) + 1
+            m["label"] = f"{m['label']}, place {count[m['label']]}"
+    members = [{k: m.get(k) for k in ("group_id", "spot_id", "seen", "floor", "sheet", "label")} for m in members]
+    singles = [s for q in qs for s in q.get("singles") or [q]]
+    pairs = [spot_of(m["group_id"], m["spot_id"]) for m in members]
+    tags = list(dict.fromkeys(str(q["tag"]) for q in qs))
+    floors = list(dict.fromkeys(str(m["floor"]) for m in members))
+    n = len(members)
+    nouns = {str(g.get("noun") or "item") for g, _s in pairs}
+    what = _plural(nouns.pop(), 2) if len(nouns) == 1 else "tags"
+    cid = cluster_id(pairs)
+    return _stamp({
+        "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": ", ".join(tags), "sheet": None, "floor": ", ".join(floors),
+        "question": f"Are all {n} of these {tags[0]} {what}?" if len(tags) == 1 else
+                    f"Is each of these {n} places the tag written under its picture?",
+        "where": f"{n} places: " + ", ".join(floors),
+        "help": ("Each picture is a different place, and they do not all look alike. Look at every one. The yellow box marks the "
+                 "printed tag. If any is not that tag, answer No and you will be shown them one at a time."),
+        "callout": "", "hidden": bool(qs[0].get("hidden")), "not_sure_opens_singles": True,
+        "buttons": {"yes": "Yes, all of them", "no": "No, let me look one by one", "not_sure": "Not sure: show me one at a time"},
+        "answer": NOT_SURE if all(sp.get("answer") == NOT_SURE for _g, sp in pairs) else None,
+        "members": members, "singles": singles, "finishes": f"One answer settles {n} places.",
+        "building_blocked_by": list(dict.fromkeys(b for q in qs for b in q.get("building_blocked_by") or []))},
+        group_kind(pairs), [(g["_id"], sp["id"]) for g, sp in pairs])
 
 
 def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Iterable[str]] = None,

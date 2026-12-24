@@ -28,7 +28,7 @@ import {
   newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
   isWallQuestion, mergeWalls, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
-  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedVerdict,
+  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
@@ -73,7 +73,7 @@ function AnswerWords({ text, color, size = 20 }) {
 
 // An answer button. Yes and No are built from this one part, so they cannot differ in size, weight or colour: nothing
 // on the screen leans toward Yes. A button that holds the question's saved answer is marked with a tick and a rim.
-function AnswerButton({ text, onPress, busy, disabled, selected, minHeight = 56, grow = 1, icon, small }) {
+function AnswerButton({ text, onPress, busy, disabled, selected, minHeight = 56, grow = 1, icon, small, name, fill }) {
   const { colors, isDark } = useTheme();
   const off = !!disabled && !busy;
   const bg = selected ? withAlpha(colors.primary, isDark ? 0.30 : 0.18) : colors.glass.backgroundHover;
@@ -83,9 +83,9 @@ function AnswerButton({ text, onPress, busy, disabled, selected, minHeight = 56,
       onPress={onPress}
       disabled={!!disabled || !!busy}
       accessibilityRole="button"
-      accessibilityLabel={selected ? `${text}. This is your saved answer.` : text}
+      accessibilityLabel={selected ? `${name || text}. This is your saved answer.` : name || text}
       accessibilityState={{ disabled: !!disabled || !!busy, busy: !!busy, selected: !!selected }}
-      style={({ pressed }) => [styles.ans, { minHeight, flexGrow: grow, backgroundColor: bg,
+      style={({ pressed }) => [styles.ans, fill ? styles.ansFill : null, { minHeight, flexGrow: fill ? 0 : grow, backgroundColor: bg,
         borderColor: selected ? colors.primary : colors.glass.border, borderWidth: selected ? 3 : 1.5 },
       pressed && !off ? { opacity: 0.8, transform: [{ scale: 0.98 }] } : null, off ? { opacity: 0.5 } : null]}
     >
@@ -206,6 +206,8 @@ export default function PlanQuestionsScreen() {
   const [savingKey, setSavingKey] = useState('');   // which button was pressed: only that one shows the wait
   const [follow, setFollow] = useState(null);       // after a No on a wall question: { id, hash, taps, to }
   const [slab, setSlab] = useState({ key: '', uri: '', state: 'idle', option: '' });   // a deck question: the drawing of one choice
+  const [markW, setMarkW] = useState(0);
+  const [markFor, setMarkFor] = useState('');       // the question whose marks are shown ("It is a tag" was tapped)
   const [note, setNote] = useState({ text: '', id: '' });   // an error: for one question, or '*' for the screen
   const [saved, setSaved] = useState(null);         // { text, n }: the line after an answer, gone in a moment
   const [helpOpen, setHelpOpen] = useState(false);
@@ -317,7 +319,7 @@ export default function PlanQuestionsScreen() {
   // the line after an answer goes by itself
   useEffect(() => {
     if (!saved) return undefined;
-    const t = setTimeout(() => setSaved(null), 2400);
+    const t = setTimeout(() => setSaved(null), saved && saved.long ? 9000 : 2400);
     return () => clearTimeout(t);
   }, [saved]);
 
@@ -381,13 +383,14 @@ export default function PlanQuestionsScreen() {
 
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
+    if (value === 'which_mark') { setMarkFor(q.id || `${q.group_id}/${q.spot_id}`); return; }   // nothing is saved yet
     // what this button SAYS, as the server wrote it for this question (wall and deck questions carry none)
     const mark = markOf(value);
     const verdict = q.verdicts ? q.verdicts[mark ? 'yes' : value] : undefined;
     if (q.tap && value === 'no') {
       // nothing is saved yet: the person taps the tag with no circle, and each place becomes its own question
       setNoteFor('');
-      setFollow({ id: q.group_id, floor: true, taps: [], to: -1 });
+      setFollow({ id: q.group_id, seen: q.members && q.members.length ? q.members[0].seen : q.seen, floor: true, taps: [], to: -1 });
       return;
     }
     if (isGroupQuestion(q) && verdict === 'open_one_by_one') {
@@ -487,7 +490,10 @@ export default function PlanQuestionsScreen() {
     setNoteFor('');
     if (f.floor) {
       try {
-        if (send && f.taps.length) await planToolsAPI.spotMissing(projectId, f.id, f.taps);
+        if (send && f.taps.length) {
+          const res = await planToolsAPI.spotMissing(projectId, f.id, f.taps, f.seen);
+          setSaved({ text: tappedWords(res), n: Date.now(), long: true });
+        }
         else if (answersMany(q)) await planToolsAPI.spotAnswerMany(projectId, q.members, q.verdicts.no, q.shown);
         else await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, q.verdicts.no, q.shown, q.seen);
         setFollow(null);
@@ -716,28 +722,38 @@ export default function PlanQuestionsScreen() {
   const pictureCard = phone ? picture : (
     <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{picture}</GlassCard>);
 
+  // "It is a tag" first; then one button for each mark of the schedule, each wide enough for a finger
+  const picks = !!q.marks && markFor === (q.id || `${q.group_id}/${q.spot_id}`);
+  const markCols = markColumns(q.marks, markW || (phone ? fitW : 520));
+  const markCell = Math.floor(((markW || (phone ? fitW : 520)) - 8 * (markCols - 1)) / markCols);
   const answerRow = (
     <View style={styles.answers}>
-      {q.marks ? (
-        <View style={styles.markRow}>
-          {q.marks.map((m) => (
-            <AnswerButton key={m} small text={`It is ${m}`} busy={saving && savingKey === markValue(m)}
-                          disabled={saving} onPress={() => answer(markValue(m))} />))}
+      {picks ? (
+        <View>
+          <Text style={[styles.label, styles.markAsk, text]} accessibilityRole="header">{WHICH_MARK}</Text>
+          <ScrollView style={{ maxHeight: Math.round(win.height * 0.4) }} contentContainerStyle={styles.markRow} nestedScrollEnabled
+                      onLayout={(e) => setMarkW(Math.floor(e.nativeEvent.layout.width))}>
+            {q.marks.map((m) => (
+              <View key={m} style={{ width: markCell }}>
+                <AnswerButton text={m} name={`It is ${m}`} fill busy={saving && savingKey === markValue(m)}
+                              disabled={saving} onPress={() => answer(markValue(m))} />
+              </View>))}
+          </ScrollView>
         </View>) : null}
-      <View style={styles.pairRow}>
-        {q.marks ? null : <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
-                      disabled={saving} onPress={() => answer('yes')} />}
+      {picks ? null : <View style={styles.pairRow}>
+        <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
+                      disabled={saving} onPress={() => answer(q.marks ? 'which_mark' : 'yes')} />
         <AnswerButton text={q.buttons.no} minHeight={phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
                       disabled={saving} onPress={() => answer('no')} />
-      </View>
-      <View style={styles.pairRow}>
+      </View>}
+      {picks ? <AnswerButton small text={NO_MARK_THERE} fill disabled={saving} onPress={() => setMarkFor('')} /> : <View style={styles.pairRow}>
         {phone ? (
           <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.5}
                         icon={(c) => <ArrowLeft size={18} color={c} strokeWidth={2.4} />} />
         ) : null}
         <AnswerButton small text={q.buttons.not_sure} selected={q.answer === 'not_sure'} busy={saving && savingKey === 'not_sure'}
                       disabled={saving} onPress={() => answer('not_sure')} grow={phone ? 1 : 1} />
-      </View>
+      </View>}
     </View>);
 
   // one tap: the other slab notes and their pictures
@@ -1001,10 +1017,10 @@ export default function PlanQuestionsScreen() {
             <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={[styles.phoneBody, { paddingBottom: dockH + 24 }]} showsVerticalScrollIndicator={false}>
               {following ? (
                 <View>
-                  <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
+                  <TapPicture zoom={follow.floor ? (phone ? 6 : 3) : 0} uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
                     maxHeight={Math.round(Math.max(win.height * 0.28, vp - 190 - 2 * PAD))} fitWidth={fitW}
                     label={follow.floor ? 'The floor. Tap each tag with no circle.' : 'The drawing. Tap on a wall the blue lines miss.'}
-                    onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
+                    onTap={(t, near) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t, near) } : f))} />
                   <View style={styles.afterPic}>{tapWordsBlock}</View>
                 </View>
               ) : (
@@ -1036,9 +1052,9 @@ export default function PlanQuestionsScreen() {
   if (following) {
     const tapPic = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-        <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
+        <TapPicture zoom={follow.floor ? (phone ? 6 : 3) : 0} uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
           label={follow.floor ? 'The floor. Tap each tag with no circle.' : 'The drawing. Tap on a wall the blue lines miss.'}
-          onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
+          onTap={(t, near) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t, near) } : f))} />
       </GlassCard>);
     const tapping = (<View>{tapWordsBlock}{tapButtons}{myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}</View>);
     return wrap(
@@ -1173,6 +1189,8 @@ const styles = StyleSheet.create({
   answers: { gap: spacing.sm },
   pairRow: { flexDirection: 'row', gap: spacing.sm },
   ans: { flexBasis: 0, borderRadius: 16, paddingHorizontal: 10, paddingVertical: 8, alignItems: 'center', justifyContent: 'center' },
+  ansFill: { flexBasis: 'auto', width: '100%' },
+  markAsk: { marginBottom: 8 },
   ansRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   btnWord: { fontWeight: '800', textAlign: 'center' },
   btnRest: { fontSize: 17, lineHeight: 22, fontWeight: '600', textAlign: 'center', flexShrink: 1 },

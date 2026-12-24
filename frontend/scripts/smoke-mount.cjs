@@ -1042,6 +1042,15 @@ function apiHandler(req, res) {
     body = { ...PLAN_TOOLS.spot_questions, questions: seen.aside.answered ? [] : [group],
       summary: { ...PLAN_TOOLS.spot_questions.summary, open: seen.aside.answered ? 0 : 1 } };
   }
+  // ONE PLACE WHOSE MARK THE APP COULD NOT READ, on a set whose schedules list 36 marks; then the whole floor, to tap on
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.marks) {
+    const marks = Array.from({ length: 36 }, (_, i) => (i < 20 ? `D${i + 1}` : `W${i - 19}`));
+    const one = { ...PLAN_TOOLS.spot_questions.questions[0], kind: 'spot', group_id: 'sc-m', spot_id: 'm1', question: 'Is this a door or window tag?',
+      marks, answer: null, buttons: { yes: 'It is a tag', no: 'Not a tag', not_sure: 'Not sure' }, verdicts: { yes: 'tag', no: 'not_a_tag', not_sure: 'not_sure' } };
+    const floor = { ...one, kind: 'complete', group_id: 'sc-f', spot_id: 'complete', question: 'Are all the door and window tags on this floor circled?', marks: undefined, tap: true,
+      buttons: { yes: 'Yes, all circled', no: 'No, one has no circle', not_sure: 'Not sure' }, verdicts: { yes: 'all_marked', no: 'some_missing', not_sure: 'not_sure' } };
+    body = { ...PLAN_TOOLS.spot_questions, questions: [seen.marks === 'floor' ? floor : one], not_counted: [], summary: { ...PLAN_TOOLS.spot_questions.summary, open: 1 } };
+  }
   else if (/\/spot-questions(\?|$)/.test(url) && seen.grp) {
     const mem = (n) => ({ group_id: `gm${n}`, spot_id: `sm${n}`, floor: `${n}nd floor`, sheet: `A-10${n}.00`, label: `${n}nd floor` });
     const group = { kind: 'spot_group', group_id: 'many-1', spot_id: 'many-1', tag: 'D36', sheet: null, floor: '2nd floor, 3rd floor',
@@ -1733,6 +1742,39 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1200);
           if (!(seen.aside.answered === 'not_a_tag' && seen.aside.shown === 'stub-aside' && seen.aside.members === 41)) errors.push(`set aside: Yes did not save "not a tag" on all 41 places (${JSON.stringify(seen.aside)})`);
           seen.aside = null;
+          // WHICH MARK IS IT? Every mark of a long list has a button a finger can hit, nothing is off the side, and there is a way back.
+          seen.marks = 'one';
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText(/It is a tag/).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await page.getByLabel('It is a tag', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(700);
+          const grid = await page.evaluate(() => ({ vw: window.innerWidth, vh: window.innerHeight, scrollW: document.documentElement.scrollWidth,
+            btns: [...document.querySelectorAll('[role="button"]')].filter((e) => /^It is [DW]\d+$/.test(e.getAttribute('aria-label') || '')).map((e) => { const r = e.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), l: r.left, r: r.right }; }) }));
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `which-mark-${theme}.png`), fullPage: false });
+          if (grid.btns.length !== 36) errors.push(`which mark: ${grid.btns.length} buttons, 36 expected`);
+          const thin = grid.btns.filter((r) => r.w < 60 || r.h < 44 || r.l < 0 || r.r > grid.vw);
+          if (thin.length) errors.push(`which mark: ${thin.length} buttons are too small for a finger or off the screen (${JSON.stringify(thin[0])})`);
+          if (grid.scrollW > grid.vw + 1) errors.push('which mark: the page scrolls sideways');
+          await page.getByText('Go back: it is not one of these', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(400);
+          if (!(await page.evaluate(() => (document.body.innerText || '').includes('Not a tag')))) errors.push('which mark: no way back to "Not a tag"');
+          // A TAG WITH NO CIRCLE: the whole floor, zoomed in to tap
+          seen.marks = 'floor';
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText(/one has no circle/).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(800);
+          await page.getByLabel(/^No, one has no circle/).first().click().catch(() => null);
+          await page.waitForTimeout(1500);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `floor-tap-${theme}.png`), fullPage: false });
+          const pic = page.getByLabel('The floor. Tap each tag with no circle.').first();
+          const wide = await pic.boundingBox().catch(() => null);
+          if (!wide || wide.width < 2 * grid.vw) errors.push('floor tap: the floor is not shown big enough to read its tags');
+          if (wide && Math.abs(wide.x + wide.width / 2 - grid.vw / 2) > 0.25 * grid.vw && grid.vw < 768) errors.push('floor tap: the picture does not open on the middle of the floor');
+          await page.mouse.click(Math.round(grid.vw < 768 ? grid.vw / 2 : wide ? wide.x + wide.width / 2 : 0), Math.round(wide ? wide.y + wide.height / 2 : 0));
+          await page.waitForTimeout(500);
+          if (!(await page.evaluate(() => /1 place marked/.test(document.body.innerText || '')))) errors.push('floor tap: a tap on the picture marked no place');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `floor-tapped-${theme}.png`), fullPage: false });
+          seen.marks = null;
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);

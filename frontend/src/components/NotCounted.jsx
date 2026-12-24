@@ -84,7 +84,7 @@ export default function NotCounted({ rows, loadPic, onSay, disabled, open, onTog
                 <Text style={[styles.why, r.counted ? styles.said : null, text]}>{notCountedReason(r)}</Text>
               </View>
               <PlanButton title={notCountedButton(r)} busy={busy === k} disabled={!!disabled || !!busy} onPress={() => say(r, k)}
-                style={[styles.btn, { borderColor: colors.text.secondary }, r.counted ? styles.btnUndo : phone ? null : styles.btnWide]} />
+                style={[styles.btn, { borderColor: colors.text.secondary }, r.counted || r.person ? styles.btnUndo : phone ? null : styles.btnWide]} />
               {failed.key === k ? <Text accessibilityRole="alert" style={[styles.small, { color: colors.status.error }]}>{failed.words}</Text> : null}
             </View>
           </View>);

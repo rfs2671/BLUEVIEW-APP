@@ -77,7 +77,7 @@ const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
 ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen, mark\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
-ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
+ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(8, 1) === 8 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
 // ── the deck-height questions (backend lib/plan_deck_height.py): one per floor, after the tag questions ──
 const deckQ = [{ kind: 'deck_height', id: 'a', group_id: 'deck', spot_id: 'a', options: [{ id: 'o1' }], answer: null }];
@@ -207,8 +207,29 @@ ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answ
 // a doubtful outline and the floor's "No, one has no circle"
 ok(M.markOf(M.markValue('D36')) === 'D36' && M.markOf('yes') === null, 'a mark button carries its mark');
 ok(M.answersMany({ kind: 'complete', members: [{}, {}] }) && !M.answersMany({ kind: 'complete' }) && M.answersMany({ kind: 'spot_group' }), 'a floor question of several lists is answered in one call');
-ok(/q\.marks\.map\(\(m\)/.test(scrOnce) && /text=\{`It is \$\{m\}`\}/.test(scrOnce), 'a doubtful outline offers each mark of the schedule');
-ok(/if \(q\.tap && value === 'no'\)/.test(scrOnce) && /spotMissing\(projectId, f\.id, f\.taps\)/.test(scrOnce), 'No on the floor question lets the person tap the tag with no circle');
+ok(/q\.marks\.map\(\(m\)/.test(scrOnce) && /name=\{`It is \$\{m\}`\}/.test(scrOnce), 'a doubtful outline offers each mark of the schedule');
+// "It is a tag" is one button; then the marks, never narrower than a finger, however many the schedule has
+const sixteen = Array.from({ length: 16 }, (_, i) => `W${i + 1}`);
+for (const w of [320, 366, 520, 900]) {
+  const c = M.markColumns(sixteen, w), cell = (w - 8 * (c - 1)) / c;
+  ok(cell >= M.MARK_MIN_W && c >= 3, `a mark button is wide enough on a ${w} wide row (${Math.round(cell)})`);
+}
+ok(M.markColumns(['EXT-D12A', 'D1'], 366) < M.markColumns(['D1', 'D2', 'D3', 'D4', 'D5'], 366), 'a long mark gets a wider button');
+ok(M.markColumns(['D1'], 366) === 1 && M.markColumns([], 0) === 1, 'one mark, or none');
+ok(/answer\(q\.marks \? 'which_mark' : 'yes'\)/.test(scrOnce) && /value === 'which_mark'\) \{ setMarkFor/.test(scrOnce) && /setMarkFor\(''\)/.test(scrOnce), 'the marks come after "It is a tag", save nothing by themselves, and there is a way back');
+// what a tap did is said, a tap that changed nothing too
+ok(/^Nothing was added\. 1 place you tapped is already counted/.test(M.tappedWords({ added: 0, reopened: 0, already: 1 })), 'a tap on a counted tag is not silent');
+ok(/asked again/.test(M.tappedWords({ added: 0, reopened: 1, already: 0 })) && /^Saved 1 place\. Next: which mark is it\?/.test(M.tappedWords({ reopened: 1 })), 'a tap where somebody said "not a tag" says it is asked again');
+ok(M.tappedWords({ added: 2 }) === 'Saved 2 places. Next: which mark is each one?', 'two new places');
+ok(/tappedWords\(res\)/.test(scrOnce), 'the screen says it');
+// a place a person said is not a tag is listed, with Undo
+const saidNo = { floor: '2nd floor', person: true, why: 'Maria answered "Not a tag".', counted: false };
+ok(M.notCountedButton(saidNo) === 'Undo' && M.notCountedVerdict(saidNo) === 'not_sure' && M.notCountedReason(saidNo) === saidNo.why && M.notCountedTitle([saidNo]) === 'Not counted, and why (1)', 'a mistaken "Not a tag" can be taken back');
+ok(!/every tag/.test(M.NOTHING_TO_ASK.body), 'nothing to ask never claims that everything was read');
+// a whole floor is marked on a bigger picture; two places as near as two tags stay two
+ok((scrOnce.match(/<TapPicture zoom=\{follow\.floor \?/g) || []).length === 2 && /onTap\(tapFraction\(px, py, box\.w, box\.h, ratio\), near\)/.test(read('src/components/TapPicture.jsx')), 'the floor picture opens zoomed in');
+ok(M.toggleTap([{ x: 0.5, y: 0.5 }], { x: 0.512, y: 0.5 }, 24 / 2196).length === 2, 'two tags side by side can both be marked when zoomed in');
+ok(/if \(q\.tap && value === 'no'\)/.test(scrOnce) && /spotMissing\(projectId, f\.id, f\.taps, f\.seen\)/.test(scrOnce), 'No on the floor question lets the person tap the tag with no circle');
 ok(/spot-questions\/missing/.test(read('src/utils/api.js')), 'the tapped places are sent');
 
 // places not counted without a question: named, with a picture and the button that reverses it

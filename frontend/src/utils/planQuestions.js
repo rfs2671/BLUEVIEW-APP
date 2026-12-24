@@ -233,7 +233,7 @@ export const WALL_ANSWER_NOTES = {
 };
 
 /** Zoom steps for the big picture: times the width of the screen. */
-export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4];
+export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8];
 export const zoomWidth = (viewWidth, zoom) => Math.round((Number(viewWidth) || 0) * (Number(zoom) || 1));
 export function nextZoom(zoom, dir) {
   const i = ZOOM_LEVELS.indexOf(zoom);
@@ -295,8 +295,8 @@ export function doneWords(data) {
 
 export const NOTHING_TO_ASK = {
   title: 'Nothing to ask right now.',
-  body: 'The app read every tag it needed to. If new drawings are read later and something is unclear, '
-    + 'the question will show up here.',
+  body: 'The takeoff shows what was counted, and says what could not be. If new drawings are read later and something is '
+    + 'unclear, the question will show up here.',
 };
 
 /** What a button does to the count, in one plain sentence under the buttons. */
@@ -331,6 +331,30 @@ export const TAG_TAP_TITLE = 'Tap each tag with no circle';
 export const TAG_TAP_HELP = 'Tap the picture on every door or window tag that has no circle. You are then asked which mark '
   + 'each one is. Make sure to tap the tag itself.';
 
+/** What came of the places a person tapped (server: `added`, `reopened`, `already`). A tap that changed nothing says so and
+ * why, so nobody taps the same place again and wonders. */
+export function tappedWords(res) {
+  const r = res || {};
+  const n = (Number(r.added) || 0) + (Number(r.reopened) || 0);
+  const same = Number(r.already) || 0;
+  const back = Number(r.reopened) || 0;
+  const it = (k) => (k === 1 ? 'place' : 'places');
+  const kept = same ? `${same} ${it(same)} you tapped ${same === 1 ? 'is' : 'are'} already counted or already waiting for an answer.` : '';
+  if (!n) return kept ? `Nothing was added. ${kept}` : 'Nothing was added.';
+  return [`Saved ${n} ${it(n)}. Next: which mark is ${n === 1 ? 'it' : 'each one'}?`,
+    back ? `${back} of them had been answered before and ${back === 1 ? 'is' : 'are'} asked again.` : '', kept].filter(Boolean).join(' ');
+}
+
+/** The mark buttons: how many to a row, so every one is wide enough for a finger and for its own word. */
+export const MARK_MIN_W = 84;
+export function markColumns(marks, width, gap = 8) {
+  const longest = Math.max(1, ...(marks || []).map((m) => String(m).length));
+  const need = Math.max(MARK_MIN_W, 28 + 13 * longest);
+  return Math.max(1, Math.min((marks || []).length || 1, Math.floor(((Number(width) || 0) + gap) / (need + gap))));
+}
+export const WHICH_MARK = 'Which mark is written in it?';
+export const NO_MARK_THERE = 'Go back: it is not one of these';
+
 /** "It is a tag": one button for each mark of the schedule. The value carries the mark. */
 export const markValue = (mark) => `mark:${mark}`;
 export const markOf = (value) => (String(value).startsWith('mark:') ? String(value).slice(5) : null);
@@ -340,11 +364,11 @@ export const TAP_HELP = 'Tap the picture on each wall the blue lines miss. This 
   + 'It does not change any count; it only tells us where the app missed a wall.';
 
 // PLACES THE APP DID NOT COUNT WITHOUT ASKING (server `not_counted`): each is named with its reason and its picture, and one
-// button counts it. Undo leaves the place as if nobody had said anything ("not sure"): it is not a person's "this is no door".
+// button counts it. A place a PERSON said is not a tag is listed too, with who and when. Undo leaves the place as if nobody had said anything ("not sure"): it is not a person's "this is no door".
 const nounOf = (r) => (r.noun === 'door' || r.noun === 'window' ? r.noun : 'door or window');
 export function notCountedTitle(rows) {
   const all = rows || [];
-  const out = all.filter((r) => !r.counted).length;
+  const out = all.filter((r) => !r.counted).length;   // left out by the app, or by a person who said "Not a tag"
   const back = all.length - out;
   if (!back) return `Not counted, and why (${out})`;
   return out ? `Not counted, and why (${out}). Counted by a person (${back})` : `Counted by a person (${back})`;
@@ -352,8 +376,8 @@ export function notCountedTitle(rows) {
 export const notCountedHead = (r) => [r.floor, r.mark].filter(Boolean).join(', ');
 export const notCountedSheet = (r) => (r.sheet ? `Sheet ${r.sheet}` : '');
 export const notCountedReason = (r) => (r.counted ? `Counted. A person said this is a real ${nounOf(r)}.` : String(r.why || ''));
-export const notCountedButton = (r) => (r.counted ? 'Undo' : `Count it: this is a real ${nounOf(r)}`);
-export const notCountedVerdict = (r) => (r.counted ? 'not_sure' : 'tag');
+export const notCountedButton = (r) => (r.counted || r.person ? 'Undo' : `Count it: this is a real ${nounOf(r)}`);
+export const notCountedVerdict = (r) => (r.counted || r.person ? 'not_sure' : 'tag');
 
 /** Where a picture of `ratio` (width / height) sits inside a box of boxW x boxH when it is shown whole (resizeMode contain). */
 export function pictureRect(boxW, boxH, ratio) {

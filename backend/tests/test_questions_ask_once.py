@@ -363,7 +363,8 @@ class TheRoutes(unittest.TestCase):
         self.assertEqual([s["answer"] for s in kept["spots"]], ["yes"] * 4)
         self.assertEqual(kept["completeness"]["answer"], "no")
         # the other floors are still asked
-        self.assertTrue([q for q in out["questions"] if q["sheet"] == "A-104.00" and q["tag"] == "G2"])
+        left = next(g["_id"] for g in gs if g["tag"] == "G2" and g["sheet_number"] == "A-104.00")
+        self.assertTrue([q for q in out["questions"] if any(m["group_id"] == left for m in q.get("members") or [q])])
 
 
 # ── the floor picture is plainly visible on a phone ──────────────────────────

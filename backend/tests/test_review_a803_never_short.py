@@ -74,10 +74,10 @@ def _short_is_said(out, truth):
             assert mine and all(r["payload"].get("open") or r["payload"].get("open_any") for r in mine), (mark, len(mine), n)
 
 
-def _item(places=(), reads=(("D3", 100, 100),), unlearned=("DOOR SCHEDULE",), covered=(), excused=()):
+def _item(places=(), reads=(("D3", 100, 100),), unlearned=("DOOR SCHEDULE",), excused=()):
     return sc.health_item("A-100", "filed", "FLOOR PLAN", [dict(x=x, y=y, families=["DOOR SCHEDULE"], words=[], plain=False) for x, y in places],
                           [dict(x=x, y=y, mark=m, noun="door") for m, x, y in reads], {"D3": "DOOR SCHEDULE"}, list(unlearned), {},
-                          [], covered=[dict(x=x, y=y, mark=m, family="DOOR SCHEDULE") for m, x, y in covered], excused=list(excused))
+                          [], excused=list(excused))
 
 
 def test_an_unlearned_shape_keeps_the_marks_open_until_a_person_says_every_one_has_a_circle():
@@ -101,13 +101,13 @@ def test_a_check_made_from_another_reading_hides_nothing():
 
 
 def test_a_persons_no_and_a_floor_yes_after_the_sheet_is_read_again():
-    item = _item(covered=[("D3", 300, 100)], reads=[("D3", 100, 100), ("D3", 300, 100)])
+    item = _item(places=[(300, 100)])
     doc = sc.build("p", item, PAGE, None, now=NOW)
     place = next(p for p in doc["places"] if p["x"] == 300)
     place.update(answer=psq.NO, answered_at="t")
     doc["completeness"] = {"answer": psq.YES, "answered_at": "t", "tags": _sig(doc)}
     assert sc.floor_answer(doc) == psq.YES
-    again = _item(reads=[("D3", 900, 900)])                       # read again: one tag fewer, the other not covered
+    again = _item(reads=[("D3", 900, 900)])                       # read again: another tag, the doubted place gone
     d2 = sc.build("p", again, PAGE, doc, now=NOW)
     assert [p["answer"] for p in d2["places"] if p["x"] == 300] == [psq.NO]
     assert sc.floor_answer(d2) is None and sc.floor_questions([d2], [])[0]["answer"] is None

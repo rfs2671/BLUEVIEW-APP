@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE))
 import test_a_person_confirms_what_the_drawing_read_cannot_settle as T  # noqa: E402
 import test_review_1139b_tag_outlines as O  # noqa: E402
 import server  # noqa: E402
+import spot_post  # noqa: E402
 from lib import plan_openings as op  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_spot_questions as psq  # noqa: E402
@@ -149,10 +150,11 @@ def test_a_tapped_place_becomes_a_doubtful_place_once():
     async def pdf(*a, **k):
         return "x"
 
-    body = server.SpotMissing(group_id=cid, taps=[{"x": 0.5, "y": 0.5}, {"x": 0.501, "y": 0.5}])
+    body = server.SpotMissing(group_id=cid, taps=[{"x": 0.5, "y": 0.5}, {"x": 0.501, "y": 0.5}],
+                              seen=spot_post.circled(w.db, cid, "complete", ""))
     with patch("lib.plan_page.open_page", lambda *a, **k: Pg()), patch.object(server, "_spot_pdf", pdf):
         out = w.run(lambda: server.tap_missing_tags(T.PID, body, current_user=T.MARIA))
-    assert out == {"added": 1} and [p["tapped"] for p in w.doc()["places"]] == [True]
+    assert out == {"added": 1, "reopened": 0, "already": 1} and [p["tapped"] for p in w.doc()["places"]] == [True]
     assert _outline_q(w)["marks"] and w.lines() and all(ln.minimum for ln in w.lines())
 
 
