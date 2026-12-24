@@ -716,7 +716,7 @@ export default function ProjectPlanToolsScreen() {
   const refused = parts.some((p) => p.loadState === 'forbidden');
   useCover(who, projectId, 'plan-tools', refused ? false : !settled ? null : {
     title: projectName, page: 'Takeoff & Model',
-    cards: [{ h: hero.title }, { h: 'Quantities', lines: [cardQ.badge, ...(cardQ.lines || [])] }, { h: '3D building', lines: [cardM.badge] },
+    cards: [{ h: hero.title }, { h: 'Quantities', lines: cardQ.lines && cardQ.lines.length ? cardQ.lines : [cardQ.badge] }, { h: '3D building', lines: [cardM.badge] },
       { h: 'Problems to check', lines: [cardP.badge] }],
   });
 

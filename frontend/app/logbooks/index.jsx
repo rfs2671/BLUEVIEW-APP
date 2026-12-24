@@ -41,6 +41,7 @@ import { useAuth, isCompanyAdmin } from '../../src/context/AuthContext';
 import { useTheme } from '../../src/context/ThemeContext';
 import { projectsAPI, logbooksAPI, cpProfileAPI, checkinsAPI, logbookTypesAPI, logbookActivationAPI } from '../../src/utils/api';
 import { readCachedProjectList, cacheProjectList } from '../../src/utils/projectCache';
+import { useCover } from '../../src/hooks/useCover';
 // THE SITE MANAGER / PM READS HERE AND ADDS PHOTOGRAPHS; HE FILES NOTHING.
 import {
   readsLogbooksOnly, canOpenLogBooksTile, pmLogbookProjects, pmMayOpen,

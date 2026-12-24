@@ -765,7 +765,8 @@ export function runOutcome(body, error) {
 export function readingHero({ load, reading, mayRun, online, starting, now, known }) {
   const offlineWhy = 'Connect to the internet first.';
   // `known` false = the real answer has not come yet: no read button may show before it does.
-  if (load === 'loading' || known === false) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
+  // A refusal IS the answer, and leaves nothing to know.
+  if (load === 'loading' || (known === false && !['forbidden', 'unavailable', 'offline', 'failed'].includes(load))) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
   if (load !== 'ok') {
     const words = {
       offline: ['You are offline', 'Connect to the internet to see this job.'],

@@ -190,6 +190,16 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(/one <b>line<\/b>/.test(open('/logbooks', base).text) && !/innerHTML/.test(js), 'put in as text');
     const { coverOf } = loadEsm('src/hooks/useCover.js', { stubs: { react: { useEffect() {}, useRef() {} }, '../utils/lastKnown': { lastKey() {}, keepLast() {}, dropLast() {} } } });
     ok(coverOf({ title: 'x'.repeat(999), cards: Array.from({ length: 50 }, () => ({ h: 'a', lines: ['', null, 'b'] })) }).cards.length === 8, 'a cover is small');
+    const long = coverOf({ cards: [{ h: 'a', lines: ['word '.repeat(200)] }] }).cards[0].lines[0];
+    ok(long.length <= 400 && /word\.\.\.$/.test(long), 'a long line is cut between two words, and shows it');
+    const users = ['app/index.jsx', 'app/projects/index.jsx', 'app/logbooks/index.jsx', 'app/project/[id].jsx', 'app/projects/[id]/files.jsx', 'app/projects/[id]/plan-tools.jsx'];
+    ok(users.every((f) => /useCover\(/.test(code(f)) && /import \{ useCover[^}]*\} from '[./]+src\/hooks\/useCover'/.test(code(f))), 'each of these screens keeps one, and has the means to');
+  });
+
+  await section('a refusal is said, not waited for', async () => {
+    const M = loadEsm('src/utils/planTools.js');
+    ok(M.readingHero({ load: 'forbidden', known: false }).title === 'Your account cannot open this', 'refused: the page does not say it is still checking');
+    ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.readingHero({ load: 'ok', known: false }).kind === 'checking', 'no answer yet: still no read button');
   });
 
   await section('a tap draws what it changed, and not the whole page', async () => {

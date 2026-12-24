@@ -13,12 +13,16 @@ import { lastKey, keepLast, dropLast } from '../utils/lastKnown';
  * It is one person's, like everything lastKnown keeps, and goes with their session.
  */
 const WAIT_MS = 1500;               // after the page has settled: keeping it is never in the way of showing it
-const cut = (s, n) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n);
+// Too long is cut between two words, and shows that it was.
+const cut = (s, n) => {
+  const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  return t.length <= n ? t : `${t.slice(0, n - 3).replace(/\s+\S*$/, '')}...`;
+};
 
 export const coverOf = (c) => ({
   title: cut(c.title, 120),
   page: cut(c.page, 60),
-  cards: (c.cards || []).slice(0, 8).map((k) => ({ h: cut(k.h, 120), lines: (k.lines || []).map((l) => cut(l, 160)).filter(Boolean).slice(0, 4) })).filter((k) => k.h || k.lines.length),
+  cards: (c.cards || []).slice(0, 8).map((k) => ({ h: cut(k.h, 120), lines: (k.lines || []).map((l) => cut(l, 400)).filter(Boolean).slice(0, 12) })).filter((k) => k.h || k.lines.length),
 });
 
 /** A list of jobs: each one's name, and its address when that is something else. */
