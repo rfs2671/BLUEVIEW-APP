@@ -1,12 +1,13 @@
 import React from 'react';
-import { Modal, View, Text, Pressable, StyleSheet, Platform, useWindowDimensions } from 'react-native';
+import { Modal, View, Text, ScrollView, Pressable, StyleSheet, Platform, useWindowDimensions } from 'react-native';
 import { AlertTriangle } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { spacing, borderRadius, typography } from '../styles/theme';
 import { semantic, withAlpha } from '../styles/semanticColors';
 
 /**
- * Themed confirm dialog for destructive actions.
+ * Themed confirm dialog for destructive actions. It never grows past the screen: the words scroll, the two buttons
+ * stay below them, and a long word breaks.
  *
  * Props:
  *   visible          — bool, whether the dialog is showing
@@ -32,7 +33,8 @@ export default function ConfirmDialog({
 }) {
   const { colors, isDark } = useTheme();
   // On a phone the two buttons stack (the main one on top), so neither label is squeezed or sticks out of the card.
-  const stacked = useWindowDimensions().width < STACK_BELOW;
+  const { width, height } = useWindowDimensions();
+  const stacked = width < STACK_BELOW;
 
   return (
     <Modal
@@ -42,7 +44,8 @@ export default function ConfirmDialog({
       onRequestClose={onCancel}
     >
       <View style={styles.backdrop}>
-        <View style={[styles.card, { backgroundColor: isDark ? '#0f172a' : '#ffffff', borderColor: isDark ? '#1e293b' : '#e2e8f0' }]}>
+        <View style={[styles.card, { maxHeight: height - 2 * EDGE, backgroundColor: isDark ? '#0f172a' : '#ffffff', borderColor: isDark ? '#1e293b' : '#e2e8f0' }]}>
+          <ScrollView style={styles.words}>
           <View style={styles.header}>
             <View style={[styles.iconWrap, { backgroundColor: destructive ? semantic.criticalBg : withAlpha(colors.primary, 0.15) }]}>
               <AlertTriangle size={22} strokeWidth={2} color={destructive ? semantic.critical : colors.primary} />
@@ -64,6 +67,7 @@ export default function ConfirmDialog({
               ))}
             </View>
           )}
+          </ScrollView>
 
           <View style={[styles.actions, stacked && styles.actionsStacked]}>
             <Pressable
@@ -97,6 +101,9 @@ export default function ConfirmDialog({
 
 // Narrower than this (in points), the dialog's two buttons stack.
 const STACK_BELOW = 520;
+const EDGE = spacing.lg;
+// A word longer than its line breaks instead of running out of the box (a phone does this by itself).
+const breaks = Platform.select({ web: { overflowWrap: 'anywhere', wordBreak: 'break-word' }, default: {} });
 
 const styles = StyleSheet.create({
   backdrop: {
@@ -104,7 +111,7 @@ const styles = StyleSheet.create({
     backgroundColor: withAlpha('#020617', 0.65),
     alignItems: 'center',
     justifyContent: 'center',
-    padding: spacing.lg,
+    padding: EDGE,
   },
   card: {
     width: '100%',
@@ -116,6 +123,10 @@ const styles = StyleSheet.create({
       web: { boxShadow: '0 20px 40px rgba(0,0,0,0.45)' },
       default: { elevation: 12, shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 16, shadowOffset: { width: 0, height: 8 } },
     }),
+  },
+  words: {
+    flexGrow: 0,
+    flexShrink: 1,
   },
   header: {
     flexDirection: 'row',
@@ -131,10 +142,13 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '700',
     flex: 1,
+    minWidth: 0,
+    ...breaks,
   },
   message: {
     fontSize: 14,
     lineHeight: 20,
+    ...breaks,
     marginBottom: spacing.md,
   },
   details: {
@@ -154,6 +168,8 @@ const styles = StyleSheet.create({
   },
   detailText: {
     flex: 1,
+    minWidth: 0,
+    ...breaks,
     fontSize: 13,
     lineHeight: 19,
   },
@@ -163,6 +179,7 @@ const styles = StyleSheet.create({
     alignItems: 'stretch',
     gap: spacing.sm,
     marginTop: spacing.sm,
+    flexShrink: 0,
   },
   actionsStacked: {
     flexDirection: 'column-reverse',
@@ -197,6 +214,8 @@ const styles = StyleSheet.create({
   btnConfirm: {},
   btnConfirmText: {
     textAlign: 'center',
+    maxWidth: '100%',
+    ...breaks,
     color: '#ffffff',
     fontSize: 14,
     fontWeight: '700',

@@ -13,7 +13,8 @@ import { bannerFor } from '../utils/planQuestions';
 
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
 // It reads the server's list by itself and says nothing when there is nothing to ask, or when it cannot read it.
-export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
+// It reads it again when `again` changes, and keeps what it shows until the answer comes.
+export default function PlanQuestionsBanner({ projectId, allowed, again, onShown }) {
   const router = useRouter();
   const { colors } = useTheme();
   const [data, setData] = useState({ spot: null, deck: null });
@@ -24,7 +25,7 @@ export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
     planToolsAPI.spotQuestions(projectId).then(put('spot')).catch(() => {});
     planToolsAPI.deckQuestions(projectId).then(put('deck')).catch(() => {});
     return () => { live = false; };
-  }, [projectId, allowed]);
+  }, [projectId, allowed, again]);
   const box = bannerFor(data.spot, data.deck);
   // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
   const shown = !!(box && box.primary);

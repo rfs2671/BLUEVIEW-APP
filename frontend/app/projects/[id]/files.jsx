@@ -58,12 +58,15 @@ import { GlassSkeleton } from '../../../src/components/GlassSkeleton';
 import OfflineNotice from '../../../src/components/OfflineNotice';
 import { useToast } from '../../../src/components/Toast';
 import { useAuth, isCompanyAdmin } from '../../../src/context/AuthContext';
-import { dropboxAPI, projectsAPI } from '../../../src/utils/api';
+import { dropboxAPI, projectsAPI, planToolsAPI } from '../../../src/utils/api';
+import { canUsePlanTools } from '../../../src/utils/planTools';
+import { filesById, anyReading } from '../../../src/utils/drawingFiles';
+import { DrawingFileState } from '../../../src/components/DrawingFiles';
 import { settleFetch } from '../../../src/utils/offlineState';
 import { mayCacheList } from '../../../src/utils/dropboxSyncState';
 import {
   UNFILED, folderLabel, groupByFolder, collidingNames, isColliding,
-  treeHeadline, COLLISION_NOTE,
+  treeHeadline, COLLISION_NOTE, LISTED_TWICE_NOTE, GONE_FROM_DROPBOX_NOTE,
 } from '../../../src/utils/dropboxTree';
 import {
   listCachedDocs, cachedDocName, freeDiskBytes, cacheDocFile, sweepDocCache,
@@ -299,6 +302,26 @@ export default function ProjectFilesScreen() {
    */
   const isAdmin = isCompanyAdmin(user);
   const linkedFolder = project?.dropbox_folder_path || null;
+
+  // WHAT EACH DRAWING SAYS ABOUT ITSELF: reading, read, or why not. Admin and PM
+  // only (the server's gate); asked again every 10 seconds while one is being read.
+  const [drawings, setDrawings] = useState(null);
+  const [drawingsAsk, setDrawingsAsk] = useState(0);
+  const seesDrawings = canUsePlanTools(user);
+  useEffect(() => {
+    if (!seesDrawings || !projectId) return undefined;
+    let live = true;
+    planToolsAPI.drawingFiles(projectId).then((d) => { if (live) setDrawings(d); })
+      // no answer: what is shown stays, and it is asked again
+      .catch(() => { if (live) setDrawings((d) => ({ ...d, unanswered: true })); });
+    return () => { live = false; };
+  }, [projectId, seesDrawings, files, drawingsAsk]);
+  useEffect(() => {
+    if (!anyReading(drawings) && !(drawings && drawings.unanswered)) return undefined;
+    const t = setTimeout(() => setDrawingsAsk((n) => n + 1), 10000);
+    return () => clearTimeout(t);
+  }, [drawings]);
+  const drawingOf = filesById(drawings);
 
   const scopeKey = `plans:${projectId}`;
 
@@ -700,14 +723,19 @@ export default function ProjectFilesScreen() {
       } else {
         toast.info(tUp('uploadingTitle'), tUp('uploadingMany').replace('{n}', String(files.length)));
       }
+      // A file that is stored but cannot be read is not "uploaded successfully".
+      const unreadable = [];
       const res = await uploadEach(files, async (file) => {
-        await dropboxAPI.uploadFile(projectId, await formDataFor(file));
+        const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file);
+        if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
       });
       if (files.length === 1) {
         if (res.failed.length) {
           const error = res.failed[0].error;
           console.error('Upload failed:', error);
           toast.error('Upload Error', errorDetail(error, 'Could not upload file'));
+        } else if (unreadable.length) {
+          toast.error(unreadable[0].label, `${unreadable[0].name}: ${unreadable[0].next_step}`);
         } else {
           toast.success('Uploaded', `${files[0].name || 'file.pdf'} uploaded successfully`);
         }
@@ -715,6 +743,7 @@ export default function ProjectFilesScreen() {
         res.failed.forEach((f) => console.error('Upload failed:', f.item?.name, f.error));
         const sum = batchSummary(tUp, res, (f) => f?.name);
         toast[sum.kind](sum.title, sum.body);
+        unreadable.forEach((u) => toast.error(u.label, `${u.name}: ${u.next_step}`));
       }
       if (res.ok.length) fetchFiles(); // refresh the file list
     } catch (error) {
@@ -1271,23 +1300,29 @@ export default function ProjectFilesScreen() {
                               </>
                             )}
                           </View>
-                          {/* THE TREE MUST NOT CLAIM THESE ARE TWO FILES.
-                              The sync writes R2 under
-                              {'{'}company{'}'}/{'{'}project{'}'}/{'{'}filename{'}'} from a
-                              RECURSIVE listing, so the folder is not in the
-                              key: two rows in two folders sharing a filename
-                              are one object, and both open whichever copied
-                              last. A flat list hid it; a tree renders them side
-                              by side, which is a stronger claim than the data
-                              supports. The key is the backend's to fix. */}
+                          {/* Saved before each file had its own stored copy. */}
                           {isColliding(file, collisions) && (
                             <Text style={s.collisionNote}>{COLLISION_NOTE}</Text>
+                          )}
+                          {file.listed_twice && (
+                            <Text style={s.collisionNote}>{LISTED_TWICE_NOTE}</Text>
+                          )}
+                          {file.gone_from_dropbox && (
+                            <Text style={s.collisionNote}>{GONE_FROM_DROPBOX_NOTE}</Text>
                           )}
                           {/* WHY THIS PDF HAS NO PLAN INDEX. A whole-project
                               re-issue whose pages mostly carry no sheet number
                               is not sent to the drawing model: its sheets are
                               already indexed from the discipline sets. Said
                               here so a missing index reads as a decision. */}
+                          {/* The company's daily drawing-page limit: the file
+                              is saved and is read after midnight. */}
+                          {file.index_status?.state === 'waiting_daily_limit' && (
+                            <Text style={s.indexSkippedNote}>
+                              <Text style={s.indexSkippedLabel}>Saved — reading waits. </Text>
+                              {file.index_status.reason}
+                            </Text>
+                          )}
                           {file.index_status?.state === 'skipped_combined_set' && (
                             <Text style={s.indexSkippedNote} numberOfLines={3}>
                               <Text style={s.indexSkippedLabel}>Combined set — skipped. </Text>
@@ -1325,6 +1360,8 @@ export default function ProjectFilesScreen() {
                             )}
                           </View>
                         </View>
+                        {/* "Read, 42 pages", or why it could not be: the whole width of the card. */}
+                        <DrawingFileState file={drawingOf.get(String(file.id || file._id))} />
                       </SoftBox>
                     );
                   })}

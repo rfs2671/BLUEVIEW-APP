@@ -2014,6 +2014,15 @@ class GlyphBook(NamedTuple):
     reading: Optional[frozenset] = None
 
 
+#: set-health kind: a drawing was read after the counts were made
+READ_AFTER_COUNTS = "read_after_counts"
+
+
+def _read_since(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [r for r in records or [] if r.get("record_type") == "set_health"
+            and r.get("kind") == READ_AFTER_COUNTS]
+
+
 def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
     """Every family the census covers, and whether its rows are all in hand."""
     rows, seen = [], set()
@@ -2043,6 +2052,8 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
     refused = [r for r in rows if _is_refusal(r)]
     refusals_complete = (len(ref_c) == 1 and sum(
         1 for r in rows if glyph_in_census(r, ref_c[0])) == ref_c[0].get("count"))
+    # counts made before a drawing was read do not add up to a building
+    refusals_complete = refusals_complete and not _read_since(records)
 
     families: Dict[str, GlyphFamily] = {}
     for name, cs in fam_c.items():
@@ -2351,7 +2362,8 @@ def glyph_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
     per: Dict[Optional[str], GlyphBook] = {}
     for t in tracks:
         b = glyph_book([r for r in rows if _row_track(r) == t]
-                       + [c for c in censuses if c.get("track") in (t, None)])
+                       + [c for c in censuses if c.get("track") in (t, None)]
+                       + _read_since(records))
         per[t] = b._replace(invariant={k: w for (tt, k), w in inv.items() if tt == t})
     # EACH MECHANICAL SHEET'S ROWS FROM ONE TRACK: the filed where it has any
     on: Dict[str, set] = {}
@@ -3373,7 +3385,8 @@ def opening_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
     per: Dict[Optional[str], GlyphBook] = {}
     for t in tracks:
         mine = [r for r in rows if _row_track(r) == t]
-        b = glyph_book(mine + [c for c in censuses if c.get("track") in (t, None)])
+        b = glyph_book(mine + [c for c in censuses if c.get("track") in (t, None)]
+                       + _read_since(records))
         qs = {}
         for r in mine:
             q = _question_of(r)

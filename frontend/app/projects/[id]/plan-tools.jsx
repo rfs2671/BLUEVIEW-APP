@@ -23,6 +23,8 @@ import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
+import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
+import { failedLine, missingLine, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -34,7 +36,7 @@ import { LONGEST_WORD, typedName, wordColumn } from '../../../src/styles/wordWid
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  runOutcome, runHeading, updateButton, runConfirm, jobLabel, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -58,11 +60,12 @@ function usePart(load, online) {
   const loadRef = useRef(load);
   loadRef.current = load;
   const seq = useRef(0);
-  const run = useCallback(async () => {
+  // `quiet`: one of the looks every few seconds, which leaves on the page what is there until its answer comes.
+  const run = useCallback(async (quiet) => {
     const n = (seq.current += 1);
     // A refresh of a REAL answer already showing keeps showing it (no flicker every poll). An "ok" with nothing in it
     // is not an answer: it goes back to loading.
-    setPart(startPart);
+    if (quiet !== true) setPart(startPart);
     try {
       const data = await loadRef.current();
       // NOT_YET (the account is not known yet) is still loading, never "loaded with nothing".
@@ -82,6 +85,19 @@ function usePart(load, online) {
     was.current = online;
   }, [online, run]);
   return [part, run];
+}
+
+// Looks again every 10 seconds while something goes on, and does not stop when one look gets no answer: as far as anyone
+// knows it still goes on.
+function useFollow(part, goingOn, look) {
+  const [was, setWas] = useState(false);
+  useEffect(() => { if (part.data != null) setWas(goingOn); }, [part.data, goingOn]);
+  const on = goingOn || (was && ['failed', 'offline'].includes(part.loadState));
+  useEffect(() => {
+    if (!on) return undefined;
+    const t = setInterval(look, 10000);
+    return () => clearInterval(t);
+  }, [on, look]);
 }
 
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
@@ -157,7 +173,7 @@ function Rule({ colors, style }) {
 function Hero({ hero, onAction, colors, isDesktop }) {
   const pct = hero.fraction == null ? null : Math.round(hero.fraction * 100);
   const bad = hero.kind === 'failed' || hero.kind === 'problem';
-  const busy = hero.kind === 'checking' || hero.kind === 'reading';
+  const busy = hero.kind === 'checking' || hero.kind === 'reading' || hero.kind === 'waiting';
   const button = hero.button;
   const off = !!(button && button.disabled);
   return (
@@ -489,6 +505,24 @@ function ModelPanel({ track, isDesktop, active, onRetry }) {
   );
 }
 
+// The job's drawing files, each with what it says about itself.
+function FileList({ files: all, colors }) {
+  const files = all.filter((f) => !f.own_report);
+  if (!files.length) return null;
+  return (
+    <GlassCard style={styles.cardGap} contentStyle={styles.hero} hoverEffect={false}>
+      <Text style={[styles.panelTitle, { color: colors.text.primary }]}>Your drawing files</Text>
+      {files.map((f, i) => (
+        <View key={f.file_id} style={styles.gap2}>
+          {i > 0 ? <Rule colors={colors} /> : null}
+          <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{f.name}</Text>
+          <DrawingFileState file={f} />
+        </View>
+      ))}
+    </GlassCard>
+  );
+}
+
 export default function ProjectPlanToolsScreen() {
   const router = useRouter();
   const { id: projectId } = useLocalSearchParams();
@@ -501,7 +535,7 @@ export default function ProjectPlanToolsScreen() {
   const text = { color: colors.text.primary };
 
   // ── the parts: each loads and shows by itself ────────────────────────────
-  const [projectRes] = usePart(
+  const [projectRes, reloadProject] = usePart(
     useCallback(async () => (allowed ? projectsAPI.getById(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   const [modelPart, reloadModel] = usePart(
     useCallback(async () => (allowed ? normalizeModel(await planToolsAPI.model(projectId)) : NOT_YET),
@@ -514,23 +548,39 @@ export default function ProjectPlanToolsScreen() {
       [projectId, allowed]), isOnline);
   const [summaryPart, reloadSummary] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline);
+  const [filesPart, reloadFiles] = usePart(
+    useCallback(async () => (allowed ? planToolsAPI.drawingFiles(projectId) : NOT_YET), [projectId, allowed]), isOnline);
+  // Every part of the page: after an outage the warnings must come back with the numbers.
+  const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); setLooks((n) => n + 1); };
+  const [looks, setLooks] = useState(0);      // the two parts that load by themselves load again when this changes
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
   const projectName = projectRes.data && projectRes.data.name ? String(projectRes.data.name) : '';
 
+  // Every place a reading is started or confirmed names the job.
+  const job = jobLabel(projectRes.data);
+  const jobWhy = projectRes.loadState === 'loading' ? 'Getting the name of this job.'
+    : 'The name of this job did not load. Leave this screen and open it again.';
+  const confirmBox = runConfirm(job);
+
   // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
   const running = !!(readingPart.data && readingPart.data.running);
-  useEffect(() => {
-    if (!running) return undefined;
-    const t = setInterval(() => { reloadReading(); }, 10000);
-    return () => clearInterval(t);
-  }, [running, reloadReading]);
+  const waiting = !!(readingPart.data && readingPart.data.queue && readingPart.data.queue.state === 'queued');
+  // So is a start whose answer never came: the reading may have begun.
+  const [runMessage, setRunMessage] = useState('');
+  const [answerLost, setAnswerLost] = useState(false);
+  useFollow(readingPart, running || waiting || answerLost, useCallback(() => { reloadReading(true); }, [reloadReading]));
   const wasRunning = useRef(running);
+  const answered = readingPart.data != null;     // no answer just now: the reading has not ended
   useEffect(() => {
-    if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); }
+    if (!answered) return;
+    if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); }
     wasRunning.current = running;
-  }, [running, reloadModel, reloadClash, reloadSummary]);
+  }, [answered, running, reloadModel, reloadClash, reloadSummary, reloadFiles]);
+  // A file still being read is looked at again every 10 seconds.
+  useFollow(filesPart, anyReading(filesPart.data),
+            useCallback(() => { reloadFiles(true); reloadReading(true); }, [reloadFiles, reloadReading]));
 
   // ── which drawings: the latest unless somebody switches; one set at a time ─
   const model = modelPart.data;
@@ -606,27 +656,35 @@ export default function ProjectPlanToolsScreen() {
   // The questions box (one dark button) is the next step while it is there; the Excel button is the dark one when it is not.
   const [askingQuestions, setAskingQuestions] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [runMessage, setRunMessage] = useState('');
   const startReading = async () => {
     setConfirmRun(false);
     setStarting(true);
     setRunMessage('');
+    setAnswerLost(false);
     let outcome;
     try {
-      outcome = runOutcome(await planToolsAPI.runPlanReading(projectId), null);
+      outcome = runOutcome(await planToolsAPI.runPlanReading(projectId), null, job);
     } catch (e) {
-      outcome = runOutcome(null, e);
+      outcome = runOutcome(null, e, job);
     }
     setStarting(false);
-    if (outcome.started) toast?.success?.('Reading the drawings', outcome.text);
-    else { toast?.error?.('Reading the drawings', outcome.text); setRunMessage(outcome.text); }
+    const heading = runHeading(outcome, job);
+    if (outcome.started) toast?.success?.(heading, outcome.text);
+    else { toast?.error?.(heading, outcome.text); setRunMessage(`${heading}. ${outcome.text}`); setAnswerLost(!!outcome.lost); }
     reloadReading();
   };
+  // The line about a start goes when it is no longer true: a reading runs or waits, or the drawings are sorted.
+  const sorting = reading.known ? reading.busyReindex : null;      // null: not known just now
+  const wasSorting = useRef(sorting);
+  useEffect(() => {
+    if (runMessage && (running || waiting || (wasSorting.current && sorting === false))) { setRunMessage(''); setAnswerLost(false); }
+    if (sorting !== null) wasSorting.current = sorting;
+  }, [runMessage, running, waiting, sorting]);
   // No read button before the job's real reading state is known (readingPart.data is null until the answer comes).
   const hero = readingHero({ load: readingPart.loadState, reading, mayRun, online: isOnline, starting,
-                             known: readingPart.data != null });
+                             known: readingPart.data != null, job, jobWhy });
   const onHeroAction = (action) => {
-    if (action === 'retry') { reloadReading(); reloadModel(); reloadClash(); return; }
+    if (action === 'retry') { reloadAll(); return; }
     setConfirmRun(true);
   };
 
@@ -681,6 +739,16 @@ export default function ProjectPlanToolsScreen() {
   const downloadsReady = cardQ.canOpen && isOnline;
   const downloadsWhy = downloadsWhyWords({ online: isOnline, load: readingPart.loadState, running: reading.running });
   const readyLine = hero.kind === 'ready' ? hero.title : null;
+  // Said while the numbers are on the screen: files that are not in them, and a set that changed since.
+  const someFailed = failedLine(filesPart.data);
+  const missing = missingLine(filesPart.data);
+  // not while one is running or in line: there is nothing to press
+  const changed = running || reading.queued ? '' : changedSentence(filesPart.data);
+  // The files did not answer while numbers are on the page, the last reading's or older ones: whether the drawings
+  // changed is not known, and nothing here says all is well.
+  const unchecked = reading.hasData && filesPart.data == null && ['failed', 'offline'].includes(filesPart.loadState);
+  const update = updateButton(hero);
+  const drawingFiles = (filesPart.data && filesPart.data.files) || [];
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
 
@@ -729,8 +797,10 @@ export default function ProjectPlanToolsScreen() {
                       : <Text style={[styles.jobName, text]}>This job</Text>}
                   <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
                 </View>
-                {readyLine ? <StatusPill tone={readTone}>{readyLine}</StatusPill> : null}
+                {readyLine ? <StatusPill tone={someFailed || missing || changed || unchecked ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
               </View>
+              {someFailed ? <Text style={[styles.body2, text]}>{someFailed}</Text> : null}
+              {missing ? <StatusPill tone="warn">{missing}</StatusPill> : null}
             </GlassCard>
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
@@ -740,14 +810,25 @@ export default function ProjectPlanToolsScreen() {
             ) : null}
 
             {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
-            {hero.kind === 'reading' ? <ReadingProgress status={readingPart.data} />
+            {hero.kind === 'reading' ? <ReadingProgress status={readingPart.data} job={job} />
               : hero.kind !== 'ready' ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
             {readingPart.loadState === 'ok' && officeText(reading.technical)
               ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
 
+            {/* a file added, replaced or deleted after the reading */}
+            <DrawingsChanged sentence={changed}
+              buttonLabel={mayRun ? 'Update from drawings' : ''}
+              onPress={() => setConfirmRun(true)} busy={starting}
+              disabled={update.disabled}
+              why={!mayRun ? 'Ask a company admin to update from drawings.' : update.why} />
+            <DrawingsChanged sentence={unchecked && isOnline ? 'The app could not check if the drawings changed.' : ''}
+              buttonLabel="Check again" onPress={reloadAll} />
+            {/* each drawing file: reading, read, or why it could not be; first when one needs looking at */}
+            {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
+
             {/* a few questions a person can answer by looking at the drawing */}
-            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} /> : null}
+            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} again={looks} onShown={setAskingQuestions} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>
@@ -842,7 +923,7 @@ export default function ProjectPlanToolsScreen() {
             </View>
 
             {/* places where the drawings contradict themselves, each with its picture */}
-            {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} /> : null}
+            {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}
 
             {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
             {hero.kind === 'ready' && hero.again ? (
@@ -861,13 +942,9 @@ export default function ProjectPlanToolsScreen() {
         </ScrollView>
       </SafeAreaView>
       <ConfirmDialog
-        visible={confirmRun}
+        visible={confirmRun && !!confirmBox}
         destructive={false}
-        title={RUN_CONFIRM.title}
-        message={RUN_CONFIRM.message}
-        details={RUN_CONFIRM.details}
-        confirmLabel={RUN_CONFIRM.confirmLabel}
-        cancelLabel={RUN_CONFIRM.cancelLabel}
+        {...(confirmBox || {})}
         onConfirm={startReading}
         onCancel={() => setConfirmRun(false)}
       />

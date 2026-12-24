@@ -12,7 +12,7 @@ import { runningView, keepForward } from '../utils/readingProgress';
 // forward, how long is left as a RANGE ("About 20 to 30 minutes left", worked out from earlier readings by the
 // server), a plain line when a step is taking longer than usual, the steps as a short list, and that the person
 // can leave. Every word is 16 points or more. It draws what readingProgress.runningView says and nothing else.
-export default function ReadingProgress({ status }) {
+export default function ReadingProgress({ status, job }) {
   const { colors } = useTheme();
   const view = runningView(status);
   const kept = useRef(null);
@@ -24,7 +24,7 @@ export default function ReadingProgress({ status }) {
       <View style={styles.top}>
         <IconTile size={56}>{(c) => <ActivityIndicator color={c} />}</IconTile>
         <View style={styles.grow} accessibilityLiveRegion="polite">
-          <Text style={[styles.title, { color: colors.text.primary }]}>Reading your drawings</Text>
+          <Text style={[styles.title, { color: colors.text.primary }]}>{job ? `Reading the drawings for ${job}` : 'Reading your drawings'}</Text>
           <Text style={[styles.step, { color: colors.text.primary }]}>{view.step.title}</Text>
           {view.step.detail ? <Text style={[styles.body, { color: colors.text.secondary }]}>{view.step.detail}</Text> : null}
         </View>

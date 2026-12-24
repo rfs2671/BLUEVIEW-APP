@@ -178,6 +178,14 @@ def classify_sheet(page: Dict[str, Any]) -> Dict[str, Any]:
             "typical": bool(_TYPICAL.search(title)), "why": "; ".join(why)}
 
 
+def pairing_discipline(info: Dict[str, Any]) -> Optional[str]:
+    """What pair_generic takes a classified sheet as: "A", "M", "?" (a plan
+    whose discipline cannot be read), or None (not taken)."""
+    if not info["plan"] or info["discipline"] not in ("A", "M", None):
+        return None
+    return info["discipline"] or "?"
+
+
 def plan_label(page: Dict[str, Any], taken: Dict[str, int]) -> str:
     """The sheet's own number when it is the only plan printing it, else the
     number with its page ("A-300.00 (p10)"), else the file and page."""
@@ -223,10 +231,9 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
     name when they cannot be told apart."""
     pages = list(pages)
     infos = [(p, classify_sheet(p)) for p in pages]
-    arch = [(p, i) for p, i in infos if i["plan"] and i["discipline"] == "A"]
-    mech = [(p, i) for p, i in infos if i["plan"] and i["discipline"] == "M"]
-    unknown = [(p, i) for p, i in infos if i["plan"] and i["discipline"] not in ("A", "M")
-               and i["discipline"] is None]
+    arch = [(p, i) for p, i in infos if pairing_discipline(i) == "A"]
+    mech = [(p, i) for p, i in infos if pairing_discipline(i) == "M"]
+    unknown = [(p, i) for p, i in infos if pairing_discipline(i) == "?"]
     taken: Dict[str, int] = {}
     for p, _i in arch:
         n = str(p.get("sheet_number") or "").strip()
