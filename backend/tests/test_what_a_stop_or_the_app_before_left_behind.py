@@ -126,6 +126,28 @@ class PagesPastTheEndOfADrawing(unittest.TestCase):
         play(body)
 
 
+class SyncBeforeTheFirstReading(unittest.TestCase):
+
+    def test_only_the_unread_page_is_tried_again(self):
+        """The page left behind made the whole drawing look like a new version."""
+        h = F.Harness()
+        h.dropbox = {"/Job/MH.pdf": F.pdf(2)}
+        with patch.object(server, "QWEN_API_KEY", "k"):
+            h.sync()
+            f, mine = h.rows()[0], C.hashlib.md5(F.pdf(2)).hexdigest()
+            for page, content, read in ((1, mine, True), (2, mine, False), (3, C.md5("longer"), True)):
+                h.db["document_page_index"].docs.append({
+                    "_id": H.ObjectId(), "project_id": h.pid, "file_id": str(f["_id"]), "page_number": page,
+                    "file_hash": content, "index_version": 3, "page_complete": read, "indexed_at": C.THEN})
+            h.db[server.PLAN_INDEX_JOBS].docs[0]["status"] = "done"
+            with h.patched():
+                asyncio.run(server._sync_project_to_r2(h.pid, F.CO, "/Job", retry_failed=True))
+                new = asyncio.run(server._reads_a_new_version(h.rows()[0], str(f["_id"]), mine))
+        self.assertEqual(h.db[server.PLAN_INDEX_JOBS].docs[0]["status"], "queued")
+        self.assertEqual(sorted(p["page_number"] for p in h.db["document_page_index"].docs), [1, 2])
+        self.assertFalse(new)
+
+
 async def stops(*a, **k):
     raise asyncio.CancelledError()
 
@@ -236,6 +258,186 @@ class TheSameBytesAreNoChange(unittest.TestCase):
 
     def queued(self, h):
         return h.db[server.PLAN_INDEX_JOBS].docs[0]["status"]
+
+
+class ASheetReadAfterAReadingOfTheAppBefore(unittest.TestCase):
+    """That app kept no list of the pages a reading had. A sheet Sync reads later
+    is not in its numbers, whatever the sheet carries, and that is said."""
+
+    def box_after(self, change, unread=(2,)):
+        got = {}
+
+        async def body(job):
+            for c in C.READ:
+                job.add(c)
+            fid = job.add("PL")
+            pages = [r for r in job.db["document_page_index"].docs if r["file_id"] == fid]
+            late = [r for r in pages if r["page_number"] in unread]
+            for r in late:
+                r.update(page_complete=False, index_state="failed")
+            await job.settles()
+            await job.reads()
+            job.db[server.PLAN_READ_FILES].docs.clear()
+            self.assertEqual(await job.box(), "")
+            change(job, fid, late)
+            await job.settles()
+            self.assertEqual(await job.accepts(), [32])
+            got.update(box=await job.box(), download=await server._drawings_changed_sentence(job.pid) or "")
+        sheets = {"PL": [("P-102.00", "THIRD FLOOR PLUMBING PLAN"), ("S-102.00", "THIRD FLOOR FRAMING PLAN")]}
+        with patch.dict(C.SHEETS, sheets):
+            C.play(body)
+        return got
+
+    @staticmethod
+    def read(job, fid, late):
+        for r in late:
+            r.update(page_complete=True, index_state="ok", indexed_at=datetime.now(timezone.utc))
+
+    def test_one_page_and_a_whole_file(self):
+        for unread in ((1,), (2,), (1, 2)):
+            with self.subTest(unread):
+                got = self.box_after(self.read, unread)
+                self.assertRegex(got["box"], r"^PL \d\.pdf was read after these numbers were made\.$")
+                self.assertIn(got["box"], got["download"])
+
+    def test_tried_again_and_still_unread(self):
+        def tried(job, fid, late):
+            for r in late:
+                r.update(indexed_at=datetime.now(timezone.utc))
+        self.assertEqual(self.box_after(tried)["box"], "")
+
+    def test_a_file_set_aside(self):
+        def aside(job, fid, late):
+            self.read(job, fid, late)
+            job.file(fid)["drawing_track"] = "ignored"
+        self.assertEqual(self.box_after(aside)["box"], "")
+
+
+class ThePdfOfAnotherDrawing(unittest.TestCase):
+    """The app before this one kept every file of one name under one key: the
+    pages of the first are right and its stored PDF is the other drawing."""
+
+    def left(self, *, first, second, name="plan.pdf"):
+        """What that app stored for two folders' files, added at different times."""
+        h = F.Harness()
+        h.dropbox = {f"/Job/arch/{name}": first, f"/Job/plumb/{name}": second}
+        with patch.object(server, "QWEN_API_KEY", "k"):
+            h.sync()
+        then = datetime.now(timezone.utc) - timedelta(days=9)
+        key = f"{F.CO}/{h.pid}/{name}"
+        h.store.objects = {key: second}
+        for f, data in zip(h.rows(), (first, second)):
+            f.pop("content_changed_at")
+            f.update(created_at=then, updated_at=then, r2_key=key)
+            h.db["document_page_index"].docs.append({
+                "_id": H.ObjectId(), "project_id": h.pid, "file_id": str(f["_id"]), "page_number": 1,
+                "file_hash": C.hashlib.md5(data).hexdigest(), "index_version": 3, "page_complete": True,
+                "indexed_at": then + timedelta(minutes=5)})
+        self.status(h, "done")
+        return h
+
+    def status(self, h, status):
+        for j in h.db[server.PLAN_INDEX_JOBS].docs:
+            j["status"] = status
+
+    def again(self, h):
+        """The nightly sync; how many files it copied."""
+        copied = []
+        put = h.store.put_object
+        with patch.object(server, "QWEN_API_KEY", "k"), patch.object(
+                h.store, "put_object", lambda **k: (copied.append(k["Key"]), put(**k))):
+            h.sync()
+        return len(copied)
+
+    def test_each_gets_its_own_again_once(self):
+        a, b = F.pdf(1), F.pdf(2)
+        h = self.left(first=a, second=b)
+        then = h.rows()[0]["created_at"]
+        self.assertEqual(self.again(h), 2)
+        self.assertEqual([h.bytes_of(f) for f in h.rows()], [a, b])
+        # numbers made before this were made from the other drawing: they are said to be old
+        arrived = [server.drawing_files.arrived(f) for f in h.rows()]
+        self.assertGreater(arrived[0], then)
+        self.assertEqual(arrived[1], then)
+        self.assertEqual({j["status"] for j in h.db[server.PLAN_INDEX_JOBS].docs}, {"queued"})
+        self.assertTrue(all(j["resume"] for j in h.db[server.PLAN_INDEX_JOBS].docs), "pages already read are kept")
+        self.status(h, "done")
+        self.assertEqual(self.again(h), 0)
+
+    def test_a_reading_made_before_the_night(self):
+        """It had no list of what it opened wrongly: the file whose PDF was
+        another's is named, and one whose PDF was right all along is not."""
+        a, b = F.pdf(1), F.pdf(2)
+        for first, said in ((a, "plan.pdf was read after these numbers were made."), (b, None)):
+            h = self.left(first=first, second=b)
+
+            async def reads():
+                await server._record_reading_files(
+                    h.pid, await server._drawing_identities(h.pid), {str(f["_id"]): 1 for f in h.rows()},
+                    sheets=[], counted=[])
+
+            async def indexed():
+                for f in h.rows():
+                    await server._record_read(h.pid, f, str(f["_id"]), C.hashlib.md5(h.bytes_of(f)).hexdigest())
+                return await server._drawings_changed(h.pid)
+            with h.patched():
+                asyncio.run(reads())
+            self.again(h)
+            with h.patched():
+                got = asyncio.run(indexed())
+            with self.subTest(said):
+                self.assertEqual((got or {}).get("sentence"), said)
+
+    def test_the_second_download_failed(self):
+        """The first has moved to a key of its own: the other is still in doubt."""
+        a, b = F.pdf(1), F.pdf(2)
+        h = self.left(first=b, second=a)
+        h.store.objects = {k: b for k in h.store.objects}       # the first was stored last
+        real = h._dropbox
+
+        async def no_second(company, method, url, **kw):
+            if url.endswith("download") and "/plumb/" in kw["headers"]["Dropbox-API-Arg"]:
+                return F._Resp(500)
+            return await real(company, method, url, **kw)
+        with patch.object(h, "_dropbox", no_second):
+            self.again(h)
+        self.again(h)
+        self.assertEqual([h.bytes_of(f) for f in h.rows()], [b, a])
+
+    def test_a_drawing_replaced_and_never_queued(self):
+        h = self.left(first=F.pdf(1), second=F.pdf(2))
+        gone = h.rows()[1]
+        h.db.project_files.docs.remove(gone)
+        h.dropbox.popitem()
+        f = h.rows()[0]
+        f.update(updated_at=datetime.now(timezone.utc), cache_version=2)
+        h.store.objects = {f["r2_key"]: F.pdf(1)}
+        h.db["document_page_index"].docs[0]["file_hash"] = C.md5("the version before")
+        self.assertEqual(self.again(h), 1)
+        self.assertEqual({j["status"] for j in h.db[server.PLAN_INDEX_JOBS].docs
+                          if j["_id"] == str(f["_id"])}, {"queued"})
+        self.status(h, "done")
+        self.assertEqual(self.again(h), 0)
+
+    def test_what_is_not_in_doubt_is_not_copied(self):
+        def alone(h):
+            h.db.project_files.docs.pop()
+            h.dropbox.popitem()
+
+        def failed(h):          # the Sync button tries those
+            self.status(h, "failed")
+
+        def reading(h):
+            self.status(h, "running")
+
+        def aside(h):
+            for f in h.rows():
+                f["drawing_track"] = "ignored"
+        for state in (alone, failed, reading, aside):
+            with self.subTest(state.__name__):
+                h = self.left(first=F.pdf(1), second=F.pdf(2))
+                state(h)
+                self.assertEqual(self.again(h), 0)
 
 
 if __name__ == "__main__":

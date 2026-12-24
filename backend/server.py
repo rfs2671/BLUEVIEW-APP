@@ -29639,6 +29639,26 @@ async def _stored_content(rec: dict) -> Optional[str]:
         return None
 
 
+async def _may_be_another_pdf(rec: dict) -> bool:
+    """A file the app before this one stored, whose stored copy may not be the one
+    its pages were read from: that app kept every file of one name under one key,
+    and could stop between storing a new version and queueing it. Copied again
+    once, under a key of its own; pages that are right are not read again. One
+    whose reading failed waits for the Sync button."""
+    if (rec.get("r2_key") != f"{rec.get('company_id')}/{rec.get('project_id')}/{rec.get('name')}"
+            or str(rec.get("drawing_track") or "") == IGNORED_TRACK):
+        return False
+    job = await db[PLAN_INDEX_JOBS].find_one({"_id": str(rec["_id"])}, {"status": 1})
+    if job and job.get("status") != "done":
+        return False
+    if await db.project_files.count_documents(
+            {"project_id": rec["project_id"], "name": rec["name"], "_id": {"$ne": rec["_id"]}}):
+        return True
+    written = [drawing_files.moment(p.get("indexed_at")) for p in await _rows_in_use(str(rec["_id"]))]
+    at = drawing_files.arrived(rec)
+    return bool(at and written and all(written)) and at > max(written)
+
+
 @_one_sync_at_a_time
 async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str,
                               *, retry_failed: bool = False):
@@ -29688,6 +29708,8 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
         failures = []
 
         run_id = await _sync_run_open(project_id, company_id, len(entries))
+        if retry_failed:        # else the pages left there make the drawing look like a new version
+            await _drop_pages_past_the_end(project_id)
 
         for entry in entries:
             dropbox_path = entry["path_lower"]
@@ -29703,12 +29725,14 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                             and existing.get("dropbox_content_hash") == content_hash)
                 # Unchanged bytes are still copied again when the copy never
                 # stored, or when the Sync button asks and the reading failed or
-                # left pages unread. A file set aside is not tried again.
+                # left pages unread, or when the copy may be of another file. A
+                # file set aside is not tried again.
                 if same and (existing.get("r2_key") or not _r2_client) and not (
                         retry_failed
                         and str(existing.get("drawing_track") or "") != IGNORED_TRACK
                         and (await _index_job_failed(existing["_id"])
-                                          or await _has_unfinished_pages(existing["_id"]))):
+                                          or await _has_unfinished_pages(existing["_id"]))) and not (
+                        existing.get("r2_key") and await _may_be_another_pdf(existing)):
                     # Unchanged — just update last_synced_at
                     await db.project_files.update_one(
                         {"_id": existing["_id"]},
@@ -29781,8 +29805,12 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     file_record["to_index"] = {"at": datetime.now(timezone.utc),
                                                "source": "dropbox_sync", "resume": same}
                 if same and not existing.get("content_changed_at"):
-                    # the same bytes copied again: they came when they came
-                    file_record["content_changed_at"] = drawing_files.arrived(existing)
+                    # the same bytes copied again: they came when they came,
+                    # unless the copy until now was of other bytes
+                    held = await _stored_content(existing) if existing.get("r2_key") else None
+                    file_record["content_changed_at"] = (
+                        now if held and held != hashlib.md5(file_bytes).hexdigest()
+                        else drawing_files.arrived(existing))
                 if not same:
                     file_record["content_changed_at"] = now
                     # the reading in use was made from the copy being replaced
@@ -73563,13 +73591,18 @@ async def _start_next_reading(project_id: str, file_record: dict, file_id: str,
 
 
 async def _record_read(project_id: str, file_record: dict, file_id: str, file_hash: str) -> None:
-    """The content whose reading is in use, and since when. Never raises."""
+    """The content whose reading is in use, and since when: its last page or its
+    PDF, not this look, which may have read nothing. Never raises."""
     if file_record.get("read_hash") == file_hash:
         return
     try:
+        since = [drawing_files.moment(p.get("indexed_at")) for p in await _rows_in_use(file_id)]
+        since = max((at for at in since if at), default=None)
+        if since:
+            since = {"read_at": max(since, drawing_files.arrived(file_record) or since)}
         await db.project_files.update_one(
             {"_id": to_query_id(file_id), "project_id": project_id},
-            {"$set": _read_fields(file_record, file_hash),
+            {"$set": {**_read_fields(file_record, file_hash), **(since or {})},
              "$unset": {"next_hash": "", "next_pages": ""}})
     except Exception as e:
         logger.warning("read content of file %s not recorded: %r", file_id, e)
@@ -92545,6 +92578,23 @@ async def _old_reading(pid: str) -> Optional[dict]:
     return old
 
 
+async def _files_read_since(pid: str, files: List[dict], read_at) -> List[str]:
+    """Names of the files that were there at a reading of the app before this one
+    and have a page read after it. That app kept no list of the pages a reading
+    had, so each is judged by when it was written."""
+    since = drawing_files.moment(read_at)
+    if since is None:
+        return []
+    late = {str(p.get("file_id")) for p in await db.document_page_index.find(
+        {"project_id": pid},
+        {"file_id": 1, "indexed_at": 1, "page_complete": 1, "kept_reading": 1}).to_list(50000)
+        if not drawing_files.unread(p) and (drawing_files.moment(p.get("indexed_at")) or since) > since}
+    # (one that came since is judged by its bytes: a copy of a drawing changes nothing)
+    return [str(f.get("name") or "A file") for f in files
+            if str(f["_id"]) in late and str(f.get("drawing_track") or "") != IGNORED_TRACK
+            and (drawing_files.arrived(f) or since) <= since]
+
+
 async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Optional[dict]:
     """{sentence, on} when a drawing file was added, replaced or deleted after
     the last finished reading, or was read after it, or when the app cannot
@@ -92580,6 +92630,10 @@ async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Opti
     # the same bytes a second time are no change, unless they cost the counts
     if await _read_after_counts(pid):
         return {"sentence": drawing_files.changed_sentence(None), "on": None}
+    if read_from is None and read_at:
+        later = await _files_read_since(pid, files, read_at)
+        if later:
+            return {"sentence": drawing_files.read_later_sentence(later), "on": None}
     return {"sentence": drawing_files.CANNOT_TELL, "on": None} if changed is None else None
 
 

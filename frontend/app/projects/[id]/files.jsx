@@ -312,12 +312,12 @@ export default function ProjectFilesScreen() {
     if (!seesDrawings || !projectId) return undefined;
     let live = true;
     planToolsAPI.drawingFiles(projectId).then((d) => { if (live) setDrawings(d); })
-      // no answer: what is shown stays, and a file being read is asked about again
-      .catch(() => { if (live) setDrawings((d) => (d ? { ...d } : d)); });
+      // no answer: what is shown stays, and it is asked again
+      .catch(() => { if (live) setDrawings((d) => ({ ...d, unanswered: true })); });
     return () => { live = false; };
   }, [projectId, seesDrawings, files, drawingsAsk]);
   useEffect(() => {
-    if (!anyReading(drawings)) return undefined;
+    if (!anyReading(drawings) && !(drawings && drawings.unanswered)) return undefined;
     const t = setTimeout(() => setDrawingsAsk((n) => n + 1), 10000);
     return () => clearTimeout(t);
   }, [drawings]);
