@@ -2113,6 +2113,13 @@ export const planToolsAPI = {
     });
     return response.data;
   },
+  // A floor's plan drawing, printed under the 3D floor: a small picture. The address changes when the drawing does, so the browser keeps it.
+  // The first time it has to be made. The server then answers 202 before the time here is up: it is still coming (`coming`), not failed.
+  floorPicture: async (url) => {
+    const response = await apiClient.get(url, { responseType: 'blob', timeout: 60000 });
+    if (response.status === 202) throw Object.assign(new Error('the picture is still being made'), { coming: true });
+    return response.data;
+  },
   clash: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
     return response.data;

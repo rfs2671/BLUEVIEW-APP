@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
+  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, useWindowDimensions,
 } from 'react-native';
 import Text from '../../../src/components/PlanText';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -19,6 +19,7 @@ import {
 } from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
+import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -29,6 +30,7 @@ import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
+import { LONGEST_WORD, typedName, wordColumn } from '../../../src/styles/wordWidth';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
@@ -45,7 +47,7 @@ import {
 // The words and the rules are in src/utils/planTools.js: every reason the server
 // gives is turned into a plain sentence there, and the server's own text stays
 // behind a "More detail" tap. Each card fills in on its own: nothing waits for the
-// 3D library or the model file, which load only when the 3D card is opened.
+// 3D library (fetched quietly once the page has settled) or the model file, which loads only when the 3D card is opened.
 // Every word is 16 points or more, every tap 48 or more, in light and in dark.
 
 const PAGE = 30;
@@ -166,7 +168,7 @@ function Hero({ hero, onAction, colors, isDesktop }) {
             : bad ? <AlertTriangle size={28} color={c} />
               : <FileSpreadsheet size={28} color={c} />)}
         </IconTile>
-        <View style={styles.grow} accessibilityLiveRegion="polite">
+        <View style={styles.words} accessibilityLiveRegion="polite">
           <Text style={[styles.heroTitle, { color: colors.text.primary }]}>{hero.title}</Text>
           {hero.body ? <Text style={[styles.heroBody, { color: colors.text.secondary }]}>{hero.body}</Text> : null}
         </View>
@@ -210,7 +212,7 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
     <>
       <View style={styles.tileHead}>
         <IconTile tone={card.tone === 'warn' || card.tone === 'stop' ? 'warn' : undefined}>{icon}</IconTile>
-        <View style={styles.grow}>
+        <View style={styles.words}>
           <Text style={[styles.tileTitle, { color: colors.text.primary }]}>{title}</Text>
           <Text style={[styles.tileMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
         </View>
@@ -251,9 +253,9 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
 }
 
 // An opened result: one wide surface under the tiles, with its own title and a Close button.
-function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
+function OpenPanel({ title, icon, onClose, right, children, colors, wide, picture }) {
   return (
-    <GlassCard style={styles.panelGap} contentStyle={styles.panel} hoverEffect={false}>
+    <GlassCard style={styles.panelGap} contentStyle={[styles.panel, picture && !wide ? styles.panelPicture : null]} hoverEffect={false}>
       <View style={styles.panelHead}>
         {icon}
         <Text style={[styles.panelTitle, styles.grow, { color: colors.text.primary }]}>{title}</Text>
@@ -441,8 +443,29 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   );
 }
 
-function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
-  const [failed, setFailed] = useState(false);
+// Nobody waits for the 3D: once the page has settled and there IS a building to open, what its first picture needs comes down
+// quietly (the 3D library, the model, the first floor's drawing), so the tap finds it here. Not on a phone told to save data.
+function useWarmBuilding(track) {
+  const url = track ? track.url : null;
+  useEffect(() => {
+    if (!url) return undefined;
+    const t = setTimeout(() => { warmBuilding({ url, plans: track.floorPlans }); }, 400);
+    return () => { clearTimeout(t); dropStage(); };
+  }, [url]);
+}
+
+const calmScreen = () => {
+  try { return !!window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_e) { return false; }
+};
+
+// Making a window narrower or wider lays the whole page out afresh (the side menu comes or goes): what was open is open again.
+let lastOpen = null;
+
+// On a wide window: big, and never past the lower edge of a short one (the top bar and the panel's own heading take 172 above it).
+const pictureHeight = (winH) => Math.max(260, Math.min(winH - 330, 780), Math.min(440, winH - 188));
+
+function ModelPanel({ track, isDesktop, active, onRetry }) {
+  const { height: winH } = useWindowDimensions();
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
   return (
@@ -450,15 +473,18 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
       <ModelViewer
         url={track.url}
         fileName={`levelog_${track.track}_3d.glb`}
-        height={isDesktop ? 600 : 320}
+        height={pictureHeight(winH)}
         refused={track.refused}
         levels={track.levels}
         notDrawn={track.notDrawn}
         scaleNote={track.scaleNote}
         typical={track.typical}
-        onFail={() => setFailed(true)}
+        doorMarks={track.doorMarks}
+        floorPlans={track.floorPlans}
+        fileBytes={track.bytes}
+        onRetry={onRetry}
+        active={active}
       />
-      {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
     </View>
   );
 }
@@ -526,17 +552,44 @@ export default function ProjectPlanToolsScreen() {
   const cardM = modelCard({ load: modelPart.loadState, model, finished });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet, finished });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
+  useWarmBuilding(cardM.canOpen ? track : null);
   // The date a result was made is said once: the header says when the drawings were read, so a result made the same
   // day does not repeat it.
   const readOn = reading && reading.updatedAt ? shortDate(reading.updatedAt) : null;
   const dateNote = (card) => (card.note && readOn && card.note === `Updated ${readOn}` ? '' : card.note);
 
   // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
-  const [picked, setPicked] = useState(undefined);       // undefined = nobody chose yet
+  // (The new page is made while the old one is still there: `lastOpen` is only ever the old one's then, and is let go when a page is left.)
+  const [picked, setPicked] = useState(() => (lastOpen && lastOpen.job === projectId ? lastOpen.card : undefined));       // undefined = nobody chose yet
+  useEffect(() => {
+    const mine = { job: projectId, card: picked };
+    lastOpen = mine;
+    return () => { if (lastOpen === mine) lastOpen = null; };
+  }, [projectId, picked]);
   const openCard = picked !== undefined ? picked : (cardP.canOpen && cardP.count > 0 ? 'problems' : null);
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
-  const toggle = (name) => setPicked(openCard === name ? null : name);
+  // A tap on the 3D card brings the building to the top of the screen: under a long list it would open out of sight.
+  const box3d = useRef(null);
+  const view3d = useRef(null);
+  // (A page laid out anew because the window changed is no tap: the viewer itself brings the picture back when it was being looked at.)
+  const tapped3d = useRef(false);
+  const has3d = seen3d && cardM.canOpen;
+  useEffect(() => {
+    if (openCard !== '3d' || !has3d || !tapped3d.current || Platform.OS !== 'web') return undefined;
+    const t = setTimeout(() => {
+      tapped3d.current = false;
+      const el = window.innerHeight < 520 && view3d.current ? view3d.current : box3d.current;      // a phone on its side has room for the picture only
+      if (!el || !el.getBoundingClientRect) return;
+      // Only the page's own list is moved: scrollIntoView would also push the frame round it, and the top bar with it.
+      let list = el.parentElement;
+      while (list && !/auto|scroll/.test(window.getComputedStyle(list).overflowY)) list = list.parentElement;
+      if (!list) return;
+      list.scroll({ top: list.scrollTop + el.getBoundingClientRect().top - list.getBoundingClientRect().top - 4, behavior: calmScreen() ? 'auto' : 'smooth' });
+    }, 30);
+    return () => clearTimeout(t);
+  }, [openCard, has3d]);
+  const toggle = (name) => { tapped3d.current = name === '3d' && openCard !== '3d'; setPicked(openCard === name ? null : name); };
 
   const tapModel = () => {
     if (modelPart.loadState === 'failed' || modelPart.loadState === 'offline') { reloadModel(); return; }
@@ -577,11 +630,14 @@ export default function ProjectPlanToolsScreen() {
     setConfirmRun(true);
   };
 
-  const pageWidth = { maxWidth: 1180, alignSelf: 'center', width: '100%' };
+  const { width: pageW } = useWindowDimensions();
+  const pageWidth = { maxWidth: pageW >= 1680 ? 1480 : 1180, alignSelf: 'center', width: '100%' };      // on a big screen the building gets the room
 
+  // Opened from a link there is no page before this one: Back then goes to the job.
+  const goBack = () => (router.canGoBack() ? router.back() : router.replace(`/projects/${projectId}`));
   const header = (
     <View style={styles.header}>
-      <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
+      <Pressable onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <ArrowLeft size={24} strokeWidth={2} color={text.color} />
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
@@ -628,15 +684,18 @@ export default function ProjectPlanToolsScreen() {
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
 
-  // The opened results. On a desktop they sit under the three cards; on a phone each sits right UNDER the card that was
-  // tapped, so what was opened is on the screen where the thumb is, not pages further down.
-  const panel3d = seen3d && cardM.canOpen ? (
-    <View style={[styles.fullWidth, openCard === '3d' ? null : styles.hidden]}>
-      <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+  // The opened results. On a desktop they sit under the three cards (`last` puts them there); on a phone each sits right UNDER the card that was
+  // tapped, so what was opened is on the screen where the thumb is, not pages further down. One place in the tree for both:
+  // the page's order is the same at every width, for the eye and for a screen reader.
+  const panel3d = has3d ? (
+    <View ref={box3d} style={[styles.fullWidth, isDesktop && styles.last, openCard === '3d' ? null : styles.hidden]}>
+      <OpenPanel title="The building" picture wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
-          <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                      online={isOnline} onRetry={reloadModel} />
+          <View ref={view3d}>
+            <ModelPanel key={track.track} track={track} isDesktop={isDesktop}
+                        active={openCard === '3d'} onRetry={reloadModel} />
+          </View>
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
         )}
@@ -644,7 +703,7 @@ export default function ProjectPlanToolsScreen() {
     </View>
   ) : null;
   const panelProblems = openCard === 'problems' && cardP.canOpen && clash ? (
-    <View style={styles.fullWidth}>
+    <View style={[styles.fullWidth, isDesktop && styles.last]}>
       <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={activeSet} colors={colors}
@@ -663,8 +722,8 @@ export default function ProjectPlanToolsScreen() {
             <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>
               <View style={styles.bandRow}>
                 <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
-                <View style={styles.grow}>
-                  {projectName ? <Text style={[styles.jobName, text]}>{projectName}</Text>
+                <View style={styles.jobWords}>
+                  {projectName ? <Text style={[styles.jobName, text]}>{typedName(projectName)}</Text>
                     : projectRes.loadState === 'loading'
                       ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
                       : <Text style={[styles.jobName, text]}>This job</Text>}
@@ -692,7 +751,7 @@ export default function ProjectPlanToolsScreen() {
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>
-                <View style={styles.grow}>
+                <View style={styles.switchWords}>
                   <Text style={[styles.label, text]}>Which drawings?</Text>
                   <Text style={[styles.small, { color: colors.text.secondary }]}>
                     Latest = the newest drawings. City-filed = the set filed with the city.
@@ -757,7 +816,7 @@ export default function ProjectPlanToolsScreen() {
                 onPress={cardM.canOpen || ['failed', 'offline'].includes(modelPart.loadState) ? tapModel : undefined}
                 colors={colors}
               />
-              {!isDesktop ? panel3d : null}
+              {panel3d}
 
               <ResultTile
                 icon={(c) => <AlertTriangle size={26} color={c} />}
@@ -779,18 +838,16 @@ export default function ProjectPlanToolsScreen() {
                   </Collapsible>
                 ) : null}
               </ResultTile>
-              {!isDesktop ? panelProblems : null}
+              {panelProblems}
             </View>
 
             {/* places where the drawings contradict themselves, each with its picture */}
             {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} /> : null}
 
-            {isDesktop ? <>{panel3d}{panelProblems}</> : null}
-
             {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
             {hero.kind === 'ready' && hero.again ? (
               <View style={[styles.againBlock, { borderTopColor: colors.border.subtle }]}>
-                <Text style={[styles.small, styles.grow, { color: colors.text.secondary }]}>
+                <Text style={[styles.small, styles.againWords, { color: colors.text.secondary }]}>
                   Added or changed drawings? Read them again to bring these lists up to date.
                 </Text>
                 <PlanButton title={hero.again.label} onPress={() => setConfirmRun(true)}
@@ -820,7 +877,11 @@ export default function ProjectPlanToolsScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  grow: { flex: 1 },
+  grow: { flex: 1, ...LONGEST_WORD },
+  words: wordColumn(150),
+  jobWords: wordColumn(220),
+  switchWords: wordColumn(260),
+  againWords: wordColumn(240),
   spinner: { marginTop: spacing.xl },
   header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md,
             paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
@@ -845,9 +906,9 @@ const styles = StyleSheet.create({
   tradeHead: { fontWeight: '800' },
   offlineBar: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
   switchBlock: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm, marginBottom: spacing.md },
-  switchTrack: { flexGrow: 1, maxWidth: 520 },
+  switchTrack: { flexGrow: 1, flexShrink: 1, flexBasis: 330, maxWidth: 520 },
   hero: { padding: spacing.lg, gap: spacing.md },
-  heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  heroTop: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
   heroTitle: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.3 },
   heroBody: { fontSize: 18, lineHeight: 27, marginTop: 4, maxWidth: 680 },
   heroAction: { gap: spacing.sm, alignItems: 'flex-start' },
@@ -862,7 +923,7 @@ const styles = StyleSheet.create({
   // One column on a phone: the width is the card's own, and its height is whatever it holds (a basis of 300 would be a height here).
   tileSlotPhone: { flexBasis: 'auto', flexGrow: 0, minWidth: 0, width: '100%' },
   tileBody: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
-  tileHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  tileHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
   tileTitle: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.3 },
   tileMeaning: { fontSize: 16, lineHeight: 24, marginTop: 2 },
   statusLine: { gap: spacing.xs },
@@ -870,16 +931,18 @@ const styles = StyleSheet.create({
   dlRow: { gap: spacing.sm, marginTop: spacing.xs },
   openRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48,
              borderTopWidth: 1, paddingTop: spacing.sm, marginTop: 'auto' },
-  openText: { fontSize: 18, fontWeight: '700' },
+  openText: { fontSize: 18, fontWeight: '700', flexShrink: 1, ...LONGEST_WORD },
   errLine: { marginBottom: spacing.sm, marginTop: spacing.xs },
-  panel: { padding: spacing.md },
-  panelHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
+  panel: { overflow: 'visible', padding: spacing.md },
+  panelPicture: { paddingHorizontal: 10, paddingTop: 6 },
+  panelHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
   panelTitle: { fontSize: 21, fontWeight: '800', letterSpacing: -0.3 },
   panelBody: { gap: spacing.md },
   panelFoot: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   afterTiles: { marginTop: spacing.md },
   hidden: { display: 'none' },
   fullWidth: { width: '100%' },
+  last: Platform.OS === 'web' ? { order: 1 } : {},
   tilesPhone: { flexDirection: 'column', alignItems: 'stretch', gap: spacing.md },
   floorHead: { fontSize: 20, fontWeight: '800', marginTop: spacing.md, marginBottom: spacing.xs },
   rule: { height: 1 },

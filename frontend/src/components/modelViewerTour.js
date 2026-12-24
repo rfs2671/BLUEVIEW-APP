@@ -5,7 +5,7 @@
  * parts counted on each floor, the stairs the drawings prove). The viewer plays the list; the suite
  * runs it directly.
  *
- *   floor   one floor on its own, framed, with a caption built from its real counts, held a few seconds
+ *   floor   one floor on its own, framed, with a caption that names what is drawn on it, held a few seconds
  *   lift    an eased lift up to the next floor (no proven stair there)
  *   glide   the camera goes to a proven stair and says where it leads
  *   hold    the stair stays in view long enough to read
@@ -17,7 +17,8 @@
  * model, no stair step: the tour lifts, and never says a stair is there.
  */
 import { MOVE_MS } from './modelViewerMotion';
-import { floorName } from './modelViewerWords';
+import { stairsTag } from './modelViewerLabels';
+import { andWords, floorName, kindWords } from './modelViewerWords';
 
 export const HOLD_MS = 3000;          // a floor stays on screen this long once it has arrived (3 to 4 s)
 export const LIFT_MS = 1000;          // an eased lift to the next floor
@@ -27,40 +28,21 @@ export const RISE_MS = 1300;          // the climb up the shaft to the next floo
 export const WHOLE_MS = 2500;         // the closing view of the whole building
 export const READ_MS = 2500;          // with motion reduced, a stair is shown this long before the cut to the next floor
 
-// The parts a floor caption names, in the order they are named; at most this many are said.
-const CAPTION_KINDS = [
-  ['wall', 'wall'], ['door', 'door'], ['window', 'window'], ['column', 'column'], ['opening', 'opening'],
-  ['structural post', 'post'], ['post', 'post'], ['stair', 'stair'], ['shear wall', 'shear wall'],
-  ['braced frame', 'steel brace'], ['bearing wall', 'load-bearing wall'], ['plumbing stack', 'pipe run'],
-  ['beam', 'beam'], ['header', 'header'],
-];
-export const CAPTION_MAX_KINDS = 4;
+// A floor's sentence names at most this many kinds of part, and says "and more" when there are others.
+export const CAPTION_MAX_KINDS = 5;
 
-function plural(noun, n) {
-  if (n === 1) return noun;
-  if (/(ss|ch|sh|x)$/.test(noun)) return `${noun}es`;
-  return `${noun}s`;
+/**
+ * What a floor holds, said in words: "walls, doors, windows and stairs" ('' when nothing on it has a name). `kinds` is the kinds really
+ * drawn there. NO NUMBERS: "3 doors" is what could be read, and a contractor would take it for the floor's count.
+ */
+export function partsLine(kinds) {
+  const said = kindWords(kinds instanceof Map ? kinds.keys() : kinds);
+  return said.length > CAPTION_MAX_KINDS ? `${said.slice(0, CAPTION_MAX_KINDS - 1).join(', ')} and more` : andWords(said);
 }
 
-/** "14 walls". `post` and `structural post` are one thing in words. A door is only ever counted from parts whose kind is "door". */
-export function countPhrase(noun, n) {
-  return `${n} ${plural(noun, n)}`;
-}
-
-/** What a floor holds, said in words: "14 walls, 6 posts, 2 stairs" ('' when it holds nothing named). */
-export function partsLine(counts) {
-  const c = counts instanceof Map ? counts : new Map(Object.entries(counts || {}));
-  const said = new Map();
-  for (const [kind, noun] of CAPTION_KINDS) {
-    const n = c.get(kind) || 0;
-    if (n > 0) said.set(noun, (said.get(noun) || 0) + n);
-  }
-  return [...said.entries()].slice(0, CAPTION_MAX_KINDS).map(([noun, n]) => countPhrase(noun, n)).join(', ');
-}
-
-/** "1st floor: 14 walls, 6 posts, 2 stairs". */
-export function floorCaption(level, counts) {
-  const parts = partsLine(counts);
+/** "1st floor: walls, posts and stairs". */
+export function floorCaption(level, kinds) {
+  const parts = partsLine(kinds);
   return parts ? `${floorName(level)}: ${parts}` : floorName(level);
 }
 
@@ -85,37 +67,43 @@ export function stairCaption(no, toLevel, st) {
 }
 
 /**
- * What tapping a stair says: the whole run it makes, floor to floor, and how many sheets show it.
- * "Stair 1: from the 1st floor to the roof, read on 6 sheets". A stair named but not outlined says so.
+ * What tapping a stair says: the whole run it makes, floor to floor, and how many drawings show it.
+ * "Stair 1: from the 1st floor to the roof. Shown on 6 drawings." A stair named but not outlined says so.
  */
 export function stairRunLine(no, fromLevel, toLevel, sheets, outline = true) {
   const n = Math.max(0, Number(sheets) || 0);
-  const on = n > 0 ? `${outline ? 'read' : 'named'} on ${n} ${n === 1 ? 'sheet' : 'sheets'}` : '';
+  const on = n > 0 ? ` ${outline ? 'Shown' : 'Named'} on ${n} ${n === 1 ? 'drawing' : 'drawings'}.` : '';
   const span = fromLevel != null && toLevel != null ? `from ${thePhrase(fromLevel)} to ${thePhrase(toLevel)}` : 'between floors';
-  return `Stair ${no}: ${span}${on ? `, ${on}` : ''}${outline ? '' : '; its size is not read'}`;
+  return `${typeof no === 'string' ? no : `Stair ${no}`}: ${span}.${on}${outline ? '' : ' Its size was not read.'}`;
 }
 
 /**
- * The floors' stair counts: how many different stairs each floor has - the ones that start on it and the ones that
- * arrive at it. `stairs` [{ no, level, to }]; returns a Map level -> n. A stair that climbs three floors is on all
- * four, once each: it is counted once on a floor however many shafts touch it.
+ * What a tap on a stair, or on the tag of stairs that share a shaft, says. `stairs` the extras of their parts. Stairs that make the same
+ * run are said together, and what they share (one drawing used for several floors) once, at the end.
  */
-export function stairsPerFloor(stairs) {
+export function stairsSay(stairs) {
   const by = new Map();
-  for (const s of stairs || []) {
-    if (!s || s.no == null) continue;
-    for (const l of [s.level, s.to]) {
-      if (l == null) continue;
-      if (!by.has(l)) by.set(l, new Set());
-      by.get(l).add(Number(s.no));
-    }
+  for (const x of stairs || []) {
+    if (!x || x.stair_no == null) continue;
+    const key = [x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false].join('|');
+    if (!by.has(key)) by.set(key, { x, nos: [] });
+    by.get(key).nos.push(Number(x.stair_no));
   }
-  return new Map([...by].map(([l, set]) => [l, set.size]));
+  const runs = [...by.values()].map(({ x, nos }) => stairRunLine(stairsTag(nos), x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false));
+  const notes = [...new Set((stairs || []).map((x) => String((x && x.typical_note) || '').trim().replace(/\.$/, '')).filter(Boolean))];
+  return [...runs, ...notes.map((t) => `${t.charAt(0).toUpperCase()}${t.slice(1)}.`)].join(' ');
 }
 
-/** "Stair 1": the tag beside the marker. */
-export function stairTag(no) {
-  return `Stair ${no}`;
+/**
+ * The stairs that come UP to a floor where none is drawn: the top floor with a plan. A stair is drawn on the floor it starts from, so
+ * there the picture shows none, and the words must say why. `stairs` [{ no, level, to }]; returns a Map level -> [numbers].
+ */
+export function arrivingStairs(stairs) {
+  const list = (stairs || []).filter((s) => s && s.no != null && s.to != null);
+  const starts = new Set(list.map((s) => s.level));
+  const by = new Map();
+  for (const s of list) if (!starts.has(s.to)) by.set(s.to, new Set([...(by.get(s.to) || []), Number(s.no)]));
+  return new Map([...by].map(([l, set]) => [l, [...set].sort((a, b) => a - b)]));
 }
 
 export function liftCaption(toLevel) {
@@ -186,6 +174,15 @@ export function timeline(steps) {
   return { steps: list, total: at };
 }
 
+/**
+ * How far the tour's clock goes on from one look at the watch to the next. A phone that was locked, a call, another tab: the page stood
+ * still, nobody was watching, and the tour goes on from the floor it was on.
+ */
+export const TICK_MAX_MS = 500;
+export function tickMs(now, last) {
+  return Math.min(TICK_MAX_MS, Math.max(0, now - last));
+}
+
 /** Which step the clock is in at `elapsed` ms (the last step once it is over), and how far into it. */
 export function stepAt(tl, elapsed) {
   const list = (tl && tl.steps) || [];
@@ -216,26 +213,11 @@ export function floorNumber(steps, index) {
   return n;
 }
 
-/** Whole seconds, for the length line: "about 30 seconds". */
+/** How long, said the way a person would: "about 30 seconds", "about 3 minutes". */
 export function lengthWords(totalMs) {
   const s = Math.max(5, Math.round(totalMs / 5000) * 5);
-  return `about ${s} seconds`;
-}
-
-/**
- * ONE TAG FOR EACH STAIR. A column that climbs several floors is several shafts with one number; when more than one is
- * visible only the lowest visible one is tagged. `items` [{ no, slot, alpha }] (slot = the floor's place, bottom first);
- * returns a boolean per item, in the same order.
- */
-export function tagsToShow(items, minAlpha = 0.2) {
-  const list = items || [];
-  const best = new Map();
-  list.forEach((it, i) => {
-    if (!(it.alpha >= minAlpha)) return;
-    const cur = best.get(it.no);
-    if (cur === undefined || it.slot < list[cur].slot) best.set(it.no, i);
-  });
-  return list.map((_, i) => best.get(list[i].no) === i);
+  if (s < 90) return `about ${s} seconds`;
+  return `about ${Math.max(2, Math.round(s / 60))} minutes`;
 }
 
 /**

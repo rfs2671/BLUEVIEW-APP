@@ -14,7 +14,7 @@ function ok(cond, label) {
 
 // floors
 const names = ['FLOOR_1', 'FLOOR_2', 'FLOOR_3', 'FLOOR_4', 'FLOOR_11', 'FLOOR_12', 'FLOOR_21', 'MEZZANINE', 'ROOF', 'CELLAR', '3'].map(W.floorName);
-ok(names.join('|') === '1st floor|2nd floor|3rd floor|4th floor|11th floor|12th floor|21st floor|Mezzanine|Roof|Basement|3rd floor', `floor names: ${names.join(', ')}`);
+ok(names.join('|') === '1st floor|2nd floor|3rd floor|4th floor|11th floor|12th floor|21st floor|Mezzanine|Roof|Cellar|3rd floor', `floor names: ${names.join(', ')}`);
 ok(W.floorName(null) === 'Floor not stated' && W.floorName('GARAGE_LEVEL') === 'Garage level', 'no floor, and an unknown floor keeps its own words');
 
 // legend: only what is present, plain words, matching colours, no duplicates
@@ -26,6 +26,33 @@ ok(W.legendRows(new Map()).length === 0, 'an empty model has no legend');
 ok(W.legendRows(new Map([['post', '#111111'], ['structural post', '#222222']])).length === 1, 'two names for one thing are one row');
 ok(W.legendRows(new Map([['gizmo', '#123456']]))[0].label === 'Gizmo', 'a kind nobody listed is still shown, in its own words');
 
+// a floor's kinds in words
+ok(W.kindWords(['door', 'wall', 'lighter wall', 'area label', 'stair treads']).join() === 'walls,doors,stairs' && W.kindWords(null).length === 0, 'the kinds of a floor in words, each once, labels left out');
+ok(W.andWords(['a', 'b', 'c']) === 'a, b and c' && W.andWords(['a']) === 'a' && W.andWords([]) === '', 'a list in words');
+
+// what was left out: one figure a kind, the parts of the building before the printed names
+const mixed = W.notShownLine([{ what: '4 room label on A-1', why: 'x' }, { what: '200 column on A-1', why: 'x' }, { what: '79 column on A-2', why: 'x' }]);
+ok(/\(279 columns, 4 room labels\)/.test(mixed), `279 columns are not hidden behind room labels: ${mixed}`);
+ok(W.whyText('no model of this kind: the sheet does not register to the base plan') === 'we could not line this drawing up with the floors under it', 'a roof that could not be lined up says so, not that roofs are never drawn');
+ok(!/slab/.test(W.whyText('the run is below the slab')), '"below the slab" is said in plain words');
+
+// where a part was read
+const inch = (n) => `${n} in`;
+ok(W.sheetWords({ sheet: 'A-103.00', label: 'S-104.00 beam', kind: 'beam' }) === 'Read from drawing S-104.00 and placed on the floor plan, drawing A-103.00.', 'a beam names the structural drawing it was read from, and the plan it stands on');
+ok(W.sheetWords({ sheet: 'A-103.00', read_sheet: 'S-104.00', kind: 'beam' }) === W.sheetWords({ sheet: 'A-103.00', label: 'S-104.00 beam' }), 'the same when the model says it outright');
+ok(W.sheetWords({ sheet: 'A-101.00', label: 'Kitchen' }) === 'Drawing A-101.00.' && W.sheetWords({}) === '' && W.sheetWords({ sheet: 'A-101.00', label: 'A-101.00 wall' }) === 'Drawing A-101.00.', 'one drawing is one drawing; a room name is not one');
+for (const t of ['W1', 'P2', 'P1A', 'W-1', 'furring', 'untyped']) {
+  ok(W.sheetWords({ sheet: 'A-101.00', label: `${t} wall`, kind: 'wall', wall_type: t }) === 'Drawing A-101.00.', `a wall of type ${t} is read from its own plan: its type is never taken for a drawing`);
+}
+ok(W.sheetWords({ sheet: 'A-101.00', label: 'SW1 (shear wall)', kind: 'shear wall' }) === 'Drawing A-101.00.' && W.sheetWords({ sheet: 'A-101.00', label: 'HD4 post', kind: 'post' }) === 'Drawing A-101.00.' && /^Read from drawing S101 /.test(W.sheetWords({ sheet: 'A-1', label: 'S101 post', kind: 'post' })), 'a mark on a post or a strong wall is not a drawing either; a drawing number is');
+ok(W.nameSentence({ text: '3A', apartment: true, level: 'FLOOR_3', sheet: 'A-103.00' }) === 'Apartment 3A, 3rd floor. Drawing A-103.00.', 'a tap on a home\'s name answers for that home');
+ok(/^Refuse rm, 1st floor\. The drawing prints this name here\. The room itself can be right beside it\./.test(W.nameSentence({ text: 'Refuse rm', level: 'FLOOR_1', sheet: 'A-101.00' })), 'a room\'s name is where the drawing prints it, which can be outside the room');
+const tap = (x, n) => W.tapSentence(x, n, inch);
+ok(/A doorway through it may not be shown\./.test(tap({ kind: 'shear wall', level: 'FLOOR_1' }, 'Shear wall')) && !/doorway/.test(tap({ kind: 'column' }, 'Column')), 'a strong wall is drawn solid, and says a doorway may be missing from it');
+ok(/height is not confirmed/.test(tap({ kind: 'shear wall', height_confirmed: false, z_top_ft: 10 }, 'Shear wall')) && /height is not confirmed/.test(tap({ kind: 'structural post', height_confirmed: false, z_top_ft: 10 }, 'Post')) && /height is not confirmed/.test(tap({ kind: 'column', height_confirmed: false }, 'Column')), 'every standing part whose height is not confirmed says so');
+ok(/^Pipe, 2nd floor\./.test(tap({ kind: 'plumbing stack', level: 'FLOOR_2' }, 'Plumbing stack')) && /^Floor framing/.test(tap({ kind: 'joist bay' }, 'Joist bay 1')), 'pipes and floor framing in plain words');
+ok(/Only its outline is drawn/.test(tap({ kind: 'beam', z_top_ft: null, height_confirmed: false }, 'Beam')) && !/not confirmed/.test(tap({ kind: 'beam', z_top_ft: null, height_confirmed: false }, 'Beam')), 'a beam that is an outline on the floor has no height to confirm');
+
 // the not-shown line
 ok(W.notShownLine([]) === '' && W.notShownLine(null) === '', 'nothing left out: no line at all');
 const refused = [
@@ -34,7 +61,7 @@ const refused = [
   { what: '2 hold-down zone', why: 'the sheet does not register to the base plan: x' },
 ];
 const line = W.notShownLine(refused);
-ok(line === 'Some parts are not shown yet (3 beams, 1 shear wall, 2 anchor spots).', `one calm line: ${line}`);
+ok(line === 'Some parts are not shown yet (3 beams, 2 anchor spots, 1 shear wall).', `one calm line: ${line}`);
 const detail = W.notShownRows(refused).map((r) => `${r.text}: ${r.why}`).join('\n');
 ok(/^3 beams \(drawing S-104\): the shape is too complicated to draw yet$/m.test(detail), 'the detail names the drawing and a plain reason');
 ok(!/convex|register|sheet|base plan|element/.test(detail), 'no drawing jargon in the detail');
@@ -51,14 +78,15 @@ ok(W.orderFloors(['A', 'B'], new Map([['A', 20], ['B', 10]])).join('|') === 'B|A
 
 // the viewers
 const web = read('src/components/ModelViewer.web.jsx');
+const scene = read('src/components/modelViewerScene.js');
 for (const w of ['All floors', 'Turn left', 'Turn right', 'Zoom in', 'Zoom out', 'Start over', 'What the colours mean', 'More detail', 'Try again', 'Loading the building']) {
   ok(web.includes(w), `the viewer says "${w}"`);
 }
 ok(!/\bGLB\b|glyph|registration|hold-down|\bbasis\b/i.test(web.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '').replace(/import[^\n]*\n/g, '')), 'no jargon on the viewer screen');
 ok(/fontSize: (1[6-9]|2\d)/.test(web) && !/fontSize: (\d|1[0-5])\b/.test(web), 'no text under 16');
-ok(!/minHeight: (\d|[1-3]\d|4[0-7])\b/.test(web.replace(/minHeight: 36/, '')), 'touch targets are 48 or more (the legend rows are not buttons)');
-ok(/forceContextLoss/.test(web) && /controls\.dispose\(\)/.test(web) && /renderer\.dispose\(\)/.test(web) && /geometry\.dispose/.test(web), 'GPU resources are released on unmount');
-ok(/MAX_PIXEL_RATIO = 1\.5/.test(web), 'pixel ratio is capped for a mid phone');
+ok(!/minHeight: (\d|[1-3]\d|4[0-7])\b/.test(web.replace(/keyRow: \{[^}]*\}/, '')), 'touch targets are 48 or more (the line of counts under the picture is not a button)');
+ok(/forceContextLoss/.test(scene) && /controls\.dispose\(\)/.test(scene) && /renderer\.dispose\(\)/.test(scene) && /for \(const g of geos\) g\.dispose\(\)/.test(scene) && /if \(ctl\) ctl\.dispose\(\)/.test(web), 'GPU resources are released on unmount');
+ok(/MAX_PIXEL_RATIO = 1\.5/.test(scene), 'pixel ratio is capped for a mid phone');
 const native = read('src/components/ModelViewer.jsx');
 ok(/web browser/.test(native) && /Send the 3D file/.test(native) && /minHeight: 52/.test(native) && !/fontSize: 1[0-5]\b/.test(native), 'the phone version says so in plain words, offers the file, is big enough');
 

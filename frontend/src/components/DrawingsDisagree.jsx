@@ -7,6 +7,7 @@ import ZoomPicture from './ZoomPicture';
 import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
+import { wordColumn } from '../styles/wordWidth';
 import {
   orderedFindings, sectionTitle, sectionIntro, comparedLine, pictureButton, placeCaption, isGroup,
 } from '../utils/drawingsDisagree';
@@ -108,8 +109,8 @@ export default function DrawingsDisagree({ projectId, allowed }) {
 const styles = StyleSheet.create({
   gap: { marginBottom: spacing.md },
   pad: { padding: spacing.md, gap: spacing.md },
-  head: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  intro: { flex: 1, fontSize: 18, lineHeight: 26, fontWeight: '600' },
+  head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
+  intro: { ...wordColumn(150), fontSize: 18, lineHeight: 26, fontWeight: '600' },
   finding: { borderRadius: 14, padding: spacing.md, gap: spacing.md },
   sentence: { fontSize: 18, lineHeight: 27 },
   pics: { gap: spacing.md },

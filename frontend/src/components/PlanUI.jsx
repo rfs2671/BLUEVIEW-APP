@@ -5,6 +5,7 @@ import { CheckCircle2, Clock, AlertTriangle, Info } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { withAlpha } from '../styles/semanticColors';
+import { LONGEST_WORD } from '../styles/wordWidth';
 
 /**
  * The small set of parts the Takeoff & Model screen and its 3D viewer are made of, drawn from the app's own palette
@@ -58,7 +59,7 @@ export function PlanButton({
       {busy ? <ActivityIndicator color={fg} />
         : (
           <View style={styles.btnRow}>
-            {icon ? icon(fg) : null}
+            {icon ? <View style={styles.btnIcon}>{icon(fg)}</View> : null}
             <Text style={[styles.btnText, big && styles.btnTextBig, { color: fg }]}>{title}</Text>
           </View>
         )}
@@ -154,20 +155,21 @@ const styles = StyleSheet.create({
   btn: { minHeight: 52, borderRadius: 14, paddingHorizontal: spacing.md, alignItems: 'center', justifyContent: 'center' },
   btnBig: { minHeight: 60, borderRadius: 16, paddingHorizontal: spacing.xl },
   btnRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
-  btnText: { fontSize: 17, fontWeight: '700', textAlign: 'center' },
+  btnIcon: { flexShrink: 0 },                      // long words beside it never squeeze the picture
+  btnText: { fontSize: 17, fontWeight: '700', textAlign: 'center', flexShrink: 1, ...LONGEST_WORD },
   btnTextBig: { fontSize: 20, fontWeight: '800' },
   pill: {
-    flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, alignSelf: 'flex-start', flexShrink: 1,
+    flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, alignSelf: 'flex-start', flexShrink: 1, ...LONGEST_WORD,
     minHeight: 40, paddingHorizontal: spacing.md - 2, paddingVertical: spacing.sm, borderRadius: 12, borderWidth: 1,
   },
   pillIcon: { height: 24, justifyContent: 'center' },
-  pillText: { fontSize: 16, lineHeight: 24, fontWeight: '700', flexShrink: 1 },
+  pillText: { fontSize: 16, lineHeight: 24, fontWeight: '700', flexShrink: 1, ...LONGEST_WORD },
   segTrack: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 5, borderRadius: 18 },
   seg: { minHeight: 48, paddingHorizontal: spacing.md, borderRadius: 13, alignItems: 'center', justifyContent: 'center', flexGrow: 1 },
-  segText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  segText: { fontSize: 16, fontWeight: '700', textAlign: 'center', ...LONGEST_WORD },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: spacing.lg, marginBottom: spacing.md },
   tick: { width: 28, height: 2, borderRadius: 1 },
-  headingText: { fontSize: 18, fontWeight: '800', flexShrink: 1 },
+  headingText: { fontSize: 18, fontWeight: '800', flexShrink: 1, ...LONGEST_WORD },
   rule: { flex: 1, height: 1 },
   tile: { borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
 });
