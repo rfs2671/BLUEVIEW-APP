@@ -183,6 +183,36 @@ def used_pages(result: Dict[str, Any]) -> set:
     return {(t, p) for t, p in out if p not in ("None", "")}
 
 
+def floor_groups(result: Dict[str, Any]) -> List[Tuple[Any, set]]:
+    """[(set, page ids laid over each other on one floor)] of the pipe, hole and structure comparison: what a sheet was compared WITH."""
+    out = [(c.get("track"), {str(p) for p in c.get("page_ids") or []}) for c in result.get("coverage") or []]
+    gated = result.get("gated") or {}
+    ref = lambda r, k: str((r.get(k) or {}).get("page_id"))
+    used = used_pages(dict(result, coverage=[]))
+    steel: Dict[Tuple, set] = defaultdict(set)
+    for r in gated.get("structure") or []:
+        steel[(r.get("track"), ref(r, "a_sheet"))] |= {ref(r, "a_sheet"), ref(r, "s_sheet")}
+    for r in gated.get("plumbing") or []:
+        steel[(r.get("track"), ref(r, "a_sheet") if r.get("a_sheet") else str(r.get("arch_page_id")))].add(str(r.get("plumbing_page_id")))
+    return out + [(t, {p for p in ps if (t, p) in used}) for (t, _a), ps in steel.items() if sum((t, p) in used for p in ps) > 1]
+
+
+#: what a sheet of each kind is laid over for the pipe, hole and structure comparison
+_PARTNERS = {"plumbing": "the structural plans and the sleeve drawings", "structural": "the plumbing plans and the sleeve drawings",
+             "sleeve": "the plumbing plans and the structural plans", "architect": "the plumbing, structural and sleeve drawings"}
+
+
+def _checks(t: Any, pid: str, role: str, number: Dict[str, str], groups: Sequence[Tuple[Any, set]], lines: Sequence[dict], against: Sequence[dict]) -> dict:
+    """{"checks": what this sheet was really compared with or for, "missing": what it was not}."""
+    with_ = sorted({number[p] for gt, ps in groups if gt in (None, t) and pid in ps for p in ps - {pid} if number.get(p)})
+    out = [f"laid over {_list(with_)}"] if with_ else []
+    if role in ("structural", "architect") and any(r.get("track") in (None, t) and pid in {str(p) for p in r.get("page_ids") or []} for r in against):
+        out.append("columns and concrete walls on the structural plans against the architect's plans")
+    out += [str(r["text"]) for r in lines if r.get("record_type") == "clash_line" and r.get("state") == "compared" and r.get("track") in (None, t)
+            and pid in (r.get("page_ids") or [])]
+    return {"checks": list(dict.fromkeys(out)), **({} if with_ else {"missing": "it was not laid over " + _PARTNERS[role]})}
+
+
 def _first_no(label: Any) -> str:
     m = re.match(r"\s*([A-Z]{1,4}[-. ]?\d[\w.]*)", str(label or ""))
     return _no(m.group(1)) if m else ""
@@ -226,10 +256,12 @@ def _by_set(pages: Sequence[dict], page_tracks: Dict[str, Any], sleeve_ids: Any)
 
 def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], used: Iterable[Tuple[Any, str]], plumbing: Sequence[dict] = (),
               sleeve_sheets: Sequence[dict] = (), not_checked: Sequence[dict] = (), gaps: Sequence[dict] = (),
-              structure: Sequence[dict] = (), sleeves: Sequence[dict] = ()) -> List[dict]:
+              structure: Sequence[dict] = (), sleeves: Sequence[dict] = (), lines: Sequence[dict] = (),
+              groups: Sequence[Tuple[Any, set]] = (), against: Sequence[dict] = ()) -> List[dict]:
     """[{"record_type": "clash_page", track, page_id, sheet, title, role, state, why}] for every plumbing, structural, architect and sleeve
     plan page of `pages`, and one row per page of any other kind (role "other", state "not_compared")."""
     used = {(t, str(u)) for t, u in used}
+    number = {str(p.get("page_id")): _no(p.get("sheet_number")) for p in pages}
     sleeve_ids = {str((r.get("sheet") or {}).get("page_id")): r for r in sleeve_sheets if (r.get("sheet") or {}).get("page_id")}
     rows_of: Dict[str, List[dict]] = defaultdict(list)
     for r in plumbing:
@@ -272,7 +304,7 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
             out.append(dict(row, role="other", state="not_compared", what=f"{role} {kind}", why="this check compares floor plans only"))
             continue
         if (t, pid) in used or (None, pid) in used:          # a check that names no set speaks for the page in every set
-            out.append(dict(row, state="compared", why=None))
+            out.append(dict(row, state="compared", why=None, **_checks(t, pid, role, number, groups, lines, against)))
             continue
         mine = [r for r in rows_of.get(pid) or [] if r.get("track") == t] or rows_of.get(pid) or []
         why = ""
@@ -377,4 +409,4 @@ def lines(rows: Sequence[dict], named: Iterable[Tuple[Any, str, str, str]] = ())
     return out
 
 
-__all__ = ["page_rows", "used_pages", "sheets_named", "lines", "plain_reason", "refusal_line"]
+__all__ = ["floor_groups", "page_rows", "used_pages", "sheets_named", "lines", "plain_reason", "refusal_line"]

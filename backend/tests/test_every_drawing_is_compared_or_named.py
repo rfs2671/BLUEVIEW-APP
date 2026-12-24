@@ -158,7 +158,7 @@ def test_a_set_whose_check_fails_says_so_and_the_other_set_keeps_its_items(monke
                              [("one", []), ("two", []), ("three", [])], None)
     assert calls == ["one", "two"]
     assert {g["track"]: g["why"] for g in got} == {"one": "the step that compares them failed, so nothing is said about columns, walls and doors", "two": "the other set speaks",
-                                                   "three": "the structure of this set is not poured concrete, so there are no concrete columns or walls to compare with the architect's"}
+                                                   "three": "the app could not tell what the columns and walls are made of, so they were not compared with the architect's"}
 
 
 # ── kinds of comparison, and the other checks' rows ───────────────────────────────────────────────────────────────────
@@ -209,7 +209,7 @@ def test_the_workbook_names_every_drawing():
     _res, pay = run(T.PAGES + [UNDER], T.FAR, T.group(240, 240) + [under()], [T.hole(900, 900, "vent")])
     wb = openpyxl.load_workbook(io.BytesIO(C.xlsx_bytes(pay)))
     rows = [[c.value for c in r] for r in wb["Details - Drawings"].iter_rows()]
-    assert any(r[0] == "P-100" and r[2] == "Not compared" and r[3] for r in rows)
+    assert any(r[0] == "P-100" and r[2] == "Not compared" and r[4] for r in rows)
 
 
 def test_the_standing_limits_name_no_projects_sheet():

@@ -1443,14 +1443,19 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
     out: Dict[str, Any] = {"applicable": applicable(result.get("rows", [])), "items": [], "summary": [], "not_checked": [],
                            "limits": {}, "members": [], "not_on_framing": []}
     if not out["applicable"]:
-        out["not_checked"].append({"why": ("the structure of this set is not cast-in-place concrete (steel studs): there are no concrete "
-                                           "columns or shear walls to compare with the architect's concrete") if not_concrete else
+        from lib import plan_structural as T
+        studs = T.material_of(result.get("rows", [])) == T.STEEL_STUDS
+        out["not_checked"].append({"why": (("the structure of this set is not cast-in-place concrete (steel studs): there are no concrete "
+                                            "columns or shear walls to compare with the architect's concrete") if studs else
+                                           "what the columns and walls are made of could not be told, so they were not compared with the architect's concrete") if not_concrete else
                                           ("no cast-in-place concrete column or shear wall was read from the structural plans, so nothing was "
                                            "compared with the architect's concrete")})
         return out
     if not_concrete:
-        out["not_checked"].append({"why": "these framing members are not cast-in-place concrete (steel studs), so there is no concrete to compare with the "
-                                          "architect's concrete", "count": len(not_concrete),
+        from lib import plan_structural as T
+        out["not_checked"].append({"why": ("these framing members are not cast-in-place concrete (steel studs), so there is no concrete to compare with the "
+                                           "architect's concrete") if T.material_of(not_concrete) == T.STEEL_STUDS else
+                                          "what these framing members are made of could not be told, so they were not compared with the architect's concrete", "count": len(not_concrete),
                                    "levels": sorted({r["level"] for r in not_concrete}, key=_lv_key)})
     # a ROUND column is not compared: the comparison reads and measures rectangles only, and an architect's circle it does
     # not read would be reported as concrete the architect does not draw

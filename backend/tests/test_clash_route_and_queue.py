@@ -91,7 +91,7 @@ class TheRoute(unittest.TestCase):
         self.assertIn("glyph pass", j["reason"])
         self.assertEqual(j["items"], [])
         self.assertEqual(j["summary"], {"flags": 0, "within_tolerance": 0})
-        self.assertTrue(any("roof" in n["what"] for n in j["not_checked"]))
+        self.assertEqual([n["line"] for n in j["not_checked"]], ["Nothing was compared: the check has not run yet."])
 
     def test_stored_rows_come_back_in_the_contract_shape(self):
         res, rows = _stored()

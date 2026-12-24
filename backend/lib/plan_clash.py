@@ -130,7 +130,7 @@ from lib import plan_registration as reg
 from lib.plan_sheet import PT_PER_INCH
 
 #: the stored rows' shape; bump when a row's meaning changes
-EMIT_VERSION = 1
+EMIT_VERSION = 2          # 2: every list says what it compared; a list without that record is not read as "nothing found"
 #: where a pass would write them (designed, NOT written - see rows_for_store)
 COLLECTION = "plan_clash"
 
@@ -1685,7 +1685,7 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
         "sleeve_sheets_refused": sum(1 for r in sleeve_sheets if r.get("status") != "read")}
     if cx.get("unread_sheets"):
         res["summary"]["unread_sheets"] = cx["unread_sheets"]
-    lim = list(STANDING_LIMITS) if steel else []
+    lim = limits_for(steel) if steel else []
     seen = {l["what"] for l in lim}
     res["limits"] = lim + [l for l in X.CONCRETE_LIMITS if l["what"] not in seen]
     return res
@@ -1706,7 +1706,7 @@ def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], page
                                res["within_tolerance"])
     res["summary"]["pairs_refused"] = len(g["refused"])
     res["summary"]["sensitivity"] = sensitivity(res)
-    res["limits"] = list(STANDING_LIMITS)
+    res["limits"] = limits_for(g["structure"])
     res["gated"] = {"structure": g["structure"], "plumbing": g["plumbing"], "sleeves": []}
     return res
 
@@ -1733,6 +1733,24 @@ STANDING_LIMITS = [
      "frame's height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or "
      "below it. Every flag is for an engineer to look at, none is a finding"},
 ]
+
+#: the same limit when the drawings do not show what the columns and walls are made of: no material is named
+MATERIAL_UNKNOWN = ("the app could not tell from the drawings what the columns and walls are made of, so pipe sleeves through concrete "
+                    "walls and floors were not looked for")
+
+
+def limits_for(rows: Iterable[dict]) -> List[dict]:
+    """STANDING_LIMITS for these structure rows. "A building of steel studs" is said only when the drawings show steel studs."""
+    from lib import plan_structural as T
+    if T.material_of(rows) == T.STEEL_STUDS:
+        return list(STANDING_LIMITS)
+    return [dict(l, why=MATERIAL_UNKNOWN) if l["what"] == "sleeves through concrete" else l for l in STANDING_LIMITS]
+
+
+def not_run_limits(why: str) -> List[dict]:
+    """What is said when there is no list: that nothing was compared, and never why a drawing that nobody tried was left out."""
+    return [{"what": "Every drawing", "why": why, "line": f"Nothing was compared: {why}."}]
+
 
 STATUS_FLAG, STATUS_WITHIN = "flag", "within_tolerance"
 STATUS_DIFF = "plan_difference"
@@ -1795,7 +1813,7 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
     rows = rows_for_store(result, project_id=project_id, company_id=company_id)
     rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
                  "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
-                 "limits": result.get("limits") or STANDING_LIMITS})
+                 "limits": result.get("limits") or limits_for(())})
     return rows
 
 
@@ -2044,7 +2062,7 @@ def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict]) -> Tuple[List[di
             out.append({"what": "Comparisons this check does not make", "why": "; ".join(k["not_done"]), "track": k["track"], "level": None,
                         "line": "This check did not compare: " + "; ".join(k["not_done"]) + "."})
     # a list of one set: its lines need no set's name; kept as they are for two (the screen filters by set)
-    return out, [{k: r.get(k) for k in ("track", "sheet", "title", "role", "state", "why")} for r in pages if r.get("role") != "other"], kinds
+    return out, [{k: r.get(k) for k in ("track", "sheet", "title", "role", "state", "why", "checks", "missing") if k in r} for r in pages if r.get("role") != "other"], kinds
 
 
 def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:
@@ -2083,14 +2101,14 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                     f"with structure: {fail.get('reason')}{tail}", "failed_at": fail.get("failed_at"),
                     "computed_at": (summ or {}).get("computed_at"),
                     "summary": {"flags": 0, "within_tolerance": 0}, "items": [],
-                    "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+                    "not_checked": not_run_limits("the check did not finish"), "inconsistencies": []}
     if summ is None:
         return {"status": "not_ready", "reason": ROUTE_NOT_READY, "summary": {"flags": 0, "within_tolerance": 0},
-                "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+                "items": [], "not_checked": not_run_limits("the check has not run yet"), "inconsistencies": []}
     if summ.get("emit_version") != EMIT_VERSION:
         return {"status": "not_ready", "reason": "the stored clash list is from an older version of the "
                 "check: the glyph pass must be run again", "summary": {"flags": 0, "within_tolerance": 0},
-                "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+                "items": [], "not_checked": not_run_limits("the check has changed since this list was made and has to run again"), "inconsistencies": []}
     flags = [r for r in rows if r.get("record_type") == "clash_flag"]
     tol = [r for r in rows if r.get("record_type") == "clash_within_tolerance"]
     inc = [r for r in rows if r.get("record_type") == "clash_inconsistency"]
@@ -2119,17 +2137,14 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") else
               {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level"), **({"line": line} if line else {})}
-              for n in rest_nc for line in [_P.refusal_line(n)]] + pipe_nc + list(summ.get("limits") or STANDING_LIMITS)
+              for n in rest_nc for line in [_P.refusal_line(n)]] + pipe_nc + list(summ.get("limits") or limits_for(()))
     more_nc, sheets_, kinds_ = _coverage_lines(rows, gaps_)
     out_nc += more_nc
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
             "summary": {"flags": sum(1 for i in _places(items) if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
                         "within_tolerance": sum(1 for i in _places(items) if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
                         "drawing_inconsistencies": len(_inconsistency_lines(inc)) + len(notes_), "not_checked": len(out_nc),
-                        "sensitivity": (sm.get("sensitivity") or {}).get("text") if (
-                            (sm.get("sensitivity") or {}).get("flag_entries_worst_case") or
-                            (sm.get("sensitivity") or {}).get("tolerance_entries_that_would_flip_to_flags") or
-                            "concrete" not in sm) else None},
+                        "sensitivity": _close_places(sm.get("sensitivity"))},
             "items": items,
             "inconsistencies": _inconsistency_lines(inc) + [
                 {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
@@ -2169,13 +2184,48 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     if len(tr_) > 1 and any(i.get("floors") for i in items):       # concrete lists only: a steel list's payload is unchanged
         payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t]) for t in tr_}
         sbt = sm.get("sensitivity_by_track") or {}
-        payload["summary"]["sensitivity_by_track"] = {t: (v or {}).get("text") for t, v in sbt.items()
-                                                      if (v or {}).get("flag_entries_worst_case") or (v or {}).get("tolerance_entries_that_would_flip_to_flags")}
+        payload["summary"]["sensitivity_by_track"] = {t: _close_places(v) or 0 for t, v in sbt.items()}
     return payload
 
 
+def _close_places(s: Optional[dict]) -> Optional[int]:
+    """How many places are a flag or a site check only by a distance smaller than the error of lining the drawings up: a number, never the
+    program's own sentence. None when there is none."""
+    s = s or {}
+    now, at, up = (int(s.get(k) or 0) for k in ("flag_items_worst_case", "flag_items_at_k_sigma", "tolerance_items_that_would_flip_to_flags"))
+    return (now - (at - up)) + up or None
+
+
+def close_line(n: Optional[int]) -> str:
+    """The same words as the screen's (planTools.js marginLine)."""
+    return "" if not n else (f"{n} of these places {'are' if n != 1 else 'is'} closer than the error of lining the drawings up. "
+                             f"Measure {'them' if n != 1 else 'it'} on site.")
+
+
+#: the words of the two statuses and of the whole list, the same on the screen (planTools.js) and in the workbook. No place is ever judged fine.
 ACTION_ENGINEER = "Ask the engineer"
-ACTION_SITE = "Probably fine, check on site"
+ACTION_SITE = "Check on site"
+PROBLEMS_MEANING = "Places where the drawings do not fit together, to check before the work is built."
+
+
+def _site_action(it: dict) -> str:
+    """What to do at a place to check on site: the item's own instruction when it has one."""
+    said = [s for t in it.get("story") or [] for s in re.split(r"(?<=\.)\s+", str(t))]
+    return next((s.rstrip(".") for s in reversed(said) if re.match(r"(?:Check|Measure|Look|Ask|Find out|Confirm)\b", s)), ACTION_SITE)
+
+
+def was_compared(payload: Dict[str, Any], track: Any = None) -> bool:
+    """Whether the list itself records one finished comparison (of that set). A list without the record is not known to have compared."""
+    return any(c.get("done") for c in payload.get("comparisons") or [] if track is None or c.get("track") in (None, track))
+
+
+def nothing_line(payload: Dict[str, Any]) -> str:
+    """What an empty list says: "nothing found" only of what was compared."""
+    if payload.get("status") != "ready":
+        return ""
+    if not was_compared(payload):
+        return "Nothing is known: this list does not show that any drawings were compared. Read the drawings again."
+    return "No place to check was found in what was compared. See the sheet \u201cDetails - Not checked\u201d for what was not."
 
 
 def plain_label(label: Any) -> str:
@@ -2207,7 +2257,7 @@ def plain_items(payload: Dict[str, Any]) -> List[tuple]:
         where = re.sub(r"\s*\((?:filed|post_co|[^)]*set[^)]*)\)\s*$", "", str(it.get("where") or ""))
         out.append((which_set(it.get("track")), str(it.get("floors_text") or it.get("level") or "") if it.get("title") else str(it.get("level") or it.get("floors_text") or ""),
                     str(it["title"]) if it.get("title") else f"{plain_label(it.get('a'))} meets {plain_label(it.get('b'))}", where,
-                    ACTION_SITE if it.get("status") == STATUS_WITHIN else
+                    _site_action(it) if it.get("status") == STATUS_WITHIN else
                     ("Ask the engineer and the architect" if it.get("status") == STATUS_DIFF else ACTION_ENGINEER)))
     return out
 
@@ -2223,7 +2273,7 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
-    ws.append(["Note", "Pipes that run through walls that hold the building up. An engineer decides; this list only points."])
+    ws.append(["Note", PROBLEMS_MEANING + " An engineer decides; this list only points."])
     for r in range(2, 6):
         ws.cell(row=r, column=1).font = Font(bold=True)
     for u in (payload.get("summary") or {}).get("unread_lines") or []:
@@ -2241,6 +2291,8 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     ws.append([])
     if payload.get("status") != "ready":
         ws.append([payload.get("reason") or "Nothing has been checked yet."])
+    elif not items:
+        ws.append([nothing_line(payload)])
     for k in sets:
         ws.append([SET_NAME[k]])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
@@ -2277,14 +2329,14 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     ca = payload.get("computed_at")
     ws.append([(payload.get("reason") or "") if payload.get("status") != "ready" else
                f"List computed by the pass of {str(ca)[:16].replace('T', ' ')} UTC. "
-               + ((payload.get("summary") or {}).get("sensitivity") or "")])
+               + close_line((payload.get("summary") or {}).get("sensitivity"))])
     ws.append([])
     head = ["Status", "Track", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
     ws.append(head)
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
     for it in _places(payload.get("items") or []):
-        ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), it["track"], it["level"],
+        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), it["track"], it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")
     w2.append(["Track", "Level", "Where", "Note"])
@@ -2299,13 +2351,14 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     sheets = [ws, w2, w3]
     if payload.get("sheets_compared"):
         w5 = wb.create_sheet("Details - Drawings")
-        w5.append(["Drawing", "Title", "Compared?", "Why not", "Track"])
+        w5.append(["Drawing", "Title", "Compared?", "With what, or for what", "What was not compared", "Track"])
         for r in payload["sheets_compared"]:
-            w5.append([r.get("sheet"), r.get("title"), "Compared" if r["state"] == "compared" else "Not compared", r.get("why"), r.get("track")])
+            word = "Not compared" if r["state"] != "compared" else "Compared in part" if r.get("missing") else "Compared"
+            w5.append([r.get("sheet"), r.get("title"), word, "; ".join(r.get("checks") or []) or None, r.get("why") or r.get("missing"), r.get("track")])
         for k in payload.get("comparisons") or []:
             for word, key in (("Compared", "done"), ("Not compared", "not_done")):
                 for x in k.get(key) or []:
-                    w5.append([x, None, word, None, k.get("track")])
+                    w5.append([x, None, word, None, None, k.get("track")])
         sheets.append(w5)
     if payload.get("coverage"):
         w4 = wb.create_sheet("Details - What was checked")
@@ -2406,8 +2459,11 @@ def plan_differences(results: Dict[str, Any], tracks: Sequence[Tuple[str, List[d
         if not res.get("rows"):
             continue
         if not V.applicable(res.get("rows") or []):
-            views += X.plan_difference_gaps({"not_checked": [{"why": "the structure of this set is not poured concrete, so there are no concrete columns or "
-                                                                     "walls to compare with the architect's"}]}, t)
+            from lib import plan_structural as T
+            views += X.plan_difference_gaps({"not_checked": [{"why": (
+                "the structure of this set is framed in steel studs, not poured concrete, so there are no concrete columns or walls to compare with the architect's"
+                if T.material_of(res.get("rows") or []) == T.STEEL_STUDS else
+                "the app could not tell what the columns and walls are made of, so they were not compared with the architect's")}]}, t)
             continue
         by_no = {str(p.get("sheet_number") or ""): p for p in pages}
         secs = wall_section_pages(pages)
@@ -2441,17 +2497,38 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
                 by_track=by_track, open_page=open_page)
     rows = M.gather(ctx)
     from lib import plan_clash_floors as F
+    rows += unplaced_marks(ctx.structure_results)
     F.steel_done(result.get("floors") or [], rows)
     pd = result.get("plan_differences") or []
     used = P.used_pages(result)
     used |= {(r.get("track"), str(p)) for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "compared" for p in r.get("page_ids") or []}
     used |= {(r.get("track"), str(p)) for r in pd if r.get("status") == "plan_compared" for p in r.get("page_ids") or []}
     rows += P.page_rows(pages=pages, page_tracks=page_tracks, used=used, plumbing=plumbing, sleeve_sheets=sleeve_sheets,
+                        lines=rows, groups=P.floor_groups(result), against=[r for r in pd if r.get("status") == "plan_compared"],
                         structure=ctx.structure + ctx.redraw, sleeves=ctx.sleeves, not_checked=result.get("not_checked") or [], gaps=[r for r in pd if r.get("status") == "plan_not_checked"])
     tracks = list(dict.fromkeys([page_tracks.get(str(p.get("page_id")), p.get("track")) for p in pages]))
     for t in tracks:
         rows.append({"record_type": "clash_comparisons", "track": t, "done": _kinds_done(result, rows, t), "not_done": M.missing_kinds(rows, t)})
     return rows
+
+
+def unplaced_marks(results: Dict[str, Any]) -> List[dict]:
+    """A shear wall's mark whose wall could not be told on its sheet: the wall is not compared, and the list says so."""
+    from lib import plan_clash_more as M
+    out = []
+    for t, res in (results or {}).items():
+        by: Dict[str, List[str]] = {}
+        for p in ((res or {}).get("summary") or {}).get("pairs") or []:
+            for u in p.get("unassigned_tags") or []:
+                tags = by.setdefault(re.sub(r"\.00$", "", str(p.get("s") or "the structural plan")), [])
+                if u.get("tag") and str(u["tag"]) not in tags:
+                    tags.append(str(u["tag"]))
+        for no, tags in by.items():
+            tags = sorted(tags)
+            one = len(tags) == 1
+            out.append(M.not_compared("marks_not_placed", track=t, what=f"The wall mark{'' if one else 's'} {', '.join(tags)} on {no}",
+                                      why=f"it could not be told which wall {'it belongs' if one else 'each belongs'} to, so {'that wall was' if one else 'those walls were'} not compared on this sheet"))
+    return out
 
 
 def more_failed(tracks: Iterable[Any]) -> List[dict]:

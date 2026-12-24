@@ -225,9 +225,9 @@ export function normalizeClash(body) {
     reason: null,
     computedAt: madeOnIso(b),
     summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0, headline: typeof s.headline === 'string' ? s.headline : '',
-               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '',
+               closePlaces: Number.isInteger(s.sensitivity) && s.sensitivity > 0 ? s.sensitivity : 0,
                headlineByTrack: s.headline_by_track && typeof s.headline_by_track === 'object' ? s.headline_by_track : null,
-               sensitivityByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
+               closeByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
       .filter((i) => i && typeof i === 'object')
@@ -290,20 +290,23 @@ export function startPart(prev) {
 
 // ── the words ────────────────────────────────────────────────────────────────
 
-/** The pill on a concrete place (an item that has a title): never "probably fine". */
+// THE WORDS OF THE LIST, the same as in the Excel file (plan_clash.py ACTION_SITE, PROBLEMS_MEANING, close_line). No place is ever judged fine.
+export const SITE_WORDS = 'Check on site';
+export const PROBLEMS_MEANING = 'Places where the drawings do not fit together, to check before the work is built.';
+
+/** The pill on a place that has a title. */
 export function placeStatusLabel(status) {
   if (status === CLASH_STATUS.planDifference) return 'The plans differ';
-  return status === CLASH_STATUS.withinTolerance ? 'Check on site' : 'Needs an engineer';
+  return status === CLASH_STATUS.withinTolerance ? SITE_WORDS : 'Needs an engineer';
 }
 
-/** What the Problems card says it is about: concrete places say so; the steel wording stays as it was. */
-export function problemsMeaning(clash) {
-  const concrete = clash && Array.isArray(clash.items) && clash.items.some((i) => i.title);
-  return concrete ? 'Places where pipes or holes meet concrete.' : 'Places where pipes run through a steel brace or wall.';
+/** What the Problems card says it is about: one sentence that is true of every kind of place. */
+export function problemsMeaning() {
+  return PROBLEMS_MEANING;
 }
 
 export function clashStatusLabel(status) {
-  return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'An engineer should look at this one';
+  return status === CLASH_STATUS.withinTolerance ? SITE_WORDS : 'An engineer should look at this one';
 }
 
 /** Words an app user should never read, swapped for plain ones in text the server wrote. */
@@ -435,7 +438,8 @@ const REASON_RULES = [
   [/scale could not be read/i, 'The scale of a drawing could not be found, so distances could not be worked out.'],
   [/sleeve sheet is not read|sleeve sheet does not|sleeve reader failed|sleeves are not placed|exactly one floor|architectural plans are titled/i, 'A drawing of floor sleeves could not be read or matched to its floor plan, so it was left out.'],
   [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
-  [/sleeve through a concrete/i, 'In a building of steel studs, pipes are checked only against its braced walls, posts, beams and bearing walls. Pipe sleeves through concrete are not looked at.'],
+  [/could not tell[^.]*made of/i, 'The app could not tell from the drawings what the columns and walls are made of.'],
+  [/building of steel studs/i, 'In a building of steel studs, pipes are checked only against its braced walls, posts, beams and bearing walls. Pipe sleeves through concrete are not looked at.'],
   [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel. Only plumbing is.'],
   [/plan-view comparison|height is proven/i, 'This compares the drawings from above. A pipe drawn through a wall may go above or below it, so every flag is for an engineer to look at.'],
   [/re-index is in progress|reindex/i, 'The drawings are still being sorted. Try again in a little while.'],
@@ -535,12 +539,11 @@ export function clashReasonRows(rows) {
   });
 }
 
-/** "Moving any wall 1 in would change 3 of the 24 items listed." ->"3 of these 24 depend on less than an inch. Check those on site." */
-export function marginLine(sensitivity) {
-  const t = String(sensitivity == null ? '' : sensitivity);
-  const m = t.match(/change\s+(\d+)\s+of\s+(?:the\s+)?(\d+)/i);
-  if (m) return `${m[1]} of these ${m[2]} depend on less than an inch. Check those on site.`;
-  return plain(t).trim();
+/** How many places rest on a distance smaller than the line-up error, in words. The server sends the NUMBER; any text it sends is the
+ *  program's own and is never shown. */
+export function marginLine(n) {
+  if (!Number.isInteger(n) || n < 1) return '';
+  return `${n} of these places ${n === 1 ? 'is' : 'are'} closer than the error of lining the drawings up. Measure ${n === 1 ? 'it' : 'them'} on site.`;
 }
 
 /** 3.5 -> "3 1/2 in", 18 -> "1 ft 6 in", 12 -> "1 ft". Feet and inches, to the nearest half inch. */
@@ -605,15 +608,15 @@ export function limitsFor(clash, set) {
   return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
 }
 
-/** The headline and the sensitivity line of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
+/** The headline and the count of close places of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
  *  sets' counts); a list with one set shows its own as before. */
 export function summaryFor(clash, set) {
   const s = (clash && clash.summary) || {};
   const hb = s.headlineByTrack;
-  const sb = s.sensitivityByTrack;
+  const sb = s.closeByTrack;
   return {
     headline: hb && set ? (typeof hb[set] === 'string' ? hb[set] : '') : (s.headline || ''),
-    sensitivity: sb && set ? (typeof sb[set] === 'string' ? sb[set] : '') : (s.sensitivity || ''),
+    closePlaces: sb && set ? (Number.isInteger(sb[set]) ? sb[set] : 0) : (s.closePlaces || 0),
   };
 }
 
@@ -657,16 +660,22 @@ export function comparedFor(clash, set) {
   return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
 }
 
-/** The check says what it compared on each set, and for this one it says nothing: no row of it, or rows with no comparison made (a set
- *  that lacks a drawing gets such a row). Nothing found there means nothing. False for an older list. */
+/** The list records no finished comparison of this set: rows with none made (a set that lacks a drawing gets such a row), or no record at
+ *  all (an older list). Nothing found there means nothing. */
 export function neverCompared(clash, set) {
   const c = (clash && clash.comparisons) || [];
-  return c.length > 0 && !c.some((x) => (!x.track || !set || x.track === set) && x.done.length > 0);
+  return !c.some((x) => (!x.track || !set || x.track === set) && x.done.length > 0);
+}
+
+/** An older list that does not say what it compared: what is on it stands, but nothing is known about the rest. */
+export function noRecord(clash) {
+  return !((clash && clash.comparisons) || []).length;
 }
 
 /** The words of an empty list of ONE set, `label` being the set's name: never "nothing found" about what was not compared. */
 export function nothingFoundLine(clash, set, label) {
   const name = String(label || 'drawings').toLowerCase();
+  if (noRecord(clash)) return `This list does not say whether the ${name} were compared. Read the drawings again.`;
   if (neverCompared(clash, set)) {
     const other = ((clash && clash.comparisons) || []).some((x) => x.track && x.track !== set && x.done.length > 0);
     return `The ${name} were not compared.${other ? ' Pick the other set above to see its list.' : ' See what was not checked below.'}`;
@@ -1229,7 +1238,7 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const spots = unreadFor(clash, set).places.filter((p) => p.crosses).length;
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
-    if (neverCompared(clash, set)) return { tone: 'warn', badge: 'These drawings were not compared', note, canOpen: true, count: 0 };
+    if (neverCompared(clash, set)) return { tone: 'warn', badge: noRecord(clash) ? 'Not known what was compared' : 'These drawings were not compared', note, canOpen: true, count: 0 };
     const part = floorsInPart(clash, set);
     const open = unread || toSee || part;
     return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee, part].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
@@ -1240,10 +1249,11 @@ export function problemsCard({ load, clash, set, now, finished }) {
     const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : '',
                    planDifferences ? `${planDifferences} where the plans differ` : ''].filter(Boolean);
     if (toSee) parts.push(toSee);
-    return { tone: flags > 0 || unread || toSee ? 'warn' : 'none', badge: beside(parts.join(', ') || (unread ? '' : 'Nothing to check')), note, canOpen: true, count: flags };
+    return { tone: 'warn', badge: beside(parts.join(', ')), note, canOpen: true, count: flags };
   }
-  const plain_ = unread && !flags ? '' : (toSee && !flags ? '' : toCheckLine(flags));
-  return { tone: flags > 0 || unread || toSee ? 'warn' : 'none', badge: beside([plain_, toSee].filter(Boolean).join(', ')), note, canOpen: true, count: flags };
+  const { withinTolerance: site } = countClash(mine);
+  const plain_ = [flags ? toCheckLine(flags) : '', site ? `${site} to check on site` : ''].filter(Boolean).join(', ');
+  return { tone: 'warn', badge: beside([plain_, toSee].filter(Boolean).join(', ')), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────

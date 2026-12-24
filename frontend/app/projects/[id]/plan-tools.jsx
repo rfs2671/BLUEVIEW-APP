@@ -445,7 +445,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const compared = comparedFor(clash, set);
   const disagree = filterClash(clash.inconsistencies, { track: set });
   const sum = summaryFor(clash, set);
-  const sens = sum.sensitivity ? marginLine(sum.sensitivity) : '';
+  const sens = marginLine(sum.closePlaces);
   const cov = coverageFor(clash, set);
   const limits = limitsFor(clash, set);
   const unread = unreadFor(clash, set);

@@ -342,8 +342,36 @@ def _piece_kind(d: dict) -> tuple:
     return (min(len(it), 4), bool(closed), int(round(2 * max(x1 - x0, y1 - y0))))
 
 
-def _ink(page) -> Dict[str, Any]:
+#: a layer whose name says it holds the concrete columns or walls of this level, and layers that never hold a member
+_CONC_LAYER = re.compile(r"CONC(?:RETE)?(?![A-Z])")
+_MEMBER_LAYER = re.compile(r"COLUMN|WALL|(?<![A-Z])COLS?(?![A-Z])")
+_NO_MEMBER_LAYER = re.compile(r"BELOW|ABOVE|DEMO|(?<![A-Z])EXIST|SECTION|REBAR|FOOT|FNDN|FOUNDATION|HATCH|TEXT|DIM|ANNO|TAG|MARK|SCHED|EDGE|SLAB|OPEN")
+_OTHER_INK = re.compile(r"TEXT|DIM(?![A-Z])|DIMENSION|ANNO|PROPERTY|ADJ_|ADJACENT|REBAR|STRESS|TITLE|TTLB|(?<![A-Z])GRID|COORDINATE|VIEWPORT|VPORT|SYMBOL|LEADER")
+
+
+def _bare_layer(name) -> str:
+    return re.sub(r"[_\-.\s]+", "_", str(name or "").split("|")[-1].upper())
+
+
+def names_concrete_members(layer) -> bool:
+    b = _bare_layer(layer)
+    return bool(_CONC_LAYER.search(b) and _MEMBER_LAYER.search(b) and not _NO_MEMBER_LAYER.search(b))
+
+
+class _Members:
+    """A layered sheet without the ink its layers call lettering, dimensions, bars, grid and property lines."""
+
+    def __init__(self, page):
+        self._page = page
+        self.drawings = [d for d in page.drawings if not _OTHER_INK.search(_bare_layer(d.get("layer")))]
+
+    def __getattr__(self, name):
+        return getattr(self._page, name)
+
+
+def _ink(page, by_layer: bool = True) -> Dict[str, Any]:
     """Everything the readers below ask of the drawing, gathered in one pass."""
+    named: Dict[tuple, str] = {}
     outlines, speckle, hatch, segs = [], [], [], []
     rounds, unread, kinds = [], [], []
     for d in page.drawings:
@@ -365,6 +393,8 @@ def _ink(page) -> Dict[str, Any]:
                     rounds.append((circle, w, _run_box(runs[0])))
                 elif lp is not None:
                     outlines.append((simplify(lp), w, d["rect"]))
+                    if by_layer and names_concrete_members(d.get("layer")):
+                        named[tuple(d["rect"])] = d["layer"]
                 else:
                     unread += [(r, _run_box(r), "curves" if r["curved"] else "one of several outlines in one path") for r in runs]
             for it in items:
@@ -380,7 +410,7 @@ def _ink(page) -> Dict[str, Any]:
             continue
         unread += [(r, _run_box(r), "a pen the reader does not take as a concrete outline (thin, light or filled)")
                    for r in _closed_runs(d)]
-    return {"kinds": kinds, "rounds": rounds, "unread": unread, "outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
+    return {"named": named, "kinds": kinds, "rounds": rounds, "unread": unread, "outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
             "hatch": np.array(hatch, dtype=float).reshape(-1, 4),
             "segs": np.array(segs, dtype=float).reshape(-1, 4)}
 
@@ -459,13 +489,14 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
     for poly, w, rect in ink["outlines"]:
         n = len(poly)
         sp = _count_inside(poly, ink["speckle"])
+        layer = (ink.get("named") or {}).get(tuple(rect))      # its layer's name says concrete column or wall: no texture is needed to say so
         if n < 4 or n > 24:
-            if sp >= SPECKLE_MIN:
+            if sp >= SPECKLE_MIN or layer:
                 skipped.append({"what": "concrete outline", "why": f"a textured closed outline of {n} sides: not read",
                                 "at": [round((rect[0] + rect[2]) / 2, 1), round((rect[1] + rect[3]) / 2, 1)],
                                 **_box_size(rect, ppi), **_shape(poly)})
             continue
-        if sp < SPECKLE_MIN:
+        if sp < SPECKLE_MIN and not layer:
             continue                       # no concrete texture inside: a box, a symbol, a note
         th = rect_angle(poly)
         cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
@@ -503,7 +534,7 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
                 skipped.append({"what": "concrete outline part", "why": f"thinner than {MIN_SIDE_IN:g} in",
                                 "at": [round(cx, 1), round(cy, 1)], **_box_size(_poly_box(pp), ppi), **_shape(pp)})
                 continue
-            if len(parts) > 1:
+            if len(parts) > 1 and not layer:
                 # the outline as a whole is textured; each LIMB must be too (a notch of a stair
                 # outline is no wall: it has no concrete texture of its own)
                 pc = _count_inside(pp, ink["speckle"])
@@ -529,6 +560,7 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             if len(parts) > 1:
                 extra.update(outline_group=group, outline_part=i + 1, outline_parts=len(parts))
             row = _member_row(kind, pp, th, ppi, speckle=sp, hatch=hatch, width=w, extra=extra)
+            row["evidence"]["layer"] = layer
             made.append(row)
         for r in made:
             els.append(r)
@@ -1634,10 +1666,12 @@ def dark_ink_points(page) -> np.ndarray:
     return np.vstack(pts) if pts else np.zeros((0, 2))
 
 
-def read_concrete(page) -> Dict[str, Any]:
+def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
     """Every concrete element on one framing plan, in ITS display space (the shape
     plan_structural.read_elements returns)."""
-    ink = _ink(page)
+    if any(d.get("layer") for d in page.drawings):
+        page = _Members(page)
+    ink = _ink(page, by_layer)
     mem = read_members(page, ink)
     opn = read_openings(page, ink, mem["elements"])
     blw = read_below(page, ink, mem["elements"])

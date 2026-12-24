@@ -1909,7 +1909,7 @@ def story(flag: dict) -> List[str]:
         pipes = f"{n} pipe{'s' if n != 1 else ''}"
         if within:
             out.append(f"On {{floors}}, the plumbing drawing draws {pipes} right against {thing}: the circle touches the concrete line as drawn.")
-            out.append("This is probably fine, but check it on site.")
+            out.append("Check on site.")
         else:
             out.append(f"On {{floors}}, the plumbing drawing puts {pipes} inside {thing}.")
             if ev and ev.get("sleeves_on_floor", 1) == 0:
@@ -1927,7 +1927,7 @@ def story(flag: dict) -> List[str]:
     what = "an opening for a duct" if all(e.get("what") == "opening" for e in ents) else "a pipe hole (a sleeve)"
     if within:
         out.append(f"On {{floors}}, the sleeve drawing puts {what} touching {thing} as drawn (a gap of less than an inch).")
-        out.append("This is probably fine, but check it on site.")
+        out.append("Check on site.")
     else:
         out.append(f"On {{floors}}, the sleeve drawing puts {what} inside {thing}.")
         out.append("Ask the engineer.")

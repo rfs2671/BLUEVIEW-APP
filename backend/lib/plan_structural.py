@@ -541,8 +541,30 @@ def bands(segs, gap_pt: float, min_sep: float, max_sep: float):
     return out
 
 
-def _closed_rects(drawings, keep, ext):
-    """Closed axis-aligned rectangles (a wall outline path), inside `ext`."""
+#: a wall outline is this thick at most (in at the sheet's scale) and this many times longer than thick at least
+WALL_THICK_MAX_IN, WALL_LONG_MIN = 30.0, 1.5
+#: a layer of the architect's own drawing (the CAD standard's A- names), seen through on a structural sheet
+_ARCH_LAYER = re.compile(r"^A-|^AR[-_ ]|ARCH")
+
+
+def _wall_pieces(items, ppi: float) -> List[Tuple[float, float, float, float]]:
+    """The straight wall pieces a closed axis-aligned outline encloses: a plain long box is itself; an L, a U or a stepped outline is split into its
+    limbs; an outline round a room or a building encloses no wall and gives none. Never the outline's bounding box."""
+    from lib import plan_structural_concrete as SC
+    pts = SC.simplify([it[1] for it in items])
+    if len(pts) < 4 or len(pts) > 40:
+        return []
+    boxes = [_bbox(pts)] if len(pts) == 4 else SC.split_rectilinear(pts, 0.0)
+    out = []
+    for x0, y0, x1, y1 in boxes:
+        t, long_ = sorted((x1 - x0, y1 - y0))
+        if t <= WALL_THICK_MAX_IN * ppi and long_ >= WALL_LONG_MIN * t and (len(pts) == 4 or long_ >= 3.0 * t):
+            out.append((x0, y0, x1, y1))
+    return out
+
+
+def _closed_rects(drawings, keep, ext, ppi: float = 1.5):
+    """The wall pieces of every closed axis-aligned outline inside `ext`."""
     out = []
     for d in drawings:
         if not keep(d) or len(d["items"]) < 4:
@@ -557,7 +579,7 @@ def _closed_rects(drawings, keep, ext):
             continue
         if all(it[0] == "l" and (abs(it[1][0] - it[2][0]) <= AXIS_TOL_PT
                                  or abs(it[1][1] - it[2][1]) <= AXIS_TOL_PT) for it in d["items"]):
-            out.append((x0, y0, x1, y1, d["layer"]))
+            out += [(*r, d["layer"]) for r in _wall_pieces(d["items"], ppi)]
     return out
 
 
@@ -1019,7 +1041,8 @@ def read_elements(page) -> Dict[str, Any]:
              if _is_hatch_layer(d["layer"]) for it in d["items"] if it[0] == "l"]
     # ── walls: closed outlines; else dashed (drawn below) bands ─────────
     walls = []
-    for x0, y0, x1, y1, L in _closed_rects(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext):
+    from lib import plan_structural_concrete as SC
+    for x0, y0, x1, y1, L in _closed_rects(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext, SC.sheet_pt_per_in(page) or 1.5):
         kind, n = _hatch_kind((x0, y0, x1, y1), hatch)
         walls.append({"rect": (x0, y0, x1, y1), "layer": L, "kind": kind, "hatch": n,
                       "drawn_as": "below" if "BELOW" in _bare(L) else "at_level"})
@@ -1043,6 +1066,10 @@ def read_elements(page) -> Dict[str, Any]:
         cands = sorted(((_dist_to_rect(w["rect"], x, y), k) for k, w in enumerate(walls)))
         cands = [(d, k) for d, k in cands if d <= TAG_REACH_PT
                  and (walls[k]["kind"] in ("braced_frame", None))]
+        # the architect's plan seen through under the structure is not the structure: a mark goes to it never
+        cands = [(d, k) for d, k in cands if walls[k]["kind"] == "braced_frame" or not _ARCH_LAYER.search(_bare(walls[k]["layer"]))]
+        # the wall drawn braced is the one a mark beside it means
+        cands.sort(key=lambda c: (walls[c[1]]["kind"] != "braced_frame", c[0]))
         if not cands:
             unassigned.append({"tag": t, "x": x, "y": y, "why": "no braced frame within "
                                                                  f"{TAG_REACH_PT:.0f}pt"})
@@ -1137,15 +1164,67 @@ def read_elements(page) -> Dict[str, Any]:
             "evidence": {"plan_extent": ext, "legend": legend}}
 
 
-def read_structure(page) -> Dict[str, Any]:
+_STUD_MARK = re.compile(r"^(?:\(\d+\))?\d{1,4}(?:J|SW|S|T|U)\d{2,3}(?:-\d+)?$")
+_STUD_WORD = re.compile(r"^(?:STUDS?|JOISTS?)[.,;:]?$")
+_BAR_MARK = re.compile(r"(?:^\(?\d+\)?-?#\d+)|(?:#\d+@)|(?:^#\d+[TB](?:&[TB])?$)")
+
+
+def sheet_material(page) -> Optional[str]:
+    """What this framing plan's own printed marks say it is framed in: stud and joist marks (6J16, 10SW10, 600S162-54) are STEEL_STUDS, bar marks
+    (#5@12, 4-#5) CONCRETE, both or neither None. A layer's name does not say: one office draws its steel stud walls on its "concrete wall" layer."""
+    words = [str(w[0]).upper() for w in (getattr(page, "words", None) or getattr(page, "directed_words", None) or [])]
+    studs = sum(bool(_STUD_MARK.match(w)) for w in words) >= 2 or sum(bool(_STUD_WORD.match(w)) for w in words) >= 3
+    bars = sum(bool(_BAR_MARK.search(w)) for w in words) >= 3
+    return None if studs == bars else STEEL_STUDS if studs else CONCRETE
+
+
+def read_structure(page, said: Any = None) -> Dict[str, Any]:
     """The elements of one framing plan: the layered reader (`read_elements`, cold-formed
     framing) when the drawing names layers, else the geometry reader for a concrete frame
     (lib.plan_structural_concrete) - a sheet with no layer names offers `read_elements` nothing
-    to select by."""
-    if any(d.get("layer") for d in page.drawings):
-        return read_elements(page)
+    to select by. A layered sheet is read as concrete when its own marks say so (`sheet_material`; `said`: what the
+    other framing plans of the set say, for a sheet that prints none), or when it shows no stud framing and does draw
+    textured concrete columns. Layers alone never say either."""
     from lib import plan_structural_concrete as SC
-    return SC.read_concrete(page)
+    if not any(d.get("layer") for d in page.drawings):
+        return SC.read_concrete(page)
+    m = sheet_material(page) or (said() if callable(said) else said)
+    if m == CONCRETE:
+        return SC.read_concrete(page)
+    got = read_elements(page)
+    if m == STEEL_STUDS:
+        for e in got["elements"]:
+            e["evidence"] = dict(e.get("evidence") or {}, framing=STEEL_STUDS)
+    elif material_of(got["elements"]) is None and any(d.get("colour") for d in page.drawings):
+        other = SC.read_concrete(page, by_layer=False)
+        if sum(e["element"] in ("column", "shear_wall") for e in other["elements"]) >= CONCRETE_MEMBERS_MIN:
+            return other
+    return got
+
+
+#: a layered sheet is read as concrete on its texture alone only with this many textured columns and walls
+CONCRETE_MEMBERS_MIN = 3
+CONCRETE, STEEL_STUDS = "concrete", "steel studs"
+#: a stud wall is this thin at most and this long at least (in): a hatched 12x24 is a column
+STUD_WALL_IN = (9.0, 36.0)
+
+
+def material_of(rows: Iterable[dict]) -> Optional[str]:
+    """What the drawings show the columns and walls to be made of, from the members read: CONCRETE when one was read as concrete,
+    STEEL_STUDS only on positive evidence (a thin wall drawn braced or with studs, a joist or stud size), None when neither shows."""
+    rows = list(rows)
+    if any((r.get("attrs") or {}).get("material") == CONCRETE for r in rows):
+        return CONCRETE
+    for r in rows:
+        at = r.get("attrs") or {}
+        if (r.get("evidence") or {}).get("framing") == STEEL_STUDS or re.match(r"(?i)steel[ _]?stud|cfs|cold", str(at.get("material") or "")):
+            return STEEL_STUDS
+        thin = (at.get("thickness_in") or 0) <= STUD_WALL_IN[0] and (at.get("length_in") or 1e9) >= STUD_WALL_IN[1]
+        if (r.get("element") in ("braced_frame", "bearing_wall") or at.get("system") in ("cfs_braced_frame", "bearing_wall")) and thin or at.get("schedule"):
+            return STEEL_STUDS
+        if r.get("element") in ("post", "beam", "header", "joist_bay", "joist_span") and re.match(r"^\d+(?:J|SW|S)\d+", str(at.get("size") or "")):
+            return STEEL_STUDS
+    return None
 
 
 def hold_down_zones(elements: List[dict], spec: Optional[List[dict]] = None) -> List[dict]:
@@ -1490,6 +1569,19 @@ def _corroborate_below(staged: List[tuple]) -> None:
 
 
 
+def _set_material(pairs: Sequence[dict], open_page: Callable[[dict], Any]) -> Optional[str]:
+    """What every framing plan of the set that prints marks agrees on; None when they differ or none prints any."""
+    got = set()
+    for s in {str(pr["s"].get("page_id")): pr["s"] for pr in pairs}.values():
+        pg = open_page(s)
+        try:
+            got.add(sheet_material(pg))
+        finally:
+            pg.close()
+    got.discard(None)
+    return got.pop() if len(got) == 1 else None
+
+
 def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
               track: Optional[str] = None, borrowed_from: Optional[str] = None) -> Dict[str, Any]:
     """Every structural element of one drawing track, as rows. `pages` are
@@ -1529,6 +1621,12 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
     staged: List[tuple] = []
+    kept: List[Optional[str]] = []
+
+    def said() -> Optional[str]:                 # asked only for a sheet that prints no mark of its own
+        if not kept:
+            kept.append(_set_material(pairing["pairs"], open_page))
+        return kept[0]
     for pr in pairing["pairs"]:
         s, a, lv = pr["s"], pr["a"], pr["level"]
         levels = pr.get("levels") or [lv]
@@ -1553,7 +1651,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             rg = dict(register_pair(asheet, reg_sheet))
             if basis:
                 rg["basis"] = basis
-            got = read_structure(spg)
+            got = read_structure(spg, said)
         finally:
             spg.close()
             apg.close()

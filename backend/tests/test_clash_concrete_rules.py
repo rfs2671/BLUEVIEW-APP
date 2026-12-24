@@ -158,7 +158,7 @@ class TouchesAsDrawn(unittest.TestCase):
     def test_it_is_never_dropped_from_the_stored_rows_or_the_sheet(self):
         r, pl = self._item(0.2)
         self.assertEqual(len(r["within_tolerance"]), 1)
-        self.assertEqual(C.plain_items(pl)[0][4], C.ACTION_SITE)
+        self.assertRegex(C.plain_items(pl)[0][4], r"^(?:Check|Measure)\b")      # the place's own instruction, never a verdict
 
 
 class GroupedForTheReader(unittest.TestCase):
@@ -367,7 +367,7 @@ class SteelUnchanged(unittest.TestCase):
         b = C._check_gated_steel([], [], PAGES)
         self.assertEqual(a, b)
         self.assertNotIn("concrete", a["summary"])
-        self.assertEqual(a["limits"], C.STANDING_LIMITS) if "limits" in a else None
+        self.assertEqual(a["limits"], C.limits_for([])) if "limits" in a else None
 
 
 def C_KIND(k):

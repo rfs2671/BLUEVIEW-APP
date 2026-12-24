@@ -91,7 +91,7 @@ ok(M.toCheckLine(8) === '8 to check' && M.toCheckLine(0) === 'Nothing to check',
 
 // ── the words ────────────────────────────────────────────────────────────────
 ok(M.clashStatusLabel('flag') === 'An engineer should look at this one', 'flag wording');
-ok(M.clashStatusLabel('within_tolerance') === 'Probably fine, check on site', 'within-margin wording');
+ok(M.clashStatusLabel('within_tolerance') === 'Check on site', 'within-margin wording');
 ok(M.levelLabel('FLOOR_2') === 'Floor 2' && M.levelLabel('MEZZANINE') === 'Mezzanine' && M.levelLabel('3') === 'Level 3'
   && M.levelLabel(null) === 'No level', 'level labels');
 ok(M.lengthWords(3.5) === '3 1/2 in' && M.lengthWords(18) === '1 ft 6 in' && M.lengthWords(12) === '1 ft' && M.lengthWords(30.25) === '2 ft 6 1/2 in'
@@ -147,9 +147,9 @@ ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reas
 const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', items: [
   { id: 'a', track: 'post_co', status: 'flag' }, { id: 'b', track: 'post_co', status: 'flag' }, { id: 'c', track: 'post_co', status: 'within_tolerance' }, { id: 'd', track: 'filed', status: 'flag' }] });
 const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });
-ok(pc.badge === '2 to check' && pc.count === 2 && pc.note === 'Updated Dec 3' && pc.canOpen, 'problems card: the count for the chosen set only');
+ok(pc.badge === '2 to check, 1 to check on site' && pc.count === 2 && pc.note === 'Updated Dec 3' && pc.canOpen, 'problems card: the count for the chosen set only');
 ok(M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).badge === '1 to check', 'problems card: the other set has its own count');
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).badge === 'None found', 'problems card: none found');
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).badge === 'None found', 'problems card: none found');
 const onlyFiled = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'filed', done: ['pipes against columns'], not_done: [] }] });
 ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).badge === 'These drawings were not compared' && M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).tone === 'warn',
   'problems card: a set the check never compared does not say none found');
@@ -170,15 +170,15 @@ for (const [status, words] of [['partial', '1 floor checked in part'], ['not_che
   ok(words ? c.badge === `Nothing found yet, ${words}` && c.tone === 'warn' : c.badge === 'None found' && c.tone === 'none', `problems card: a floor that is ${status}`);
   ok(M.nothingFoundLine(some, 'post_co', 'X') === (words ? 'Nothing found in what was checked of the x.' : 'Nothing found for the x.'), `the empty list: a floor that is ${status}`);
 }
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === 'Nothing to check',
-  'problems card: only "probably fine" items is nothing to check');
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === '1 to check on site',
+  'problems card: places to check on site are counted, never called nothing');
 const pn = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'The last run could not finish. Why.' }), set: 'post_co', now: NOW });
 ok(pn.badge === 'Not ready yet: ' + M.FALLBACK_REASON && !pn.canOpen && pn.count === 0 && pn.detail === 'The last run could not finish. Why.',
   'problems card: not ready shows only a plain sentence (an unknown reason gets the safe one); the server\'s words are the detail');
 ok(pc.tone === 'warn' && M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).tone === 'warn',
   'a problem count above 0 is amber (warn), never the green of all-good');
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'none'
-  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).tone === 'none',
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'warn'
+  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).tone === 'none',
   'green only when there is nothing to check');
 const longWhy = 'The plan reading has not been run for this project yet, so there is nothing to build a model from at all.';
 const sr = M.shortReason(longWhy);   // still exported; the cards no longer cut anything
@@ -188,8 +188,9 @@ ok(M.fullReason(longWhy) === longWhy && M.fullReason('Short one.') === '', 'the 
 const mcLong = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)' }) });
 ok(!/\u2026|\.\.\./.test(mcLong.badge) && mcLong.badge.endsWith('3D building yet.') && mcLong.detail === '',
   'a card line is a whole sentence, never cut; a reason it understands needs no engineer text behind it');
-ok(M.marginLine('Moving any wall 1 in would change 3 of the 24 items listed.') === '3 of these 24 depend on less than an inch. Check those on site.'
-  && !/sensitivity|tolerance/i.test(M.marginLine('Sensitivity: tolerance 1 in')), 'the margin line, said plainly');
+ok(M.marginLine(3) === '3 of these places are closer than the error of lining the drawings up. Measure them on site.'
+  && ['Moving any wall 1 in would change 3 of the 24 items listed.', 'At 3-sigma of the registration residual', 0, null, undefined, {}, -1, 1.5].every((x) => M.marginLine(x) === ''),
+  'the margin line is built from a number; text the server wrote for the program is never shown');
 ok(M.shortDate('2026-12-15T10:00:00Z', NOW) === 'Dec 15' && M.shortDate('2025-03-02T10:00:00Z', NOW) === 'Mar 2, 2025' && M.shortDate('x', NOW) === null, 'short dates');
 
 // ── a tapped part ────────────────────────────────────────────────────────────
@@ -284,9 +285,9 @@ ok(/minHeight: 52/.test(planUi) && /minHeight: 48/.test(screen) && !/minHeight: 
 ok(!/horizontal/.test(screen), 'no sideways-scrolling rows (floor buttons wrap)');
 
 // ── floor to floor height, made-on dates, inconsistencies (coordinator additions) ─
-const made = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', summary: { flags: 1, within_tolerance: 0, sensitivity: 'A 1 in change flips 3 items.' },
+const made = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', summary: { flags: 1, within_tolerance: 0, sensitivity: 3 },
   items: [{ id: 'a', track: 'filed', status: 'flag' }], inconsistencies: [{ id: 'i1', level: 'FLOOR_3', track: 'filed', where: 'Stack S-2', note: 'off the other floors' }] });
-ok(M.shortDate(made.computedAt, new Date('2026-12-20')) === 'Dec 3' && made.summary.sensitivity === 'A 1 in change flips 3 items.', 'the date the list was made, and the margin line');
+ok(M.shortDate(made.computedAt, new Date('2026-12-20')) === 'Dec 3' && made.summary.closePlaces === 3 && !made.summary.sensitivity, 'the date the list was made, and the margin line');
 ok(made.inconsistencies.length === 1 && made.inconsistencies[0].where === 'Stack S-2' && made.items.length === 1, 'inconsistencies are kept apart from items');
 const stale = M.normalizeClash({ status: 'not_ready', reason: 'the last pass could not run the comparison', computed_at: '2026-01-01T00:00:00Z',
   items: [{ id: 'old', status: 'flag' }], inconsistencies: [{ id: 'o' }], not_checked: [{ what: 'Roof', why: 'standing limit' }] });
@@ -612,10 +613,10 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
       detail: [{ label: 'Floors', value: 'Floors 1 to 7 and the roof.' }], crop: { page_id: 'p1' } },
     { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Wall, by Bathroom.' }] });
   const card3 = M.problemsCard({ load: 'ok', clash: pl3, set: null, now: new Date('2026-12-21T00:00:00Z'), finished: true });
-  ok(card3.badge === '1 for an engineer, 1 to check on site' && M.problemsMeaning(pl3) === 'Places where pipes or holes meet concrete.',
+  ok(card3.badge === '1 for an engineer, 1 to check on site' && M.problemsMeaning(pl3) === M.PROBLEMS_MEANING,
     'concrete card: both counts and the concrete wording');
   const steel3 = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 's', a: 'a', b: 'b', status: 'flag' }] });
-  ok(M.problemsMeaning(steel3) === 'Places where pipes run through a steel brace or wall.'
+  ok(M.problemsMeaning(steel3) === M.PROBLEMS_MEANING && !/pipe|hole|concrete|steel/i.test(M.PROBLEMS_MEANING)
      && M.problemsCard({ load: 'ok', clash: steel3, set: null, now: new Date(), finished: true }).badge === '1 to check',
     'steel card wording is unchanged');
   ok(M.placeStatusLabel('within_tolerance') === 'Check on site' && !/fine/i.test(M.placeStatusLabel('within_tolerance')) && M.placeStatusLabel('flag') === 'Needs an engineer',
@@ -659,11 +660,11 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(M.coverageFor(one, 'filed').coverage.length === 1 && M.coverageFor(one, 'filed').common[0] === 'rebar', 'coverage: a list with no track looks as before');
   // the headline and the sensitivity line belong to a set too
   const hs = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'all', headline_by_track: { filed: 'A for filed', post_co: 'B for post' },
-    sensitivity: 'both', sensitivity_by_track: { filed: 'S filed' } } });
+    sensitivity: 9, sensitivity_by_track: { filed: 2, post_co: 'program text' } } });
   ok(M.summaryFor(hs, 'filed').headline === 'A for filed' && M.summaryFor(hs, 'post_co').headline === 'B for post'
-     && M.summaryFor(hs, 'filed').sensitivity === 'S filed' && M.summaryFor(hs, 'post_co').sensitivity === '', 'summary: the headline and sensitivity line are the chosen set\'s own');
-  const h1 = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'only', sensitivity: 's' } });
-  ok(M.summaryFor(h1, 'filed').headline === 'only' && M.summaryFor(h1, 'filed').sensitivity === 's', 'summary: one track looks as before');
+     && M.summaryFor(hs, 'filed').closePlaces === 2 && M.summaryFor(hs, 'post_co').closePlaces === 0, 'summary: the headline and sensitivity line are the chosen set\'s own');
+  const h1 = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'only', sensitivity: 4 } });
+  ok(M.summaryFor(h1, 'filed').headline === 'only' && M.summaryFor(h1, 'filed').closePlaces === 4, 'summary: one track looks as before');
 }
 
 // a real reason comes first; a null level is never "No level"
@@ -698,10 +699,29 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(!/For the office: \$\{plain\(r\.note\)\}/.test(panel) && /CardDetails text=\{plain\(r\.note\)\}/.test(panel), 'the office text is behind More detail');
 }
 
+// ── a list is calm only about what it says it compared; no place is judged fine; the screen and the Excel file use the same words ─────────
+{
+  const done = [{ track: 'filed', done: ['pipes against columns'] }];
+  for (const comparisons of [undefined, null, [], [{ track: 'filed', done: [] }], [{ track: 'filed' }], [{ track: 'post_co', done: ['x'] }], done]) {
+    for (const floors of [undefined, [{ track: 'filed', level: 'FLOOR_1', status: 'full', text: 'Floor 1: x.' }]]) {
+      const old = M.normalizeClash({ status: 'ready', summary: {}, items: [], comparisons, floors });
+      const card = M.problemsCard({ load: 'ok', clash: old, set: 'filed', now: NOW });
+      const line = M.nothingFoundLine(old, 'filed', 'Filed drawings');
+      ok(comparisons === done ? card.badge === 'None found' && /^Nothing found/.test(line)
+        : card.tone === 'warn' && !/none found|nothing found/i.test(card.badge + line), `a list that records ${JSON.stringify(comparisons)} is${comparisons === done ? '' : ' not'} calm`);
+    }
+  }
+  const py = fs.readFileSync(path.join(__dirname, '../../../backend/lib/plan_clash.py'), 'utf8');
+  ok(py.includes(`ACTION_SITE = "${M.SITE_WORDS}"`) && py.includes(`PROBLEMS_MEANING = "${M.PROBLEMS_MEANING}"`), 'the Excel file and the screen say the same');
+  ok(['flag', 'within_tolerance', 'plan_difference', 'x'].every((s) => !/\b(fine|ok|clear|safe)\b/i.test(M.placeStatusLabel(s) + M.clashStatusLabel(s))), 'no status is a verdict');
+  const unknown = M.clashReasonRows([{ what: 'sleeves through concrete', why: 'the app could not tell from the drawings what the columns and walls are made of, so pipe sleeves through concrete walls and floors were not looked for' }]);
+  ok(!/steel studs/i.test(JSON.stringify(unknown)) && /made of/.test(unknown[0].why), 'an unread material is not called steel studs');
+}
+
 // a place a pipe goes through is counted on the card; "Based on" reads as sheets
 {
   const place = { id: 'u1', what: 'x', why: 'y', crosses: true, crop: { page_id: 'p', box: [0, 0, 1, 1] } };
-  const card = (items, places) => M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items, not_checked: places }), set: 'filed', now: NOW });
+  const card = (items, places) => M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items, not_checked: places, comparisons: [{ track: 'filed', done: ['pipes against columns'] }] }), set: 'filed', now: NOW });
   ok(card([], [place]).badge === 'Nothing found yet, 1 place to check on site' && card([], [place]).tone === 'warn', 'never "None found" over a place to check');
   ok(card([], [place, { ...place, id: 'u2' }]).badge === 'Nothing found yet, 2 places to check on site', 'two places');
   ok(card([], [{ ...place, crosses: false }]).badge === 'None found', 'an area no pipe goes through is not a place to check');
