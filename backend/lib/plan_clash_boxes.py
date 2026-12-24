@@ -6,9 +6,11 @@ nothing). Every pipe of the gated plumbing plans is put against every such openi
   * a duct or cable opening: the duct fills it, so a pipe cannot share it. For the engineer when the two drawings are proven to line up on a
     floor and the middle stands further inside than the line-up error; otherwise to check on site
     An opening of the sleeve drawing that the architect names a shaft or a chase may be meant for both: always to check on site
-  * an opening of the structural plan: a pipe shaft is where pipes belong, so an opening the architect names a shaft, a chase or a closet is never
-    listed. One he names stairs or an elevator is. One with no name is listed to check on site only when it is as big as a stair or an
-    elevator (BIG_IN both ways): a smaller one may well be the pipes' own shaft
+    An opening whose colour or line the legend does not explain may be for anything: to check on site, unless the architect names it a shaft
+  * an opening of the structural plan: a pipe shaft is where pipes belong, so an opening the architect names or draws as a shaft, a chase or a
+    closet is never listed. One he names stairs or an elevator, inside it or right beside it, or draws treads in, is. One that says nothing is
+    listed to check on site when it is as big as a stair or an elevator (BIG_IN both ways); a smaller one with pipes in it is named as not
+    decided, with its size and the pipes, and never counted as compared
 One place over all its floors; the picture is of a floor that shows it."""
 from __future__ import annotations
 
@@ -22,6 +24,8 @@ from lib import plan_clash_more as M
 KIND = "pipes_in_openings"
 #: an opening without a name is as big as a stair or an elevator when both its sides are at least this (in)
 BIG_IN = 54.0
+#: a name this close outside an opening is its own (in)
+BESIDE_IN = 24.0
 #: the same opening on another floor stands within this of its place here (in)
 SAME_PLACE_IN = 27.0
 #: a room name printed this near an opening names the place (ft)
@@ -30,6 +34,8 @@ NEAR_FT = 16.0
 _LIFT = re.compile(r"\bELEV|\bHOISTWAY\b|\bLIFT\b")
 _STAIR = re.compile(r"\bSTAIR")
 _PIPES_OK = re.compile(r"\bSHAFT|\bCHASE\b|\bMECH|\bPLUMB|\bCLOSET\b|\bRISER")
+#: the use of an opening of the sleeve drawing whose kind the legend does not tell
+UNREAD = "unread"
 _FOR = {"duct openings": "duct", "elec. lines": "electrical", "ref. lines": "refrigerant pipe"}
 
 
@@ -56,10 +62,47 @@ def structural_use(name: Sequence[str], w_in: float, h_in: float) -> Tuple[Optio
     return ("stair or elevator", False) if min(w_in, h_in) >= BIG_IN else (None, False)
 
 
+class _Plans:
+    """The lines of the architect's plans, each opened once and only when an opening without a name has pipes in it."""
+
+    def __init__(self, ctx: M.Ctx):
+        self.ctx, self.kept = ctx, {}
+
+    def drawn_as(self, a_pid: str, poly: Sequence[Sequence[float]], pts: Sequence[Tuple[float, float]], ppi: float) -> Optional[str]:
+        """"stair": treads are drawn in the opening; "shaft": walls close it, or a cross marks it, round every pipe in it. None: neither shows."""
+        from lib import plan_clash_rooms as R
+        if a_pid not in self.kept:
+            S = None
+            row = next((p for p in self.ctx.pages if str(p.get("page_id")) == a_pid), None)
+            pg = self.ctx.open_page(row) if row is not None and self.ctx.open_page is not None else None
+            if pg is not None:
+                try:
+                    S = R.segments(d for d in pg.drawings if d.get("colour") != (255, 255, 255))
+                finally:
+                    pg.close()
+            self.kept[a_pid] = S
+        S = self.kept[a_pid]
+        if S is None or not len(S):
+            return None
+        xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        for u in (0.5, 0.25, 0.75):
+            x, y = (min(xs) + w / 2, min(ys) + u * h) if h >= w else (min(xs) + u * w, min(ys) + h / 2)
+            got = R.floor_lines(S, x, y, ppi, R.TREADS)
+            if got and not got["both_ways"] and R.TREAD_IN[0] <= got["pitch_in"] <= R.TREAD_IN[1]:
+                return "stair"
+        if w * h / (144.0 * ppi * ppi) <= 2.0 * R.SMALL_SF and all(R.shaft_at(S, x, y, ppi)[0] for x, y in pts):
+            return "shaft"
+        return None
+
+
 def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
-    """([one row per opening with pipes in it, on one floor], {track: what was looked at})."""
+    """([one row per opening with pipes in it, on one floor], {track: what was looked at}). A row with "undecided" is an opening nobody could tell
+    the use of."""
+    plans = _Plans(ctx)
     from lib import plan_clash as C
     from lib import plan_clash_concrete as X
+    from lib.plan_clash_match import kind_unread
     out: List[dict] = []
     seen: Dict[Any, dict] = {}
     pipes: Dict[Tuple, List[dict]] = defaultdict(list)
@@ -81,8 +124,8 @@ def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
     boxes: Dict[Tuple, List[dict]] = defaultdict(list)
     for r in ctx.gated.get("sleeves") or []:
         poly = (r.get("footprint_arch") or {}).get("polygon")
-        if r.get("kind") != "round" and poly and str(r.get("system")) in _FOR:
-            boxes[X._a_key(r)].append({"poly": poly, "floors": [str(r.get("floor"))], "use": _FOR[str(r["system"])], "sleeve": True, "size": r.get("printed_size_in"),
+        if r.get("kind") != "round" and poly and (str(r.get("system")) in _FOR or kind_unread(r.get("system"))):
+            boxes[X._a_key(r)].append({"poly": poly, "floors": [str(r.get("floor"))], "use": _FOR.get(str(r.get("system")), UNREAD), "sleeve": True, "size": r.get("printed_size_in"),
                                        "reg": r.get("registration"), "sheet": (r.get("sheet") or {}).get("sheet_title") or (r.get("sheet") or {}).get("sheet_number"),
                                        "page": str((r.get("sheet") or {}).get("page_id")), "said": True})
     for r in ctx.gated.get("structure") or []:
@@ -101,17 +144,12 @@ def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
         s = seen.setdefault(track, {"sleeve": set(), "structure": set(), "pages": set()})
         for b in boxes[key]:
             fl = b["floors"] or [f for f in floors if b.get("level") is None or X.level_name(f) == str(b["level"])]
-            s["sleeve" if b["sleeve"] else "structure"].update(fl)
             s["pages"] |= {b["page"], str(a_pid)} | {str((r["row"] or {}).get("plumbing_page_id")) for r in rz}
             xs, ys = [q[0] for q in b["poly"]], [q[1] for q in b["poly"]]
             w, h = (max(xs) - min(xs)) / ppi, (max(ys) - min(ys)) / ppi
             if b["sleeve"]:
                 names = [str(l["text"]) for l in labels if C.point_in_poly((l["x"], l["y"]), b["poly"])]
                 b["called"] = next((" ".join(t.split()) for t in names if _PIPES_OK.search(t.upper())), None)
-            if not b["sleeve"]:
-                b["use"], b["said"] = structural_use([l["text"] for l in labels if C.point_in_poly((l["x"], l["y"]), b["poly"])], w, h)
-                if b["use"] is None:
-                    continue
             hit = []
             for r in rz:
                 p = (r["footprint_arch"]["x"], r["footprint_arch"]["y"])
@@ -119,8 +157,35 @@ def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
                     res = X._scaled_residual(r.get("registration"), C._margin_view(b["reg"]) if b.get("reg") else None, ppi)
                     deep = C.boundary_dist(p, b["poly"]) / ppi
                     hit.append({"r": r, "deep": deep, "sure": res is not None and deep > res["residual_in"], "err": None if res is None else res["residual_in"]})
+            undecided = False
+            if not b["sleeve"]:
+                inside = [str(l["text"]) for l in labels if C.point_in_poly((l["x"], l["y"]), b["poly"])]
+                b["use"], b["said"] = structural_use(inside, w, h)
+                if not b["said"]:                                  # nothing printed in it: a name right beside it, then what is drawn in it
+                    by = sorted((C.boundary_dist((l["x"], l["y"]), b["poly"]) / ppi, str(l["text"])) for l in labels)
+                    near = [t for d, t in by if d <= BESIDE_IN and (_LIFT.search(t.upper()) or _STAIR.search(t.upper()))]
+                    if near:
+                        b["use"], b["said"] = structural_use(near[:1], w, h)
+                        b["beside"] = near[0]
+                if not b["said"] and hit:
+                    drawn = plans.drawn_as(str(a_pid), b["poly"], [(q["r"]["footprint_arch"]["x"], q["r"]["footprint_arch"]["y"]) for q in hit], ppi)
+                    if drawn == "stair":
+                        b["use"], b["said"], b["treads"] = "stair", True, True
+                    elif drawn == "shaft":
+                        s["structure"].update(fl)
+                        continue
+                    undecided = b["use"] is None
+                if b["use"] is None and not undecided:
+                    if b["said"]:
+                        s["structure"].update(fl)
+                    continue
+            elif b["use"] == UNREAD and b.get("called"):
+                s["sleeve"].update(fl)
+                continue                                           # the architect names it a shaft: pipes belong there
+            if not undecided:
+                s["sleeve" if b["sleeve"] else "structure"].update(fl)
             if hit:
-                out.append({"track": track, "floors": fl, "box": b, "hit": hit, "ppi": ppi, "a": a_ref, "a_pid": str(a_pid), "labels": labels, "w": w, "h": h,
+                out.append({"undecided": undecided, "track": track, "floors": fl, "box": b, "hit": hit, "ppi": ppi, "a": a_ref, "a_pid": str(a_pid), "labels": labels, "w": w, "h": h,
                             "c": ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)})
     return out, seen
 
@@ -132,7 +197,7 @@ def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     f0, b = cl[0], cl[0]["box"]
     floors = sorted({f for r in cl for f in r["floors"]}, key=_floor_rank)
     called = next((r["box"]["called"] for r in cl if r["box"].get("called")), None)
-    sure = [] if called else [r for r in cl if b.get("said") and any(h["sure"] for h in r["hit"]) and any(M.lined_up(ctx, r["track"], f) for f in r["floors"])]
+    sure = [] if called or f0["box"]["use"] == UNREAD else [r for r in cl if b.get("said") and any(h["sure"] for h in r["hit"]) and any(M.lined_up(ctx, r["track"], f) for f in r["floors"])]
     pic = (sure or cl)[0]
     ns = [len(r["hit"]) for r in cl]
     n = f"{min(ns)}" if min(ns) == max(ns) else f"{min(ns)} to {max(ns)}"
@@ -143,13 +208,14 @@ def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     if b["sleeve"]:
         sizes = list(dict.fromkeys(f"{r['box']['size'][0]:g} x {r['box']['size'][1]:g} in" if isinstance(r["box"]["size"], (list, tuple)) and len(r["box"]["size"]) == 2
                                    else f"{r['w']:.0f} x {r['h']:.0f} in" for r in cl))
-        name = f"{use} opening"
-        what = f"The plumbing plan draws {'a pipe' if one else f'{n} pipes'} inside the {' and '.join(sizes)} {name} of the sleeve drawing"
-        why = f"The architect calls that place \"{called.lower()}\", so the opening may be meant for the pipe{'' if one else 's'} too." if called else "The duct needs that opening, so the pipe has no place there." if use == "duct" else "That opening is for something else, so the pipe has no place there."
+        name = f"{use} opening" if use != UNREAD else "opening whose purpose could not be read"
+        what = f"The plumbing plan draws {'a pipe' if one else f'{n} pipes'} inside " + (f"the {' and '.join(sizes)} {name} of the sleeve drawing" if use != UNREAD else
+                                                                                         f"a {' and '.join(sizes)} opening of the sleeve drawing whose purpose could not be read")
+        why = f"The architect calls that place \"{called.lower()}\", so the opening may be meant for the pipe{'' if one else 's'} too." if called else f"It may be meant for {'this pipe' if one else 'these pipes'} or for something else." if use == UNREAD else "The duct needs that opening, so the pipe has no place there." if use == "duct" else "That opening is for something else, so the pipe has no place there."
     else:
         name = f"{use} opening" if b["said"] else "floor opening of the size of a stair or an elevator"
         what = f"The plumbing plan draws {'a pipe' if one else f'{n} pipes'} inside the {f0['w'] / 12:.0f} x {f0['h'] / 12:.0f} ft {name} of the structural plan"
-        why = f"A pipe cannot stand in {'an elevator' if use == 'elevator' else 'a stair'}." if b["said"] else "Pipes belong in a shaft or a wall."
+        why = ("No pipe has a place in an elevator shaft." if use == "elevator" else "Only pipes that serve the stair, like a fire standpipe, may stand in it.") if b["said"] else "Pipes belong in a shaft or a wall."
     ask = "Flag for engineer review before the pour: ask which drawing is right." if sure else "Check on site which drawing is right before the pour."
     if called:
         ask = f"Check on site that the pipe{'' if one else 's'} and the {use if use != 'refrigerant pipe' else 'refrigerant pipes'} fit in it together before the pour."
@@ -169,7 +235,7 @@ def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     if len(cl) > 1 and pic is not cl[0]:
         detail.append(("Picture", f"the picture shows {floors_words(pic['floors'][:1])}"))
     if not sure:
-        detail.append(("Why only on site", f"the architect's plan names the opening \"{called.lower()}\"" if called else "the opening carries no name" if not b["said"] else "the pipe stands less far inside than the line-up error, or the two drawings are not proven to line up"))
+        detail.append(("Why only on site", f"the architect's plan names the opening \"{called.lower()}\"" if called else "the legend of the sleeve drawing does not say what the opening is for" if use == UNREAD else "the opening carries no name" if not b["said"] else "the pipe stands less far inside than the line-up error, or the two drawings are not proven to line up"))
     it = M.item(kind=KIND, key=("sleeve" if b["sleeve"] else "structure", use, round(f0["c"][0] / f0["ppi"] / 24), round(f0["c"][1] / f0["ppi"] / 24)), track=f0["track"],
                 floors=floors, sheets=list(dict.fromkeys([h["r"].get("plumbing_sheet") for r in cl for h in r["hit"]] + [r["box"]["sheet"] for r in cl] + [r["a"].get("sheet_number") for r in cl])),
                 tag=", ".join(tags) or None, title=f"{'Pipe' if one else 'Pipes'} drawn inside {article} {name}", place=f"{'Pipe' if one else 'Pipes'}{' ' + ', '.join(tags) if tags else ''}" + (f", by {rooms}" if rooms else ", marked on the picture"),
@@ -178,10 +244,9 @@ def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     return dict(it, called=called) if called else it
 
 
-def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
-    from lib.plan_clash import floors_words
+def _over_floors(rows: Sequence[dict]) -> List[List[dict]]:
+    """The same opening on several floors is one place."""
     from lib.plan_clash_concrete import _floor_rank
-    rows, seen = _found(ctx)
     clusters: List[List[dict]] = []
     for r in sorted(rows, key=lambda r: min(_floor_rank(f) for f in r["floors"])):
         at = (r["c"][0] / r["ppi"], r["c"][1] / r["ppi"])
@@ -193,12 +258,36 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
                 break
         else:
             clusters.append([r])
-    lines = []
+    return clusters
+
+
+def _undecided_line(cl: List[dict]) -> dict:
+    """Pipes in a structural floor opening nobody could tell the use of: named, never counted as compared."""
+    from lib.plan_clash import floors_words
+    from lib.plan_clash_concrete import _floor_rank
+    f0 = cl[0]
+    ns = [len(r["hit"]) for r in cl]
+    n = f"{min(ns)}" if min(ns) == max(ns) else f"{min(ns)} to {max(ns)}"
+    tags = sorted({str(h["r"]["tag_id"]) for r in cl for h in r["hit"] if h["r"].get("tag_id")})
+    rooms = _near_rooms(f0["labels"], *f0["c"], f0["ppi"])
+    return M.not_compared(KIND, track=f0["track"], what=f"{n} pipe{'' if n == '1' else 's'}{' (' + ', '.join(tags) + ')' if tags else ''} inside a {f0['w']:.0f} x {f0['h']:.0f} in floor opening of "
+                          f"{M._no(f0['box']['sheet']) or 'the structural plan'}{', by ' + rooms if rooms else ''}, {floors_words(sorted({f for r in cl for f in r['floors']}, key=_floor_rank))}",
+                          why="nothing printed or drawn there says whether the opening is for pipes, a stair or something else, so check it on site")
+
+
+def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
+    from lib.plan_clash import floors_words
+    from lib.plan_clash_concrete import _floor_rank
+    rows, seen = _found(ctx)
+    undecided = [r for r in rows if r["undecided"]]
+    rows = [r for r in rows if not r["undecided"]]
+    clusters = _over_floors(rows)
+    lines = [_undecided_line(cl) for cl in _over_floors(undecided)]
     for t, s in seen.items():
         bits = [f"{w}, {floors_words(sorted(s[k], key=_floor_rank))}" for k, w in (("sleeve", "the duct and cable openings of the sleeve drawings"),
                                                                                    ("structure", "the stair and elevator openings of the structural plans")) if s[k]]
         if bits:
-            lines.append(M.compared(KIND, track=t, text="pipes with round tags against " + " and ".join(bits), page_ids=sorted(s["pages"])))
+            lines.append(M.compared(KIND, track=t, text="the pipes read on the plumbing plans against " + " and ".join(bits), page_ids=sorted(s["pages"])))
     return {"items": [_item(cl, ctx) for cl in clusters], "lines": lines}
 
 

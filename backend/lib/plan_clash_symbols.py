@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_clash as C
 from lib import plan_clash_concrete as X
+from lib import plan_clash_match
 from lib import plan_clash_more as M
 from lib import plan_stacks_symbols as Y
 
@@ -48,8 +49,9 @@ PLACES_BEFORE_ONE_ITEM = 6
 #: floor drain never is, and a drain in the ground is not the roof's
 SAME_DRAIN = {Y.ROOF_DRAIN: (Y.ROOF_DRAIN, Y.OVERFLOW, Y.AREA_DRAIN, Y.DRAIN), Y.OVERFLOW: (Y.ROOF_DRAIN, Y.OVERFLOW, Y.AREA_DRAIN, Y.DRAIN),
               Y.AREA_DRAIN: (Y.AREA_DRAIN, Y.DRAIN), Y.FLOOR_DRAIN: (Y.FLOOR_DRAIN, Y.DRAIN), Y.DRAIN: DRAINS}
-#: a sanitary hole this wide or wider is cored for a toilet
-TOILET_HOLE_IN = 8.0
+#: a sanitary hole this wide or wider may be cored for a toilet, and it is when a toilet is drawn this near it (in)
+TOILET_HOLE_IN, TOILET_NEAR_IN = 8.0, 30.0
+TOILET_WORD = re.compile(r"(?:W\.?C\.?|TOILET|WATERCLOSET)-?\d{0,2}[A-Z]?")
 #: a room name further than this does not say where a place is
 NEAR_ROOM_IN = 192.0
 #: the same place on the next floor: middles within this, on plans of one paper size drawn in one frame
@@ -142,7 +144,8 @@ def _holes(ctx, track, a_pid, floor) -> List[dict]:
 def _openings(ctx, track, a_pid, floor) -> List[Any]:
     """The rectangular openings of the floor's sleeve plan and the floor openings of its structural plan, as outlines."""
     out = [r["footprint_arch"]["polygon"] for r in (ctx.gated.get("sleeves") or ()) if r.get("track") == track and _pid(r.get("a_sheet")) == a_pid
-           and str(r.get("floor")) == str(floor) and r.get("kind") == "opening" and (r.get("footprint_arch") or {}).get("polygon")]
+           and str(r.get("floor")) == str(floor) and r.get("kind") == "opening" and (r.get("footprint_arch") or {}).get("polygon")
+           and not plan_clash_match.kind_unread(r.get("system"))]          # an opening nobody could read never stands for a pipe's own hole
     return out + [e["polygon_a"] for e in ctx.gated.get("structure") or () if e.get("element") == "slab_opening" and e.get("polygon_a") and e.get("track") == track
                   and _pid(e.get("a_sheet")) == a_pid and (e.get("level") is None or str(e["level"]) == X.level_name(floor))]
 
@@ -162,17 +165,37 @@ def tagged_pipes(ctx, track, a_pid) -> List[dict]:
             if r["footprint_arch"].get("x") is not None]
 
 
-def match_holes(symbols: Sequence[dict], holes: Sequence[dict], ppi: float, tagged: Sequence[dict] = ()) -> List[Dict[str, Any]]:
+def _wide_hole(h: dict) -> bool:
+    v = h.get("printed_size_in")
+    return h.get("system") == "sanitary" and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= TOILET_HOLE_IN
+
+
+def for_a_toilet(at: Sequence[float], h: dict, ppi: float, toilets: Optional[Sequence[Tuple[float, float]]]) -> bool:
+    """A wide drain hole beside a small drain is a toilet's when a toilet is printed at it and the drain's middle stands outside its rim. Size alone
+    never says so: where no toilet is printed on the sheet at all, such a hole MAY be one's, and is named instead of counted."""
+    if not _wide_hole(h):
+        return False
+    c = (h["footprint_arch"]["x"], h["footprint_arch"]["y"])
+    d = math.dist(at, c) / ppi
+    if d <= h["printed_size_in"] / 2.0:
+        return False                                        # it stands in the hole: the hole is its own
+    if not toilets:
+        return True
+    return any(math.dist(c, t) / ppi <= TOILET_NEAR_IN for t in toilets)
+
+
+def match_holes(symbols: Sequence[dict], holes: Sequence[dict], ppi: float, tagged: Sequence[dict] = (),
+                toilets: Optional[Sequence[Tuple[float, float]]] = None) -> List[Dict[str, Any]]:
     """[{"in": distance or None, "hole": row or None, "nearest": inches or None}] beside `symbols`: the hole of its kind each pipe has within
     NEAR_MAX_IN. One hole serves one pipe, and as many pipes as possible get one (nearest first, then a pipe left over may move a
     neighbour to its second hole). `tagged` pipes take the hole that stands at them (MATCH_IN) as the others do: it is not free for a
     neighbour. "nearest" is to any hole of its kind, used or not. A hole whose kind is not told counts for every kind: the plan has a
-    hole there."""
+    hole there. "wide": (inches, size) of the nearest hole within NEAR_MAX_IN that is a toilet's and so was not counted for this drain."""
     def far(at, kinds, h, small=False):
         if kinds and h.get("system") and h["system"] not in kinds:
             return math.inf
-        if small and isinstance(h.get("printed_size_in"), (int, float)) and h["printed_size_in"] >= TOILET_HOLE_IN and h.get("system") == "sanitary":
-            return math.inf                                 # a toilet's hole is no floor drain's
+        if small and for_a_toilet(at, h, ppi, toilets):
+            return math.inf
         return math.dist(at, (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / ppi
     d = [[far(s["at_arch"], hole_kinds(s), h, s["kind"] in (Y.FLOOR_DRAIN, Y.AREA_DRAIN)) for h in holes] for s in symbols] + [[far(t["at_arch"], t["holes"], h) for h in holes] for t in tagged]
     options = [sorted((v, j) for j, v in enumerate(r) if v <= (X.NEAR_MAX_IN if i < len(symbols) else X.MATCH_IN)) for i, r in enumerate(d)]
@@ -195,6 +218,12 @@ def match_holes(symbols: Sequence[dict], holes: Sequence[dict], ppi: float, tagg
         near = min(d[i], default=math.inf)
         out.append({"in": d[i][mine[i]] if i in mine else None, "hole": holes[mine[i]] if i in mine else None,
                     "nearest": near if near < math.inf else None})
+        s = symbols[i]
+        if s["kind"] in (Y.FLOOR_DRAIN, Y.AREA_DRAIN):
+            wide = [(math.dist(s["at_arch"], (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / ppi, float(h["printed_size_in"])) for h in holes
+                    if for_a_toilet(s["at_arch"], h, ppi, toilets)]
+            if wide and min(wide)[0] <= X.NEAR_MAX_IN:
+                out[-1]["wide"] = min(wide)
     return out
 
 
@@ -391,7 +420,8 @@ def _sleeve_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], at_concret
     both = [*sh.through, *sh.loose]
     if not holes or not both:
         return [], [], []
-    got = match_holes(both, holes, sh.ppi, tagged_pipes(sh.ctx, sh.track, sh.a_pid))
+    small = any(s["kind"] in (Y.FLOOR_DRAIN, Y.AREA_DRAIN) for s in both) and any(_wide_hole(h) for h in holes)
+    got = match_holes(both, holes, sh.ppi, tagged_pipes(sh.ctx, sh.track, sh.a_pid), _toilets(sh) if small else None)
     plan = _sleeve_name(holes)
     # a pipe that stands in a drawn opening needs no hole of its own (what the opening is for is asked by plan_clash_boxes)
     boxes = _openings(sh.ctx, sh.track, sh.a_pid, floor)
@@ -448,6 +478,29 @@ def _sleeve_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], at_concret
     return out, said, left
 
 
+def _toilets(sh: _Sheet) -> Optional[List[Tuple[float, float]]]:
+    """Where the plumbing sheet and the architect's plan print a toilet, in the architect's frame; None when neither could be read."""
+    if getattr(sh, "toilets", False) is not False:
+        return sh.toilets
+    pages = {str(p.get("page_id")): p for p in sh.ctx.pages}
+    reg = sh.row.get("registration") or {}
+    out: Optional[List[Tuple[float, float]]] = None
+    for pid, off in ((str(sh.row.get("plumbing_page_id")), (float(reg.get("dx") or 0.0), float(reg.get("dy") or 0.0))), (sh.a_pid, (0.0, 0.0))):
+        try:
+            pg = sh.ctx.open_page(pages[pid]) if sh.ctx.open_page is not None and pid in pages else None
+            if pg is None:
+                continue
+            try:
+                words = [(str(t).strip().upper(), float(x), float(y)) for t, x, y in pg.words]
+            finally:
+                pg.close()
+        except Exception:
+            continue
+        out = (out or []) + [(x - off[0], y - off[1]) for t, x, y in words if TOILET_WORD.fullmatch(t)]
+    sh.toilets = out
+    return out
+
+
 def _drain_item(sh: _Sheet, floor: str, pairs: Sequence[Tuple[dict, dict]], holes: Sequence[dict], plan: str, arch: Optional[List[dict]]) -> dict:
     """ONE PLACE where drains have no sleeve at them, or have it 12 to 30 in off."""
     pairs = sorted(pairs, key=lambda p: p[0]["kind"] == Y.OVERFLOW)
@@ -467,7 +520,10 @@ def _drain_item(sh: _Sheet, floor: str, pairs: Sequence[Tuple[dict, dict]], hole
         one = f"{plan} has no {word} sleeve on this floor." if near is None else \
             f"{plan} has fewer {word} sleeves within {X.NEAR_MAX_IN:g} in than there are pipes for them." if near <= X.NEAR_MAX_IN else \
             f"the nearest {word} sleeve on {plan} is {off} away."
-        title = f"no sleeve where {'they are' if len(g_) > 1 else 'it is'} drawn"
+        wide = min((g["wide"] for g in none if g.get("wide")), default=None)
+        title = f"no sleeve where {'they are' if len(g_) > 1 else 'it is'} drawn" if wide is None else "no hole of its own where it is drawn" if len(g_) == 1 else "no holes of their own where they are drawn"
+        if wide:
+            one = f"the nearest {word} hole on {plan}, {wide[1]:g} in wide, is {_feet(wide[0])} away and may be a toilet's."
         reason = "the hole may be missing or in the wrong place"
     else:
         near = max(g["in"] for _s2, g in pairs)
@@ -475,7 +531,7 @@ def _drain_item(sh: _Sheet, floor: str, pairs: Sequence[Tuple[dict, dict]], hole
         one = f"the nearest free {word} sleeve{' on' if len(g_) == 1 else 's on'} {plan} {'is' if len(g_) == 1 else 'are'} {off} away."
         title = f"the sleeve is drawn {_feet(near)} off"
         reason = "the hole may be in the wrong place"
-    flag = sh.lined and bool(none)
+    flag = sh.lined and bool(none) and not any(g.get("wide") for g in none)
     two = ("Flag for engineer review" if flag else "Check on site and ask the engineer") + " before pouring"
     if a_word and a_word["d"] > ARCH_WORD_IN:
         two += f": the nearest drain the architect prints (\"{a_word['text']}\") is {_feet(a_word['d'])} away{' too' if none else ''}."
