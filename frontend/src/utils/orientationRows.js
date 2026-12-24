@@ -22,7 +22,7 @@ export async function unsentOrientations(projectId) {
     const p = parseDraftKey(key);
     if (!p || p.logType !== LOG_TYPE || p.projectId !== String(projectId) || !(await mayISend(key))) continue;
     const d = await readDraft(key);
-    if (!d || !workerOf(d)) continue;
+    if (!d || !(workerOf(d) || d.backend_id)) continue;
     rows.unshift({
       ...(d.backend_id ? { id: d.backend_id } : null),
       _local_id: p.workerId,
@@ -34,6 +34,8 @@ export async function unsentOrientations(projectId) {
       cp_name: d.cp_name,
       status: d.status,
       ...(d.finalized ? { is_locked: true } : null),
+      // A correction is queued under its own record's id, not the worker's: the screen finds its draft that way.
+      ...(d.backend_id && workerOf(d) && p.workerId === String(d.backend_id) ? { is_amendment: true } : null),
       _pending: true,
     });
   }
@@ -44,7 +46,7 @@ export async function unsentOrientations(projectId) {
 const placeOf = (list, row) => {
   const id = idOf(row); const w = workerOf(row);
   const same = id ? list.findIndex((o) => idOf(o) === id) : -1;
-  if (same >= 0) return same;
+  if (same >= 0 || row.is_amendment) return same;          // a correction is never the record it corrects
   const own = w ? list.findIndex((o) => workerOf(o) === w && !o.is_amendment) : -1;
   return own >= 0 || !w ? own : list.findIndex((o) => workerOf(o) === w);
 };
@@ -57,31 +59,4 @@ export function withUnsent(kept, unsent) {
     if (i >= 0) list[i] = { ...list[i], ...u }; else added.push(u);
   });
   return [...added, ...list];
-}
-
-const signed = (o) => !!o.cp_signature;
-const filed = (o) => !!o.is_locked || (o.status === 'submitted' && signed(o));
-const tradeOf = (o) => String(o?.data?.worker_trade || '').trim();
-const says = (srv, own) => srv.status === own.status && signed(srv) === signed(own) && tradeOf(srv) === tradeOf(own);
-
-/**
- * The server's list, with what it does not have yet.
- *   shown    what was on the screen (withUnsent);
- *   before   what was waiting when the server was asked;
- *   after    what is waiting now that it answered.
- * A row the server has never seen stays, flagged. A row it has: this device's copy is shown while it waits, and also when it
- * was sent while the server was answering and the answer is older than that. Otherwise the server's copy is right; and it is
- * always right about a record that is filed there: a waiting change that is not a signature cannot reopen one.
- */
-export function withServer(server, shown, before, after) {
-  const list = [...server]; const rest = [];
-  shown.filter((o) => o?._pending && workerOf(o)).forEach((own) => {
-    const i = placeOf(list, own);
-    if (i < 0) { rest.push(own); return; }
-    const waits = (rows) => rows.some((u) => workerOf(u) === workerOf(own));
-    const srv = list[i];
-    if (filed(srv) && !filed(own)) return;
-    if (waits(after) || (waits(before) && !says(srv, own))) list[i] = { ...srv, ...own, id: idOf(srv), _id: srv._id, _pending: true };
-  });
-  return [...rest, ...list];
 }

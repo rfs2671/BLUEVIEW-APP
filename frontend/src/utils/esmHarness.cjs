@@ -102,17 +102,21 @@ function strictStub(specifier, obj, importer) {
   });
 }
 
-// Read once per file and run: a test that sets up many devices loads the same modules again and again.
-const once = (fn) => { const seen = new Map(); return (file) => { if (!seen.has(file)) seen.set(file, fn(file)); return seen.get(file); }; };
+const transformed = new Map();
 
-const transformToCjs = once((file) => {
-  return babel.transformSync(fs.readFileSync(file, 'utf8'), {
+function transformToCjs(file) {
+  const source = fs.readFileSync(file, 'utf8');
+  const had = transformed.get(file);
+  if (had && had.source === source) return had.code;
+  const { code } = babel.transformSync(source, {
     filename: file,
     plugins: [require.resolve('@babel/plugin-transform-modules-commonjs')],
     configFile: false,
     babelrc: false,
-  }).code;
-});
+  });
+  transformed.set(file, { source, code });
+  return code;
+}
 
 /**
  * What a file imports, read from the AST rather than guessed with a regex.
@@ -128,7 +132,7 @@ const transformToCjs = once((file) => {
  * `./signatureAffirmed` got deleted along with NetInfo. Parsing with the real
  * parser is the whole idea.
  */
-const importsOf = once((file) => {
+function importsOf(file) {
   const ast = babel.parseSync(fs.readFileSync(file, 'utf8'), {
     filename: file,
     configFile: false,
@@ -151,7 +155,7 @@ const importsOf = once((file) => {
     out.push({ source: node.source.value, named, needsDefault });
   }
   return out;
-});
+}
 
 /** The file a relative specifier points at, trying the usual extensions. */
 function resolveRelative(specifier, fromFile) {

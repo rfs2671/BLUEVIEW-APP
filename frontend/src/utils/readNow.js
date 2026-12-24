@@ -11,6 +11,11 @@ export function readNow(key) {
   } catch (_e) { return null; }           // a browser that forbids it
 }
 
+/** Can this device be asked without waiting at all? Then a null from readNow means nothing is stored. */
+export function canReadNow() {
+  try { return typeof window !== 'undefined' && !!window.localStorage; } catch (_e) { return false; }
+}
+
 export function readNowJson(key) {
   try { return JSON.parse(readNow(key)); } catch (_e) { return null; }
 }

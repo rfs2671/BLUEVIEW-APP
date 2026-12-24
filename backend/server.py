@@ -1868,6 +1868,13 @@ class CountingCORSMiddleware(CORSMiddleware):
                 pass
 
 
+# TEXT ANSWERS LEAVE COMPRESSED -- see lib/json_gzip.py. Registered here so it
+# sits just INSIDE CORS (which must stay outermost, see below) and outside
+# everything that writes a body.
+from lib.json_gzip import JsonGzipMiddleware  # noqa: E402
+app.add_middleware(JsonGzipMiddleware)
+
+
 # ── CORS — REGISTERED LAST, WHICH MAKES IT THE OUTERMOST LAYER ────────────
 #
 # Starlette's add_middleware PREPENDS, so the LAST registration wraps every
@@ -8906,11 +8913,10 @@ async def require_approved(current_user = Depends(get_current_user)):
 # wrong mechanism here.
 #
 # A CP carries UNSYNCED signed logbooks on his phone. Revoke his token and the
-# reconnect drain takes a 401 — which `isServerRefusal` correctly classes as a
-# 4xx and records as a refusal. His records are not destroyed (draftSync never
-# calls clearPending on that branch) but they are stranded forever AND
-# bannered to him as "the server refused your log": a compliance judgement the
-# server never made and could not make, because it no longer knows who he is.
+# reconnect drain takes a 401 on every try. His records are not destroyed
+# (draftSync never calls clearPending on that branch, and says nothing was
+# refused: `isNotNow`) but they are stranded forever, because the server no
+# longer knows who he is.
 #
 # The right order is DRAIN, then delete. Only a person can confirm the drain
 # finished, which is why an admin executes.
@@ -31741,8 +31747,18 @@ async def get_project_logbooks(
     limit: int = Query(50, ge=1, le=500),
     skip: int = Query(0, ge=0),
     include_withdrawn: bool = False,
+    view: Optional[str] = Query(
+        None, max_length=16,
+        description="`index`: which records there are and their state, no "
+                    "content. `text`: whole records with each picture replaced "
+                    "by a `*_deferred` flag. Omit for whole records.",
+    ),
 ):
     """Get all logbooks for a project, optionally filtered by type and date.
+
+    `view` IS OPT-IN and absent means the body this route has always sent: an
+    installed app that has not updated asks without it. See LIGHT LOGBOOK
+    READS below for what each form leaves out and who may use it.
 
     ── WITHDRAWN AMENDMENTS ARE OUT BY DEFAULT, AND THIS IS THE LEVERAGE POINT ─
     This is the read every editor and the CP home makes, and TWELVE client
@@ -31778,12 +31794,299 @@ async def get_project_logbooks(
         query["log_type"] = log_type
     if date:
         query["date"] = date
+    if _logbook_view(view) == "index":
+        return await paginated_query(
+            db.logbooks, query, sort_field="date", limit=limit, skip=skip,
+            projection=LOGBOOK_STATUS_FIELDS)
+    if view == "text":
+        rows = await _rows_with_short_pictures(
+            db.logbooks, query, LOGBOOK_PICTURE_SITES,
+            {"$sort": {"date": -1}}, {"$skip": skip}, {"$limit": limit})
+        if rows is not None:
+            total = await db.logbooks.count_documents(query)
+            return {"items": [_light_logbook(serialize_id(row)) for row in rows],
+                    "total": total, "limit": limit, "skip": skip,
+                    "has_more": (skip + limit) < total}
     result = await paginated_query(db.logbooks, query, sort_field="date", limit=limit, skip=skip)
+    if view == "text":
+        result["items"] = [_light_logbook(row) for row in result["items"]]
     return result
 
+
+# ══ LIGHT LOGBOOK READS ══════════════════════════════════════════════════════
+#
+# A record carries its pictures inline: each worker's signature is ~42 KB, each
+# photo's small copy ~32 KB and, until the log is filed, its full copy ~200 KB.
+# So the list of 186 orientations was 8 MB, for a screen that shows names and
+# never draws a signature, and the CP's home was sent today's photos and every
+# signature at the gate to print "Filed" or "Draft".
+#
+#   view=index  the home screen. What logTypeStatus / collapseChains
+#               (frontend/src/utils/amendmentChain.js) and isPhotoWindowOpen
+#               read, and nothing else.
+#   view=text   the orientation list and the filed-record view. Everything but
+#               the pictures; `<field>_deferred: true` stands where each was, so
+#               a man whose picture is merely absent is never read as unsigned.
+#
+# A LIGHT RECORD MUST NEVER BE SAVED OVER A WHOLE ONE. The orientation screen
+# saves a row it got from its list, and a save replaces `data` whole -- so
+# without _restore_light_copy, assigning a man's trade would erase his
+# signature. Every route that stores a client's `data` calls it.
+LOGBOOK_STATUS_FIELDS = {
+    "date": 1, "log_type": 1, "status": 1, "is_locked": 1,
+    "is_amendment": 1, "parent_logbook_id": 1,
+    "created_at": 1, "updated_at": 1, "project_id": 1,
+    "data.worker_id": 1, "data.worker_name": 1,
+}
+
+
+# ── AND THE PICTURES STAY IN THE DATABASE ────────────────────────────────────
+#
+# Taking them out here still meant reading every one of them first: 8 MB from
+# the database to this server for the list of orientations.
+#
+# THE RULE FOR WHAT A PICTURE IS STAYS IN ONE PLACE, _light_logbook. The
+# database is not asked "did he sign"; it only sends the first characters of
+# each picture instead of all of it, and those are enough for _light_logbook to
+# give the answer it gives for the whole one. A value it does not shorten (a
+# blank, an object, anything that does not start like a picture) comes whole.
+# So a site missing from this table costs speed and cannot change an answer.
+PICTURE_STAND_IN = 24
+#: (list under `data` or None, list inside each of those or None, field).
+#: The signature sites are added where SIGNATURE_IMAGE_SITES is declared.
+LOGBOOK_PICTURE_SITES = (
+    ("activities", "photos", "thumb_base64"),
+    ("activities", "photos", "base64"),
+)
+
+
+def _short_picture(field: str) -> dict:
+    """Mongo expression: the start of `field` when it is a picture, else `field`."""
+    return {"$cond": [
+        {"$eq": [{"$type": field}, "string"]},
+        {"$cond": [{"$regexMatch": {"input": field, "regex": "^[A-Za-z0-9+/]"}},
+                   {"$substrCP": [field, 0, PICTURE_STAND_IN]}, field]},
+        field]}
+
+
+def _short_mark(field: str) -> dict:
+    """Mongo expression: a competent person's mark with one `true` standing for
+    its drawing (a list of strokes, ~9 KB), else `field` as it is."""
+    paths = f"{field}.paths"
+    return {"$cond": [
+        {"$eq": [{"$type": field}, "object"]},
+        {"$cond": [{"$isArray": paths},
+                   {"$cond": [{"$eq": [{"$size": paths}, 0]}, field,
+                              {"$mergeObjects": [field, {"paths": [True]}]}]}, field]},
+        field]}
+
+
+def _short_pictures_stage(sites, root: str = "data.") -> dict:
+    """The `$set` stage that shortens every picture at `sites`, and on a
+    logbook (`root` is its `data`) the competent person's drawing."""
+    def each(path, var, change):
+        # A list is walked; a row that is not an object is left as it is.
+        return {"$cond": [{"$isArray": path}, {"$map": {"input": path, "as": var, "in": {
+            "$cond": [{"$eq": [{"$type": f"$${var}"}, "object"]},
+                      {"$mergeObjects": [f"$${var}", change]}, f"$${var}"]}}}, path]}
+
+    out, lists = {}, {}
+    for listname, inner, field in sites:
+        if listname is None:
+            out[f"{root}{field}"] = _short_picture(f"${root}{field}")
+        else:
+            lists.setdefault(listname, {}).setdefault(inner, []).append(field)
+    for listname, inners in lists.items():
+        change = {}
+        for inner, fields in inners.items():
+            if inner is None:
+                change.update({f: _short_picture(f"$$row.{f}") for f in fields})
+            else:
+                change[inner] = each(f"$$row.{inner}", "item",
+                                     {f: _short_picture(f"$$item.{f}") for f in fields})
+        out[f"{root}{listname}"] = each(f"${root}{listname}", "row", change)
+    if root:
+        out["cp_signature"] = _short_mark("$cp_signature")
+    return {"$set": out}
+
+
+async def _rows_with_short_pictures(collection, query, sites, *stages, root="data."):
+    """The records `query` finds, each picture cut to its first characters.
+    None when the database would not do it; the caller then reads them whole,
+    which is slower and gives the same answer."""
+    from pymongo.errors import OperationFailure
+    try:
+        return [dict(row) async for row in collection.aggregate(
+            [{"$match": query}, *stages, _short_pictures_stage(sites, root)])]
+    except OperationFailure as e:
+        logger.warning("short pictures: the database refused, reading whole records: %r", e)
+        return None
+
+
+def _logbook_view(view):
+    """The view asked for, or None. A misspelt one is a 400: falling through to
+    the whole body would send megabytes with nothing saying why."""
+    if not isinstance(view, str):   # the Query() default, when called directly
+        return None
+    if view not in SUBMITTED_LOGBOOK_VIEWS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown view {view!r}; expected one of {sorted(SUBMITTED_LOGBOOK_VIEWS)}")
+    return view
+
+
+def _light_logbook(row: dict) -> dict:
+    """The record without its pictures, each replaced by a `*_deferred` flag.
+    A copy: the caller's record is not changed.
+
+    THE ORIENTATION'S OWN FLAG IS THE RECORD'S ID, not `true`: it says where the
+    signature is. A phone with no signal can send this copy back as a NEW
+    record, and _restore_light_copy has to find the one it was read from."""
+    row = _defer_photo_thumbs(_defer_signature_images(row))
+    flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
+    if isinstance(row.get("data"), dict) and row["data"].get(flag):
+        row = {**row, "data": {**row["data"], flag: str(row.get("id") or row.get("_id"))}}
+    mark = row.get("cp_signature")
+    if isinstance(mark, dict) and isinstance(mark.get("paths"), list) and mark["paths"]:
+        row = {**row, "cp_signature": {**{k: v for k, v in mark.items() if k != "paths"},
+                                       "paths" + SIGNATURE_DEFERRED_SUFFIX: True}}
+    acts = (row.get("data") or {}).get("activities") if isinstance(row.get("data"), dict) else None
+    if not isinstance(acts, list):
+        return row
+
+    def light(photo):
+        if not isinstance(photo, dict) or not photo.get("base64"):
+            return photo
+        return {**{k: v for k, v in photo.items() if k != "base64"},
+                "base64" + SIGNATURE_DEFERRED_SUFFIX: True}
+    acts = [{**a, "photos": [light(p) for p in a["photos"]]}
+            if isinstance(a, dict) and isinstance(a.get("photos"), list) else a
+            for a in acts]
+    return {**row, "data": {**row["data"], "activities": acts}}
+
+
+async def _restore_light_copy(data, stored, project_id, company_id):
+    """`data` as it may be stored: a picture a light read left out is put back
+    from the stored record, and no `*_deferred` flag is ever written.
+
+    `stored` is the record being saved over, None for a new one. When it does
+    not hold the signature, the record the copy was READ from is asked, deleted
+    or not: the office may have deleted it while the phone had no signal. It
+    must be on this job, in this company and about the same man. If nothing has
+    it, the save is refused (409): storing the record without it would file a
+    man who signed as one who never did.
+
+    ONLY THE ORIENTATION'S OWN SIGNATURE CAN BE PUT BACK, because it sits at one
+    fixed place. Inside a list (workers, attendees, photos) a row may have moved
+    since the light copy was read, and guessing would put one man's signature
+    under another man's name. No screen saves such a copy; if one ever does, it
+    is refused with the stored record untouched."""
+    if not isinstance(data, dict):
+        return data
+    flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
+    if flag in data:
+        source_id = data[flag]
+        data = {k: v for k, v in data.items() if k != flag}
+        if source_id and not _is_signature_image(data.get("worker_signature")):
+            kept = stored.get("worker_signature") if isinstance(stored, dict) else None
+            if not kept and isinstance(source_id, str):
+                source = ((await db.logbooks.find_one({
+                    "_id": to_query_id(source_id), "project_id": project_id, "company_id": company_id,
+                    "log_type": "subcontractor_orientation",
+                })) or {}).get("data") or {}
+                who = "worker_id" if source.get("worker_id") else "worker_name"
+                if source.get(who) == data.get(who):
+                    kept = source.get("worker_signature")
+            if not kept:
+                raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+            data["worker_signature"] = kept
+    for name in ("workers", "attendees", "activities"):
+        for holder in data.get(name) if isinstance(data.get(name), list) else []:
+            if not isinstance(holder, dict):
+                continue
+            photos = holder.get("photos") if isinstance(holder.get("photos"), list) else []
+            if any(str(k).endswith(SIGNATURE_DEFERRED_SUFFIX) and v is True
+                   for h in (holder, *photos) if isinstance(h, dict) for k, v in h.items()):
+                raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+    return data
+
+
+def _whole_mark(mark, stored):
+    """The competent person's mark as it may be stored: when a light read left
+    the drawing out, it is put back from the same mark on the stored record, or
+    the save is refused. No screen sends one back; none may lose the drawing."""
+    flag = "paths" + SIGNATURE_DEFERRED_SUFFIX
+    if not isinstance(mark, dict) or flag not in mark:
+        return mark
+    kept = stored if isinstance(stored, dict) else {}
+    if not kept.get("paths") or any(
+            mark.get(f) != kept.get(f) for f in _SIGNATURE_IDENTITY_FIELDS):
+        raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+    return {**{k: v for k, v in mark.items() if k != flag}, "paths": kept["paths"]}
+
+
+def _mark_over_new_content(record, data, incoming):
+    """The stored mark un-affirmed, when `data` is not what it was made over and
+    `incoming` is no fresh signature; else None. See NEW CONTENT ON A SIGNED
+    DRAFT in update_logbook: a PUT and a POST change a record by one rule."""
+    stored = record.get("cp_signature")
+    # WORK_TRADES IS DERIVED, NOT CONTENT. Stamped on every daily_jobsite
+    # write, so a log saved before the field existed differs from its own
+    # re-save by that field alone -- which must not un-affirm a signature.
+    if (data is None or not _is_affirmed_signature(stored)
+            or _without_work_trades(data) == _without_work_trades(record.get("data"))):
+        return None
+    # "Fresh" is the ledger's own identity of a signing act. A mark with no
+    # identity of its own is never fresh: nothing tells it from the old one.
+    if _is_affirmed_signature(incoming) and (
+            signature_ledger_key("logbook", "", "", incoming)
+            != signature_ledger_key("logbook", "", "", stored)):
+        return None
+    return {**stored, "affirmed": False,
+            "affirmation_cleared_at": datetime.now(timezone.utc).isoformat(),
+            "affirmation_cleared_reason": "data_changed_after_signature"}
+
+
+def _is_same_mark(a, b) -> bool:
+    """One signing act, by the ledger's own identity of one. Two marks that
+    have none are not known to be the same."""
+    key = signature_ledger_key("logbook", "", "", a)
+    return key is not None and key == signature_ledger_key("logbook", "", "", b)
+
+
+async def _is_the_filing_again(record, data, current_user) -> bool:
+    """Whether this is the save that filed `record`, sent once more.
+
+    On a bad line the save arrives and the answer does not. The phone sends it
+    again and was told the record is already filed, so it told the man his
+    signature was not used while it was the one on file. The second try is
+    answered as the first was, and NOTHING IS WRITTEN: the same signing act,
+    the same name and the same content, or it is not this and is refused."""
+    if (record.get("status") != "submitted" or data.status != "submitted"
+            or logbook_is_withdrawn(record)
+            or not _is_affirmed_signature(data.cp_signature)
+            or not _is_same_mark(data.cp_signature, record.get("cp_signature"))
+            or (data.cp_name is not None and record.get("cp_name") != _resolved_cp_name(
+                record.get("log_type") or "", data.cp_name, current_user))):
+        return False
+    if data.data is None:
+        return True
+    try:
+        sent = await _restore_light_copy(
+            data.data, record.get("data"), record.get("project_id"), record.get("company_id"))
+    except HTTPException:
+        return False
+    return _without_work_trades(sent) == _without_work_trades(record.get("data"))
+
+
 @api_router.get("/logbooks/{logbook_id}")
-async def get_logbook(logbook_id: str, current_user = Depends(get_current_user)):
-    """Get a single logbook entry.
+async def get_logbook(
+    logbook_id: str,
+    current_user = Depends(get_current_user),
+    view: Optional[str] = Query(None, max_length=16),
+):
+    """Get a single logbook entry. `view=text` leaves the pictures out (see
+    LIGHT LOGBOOK READS); without it the whole record, as always.
 
     This read used to match on `_id` alone — no company, no project, no
     is_deleted — so any authenticated user could read any company's logbook,
@@ -31801,15 +32104,20 @@ async def get_logbook(logbook_id: str, current_user = Depends(get_current_user))
     repo is logbooksAPI.getById (frontend/src/utils/api.js:815-818), which has
     no call sites.
     """
-    logbook = await db.logbooks.find_one({
-        "_id": to_query_id(logbook_id), "is_deleted": {"$ne": True},
-    })
+    this_one = {"_id": to_query_id(logbook_id), "is_deleted": {"$ne": True}}
+    light = _logbook_view(view) == "text"
+    rows = await _rows_with_short_pictures(
+        db.logbooks, this_one, LOGBOOK_PICTURE_SITES, {"$limit": 1}) if light else None
+    logbook = (await db.logbooks.find_one(this_one) if rows is None
+               else rows[0] if rows else None)
     if not logbook:
         raise HTTPException(status_code=404, detail="Logbook not found")
     project_id = str(logbook.get("project_id") or "")
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if not project or not user_can_act_on_project(project, project_id, current_user):
         raise HTTPException(status_code=403, detail="Not authorized for this logbook")
+    if light:
+        logbook = _light_logbook(logbook)
     return serialize_id(logbook)
 
 def _parse_iso_dt(raw):
@@ -32958,6 +33266,8 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
 
     existing = await db.logbooks.find_one(dedupe_filter)
     if existing:
+        if await _is_the_filing_again(existing, data, current_user):
+            return serialize_id(existing)
         # Tier 1 (1): a FINALIZED (locked) log is immutable (§28-211.1). An upsert
         # onto it is a tamper attempt — reject; corrections go through /amend.
         if existing.get("is_locked"):
@@ -33001,6 +33311,11 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
                 detail={"code": "FILED_LOG_DATA_IMMUTABLE"},
             )
 
+    # AFTER the two refusals above, which the app acts on by name.
+    data.data = await _restore_light_copy(
+        data.data, (existing or {}).get("data"), data.project_id, company_id)
+    data.cp_signature = _whole_mark(data.cp_signature, (existing or {}).get("cp_signature"))
+    if existing:
         # Update existing
         _set_ops = {
             "data": data.data,
@@ -33014,6 +33329,18 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
             "is_locked": (data.status == "submitted") and is_immediate_preshift(data.log_type),
             "updated_at": now,
         }
+        # AN ORIENTATION'S SIGNATURE IS NOT TAKEN OFF BY A SAVE WITHOUT ONE.
+        # A trade typed on another phone arrives here late, with no signature,
+        # and nobody clears this mark on purpose: no screen offers it. Over a
+        # changed record it is kept un-affirmed, so he must sign again before
+        # it can be filed.
+        if (data.log_type == "subcontractor_orientation" and data.cp_signature is None
+                and existing.get("cp_signature")):
+            for _field in ("cp_signature", "cp_name"):
+                _set_ops.pop(_field)
+            _cleared = _mark_over_new_content(existing, data.data, None)
+            if _cleared is not None:
+                _set_ops["cp_signature"] = _cleared
         await db.logbooks.update_one({"_id": existing["_id"]}, {"$set": _set_ops})
         # SAME READ-BACK, SAME MISS, SAME FIX as the insert below — see the
         # long note there. This branch is the one a CLIENT WITH NO LOG ID takes
@@ -33264,6 +33591,8 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     # that fetch was CP-only; it has not been for some time, so the test bought
     # a redundant read for every non-CP and, worse, read like a third write-
     # scope gate next to the two real ones.
+    if await _is_the_filing_again(existing_lb, data, current_user):
+        return serialize_id(existing_lb)
     _lock_target = existing_lb
     if _lock_target and _lock_target.get("is_locked"):
         raise HTTPException(status_code=423, detail="This log is finalized and cannot be edited. Create an amendment instead.")
@@ -33342,6 +33671,13 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
             status_code=409, detail={"code": "FILED_LOG_DATA_IMMUTABLE"},
         )
 
+    # A light copy made whole BEFORE anything below reads or compares `data`,
+    # and AFTER the refusals above, which the app acts on by name.
+    data.data = await _restore_light_copy(
+        data.data, existing_lb.get("data"),
+        existing_lb.get("project_id"), existing_lb.get("company_id"))
+    data.cp_signature = _whole_mark(data.cp_signature, existing_lb.get("cp_signature"))
+
     # ── NEW CONTENT ON A SIGNED DRAFT NEEDS A FRESH SIGNATURE ───────────────
     #
     # The mark attests to the content it was made over. When `data` changes
@@ -33354,23 +33690,7 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     #
     # Production 2026-10-13: zero affirmed drafts (all 433 affirmed logs are
     # submitted), so no flow in use reaches this; it closes the shape.
-    _cleared_sig = None
-    _stored_sig = (existing_lb or {}).get("cp_signature")
-    # WORK_TRADES IS DERIVED, NOT CONTENT. Stamped below on every daily_jobsite
-    # write, so a log saved before the field existed differs from its own
-    # re-save by that field alone -- which must not un-affirm a signature.
-    if (data.data is not None
-            and _without_work_trades(data.data) != _without_work_trades((existing_lb or {}).get("data"))
-            and _is_affirmed_signature(_stored_sig)):
-        _incoming = data.cp_signature
-        _fresh = (_is_affirmed_signature(_incoming)
-                  and signature_ledger_key("logbook", logbook_id, "", _incoming)
-                  != signature_ledger_key("logbook", logbook_id, "", _stored_sig))
-        if not _fresh:
-            _cleared_sig = dict(_stored_sig)
-            _cleared_sig["affirmed"] = False
-            _cleared_sig["affirmation_cleared_at"] = datetime.now(timezone.utc).isoformat()
-            _cleared_sig["affirmation_cleared_reason"] = "data_changed_after_signature"
+    _cleared_sig = _mark_over_new_content(existing_lb or {}, data.data, data.cp_signature)
 
     # ── SUBMIT GATE ─────────────────────────────────────────────────────────
     # THE PRIMARY PATH, not a mirror of create_logbook's. The ordinary CP flow is
@@ -34653,7 +34973,9 @@ async def amend_logbook(logbook_id: str, data: dict, current_user = Depends(get_
         "log_type": original.get("log_type"),
         "date": original.get("date"),
         # Start from the original's data unless the caller supplies corrected data.
-        "data": (data or {}).get("data", original.get("data")),
+        "data": await _restore_light_copy(
+            (data or {}).get("data", original.get("data")), original.get("data"),
+            original.get("project_id"), original.get("company_id")),
         "cp_signature": None,      # an amendment must be re-signed
         "cp_name": None,
         "status": "draft",
@@ -35757,30 +36079,37 @@ async def get_logbook_notifications(project_id: str, current_user = Depends(get_
                 covered_worker_ids.add(a["worker_id"])
 
     # Missing workers = on site this week but not in toolbox
+    #
+    # THE COMPANY IS PER PROJECT, and the workers document deliberately does not
+    # carry one — see the note at the register_and_checkin insert: "no `trade` /
+    # `company` here. Those are per-project and live in worker_project_trades; a
+    # worker-level copy is what bled across jobs."
+    #
+    # So worker.get("company") was ALWAYS None, and the CP home rendered "Andre
+    # Duval ()" — a worker nobody can place, against a Tool Box Talk somebody
+    # has to go and give.
+    #
+    # _get_worker_project_trade returns None rather than reaching for the worker
+    # doc, so an absent pairing stays absent: the client is told there is no
+    # company, not given a wrong one.
+    #
+    # EVERY MAN AT ONCE. Two round trips each, one man after another, is what
+    # the CP's home waited for every time it was opened.
     missing_toolbox = []
-    for wid in worker_ids_this_week:
-        if wid not in covered_worker_ids:
-            worker = await db.workers.find_one({"_id": to_query_id(wid)})
-            if worker:
-                # THE COMPANY IS PER PROJECT, and the workers document
-                # deliberately does not carry one — see the note at the
-                # register_and_checkin insert: "no `trade` / `company` here.
-                # Those are per-project and live in worker_project_trades; a
-                # worker-level copy is what bled across jobs."
-                #
-                # So worker.get("company") was ALWAYS None, and the CP home
-                # rendered "Andre Duval ()" — a worker nobody can place,
-                # against a Tool Box Talk somebody has to go and give.
-                #
-                # _get_worker_project_trade returns None rather than reaching
-                # for the worker doc, so an absent pairing stays absent: the
-                # client is told there is no company, not given a wrong one.
-                _pairing = await _get_worker_project_trade(wid, project_id)
-                missing_toolbox.append({
-                    "worker_id": wid,
-                    "worker_name": worker.get("name"),
-                    "company": (_pairing or {}).get("company") or None,
-                })
+
+    async def _missing(wid):
+        worker = await db.workers.find_one({"_id": to_query_id(wid)}, {"name": 1})
+        if not worker:
+            return None
+        _pairing = await _get_worker_project_trade(wid, project_id)
+        return {
+            "worker_id": wid,
+            "worker_name": worker.get("name"),
+            "company": (_pairing or {}).get("company") or None,
+        }
+    missing_toolbox.extend(row for row in await asyncio.gather(*(
+        _missing(wid) for wid in worker_ids_this_week
+        if wid not in covered_worker_ids)) if row)
 
     # Count orientation docs that haven't been CP-signed yet.
     #
@@ -36598,7 +36927,7 @@ async def get_weather(lat: Optional[float] = None, lng: Optional[float] = None, 
         raise HTTPException(status_code=502, detail="Could not fetch weather data")
 
 @api_router.get("/logbooks/project/{project_id}/checkins-today")
-async def get_project_checkins_today(project_id: str, date: Optional[str] = None, envelope: bool = False, current_user = Depends(get_current_user), _proj = Depends(require_project_access)):
+async def get_project_checkins_today(project_id: str, date: Optional[str] = None, envelope: bool = False, signatures: bool = True, current_user = Depends(get_current_user), _proj = Depends(require_project_access)):
     """Get all workers checked in to a project on a given date (for
     auto-populating log books).
 
@@ -36629,6 +36958,12 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
     two id spaces have no join key (WorkerEnrollment carries no worker_id;
     card_audit.py:272-290). So the drop is COUNTED rather than silently taken,
     and a non-zero count means the headcount may be short by that many.
+
+    SIGNATURES (`?signatures=0`) — OPT-OUT, AND THE DEFAULT SENDS THEM. A
+    legacy row carries the man's signature picture inline (~42 KB each, 2.5 MB
+    for a gate of sixty) and only the pre-shift sheet draws it. The other four
+    screens ask without it; such a row then says `worker_signature_deferred:
+    true`, so a picture left out is never read as a man who did not sign.
 
     Merges two sources so the rollout from the legacy `checkins`
     collection to the new gate-based `sign_ins` + `worker_enrollments`
@@ -36906,6 +37241,27 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
         project_id, [c.get("worker_id") for c in legacy],
     )
 
+    # AT ONCE, NOT ONE AFTER ANOTHER. This was one round trip per man, in
+    # line, on the roster every log waits for. Same reads, only the fields the
+    # row below uses.
+    _legacy_wids = list(dict.fromkeys(
+        c.get("worker_id") for c in legacy if c.get("worker_id")))
+    _worker_fields = {"name": 1, "company": 1, "osha_number": 1,
+                      "certifications": 1, "signature": 1}
+    # Without the pictures, one question for all of them, and the pictures stay
+    # in the database (see _rows_with_short_pictures).
+    _short = None if signatures is not False or not _legacy_wids else (
+        await _rows_with_short_pictures(
+            db.workers, {"_id": {"$in": [to_query_id(w) for w in _legacy_wids]}},
+            ((None, None, "signature"),), {"$project": _worker_fields}, root=""))
+    if _short is not None:
+        _by_id = {str(w["_id"]): w for w in _short}
+        _worker_by_wid = {w: _by_id.get(str(w)) for w in _legacy_wids}
+    else:
+        _worker_by_wid = dict(zip(_legacy_wids, await asyncio.gather(*(
+            db.workers.find_one({"_id": to_query_id(w)}, _worker_fields)
+            for w in _legacy_wids))))
+
     seen_legacy_wids: set = set()
     for c in legacy:
         wid = c.get("worker_id")
@@ -36915,7 +37271,7 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
         if wid and str(wid) in seen_worker_ids:
             _collapsed += 1
             continue          # same id, already emitted by an earlier pass
-        worker = await db.workers.find_one({"_id": to_query_id(wid)}) if wid else None
+        worker = _worker_by_wid.get(wid)
         # Same rule as the first pass: a token meaning "nothing was
         # read" must not be a dedupe key. See lib/ocr_text.py.
         name = norm_ocr_str(c.get("worker_name")
@@ -37090,6 +37446,12 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
             "review_decision": None,
             "cert_warnings": [],
         })
+
+    if signatures is False:
+        for row in result:
+            if row.get("worker_signature"):
+                row["worker_signature"] = None
+                row["worker_signature" + SIGNATURE_DEFERRED_SUFFIX] = True
 
     if not envelope:
         # The shape three screens already parse. Unchanged, deliberately.
@@ -41417,6 +41779,8 @@ SIGNATURE_IMAGE_SITES = (
     ("attendees", "signature"),
     (None, "worker_signature"),
 )
+LOGBOOK_PICTURE_SITES += tuple(
+    (listname, None, field) for listname, field in SIGNATURE_IMAGE_SITES)
 
 # The sibling flag. `<field>_deferred` rather than a sentinel VALUE on the field
 # itself, and that is the whole safety argument of this change -- see

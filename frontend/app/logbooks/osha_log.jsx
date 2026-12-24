@@ -245,7 +245,7 @@ export default function OshaLogBook() {
           setEntries(_stored);
         } else {
           const _fresh = await logbooksAPI
-            .getCheckinsForDate(projectId, date).catch(() => null);
+            .getCheckinsForDate(projectId, date, { marks: false }).catch(() => null);
           const _built = Array.isArray(_fresh)
             ? buildEntriesFromCheckins(_fresh, date) : [];
           setEntries(_built.length > 0 ? _built : [EMPTY_ENTRY()]);
@@ -258,7 +258,7 @@ export default function OshaLogBook() {
       }
 
       const [checkins, existingLogs] = await Promise.all([
-        logbooksAPI.getCheckinsForDate(projectId, date).catch(() => []),
+        logbooksAPI.getCheckinsForDate(projectId, date, { marks: false }).catch(() => []),
         // DATE-SCOPED. Fetching with no date returned the most recent
         // prior-day doc, so on day 2+ the early return below loaded old
         // entries (skipping today's rebuild) AND filing landed on that old

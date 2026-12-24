@@ -120,6 +120,23 @@ export const keepPage = (key, value, from = value) => inTurn(async () => {
   } catch (_e) { return false; }                // no room: the page on the screen is still right
 });
 
+/**
+ * Change one kept list where it lies, for a screen that may be changing it from two places at once: `change` gets the list as
+ * it is now, never as a screen read it a while ago. The same rule on whose it is, and one at a time with everything here.
+ */
+export const changePage = (key, change, from) => inTurn(async () => {
+  try {
+    if (!(await may(from))) return false;
+    let list = null;
+    const raw = await AsyncStorage.getItem(key);        // cannot be read: thrown, never taken for an empty list
+    try { list = JSON.parse(raw); } catch (_e) { /* not a list any more: start again */ }
+    if (!Array.isArray(list)) list = [];
+    const next = change(list);
+    if (next !== list) await AsyncStorage.setItem(key, JSON.stringify(next));
+    return true;
+  } catch (_e) { return false; }
+});
+
 /** Before the first drawing, on the web: are the kept pages this person's? */
 export const areMine = () => {
   const me = ownerOfToken(readNow('blueview_token'));

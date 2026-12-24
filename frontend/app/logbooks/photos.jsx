@@ -84,7 +84,7 @@ export default function LogbookPhotosScreen() {
     if (!logbookId) { setLoading(false); setReadFailed(true); return; }
     setLoading(true);
     try {
-      const doc = await logbooksAPI.getById(logbookId);
+      const doc = await logbooksAPI.getById(logbookId, { light: true });
       // The by-project read is paginated through this same client and answers
       // with an ARRAY; a shape check here is the difference between the record
       // and a screen that quietly says there is nothing on it.

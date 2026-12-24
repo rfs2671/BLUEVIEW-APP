@@ -136,6 +136,18 @@ export function hasSignatureInk(sig) {
 }
 
 /**
+ * One signature, however it is stored: when it was made, and by whom. The
+ * office adds its own time to it, and a list leaves the drawing out.
+ */
+export function sameMark(a, b) {
+  const act = (s) => {
+    const at = s?.affirmedAt || s?.timestamp;
+    return JSON.stringify(at ? [at, s.signerName || null] : s?.data ?? s ?? null);
+  };
+  return !!a && !!b && act(a) === act(b);
+}
+
+/**
  * Which `finalize` copy key explains why Submit is unavailable.
  *
  * THREE STATES, NOT TWO. A disabled button with no reason stops a CP at the

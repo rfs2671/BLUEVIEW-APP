@@ -228,9 +228,8 @@ const when = () => 'on Dec 18';
     ok(['nfc', 'devices', 'onSite'].every((n) => new RegExp(`\\[${n}State, set\\w+\\] = useState\\('checking'\\)`).test(p)), 'a count nobody has answered yet is a dash, not a 0');
     ok(!/Loading project\.\.\./.test(p) && /waitBlock/.test(p) && /waitBlock/.test(code('app/projects/[id]/plan-questions.jsx')), 'a placeholder in the shape of the page, not a spinner');
     const l = code('app/logbooks/index.jsx');
-    ok(!/await logbooksAPI\.syncLateArrivals/.test(l) && /const again = await readLogs\(\);\s*if \(asking\.current\.id === projectId\) showLogs\(again\)/.test(l), 'logbooks: the logs do not wait for the late-arrival check, and are read again when it opened a correction');
-    ok(/if \(asking\.current\.id !== projectId\) return;[^\n]*\n\s*showLogs\(read\)/.test(l), 'and logs that come after another job was chosen are not shown under it');
-    ok(/asking\.current\.id === projectId/.test(l), 'one opening sends each request once');
+    ok(/const reading = readProjectLogs\(projectId\);[\s\S]*await logbooksAPI\.syncLateArrivals/.test(l) && /late\.created && shown\.current\.job === projectId\) await readProjectLogs\(projectId\)/.test(l), 'logbooks: the logs do not wait for the late-arrival check, and are read again when it opened a correction');
+    ok(/if \(shown\.current\.job !== projectId \|\| ask < shown\.current\.logs\) return/.test(l), 'and logs that come after another job was chosen are not shown under it (run in cpHomeOneJob.test.cjs, with one opening asking once)');
   });
 
   await section('what the first screen downloads', async () => {
@@ -250,7 +249,8 @@ const when = () => 'on Dec 18';
       }
     });
     walk(path.join(ROOT, 'src')); walk(path.join(ROOT, 'app'));
-    const missing = [...used].filter((n) => { const f = plugin.iconFiles().get(n); return !f || !fs.existsSync(path.join(ROOT, 'node_modules', f)); });
+    const packages = [path.join(ROOT, 'node_modules'), ...(process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean)];
+    const missing = [...used].filter((n) => { const f = plugin.iconFiles().get(n); return !f || !packages.some((d) => fs.existsSync(path.join(d, f))); });
     ok(used.size > 50 && missing.length === 0, `every one of the ${used.size} icons the app names has its own file (${missing.join(', ') || 'none missing'})`);
     ok(!/from ['"][^'"]*lib\/sentry['"]/.test(code('app/_layout.jsx') + code('src/context/AuthContext.js')), 'the error reporter is not imported by the first screen');
   });

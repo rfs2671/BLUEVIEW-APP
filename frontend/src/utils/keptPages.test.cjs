@@ -67,7 +67,7 @@ function device({ phone = false } = {}) {
   const more = { ...kept, './api': { __esModule: true, default: {}, logbooksAPI: {}, getToken: api.getToken }, '@react-native-community/netinfo': { __esModule: true, default: {} } };
   const drafts = load('src/utils/logbookDrafts.js', more);
   const rows = read('src/utils/orientationRows.js') ? load('src/utils/orientationRows.js', more)
-    : { unsentOrientations: async () => [], withUnsent: (list) => list, withServer: (server, shown) => [...shown.filter((o) => o._pending), ...server] };
+    : { unsentOrientations: async () => [], withUnsent: (list) => list };
   return { store, disk, net, api, cache, docs, last, drafts, rows, pages: kept['./keptPages'], refused };
 }
 const JOBS = [{ id: 'j1', name: 'Job one' }];
@@ -192,53 +192,50 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
       await d.pages.keepPage(LIST, [{ _local_id: 'w1', project_id: 'j1', date: '2026-01-02', data, cp_signature: ink, cp_name: 'Anna', status: 'submitted', is_locked: true, _pending: true }], d.pages.asking());
       await d.drafts.markPending(key(d));
     };
-    const open = async (d, server) => {
-      const unsent = await d.rows.unsentOrientations('j1');
-      const shown = d.rows.withUnsent((await d.pages.readPage(LIST)) || [], unsent);
-      return server ? d.rows.withServer(server, shown, unsent, await d.rows.unsentOrientations('j1')) : shown;
-    };
+    // What the screen opens on. What becomes of it when the server answers is the screen's own work, run in
+    // orientationKeepsWhatWasSigned.test.cjs.
+    const open = async (d) => d.rows.withUnsent((await d.pages.readPage(LIST)) || [], await d.rows.unsentOrientations('j1'));
     const isHe = (l) => l.length === 1 && l[0].data.worker_name === 'Test Man' && l[0]._pending === true && l[0].status === 'submitted' && l[0].is_locked === true && l[0].cp_signature.signer_name === 'Anna';
     const ranOut = async (d) => { d.store.set('blueview_token', jwt('anna', 'c1', NOW - 60)); d.net.answer = async () => { throw d.refused(401, { detail: 'Token expired' }); };
       await d.api.projectsAPI.getAll().catch(() => {}); await tick(); };
 
     let d = device(); await record(d);
-    ok(isHe(await open(d)) && isHe(await open(d, [])), 'he is on the screen, said to be only on this device, and once');
+    ok(isHe(await open(d)), 'he is on the screen, said to be only on this device, and once');
     d.store.delete('bv_pages_owner'); await d.cache.cacheProjectList(JOBS);
-    let l = await open(d, []);
+    let l = await open(d);
     ok(isHe(l), `the version before this one left no owner, and the first answer is kept: he is still there (${l.length})`);
     d = device(); await record(d); await ranOut(d);
     ok(!d.store.has(LIST) && d.store.has(key(d)), 'the session ran out: the list goes, his orientation stays in the queue');
-    await d.api.setToken(jwt('anna', 'c1', NOW + 7200)); l = await open(d, []);
+    await d.api.setToken(jwt('anna', 'c1', NOW + 7200)); l = await open(d);
     ok(isHe(l), `the same person signs in again: he is still there (${l.length})`);
-    ok(isHe(await open(d)), 'and with no answer from the server');
     d = device(); await record(d); await ranOut(d); await d.api.setToken(B);
-    ok(!(await open(d)).length && !(await open(d, [])).length, 'somebody else signs in: he is not shown him');
+    ok(!(await open(d)).length, 'somebody else signs in: he is not shown him');
     d = device(); await record(d); await d.api.clearAuth(); await d.api.setToken(A);
-    ok(!(await open(d, [])).length, 'she signed out, which empties the queue: he is gone from the screen as well');
+    ok(!(await open(d)).length, 'she signed out, which empties the queue: he is gone from the screen as well');
     d = device(); await record(d);
     await d.drafts.markPending(key(d, 'w1', 'j2')); await d.drafts.writeDraft(key(d, 'w1', 'j2'), { data });
-    ok(isHe(await open(d, [])), 'another job\'s are not mixed in');
+    ok(isHe(await open(d)), 'another job\'s are not mixed in');
 
-    // a signature, or a trade, put on an orientation the server already has
+    // a signature, or a trade, put on an orientation the server already has, with the list as the server last gave it
     const srv = { id: 's1', date: '2026-01-01', data: { ...data }, cp_signature: null, status: 'draft' };
     d = device(); await d.api.setToken(A);
     const k1 = d.drafts.draftKey({ projectId: 'j1', logType: 'subcontractor_orientation', date: srv.date, workerId: 'w1' });
     await d.drafts.writeDraft(k1, { data: { ...data, worker_trade: 'Concrete' }, status: 'draft' }); await d.drafts.markPending(k1);
-    l = await open(d, [srv, { id: 's2', data: { worker_id: 'w2' }, status: 'draft' }]);
+    await d.pages.keepPage(LIST, [srv, { id: 's2', data: { worker_id: 'w2' }, status: 'draft' }], d.pages.asking());
+    l = await open(d);
     ok(l.length === 2 && l[0].id === 's1' && l[0].data.worker_trade === 'Concrete' && l[0]._pending && !l[1]._pending, 'the trade given with no signal is on it, in its place');
-    l = await open(d, [{ ...srv, status: 'submitted', cp_signature: ink, is_locked: true }]);
-    ok(l.length === 1 && l[0].status === 'submitted' && !l[0]._pending, 'signed on the server in the meantime: it is not shown as unsigned');
     await d.drafts.writeDraft(k1, { cp_signature: ink, cp_name: 'Anna', status: 'submitted' });
-    l = await open(d, [srv]);
-    ok(l.length === 1 && l[0].id === 's1' && l[0].status === 'submitted' && l[0]._pending, 'so is the signature');
-    // it is sent while the server is answering the screen: the answer may be from before
-    const before = await d.rows.unsentOrientations('j1'); const shown = d.rows.withUnsent([], before); await d.drafts.clearPending(k1);
-    const done = { ...srv, data: { ...data, worker_trade: 'Concrete' }, status: 'submitted', cp_signature: { ...ink } };
-    ok(d.rows.withServer([srv], shown, before, [])[0].status === 'submitted' && !d.rows.withServer([done], shown, before, [])[0]._pending, 'an older answer does not make it look unsigned; the newer one ends the note');
-    await d.pages.keepPage(LIST, shown, d.pages.asking());
-    ok(!(await open(d, [done]))[0]._pending, 'and the note does not stay once nothing is waiting');
+    l = await open(d);
+    ok(l.length === 2 && l[0].id === 's1' && l[0].status === 'submitted' && l[0]._pending, 'so is the signature');
+    // a list changed from two places at once keeps both changes, and only for the one it was opened by
+    const mine = d.pages.asking();
+    await Promise.all(['a', 'b'].map((x) => d.pages.changePage(LIST, (list) => [...list, { id: x }], mine)));
+    l = await d.pages.readPage(LIST);
+    ok(l.length === 4, `both changes are in it (${l.length})`);
+    await d.api.setToken(B); await d.pages.changePage(LIST, (list) => [...list, { id: 'c' }], mine);
+    ok(!d.store.has(LIST), 'a change that comes back after somebody else signed in is not kept');
     const s = code('app/logbooks/subcontractor_orientation.jsx');
-    ok(/withUnsent\(await readCachedList\(projectId\), unsent\)/.test(s) && /withServer\([^;]*, cached, unsent, await unsentOrientations\(projectId\)\)/.test(s), 'the screen opens that way');
+    ok(/withUnsent\(await readCachedList\(projectId\), unsent\)/.test(s) && /withUnsent\(await readCachedList\(projectId\), await unsentOrientations\(projectId\)\)/.test(s) && !/AsyncStorage\.\w+\(LIST_CACHE/.test(s), 'the screen opens that way, and only through the kept pages');
   });
 
   await section('the plans saved for offline outlive the session', async () => {
@@ -340,7 +337,7 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
         const as = (new RegExp(`const (\\w+) = '${n}'`).exec(s) || [])[1];
         uses.push(n);
         const lines = s.split('\n').filter((l) => as && l.includes(as));
-        if (!as || !lines.some((l) => /keepPage\(/.test(l)) || !lines.some((l) => /readPage\(/.test(l)) || !/asking\(\)/.test(s)
+        if (!as || !lines.some((l) => /(keep|change)Page\(/.test(l)) || !lines.some((l) => /readPage\(/.test(l)) || !/asking\(\)/.test(s)
           || new RegExp(`AsyncStorage\\.\\w+\\(\\s*[^;)]*${as}`).test(s)) wrong.push(`${f} ${n}`);
       }
     }
@@ -444,7 +441,7 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     painted.shift()();
     ok(draw()[0] === false && page === false && told.join() === 'false,true,false', 'and the page ends where the last tap left it');
     ok(/onPress=\{\(\) => \(row\.current \? row\.current\(\) : onPress\(\)\)\}/.test(t) && /useTapFirst\(open\)/.test(t) && /useTapFirst\(value\)/.test(code('src/components/PlanUI.jsx')), 'the cards that open, and the switch between drawings');
-    ok(/const toggle = \(name\) => setPicked\(\(p\) =>/.test(t), 'a second tap counts from the first one, not from what is still drawn');
+    ok(/const toggle = \(name\) => \{[^}]*setPicked\(\(p\) =>/.test(t), 'a second tap counts from the first one, not from what is still drawn');
     ok(/sendAnswer\(\(\) => afterPaint\(\)\.then\(/.test(q), 'the next question is up before the answer is sent, and the answer already counts as on its way');
     ok(/setIndex\(to\);\s*const picture = pictureHere\(live\.current\.questions\[to\]\);\s*if \(picture\) setImage\(picture\);/.test(q), 'and its picture comes up with it, in one drawing');
     ok(/delayPressIn=\{0\}/.test(q.slice(q.indexOf('function AnswerButton'), q.indexOf('function Notice'))), 'an answer button looks pressed at once');

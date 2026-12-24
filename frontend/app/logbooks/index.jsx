@@ -113,6 +113,10 @@ function flaggedReasonSummary({ expired = 0, unknown = 0, needsTrade = 0 } = {})
   return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
 }
 
+// A read that failed. Not an empty answer: nothing is known.
+const NOT_READ = 'not read';
+const NO_ALERTS = { missing_toolbox_talk: [], unsigned_orientations: 0, unaffirmed_logbooks: 0, unaffirmed_logbook_refs: [], stale_unsigned_logbooks: 0, stale_unsigned_logbook_refs: [], attestation_gaps: [] };
+
 export default function LogBooksScreen() {
   const router = useRouter();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
@@ -142,7 +146,13 @@ export default function LogBooksScreen() {
   const [selectedProject, setSelectedProject] = useState(null);
   const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [todayLogs, setTodayLogs] = useState({});
-  const [notifications, setNotifications] = useState({ missing_toolbox_talk: [], unsigned_orientations: 0, unaffirmed_logbooks: 0, unaffirmed_logbook_refs: [], stale_unsigned_logbooks: 0, stale_unsigned_logbook_refs: [], attestation_gaps: [] });
+  // Has the server answered for the job on screen? Until then an empty
+  // todayLogs means "not known yet", and a badge must not say Pending.
+  const [logsRead, setLogsRead] = useState(false);
+  // The last read failed (true), or is being tried again ('trying'). What was
+  // on screen stays, and one line says so.
+  const [notChecked, setNotChecked] = useState(false);
+  const [notifications, setNotifications] = useState(NO_ALERTS);
   const [cpName, setCpName] = useState('');
   const [scaffoldActive, setScaffoldActive] = useState(false);
   const [toolboxDoneThisWeek, setToolboxDoneThisWeek] = useState(false);
@@ -223,9 +233,11 @@ export default function LogBooksScreen() {
             if (rs.includes('needs_trade')) needsTrade += 1;
           }
           return { pid, c: d?.count ?? items.length, expired, unknown, needsTrade };
-        } catch (_e) { return { pid, c: 0, expired: 0, unknown: 0, needsTrade: 0 }; }
+        } catch (_e) { return { pid, c: 0, expired: 0, unknown: 0, needsTrade: 0, failed: true }; }
       }));
       if (cancelled) return;
+      // Could not ask is not "none to review": leave what is shown.
+      if (results.every((r) => r.failed)) return;
       let total = 0, firstPid = null, expired = 0, unknown = 0, needsTrade = 0;
       for (const r of results) {
         if (r.c > 0) { total += r.c; if (!firstPid) firstPid = r.pid; }
@@ -285,9 +297,8 @@ export default function LogBooksScreen() {
       setProjects(cachedVisible);
       picked = initialProject(cachedVisible);
       setSelectedProject(picked);
-      // Sub-reads all have their own offline `.catch` fallbacks, so this is safe
-      // offline — it just shows empty logs until the CP drafts.
-      fetchProjectData(picked._id || picked.id);
+      // Selecting it is what reads its logs: the focus effect above runs when
+      // the selected project changes. Asking here too sent every read twice.
       setLoading(false);
     } else {
       setLoading(true);
@@ -307,9 +318,8 @@ export default function LogBooksScreen() {
         .catch(() => {});
 
       if (visibleProjects.length > 0 && !picked) {
-        const first = initialProject(visibleProjects);
-        setSelectedProject(first);
-        await fetchProjectData(first._id || first.id);
+        // The focus effect reads it, as above.
+        setSelectedProject(initialProject(visibleProjects));
       }
     } catch (error) {
       // Offline / refresh failure — KEEP the cached list already painted above.
@@ -325,58 +335,73 @@ export default function LogBooksScreen() {
     }
   };
 
-  // ONE OPENING, ONE ROUND OF REQUESTS. Choosing the project and the focus effect above both ask for it, a moment
-  // apart, so every opening sent every request twice. The second one joins the first; a later return to this screen
-  // (after filing a log) asks again.
-  const asking = useRef({ id: null, at: 0, done: null });
-  const fetchProjectData = (projectId) => {
-    const now = Date.now();
-    if (asking.current.id === projectId && now - asking.current.at < 1000) return asking.current.done;
-    asking.current = { id: projectId, at: now, done: readProject(projectId) };
-    return asking.current.done;
+  // WHICH JOB IS ON SCREEN, for answers that arrive late. A slow line can bring
+  // the first job's logs after he has switched to the second, and they used to
+  // be painted under the second job's name. Every answer below is dropped
+  // unless its job is still the one shown. `logs` is the newest list painted and
+  // `visit` the newest visit, so an older answer for the same job cannot
+  // replace a newer one either.
+  const shown = useRef({ job: null, visit: 0, asked: 0, logs: 0, have: {} });
+
+  const fetchProjectData = async (projectId) => {
+    shown.current.job = projectId;
+    shown.current.visit += 1;
+    const { visit } = shown.current;
+    // SIDE BY SIDE, not one after the other: the list used to wait for the late
+    // arrivals before it even asked for the logs. A failure costs only the card.
+    const reading = readProjectLogs(projectId);
+    if (readOnly) {
+      setLateArrivals(null);
+      await reading;
+      return;
+    }
+    const late = await logbooksAPI.syncLateArrivals(projectId).catch(() => NOT_READ);
+    if (shown.current.job !== projectId) return;
+    if (late === NOT_READ) {      // the card he has, if any, stays
+      await reading;
+      return;
+    }
+    // Either half is worth a card: men waiting on a correction the CP must
+    // sign, or men already RECORDED on the signed log (nothing to sign).
+    const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
+    const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
+    if (visit === shown.current.visit) setLateArrivals(waiting || recorded ? late : null);
+    await reading;
+    // It opened a correction the first read may have missed. Read again.
+    if (late && late.created && shown.current.job === projectId) await readProjectLogs(projectId);
   };
-  const readProject = async (projectId) => {
+
+  const readProjectLogs = async (projectId) => {
+    shown.current.asked += 1;
+    const ask = shown.current.asked;
     try {
-      // Asked beside everything else, not before it: the list used to wait for this answer every time, and it is
-      // nearly always "nobody late". When it did open a correction, the logs are read again below so the correction
-      // is in them. A failure costs only the card; nothing else waits on it.
-      const lateSync = readOnly ? null : logbooksAPI.syncLateArrivals(projectId).catch(() => null);
-      const readLogs = () => Promise.all([
-        logbooksAPI.getByProject(projectId, null, today).catch(() => []),
-        logbooksAPI.getNotifications(projectId).catch(() => ({ missing_toolbox_talk: [], unsigned_orientations: 0, unaffirmed_logbooks: 0, unaffirmed_logbook_refs: [], stale_unsigned_logbooks: 0, stale_unsigned_logbook_refs: [], attestation_gaps: [] })),
-      ]);
-      const showLogs = ([logs, notifs]) => {
-        // EVERY DOCUMENT PER TYPE, not the last one. This was
-        // `logMap[log.log_type] = log`, so subcontractor orientation — which
-        // files ONE DOCUMENT PER WORKER — collapsed 34 documents to whichever
-        // the array happened to end with. When that was an unsigned amendment
-        // the type read "Draft" over 33 signed workers, and since the endpoint
-        // sorts by `date` the winner within one date was unspecified.
-        const logMap = {};
-        (Array.isArray(logs) ? logs : []).forEach((log) => {
-          (logMap[log.log_type] = logMap[log.log_type] || []).push(log);
-        });
-        setTodayLogs(logMap);
-        // NOT A PM's WORKLIST: every line of the signature card says "yours to
-        // sign", so a read-only viewer is handed none of those rows (nor the
-        // older server's two counts that stand in for them).
-        setNotifications(readOnly ? {
-          ...notifs, attestation_gaps: [], unaffirmed_logbooks: 0, stale_unsigned_logbooks: 0,
-        } : notifs);
-        // THROUGH THE SAME RULE. logMap now holds a LIST per type, so reading a
-        // status field straight off it would read that field off an ARRAY and be
-        // silently always false — the banner would have said the talk was never
-        // done. A reader of a shape that changed, which is the thing to look for.
-        setToolboxDoneThisWeek(logTypeStatus(logMap['toolbox_talk']) === 'submitted');
-      };
-      const [read, scaffoldInfo, reqLogbooks, catalog] = await Promise.all([
-        readLogs(),
-        logbooksAPI.getScaffoldInfo(projectId).catch(() => null),
-        projectsAPI.getRequiredLogbooks(projectId).catch(() => null),
+      const [logs, notifs, scaffoldInfo, reqLogbooks, catalog] = await Promise.all([
+        logbooksAPI.getDayStatus(projectId, today).catch(() => NOT_READ),
+        logbooksAPI.getNotifications(projectId).catch(() => NOT_READ),
+        logbooksAPI.getScaffoldInfo(projectId).catch(() => NOT_READ),
+        projectsAPI.getRequiredLogbooks(projectId).catch(() => NOT_READ),
         logbookTypesAPI.getAll().catch(() => null),
       ]);
-      if (asking.current.id !== projectId) return;         // another job was chosen while this one was read
-      showLogs(read);
+      if (shown.current.job !== projectId || ask < shown.current.logs) return;
+
+      // A READ THAT FAILED CHANGES NOTHING ON SCREEN. It used to come back as an
+      // empty list, and every filed log turned to Pending. A newer read still on
+      // its way decides for itself whether the line is needed.
+      const missed = [logs, notifs, reqLogbooks].includes(NOT_READ);
+      if (!missed || ask === shown.current.asked) setNotChecked(missed);
+      const { have } = shown.current;
+      have.logs = have.logs || logs !== NOT_READ;
+      have.required = have.required || reqLogbooks !== NOT_READ;
+      // Pending and the completion bar need both: what is filed, and what is due.
+      setLogsRead(!!(have.logs && have.required));
+
+      // NOT A PM's WORKLIST: every line of the signature card says "yours to
+      // sign", so a read-only viewer is handed none of those rows (nor the
+      // older server's two counts that stand in for them).
+      if (notifs !== NOT_READ) setNotifications(readOnly ? {
+        ...notifs, attestation_gaps: [], unaffirmed_logbooks: 0, stale_unsigned_logbooks: 0,
+      } : notifs);
+
       // `required_logbooks`, NOT `logbooks`. The endpoint has always returned
       // `{project_id, project_class, classification_assessed, required_logbooks}`
       // and this read the key `logbooks`, which does not exist — so the state
@@ -390,36 +415,64 @@ export default function LogBooksScreen() {
       }
       if (Array.isArray(catalog) && catalog.length > 0) setLogTypeCatalog(catalog);
 
-      const isScaffoldUp = scaffoldInfo?.scaffold_erected === true
-        || (scaffoldInfo?.scaffold_erector && scaffoldInfo?.scaffold_erected !== false)
-        || false;
-      setScaffoldActive(isScaffoldUp);
-      if (!readOnly) {
-        lateSync.then(async (late) => {
-          if (asking.current.id !== projectId) return;       // another project was chosen meanwhile
-          // Either half is worth a card: men waiting on a correction the CP must
-          // sign, or men already RECORDED on the signed log (nothing to sign).
-          const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
-          const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
-          setLateArrivals(waiting || recorded ? late : null);
-          if (waiting || recorded) {
-            const again = await readLogs();
-            if (asking.current.id === projectId) showLogs(again);     // or was another one chosen while they were read?
-          }
-        }).catch(() => {});
-      } else {
-        setLateArrivals(null);
+      if (scaffoldInfo !== NOT_READ) {
+        const isScaffoldUp = scaffoldInfo?.scaffold_erected === true
+          || (scaffoldInfo?.scaffold_erector && scaffoldInfo?.scaffold_erected !== false)
+          || false;
+        setScaffoldActive(isScaffoldUp);
       }
+
+      if (logs === NOT_READ) return;
+      shown.current.logs = ask;
+
+      // EVERY DOCUMENT PER TYPE, not the last one. This was
+      // `logMap[log.log_type] = log`, so subcontractor orientation — which
+      // files ONE DOCUMENT PER WORKER — collapsed 34 documents to whichever
+      // the array happened to end with. When that was an unsigned amendment
+      // the type read "Draft" over 33 signed workers, and since the endpoint
+      // sorts by `date` the winner within one date was unspecified.
+      const logMap = {};
+      (Array.isArray(logs) ? logs : []).forEach((log) => {
+        (logMap[log.log_type] = logMap[log.log_type] || []).push(log);
+      });
+      setTodayLogs(logMap);
+      // THROUGH THE SAME RULE. logMap now holds a LIST per type, so reading a
+      // status field straight off it would read that field off an ARRAY and be
+      // silently always false — the banner would have said the talk was never
+      // done. A reader of a shape that changed, which is the thing to look for.
+      setToolboxDoneThisWeek(logTypeStatus(logMap['toolbox_talk']) === 'submitted');
     } catch (error) {
       console.error('Failed to fetch project logbooks:', error);
     }
   };
 
-  const handleProjectSelect = async (project) => {
-    setSelectedProject(project);
+  const readAgain = () => {
+    if (!shown.current.job || notChecked === 'trying') return;
+    setNotChecked('trying');
+    fetchProjectData(shown.current.job);
+  };
+
+  const handleProjectSelect = (project) => {
+    const projectId = project._id || project.id;
     setShowProjectPicker(false);
+    // The job already shown: read it again and leave it on screen meanwhile.
+    if (projectId === shown.current.job) {
+      fetchProjectData(projectId);
+      return;
+    }
+    // Nothing of the last job stays under this one's name, and the focus effect
+    // reads this one. Asking here too sent every read twice.
+    shown.current.job = projectId;
+    shown.current.have = {};
     setTodayLogs({});
-    await fetchProjectData(project._id || project.id);
+    setLogsRead(false);
+    setNotChecked(false);
+    setLateArrivals(null);
+    setNotifications(NO_ALERTS);
+    setRequiredLogbooks(null);
+    setScaffoldActive(false);
+    setToolboxDoneThisWeek(false);
+    setSelectedProject(project);
   };
 
   // ── WHOSE LOG IS THIS ────────────────────────────────────────────────────
@@ -482,6 +535,15 @@ export default function LogBooksScreen() {
     // A PM READS FILED LOGS ONLY. The editor would let him type into a form
     // the server refuses to save (refuse_if_logbooks_are_read_only).
     if (readOnly && !pmMayOpen(filed ? 'submitted' : null)) {
+      if (!logsRead) {
+        if (notChecked === true) {
+          toast.warning('Could not check', 'Trying again now.');
+          readAgain();
+        } else {
+          toast.warning('Still checking', 'Try again in a moment.');
+        }
+        return;
+      }
       // A weekly talk filed on an earlier day is not missing; today's list
       // just does not hold it.
       if (logType === 'toolbox_talk' && toolboxDoneThisWeek) {
@@ -653,7 +715,7 @@ export default function LogBooksScreen() {
       const res = await logbookActivationAPI.set(
         projectId, act.log_type, next, act.scope,
       );
-      setRequiredLogbooks((prev) => (prev ? {
+      if (shown.current.job === projectId) setRequiredLogbooks((prev) => (prev ? {
         ...prev,
         required_logbooks: Array.isArray(res?.required_logbooks)
           ? res.required_logbooks : prev.required_logbooks,
@@ -680,7 +742,7 @@ export default function LogBooksScreen() {
             : 'Hidden until you switch it back on.'),
       );
     } catch (e) {
-      setRequiredLogbooks((prev) => (prev ? {
+      if (shown.current.job === projectId) setRequiredLogbooks((prev) => (prev ? {
         ...prev,
         activations: (prev.activations || []).map(
           (a) => (sameSwitch(a, act) ? { ...a, active: act.active } : a),
@@ -874,6 +936,15 @@ export default function LogBooksScreen() {
         </View>
       );
     }
+    if (!logsRead) {
+      return (
+        <View style={[styles.badge, styles.badgePending]}>
+          <Text style={[styles.badgeText, styles.badgeTextPending]}>
+            {notChecked === true ? 'Not checked' : 'Checking…'}
+          </Text>
+        </View>
+      );
+    }
     return (
       <View style={[styles.badge, styles.badgePending]}>
         <Text style={[styles.badgeText, styles.badgeTextPending]}>Pending</Text>
@@ -977,6 +1048,23 @@ export default function LogBooksScreen() {
                   </Pressable>
                 ))}
               </View>
+            )}
+
+            {/* Under the job's name, where it is seen without scrolling. */}
+            {notChecked && (
+              <Pressable
+                onPress={readAgain}
+                style={({ pressed }) => [styles.notChecked, pressed && styles.logCardPressed]}
+                accessibilityRole="button"
+              >
+                <AlertTriangle size={20} strokeWidth={1.75} color={semantic.attention} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.notCheckedText}>
+                    {notChecked === true ? 'Could not check. Tap to try again.' : 'Checking…'}
+                  </Text>
+                  {logsRead && <Text style={styles.notCheckedNote}>What you see here may be old.</Text>}
+                </View>
+              </Pressable>
             )}
 
             {/* WHAT IS ON SITE TODAY — one row per conditional logbook.
@@ -1378,7 +1466,7 @@ export default function LogBooksScreen() {
                   // the line says so rather than naming a filer he cannot be.
                   const whoseLine = readOnly
                     ? (status === 'submitted' ? 'Filed — tap to read'
-                      : (status === 'period_done' ? 'Filed this week' : 'Not filed yet'))
+                      : (status === 'period_done' ? 'Filed this week' : (logsRead ? 'Not filed yet' : (notChecked === true ? 'Not checked' : 'Checking…'))))
                     : whoFilesLabel(rights, logType.key);
                   const openable = readOnly
                     ? pmMayOpen(status)
@@ -1466,7 +1554,7 @@ export default function LogBooksScreen() {
           )}
 
           {/* Completion bar */}
-          {!loading && selectedProject && (
+          {!loading && logsRead && selectedProject && (
             <GlassCard style={styles.summaryCard}>
               <Text style={styles.summaryTitle}>Today's Completion</Text>
               <View style={styles.summaryRow}>
@@ -1580,6 +1668,15 @@ function buildStyles(colors, isDark) {
     },
     projectOptionActive: { backgroundColor: withAlpha(colors.primary, 0.1) },
     projectOptionText: { fontSize: 15, color: colors.text.primary },
+
+    notChecked: {
+      flexDirection: 'row', alignItems: 'center', gap: spacing.md,
+      minHeight: 56, padding: spacing.md, marginTop: spacing.md,
+      borderRadius: borderRadius.lg, borderWidth: 1,
+      borderColor: semantic.attentionBorder, backgroundColor: semantic.attentionBg,
+    },
+    notCheckedText: { fontSize: 16, fontWeight: '600', color: colors.text.primary },
+    notCheckedNote: { fontSize: 14, color: colors.text.secondary, marginTop: 2 },
 
     // ── Scaffold toggle (inside hero card) ──
     toggleGroupTitle: {

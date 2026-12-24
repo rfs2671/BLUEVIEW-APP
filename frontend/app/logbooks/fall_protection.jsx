@@ -235,7 +235,7 @@ export default function FallProtectionLog() {
             setRows(_stored);
           } else {
             const _fresh = await logbooksAPI
-              .getCheckinsForDate(projectId, date).catch(() => null);
+              .getCheckinsForDate(projectId, date, { marks: false }).catch(() => null);
             const _built = Array.isArray(_fresh)
               ? buildRowsFromCheckins(_fresh, mintId()) : [];
             setRows(_built.length > 0 ? _built : [EMPTY_ROW(mintId())]);
@@ -248,7 +248,7 @@ export default function FallProtectionLog() {
       }
 
       const [checkins, existingLogs] = await Promise.all([
-        logbooksAPI.getCheckinsForDate(projectId, date).catch(() => []),
+        logbooksAPI.getCheckinsForDate(projectId, date, { marks: false }).catch(() => []),
         logbooksAPI.getByProject(projectId, LOG_TYPE, date).catch(() => []),
       ]);
 

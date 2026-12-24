@@ -310,7 +310,7 @@ export default function ToolboxTalkLog() {
         //
         // The fetch is unconditional now; what differs is what to do with it.
         const [fresh, notif] = await Promise.all([
-          logbooksAPI.getCheckinsForDate(projectId, date).catch(() => null),
+          logbooksAPI.getCheckinsForDate(projectId, date, { marks: false }).catch(() => null),
           logbooksAPI.getNotifications(projectId).catch(() => null),
         ]);
         setWeeklyMissing(notif?.missing_toolbox_talk || []);
@@ -335,7 +335,7 @@ export default function ToolboxTalkLog() {
 
       const [projectData, checkins, existingLogs, notif] = await Promise.all([
         projectsAPI.getById(projectId).catch(() => null),
-        logbooksAPI.getCheckinsForDate(projectId, date).catch(() => []),
+        logbooksAPI.getCheckinsForDate(projectId, date, { marks: false }).catch(() => []),
         logbooksAPI.getByProject(projectId, LOG_TYPE, date).catch(() => []),
         logbooksAPI.getNotifications(projectId).catch(() => null),
       ]);
