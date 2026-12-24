@@ -49,6 +49,12 @@ import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 const POLL_MS = 5000;
 const PAD = 12;                      // the page's side padding on a phone: the picture gets everything else
 const PHONE_MAX = 768;
+// The next question is on the glass before the answer is sent: making the request took part of the time a tap has. A page
+// that is not being looked at draws nothing, so there it is only a short wait.
+const afterPaint = () => new Promise((done) => {
+  setTimeout(done, 120);
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(done, 0));
+});
 const DOUBLE_TAP_MS = 350;
 const SAY_SAVING_MS = 300;           // an answer that is not in by then is said to be on its way
 
@@ -83,6 +89,7 @@ function AnswerButton({ text, onPress, busy, disabled, selected, minHeight = 56,
   return (
     <Pressable
       onPress={onPress}
+      delayPressIn={0}      /* the web waits 50 ms before a button looks pressed, in case the finger is scrolling */
       disabled={!!disabled || !!busy}
       accessibilityRole="button"
       accessibilityLabel={selected ? `${text}. This is your saved answer.` : text}
@@ -366,8 +373,16 @@ export default function PlanQuestionsScreen() {
       p.catch(() => crops.current.delete(k));
       while (crops.current.size > 6) crops.current.delete(crops.current.keys().next().value);
     }
+    p.then((r) => { p.got = r; }, () => null);
     return p;
   }, [projectId, who]);
+
+  // The picture as it goes on the screen, when it is already here: then it comes up WITH its question, in one drawing.
+  // Only from what is kept for this list: after a reading that is empty (see `ends`), so an old picture cannot come back.
+  const pictureHere = (x) => {
+    const got = x && (crops.current.get(pictureKey(x)) || {}).got;
+    return got ? { key: pictureKey(x), uri: got.image, state: 'ok', width: got.width, height: got.height } : null;
+  };
 
   // The picture of the question on screen.
   useEffect(() => {
@@ -375,9 +390,11 @@ export default function PlanQuestionsScreen() {
     const key = pictureKey(q);
     const n = (seq.current += 1);
     if (data && data.checking) return undefined;         // last visit's picture stays up until the list has answered
-    setImage((was) => (was.old && was.key === key ? was : { key, uri: '', state: 'loading', width: 0, height: 0 }));
     sideSeq.current += 1;
-    setSlab({ key: '', uri: '', state: 'idle', option: '' }); setNotesFor(''); notesOpen.current = ''; setAlsoFor('');
+    setSlab((was) => (was.state === 'idle' ? was : { key: '', uri: '', state: 'idle', option: '' })); setNotesFor(''); notesOpen.current = ''; setAlsoFor('');
+    const here = pictureHere(q);
+    if (here) { setImage((was) => (was.key === key && was.uri === here.uri && was.state === 'ok' && !was.old ? was : here)); return undefined; }
+    setImage((was) => (was.old && was.key === key ? was : { key, uri: '', state: 'loading', width: 0, height: 0 }));
     fetchCrop(q)
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
@@ -437,11 +454,13 @@ export default function PlanQuestionsScreen() {
     setSaved(null);
     setData((d) => ({ ...d, questions: change(d.questions) }));
     setIndex(to);
+    const picture = pictureHere(live.current.questions[to]);
+    if (picture) setImage(picture);
     setSendingNow(true);
     const send = async () => {
       try {
-        const res = await sendAnswer(() => (isWallQuestion(was) ? planToolsAPI.wallAnswer(projectId, was.id, value, was.geometry_hash)
-          : planToolsAPI.spotAnswer(projectId, was.group_id, was.spot_id, value)));
+        const res = await sendAnswer(() => afterPaint().then(() => (isWallQuestion(was) ? planToolsAPI.wallAnswer(projectId, was.id, value, was.geometry_hash)
+          : planToolsAPI.spotAnswer(projectId, was.group_id, was.spot_id, value))));
         if (res && res.reset_completeness) {
           setData((d) => (d ? { ...d, questions: withAnswer(d.questions, d.questions.findIndex((x) => sameQuestion(x, was)), value, true) } : d));
         }

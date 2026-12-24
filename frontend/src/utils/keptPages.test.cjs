@@ -192,6 +192,19 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(coverOf({ title: 'x'.repeat(999), cards: Array.from({ length: 50 }, () => ({ h: 'a', lines: ['', null, 'b'] })) }).cards.length === 8, 'a cover is small');
   });
 
+  await section('a tap draws what it changed, and not the whole page', async () => {
+    const t = code('app/projects/[id]/plan-tools.jsx'); const q = code('app/projects/[id]/plan-questions.jsx'); const s = code('src/components/SoftPanel.jsx');
+    ok(['BleedImage', 'TileRow', 'TileCol', 'NineSlice', 'PillLayer'].every((n) => new RegExp(`const ${n} = React\\.memo\\(`).test(s)), 'the pictures under every card and button are drawn once');
+    ok(/<Only on=\{\[modelPart, readingPart, openCard, firstTime, colors, isDesktop\]\}/.test(t) && (t.match(/<Only on=/g) || []).length === 4
+      && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((n) => new RegExp(`export default React\\.memo\\(${n}\\)`).test(code(`src/components/${n}.jsx`))), 'hiding a list leaves the other cards alone');
+    const O = loadEsm('src/components/Only.jsx', { stubs: { react: { __esModule: true, default: { memo: (fn, same) => ({ fn, same }) } } } }).default;
+    const x = {};
+    ok(O.same({ on: [x, 1] }, { on: [x, 1] }) && !O.same({ on: [x, 1] }, { on: [{}, 1] }) && !O.same({ on: [x] }, { on: [x, 1] }) && O.fn({ draw: () => 'part' }) === 'part', 'a part is drawn again when anything it shows is another one');
+    ok(/sendAnswer\(\(\) => afterPaint\(\)\.then\(/.test(q), 'the next question is up before the answer is sent, and the answer already counts as on its way');
+    ok(/setIndex\(to\);\s*const picture = pictureHere\(live\.current\.questions\[to\]\);\s*if \(picture\) setImage\(picture\);/.test(q), 'and its picture comes up with it, in one drawing');
+    ok(/delayPressIn=\{0\}/.test(q.slice(q.indexOf('function AnswerButton'), q.indexOf('function Notice'))), 'an answer button looks pressed at once');
+  });
+
   await section('nothing runs on a page by itself', async () => {
     ok(!/Animated\.loop|Animated\.timing/.test(code('src/components/AnimatedBackground.js')), 'the background does not redraw every page on every frame');
     ok(!/toLocaleDateString/.test(code('src/utils/planTools.js')), 'the first drawing does not load the browser\'s language tables for one date');

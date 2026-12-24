@@ -44,6 +44,7 @@ import { spotAhead, answersSent, answersWaiting, answersIn } from '../../../src/
 import { readingSeen, readingRunning } from '../../../src/utils/readingWatch';
 import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 import { useCover } from '../../../src/hooks/useCover';
+import Only from '../../../src/components/Only';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -664,7 +665,8 @@ export default function ProjectPlanToolsScreen() {
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
   const toggle = (name) => setPicked(openCard === name ? null : name);
   // THE BUTTON ANSWERS FIRST, THE LONG LIST FOLLOWS. What was tapped (the card's row, which drawings) changes at once;
-  // the panel under it is built right after and is dimmed for that moment, so an old list never stands there as the new one.
+  // the panel under it is built right after. For other drawings the old list is dimmed for that moment, so it never stands
+  // there as the new one; a list that is being hidden just goes (dimming it first took longer than taking it away).
   const openPanel = useDeferredValue(openCard);
   const panelSet = useDeferredValue(activeSet);
   const catchingUp = panelSet !== activeSet;
@@ -785,7 +787,7 @@ export default function ProjectPlanToolsScreen() {
     </View>
   ) : null;
   const panelProblems = drawn && openPanel === 'problems' && cardP.canOpen && clash ? (
-    <View style={[styles.fullWidth, catchingUp || openCard !== 'problems' ? styles.dim : null]}>
+    <View style={[styles.fullWidth, catchingUp ? styles.dim : null]}>
       <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={panelSet} colors={colors}
@@ -801,6 +803,7 @@ export default function ProjectPlanToolsScreen() {
         <ScrollView contentContainerStyle={styles.body}>
           <View style={pageWidth}>
             {/* ── WHICH JOB, and (once read) when the drawings were read ───── */}
+            <Only on={[projectRes, readingPart, summaryPart, modelPart, clashPart, activeSet, isOnline, starting, colors, isDesktop]} draw={() => (
             <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>
               <View style={styles.bandRow}>
                 <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
@@ -815,6 +818,7 @@ export default function ProjectPlanToolsScreen() {
               </View>
               <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={checkAgain} quiet={running} />
             </GlassCard>
+            )} />
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />
@@ -833,7 +837,7 @@ export default function ProjectPlanToolsScreen() {
             {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={asksAgain} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
-              <View style={styles.switchBlock}>
+              <Only on={[activeSet, sets.join(), colors, isDesktop]} draw={() => <View style={styles.switchBlock}>
                 <View style={styles.grow}>
                   <Text style={[styles.label, text]}>Which drawings?</Text>
                   <Text style={[styles.small, { color: colors.text.secondary }]}>
@@ -848,14 +852,14 @@ export default function ProjectPlanToolsScreen() {
                   minWidth={150}
                   style={styles.switchTrack}
                 />
-              </View>
+              </View>} />
             ) : null}
 
             <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
 
             {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
             <View style={[styles.tiles, !isDesktop && styles.tilesPhone]}>
-              <ResultTile
+              <Only on={[readingPart, summaryPart, takeoff, takeoffPdf, askingQuestions, isOnline, colors, isDesktop]} draw={() => <ResultTile
                 icon={(c) => <FileSpreadsheet size={26} color={c} />}
                 title="Quantities"
                 meaning="Download the Excel list of what to order."
@@ -884,9 +888,10 @@ export default function ProjectPlanToolsScreen() {
                   </View>
                 ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}
-              </ResultTile>
+              </ResultTile>} />
 
-              {drawn || isDesktop ? <ResultTile
+              {/* `openCard` is what tapModel turns over: with it in the list the tap is never an old one */}
+              {drawn || isDesktop ? <Only on={[modelPart, readingPart, openCard, firstTime, colors, isDesktop]} draw={() => <ResultTile
                 icon={(c) => <Box size={26} color={c} />}
                 title="3D building"
                 meaning="See the building floor by floor."
@@ -898,7 +903,7 @@ export default function ProjectPlanToolsScreen() {
                 closeWord="Close the 3D building"
                 onPress={cardM.canOpen || ['failed', 'offline'].includes(modelPart.loadState) ? tapModel : undefined}
                 colors={colors}
-              /> : null}
+              />} /> : null}
               {!isDesktop ? panel3d : null}
 
               {drawn || isDesktop ? <ResultTile

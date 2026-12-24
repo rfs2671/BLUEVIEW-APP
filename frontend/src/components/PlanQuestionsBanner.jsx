@@ -16,7 +16,7 @@ import { classifyFailure } from '../utils/planTools';
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
 // It reads the server's list by itself and says nothing when there is nothing to ask, or when it cannot read it.
 // `again` goes up when questions were answered: the lists are asked for once more, and the box says so until they are here.
-export default function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
+function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
   const router = useRouter();
   const { colors } = useTheme();
   const { user } = useAuth();
@@ -84,3 +84,6 @@ const styles = StyleSheet.create({
   title: { fontSize: 20, lineHeight: 26, fontWeight: '800' },
   small: { fontSize: 16, lineHeight: 24 },
 });
+
+// Drawn again when it is given something else, not with every tap on the page around it.
+export default React.memo(PlanQuestionsBanner);
