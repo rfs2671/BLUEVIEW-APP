@@ -2,7 +2,7 @@
 together every hole would count twice, so one hole would serve two pipes and a hole the revision removed would still be there.
 
 So: a hole both drawings show, of the same kind at the same place, is ONE hole. When the two show the same part of the floor (most of the smaller
-one's holes are on the other) they are two versions, and a hole only one of them shows is marked `one_version`: it is never counted as a pipe's
+one's holes are on the other) they are two versions, and a hole missing from one of them is marked `one_version`: it is never counted as a pipe's
 hole and never taken as missing; the place is named, and the reader is told that the two drawings differ. Two drawings of different parts of a floor share almost
 no hole: their holes are simply all the holes of the floor."""
 from __future__ import annotations
@@ -61,21 +61,25 @@ def one_drawing_a_floor(sleeves: Sequence[dict], scales: Optional[Dict[str, floa
                 else:
                     kept.append(r)
                     met[id(r)] = {pid}
-        same_part = set()
+        same_part: set = set()
+        rival: Dict[str, set] = defaultdict(set)                    # a drawing -> the other versions of the same part
         pids = list(sheets)
         for i, a in enumerate(pids):
             for b in pids[i + 1:]:
                 both = sum(1 for q in kept if a in met[id(q)] and b in met[id(q)])
                 if both >= SAME_PART * min(len(sheets[a]), len(sheets[b])):
                     same_part |= {a, b}
-        only = [q for q in kept if len(met[id(q)] & same_part) == 1 and len(same_part) > 1 and met[id(q)] <= same_part]
-        out += [dict(q, one_version=True) if any(q is o for o in only) else q for q in kept]
+                    rival[a].add(b)
+                    rival[b].add(a)
+        # not on some version of the very part every drawing that shows it is of (a sheet of another part says nothing about it)
+        only = [q for q in kept if set.intersection(*(rival[p] for p in met[id(q)])) - met[id(q)]]
+        out += [dict(q, one_version=True, versions=len(same_part)) if any(q is o for o in only) else q for q in kept]
         if same_part:
             names = [_name(sheets[p]) for p in pids if p in same_part]
             n = len(only)
             said.append({"track": track, "floor": floor, "a_sheet": rows[0].get("a_sheet"), "names": names, "only": n,
-                         "why": f"the set holds {len(names)} sleeve drawings of this floor ({' and '.join(names)}) and nothing on them says which one is current. A hole both show is "
-                                + ("counted once; they show the same holes" if not n else f"counted once; {n} hole{'s are' if n != 1 else ' is'} on only one of them, "
+                         "why": f"the set holds {len(names)} sleeve drawings of this floor ({' and '.join(names)}) and nothing on them says which one is current. A hole {'both' if len(names) == 2 else 'all of them'} show is "
+                                + ("counted once; they show the same holes" if not n else f"counted once; {n} hole{'s are' if n != 1 else ' is'} {'on only one of them' if len(names) == 2 else 'missing from at least one of them'}, "
                                    "so a pipe that has only such a hole is listed to check on site, and such a hole is not compared with the floor above or below")})
     return out, said
 

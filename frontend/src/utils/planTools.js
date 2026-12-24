@@ -255,6 +255,9 @@ export function normalizeClash(body) {
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
     unreadLines: (Array.isArray(s.unread_lines) ? s.unread_lines : []).filter((u) => u && u.text)
       .map((u) => ({ track: typeof u.track === 'string' ? u.track : null, text: String(u.text) })),
+    sheetsLeftOut: (Array.isArray(b.sheets_compared) ? b.sheets_compared : [])
+      .filter((r) => r && r.state === 'not_compared' && ['plumbing', 'structural', 'sleeve'].includes(r.role))
+      .map((r) => ({ track: typeof r.track === 'string' ? r.track : null, sheet: String(r.sheet || r.title || '') })),
     comparisons: (Array.isArray(b.comparisons) ? b.comparisons : []).filter((c) => c && typeof c === 'object')
       .map((c) => ({ track: typeof c.track === 'string' ? c.track : null, done: (Array.isArray(c.done) ? c.done : []).map(String) })),
     coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
@@ -669,6 +672,12 @@ export function floorsInPart(clash, set) {
   return n ? `${n} floor${n === 1 ? '' : 's'} checked in part` : '';
 }
 
+/** "1 drawing not compared", or '': a pipe, sleeve or structural plan that no floor line speaks of (its title names no floor the check can place). */
+export function sheetsNotCompared(clash, set) {
+  const n = ((clash && clash.sheetsLeftOut) || []).filter((r) => !r.track || !set || r.track === set).length;
+  return n ? `${n} drawing${n === 1 ? '' : 's'} not compared` : '';
+}
+
 /** The kinds of comparison that were made on ONE set, in words. [] for an older list. */
 export function comparedFor(clash, set) {
   return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
@@ -699,7 +708,7 @@ export function nothingFoundLine(clash, set, label) {
   }
   if (spots) return `Nothing found for certain in the ${name}.${see}`;
   if (unreadFor(clash, set).lines.length) return `Nothing found in what could be read of the ${name}.`;
-  return floorsNotChecked(clash, set) || floorsInPart(clash, set) ? `Nothing found in what was checked of the ${name}.` : `Nothing found for the ${name}.`;
+  return floorsNotChecked(clash, set) || floorsInPart(clash, set) || sheetsNotCompared(clash, set) ? `Nothing found in what was checked of the ${name}.` : `Nothing found for the ${name}.`;
 }
 
 /** The list a person sees first: without the places the server put under "more", until they ask for them. */
@@ -1332,7 +1341,7 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
     if (neverCompared(clash, set)) return { tone: 'warn', badge: [noRecord(clash) ? 'Not known what was compared' : 'These drawings were not compared', toSee].filter(Boolean).join(', '), note, canOpen: true, count: 0 };
-    const part = floorsInPart(clash, set);
+    const part = floorsInPart(clash, set) || (floorsNotChecked(clash, set) ? '' : sheetsNotCompared(clash, set));
     const open = unread || toSee || part;
     return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee, part].filter(Boolean).join(', ')),
       note: [note, styles.length ? 'Shapes in a drawing style the app does not know are not listed' : ''].filter(Boolean).join('. '), canOpen: true, count: 0 };

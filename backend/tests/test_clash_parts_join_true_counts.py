@@ -132,6 +132,54 @@ def test_a_hole_only_one_of_two_sleeve_drawings_shows_is_a_place_to_check():
     assert any("1 hole is on only one" in w for w in E.words(pay))
 
 
+def _sheet(holes, page):
+    return [dict(h, sheet={"page_id": page, "sheet_number": None, "sheet_title": "3RD FLOOR SLEEVES " + page}) for h in copy.deepcopy(holes)]
+
+
+@pytest.mark.parametrize("lacks", [0, 1, 2])
+def test_a_hole_one_of_three_sleeve_drawings_does_not_show_is_a_place_to_check(lacks):
+    pipes = T.group(240, 240) + T.group(600, 600, tag="P-3")
+    every = A.own_holes(240, 240) + A.own_holes(600, 600)
+    fewer = [h for h in every if not (h["system"] == "vent" and h["footprint_arch"]["y"] < T.pt(400))]
+    ids = ["sl3", "sl3b", "sl3c"]
+    pages = T.PAGES + [{"page_id": i, "sheet_number": None, "sheet_title": "3RD FLOOR SLEEVES " + i} for i in ids[1:]]
+    res, pay = run(pipes, [h for n, i in enumerate(ids) for h in _sheet(fewer if n == lacks else every, i)], pages=pages)
+    (it,) = [i for i in every_place(pay["items"]) if "P-1" in A.said(i)]
+    assert it["status"] == "within_tolerance" and "not all of them have the hole" in A.said(it) and "two sleeve drawings" not in A.said(it)
+    assert T.summary(res)["counts"]["matched"] == 7
+    assert any("1 hole is missing from at least one of them" in w for w in E.words(pay))
+
+
+def test_a_sheet_of_one_part_says_nothing_about_a_hole_of_the_other_part():
+    """One drawing of the whole floor and one of each half: every hole is on every drawing of its half."""
+    pipes = T.group(240, 240) + T.group(600, 600, tag="P-3")
+    one, two = A.own_holes(240, 240), A.own_holes(600, 600)
+    pages = T.PAGES + [{"page_id": i, "sheet_number": None, "sheet_title": "3RD FLOOR SLEEVES " + i} for i in ("sl3b", "sl3c")]
+    res, pay = run(pipes, _sheet(one + two, "sl3") + _sheet(one, "sl3b") + _sheet(two, "sl3c"), pages=pages)
+    assert T.summary(res)["counts"]["matched"] == 8 and not pay["items"]
+
+
+def test_a_hole_off_to_the_side_is_left_for_the_pipe_that_has_no_other():
+    """The first vent stands on a hole whose kind could not be read, so the vent hole between the two is the second one's."""
+    from lib import plan_clash_match as match
+    odd = T.hole(0, 0, "vent")
+    odd["system"] = None
+    got = match.match({1: [T.pipe(0, 0, ("vent",), "P-1")], 2: [T.pipe(30, 0, ("vent",), "P-2")]}, [T.hole(15, 0, "vent"), odd], T.PPI)
+    assert got[1][0]["state"] == "unread" and got[2][0]["state"] == "away" and got[2][0]["nearest_in"] == 15.0
+
+
+def test_two_openings_near_each_other_never_share_a_picture():
+    pipes = [T.pipe(85, 240, ("vent",), "P-1"), T.pipe(107, 240, ("vent",), "P-2")] + T.group(600, 600, tag="P-3")
+    openings = [T.opening(78, 233, 14, 14), T.opening(100, 233, 14, 14)]
+    seen = []
+    for order in (openings, openings[::-1]):
+        _res, pay = run(pipes, [T.hole(85, 240, "vent"), T.hole(107, 240, "vent")] + A.own_holes(600, 600) + order)
+        places = [i for i in every_place(pay["items"]) if i.get("kind") == "pipes_in_openings"]
+        assert len(places) == 2 and len({i["id"] for i in places}) == 2
+        seen.append({str(i.get("tag")): i["id"] for i in places})
+    assert seen[0] == seen[1]                                        # whatever order the drawing holds them in
+
+
 def test_two_sleeve_drawings_of_two_parts_of_a_floor_are_all_its_holes():
     a, b = A.own_holes(240, 240), _again(A.own_holes(600, 600))
     res, pay = run(T.group(240, 240) + T.group(600, 600, tag="P-3"), a + b, pages=TWO)

@@ -1120,9 +1120,13 @@ def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) 
             continue
         if len(poly) == 4:
             # the diagonals: corner to opposite corner
+            # (in a long thin wall the diagonal runs almost along the sides: a bar drawn along the wall, or the side itself, is none.
+            # A stroke counts only when its direction is nearer to the diagonal's than to the side's)
+            s1, s2 = math.dist(poly[0], poly[1]), math.dist(poly[1], poly[2])
+            off = min(8.0, math.degrees(math.atan2(min(s1, s2), max(s1, s2))) / 2)
             cov = []
             for a, b in ((poly[0], poly[2]), (poly[1], poly[3])):
-                cov.append(_cover(segs, a, b))
+                cov.append(_cover(segs, a, b, off_deg=off))
             if min(cov) < DIAG_COVER_MIN:
                 continue
         else:
@@ -1195,9 +1199,9 @@ def _bbox_of(poly):
     return (min(xs), min(ys), max(xs), max(ys))
 
 
-def _cover(segs: np.ndarray, a, b, n: int = 40) -> float:
+def _cover(segs: np.ndarray, a, b, n: int = 40, off_deg: float = 8.0) -> float:
     """The share of the line a-b lying within DIAG_ON_PT of a drawn stroke that runs along it
-    (the stroke's direction within 8 degrees of the line's, so a side of the box never counts)."""
+    (the stroke's direction within `off_deg` of the line's, so a side of the box never counts)."""
     ax, ay = a
     bx, by = b
     L = math.hypot(bx - ax, by - ay)
@@ -1215,7 +1219,7 @@ def _cover(segs: np.ndarray, a, b, n: int = 40) -> float:
     ln = np.hypot(dx, dy)
     ok = ln > 1e-6
     cosang = np.abs((dx * ux + dy * uy) / np.where(ok, ln, 1))
-    s = s[ok & (cosang >= math.cos(math.radians(8)))]
+    s = s[ok & (cosang >= math.cos(math.radians(off_deg)))]
     if not len(s):
         return 0.0
     hit = 0

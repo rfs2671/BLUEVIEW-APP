@@ -1011,6 +1011,7 @@ def sheet_dates(words) -> List[str]:
 
 
 def _revision_dates(words) -> List[str]:
+    """Dates printed on the sheet, one printed without its slashes too (the revision block's date is among them)."""
     return sheet_dates(words)
 
 
@@ -1041,12 +1042,6 @@ def read_note(boxes, phrase: str) -> Optional[Dict[str, Any]]:
     return {"text": " ".join(x["text"].strip() for x in part), "lines": [x["text"].strip() for x in part],
             "bbox": [min(x["bbox"][0] for x in part), min(x["bbox"][1] for x in part),
                      max(x["bbox"][2] for x in part), max(x["bbox"][3] for x in part)]}
-
-
-def _revision_dates(words) -> List[str]:
-    """Dates printed on the sheet, as printed (the revision block's date is among them)."""
-    return sorted({str(w[0] if isinstance(w, (tuple, list)) else w.get("text")) for w in words
-                   if _DATE.match(str(w[0] if isinstance(w, (tuple, list)) else w.get("text")))})
 
 
 __all__ = ["sheet_labels", "sheet_facts", "sheet_dates", "read_note", "plan_scales", "read_redraw", "redraw_rows", "REDRAW_SOURCE", "EMIT_VERSION", "RECORD_SLEEVE", "RECORD_SHEET", "LEGEND_NAMES", "ROUND_SYSTEMS", "OPENING_SYSTEMS",

@@ -210,13 +210,23 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
     # the kinds first, then the circles over
     order = sorted(range(len(slots)), key=lambda i: (slots[i][1]["kind"] is None, near[i][0][0] if near[i] else 1e9))
     mine = _give([[j for d, j in n if d <= MATCH_IN] for n in near], order)
-    # then what is left: a hole drawn off to the side serves one pipe too, and never one that already has its hole
-    used = set(mine.values())
-    side = _give([[] if i in mine else [j for _d, j in n if j not in used] for i, n in enumerate(near)], order)
     unread = [h for h in holes if kind_unread(h.get("system"))]
     unread_grid = _Grid([(_xy(h)[0] / ppi, _xy(h)[1] / ppi, n) for n, h in enumerate(unread)], NEAR_MAX_IN)
     some_unread = any(kind_unread(k) for k in drawn)
     spare: Set[int] = set()
+    around: Dict[int, List[Tuple[float, int]]] = {}
+    takes: Set[int] = set()                             # the slots with a hole of unread kind where they stand
+    for i, (_k, s) in enumerate(slots):
+        if i in mine:
+            continue
+        around[i] = sorted(q for c in s["circles"] for q in unread_grid.within(_xy(c)[0] / ppi, _xy(c)[1] / ppi, NEAR_MAX_IN))
+        u = next((n for q, n in around[i] if q <= MATCH_IN and n not in spare), None)
+        if u is not None:
+            spare.add(u)
+            takes.add(i)
+    # then what is left: a hole drawn off to the side serves one pipe too, and never one that already has its hole, or stands on one of unread kind
+    used = set(mine.values())
+    side = _give([[] if i in mine or i in takes else [j for _d, j in n if j not in used] for i, n in enumerate(near)], order)
     out: Dict[Any, List[dict]] = {k: [] for k in groups}
     for i, (k, s) in enumerate(slots):
         d = got[i][1]
@@ -227,12 +237,10 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
         if i in mine:
             row.update(state="matched", hole=mine[i], nearest_in=round(next(q for q, j in near[i] if j == mine[i]), 1))
         else:
-            by = sorted(q for c in s["circles"] for q in unread_grid.within(_xy(c)[0] / ppi, _xy(c)[1] / ppi, NEAR_MAX_IN))
+            by = around[i]
             if by:
                 row["unread_in"] = round(by[0][0], 1)
-            u = next((n for q, n in by if q <= MATCH_IN and n not in spare), None)
-            if u is not None:
-                spare.add(u)
+            if i in takes:
                 row["state"] = "unread"
             elif i in side:
                 row.update(state="away", nearest_in=round(next(q for q, j in near[i] if j == side[i]), 1))

@@ -229,3 +229,15 @@ def test_hatched_and_black_areas_share_the_three_places_and_their_words(tmp_path
     assert any("7 places to check on site" in g for g in floor3(res)["gaps"])
     alone, _rows = shown(check(tmp_path, draw(80, 150), [stack(89, 157, 1.5)])[1])
     assert len(alone) == 1 and alone[0]["what"].startswith("Check on site: ") and f"what looks like {words} on S-202" in alone[0]["why"]
+
+
+@pytest.mark.parametrize("t, bars", [(10, 2), (12, 3), (8, 3), (5, 0)])
+def test_a_long_thin_wall_with_bars_along_it_is_no_floor_opening(tmp_path, t, bars):
+    """The diagonal of a long thin outline runs almost along its sides: they, and the bars in it, are not the cross of an opening."""
+    w, h = 130 * 1.125, t * 1.125
+    body = f"0.7 w 0 G 300 300 {w} {h} re S 0.4 w\n" + "".join(f"301 {300 + h * (k + 1) / (bars + 1)} m {299 + w} {300 + h * (k + 1) / (bars + 1)} l S\n" for k in range(bars))
+    got, _res = check(tmp_path, body + grey(300 - 27, 300), [])
+    assert not [e for e in got["elements"] if e["element"] == "slab_opening"]
+    cross = f"300 300 m {300 + w} {300 + h} l S 300 {300 + h} m {300 + w} 300 l S\n"
+    got, _res = check(tmp_path, body + cross, [])
+    assert [e["element"] for e in got["elements"]] == ["slab_opening"]

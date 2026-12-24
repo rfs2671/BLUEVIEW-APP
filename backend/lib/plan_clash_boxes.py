@@ -288,7 +288,20 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
                                                                                    ("structure", "the stair and elevator openings of the structural plans")) if s[k]]
         if bits:
             lines.append(M.compared(KIND, track=t, text="the pipes read on the plumbing plans against " + " and ".join(bits), page_ids=sorted(s["pages"])))
-    return {"items": [_item(cl, ctx) for cl in clusters], "lines": lines}
+    return {"items": _own_ids([(_item(cl, ctx), cl[0]) for cl in clusters]), "lines": lines}
+
+
+def _own_ids(made: Sequence[Tuple[dict, dict]]) -> List[dict]:
+    """The items, no two with one id: the id is of the place to 2 ft, and two openings of one use can stand nearer than that. The one nearest the corner of
+    the sheet keeps the id of the place, each other one gets the inches of its middle too, so a picture is never another opening's."""
+    at = lambda r: (round(r["c"][0] / r["ppi"]), round(r["c"][1] / r["ppi"]))
+    ids: Dict[int, str] = {}
+    for n in sorted(range(len(made)), key=lambda n: (at(made[n][1]), made[n][1]["floors"])):
+        it, r = made[n]
+        x, y = at(r)
+        tries = [it["id"], f"{it['id']}-{x}-{y}"] + [f"{it['id']}-{x}-{y}-{k}" for k in range(2, len(made) + 2)]
+        ids[n] = next(t for t in tries if t not in ids.values())
+    return [dict(it, id=ids[n]) for n, (it, _r) in enumerate(made)]
 
 
 __all__ = ["clash_more", "structural_use", "KIND"]

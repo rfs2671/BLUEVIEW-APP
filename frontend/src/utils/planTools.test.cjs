@@ -856,6 +856,14 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   ok(/startOpen=\{spots > 0\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
   const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;
   ok(basis === "Structure: S-202 '3RD FLOOR'. Pipes: P-303 'THIRD'", `"Based on" is words, not an object: ${basis}`);
+  // ... nor over a whole drawing that was not compared, though every floor line is whole
+  for (const [role, state, open] of [['plumbing', 'not_compared', true], ['sleeve', 'not_compared', true], ['structural', 'not_compared', true], ['plumbing', 'compared', false], ['architect', 'not_compared', false]]) {
+    const left = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'filed', done: ['x'] }], floors: [{ track: 'filed', level: 'FLOOR_1', status: 'full', text: 'Floor 1: x.' }],
+      sheets_compared: [{ track: 'filed', role, sheet: 'P-107', state }] });
+    const k = M.problemsCard({ load: 'ok', clash: left, set: 'filed', now: NOW });
+    ok(open ? k.badge === 'Nothing found yet, 1 drawing not compared' && k.tone === 'warn' && /in what was checked/.test(M.nothingFoundLine(left, 'filed', 'X')) : k.badge === 'None found', `a ${role} drawing that is ${state}: ${k.badge}`);
+    ok(M.sheetsNotCompared(left, 'post_co') === '', 'of the chosen set only');
+  }
   // "None found" never stands without which drawing styles are looked for
   const kinds = { what: 'Shapes in another drawing style', why: 'S-201 and S-202: the app looks for hatched shapes. Shapes drawn in any other style are not listed.', track: 'filed', style_note: 'kinds' };
   const late = { ...kinds, why: 'S-203: the app could not go through everything drawn here.', style_note: 'not looked' };

@@ -1056,7 +1056,7 @@ def _sleeve_things(srows: Sequence[dict]) -> List[dict]:
                     "printed_text": r.get("printed_text"), "sheet": (r.get("sheet") or {}).get("sheet_number"), "sheet_title": (r.get("sheet") or {}).get("sheet_title"),
                     "revision_dates": r.get("revision_dates") or [],
                     "registration": C._margin_view(r.get("registration")), "floor": r.get("floor"), "row": r,
-                    "sheet_page_id": str((r.get("sheet") or {}).get("page_id")), "one_version": bool(r.get("one_version"))})
+                    "sheet_page_id": str((r.get("sheet") or {}).get("page_id")), "one_version": bool(r.get("one_version")), "versions": r.get("versions") or 2})
     return out
 
 
@@ -1171,9 +1171,9 @@ def hole_book(risers: Sequence[dict], sleeves: Sequence[dict], openings: Sequenc
         for sl in slots[k]:                                  # a hole only one of the floor's two sleeve drawings shows: neither there nor missing
             if len(rnd) < len(every) and sl["state"] in NO_HOLE + ("not_drawn",):
                 want = {h for kd in sl["kinds"] for h in plan_clash_match.holes_for(kd, drawn)}
-                d = min((_dist(rz, h) / ppi for rz in g for h in every if h.get("one_version") and str(h.get("system")) in want), default=None)
+                d, nv = min(((_dist(rz, h) / ppi, h.get("versions") or 2) for rz in g for h in every if h.get("one_version") and str(h.get("system")) in want), default=(None, 2))
                 if d is not None and d <= NEAR_MAX_IN:
-                    sl.update(state="one_version", version_in=round(d, 1))
+                    sl.update(state="one_version", version_in=round(d, 1), versions=nv)
             if left_out and sl["state"] in NO_HOLE + ("not_drawn",) and sl["state"] != "one_version":
                 want = {h for kd in sl["kinds"] for h in plan_clash_match.holes_for(kd, drawn)} | {h for kd in sl["kinds"] for h in plan_clash_match.RISER_TO_SLEEVE.get(kd, ())}
                 d = min((math.dist(plan_clash_match._xy(rz), o["at_arch"]) / ppi for rz in g for o in left_out if not sl["kinds"] or o["system"] is None or o["system"] in want),
@@ -1279,7 +1279,8 @@ def missing_words(slots: Sequence[dict]) -> List[str]:
                    else "the sleeve drawings of this set draw no hole of that kind anywhere" if st == "not_drawn"
                    else "no hole of that kind on this drawing" if d is None and st not in ("unread_away", "one_version") else "what is near serves other pipes" if st == "taken"
                    else "no hole of that kind near could be read" if st == "unread_away"
-                   else f"one of the two sleeve drawings of this floor draws it, {sl['version_in']:.0f} in away, and the other does not" if st == "one_version"
+                   else (f"one of the two sleeve drawings of this floor draws it, {sl['version_in']:.0f} in away, and the other does not" if (sl.get("versions") or 2) == 2 else
+                         f"it is drawn {sl['version_in']:.0f} in away, but not on every one of the {sl['versions']} sleeve drawings of this floor") if st == "one_version"
                    else f"one is drawn {d:.0f} in away" if st == "away" else f"the nearest is {_far_words(d)}")
             if beside:
                 how += f"; {beside} {_look_like(n)}"
@@ -1891,7 +1892,7 @@ def _count_sentence(n: Dict[str, int]) -> str:
                  ("in_opening", "stand in a drawn floor opening"),
                  ("hole_kind_unread", f"have a hole within {NEAR_MAX_IN:g} in whose kind could not be read"),
                  ("hole_not_read", f"have a round mark of their colour within {NEAR_MAX_IN:g} in that could not be read as a hole"),
-                 ("one_version", "have a hole on only one of the two sleeve drawings of their floor"),
+                 ("one_version", "have a hole that is not on every one of the sleeve drawings of their floor"),
                  ("fewer_holes_than_pipes", f"carry a tag that does not say what kind they are, and there are fewer pipe holes than pipes within {NEAR_MAX_IN:g} in"),
                  ("kind_not_told", "carry a tag that does not say which kind of hole they need, so their hole could not be judged")):
         if n.get(k):
@@ -3652,8 +3653,10 @@ def no_hole_places(inc: Sequence[dict], floors_words) -> List[dict]:
                    f"within {NEAR_MAX_IN:g} in, and it could not be read as a hole.")
             ask = "Check on site with the plumber before the pour whether that mark is the hole for these pipes."
         elif not any(lacks.values()) and any(ver.values()):
-            title = f"Hole for {what} is on only one of the two sleeve drawings" + ("" if common else ", on some floors")
-            one = f"The plumbing drawing draws {pipes} here ({_list_words(kinds)}). The set holds two sleeve drawings of this floor, and only one of them has the hole for {what} here."
+            nv = max(sl.get("versions") or 2 for m in cl for sl in m["slots"] if sl["state"] == "one_version")
+            title = f"Hole for {what} is " + ("on only one of the two sleeve drawings" if nv == 2 else "not on every sleeve drawing of the floor") + ("" if common else ", on some floors")
+            one = (f"The plumbing drawing draws {pipes} here ({_list_words(kinds)}). The set holds {'two' if nv == 2 else nv} sleeve drawings of this floor, and "
+                   + (f"only one of them has the hole for {what} here." if nv == 2 else f"not all of them have the hole for {what} here."))
             ask = "Ask which sleeve drawing is current before the pour."
         elif not any(lacks.values()) and any(unk.values()):
             title = f"No hole that says it is for {what}" + ("" if common else ", on some floors")
