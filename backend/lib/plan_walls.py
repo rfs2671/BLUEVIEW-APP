@@ -3454,12 +3454,182 @@ def _wall_boxes(w: Dict[str, Any]) -> List[Tuple[float, float, float, float]]:
     return [(a, s, b, e) if w["axis"] == "h" else (s, a, e, b) for a, b in list(w["_spans"]) + list(w.get("_open") or [])]
 
 
+#: a rail's note in full: its height, what it is made of, and the word itself - nothing else ("CHAIR RAIL" is no edge)
+RAIL_WORD = re.compile(r"^(?:RAIL|RAILS|RAILING|RAILINGS|GUARD|GUARDS|GUARDRAIL|GUARDRAILS|PARAPET|PARAPETS)$")
+RAIL_SAYS = frozenset({"WI", "IRON", "WROUGHT", "METAL", "MTL", "STEEL", "STL", "GLASS", "ALUM", "ALUMINUM", "HIGH", "H", "TALL", "MIN",
+                       "NEW", "BALCONY", "TERRACE"})
+#: a rail's note is written along its line: no farther off than this many of its letter heights
+RAIL_NOTE_H = 1.5
+#: ... and an edge is closed by the wall behind it: over this share of its length, in one plane
+EDGE_BACKED = 0.6
+
+
+def rail_notes(page) -> List[Tuple[Tuple[float, float, float, float], str]]:
+    """[(its box, the way it reads)]: every note of the plan that names a rail, a guard or a parapet and nothing else."""
+    boxes = [b for b in getattr(page, "directed_word_boxes", None) or () if len(b) >= 6]
+    out = []
+    for i, b in enumerate(boxes):
+        if not RAIL_WORD.match(_norm_word(b[0])) or _frame(b) is None:
+            continue
+        line, _block, _h = _note_head(boxes, i)
+        words = [_norm_word(x[0]).replace(".", "") for x in line]
+        if all(RAIL_WORD.match(w) or w in RAIL_SAYS or height_in(w) is not None for w in words if w):
+            out.append(((min(x[1] for x in line), min(x[2] for x in line), max(x[3] for x in line), max(x[4] for x in line)),
+                        "h" if b[5] == "ltr" else "v"))
+    return out
+
+
+def balcony_edges(lines_: Sequence[Tuple[str, float, float, float]], solid: Sequence[Tuple[float, float, float, float]],
+                  openings: Sequence[Tuple[float, float, float, float]], notes: Sequence[Tuple[Sequence[float], str]],
+                  ppi: float) -> List[int]:
+    """THE EDGE OF A BALCONY OR A TERRACE IS NO WALL (2026-12-24): the indexes of the single lines that
+      a rail's, a guard's or a parapet's note is written along, with every line that meets it; or
+      close an outline OUTSIDE the building with its outer face: the lines meet end to end around a corner, both ends of the
+      chain stop on the face of a counted wall that runs on, nothing of the building stands beyond any of them, and behind the
+      longest one, in the plane the chain stops at, a wall (or a door or window in it) stands over EDGE_BACKED of its length.
+    A line inside the building, or one that takes the place of its outer wall, is none; one straight line between two walls
+    may be either, so only a note names it."""
+    tol = 3.0
+    boxes = [tuple(b) for b in list(solid) + list(openings)]
+    ends = [((a, c), (b, c)) if ax == "h" else ((c, a), (c, b)) for ax, c, a, b in lines_]
+    on = lambda p, i: (abs(p[1] - lines_[i][1]) if lines_[i][0] == "h" else abs(p[0] - lines_[i][1])) <= tol and (       # noqa: E731
+        lines_[i][2] - tol <= (p[0] if lines_[i][0] == "h" else p[1]) <= lines_[i][3] + tol)
+    head = list(range(len(lines_)))
+
+    def root(i):
+        while head[i] != i:
+            i = head[i]
+        return i
+    for i in range(len(lines_)):
+        for j in range(i):
+            if any(on(p, j) for p in ends[i]) or any(on(p, i) for p in ends[j]):
+                head[root(i)] = root(j)
+    chains: Dict[int, List[int]] = defaultdict(list)
+    for i in range(len(lines_)):
+        chains[root(i)].append(i)
+
+    def ray(ax, c, at, way):
+        """How far from the line, on side `way`, the building begins at `at` along it; None: never."""
+        k = 1 if ax == "h" else 0
+        got = [((b[k] - c) if way > 0 else (c - b[k + 2])) for b in boxes if b[1 - k] < at < b[3 - k]
+               and ((b[k + 2] > c + tol) if way > 0 else (b[k] < c - tol))]
+        return min(got) if got else None
+
+    def noted(i):
+        ax, c, a, b = lines_[i]
+        k = 0 if ax == "h" else 1
+        for bb, way in notes:
+            h = bb[3 - k] - bb[1 - k]
+            gap = max(bb[1 - k] - c, c - bb[3 - k], 0.0)
+            if way == ax and gap <= RAIL_NOTE_H * h and a - tol <= (bb[k] + bb[k + 2]) / 2 <= b + tol:
+                return True
+        return False
+
+    def on_a_face(i, p):
+        """The end `p` of line `i` stops on the long side of a counted wall that runs on past it to at least one side by
+        more than its thickness, and is not that wall's own end."""
+        k = 0 if lines_[i][0] == "h" else 1                         # the line's own direction
+        for b in solid:
+            t, lg = b[k + 2] - b[k], b[3 - k] - b[1 - k]            # the wall's extent along the line, and across it
+            if lg > t and min(abs(p[k] - b[k]), abs(p[k] - b[k + 2])) <= tol and b[1 - k] - tol <= p[1 - k] <= b[3 - k] + tol and (
+                    max(p[1 - k] - b[1 - k], b[3 - k] - p[1 - k]) > t):
+                return True
+        return False
+
+    out: List[int] = []
+    for ix in chains.values():
+        if any(noted(i) for i in ix):
+            out += ix
+            continue
+        free = [(i, p) for i in ix for p in ends[i] if not any(on(p, j) for j in ix if j != i)]
+        if len(free) != 2 or not all(on_a_face(i, p) for i, p in free):
+            continue
+        ok = True
+        for i in ix:
+            ax, c, a, b = lines_[i]
+            ats = [a + (b - a) * (n + 0.5) / 12 for n in range(12)]
+            sides = {w: [ray(ax, c, z, w) for z in ats] for w in (1, -1)}
+            if not any(all(x is None for x in s) for s in sides.values()):
+                ok = False                                          # the building stands on both sides of it
+                break
+        if not ok:
+            continue
+        ax, c, a, b = lines_[max(ix, key=lambda i: lines_[i][3] - lines_[i][2])]
+        ats = [a + (b - a) * (n + 0.5) / 24 for n in range(24)]
+        deep = [p[1 if ax == "h" else 0] - c for _i, p in free]
+        for d in deep:
+            if abs(d) > tol and sum(1 for z in ats for x in (ray(ax, c, z, 1 if d > 0 else -1),)
+                                    if x is not None and abs(x - abs(d)) <= tol) >= EDGE_BACKED * 24:
+                out += ix
+                break
+    return sorted(out)
+
+
+#: two lines of a glass partition stand at least this far apart: closer, they are one pane drawn twice
+PANE_IN = 0.75
+#: ... and a pair no longer than the first and no thicker than the second is a glass door's leaf drawn open: a door, counted with them
+LEAF_LONG_IN, LEAF_THICK_IN = 48.0, 2.5
+
+
+def in_a_wall(b: Sequence[float], walls: Sequence[Tuple[float, float, float, float]], tol: float) -> bool:
+    """The opening's box `b` stands in a wall: a counted wall of its own direction ends at one of its ends, in its band."""
+    ax = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+    return any(min(w[3 - ax], b[3 - ax]) - max(w[1 - ax], b[1 - ax]) > 0.5 * min(b[3 - ax] - b[1 - ax], w[3 - ax] - w[1 - ax])
+               and w[ax + 2] - w[ax] >= w[3 - ax] - w[1 - ax]
+               and w[ax] <= b[ax + 2] + tol and w[ax + 2] >= b[ax] - tol for w in walls)
+
+
+def glazed_partitions(glass: Dict[str, Sequence[Tuple[float, float, float]]], covers: Sequence[Tuple[float, float, float, float]],
+                      v, ppi: float, max_t_in: float) -> List[Tuple[float, Tuple[float, float, float, float]]]:
+    """GLASS IS NAMED TOO (2026-12-24): [(feet, box)] for each run of two or more parallel lines on a glass layer, no farther
+    apart than a wall is thick, that lies in no counted wall and no opening (`covers`). Each once, whatever it is drawn of."""
+    out: List[Tuple[float, Tuple[float, float, float, float]]] = []
+    bb = getattr(v, "drawing_bbox", None)
+    for ax in ("h", "v"):
+        by: Dict[float, List[Tuple[float, float]]] = defaultdict(list)
+        for c, a, b in glass[ax]:
+            x, y = ((a + b) / 2, c) if ax == "h" else (c, (a + b) / 2)
+            if bb is None or (bb[0] <= x <= bb[2] and bb[1] <= y <= bb[3]):
+                by[round(c, 1)].append((a, b))
+        ls = sorted(((c, a, b) for c, sp in by.items() for a, b in _union(sp) if b - a >= UNREAD_MIN_IN * ppi),
+                    key=lambda z: (z[1] - z[2], z))
+        used = set()
+        for i, (c, a, b) in enumerate(ls):
+            if i in used:
+                continue
+            near = [j for j, z in enumerate(ls) if j != i and j not in used and abs(z[0] - c) <= max_t_in * ppi
+                    and min(z[2], b) - max(z[1], a) > 0.5 * (z[2] - z[1])]
+            if not any(abs(ls[j][0] - c) >= PANE_IN * ppi for j in near):
+                continue
+            used |= {i, *near}
+            cs = [c] + [ls[j][0] for j in near]
+            r = (a, min(cs), b, max(cs)) if ax == "h" else (min(cs), a, max(cs), b)
+            if b - a <= LEAF_LONG_IN * ppi and max(cs) - min(cs) <= LEAF_THICK_IN * ppi:
+                continue
+            if any(_overlaps(r, z, 0.5) and _common_share(r, z) > 0.5 for z in covers):
+                continue
+            left = _minus([(a, b)], _union(((z[0], z[2]) if ax == "h" else (z[1], z[3])) for z in covers if _overlaps(r, z, 0.5)))
+            for x, y in left:
+                if y - x >= UNREAD_MIN_IN * ppi:
+                    q = (x, r[1], y, r[3]) if ax == "h" else (r[0], x, r[2], y)
+                    if not any(_overlaps(q, z, 0.5) for _f, z in out):
+                        out.append(((y - x) / ppi / 12, q))
+    return out
+
+
+def _common_share(r: Sequence[float], z: Sequence[float]) -> float:
+    """The share of box `r` that box `z` covers."""
+    got = max(0.0, min(r[2], z[2]) - max(r[0], z[0])) * max(0.0, min(r[3], z[3]) - max(r[1], z[1]))
+    return got / max((r[2] - r[0]) * (r[3] - r[1]), 1e-9)
+
+
 def _not_measured(walls: Sequence[Dict[str, Any]], short: Sequence[Piece], aside: Dict[str, List[Dict[str, Any]]],
                   ink: Dict[str, Sequence[Tuple[float, float, float]]], boxes: Sequence[Tuple[float, float, float, float]],
                   openings: Sequence[tuple], flights: Sequence[Dict[str, Any]], ppi: float, v,
                   dashed: Dict[str, Iterable[Tuple[float, float, float]]],
                   unproven: Sequence[Tuple[float, float, float, float]] = (),
-                  set_aside: Sequence[Tuple[float, Tuple[float, float, float, float]]] = ()) -> List[Dict[str, Any]]:
+                  set_aside: Sequence[Tuple[float, Tuple[float, float, float, float]]] = (),
+                  notes: Sequence[Tuple[Sequence[float], str]] = (), glazed: Sequence[tuple] = ()) -> List[Dict[str, Any]]:
     """EVERY LINE ON THE WALL LAYERS ENDS SOMEWHERE (2026-12-24): what is in no counted wall is named with its feet and
     why, one entry per reason: {"what", "why", "lf", "n", "places", "viewport"}."""
     solid = [b for w in walls for b in _wall_boxes(w)]
@@ -3521,6 +3691,13 @@ def _not_measured(walls: Sequence[Dict[str, Any]], short: Sequence[Piece], aside
             lines_ = [ln for ln in lines_ if ln not in mine]
     say("one face over a gap", "only one face of the wall is drawn over this stretch, with no door or window: an opening or "
         "wall, not added to the wall's type", over)
+    edge = set(balcony_edges(lines_, solid + [tuple(b) for b in boxes], [tuple(b) for b in openings], notes, ppi))
+    say("balcony or terrace edge", "a single line outside the building's outer wall, or one a rail's note is written along: a "
+        "rail or a slab edge, not a wall",
+        [((b - a) / ppi / 12, (a, c, b, c) if ax == "h" else (c, a, c, b)) for i, (ax, c, a, b) in enumerate(lines_) if i in edge])
+    lines_ = [ln for i, ln in enumerate(lines_) if i not in edge]
+    say("glazed partition or storefront", "lines drawn on a glass layer, in no counted wall and no wall's window: a glazed partition, a "
+        "storefront or a window whose wall is not measured, not framing or sheetrock", list(glazed))
     say("one face only", "a line on the wall layer with no second face within a wall's thickness: its wall, if it is one, "
         "is not measured", [((b - a) / ppi / 12, (a, c, b, c) if ax == "h" else (c, a, c, b)) for ax, c, a, b in lines_])
     return out
@@ -3816,6 +3993,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     kin_openings = opening_boxes(page, plain=True)
     along = along_segments(page)
     glass = glazing_lines(page)
+    rails = rail_notes(page)
     solids = solid_boxes(page)
     hatch_pts = hatch_points(page)
     tags = read_tags(page, legend_tags)
@@ -4125,9 +4303,13 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
         over_gaps = leave_unproven(vp_walls, unproven_, ppi)
         once_at_crossings(vp_walls, ppi, ink)
+        bodies_ = [b for w in vp_walls for b in _wall_boxes(w)]
         out["not_measured"] += _not_measured(vp_walls, short, aside, ink, col_rects, vp_windows + kin_openings, flights() if vp_walls else [],
                                              ppi, v, dashed,
-                                             over_gaps, set_aside)
+                                             over_gaps, set_aside, rails,
+                                             glazed_partitions(glass, bodies_ + [tuple(b) for b in vp_windows + gap_windows]
+                                                               + [tuple(b) for b in kin_openings if in_a_wall(b, bodies_, 6.0 * ppi)],
+                                                               v, ppi, max_t_in))
         if k in off_vp:
             got, left_, on = _off.walls(off_vp[k][0], off_vp[k][1], [b for w in vp_walls for b in _wall_boxes(w)] + col_rects,
                                         [(t["text"], tip) for t, tip in free_tips if not t.get("not_in_legend")],
