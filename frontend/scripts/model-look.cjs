@@ -70,7 +70,7 @@ function modelAnswer() {
     for (const e of Array.isArray(m.elements) ? m.elements : []) counts[e.kind] = (counts[e.kind] || 0) + 1;
     track.elements = counts;
     track.refused = m.refused || [];
-    for (const k of ['levels', 'not_drawn', 'typical', 'scale']) if (m[k] != null) track[k] = m[k];
+    for (const k of ['levels', 'not_drawn', 'typical', 'scale', 'door_marks']) if (m[k] != null) track[k] = m[k];
   }
   if (TRACK_EXTRA) Object.assign(track, JSON.parse(fs.readFileSync(TRACK_EXTRA, 'utf8')));
   return { status: 'ready', reason: null, tracks: [track], made_at: '2026-12-05T10:00:00Z' };
