@@ -70,6 +70,26 @@ export function withAnswer(questions, index, value, resetCompleteness) {
   });
 }
 
+/** A slab question after its answer was saved: `res` is what the server said. A saved thickness reads as saved (never "nothing is
+ * counted until you confirm it"); after "Not sure" the question's own words are back. `asked`: its words before any answer. */
+export function withSaved(q, res) {
+  const r = res || {};
+  const asked = q.asked || (q.answer === 'yes' ? { where: '', help: q.help, finishes: '' } : { where: q.where, help: q.help, finishes: q.finishes });
+  const words = r.answer === 'yes' ? { ...(r.saved || { where: 'Saved.', help: '' }), finishes: '', changed: '' }
+    : { ...asked, changed: 'Saved as Not sure. Nothing is counted for it.' };
+  return { ...q, ...words, asked, earlier_option: null, provenance: r.provenance || '', floor_revs: r.floor_revs || q.floor_revs };
+}
+
+/** 'S-204' or, for a sheet that is not for all the floors of the question, 'S-204, the 3rd floor' */
+export const sheetWords = (p) => `${p.sheet}${p.floors ? `, ${p.floors}` : ''}`;
+
+/** The line under a slab question's first picture when that sheet is for some of its floors only; '' else. */
+export function picCaption(q) {
+  const pics = (isDeckQuestion(q) && q.pictures) || [];
+  if (!pics.length || !pics[0].floors) return '';
+  return `Sheet ${sheetWords(pics[0])}.${pics.length > 1 ? ` The other sheet${pics.length > 2 ? 's are' : ' is'} under the answers.` : ''}`;
+}
+
 export const isDeckQuestion = (q) => !!q && q.kind === 'deck_height';
 
 /** The server's spot list with the deck-height questions (one per floor) after it. A deck list that failed or is

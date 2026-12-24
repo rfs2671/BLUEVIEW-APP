@@ -310,8 +310,8 @@ def test_property_a_height_is_always_todays_floor_to_floor_less_the_slab_chosen_
                 if len(q.get("floor_keys") or []) > 1:
                     sheets = {r["sheet_number"] for r in recs if r["discipline"] == "ST" and r["sheet_title"] != "GENERAL NOTES"}
                     s = dh.person_question(q, j.a)
-                    mine = {p["sheet"] for p in s["pictures"] if p.get("structural")}
-                    typical = sheets == {"S-210"}
+                    mine = {p["sheet"] for p in s["pictures"] if p.get("structural")} & sheets      # a notes sheet is every floor's
+                    typical = sheets == {"S-210"} or (not mine and any(p.get("structural") for p in s["pictures"]))   # the notes sheet only
                     read_same = len({r["quote"] for r in recs if r["sheet_number"] in mine}) == 1
                     assert typical or read_same, (seed, q["floor_keys"], mine, [(r["sheet_number"], r["quote"]) for r in recs])
     assert taps > 2000 and applied_seen > 1000, (taps, applied_seen)

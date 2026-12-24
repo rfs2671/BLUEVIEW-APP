@@ -569,7 +569,7 @@ class AKeptHeightTheDrawingsNoLongerOfferIsShownAndConfirmable(unittest.TestCase
         self.assertEqual(q["answer"], "yes")
         picked = next(o for o in q["options"] if o["id"] == q["picked_option"])
         self.assertEqual(picked["label"], '7" slab')
-        self.assertTrue(picked["detail"].startswith("Your earlier answer. Walls would be "), picked["detail"])
+        self.assertTrue(picked["detail"].startswith("An earlier answer. Walls would be "), picked["detail"])
         r = run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": picked["id"]}))
         self.assertEqual(r.status_code, 200, r.text[:200])
         self.assertEqual(r.json()["picked"], "9'-9\"")

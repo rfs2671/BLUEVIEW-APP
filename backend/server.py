@@ -89624,7 +89624,10 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
                          "tapped": None if picked else dh.SPLIT if body.choice == dh.SPLIT else row.get("tapped"),
                          "picked_slab_in": row.get("picked_slab_in") if picked else None, "evidence": body.evidence})
     at = next((q for q in floors if picked and dh.floor_key(q) == row.get("key")), None)
-    return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows},
+    # the screen keeps the question (Back): it then says what was saved, never "nothing is counted"
+    here = [q for q in floors if dh.floor_key(q) in body.floor_revs]
+    saved = dh.saved_words({"members": here}, dh.from_stored(row, str(row.get("key") or ""))) if at else None
+    return {"id": question_id, "saved": saved, "floor_revs": {e["key"]: e["rev"] for e in rows},
             "answer": "split" if body.choice == dh.SPLIT else "yes" if picked else "not_sure",
             "picked": dh.pick_of(row, at).get("height_text") if at else None, "provenance": dh.provenance(row) if picked else ""}
 

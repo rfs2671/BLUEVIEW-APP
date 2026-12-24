@@ -88,24 +88,26 @@ I3 = [iv(4, 5), iv(5, 6), iv(6, 7)]
 
 def test_floors_answered_one_by_one_are_one_question_per_look():
     """Nine floors, each with its own earlier answer: an unread plan of one floor, two floors read the same, a typical plan that
-    was not read, a floor whose structural figure differs from the answer, two floors on one sheet at another floor to floor."""
+    was not read, a floor whose structural figure differs from the answer, two floors on one sheet at another floor to floor. The
+    same figure read is one question whatever the storey height: a person is asked for a thickness, once."""
     recs = [unread("S-31", 2), read("S-32", 7, 3), read("S-33", 7, 4), unread("S-34", 5, 7), read("S-35", 11, 8),
             read("S-36", 7, 9, 10), arch("9")]
     j = one_by_one(job(recs, [iv(n, n + 1, 130) for n in range(1, 8)] + [iv(8, 9, 110), iv(9, 10, 110)]), [7] * 6 + [9, 7, 7])
-    assert sorted(groups(j)) == [["1"], ["2", "3"], ["4", "5", "6"], ["7"], ["8", "9"]]
+    assert sorted(groups(j)) == [["1"], ["2", "3", "8", "9"], ["4", "5", "6"], ["7"]]
     assert all(s["answer"] is None for s in j.screen()) and all(a is None for a in j.applied())     # still nothing settles silently
 
 
 @pytest.mark.parametrize("said,want", [([8, 8, 9], [["4", "5"], ["6"]]), ([8, 9, 10], [["4"], ["5"], ["6"]]),
-                                       ([8, None, 8], [["4", "6"], ["5"]])])
+                                       ([8, None, 8], [["4", "5", "6"]]), ([8, None, 9], [["4"], ["5"], ["6"]])])
 def test_different_earlier_answers_stay_apart(said, want):
     assert groups(one_by_one(job(TYPICAL, I3), said)) == want
 
 
-def test_not_sure_is_not_the_same_as_a_thickness():
+def test_a_not_sure_beside_the_same_thickness_is_one_question_that_says_both():
     j = one_by_one(job(TYPICAL, I3), [8, 8, 8])
     j.a["old-1"].update(answer=dh.NOT_SURE, picked_inches=None)
-    assert groups(j) == [["4", "6"], ["5"]]
+    assert groups(j) == [["4", "5", "6"]]
+    assert j.screen()[0]["changed"] == ('For floors 4 and 6: Ann said 8". For the 5th floor: Ann was not sure on Dec 21. Please check it again.')
     j.a["old-0"].update(answer=dh.NOT_SURE, picked_inches=None), j.a["old-2"].update(answer=dh.NOT_SURE, picked_inches=None)
     assert groups(j) == [["4", "5", "6"]]
 
@@ -118,7 +120,7 @@ def test_two_noes_to_the_same_figure_are_one_question_and_to_none_another():
         j.a[a["_id"]] = a
     assert sorted(groups(j)) == [["2", "3"], ["4"]]
     s = next(x for x in j.screen() if len(x["floor_keys"]) == 2)
-    assert s["rejected"] == '8"' and s["where"].endswith(' 8" was not confirmed.')
+    assert s["rejected"] == '8"' and s["changed"] == 'Ann did not confirm 8".' and "confirmed" not in s["where"]
 
 
 def revise(j, recs, ivs):
@@ -155,8 +157,8 @@ def test_a_not_sure_that_stands_on_one_floor_only_is_said_for_it():
 def test_a_not_sure_on_one_floor_never_hides_what_was_said_on_another():
     j = one_by_one(job(TYPICAL, I3), [8, 8, None])
     j.a["old-1"].update(unsure=True, unsure_by_name="Cy", unsure_at=T0)
-    s = next(x for x in j.screen() if len(x["floor_keys"]) == 2)
-    assert s["changed"] == 'For the 4th floor: Ann said 8". Please check it again. For the 5th floor: Ann said 8" on Dec 21. Cy was not sure.'
+    s, = j.screen()
+    assert s["changed"] == 'For the 4th floor: Ann said 8". For the 5th floor: Ann said 8" on Dec 21. Cy was not sure. Please check it again.'
 
 
 def test_a_kept_figure_the_drawings_do_not_offer_is_said_not_dropped():
@@ -174,9 +176,9 @@ def test_whose_no_it_was_is_kept_through_another_persons_not_sure():
     j = job([read("S-203", 8, 3), arch("8.5")], ivs)
     Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE, who="Ann")
     ask = Screen(j, j.plan()["asks"][0])
-    assert ask.shown["rejected"] == '8"' and ask.shown["changed"] == ""                       # the question itself says the No
+    assert ask.shown["rejected"] == '8"' and ask.shown["changed"] == 'Ann said 8" was not right.'
     ask.tap(j, dh.NOT_SURE, who="Cy", n=61)                                                   # "Not sure" of that screen
-    assert j.screen()[0]["changed"] == "Cy was not sure on Dec 21."
+    assert j.screen()[0]["changed"] == 'Ann said 8" was not right. Cy was not sure.'
     revise(j, [read("S-203", 12, 3), arch("8.5")], ivs)
     assert j.screen()[0]["changed"] == 'Ann said 8" was not right. Cy was not sure. The drawings changed since.'
 
@@ -205,7 +207,172 @@ def test_the_same_two_figures_on_other_sheets_are_two_questions():
         assert groups(job(recs, [iv(2, 3), iv(3, 4)])) == [["2"], ["3"]]
 
 
+# ── one look, one question: the source, the storey height, the earlier answer ──
+
+def notes_sheet(text="SLAB THICKNESS AT FLOOR, U.O.N.:"):
+    return rec("S-001", "GENERAL NOTES", text, "S-001")
+
+
+def test_an_unread_line_on_a_notes_sheet_keeps_no_floor_apart():
+    """the general sheet is shown on every floor: it is no reason to ask the same picture floor by floor"""
+    ivs = [iv(2, 3), iv(3, 4), iv(4, 5)]
+    assert groups(job([read("S-203", 8, 3, 5), notes_sheet()], ivs)) == [["2", "3", "4"]]
+    assert groups(job([unread("S-203", 3, 5), notes_sheet(), arch("8.5")], ivs)) == [["2", "3", "4"]]
+    # a floor's own unread plan still does, whatever the notes sheet says
+    assert groups(job([unread("S-203", 3), unread("S-204", 4, 5), notes_sheet(), arch("8.5")], ivs)) == [["2"], ["3", "4"]]
+    # ruled: floors no structural sheet says anything for are not one question because their choices match
+    assert groups(job([arch("8.5")], ivs)) == [["2"], ["3"], ["4"]]
+
+
+def test_a_taller_storey_is_no_question_of_its_own():
+    """a person confirms a THICKNESS: one tap for the typical plan, and every floor's walls come from its own floor to floor"""
+    ivs = [iv(2, 3, 144), iv(3, 4), iv(4, 5)]
+    j = job([read("S-203", 8, 3, 5), arch("9")], ivs)
+    s, = j.screen()
+    assert s["where"] == ("Then the full-height walls are 11'-4\" on the 2nd floor and 9'-8\" on floors 3 and 4. "
+                          "Nothing is counted until you confirm it.")
+    assert s["other"]["floor_to_floor_in"] == 124 and [h["floors"] for h in s["other"]["heights"]] == ["the 2nd floor", "floors 3 and 4"]
+    for choice in ("o1", "slab:8", next(o["id"] for o in s["options"] if not o["proposed"])):
+        k = copy.deepcopy(j)
+        Screen(k, k.plan()["asks"][0]).tap(k, choice)
+        t = 9 if choice not in ("o1", "slab:8") else 8
+        assert [a["height_in"] for a in k.applied()] == [144.0 - t, 124.0 - t, 124.0 - t] and not k.plan()["asks"], choice
+    # the ask after a No, a difference and a kept figure say each floor's own walls too
+    Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE)
+    s, = j.screen()
+    assert s["options"][0]["detail"] == "S-203. Walls would be 11'-4\" on the 2nd floor and 9'-8\" on floors 3 and 4."
+    j = one_by_one(job([read("S-203", 10, 3, 5)], ivs), [8, 8, 8])
+    s, = j.screen()
+    assert s["conflict"] and "11'-2\" on the 2nd floor and 9'-6\" on floors 3 and 4" in s["where"]
+    Screen(j, j.plan()["asks"][0]).tap(j, next(o["id"] for o in s["options"] if o["keep"]))
+    assert [a["height_in"] for a in j.applied()] == [136.0, 116.0, 116.0]
+    # more than three heights: the lowest and the tallest
+    s, = job([read("S-203", 8, 3, 7)], [iv(n, n + 1, 120 + 6 * n) for n in range(2, 7)]).screen()
+    assert "walls are 10'-4\" to 12'-4\", by floor." in s["where"]
+
+
+def test_a_floor_nobody_answered_is_asked_with_the_ones_that_were():
+    j = one_by_one(job(TYPICAL, I3), [8, None, 8])
+    s, = j.screen()
+    assert s["changed"] == 'For floors 4 and 6: Ann said 8". Please check it again.'
+    Screen(j, j.plan()["asks"][0]).tap(j, "slab:9")
+    assert [a["height_in"] for a in j.applied()] == [115.0] * 3
+    # with a Keep button on the others' screen, that floor has nothing to keep: asked apart
+    j = one_by_one(job(TYPICAL, I3), [8, None, 8])
+    j.a["old-0"]["entered"] = j.a["old-2"]["entered"] = True
+    assert groups(j) == [["4", "6"], ["5"]]
+
+
+# ── an answer that was given is not asked again ────────────────────────────
+
+def test_a_figure_kept_in_the_app_of_today_counts():
+    """the live app stores a Keep as the button that was tapped, with no word of its own"""
+    ivs = [iv(2, 3)]
+    j = job([read("S-203", 8, 3)], ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann")
+    revise(j, [unread("S-299", 3), arch("9")], ivs)
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, keep_of(s)["id"], n=61)
+    e, = j.a[DOC]["floors"]
+    e.pop("kept"), e.pop("kept_from")
+    assert e["choice"] == "kept:8" and [a and a["height_in"] for a in j.applied()] == [116.0] and not j.plan()["asks"]
+    assert dh.provenance(j.applied()[0]).startswith('Bo kept the 8" chosen before (')
+    # a Not sure on it, and it is still a kept one: Keep is offered again
+    Screen(j, j.plan()["answered"][0][0]).tap(j, dh.UNSURE, who="Cy", n=62)
+    assert j.applied() == [None] and keep_of(Screen(j, j.plan()["asks"][0]))["label"] == 'Keep 8"'
+
+
+def test_the_architects_button_is_an_answer_and_is_listed_as_a_contradiction():
+    from lib import plan_disagree as D
+    recs = [read("S-203", 8, 3, 4), arch("9")]
+    j = job(recs, I2)
+    s = Screen(j, j.plan()["asks"][0])
+    other = next(o for o in s.shown["options"] if not o["proposed"])
+    assert "Architect's A-601" in other["detail"]
+    s.tap(j, other["id"], who="Bo")
+    assert [a and a["height_in"] for a in j.applied()] == [115.0] * 2 and not j.plan()["asks"]
+    levels = {"sheet": "A-301", "title": "S", "levels": [], "intervals": I2, "proof": True}
+    assert any("Bo" in str(x) and 'S-203' in str(x) for x in D.slab_findings(levels, dh.slab_facts(recs), j.qs, j.a))
+    # the structural plan changes: it is asked again
+    revise(j, [read("S-203", 10, 3, 4), arch("9")], I2)
+    assert j.applied() == [None] * 2 and j.screen()[0]["conflict"]
+
+
+def test_a_saved_answer_reads_as_saved():
+    j = job([read("S-203", 8, 3, 4)], I2)
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1")
+    for q, _r in j.plan()["answered"]:
+        s = dh.person_question(q, j.a)
+        assert s["answer"] == "yes" and s["where"] == 'Saved: 8" slab (Bo, Dec 21). The full-height walls are 9\'-8".', s["where"]
+        assert s["finishes"] == "" and s["help"] == "This is saved. To change it, tap another answer." and s["changed"] == ""
+
+
 # ── the sentence ───────────────────────────────────────────────────────────
+
+def test_nobody_is_told_you_said():
+    """the person who reads the screen is often not the one who answered: every earlier answer has its own person's name"""
+    j = job([read("S-203", 8, 3, 4), arch("8.5")], I2)
+    Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE, who="Ann")
+    s, = j.screen()
+    assert s["changed"] == 'Ann said 8" was not right.' and s["rejected"] == '8"'
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Bo", n=61)
+    Screen(j, j.plan()["asks"][0] if j.plan()["asks"] else j.plan()["answered"][0][0]).tap(j, dh.UNSURE, who="Cy", n=62)
+    revise(j, [unread("S-299", 3, 4), arch("9")], I2)
+    for s in j.screen():
+        text = " ".join([s["where"], s["changed"], s["why"], s["read_note"]] + [f'{o["source"]} {o["detail"]}' for o in s["options"]])
+        assert not re.search(r"\byou (said|answered|chose)|\byour (earlier )?answer", text, re.I), text
+
+
+def test_yes_and_then_no_is_said_once():
+    j = job([read("S-203", 8, 3)], [iv(2, 3)])
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, "o1", who="Ann"), s.tap(j, dh.NOT_SURE, who="Ann", n=61)
+    s, = j.screen()
+    assert (s["where"] + s["changed"]).count("was not right") == 1 and s["where"] == 'S-203 prints 8".'
+
+
+def test_people_who_said_the_same_are_named_together():
+    j = one_by_one(job(TYPICAL, I3), [8, 8, 8], names=("Ann Lee", "Bo Diaz", "Cy Ray"))
+    assert j.screen()[0]["changed"] == 'Ann Lee, Bo Diaz and Cy Ray said 8". Please check it again.'
+
+
+def test_the_refusal_names_every_floor_somebody_answered():
+    j = job([read("S-203", 8, 3, 5)], [iv(2, 3), iv(3, 4), iv(4, 5)])
+    old, s = Screen(j, j.plan()["asks"][0]), Screen(j, j.plan()["asks"][0])
+    s.tap(j, "o1", who="Bo")
+    assert refused(j, old, "slab:9").message == 'Someone else just answered this. Bo chose 8" slab for floors 2 to 4.'
+    Screen(j, next(q for q, _r in j.plan()["answered"] if q["level_token"] == "FLOOR_4")).tap(j, "slab:9", who="Cy", n=61)
+    assert refused(j, old, "slab:9").message == ('Someone else just answered this. Bo chose 8" slab for floors 2 and 3. '
+                                                 'Cy chose 9" slab for the 4th floor.')
+
+
+def test_a_refusal_on_a_screen_that_refreshes_itself_does_not_ask_to_reopen_it():
+    j = job([read("S-203", 8, 3, 4)], I2)
+    old, s = Screen(j, j.plan()["asks"][0]), Screen(j, j.plan()["asks"][0])
+    s.tap(j, "split", who="Bo")
+    e = refused(j, old, "o1")
+    assert e.code == "refresh" and e.message == ('Bo tapped "These floors are different", so each floor is its own question now. '
+                                                 "Your answer was not saved. Look at the question again.")
+    j = one_by_one(job(TYPICAL, I3), [8, 8, 8])
+    e = refused(j, Screen(j, dh.group_question("p", [j.qs[1]])), "slab:10")
+    assert e.code == "refresh" and "reopen" not in e.message and "was not saved" in e.message
+
+
+def test_two_floors_and_a_third_are_listed_with_commas():
+    f = lambda *ns: dh.floors_phrase([{"floor": f"{n}{'rd' if n == 3 else 'th'} floor", "level_token": f"FLOOR_{n}"} for n in ns])
+    assert (f(3, 4, 7), f(3, 4), f(3, 4, 5, 7), f(3)) == ("floors 3, 4 and 7", "floors 3 and 4", "floors 3 to 5 and 7", "the 3rd floor")
+
+
+def test_every_picture_says_which_floors_it_is_for():
+    j = job([read("S-203", 8, 3), read("S-204", 8, 4)], I2)
+    s, = j.screen()
+    assert [(p["sheet"], p["floors"]) for p in s["pictures"]] == [("S-203", "the 2nd floor"), ("S-204", "the 3rd floor")]
+    assert s["help"].startswith("Each sheet is for its own floors.")
+    # a long list of sheets does not push the answers off a phone: the heading counts them, the pictures name them
+    s, = job([read(f"S-20{n}", 8, n) for n in range(3, 8)], [iv(n, n + 1) for n in range(2, 7)]).screen()
+    assert s["question"] == 'Floors 2 to 6: 8" slab, read from 5 sheets. Correct?' and len(s["pictures"]) == 5
+    s, = job([read("S-203", 8, 3, 4)], I2).screen()
+    assert [p["floors"] for p in s["pictures"]] == [""] and s["help"].startswith("Look at the yellow box.")
 
 def test_the_sentence_is_true_of_every_floor_in_the_question():
     j = one_by_one(job(TYPICAL, I3), [8, 8, 8])
@@ -213,7 +380,7 @@ def test_the_sentence_is_true_of_every_floor_in_the_question():
     assert s["question"].startswith("Floors 4 to 6: ") and s["changed"] == 'Ann said 8". Please check it again.'
     j = one_by_one(job(TYPICAL, I3), [8, 8, 8], names=("Ann", "Bo", "Ann"))
     s, = j.screen()
-    assert s["changed"] == ('For floors 4 and 6: Ann said 8". Please check it again. For the 5th floor: Bo said 8". Please check it again.')
+    assert s["changed"] == 'Ann and Bo said 8". Please check it again.'
 
 
 def test_what_changed_is_said_for_the_floors_it_changed_for():
@@ -290,7 +457,7 @@ def test_a_floor_answered_in_between_refuses_the_whole_group():
     mine.shown["floor_revs"] = {e["key"]: e["rev"] for e in j.a[DOC]["floors"]}       # mine is of after the group's answer
     one.tap(j, "slab:12", who="Cy", n=61)
     e = refused(j, mine, "slab:9")
-    assert e.code == "answered_by_other" and 'Cy chose 12" slab for 5th floor' in e.message
+    assert e.code == "answered_by_other" and 'Cy chose 12" slab for the 5th floor' in e.message
     assert refused(j, theirs, "split").code == "answered_by_other"
 
 
@@ -433,13 +600,13 @@ def conflict_not_sure(j, n, who="Cy"):
 def test_an_earlier_thickness_is_said_beside_a_not_sure_that_did_not_withdraw_it():
     j = one_by_one(job(two_architects("8.5"), I45), [8, None])
     conflict_not_sure(j, 0), conflict_not_sure(j, 1)
-    a, b = sorted(j.screen(), key=lambda s: s["floor_keys"])
-    assert a["changed"] == 'Ann said 8" on Dec 21. Cy was not sure on Dec 23. Please check it again.'
-    assert b["changed"] == "Cy was not sure on Dec 23. Please check it again."
+    s, = j.screen()
+    assert s["changed"] == ('For the 3rd floor: Ann said 8" on Dec 21. Cy was not sure on Dec 23. For the 4th floor: Cy was not sure on Dec 23. '
+                            "Please check it again.")
     j = one_by_one(job(two_architects("8.5"), I45), [8, 8], names=("Ann", "Bo"))
     conflict_not_sure(j, 1)
     s, = j.screen()
-    assert s["changed"] == ('For the 3rd floor: Ann said 8". Please check it again. '
+    assert s["changed"] == ('For the 3rd floor: Ann said 8". '
                             'For the 4th floor: Bo said 8" on Dec 21. Cy was not sure on Dec 23. Please check it again.')
     # on the screen that still holds the pick against the structural figure, that screen says the pick itself
     j = one_by_one(job(SAME, I2), [8.5, 8.5])
@@ -452,9 +619,9 @@ def test_an_earlier_answer_that_gives_no_thickness_is_not_hidden_by_a_not_sure()
     j = one_by_one(job(two_architects("8.5"), I45), [8, None])
     j.a["old-0"].update(floor_to_floor_in=None)
     conflict_not_sure(j, 0), conflict_not_sure(j, 1)
-    assert sorted(s["changed"] for s in j.screen()) == [
-        "Ann answered on Dec 21, but that answer could not be read. Cy was not sure on Dec 23. Please check it again.",
-        "Cy was not sure on Dec 23. Please check it again."]
+    s, = j.screen()
+    assert s["changed"] == ("For the 3rd floor: Ann answered on Dec 21, but that answer could not be read. Cy was not sure on Dec 23. "
+                            "For the 4th floor: Cy was not sure on Dec 23. Please check it again.")
 
 
 def test_property_a_thickness_tapped_counts_on_every_floor_and_an_earlier_one_is_always_said():
@@ -486,7 +653,8 @@ def test_property_a_thickness_tapped_counts_on_every_floor_and_an_earlier_one_is
                     if p:
                         t = dh._in(p["picked_slab_in"])
                         who = p["answered_by_name"]
-                        assert (any(f"{who} {verb} {t}" in shown for verb in ("said", "answered", "entered", "chose"))
+                        both = any(who in m for m in re.findall(rf"((?:\w+, )*\w+ and \w+) said {re.escape(t)}", shown))
+                        assert (both or any(f"{who} {verb} {t}" in shown for verb in ("said", "answered", "entered", "chose"))
                                 or f"It printed {t} when {who} answered" in shown), (seed, step, k, t, shown)
                         said += 1
             open_ = j.plan()["asks"] + [q for q, _r in j.plan()["answered"]]
@@ -495,11 +663,8 @@ def test_property_a_thickness_tapped_counts_on_every_floor_and_an_earlier_one_is
             typed = [bool((dh.prior_pick(floors[k], j.a) or {}).get("entered")) for k in s.shown["floor_keys"]]
             choice = keep["id"] if keep and R.random() < .7 else R.choice(["unsure", "slab:8", "slab:12"] + [o["id"] for o in s.shown["options"]])
             s.tap(j, choice, who=R.choice(("Cy", "Dee")), n=60 + step)
-            if choice != "unsure":
-                # an architect's button that differs from the structural figure is asked next, on the screen that shows both
-                differs = choice.startswith("o") and not s.shown["conflict"]
-                assert all(dh.applied(floors[k], j.a) or (differs and dh.resolve(floors[k], j.a)["state"] == "conflict")
-                           for k in s.shown["floor_keys"]), (seed, step, choice, s.shown["floor_keys"])
+            if choice != "unsure":                         # an architect's button too: the screen showed the structural figure
+                assert all(dh.applied(floors[k], j.a) for k in s.shown["floor_keys"]), (seed, step, choice, s.shown["floor_keys"])
             kept += choice.startswith("kept:")
             mixed += choice.startswith("kept:") and any(typed) and not all(typed)
     assert kept > 60 and mixed > 3 and said > 500, (kept, mixed, said)
@@ -575,8 +740,8 @@ def test_the_drawings_changed_line_is_true_of_every_floor():
 
 def test_property_grouping_storing_and_wording():
     """Random sets, random earlier answers in the shapes the app has stored. The oracle is what each floor was GIVEN, never the
-    product's own grouping: two open floors with the same plan or read figure, floor to floor and earlier answer share a question
-    and no others do; every person named is named for the floors they answered; one answer lands on every floor and no other."""
+    product's own grouping: two open floors with the same plan or read figure share a question, whatever their storey heights, unless
+    people said different thicknesses for floors that look the same; every person named is named for the floors they answered; one answer lands on every floor and no other."""
     seen = shared = 0
     for seed in range(400):
         R = random.Random(seed)
@@ -608,7 +773,10 @@ def test_property_grouping_storing_and_wording():
                 g1, g2 = given[q1["level_token"]], given[q2["level_token"]]
                 if k1 in where and k2 in where and k1 < k2:
                     conflict = g1[0][0] == "read" and g1[2] == 9 or g2[0][0] == "read" and g2[2] == 9     # each read plan is its own sheet
-                    assert (where[k1] == where[k2]) == (g1 == g2 and not conflict), (seed, g1, g2)
+                    alike = [given[by_key[k]["level_token"]][2] for k in where if given[by_key[k]["level_token"]][0] == g1[0]
+                             and not (g1[0][0] == "read" and given[by_key[k]["level_token"]][2] == 9)]
+                    one = len({x for x in alike if x is not None}) == 1 or g1[2] == g2[2]
+                    assert (where[k1] == where[k2]) == (g1[0] == g2[0] and one and not conflict), (seed, g1, g2)
                     shared += where[k1] == where[k2]
         for a in j.plan()["asks"]:
             keys = a.get("floor_keys") or [dh.floor_key(a)]
@@ -754,12 +922,12 @@ def test_a_no_after_a_thickness_is_told_as_a_no():
     s.tap(j, dh.NOT_SURE, who="Bo", n=61)
     e, = rows(j).values()
     assert e["tapped"] == "no" and e["no_button"] is True and e["rejected_slab_in"] == 8.0
-    assert dh.answer_words(e) == 'Bo said 8" was not right for 2nd floor.'
+    assert dh.answer_words(e) == 'Bo said 8" was not right for the 2nd floor.'
     assert j.screen()[0]["changed"] == 'Ann said 8" on Dec 21. Bo said 8" was not right.'
     ask = Screen(j, j.plan()["asks"][0])
     ask.tap(j, not_sure_as_the_app_sends_it(ask), who="Cy", n=62)
     assert j.screen()[0]["changed"] == 'Ann said 8" on Dec 21. Bo said 8" was not right. Cy was not sure.'
-    assert rows(j)["2"]["tapped"] == "not_sure" and dh.answer_words(rows(j)["2"]) == "Cy answered Not sure for 2nd floor."
+    assert rows(j)["2"]["tapped"] == "not_sure" and dh.answer_words(rows(j)["2"]) == "Cy answered Not sure for the 2nd floor."
     assert j.applied() == [None]
 
 
@@ -800,7 +968,7 @@ def test_floors_taken_apart_are_told_as_taken_apart():
     s.tap(j, "slab:8", who="Ann")
     s.tap(j, "split", who="Ann", n=61)
     assert {x["changed"] for x in j.screen()} == {'Ann said 8" on Dec 21. Ann tapped "These floors are different".'}
-    assert dh.answer_words(rows(j)["4"]) == 'Ann tapped "These floors are different" for 4th floor.'
+    assert dh.answer_words(rows(j)["4"]) == 'Ann tapped "These floors are different" for the 4th floor.'
     # a row an earlier version stored for the same tap says so by its revisions
     for e in j.a[DOC]["floors"]:
         e.pop("tapped")
@@ -830,13 +998,13 @@ def test_an_old_row_that_cannot_tell_a_no_from_a_not_sure_gets_words_true_for_bo
     Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE, who="Ann")
     forget_what_was_tapped(j)
     s, = j.screen()
-    assert s["rejected"] == '8"' and s["where"] == 'S-203 prints 8". 8" was not confirmed.' and s["changed"] == ""
+    assert s["rejected"] == '8"' and s["where"] == 'S-203 prints 8".' and s["changed"] == 'Ann did not confirm 8".'
     assert "not confirmed, so it is not used" in s["why"] and "you said" not in s["why"]
-    assert dh.answer_words(rows(j)["2"]) == 'Ann did not confirm 8" for 2nd floor.'
+    assert dh.answer_words(rows(j)["2"]) == 'Ann did not confirm 8" for the 2nd floor.'
     ask = Screen(j, j.plan()["asks"][0])                            # a Not sure on it now does not make it a No
     ask.tap(j, not_sure_as_the_app_sends_it(ask), who="Cy", n=61)
     s, = j.screen()
-    assert s["where"].endswith('8" was not confirmed.') and s["changed"] == "Cy was not sure on Dec 21."
+    assert s["where"] == 'S-203 prints 8".' and s["changed"] == 'Ann did not confirm 8". Cy was not sure.'
     revise(j, [unread("S-203", 3), arch("9")], ivs)
     assert j.screen()[0]["changed"] == 'Ann did not confirm 8". Cy was not sure. The drawings changed since.'
     # beside an earlier thickness
@@ -855,8 +1023,8 @@ def test_a_no_and_an_old_row_that_cannot_tell_are_one_question_with_each_floors_
     for k in ("tapped", "no_button", "rejected_with_no", "rejected_by_name"):
         e.pop(k)
     s, = j.screen()
-    assert len(s["floor_keys"]) == 2 and s["where"].endswith('8" was not confirmed.')
-    assert s["changed"] == 'For the 2nd floor: Ann said 8" was not right.'
+    assert len(s["floor_keys"]) == 2 and s["where"] == 'S-203 and S-204 print 8".'
+    assert s["changed"] == 'For the 2nd floor: Ann said 8" was not right. For the 3rd floor: Ann did not confirm 8".'
 
 
 @pytest.mark.parametrize("second", [115.97, None])
@@ -870,8 +1038,13 @@ def test_two_earlier_answers_that_give_no_thickness_are_one_question(second):
     assert not any(o["keep"] for o in s["options"]) and j.applied() == [None] * 2
     Screen(j, j.plan()["asks"][0]).tap(j, "slab:9")
     assert [a["height_in"] for a in j.applied()] == [115.0] * 2
-    # beside a thickness that can be read, or none at all, the floors stay apart
+    # an answer that gives no thickness is no other thickness: beside one that does, and a floor with none, it is still one question
     j = one_by_one(job(TYPICAL, I3), [8, 8, None])
+    j.a["old-0"].update(picked_inches=116.03)
+    s, = j.screen()
+    assert s["changed"] == ("For the 4th floor: Ann answered before. The earlier answer could not be read. "
+                            'For the 5th floor: Ann said 8". Please check it again.')
+    j = one_by_one(job(TYPICAL, I3), [8, 8, 9])
     j.a["old-0"].update(picked_inches=116.03)
     assert groups(j) == [["4"], ["5"], ["6"]]
 

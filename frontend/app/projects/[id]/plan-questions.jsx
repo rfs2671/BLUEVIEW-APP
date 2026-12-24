@@ -24,10 +24,10 @@ import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
+  withSaved, sheetWords, picCaption,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
-import { feetInches } from '../../../src/utils/slabPicker';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
 // ONE picture, ONE question, big buttons. The picture is the exact spot on the drawing with
@@ -258,8 +258,8 @@ export default function PlanQuestionsScreen() {
       if (kept >= 0) { setIndex(kept); return; }
       const i = nextToAnswer(questions, 0);
       setIndex(i < 0 ? 0 : i);
-      // everything has an answer and some floors have no slab question: the finished screen, where they are listed
-      if (allAnswered(questions) && noSlabRows(data).length) setFinished(true);
+      // everything has an answer: the finished screen (it lists the floors with no slab question, and leads back to the answers)
+      if (i < 0 || (allAnswered(questions) && noSlabRows(data).length)) setFinished(true);
     }
   }, [questions]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -299,6 +299,20 @@ export default function PlanQuestionsScreen() {
     if (to >= 0 && to !== index) fetchCrop(questions[to]).catch(() => null);
   }, [image.state, index]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The batch is finished: ask the server for what comes next. Something nobody has answered is shown; else "All done": the floors
+  // just answered never come back one at a time as if they were asked again.
+  const wrapUp = useCallback(async (before) => {
+    startedFor.current = '';
+    const d = await load();
+    if (!d) return;
+    const list = d.questions || [];
+    startedFor.current = list.map((x) => x.spot_id).join(',');
+    const seenBefore = new Set(before.map((x) => `${x.group_id}/${x.spot_id}`));
+    // floors with no slab question and nothing new to answer: the finished screen lists them
+    if (allAnswered(list) || (noSlabRows(d).length && list.every((x) => x.answer || seenBefore.has(`${x.group_id}/${x.spot_id}`)))) setFinished(true);
+    setIndex(Math.max(0, nextToAnswer(list, 0)));
+  }, [load]);
+
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
     const choice = value;
@@ -334,8 +348,8 @@ export default function PlanQuestionsScreen() {
       }
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
-      if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
-      const to = nextToAnswer(next, index + 1);
+      if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...withSaved(q, res), answer: value, picked_option: value === 'yes' && x.options.some((o) => o.id === picked) ? picked : null } : x));
+      const to = allAnswered(next) ? -1 : nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
@@ -343,16 +357,8 @@ export default function PlanQuestionsScreen() {
         setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to });
         return;
       }
-      // the last answer, with floors that have no slab question: on to the finished screen (read again, it lists them)
-      if (to < 0 || (allAnswered(next) && noSlabRows(data).length)) {
-        // The batch is finished: ask the server for what comes next (or "all done").
-        startedFor.current = '';
-        const d = await load();
-        // floors with no slab question and nothing new to answer: the finished screen lists them
-        const seenBefore = new Set(next.map((x) => `${x.group_id}/${x.spot_id}`));
-        if (noSlabRows(d).length && ((d && d.questions) || []).every((x) => x.answer || seenBefore.has(`${x.group_id}/${x.spot_id}`))) setFinished(true);
-        setIndex(0);
-      } else {
+      if (to < 0) await wrapUp(next);
+      else {
         setData((d) => ({ ...d, questions: next }));
         setIndex(to);
       }
@@ -370,7 +376,7 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
       setSavingKey('');
     }
-  }, [q, saving, questions, index, projectId, load, data]);
+  }, [q, saving, questions, index, projectId, load, wrapUp]);
 
   // After a No: send the places tapped (optional), then go on to the next question.
   const finishFollow = useCallback(async (send) => {
@@ -386,11 +392,11 @@ export default function PlanQuestionsScreen() {
     }
     try {
       setFollow(null);
-      if (f.to < 0) { startedFor.current = ''; await load(); setIndex(0); } else { setIndex(f.to); }
+      if (f.to < 0) await wrapUp(questions); else setIndex(f.to);
     } finally {
       setSaving(false);
     }
-  }, [follow, saving, projectId, load]);
+  }, [follow, saving, projectId, questions, wrapUp]);
 
   // The question before this one in the list. Its saved answer is shown on its button, and a new answer replaces it (the
   // server keeps the latest answer of each question; there is no call that takes an answer away).
@@ -502,7 +508,8 @@ export default function PlanQuestionsScreen() {
     const open = questions.findIndex((x) => !x.answer);          // -1: every question has some answer
     // never "All done" over an open question, however this screen was reached
     const pending = open >= 0;
-    const toQuestions = () => { setChangedWords(''); setNoteFor(''); setFinished(false); setIndex(open < 0 ? questions.length - 1 : open); };
+    const unsure0 = questions.findIndex((x) => x.answer === 'not_sure');
+    const toQuestions = () => { setChangedWords(''); setNoteFor(''); setFinished(false); setIndex(open >= 0 ? open : unsure0 >= 0 ? unsure0 : questions.length - 1); };
     return wrap(
       <View>
       {pending ? (
@@ -544,7 +551,7 @@ export default function PlanQuestionsScreen() {
   const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
-    : deck && q.pictures && q.pictures.length ? `Sheet ${q.pictures[0].sheet}. The yellow box is the slab thickness note.`
+    : deck && q.pictures && q.pictures.length ? `Sheet ${sheetWords(q.pictures[0])}. The yellow box is the slab thickness note.`
     : deck ? 'No picture of the slab note.'
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
@@ -554,7 +561,7 @@ export default function PlanQuestionsScreen() {
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
   const slabQ = deck && (q.one_figure || q.slab_ask);
-  const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
+  const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (picCaption(q) ? 0.05 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
@@ -570,8 +577,10 @@ export default function PlanQuestionsScreen() {
       bigName={bigName}
       label={picAlt}
     />);
-  const pictureCard = phone ? picture : (
-    <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{picture}</GlassCard>);
+  // several sheets behind one question: which floors this one is for, and where the others are
+  const captioned = picCaption(q) ? (<View>{picture}<Text style={[styles.small, styles.caption, text]}>{picCaption(q)}</Text></View>) : picture;
+  const pictureCard = phone ? captioned : (
+    <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{captioned}</GlassCard>);
 
   const answerRow = (
     <View style={styles.answers}>
@@ -677,15 +686,18 @@ export default function PlanQuestionsScreen() {
   // sheets it was read from after them (structural first), and the long reasons behind "Why is the app asking?".
   const whyText = q.slab_ask ? q.why : q.read_note && !counted ? q.read_note : '';
   const pics = (slabQ && q.pictures) || [];
+  // the answer that is saved now has a tick on its button (going back to a question shows what was tapped)
+  const tick = (on) => (on ? { selected: true, icon: (c) => <Check size={20} color={c} strokeWidth={3} /> } : null);
+  const isPicked = (o) => q.answer === 'yes' && q.picked_option === o.id;
   // the last choice on every slab question: any thickness
   const anotherButton = deck && q.other ? (
-    <PlanButton big variant="tonal" title={q.other.label} disabled={saving} onPress={() => setPicking(q.id)} />) : null;
+    <PlanButton big variant="tonal" title={q.other.label} {...tick(q.answer === 'yes' && !q.picked_option)} disabled={saving} onPress={() => setPicking(q.id)} />) : null;
   // one question that stands for several floors can always be taken apart
   const splitButton = deck && q.split ? (
     <PlanButton big variant="plain" title={q.split.label} busy={saving && savingKey === 'split'} disabled={saving} onPress={() => answer('split')} />) : null;
   const picker = deck && q.other ? (
     <ThicknessPicker visible={picking === q.id} floor={q.floor ? `${q.floor[0].toUpperCase()}${q.floor.slice(1)}` : ''}
-                     floorToFloorIn={q.other.floor_to_floor_in} floorToFloor={feetInches(q.other.floor_to_floor_in)}
+                     floorToFloorIn={q.other.floor_to_floor_in} heights={q.other.heights}
                      prefill={q.other.prefill} note={q.other.note} saving={saving} onClose={() => setPicking('')}
                      onUse={(choice) => { setPicking(''); answer(choice); }} />) : null;
 
@@ -695,16 +707,16 @@ export default function PlanQuestionsScreen() {
         <View style={styles.buttons}>
           {q.options.filter((o) => o.proposed).map((o) => (
             <View key={o.id} style={styles.optionBox}>
-              {q.earlier_option === o.id ? <Text style={[styles.small, styles.earlier, sub]}>Your earlier answer.</Text> : null}
-              <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
+              {q.earlier_option === o.id && !q.changed ? <Text style={[styles.small, styles.earlier, sub]}>An earlier answer.</Text> : null}
+              <PlanButton big variant="primary" title={o.label} {...tick(isPicked(o))} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
             </View>))}
           {q.options.filter((o) => o.keep).map((o) => (
-            <PlanButton key={o.id} big variant="tonal" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
+            <PlanButton key={o.id} big variant="tonal" title={o.label} {...tick(isPicked(o))} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
           {q.buttons.no ? <PlanButton big variant="tonal" title={q.buttons.no} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} /> : null}
-          <PlanButton big variant="plain" title={q.buttons.not_sure} busy={saving && savingKey === 'unsure'} disabled={saving} onPress={() => answer('unsure')} />
+          <PlanButton big variant="plain" title={q.buttons.not_sure} {...tick(q.answer === 'not_sure')} busy={saving && savingKey === 'unsure'} disabled={saving} onPress={() => answer('unsure')} />
           {q.options.filter((o) => !o.proposed && !o.keep).map((o) => (
             <View key={o.id} style={styles.optionBox}>
-              <PlanButton big variant="tonal" title={`It is ${o.label}`} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
+              <PlanButton big variant="tonal" title={`It is ${o.label}`} {...tick(isPicked(o))} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
             </View>))}
           {anotherButton}
@@ -713,13 +725,13 @@ export default function PlanQuestionsScreen() {
         <View style={styles.buttons}>
           {q.options.map((o) => (
             <View key={o.id} style={styles.optionBox}>
-              {q.earlier_option === o.id ? <Text style={[styles.small, styles.earlier, sub]}>Your earlier answer.</Text> : null}
-              <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
+              {q.earlier_option === o.id ? <Text style={[styles.small, styles.earlier, sub]}>An earlier answer.</Text> : null}
+              <PlanButton big variant="primary" title={o.label} {...tick(isPicked(o))} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
             </View>))}
           {anotherButton}
           {splitButton}
-          <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer(q.answer === 'yes' ? 'unsure' : 'not_sure')} />
+          <PlanButton big variant="tonal" title={q.buttons.not_sure} {...tick(q.answer === 'not_sure')} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer(q.answer === 'yes' ? 'unsure' : 'not_sure')} />
         </View>)}
       {phone ? notesBlock : null}
       {q.unread_note ? <Text style={[styles.small, sub]}>{q.unread_note}</Text> : null}
@@ -738,12 +750,12 @@ export default function PlanQuestionsScreen() {
         const key = `pic:${i + 1}`;
         return (
           <View key={key}>
-            <PlanButton variant="plain" title={`See it on sheet ${p.sheet}`} disabled={saving} onPress={() => showPic(p, key)} />
+            <PlanButton variant="plain" title={`See it on sheet ${sheetWords(p)}`} disabled={saving} onPress={() => showPic(p, key)} />
             {slab.option === key ? (
               <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
                 <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
                              startZoom={1} bigName="Make the picture bigger"
-                             label={`Sheet ${p.sheet}. ${slab.boxed === false ? 'Look for the slab thickness note.' : 'The yellow box is the printed note.'}`} />
+                             label={`Sheet ${sheetWords(p)}. ${slab.boxed === false ? 'Look for the slab thickness note.' : 'The yellow box is the printed note.'}`} />
               </GlassCard>) : null}
           </View>);
       })}
@@ -860,7 +872,7 @@ export default function PlanQuestionsScreen() {
               ) : (
                 <View>
                   {words}
-                  <View style={styles.picGap}>{picture}</View>
+                  <View style={styles.picGap}>{captioned}</View>
                   {deckBlock}{proposalBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
@@ -969,7 +981,7 @@ function NoSlabFloors({ projectId, rows, saving, onUse, text, sub }) {
       <Text style={[styles.small, sub]}>Enter a slab only if you know it. This does not have to be answered.</Text>
       {row ? (
         <ThicknessPicker visible floor={row.floor ? `${row.floor[0].toUpperCase()}${row.floor.slice(1)}` : ''}
-                         floorToFloorIn={row.other.floor_to_floor_in} floorToFloor={feetInches(row.other.floor_to_floor_in)}
+                         floorToFloorIn={row.other.floor_to_floor_in}
                          prefill={row.other.prefill} note={row.other.note} saving={saving} onClose={() => setPicking('')}
                          onUse={(choice) => { setPicking(''); onUse(row, choice); }} />) : null}
     </GlassCard>);
@@ -1001,6 +1013,7 @@ const styles = StyleSheet.create({
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
   whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
   zoomBtn: { minHeight: 48, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  caption: { marginTop: 4 },
   zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800' },
   wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },
   helpPhone: { fontSize: 17, lineHeight: 25, marginTop: spacing.sm },
