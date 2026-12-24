@@ -225,8 +225,10 @@ def _letters(marks: Sequence[Mark], seen: Optional[list] = None) -> Tuple[List[L
                     for part in parts:
                         if len(part) < 2 or any(B[y, 0] - B[x, 2] < -0.12 * h for x, y in zip(part, part[1:])):
                             continue                             # one letter on another: not a row of letters
-                        if min(B[y, 0] - B[x, 2] for x, y in zip(part, part[1:])) > 0.8 * h:
-                            continue                             # no two of them stand together: not a word
+                        if min(B[y, 0] - B[x, 2] for x, y in zip(part, part[1:])) > 0.8 * h and not any(
+                                H[j] <= 0.5 * h and W[j] <= 0.8 * h and B[j, 1] >= B[x, 1] - 0.1 * h and B[j, 3] <= B[x, 3] + 0.1 * h
+                                and B[j, 0] >= B[x, 2] and B[j, 2] <= B[y, 0] for x, y in zip(part, part[1:]) for j in range(len(B))):
+                            continue                             # no two of them stand together, nor a dot or a dash between: not a word
                         shapes: List[frozenset] = []
                         kinds = Counter()
                         for j in part:
@@ -1192,6 +1194,20 @@ def _lines(marks: Sequence[Mark], img: np.ndarray, text_boxes: np.ndarray, text_
         for m in ls[i].of:
             if m.straight:
                 m.why = "dimension"
+    short = [m for m in open_ if m.why is None and m.straight and m.len <= 1.5 * text_pt]
+    if len(short) >= 5:                                            # ticks along a line, further apart than they are long
+        mid, way = np.array([(m.p[0] + m.p[-1]) / 2 for m in short]), np.array([(m.p[-1] - m.p[0]) / max(m.len, 1e-6) for m in short])
+        size = np.array([m.len for m in short])
+        for l in ls:
+            if l.len < 6 * text_pt:
+                continue
+            e = (l.p[1] - l.p[0]) / l.len
+            v = mid - l.p[0]
+            u = v @ e
+            on = np.flatnonzero((np.abs(v[:, 0] * e[1] - v[:, 1] * e[0]) <= 0.1 * size + 0.1) & (np.abs(way @ e) <= 0.2) & (u > -0.5) & (u < l.len + 0.5))
+            if len(on) >= 5 and np.diff(np.sort(u[on])).min() >= 1.3 * size[on].max():
+                for i in on:
+                    short[i].why = "tick"
     if dims:                                                       # the ticks on it belong to it
         a, b = np.array([ls[i].p[0] for i in dims]), np.array([ls[i].p[1] for i in dims])
         L = np.hypot(*(b - a).T)
@@ -1344,9 +1360,16 @@ def _symbol_ring(g, p: np.ndarray, near: Sequence[Mark], lines: Sequence, text_p
     to just outside it."""
     size = max(g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])
     c = _corners(p)
+    from shapely import Point, linestrings
+    if 2.2 * text_pt < size <= 4.5 * text_pt and g.area > 0.75 * size * size and len(p) > 8:      # a ring with an arrow right through it
+        o, r = np.array([g.centroid.x, g.centroid.y]), size / 2
+        for m in [*near, *lines]:
+            q = (m.p[0], m.p[-1])
+            if not getattr(m, "closed", False) and getattr(m, "straight", True) and Point(o).distance(s := linestrings(np.array(q))) <= 0.15 * r and s.intersection(g).length >= 1.6 * r \
+                    and any(a.why == "arrowhead" and Point(o).distance(linestrings(a.p)) <= 1.4 * r and min(math.dist(e, v) for e in q for v in a.p) <= 0.3 * r for a in every):
+                return True
     if size > (3.2 if len(c) == 3 else 2.2) * text_pt:
         return False
-    from shapely import Point, linestrings
     if len(c) == 3:
         return any(m.len > 1.5 * size and any(Point(q).distance(linestrings(m.p)) <= 0.4 for q in c) for m in [*near, *lines] if not getattr(m, "closed", False))
     if g.area > 0.75 * size * size and len(p) > 8:

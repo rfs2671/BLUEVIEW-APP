@@ -223,6 +223,11 @@ QUIET = {
     "a cloud round a changed note": bows(150, 120, 100, 60) + words(166, 146.5, "TALLEANETZ"),
     "a ring at the tail of an arrow": circle(200, 150, 3, 1, 1.0, m=24) + line((200, 147), (200, 138), w=1) + line((197, 141), (200, 138), w=1)
     + line((203, 141), (200, 138), w=1),
+    "two letters with a dot between in a ring": circle(200, 150, 10, 1, 1.0, m=24) + line((196.2, 148), (195.2, 147), (193, 147), (191.8, 148.2), (191.8, 151.8), (193, 153), (195.2, 153), (196.2, 152), w=.4)
+    + line((203.8, 148), (204.8, 147), (207, 147), (208, 148), (208, 149.4), (203.8, 153), (208.2, 153), w=.4)
+    + line((199.9, 153), (200.3, 153.4), w=.5),
+    "a ring with an arrow through it": circle(200, 150, 10, 1, 1.0, m=24) + line((200, 164), (200, 136), w=.5) + "0 g 197 142 m 200 134 l 203 142 l h f\n",
+    "ticks along a bar": line((130, 150), (270, 150), w=.9) + "".join(line((140 + 10 * k, 147.5), (140 + 10 * k, 152.5), w=.3) for k in range(13)),
     "the thin scatter on a slab": "".join(f"0 g {40 + (i * 137) % 320} {30 + (i * 89) % 240} .4 .4 re f\n" for i in range(60)),
 }
 
