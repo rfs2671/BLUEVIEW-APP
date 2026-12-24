@@ -1938,6 +1938,74 @@ def in_the_gap(p: Piece, pieces: Sequence[Piece]) -> bool:
     return ends(p.s, -1) and ends(p.e, 1)
 
 
+def piers_of(bodies: Sequence[Piece], openings: Sequence[tuple], along: Dict[str, Sequence[Tuple[float, float, float]]],
+             ink: Dict[str, Sequence[Tuple[float, float, float]]], columns: Sequence[tuple], ppi: float
+             ) -> Tuple[List[Tuple[Piece, Piece]], List[Tuple[Piece, Piece]], List[Piece]]:
+    """A SHORT BODY BETWEEN OPENINGS IS ITS WALL'S PIER (2026-12-24): one no longer than COLUMN_LIKE_ASPECT times its
+    thickness, closed at both ends, lying in the band of a wall as thick as it, with nothing but drawn openings between (a door or
+    window symbol, or lines drawn along the gap inside the band) - whatever its length, and whichever way its box was
+    read. -> ([(the body, the pier read along its wall)], [(a body in line with a wall with nothing drawn between, read
+    along it)], [the bodies a structural column fills])."""
+    ctol, ttol = CENTER_TOL_IN * ppi, THICK_TOL_IN * ppi
+    small = SMALL_GAP_IN * ppi
+    cand: Dict[int, Tuple[float, float, float, float]] = {}
+    for n, p in enumerate(bodies):
+        if max(p.length, p.t) > COLUMN_LIKE_ASPECT * min(p.length, p.t) or p.jamb:
+            continue
+        r = p.rect()
+        if all(any(abs(c - z) <= 1.0 and a <= lo + 1.0 and b >= hi - 1.0 for c, a, b in ink[ax])
+               for ax, zs, lo, hi in (("v", (r[0], r[2]), r[1], r[3]), ("h", (r[1], r[3]), r[0], r[2])) for z in zs):
+            cand[n] = r
+    filled = [n for n, r in cand.items() if any(
+        max(0.0, min(r[2], c[2]) - max(r[0], c[0])) * max(0.0, min(r[3], c[3]) - max(r[1], c[1]))
+        >= 0.9 * (r[2] - r[0]) * (r[3] - r[1]) for c in columns)]
+    got: Dict[int, Piece] = {}
+    line: Dict[int, Piece] = {}
+    walls = [p for n, p in enumerate(bodies) if n not in cand]
+
+    def is_an_end(r) -> bool:
+        """the body touches the end of a wall it lies in line with: it is that wall's end already"""
+        for q in walls:
+            s, e, a, b = (r[1], r[3], r[0], r[2]) if q.axis == "h" else (r[0], r[2], r[1], r[3])
+            if min(e, q.e) - max(s, q.s) >= 0.5 * min(e - s, q.t) and min(abs(q.a - b), abs(a - q.b)) <= small:
+                return True
+        return False
+    todo = [n for n in cand if n not in filled and not is_an_end(cand[n])]
+    while todo:
+        new = []
+        for n in todo:
+            r = cand[n]
+            for ax in ("h", "v"):
+                s, e, a, b = (r[1], r[3], r[0], r[2]) if ax == "h" else (r[0], r[2], r[1], r[3])
+                me = Piece(ax, s, e, a, b, bodies[n].vp)
+                for q in walls:
+                    if q.axis != ax or abs(q.c - me.c) > ctol or abs(q.t - me.t) > ttol or not (q.a >= b - EPS_PT or q.b <= a + EPS_PT):
+                        continue
+                    g0, g1 = (b, q.a) if q.a >= b - EPS_PT else (q.b, a)
+                    if g1 - g0 <= small or any(_overlaps(o.rect(), (g0, s, g1, e) if ax == "h" else (s, g0, e, g1), 0.5)
+                                               for o in walls if o is not q and o.axis == ax):
+                        continue
+                    bx = [(o[0], o[2], o[1], o[3]) if ax == "h" else (o[1], o[3], o[0], o[2]) for o in openings]
+                    near = max(1.0, e - s)
+                    by_box = _union((max(x0, g0), min(x1, g1)) for x0, x1, c0, c1 in bx if c0 <= e + near and c1 >= s - near
+                                    and x1 - x0 <= (g1 - g0) + 4 * near and min(x1, g1) > max(x0, g0))
+                    by_line = _union((max(x0, g0), min(x1, g1)) for c, x0, x1 in along[ax] if s + 0.8 < c < e - 0.8
+                                     and x0 >= g0 - WINDOW_END_PT and x1 <= g1 + WINDOW_END_PT and min(x1, g1) > max(x0, g0))
+                    if max(_span_len(by_box), _span_len(by_line)) >= OPENING_SPAN_SHARE * (g1 - g0):
+                        got[n] = me
+                        break
+                    line.setdefault(n, me)
+                if n in got:
+                    new.append(n)
+                    break
+        if not new:
+            break
+        walls += [got[n] for n in new]
+        todo = [n for n in todo if n not in new]
+    return ([(bodies[n], got[n]) for n in sorted(got)], [(bodies[n], line[n]) for n in sorted(line) if n not in got],
+            [bodies[n] for n in filled])
+
+
 def column_like(pieces: Sequence[Piece], short: Sequence[Piece], ink: Dict[str, Sequence[Tuple[float, float, float]]],
                 openings: Sequence[tuple], tips: Sequence[Tuple[float, float]], ppi: float) -> List[int]:
     """The pieces that are free-standing closed boxes (see COLUMN_LIKE_ASPECT): all four sides drawn, touching no other
@@ -3390,7 +3458,8 @@ def _not_measured(walls: Sequence[Dict[str, Any]], short: Sequence[Piece], aside
                   ink: Dict[str, Sequence[Tuple[float, float, float]]], boxes: Sequence[Tuple[float, float, float, float]],
                   openings: Sequence[tuple], flights: Sequence[Dict[str, Any]], ppi: float, v,
                   dashed: Dict[str, Iterable[Tuple[float, float, float]]],
-                  unproven: Sequence[Tuple[float, float, float, float]] = ()) -> List[Dict[str, Any]]:
+                  unproven: Sequence[Tuple[float, float, float, float]] = (),
+                  set_aside: Sequence[Tuple[float, Tuple[float, float, float, float]]] = ()) -> List[Dict[str, Any]]:
     """EVERY LINE ON THE WALL LAYERS ENDS SOMEWHERE (2026-12-24): what is in no counted wall is named with its feet and
     why, one entry per reason: {"what", "why", "lf", "n", "places", "viewport"}."""
     solid = [b for w in walls for b in _wall_boxes(w)]
@@ -3419,6 +3488,8 @@ def _not_measured(walls: Sequence[Dict[str, Any]], short: Sequence[Piece], aside
         on = any(f["rect"][0] - 2 <= (r[0] + r[2]) / 2 <= f["rect"][2] + 2 and f["rect"][1] - 2 <= (r[1] + r[3]) / 2 <= f["rect"][3] + 2
                  for f in flights)
         (stair if on else left).append((q.length / ppi / 12, r))
+    say("box in line with a wall", "a closed box as thick as the wall it is in line with, and no door or window drawn between "
+        "them: a pier of it or a column, not in any figure", list(set_aside))
     say("short pieces", "shorter than the wall is thick, not in line with a wall they touch: not in any figure", left)
     say("stair lines", "short pairs of lines inside a stair (its treads): not walls", stair)
     box, line = [], []
@@ -3823,16 +3894,6 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             else:
                 cut.append(p)
         pieces = cut
-        # ... and one whose faces stop at the jambs, or one of them, is the same window, said the same way
-        for i, p in enumerate(pieces):
-            nxt = [q for q in pieces if q.axis == p.axis and q.a > p.b + EPS_PT and min(p.e, q.e) - max(p.s, q.s) > 0.5 * p.t]
-            q = min(nxt, key=lambda z: z.a) if nxt else None
-            if q is None or abs(q.c - p.c) > CENTER_TOL_IN * ppi or abs(q.t - p.t) > THICK_TOL_IN * ppi:
-                continue
-            got = glazing_stretches(p.axis, p.s, p.e, p.b, q.a, glass, ppi, solids)
-            if q.a - p.b >= WINDOW_MIN_IN * ppi and _span_len(got) >= OPENING_SPAN_SHARE * (q.a - p.b):
-                window_here(p.axis, p.s, p.e, p.b, q.a,
-                            "window: glass, a frame or a sill is drawn between the wall's two ends: not wall", gap_windows)
         if drop["h"] or drop["v"] or fill_lf:
             out["fill"].append({"viewport": v.title, "strokes": len(drop["h"]) + len(drop["v"]),
                                 "pieces_across_a_wall": int(sum(across)), "pieces_across_lf": round(fill_lf, 1)})
@@ -3847,16 +3908,40 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                               "in it): not wall", "lf": None, "axis": p.axis, "thick_in": round(p.t / ppi, 2),
                                        "rect": [round(z, 1) for z in p.rect()], "viewport": v.title})
         pieces = [p for p in pieces if not any(p is g for g in gaps_)]
-        short = [p for p in pieces if p.length < p.t and not p.jamb]
-        pieces = [p for p in pieces if p.length >= p.t or p.jamb]
+        piers, in_line, filled_ = piers_of(pieces, kin_openings + vp_windows, along, ink, col_boxes, ppi)
+        if piers:
+            # (a pier's box reads both ways: its other reading is the same body)
+            same = lambda p, q: all(abs(x - y) <= 1.0 for x, y in zip(p.rect(), q.rect()))           # noqa: E731
+            pieces = [p for p in pieces if not any(same(p, m) for _b, m in piers)]
+            piers = [m for n, (_b, m) in enumerate(piers) if not any(same(m, z) for _y, z in piers[:n])]
+            pieces += piers
+        is_pier = lambda p: any(p is m for m in piers)                                               # noqa: E731
+        short = [p for p in pieces if p.length < p.t and not p.jamb and not is_pier(p)]
+        pieces = [p for p in pieces if p.length >= p.t or p.jamb or is_pier(p)]
         bridges: List[Piece] = []
         got_, short = ends_of_a_wall(short, pieces, kin_openings + vp_windows, tips, ppi, bridges)
         pieces = pieces + got_
+        # ... and one whose faces stop at the jambs, or one of them, is the same window, said the same way
+        for i, p in enumerate(pieces):
+            nxt = [q for q in pieces if q.axis == p.axis and q.a > p.b + EPS_PT and min(p.e, q.e) - max(p.s, q.s) > 0.5 * p.t]
+            q = min(nxt, key=lambda z: z.a) if nxt else None
+            if q is None or abs(q.c - p.c) > CENTER_TOL_IN * ppi or abs(q.t - p.t) > THICK_TOL_IN * ppi:
+                continue
+            got = glazing_stretches(p.axis, p.s, p.e, p.b, q.a, glass, ppi, solids)
+            if q.a - p.b >= WINDOW_MIN_IN * ppi and _span_len(got) >= OPENING_SPAN_SHARE * (q.a - p.b):
+                window_here(p.axis, p.s, p.e, p.b, q.a,
+                            "window: glass, a frame or a sill is drawn between the wall's two ends: not wall", gap_windows)
         boxes_ = column_like(pieces, short, ink, kin_openings + vp_windows, tips, ppi)
+        boxes_ = sorted({i for i in boxes_ if not is_pier(pieces[i])} | {i for i, p in enumerate(pieces) if any(p is z for z in filled_)})
+        set_aside: List[Tuple[float, Tuple[float, float, float, float]]] = []
         col_rects = [pieces[i].rect() for i in boxes_] + [p.rect() for p in gaps_]
         if boxes_:
             for i in boxes_:
                 p = pieces[i]
+                at_ = next((m for b_, m in in_line if b_ is p), None)
+                if at_ is not None:
+                    set_aside.append((at_.length / ppi / 12, at_.rect()))
+                    continue
                 out["not_counted"].append({"why": (f"a free-standing closed box {p.t / ppi:.0f} x {p.length / ppi:.0f} in, "
                                                    "touching no wall: column-like, not a wall"),
                                            "lf": None, "axis": p.axis, "thick_in": round(p.t / ppi, 2),
@@ -4042,7 +4127,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         once_at_crossings(vp_walls, ppi, ink)
         out["not_measured"] += _not_measured(vp_walls, short, aside, ink, col_rects, vp_windows + kin_openings, flights() if vp_walls else [],
                                              ppi, v, dashed,
-                                             over_gaps)
+                                             over_gaps, set_aside)
         if k in off_vp:
             got, left_, on = _off.walls(off_vp[k][0], off_vp[k][1], [b for w in vp_walls for b in _wall_boxes(w)] + col_rects,
                                         [(t["text"], tip) for t, tip in free_tips if not t.get("not_in_legend")],
