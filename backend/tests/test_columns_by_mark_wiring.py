@@ -30,7 +30,7 @@ def _set_with_a_contradiction_and_an_architect(tmp_path):
     doc = fitz.open(made["path"])
     plan = G.Sheet.__new__(G.Sheet)
     plan.page, plan.doc, plan.rotation, plan.layered, plan.ocgs = doc[1], doc, 0, False, {}
-    for a, b in (((1500, 926), (1500, 735)), ((1500, 735), (1300, 735))):          # its beam, to the slab the others stand in
+    for a, b in (((1440, 800), (1580, 800)), ((1580, 800), (1580, 1010)), ((1580, 1010), (1440, 1010)), ((1440, 1010), (1440, 800))):  # its bay of the slab
         plan.line(a, b, width=0.25)
     bad = made["marks"][1]
     a, b = made["cells"][bad][1]

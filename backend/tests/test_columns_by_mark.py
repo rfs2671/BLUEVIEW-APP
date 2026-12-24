@@ -10,6 +10,7 @@ import pytest
 
 fitz = pytest.importorskip("fitz")
 
+from lib import plan_column_certificate as CERT
 from lib import plan_columns_by_mark as CM  # noqa: E402
 from lib.plan_page import open_page  # noqa: E402
 
@@ -179,13 +180,14 @@ def make_set(seed, tmp_path, **force):
     rng.shuffle(spots)
     truth = Counter()
     beside = force.get("beside", rng.random() < 0.3)
+    dark = random.Random(seed).random() < 0.2                         # a set fills its columns one way
     for m, p in zip(marks, printed):
         for _ in range(rng.choice([1, 1, 2])):
             x, y = spots.pop()
             turn = rng.random() < 0.5
             r = outline(plan, x, y, cells[m][0], turn)
-            solid = rng.random() < 0.2
-            plan.rect(*r, layer=col_layer, fill=(0, 0, 0) if solid and beside else None)
+            rng.random()
+            plan.rect(*r, layer=col_layer, fill=(0, 0, 0) if dark and beside else None)
             speckle(plan, *r, rng)
             if beside:
                 plan.text(r[2] + fitz.get_text_length(p, fontsize=9) / 2 + 3, y, p)
@@ -256,7 +258,7 @@ def make_set(seed, tmp_path, **force):
     plan.text(x, y, "A-300", size=7)
     x, y = spots.pop()                                                # a column whose number touches a bar label
     r = outline(plan, x, y, cells[marks[1]][0], False)
-    plan.rect(*r, layer=col_layer)
+    plan.rect(*r, layer=col_layer, fill=(0, 0, 0) if dark and beside else None)
     speckle(plan, *r, rng)
     plan.text(x, y, printed[1])
     w = fitz.get_text_length(printed[1], fontsize=9)
@@ -308,12 +310,15 @@ def check(made):
             want = None if size is None else ("rect", float(min(size)), float(max(size)))
             assert sc["cells"][m].get(f"FLOOR_{f + 1}") == want, (m, f, sc["cells"][m])
     floor = got["floors"]["FLOOR_2"]
-    assert Counter(floor["by_mark"]) == made["truth"], (floor["by_mark"], dict(made["truth"]), floor["named"])
+    # a mark that stands more often than once where nearly every mark names one place may be drawn twice: named with its place, not added
+    again = Counter(n["mark"] for n in floor["named"] if n["kind"] == "apart" and "drawn twice" in n["why"])
+    assert Counter(floor["by_mark"]) + again == made["truth"] and (not again or not CERT.floor_exact(floor)), (floor["by_mark"], dict(made["truth"]), floor["named"])
     for c in floor["columns"]:
         a, b = made["cells"][c["mark"]][1]
         assert c["size"] == f"{min(a, b)}X{max(a, b)}", c
     kinds = Counter(n["kind"] for n in floor["named"])
-    assert kinds["dashed"] >= 4, floor["named"]
+    # broken outlines; and the one with a single gap, which may be a joint at a beam, is asked and not said to be broken
+    assert kinds["dashed"] >= 3 and kinds["dashed"] + kinds["plain_marked"] + kinds["gap_outline"] >= 4, floor["named"]
     assert not any("A-300" in n["why"] for n in floor["named"]), floor["named"]
     for kind in ("dashed", "mark_not_in_schedule", "outline_without_mark", "mark_without_outline", "bubble"):
         assert kinds[kind] >= 1, (kind, floor["named"])

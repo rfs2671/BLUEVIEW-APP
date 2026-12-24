@@ -18,33 +18,46 @@ from typing import Any, Dict, Iterable, List, Sequence, Tuple
 ONE_DRAWING, NOTHING_LEFT_OUT, SCHEDULE_AGREES, SCALE = "one_drawing", "nothing_left_out", "schedule_agrees", "scale"
 PROOFS = (ONE_DRAWING, NOTHING_LEFT_OUT, SCHEDULE_AGREES, SCALE)
 
-#: fact -> (its kind, how it is said). Two facts of one kind are one fact said twice
+#: fact -> (its kind, how it is said). Two facts of one kind are one fact said twice. That a plain outline is not filled, is of no
+#: scheduled size and of an odd shape is one weak fact however often it is said: an existing column to stay is drawn just so
 FACTS: Dict[str, Tuple[str, str]] = {
     # how it is drawn
-    "unfilled": ("fill", "not filled or speckled like the columns here"),
+    "unfilled": ("look", "not filled or speckled like the columns here"),
     "broken": ("line", "drawn broken"),
+    "runs_on": ("line", "a space between lines that all run on past it"),
+    "crossed": ("sign", "crossed from corner to corner as an opening is"),
+    "cut_across": ("sign", "cut across by a line that ends at it, as a section mark is"),
+    "treads": ("line", "one of a row of spaces side by side between the same two lines"),
+    "hatch_space": ("line", "the space between two lines of a hatch"),
     "loose": ("line", "loose specks with no outline round them"),
     # its form. For something filled or speckled only the first four are facts: an odd shape or size is no reason to drop concrete
     "small": ("form", "smaller than every column in the schedule"),
     "thin": ("form", "with no part as thick as a column"),
     "triangle": ("form", "a triangle"),
     "long": ("form", "longer than every column in the schedule"),
-    "size": ("form", "of no scheduled size"),
-    "shape": ("form", "of a shape the schedule gives no column"),
+    "size": ("look", "of no scheduled size"),
+    "shape": ("look", "of a shape the schedule gives no column"),
+    # concrete longer than a column can be
+    "wall_long": ("form", "longer than 12 ft"),
+    "wall_run": ("line", "many times longer than it is thick"),
     # what is written in it
     "sheet_ref": ("text", "with a sheet number in it"),
     "other_text": ("text", "with other words in it"),
-    "wall_mark": ("text", "marked as a wall"),
+    "wall_mark": ("text", "marked as a wall of the wall schedule"),
     # where it stands
     "elsewhere": ("place", "at the same place on a sheet that holds no plan"),
+    "outside": ("place", "outside the one slab all the counted columns stand in"),
+    "apart": ("place", "apart from the one plan drawn on the sheet"),
     "in_table": ("table", "inside the column schedule's table"),
     "lettering": ("row", "one of a line of filled letters"),
     # what it is joined to
     "bar": ("joined", "on a reinforcing bar with the bar's size beside it"),
-    "leader": ("joined", "at the end of a leader line"),
+    "leader": ("joined", "at the end of a leader line whose words name something else"),
     "pointer": ("joined", "at a section bubble"),
     "joins_wall": ("joined", "running on into a wall"),
     "line_out": ("joined", "with a line running out of it"),
+    "against": ("joined", "with a whole side on the outline of a counted column"),
+    "signs_in": ("inside", "with the slab's own signs in it, a span arrow or the dot of a bar"),
     # a mark
     "no_outline": ("outline", "with no column outline at it"),
     "sentence": ("text", "in a line of words"),
@@ -52,7 +65,8 @@ FACTS: Dict[str, Tuple[str, str]] = {
     "bar_count": ("joined", "the number of a bar size"),
     "schedule_ends": ("schedule", "the schedule ends it at this floor"),
     "drawn_broken_here": ("line", "it is drawn broken here"),
-    "rising_only": ("line", "the plans of this set draw only the columns that rise from a floor"),
+    "drawn_empty_here": ("line", "it is drawn empty here, on a set that fills its columns"),
+    "nothing_open": ("sheet", "nothing drawn like a column is left without an answer on the plan"),
 }
 #: named, and counted all the same: only its size is a question
 COUNTED_KINDS = ("size_contradiction", "size_gap")

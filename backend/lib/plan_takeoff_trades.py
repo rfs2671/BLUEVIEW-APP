@@ -968,6 +968,23 @@ def _s_sheet(r: dict) -> str:
     return str((r.get("s_sheet") or {}).get("sheet_number") or "")
 
 
+def _below_words(r: dict) -> str:
+    """How an outline the reader takes for a column under the slab is drawn, as it was measured: that it is under the slab is said only
+    where its outline is broken and it is hatched too."""
+    cover = (r.get("attrs") or {}).get("outline_cover")
+    if isinstance(cover, (int, float)) and cover >= 0.95:
+        return "hatched inside a whole outline, of this floor or of the one below"
+    if (r.get("evidence") or {}).get("hatch_strokes"):
+        return "drawn broken and hatched, as a column under the slab is"
+    return "drawn another way than the columns of this floor"
+
+
+def _middle(r: dict) -> Optional[Tuple[float, float]]:
+    """The middle of a row's outline on its structural sheet, in points."""
+    p = r.get("polygon_s") or []
+    return (sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p)) if p else None
+
+
 def _outline_columns(rows: Sequence[dict], col: dict, row: dict, label: str, sched_why: str):
     """(lines, refused, unfinished) for the columns the outline reader placed on floors no count by mark holds. Nothing proves
     such a number whole: it is "at least", with the floors and the reason."""
@@ -977,11 +994,11 @@ def _outline_columns(rows: Sequence[dict], col: dict, row: dict, label: str, sch
     lines, refused, unfinished = [], [], []
     here: Dict[Tuple[str, str], int] = defaultdict(int)
     unplaced: Dict[Tuple[str, str], int] = defaultdict(int)
-    below: Dict[Tuple[str, str], int] = defaultdict(int)
+    below: Dict[Tuple[str, str], Dict[Tuple[str, str], list]] = defaultdict(lambda: defaultdict(list))
     for r in mine:
         k = (str(r.get("level") or ""), _s_sheet(r))
         if (r.get("attrs") or {}).get("drawn_as") == "below":
-            below[k] += 1
+            below[k][_below_words(r), str((r.get("attrs") or {}).get("size_in") or "")].append(r)
         elif r.get("placement") == "placed" and registration_ok(r.get("registration"))[0]:
             here[k] += 1
         else:
@@ -995,11 +1012,16 @@ def _outline_columns(rows: Sequence[dict], col: dict, row: dict, label: str, sch
     if lines:
         unfinished.append(f"counted from drawn outlines, not by mark, on the "
                           f"{_and(list(dict.fromkeys(_in_line(l.level) for l in lines)))} ({why})")
-    for got, said in ((unplaced, "drawn like columns could not be placed on the architect's plan and are not counted"),
-                      (below, "are drawn broken, under the slab, and are not counted on this floor")):
-        for (lv, ssh), n in sorted(got.items(), key=lambda t: _level_order(t[0][0])):
-            refused.append(TLine(STRUCTURE, item, "", "Count", floor_words(lv), ssh, label, None, "ea", "", ssh, "", REFUSED, "",
-                                 f"Columns, {_in_line(floor_words(lv))}: {n} outline{'s' if n > 1 else ''} on {ssh} {said}."))
+    def left(lv, ssh, n, said):
+        refused.append(TLine(STRUCTURE, item, "", "Count", floor_words(lv), ssh, label, None, "ea", "", ssh, "", REFUSED, "",
+                             f"Columns, {_in_line(floor_words(lv))}: {n} outline{'s' if n > 1 else ''} on {ssh} {said}."))
+    for (lv, ssh), n in sorted(unplaced.items(), key=lambda t: _level_order(t[0][0])):
+        left(lv, ssh, n, "drawn like columns could not be placed on the architect's plan and are not counted")
+    for (lv, ssh), by in sorted(below.items(), key=lambda t: _level_order(t[0][0])):
+        for why in dict.fromkeys(w for w, _z in by):
+            groups = {z: rs for (w, z), rs in by.items() if w == why}
+            each = "; ".join(f"{len(rs)} at {z + ' in' if z else 'a size not read'}{_spots([{'at': _middle(q)} for q in rs])}" for z, rs in sorted(groups.items()))
+            left(lv, ssh, sum(map(len, groups.values())), f"{why}, not counted on this floor: {each}")
     if lines:
         # a structural plan nothing was read from: its columns are in no number
         used = {l.sheet for l in lines} | read
@@ -1107,13 +1129,19 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
             marks = _and([m + (f" ({c} times)" if c > 1 else "") for m, c in many.items()])
             left("", f"Columns, {words}: {marks} - {said.format(sheet=sheet)}{_spots(ns) if placed else ''}.")
     # everything else drawn at a column's size and left out for two reasons: said with both, its size and its places
-    out = [g for g in f.get("left_out") or [] if isinstance(g, dict)]
-    if out:
-        total = sum(int(g.get("n") or 0) for g in out)
-        said = "; ".join(f"{g.get('n')} {g.get('size')}, {g.get('why')}{_spots([{'at': p} for p in g.get('at') or []][:12])}"
-                         for g in sorted(out, key=lambda g: not g.get("solid")))
-        left("", f"Columns, {words}: {total} other outline{'s' if total > 1 else ''} of a column's size on {sheet} "
-                 f"{'are' if total > 1 else 'is'} no column of this floor, for two reasons each - {said}.")
+    rest = [g for g in f.get("left_out") or [] if isinstance(g, dict)]
+    walls, spaces = [g for g in rest if g.get("walls")], [g for g in rest if g.get("space") and not g.get("walls")]
+    for out, one, many_, are in (
+            ([g for g in rest if g not in walls and g not in spaces], "other outline of a column's size", "other outlines of a column's size",
+             "no column of this floor, for two reasons each"),
+            (walls, "piece of concrete", "pieces of concrete", "too long for a column and not counted"),
+            (spaces, "space of a column's size between other lines", "spaces of a column's size between other lines",
+             "no outline of a column, for two reasons each")):
+        if out:
+            total = sum(int(g.get("n") or 0) for g in out)
+            said = "; ".join(f"{g.get('n')} {g.get('size') or 'size not read'}, {g.get('why')}{_spots([{'at': p} for p in g.get('at') or []][:12])}"
+                             for g in sorted(out, key=lambda g: not g.get("solid")))
+            left("", f"Columns, {words}: {total} {many_ if total > 1 else one} on {sheet} {'are' if total > 1 else 'is'} {are} - {said}.")
     # ── counted, and worth a look ──
     if unsized:
         split = "; ".join(f"{n} at {z.lower()}" if not z.startswith("size ") else f"{n} with a {z}"

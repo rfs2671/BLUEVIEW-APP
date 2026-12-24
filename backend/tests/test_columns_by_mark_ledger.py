@@ -239,12 +239,13 @@ def test_a_cell_in_words_that_are_not_read_is_asked(tmp_path, word):
     assert res["floors"]["FLOOR_3"]["by_size"] == {CM.SIZE_OPEN: 4}
 
 
-def test_a_solid_column_under_a_dashed_outline_of_its_size_counts(tmp_path):
+@pytest.mark.parametrize("black", [True, False])
+def test_a_solid_column_under_a_dashed_outline_of_its_size_counts(tmp_path, black):
     rng = random.Random(10)
 
     def draw(sh):
         for i, m in enumerate(M):
-            r = column(sh, 300 + 200 * i, 600, m, rng, fill=(0, 0, 0) if i < 2 else None, speckled=i >= 2)
+            r = column(sh, 300 + 200 * i, 600, m, rng, fill=(0, 0, 0) if black else None, speckled=not black)
             sh.rect(*r, dashes="[3 2] 0")
     res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
     assert res["floors"]["FLOOR_2"]["by_mark"] == {m: 1 for m in M}
@@ -358,9 +359,10 @@ def mixed_sheet(tmp_path, seed, **force):
     # marked columns drawn as columns, of a size the schedule does not give them: there, size in question
     for _ in range(force.get("wrong", rng.randint(0, 3))):
         x, y = spots.pop()
-        fill = (0.2, 0.2, 0.2) if rng.random() < 0.3 else None
+        # filled where the others are speckled: another kind of column (above, below, to stay), so it is named and not added
+        fill = (0.2, 0.2, 0.2) if rng.random() < force.get("filled", 0.3) else None
         column(sh, x, y, rng.choice(M), rng, fill=fill, speckled=fill is None, size=rng.choice([(12, 30), (14, 28), (18, 36)]))
-        truth.append(("wrong", (x, y)))
+        truth.append(("wrong" if fill is None else "other_fill", (x, y)))
     # plain outlines, not filled and not speckled, of a size no schedule row gives and with no mark
     for _ in range(force.get("plain", rng.randint(0, 2))):
         x, y = spots.pop()
@@ -513,7 +515,7 @@ def test_a_sheet_that_holds_columns_under_no_usable_title_is_named(tmp_path, tit
 
 @pytest.mark.parametrize("seed", range(12))
 def test_a_marked_column_of_the_wrong_size_is_in_the_number_and_in_no_size(tmp_path, seed):
-    res, truth = mixed_sheet(tmp_path, seed, scale=True, wrong=1 + seed % 3, odd=0, unmarked=0, plain=0, in_table=False)
+    res, truth = mixed_sheet(tmp_path, seed, scale=True, wrong=1 + seed % 3, odd=0, unmarked=0, plain=0, in_table=False, filled=0)
     floor = res["floors"]["FLOOR_1"]
     assert floor["count"] == len(truth)
     got = takeoff(res)
