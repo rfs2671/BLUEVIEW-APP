@@ -40,7 +40,9 @@ A plans of AR 3.28.25, AR 8.18.26, the owner's post-CO set and SET_UPDATED:
   - an axis-aligned line from one of its corners - runs to the wall it names
   and ends on that wall's far face. A tag names the wall its leader ends in
   (or crosses); a tag with no leader names the one wall its diamond touches.
-  A tag that names no wall, or two, is unattached and listed.
+  A tag that names no wall, or two, is unattached and listed. A leader that
+  crosses one wall and ends in the end of another names the crossed one only
+  when two independent facts say so (settle_crossings); else it is asked.
 
   A RUN TAKES ITS TAG'S TYPE. Two tags of different types on one run (the
   stair wall P1 that continues past the stair as corridor wall P2) cut it
@@ -477,6 +479,24 @@ def read_tags_on(page, layer_ok) -> List[Dict[str, Any]]:
     return tags
 
 
+def end_on(ld: Sequence[float], pieces: Sequence[Piece], tol: float = 1.0) -> Tuple[List[int], List[int]]:
+    """(the pieces whose END the leader runs into - along the wall, stopping inside it, coming from outside it; the
+    pieces across the leader that it crosses on the way, those of a joint where the ended wall meets them included)."""
+    px, py, qx, qy = ld
+    vertical = abs(qx - px) < 0.1
+    axis = "h" if vertical else "v"
+    coord, along = (qy, qx) if vertical else (qx, qy)
+    start = py if vertical else px
+    lo, hi = sorted((start, coord))
+    on = [i for i, p in enumerate(pieces) if p.axis != axis and p.s - tol <= along <= p.e + tol
+          and p.a + tol < coord < p.b - tol and not (p.a <= start <= p.b)]
+    stems = [pieces[i] for i in on]
+    crossed = [i for i, p in enumerate(pieces) if p.axis == axis and p.e >= lo - tol and p.s <= hi + tol
+               and (p.a - tol <= along <= p.b + tol
+                    or any(abs(p.b - st.s) <= tol or abs(p.a - st.e) <= tol for st in stems))] if on else []
+    return on, crossed
+
+
 def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int], str]:
     """(index of the piece the tag names, how) or (None, why not)."""
     tol = 1.0
@@ -489,16 +509,11 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
                 and p.s - tol <= coord <= p.e + tol and p.a - tol <= along <= p.b + tol]
         # A LEADER INTO A WALL'S END (end-on: it runs along the wall and stops inside its end, coming from outside it)
         lo, hi = sorted((py, qy)) if vertical else sorted((px, qx))
-        start = py if vertical else px
-        on = [i for i, p in enumerate(pieces) if p.axis != axis and p.s - tol <= along <= p.e + tol
-              and p.a + tol < coord < p.b - tol and not (p.a <= start <= p.b)]
+        on, crossed = end_on(tag["leader"], pieces, tol)
         if on:
             # ... that crosses another wall on the way (a T: the stem's end, the bar it crosses at the joint where the
-            # stem meets it) names neither: both are asked (ruled 2026-12-23), never chosen
-            stems = [pieces[i] for i in on]
-            crossed = [i for i, p in enumerate(pieces) if p.axis == axis and p.e >= lo - tol and p.s <= hi + tol
-                       and (p.a - tol <= along <= p.b + tol
-                            or any(abs(p.b - st.s) <= tol or abs(p.a - st.e) <= tol for st in stems))]
+            # stem meets it) names neither: both are asked (ruled 2026-12-23), never chosen - unless two independent
+            # facts settle it (settle_crossings)
             if crossed or hits:
                 return None, "its leader crosses one wall and ends in the end of another: which it names is asked"
             if len(on) == 1:
@@ -554,6 +569,85 @@ def attach_all(tag: Dict[str, Any], pieces: Sequence[Piece], run_of: Sequence[in
     named = sorted(((v[1], v[2]) for v in by_run.values()),
                    key=lambda il: (pieces[il[0]].axis, round(pieces[il[0]].c, 2), round(pieces[il[0]].a, 2)))
     return named, hows[0] if len(named) == 1 else f"its {len(lds)} leaders reach {len(named)} walls"
+
+
+def settle_crossings(got: Sequence[Dict[str, Any]], pieces: Sequence[Piece], run_of: Sequence[int], joints,
+                     legend_tags: Optional[Dict[str, Optional[float]]], ppi: float,
+                     hatched: Optional[Sequence[bool]] = None, lone: Iterable[int] = ()) -> None:
+    """In place on `got` ([{"tag", "named", "how"}], attach_all's answers for every tag of a viewport). A LEADER THAT
+    CROSSES ONE WALL AND ENDS IN THE END OF ANOTHER names the wall it crosses when TWO INDEPENDENT FACTS hold (ruled
+    2026-12-23): (1) the wall it ends in carries its own tag of another type, by a leader that settles it (attach), at
+    the thickness the legend gives that type; (2) the crossed wall is drawn at the thickness the legend gives this tag's
+    type (within PROOF_AGREE_IN). Either missing, it names neither and is asked as before.
+
+    What a tag settled HERE never settles another (the facts are read from attach_all's answers alone), so the tags'
+    order does not matter. A crossed wall reached only where the ended wall meets it (a joint) and already tagged another
+    type is left as it is: which side of the joint the tag would name is not drawn."""
+    want_of = {str(k).upper(): float(v) for k, v in (legend_tags or {}).items() if v is not None}
+    if not want_of:
+        return
+    fits = lambda i, text: abs(pieces[i].t / ppi - want_of[text]) <= PROOF_AGREE_IN      # noqa: E731
+    lone = set(lone)
+    tags_on: Dict[int, List[str]] = defaultdict(list)        # as attach_all settled them
+    by_leader: Dict[int, set] = defaultdict(set)
+    runs: Dict[int, List[int]] = defaultdict(list)
+    for i, r in enumerate(run_of):
+        runs[r].append(i)
+    for g in got:
+        for i, ld in g["named"]:
+            if not g["tag"].get("not_in_legend"):
+                tags_on[i].append(g["tag"]["text"])
+                if ld is not None:
+                    by_leader[i].add(g["tag"]["text"])
+
+    def own_type(i: int) -> Optional[str]:
+        """The one type of the part of its wall piece i is in, when a leader of that type's tag settles it."""
+        for part, types in split_types(runs[run_of[i]], pieces, joints, tags_on, None, hatched):
+            if i in part:
+                if types and len(types) == 1 and any(types[0] in by_leader[j] for j in part) \
+                        and (types[0].upper() not in want_of or fits(i, types[0].upper())):
+                    return types[0]
+                return None
+        return None
+
+    def crosses(ld, stem: Piece, near: Sequence[int]) -> Tuple[List[int], bool]:
+        """(of `near`, the pieces the leader truly crosses, is it through a joint): its line lies in the piece, or runs
+        through the joint between two pieces drawn on both sides of it, their band on the leader before the ended wall
+        begins. A wall that stops at a corner beside the leader, or only meets the ended wall's side, is not crossed."""
+        vertical = abs(ld[2] - ld[0]) < 0.1
+        start, along = (ld[1], ld[2]) if vertical else (ld[0], ld[3])
+        body = [i for i in near if pieces[i].a - 1.0 <= along <= pieces[i].b + 1.0]
+        lo, hi = sorted((start, stem.a if start < stem.a else stem.b))
+        rest = [i for i in near if i not in body and pieces[i].s >= lo - 1.0 and pieces[i].e <= hi + 1.0]
+        joint = {k for i in rest for j in rest if pieces[i].b < along < pieces[j].a
+                 and min(pieces[i].e, pieces[j].e) > max(pieces[i].s, pieces[j].s) for k in (i, j)}
+        return body + sorted(joint), bool(joint)
+
+    more = []
+    for g in got:
+        t = g["tag"]
+        text = str(t["text"]).upper()
+        if text not in want_of or t.get("not_in_legend"):
+            continue
+        for ld in ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or []):
+            on, near = end_on(ld, pieces)
+            if len(on) != 1 or not near:
+                continue
+            crossed, joint = crosses(ld, pieces[on[0]], near)
+            if len({run_of[i] for i in crossed}) != 1 or run_of[crossed[0]] in lone:
+                continue
+            own = own_type(on[0])
+            if own is None or own.upper() == text or not all(fits(i, text) for i in crossed):
+                continue
+            if joint and {x for i in runs[run_of[crossed[0]]] for x in tags_on.get(i, ())} - {t["text"]}:
+                continue
+            i = min(crossed, key=lambda k: (round(pieces[k].a, 2), round(pieces[k].s, 2), round(pieces[k].b, 2)))
+            more.append((g, i, ld, own))
+    for g, i, ld, own in more:
+        if run_of[i] not in {run_of[k] for k, _ld in g["named"]}:
+            g["named"] = sorted(g["named"] + [(i, ld)], key=lambda il: (
+                pieces[il[0]].axis, round(pieces[il[0]].c, 2), round(pieces[il[0]].a, 2)))
+            g["how"] = f"leader crosses it and ends in the end of a wall tagged {own}"
 
 
 #: A TAG TYPES ONLY THE WALL ITS LEADER ENDS IN OR CROSSES (ruled 2026-12-23, replacing that day's "a tag at a corner
@@ -2186,6 +2280,10 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         mates: List[Tuple[int, str]] = []
         unknown_on: Dict[int, List[Tuple[str, str]]] = defaultdict(list)
         vp_leaders: List[Tuple[str, List[Tuple[float, float, float, float]], str]] = []
+        fill_at = [((a + b) / 2, c) if ax == "h" else (c, (a + b) / 2)
+                   for ax in ("h", "v") for i_, (c, a, b) in enumerate(by_vp[k][ax]) if i_ in drop[ax]]
+        hatch_at = _hatched([p.rect() for p in pieces], hatch_pts + fill_at)
+        vp_tags: List[Dict[str, Any]] = []
         for ti, t in enumerate(tags):
             if ti in claimed:
                 continue
@@ -2194,6 +2292,10 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 continue
             claimed.add(ti)
             named, how = attach_all(t, pieces, run_of)
+            vp_tags.append({"tag": t, "named": named, "how": how})
+        settle_crossings(vp_tags, pieces, run_of, joints, legend_tags, ppi, hatch_at, lone)
+        for g_ in vp_tags:
+            t, named, how = g_["tag"], g_["named"], g_["how"]
             i = named[0][0] if named else None
             lds_ = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
             if lds_:
@@ -2225,9 +2327,6 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         runs: Dict[int, List[int]] = defaultdict(list)
         for i, r in enumerate(run_of):
             runs[r].append(i)
-        fill_at = [((a + b) / 2, c) if ax == "h" else (c, (a + b) / 2)
-                   for ax in ("h", "v") for i_, (c, a, b) in enumerate(by_vp[k][ax]) if i_ in drop[ax]]
-        hatch_at = _hatched([p.rect() for p in pieces], hatch_pts + fill_at)
         vp_walls = []
         for r in sorted(runs, key=lambda r: (pieces[runs[r][0]].axis, round(pieces[runs[r][0]].c, 1),
                                              min(pieces[i].a for i in runs[r]))):
