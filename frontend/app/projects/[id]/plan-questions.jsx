@@ -14,6 +14,7 @@ import ThicknessPicker from '../../../src/components/ThicknessPicker';
 import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
+import { useWordBackRoom } from '../../../src/components/CornerInset';
 import { planToolsAPI } from '../../../src/utils/api';
 import { StaleNotice } from '../../../src/components/DrawingFiles';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -607,6 +608,7 @@ export default function PlanQuestionsScreen() {
     }
   }, [projectId, q]);
 
+  const brandRoom = useWordBackRoom(160);
   const header = (
     <View style={styles.header}>
       <SoftPebble onPress={() => router.back()} accessibilityLabel="Back" hitSlop={10}>
@@ -615,7 +617,7 @@ export default function PlanQuestionsScreen() {
       <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
-      <HeaderBrand />
+      <HeaderBrand style={brandRoom} />
     </View>
   );
   const pageWidth = { maxWidth: isDesktop ? 1180 : 640, alignSelf: 'center', width: '100%' };

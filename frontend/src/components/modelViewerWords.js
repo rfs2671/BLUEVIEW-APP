@@ -125,7 +125,7 @@ const NOUNS = [
   [/shear walls?/, 'shear wall'], [/braced frames?/, 'steel brace'], [/bearing walls?/, 'load-bearing wall'],
   [/structural posts?|posts?/, 'post'], [/beams?/, 'beam'], [/headers?/, 'header'],
   [/joist bays?/, 'floor-framing area'], [/hold-down zones?/, 'anchor spot'],
-  [/plumbing stacks?/, 'pipe'], [/slab openings?/, 'opening in a floor'], [/stairs?/, 'stair'], [/area labels?/, 'room label'], [/stack tags?/, 'pipe tag'],
+  [/plumbing stacks?/, 'pipe'], [/slab openings?/, 'opening in a floor'], [/stairs?/, 'stair'], [/area labels?/, 'room label'], [/apartment labels?/, 'apartment name'], [/stack tags?/, 'pipe tag'],
   [/columns?/, 'column'], [/doors?/, 'door'], [/windows?/, 'window'], [/openings?/, 'opening'],
   [/walls?/, 'wall'],
 ];
@@ -158,8 +158,10 @@ export function partsText(what) {
 }
 
 /** The server's reason for leaving a part out, said plainly. */
-export function whyText(why) {
+export function whyText(why, noun = '') {
   const t = String(why == null ? '' : why).toLowerCase();
+  // Walls and columns are drawn, from the architect's floor plans: these ones stand on an engineer's drawing.
+  if (/no model of this kind/.test(t) && /^(wall|column)$/.test(noun)) return "they were read from an engineer's drawing, and we draw these only from the floor plans";
   if (/no plan of this level was read/.test(t)) return 'no plan of it could be read in, so nothing of it can be drawn';
   if (/only one floor/.test(t)) return 'the drawings show this stair on only one floor';
   if (/more than one stair/.test(t)) return 'the drawings show more than one stair close together on the next floor';
@@ -259,8 +261,17 @@ export function whatIsHere(kinds) {
 
 /** The rows under "More detail": [{ text, why }]. */
 export function notShownRows(refused) {
-  return leftOut(refused)
-    .map((r) => ({ text: partsText(r.what), why: whyText(r.why) }));
+  // The same thing left out of the same drawing for the same reason is one line, however many ways the server found to say why.
+  const by = new Map();
+  for (const r of leftOut(refused)) {
+    const p = partsOf(r.what);
+    const why = whyText(r.why, p ? p.noun : '');
+    const on = p && p.m[3] ? p.m[3] : '';
+    const key = [p ? p.noun : r.what, on, why].join('|');
+    if (!by.has(key)) by.set(key, { n: 0, what: r.what, noun: p && p.noun, on, why });
+    by.get(key).n += p ? p.n : 0;
+  }
+  return [...by.values()].map((q) => ({ text: partsText(q.noun ? `${q.n} ${q.noun}${q.on}` : q.what), why: q.why }));
 }
 
 /** The 3D words for the view-the-parts tap: "Beam, 2nd floor". */
@@ -368,8 +379,9 @@ export function sizeWords(x, thing, inches) {
  * `name` is the generic name for kinds that have no sentence of their own (the app's plainPart name); `inches` turns
  * 36 into "3 ft" (the app's length words). Every sentence names the floor and the drawing when the model carries them.
  *   "Door, 3 ft wide and 7 ft high, 2nd floor. This size is printed beside it, on drawing A-102.00."
+ * `noWindows`: no window was read on this floor, so a piece drawn as wall can be a window of the drawing, and the answer says so.
  */
-export function tapSentence(ex, name, inches) {
+export function tapSentence(ex, name, inches, { noWindows = false } = {}) {
   const x = ex && typeof ex === 'object' ? ex : {};
   const kind = legendKey(x.kind || x.class);
   const status = legendKey(x.status);
@@ -391,10 +403,11 @@ export function tapSentence(ex, name, inches) {
   if (kind === 'opening') return `Opening in a wall${where}. No door is drawn here. Its size was not read.${tail}`;
   if (x.above_opening === true && / ?wall$/.test(kind)) return `Wall above a door or opening${where}. It is the part over the gap, not a wall of its own.${tail}`;
   if (kind === 'wall') {
-    if (status === 'unproven') return `Wall${where}. Lighter wall: read from the drawing, length not confirmed.${unconfirmed}${tail}`;
+    const open = noWindows ? ' No window was read on this floor, so this can be one.' : '';
+    if (status === 'unproven') return `Wall${where}.${open} Lighter wall: read from the drawing, length not confirmed.${unconfirmed}${tail}`;
     const type = x.wall_type || (status === 'typed' && x.tag) || '';
-    const lead = type ? `Wall of type ${type}${where}.` : `Wall${where}. Its type is not stated.`;
-    return `${lead}${unconfirmed}${tail}`;
+    const lead = /^furring$/i.test(type) ? `Thin wall layer in front of a wall${where}.` : type ? `Wall of type ${type}${where}.` : `Wall${where}. Its type is not stated.`;
+    return `${lead}${open}${unconfirmed}${tail}`;
   }
   const own = TAP_NAMES[kind] ? `${TAP_NAMES[kind]}${x.tag ? ` ${String(x.tag)}` : ''}` : name || 'Part of the building';
   // An outline lying on the floor has no height at all to confirm; what stands up is drawn floor to floor.

@@ -23,6 +23,7 @@ import { lighterNote } from './modelViewerLook';
 import { buildTour, lengthWords, nextFloorStart, stairsSay, stepAt, tickMs, timeline } from './modelViewerTour';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, guideLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
+import { appWasUpdated } from '../utils/appUpdated';
 import { SIGHT_MS, besideOf, inSight, moveFor, sideWidth, sizeChanged, standingAt } from './modelViewerSight';
 import { readModelFile } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
@@ -146,12 +147,12 @@ async function planPicture(blob, plan) {
 }
 
 /** What a tap says: a stair's whole run, or what the part is, where, and which drawing it is on. */
-function sayPart(ex) {
+function sayPart(ex, noWindows) {
   if ((ex.kind === 'stair' || ex.kind === 'stair treads') && ex.stair_no != null) {
     return stairsSay([ex]);
   }
   const part = plainPart(ex);
-  return tapSentence(ex, part.name, inchesWords);
+  return tapSentence(ex, part.name, inchesWords, { noWindows });
 }
 
 // The floors as big buttons, all in view at once, none hidden past an edge.
@@ -246,6 +247,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [pct, setPct] = useState(0);
   const [errorText, setErrorText] = useState('');
   const [canRetry, setCanRetry] = useState(true);
+  const [updated, setUpdated] = useState(false);     // the library is gone because a new app is on the server
   const askAgain = useRef(false);                    // the building was not there: "Try again" also asks the screen for its new address
   const [attempt, setAttempt] = useState(0);
   const activeRef = useRef(active);
@@ -517,6 +519,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     let ctl = null;
     let stage = null;
     setPhase('loading');
+    setUpdated(false);
     setSlowLoad(false);
     setStalled(false);
     setPct(0);
@@ -564,7 +567,10 @@ const ModelViewer = forwardRef(function ModelViewer(
       try {
         lib = await libs;
       } catch (e) {
-        fail('The 3D viewer could not open. Check the internet and try again.', e);
+        const gone = await appWasUpdated();
+        if (disposed) return;
+        fail(gone ? 'The app was updated. Open this page again.' : 'The 3D viewer could not open. Check the internet and try again.', e);
+        setUpdated(gone);
         return;
       }
       if (disposed) return;
@@ -577,6 +583,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         return;
       }
       let firstLeft = !!firstPlan;
+      const noWindows = (ex) => !!ctl && ex.level != null && !(ctl.counts.get(ex.level) || new Map()).has('window');
       let bytes;
       try {
         bytes = await file;
@@ -619,7 +626,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           on: {
             tap: (hit) => {
               setTapAt(hit ? { y: hit.y, y0: hit.y0, y1: hit.y1 } : null);
-              setTapped(!hit ? null : hit.name ? nameSentence(hit.name) : hit.stairs ? stairsSay(hit.stairs) : sayPart(hit.ex));
+              setTapped(!hit ? null : hit.name ? nameSentence(hit.name) : hit.stairs ? stairsSay(hit.stairs) : sayPart(hit.ex, noWindows(hit.ex)));
               if (cbRef.current.onPick) cbRef.current.onPick(hit && hit.ex ? hit.ex : null);
             },
             openFloor: (l) => userActRef.current({ type: 'floor', level: l }),
@@ -794,7 +801,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   // THE ANSWER takes a third of the picture at most and never lies over what was tapped; the rest of it waits behind "More", under the picture.
   const room = answerRoom(stageW || 320, stageSize.height);
   const answer = splitAnswer(said, room);
-  const saidLow = !!said && !(tapped && tapAt && cardAtTop(tapAt.y, stageSize.height, tapAt));
+  const saidLow = !!said && !(tapped && tapAt && cardAtTop(tapAt.y, stageSize.height, { ...tapAt, part: room.part }));
   useEffect(() => { setAllSaid(false); }, [said]);
 
   const card = { backgroundColor: look.tag, borderColor: look.tagLine };
@@ -836,7 +843,8 @@ const ModelViewer = forwardRef(function ModelViewer(
       {phase === 'error' && (
         <View style={styles.center}>
           <Text style={[styles.msg, { color: ink }]}>{errorText}</Text>
-          {canRetry ? <PlanButton variant="primary" title="Try again" onPress={tryAgain} /> : null}
+          {updated ? <PlanButton variant="primary" title="Open this page again" onPress={() => window.location.reload()} />
+            : canRetry ? <PlanButton variant="primary" title="Try again" onPress={tryAgain} /> : null}
         </View>
       )}
       {saysNoWalls ? (
@@ -852,8 +860,15 @@ const ModelViewer = forwardRef(function ModelViewer(
       ) : null}
       {ready && !touring && said ? (
         <View key={saidLow ? 'low' : 'top'} style={[styles.onPicture, styles.tapCard, saidLow ? styles.tapBottom : styles.tapTop, card]} accessibilityLiveRegion="polite" onLayout={standing('tap')}>
-          <Text style={[styles.tapText, styles.grow, { color: ink }]} numberOfLines={room.lines}>{answer.more ? answer.say.replace(/([^.!?])$/, '$1…') : answer.say}</Text>
-          {answer.more ? (
+          {room.narrow && answer.more ? (
+            <Pressable onPress={() => setAllSaid((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: allSaid }}
+                       accessibilityLabel={`${answer.say} ${allSaid ? 'Show less of this answer' : 'Show all of this answer'}`} style={[styles.grow, styles.narrowSaid]}>
+              <Text style={[styles.tapText, { color: ink }]}>
+                {`${answer.say.replace(/([^.!?])$/, '$1…')} `}<Text style={[styles.moreText, { color: ink }]}>{allSaid ? 'Less' : 'More'}</Text>
+              </Text>
+            </Pressable>
+          ) : <Text style={[styles.tapText, styles.grow, { color: ink }]} numberOfLines={room.lines}>{answer.more ? answer.say.replace(/([^.!?])$/, '$1…') : answer.say}</Text>}
+          {answer.more && !room.narrow ? (
             <Pressable onPress={() => setAllSaid((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: allSaid }}
                        accessibilityLabel={allSaid ? 'Show less of this answer' : 'Show all of this answer'} style={styles.moreBtn}>
               <Text style={[styles.moreText, { color: ink }]}>{allSaid ? 'Less' : 'More'}</Text>
@@ -1138,6 +1153,7 @@ const styles = StyleSheet.create({
   restCard: { borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 2, paddingVertical: 8, flexDirection: 'row', alignItems: 'flex-start' },
   moreBtn: { minWidth: ANSWER.more, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   moreText: { fontSize: 16, lineHeight: 21, fontWeight: '800', textDecorationLine: 'underline' },
+  narrowSaid: { minHeight: 48, justifyContent: 'center' },
   tapBottom: { bottom: ANSWER.edge },
   tapTop: { top: ANSWER.top },              // under the floor's name and the tour button: an answer covers neither
   tapText: { fontSize: 16, lineHeight: 21, fontWeight: '600' },

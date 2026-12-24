@@ -36,10 +36,11 @@ function tracking(size) {
  * screen `screenWidth` wide: the largest size (27 down to 14) at which the
  * whole name fits one line. The phone's own shrink-to-fit refines it, and
  * stops at 14pt; only a name that does not fit even then is ellipsized.
+ * `room`: the width a screen says is left for the name (CornerInset.js), when it knows better.
  */
-export function brandSizing(label, screenWidth = 390) {
+export function brandSizing(label, screenWidth = 390, room = 0) {
   const n = Math.max(1, String(label || '').length);
-  const maxWidth = Math.max(160, screenWidth - BRAND_SIDE_ROOM);
+  const maxWidth = room > 0 ? room : Math.max(160, screenWidth - BRAND_SIDE_ROOM);
   let fontSize = BRAND_MIN_SIZE;
   for (let s = BRAND_MAX_SIZE; s >= BRAND_MIN_SIZE; s -= 1) {
     if (n * (s * CHAR_EM + tracking(s)) <= maxWidth) { fontSize = s; break; }
