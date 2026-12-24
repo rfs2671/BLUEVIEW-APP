@@ -351,3 +351,25 @@ def test_the_background_drawing_in_a_light_pen_is_no_place(tmp_path):
     pier = hatch(190, 160, 40, 40, 4, col="1 0.9 0 RG")
     assert listed(tmp_path, back, 1.125, [(x + 40, y + 40) for x in range(14, 330, 98) for y in range(30, 260, 100)]) == set()
     assert listed(tmp_path, back + pier, 1.125, [(210, 180)]) == {0}
+
+
+def why(tmp_path, body, ppi, pipes):
+    """{pipe: how it is listed}: "one by one" or on the sheet's one line of shapes that may be concrete."""
+    areas = plan_unread.find(sheet(tmp_path, body), ppi)
+    out = {}
+    for p in plan_unread.places(areas, [{"id": i, "kind": "riser", "x": x, "y": y, "r": 1.6} for i, (x, y) in enumerate(pipes)]):
+        for i in p["pipes"]:
+            out.setdefault(i, set()).add("maybe" if p["why"] == ["maybe"] else "one by one")
+    return out
+
+
+def test_two_lines_side_by_side_share_the_sheets_one_line_and_a_closed_outline_has_its_own(tmp_path):
+    ppi = 1.125
+    rooms = "".join(line((20, y), (400, y), w=0.5) + line((20, y + 6), (400, y + 6), w=0.5) for y in (60, 180, 300))
+    got = why(tmp_path, rooms + rect(200, 100, 27, 27), ppi, [(100, 63), (300, 183), (213, 113)])
+    assert got == {0: {"maybe"}, 1: {"maybe"}, 2: {"one by one"}}
+
+
+def test_a_strip_painted_as_triangles_with_a_repeated_corner_is_read(tmp_path):
+    flat = "0 g 300 40 m 320 40 l 320 60 l h 300 40 m 300 40 l 320 60 l h f\n"
+    assert why(tmp_path, flat + rect(200, 100, 27, 27), 1.125, [(213, 113)]) == {0: {"one by one"}}

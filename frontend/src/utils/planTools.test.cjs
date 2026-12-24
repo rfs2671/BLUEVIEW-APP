@@ -685,6 +685,13 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(card([], [place, { ...place, id: 'u3', places: 4 }]).badge === 'Nothing found yet, 5 places to check on site', 'one line for four places counts four');
   ok(card([], [{ ...place, crosses: false }]).badge === 'None found', 'an area no pipe goes through is not a place to check');
   ok(/1 more place to check on site/.test(card([{ id: 'a', track: 'filed', status: 'flag', title: 'A pipe' }], [place]).badge), 'beside the list too');
+  // the opened list says the same as the card: never "Nothing found" over a place to check, and the places are open to see
+  const both = M.normalizeClash({ status: 'ready', items: [], not_checked: [{ ...place, track: 'filed' }, { ...place, id: 'u4', places: 3, track: 'filed' }, { ...place, id: 'u5', track: 'post_co' }, { ...place, id: 'u6', crosses: false }] });
+  ok(M.openPlaces(both, 'filed') === 4 && M.openPlaces(both, 'post_co') === 1 && M.openPlaces(null, 'filed') === 0, 'places to check, per set, as the card counts them');
+  const list = fs.readFileSync(path.join(ROOT, 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
+  const shown = list.slice(list.indexOf('function ProblemsPanel'), list.indexOf('function FloorLines'));
+  ok(/mine\.length === 0 \?[\s\S]*?\{spots \?/.test(shown) && /const spots = openPlaces\(clash, set\)/.test(shown), 'the empty list asks for the places first');
+  ok(/startOpen=\{spots > 0\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
   const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;
   ok(basis === "Structure: S-202 '3RD FLOOR'. Pipes: P-303 'THIRD'", `"Based on" is words, not an object: ${basis}`);
   ok(M.basisWords('structure against architect') === 'structure against architect' && M.basisWords(null) === '', 'a line stays a line');
