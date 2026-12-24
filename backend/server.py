@@ -89493,12 +89493,24 @@ async def _size_write_answer(pid: str, group_id: str, spot_id: str, body: "SpotA
         raise HTTPException(status_code=409, detail=_SPOT_STALE_SCREEN)
     if body.shown != q["shown"]:
         raise HTTPException(status_code=409, detail=_SPOT_CHANGED)
-    if (body.seen or "") != q["seen"]:
-        raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
     said = sq.answer_doc(q, body.verdict)
     if said is None:
         raise HTTPException(status_code=422, detail="that is not one of this question's buttons")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+
+    def out(doc: dict) -> dict:
+        return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": said["answer"], "picked": said["choice"],
+                "seen": sq.stamp_of({group_id: doc}, group_id), "reset_completeness": False}
+
+    async def came_first() -> dict:
+        """Another answer is there already. The same person's own same answer, whose reply was lost, is that answer; any other
+        is said with who gave it, and nothing is written over it."""
+        now = (await _size_answers(pid)).get(group_id) or {}
+        if now.get("answered_by") == who and now.get("choice") == said["choice"] and now.get("shown") == said["shown"]:
+            return out(now)
+        raise HTTPException(status_code=409, detail=sq.already(q, now, who) if now else "someone else answered this since you loaded it")
+    if (body.seen or "") != q["seen"]:
+        return await came_first()
     doc = {**said, "project_id": pid, "answered_by": who,
            "answered_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member",
            "answered_by_role": str((current_user or {}).get("role") or ""),
@@ -89508,17 +89520,16 @@ async def _size_write_answer(pid: str, group_id: str, spot_id: str, body: "SpotA
         try:
             await db[sq.COLLECTION].insert_one(dict(doc, _id=group_id))
         except DuplicateKeyError:
-            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+            return await came_first()
     else:
         res = await db[sq.COLLECTION].update_one(
             {"_id": group_id, "project_id": pid, "answered_at": before.get("answered_at")}, {"$set": doc})
         if not getattr(res, "matched_count", 0):
-            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+            return await came_first()
     await audit_log("plan_spot_answered", who, "plan_size_answer", group_id,
                     {"project_id": pid, "answer": said["choice"], "said": said["said"], "type": q["tag"],
                      "sizes": said["sizes"], "doors": q["count"], "track": q["track"]})
-    return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": said["answer"], "picked": said["choice"],
-            "seen": sq.stamp_of({group_id: doc}, group_id), "reset_completeness": False}
+    return out(doc)
 
 
 class SpotAnswerMany(BaseModel):

@@ -23,9 +23,15 @@ export function sizeWords(q, value) {
   return c ? c.text : '';
 }
 
+/** Above the buttons of a question that has an answer: what is saved, and by whom when that came from the server. */
+export function savedNote(q) {
+  const said = sizeWords(q, q.picked);
+  return said ? `Saved: ${said}${q.chosen_by ? `, by ${q.chosen_by}` : ''}.` : '';
+}
+
 /** The list with the tapped button kept on its question, so it is marked when the person goes back to it. */
 export const withPicked = (questions, index, value) => questions.map((x, i) => (i === index
-  ? { ...x, picked: value, ...(isSizeQuestion(x) ? { waiting: value === 'architect' } : {}) } : x));
+  ? { ...x, picked: value, ...(isSizeQuestion(x) ? { waiting: value === 'architect', chosen_by: '' } : {}) } : x));
 
 /** A question put to the architect stays on the list, and says so, until somebody gives what the architect said. */
 export const isWaiting = (q) => isSizeQuestion(q) && q.picked === 'architect';
@@ -62,6 +68,35 @@ export const reopened = (data, q) => ({ ...data, state: 'ready',
 
 /** The question is on screen to be looked at again: it already has an answer that settles it. */
 export const isAnsweredSize = (q) => isSizeQuestion(q) && q.answer === 'yes';
+
+/** Above a question whose saved answer is being looked at again (short: Back and Help stand beside it on a phone): never "No questions left" over a question. */
+export const CHANGING = 'Saved answer';
+
+/** What is said when an answer to a size question was not saved: it names the type, so it is never read as another question's.
+ * A 409 of the server says in its own words who already saved which size. */
+export function sizeFailWords(q, error, others) {
+  const r = error && error.response;
+  const type = q && q.tag ? `${/^window/i.test(q.kind_of || q.question || '') ? 'Window' : 'Door'} type ${q.tag}` : 'This question';
+  const detail = r && r.data && typeof r.data.detail === 'string' ? r.data.detail : '';
+  // a reply that is lost on the way may be of an answer that was saved: the screen does not say that it was not
+  if (!r || (r.status !== 409 && r.status !== 403)) return `${type}: the app could not confirm that your answer was saved. Check the internet and tap the button again.`;
+  if (r.status !== 409) return others(error);
+  if (/was already /.test(detail)) return detail;
+  if (/someone else answered/i.test(detail)) return `${type}: someone else answered this just now. Your answer was not saved. Look at it again.`;
+  if (/no longer open/i.test(detail)) return `${type} is not a question any more: the drawings were read again. Your answer was not saved.`;
+  return `${type}: the drawings changed since you opened this. Your answer was not saved. Look at it again, then answer.`;
+}
+
+/** After a refused answer: the same question as it now stands, on screen again. { data, index }, or null when it is gone. */
+export function sameQuestion(data, groupId, shown) {
+  const list = shown((data && data.questions) || [], data && data.summary);
+  const at = list.findIndex((x) => x.group_id === groupId);
+  if (at >= 0) return { data, index: at };
+  const saved = answeredSizes(data).find((x) => x.group_id === groupId);
+  if (!saved) return null;
+  const again = reopened(data, saved);
+  return { data: again, index: shown(again.questions, again.summary).length - 1 };
+}
 
 /** The way back in, on Takeoff & Model, when nothing is left to ask. null when no size was ever chosen. */
 export function sizesBanner(data) {

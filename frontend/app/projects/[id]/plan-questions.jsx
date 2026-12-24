@@ -32,8 +32,8 @@ import {
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
 import {
-  isSizeQuestion, sizeRows, sizeWords, withPicked, isWaiting, waitingOf, answeredSizes, sizeUnsureWords, sizeDoneWords, reopened,
-  isAnsweredSize, SIZE_NOT_SURE,
+  isSizeQuestion, sizeRows, sizeWords, savedNote, withPicked, isWaiting, waitingOf, answeredSizes, sizeUnsureWords, sizeDoneWords, reopened,
+  isAnsweredSize, SIZE_NOT_SURE, CHANGING, sizeFailWords, sameQuestion,
 } from '../../../src/utils/planSizeQuestion';
 import { AnsweredSizes, ArchitectLine, AskedArchitect, WaitingWords } from '../../../src/components/SizeAnswers';
 import { shownSince, tooSoon } from '../../../src/utils/newQuestionWait';
@@ -425,17 +425,20 @@ export default function PlanQuestionsScreen() {
     return p;
   }, [projectId]);
 
-  // The picture of the question on screen.
-  useEffect(() => {
-    if (!q || !allowed) return undefined;
-    const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
+  // The picture of the question on screen; `getPicture` again after one that did not load ("Try again").
+  const getPicture = useCallback((x) => {
+    const key = `${x.group_id}/${x.spot_id}/${x.geometry_hash || ''}/${x.evidence || ''}`;
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
-    sideSeq.current += 1;
-    setSlab({ key: '', uri: '', state: 'idle', option: '' }); setNotesFor(''); notesOpen.current = ''; setAlsoFor('');
-    fetchCrop(q)
+    fetchCrop(x)
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
+  }, [fetchCrop]);
+  useEffect(() => {
+    if (!q || !allowed) return undefined;
+    sideSeq.current += 1;
+    setSlab({ key: '', uri: '', state: 'idle', option: '' }); setNotesFor(''); notesOpen.current = ''; setAlsoFor(''); setHelpOpen(false);
+    getPicture(q);
     return undefined;
   }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, q && q.evidence, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -482,6 +485,13 @@ export default function PlanQuestionsScreen() {
     setChangedWords('');
     setFinished(false);
   }, [data]);
+
+  const toTop = useCallback(() => {
+    setTimeout(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, 60);
+  }, []);
+
+  // Help is read at the top of the page, over the question: on every screen and at every letter size it is the first thing seen.
+  const toggleHelp = useCallback(() => { setHelpOpen(!helpOpen); toTop(); }, [helpOpen, toTop]);
 
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving || tooSoon(shown.current, Date.now())) return;
@@ -577,7 +587,22 @@ export default function PlanQuestionsScreen() {
       }
     } catch (e) {
       const status = e && e.response && e.response.status;
-      if (status === 409) {
+      if (isSizeQuestion(q)) {
+        // A refused or failed answer stays on its own question, which says so at the top. Refused: the list is read again and the
+        // question is put back as it now stands, with the answer that is saved marked and ready to be changed.
+        const words = sizeFailWords(q, e, failWords);
+        const d = status === 409 ? await load() : null;
+        if (status === 409 && !d) return;
+        const now = d ? sameQuestion(d, q.group_id, dropReadByApp) : null;
+        if (now) {
+          startedFor.current = dropReadByApp(now.data.questions, now.data.summary).map((x) => x.spot_id).join(',');
+          setData(now.data);
+          setIndex(now.index);
+          setFinished(false);
+        }
+        setNoteFor(words, d && !now ? '*' : q.group_id);
+        toTop();
+      } else if (status === 409) {
         // The drawings were read again: this question's walls changed since its picture. Refresh the list, stay on this
         // question (its new picture is fetched) and say so, in words that tell what to do.
         setNoteFor(isWallQuestion(q)
@@ -589,7 +614,7 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
       setSavingKey('');
     }
-  }, [q, saving, questions, index, projectId, load, data, finishSizes]);
+  }, [q, saving, questions, index, projectId, load, data, finishSizes, toTop]);
 
   // After a No: send the places tapped (optional), then go on to the next question.
   const finishFollow = useCallback(async (send) => {
@@ -804,11 +829,12 @@ export default function PlanQuestionsScreen() {
   const following = !!follow && image.state === 'ok' && (follow.floor ? follow.id === q.group_id : wall && follow.id === q.id);
   // ONE number for every question of the flow (tags, floors, heights and walls): how many are still to be shown. Never also
   // "Question 1 of 6" or "12 of 64 answered".
-  const heading = leftWords(questions);
+  const changing = isAnsweredSize(q);
+  const heading = changing ? CHANGING : leftWords(questions);
   const answeredWords = unreadWords(data.summary);
   const share = progressShare(questions);
   const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
-  const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
+  const myNote = note.text && (note.id === '*' || note.id === (sizeQ ? q.group_id : q.id)) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck && q.pictures && q.pictures.length ? `Sheet ${q.pictures[0].sheet}. The yellow box is the slab thickness note.`
     : deck ? 'No picture of the slab note.'
@@ -825,7 +851,7 @@ export default function PlanQuestionsScreen() {
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
-  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isWaiting(q) ? '' : `You answered: ${sizeQ ? sizeWords(q, q.picked) : WORD[q.answer] || q.answer}.`) : '';
+  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isWaiting(q) ? '' : sizeQ ? savedNote(q) : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 
   const group = isGroupQuestion(q);
@@ -838,6 +864,7 @@ export default function PlanQuestionsScreen() {
       startZoom={isFloorQuestion(q) ? 2 : sizeQ ? 'whole' : 1}
       bigName={bigName}
       label={picAlt}
+      onRetry={() => getPicture(q)}
     />);
   const pictureCard = phone ? picture : (
     <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{picture}</GlassCard>);
@@ -955,8 +982,20 @@ export default function PlanQuestionsScreen() {
     </View>) : null;
   const sizeOnPhone = phone && sizeQ;   // its other places are listed under the picture, so the picture gets the room
   // the question's words (and what else the page says about it)
+  const helpTop = helpOpen ? (
+    <View style={[styles.helpBox, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }]}>
+      <Text style={[phone ? styles.helpPhone : styles.body2, text]}>{q.help}</Text>
+      <PlanButton title="Hide the help" onPress={toggleHelp} />
+    </View>) : null;
+  // what is read first, over everything else of the page
+  const topOf = (
+    <>
+      {helpTop}
+      {sizeQ && myNote ? <Notice tone="error" style={styles.noticeTop}>{myNote}</Notice> : null}
+    </>);
   const words = (
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
+      {phone ? topOf : null}
       {isWaiting(q) ? <WaitingWords q={q} /> : null}
       <Text style={[phone ? styles.questionPhone : side && sizeQ ? styles.questionSide : styles.question, text]}>{q.question}</Text>
       {phone ? (
@@ -974,17 +1013,17 @@ export default function PlanQuestionsScreen() {
       {sizeOnPhone ? null : phone && deck ? null : notesBlock}
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
-      {myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
+      {myNote && !sizeQ ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
     </View>);
 
   const extras = (
     <View style={styles.extras}>
-      {isAnsweredSize(q) ? <PlanButton title="Keep this answer" disabled={saving} onPress={finishSizes} /> : null}
+      {changing ? <PlanButton title="Keep this answer" disabled={saving} onPress={finishSizes} /> : null}
       {isWaiting(q) ? <ArchitectLine line={q.architect_line} /> : null}
       {sizeOnPhone ? notesBlock : null}
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
-      {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
+      {unsure && !sizeQ ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
       {sizeQ ? <Text style={[styles.small, sub]}>{`"Not sure": ${SIZE_NOT_SURE.charAt(0).toLowerCase()}${SIZE_NOT_SURE.slice(1).replace('doors', /^window/i.test(q.question) ? 'windows' : 'doors')}`}</Text> : null}
       {chosenSizes ? <View style={styles.chosen}>{chosenSizes}</View> : null}
       <ReadByApp summary={data.summary} sub={sub} colors={colors} />
@@ -1144,7 +1183,7 @@ export default function PlanQuestionsScreen() {
           </Pressable>
           <Text style={[styles.topStep, text]} accessibilityRole="header">{heading}</Text>
           {following ? <View style={styles.topBack} /> : (
-            <Pressable onPress={() => { const o = !helpOpen; setHelpOpen(o); if (o) setTimeout(() => scrollRef.current && scrollRef.current.scrollToEnd && scrollRef.current.scrollToEnd({ animated: true }), 60); }}
+            <Pressable onPress={toggleHelp}
                        accessibilityRole="button" accessibilityLabel="How do I decide? Show or hide the help" accessibilityState={{ expanded: helpOpen }}
                        style={[styles.topBack, styles.topHelp, helpOpen && { backgroundColor: withAlpha(colors.primary, 0.22) }]}>
               <CircleHelp size={24} color={text.color} strokeWidth={2.2} />
@@ -1152,7 +1191,7 @@ export default function PlanQuestionsScreen() {
             </Pressable>)}
         </View>
         <View style={styles.topRow2}>
-          <View style={styles.grow}><Bar share={share} colors={colors} thin /></View>
+          <View style={styles.grow}>{changing ? null : <Bar share={share} colors={colors} thin />}</View>
           {saved ? (
             <View style={styles.savedRow} accessibilityLiveRegion="polite">
               <Check size={20} color={colors.status.success} strokeWidth={3} />
@@ -1181,7 +1220,7 @@ export default function PlanQuestionsScreen() {
                   <View style={styles.picGap}>{picture}</View>
                   {sizeRest}
                   {deckBlock}{proposalBlock}
-                  {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
+                  {deck && !helpOpen ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
                   {notCounted}
                 </View>
@@ -1221,12 +1260,12 @@ export default function PlanQuestionsScreen() {
   const asking = (
     <View>
       {words}
-      {sizeQ ? null : <Text style={[styles.body2, sub]}>{q.help}</Text>}
+      {sizeQ || helpOpen ? null : <Text style={[styles.body2, sub]}>{q.help}</Text>}
       {yesNo ? <View style={styles.buttons}>{answerRow}</View> : <View>{deckBlock}{proposalBlock}</View>}
       {picker}
-      {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
+      {answeredNote && !wall ? <Text style={[styles.small, styles.noticeTop, sub]}>{answeredNote}</Text> : null}
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
-      {sizeQ ? <Text style={[styles.body2, sub]}>{q.help}</Text> : null}
+      {sizeQ && !helpOpen ? <Text style={[styles.body2, sub]}>{q.help}</Text> : null}
       {extras}
       {index > 0 ? (
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={goBack} />
@@ -1241,8 +1280,14 @@ export default function PlanQuestionsScreen() {
             <Check size={22} color={colors.status.success} strokeWidth={3} />
             <Text style={[styles.body2, styles.savedText, text]}>{saved.text}</Text>
           </View>) : null}
+        <Pressable onPress={toggleHelp} accessibilityRole="button" accessibilityLabel="How do I decide? Show or hide the help"
+                   accessibilityState={{ expanded: helpOpen }} style={[styles.topHelp, styles.helpWide, helpOpen && { backgroundColor: withAlpha(colors.primary, 0.22) }]}>
+          <CircleHelp size={24} color={text.color} strokeWidth={2.2} />
+          <Text style={[styles.label, text]}>Help</Text>
+        </Pressable>
       </View>
-      <Bar share={share} colors={colors} />
+      {changing ? null : <Bar share={share} colors={colors} />}
+      {topOf}
       {side ? (
         <View style={styles.sideBySide}>
           <View style={styles.sidePic}>{pictureCard}</View>
@@ -1371,6 +1416,9 @@ const styles = StyleSheet.create({
   dock: { paddingHorizontal: PAD, paddingTop: PAD, paddingBottom: PAD, borderTopWidth: 1 },
   notice: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 2, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 14 },
   noticeFlow: { marginTop: spacing.sm },
+  noticeTop: { marginBottom: spacing.sm },
+  helpBox: { borderWidth: 1.5, borderRadius: 14, padding: spacing.md, gap: spacing.sm, marginBottom: spacing.md },
+  helpWide: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto' },
   savedRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   savedText: { fontWeight: '700' },
   noticeText: { flex: 1, fontSize: 17, lineHeight: 24, fontWeight: '700' },

@@ -189,10 +189,13 @@ def test_an_unmarked_leaf_clearly_drawn_at_another_width_keeps_the_size_with_a_n
     assert "drawn about 24\" wide" in h["detail"] and "sheet A-101" in h["detail"] and "listed as 2'-10\"" in h["detail"]
 
 
-def test_a_width_printed_at_a_leaf_that_is_not_that_wide_is_not_the_doors_width(tmp_path):
+def test_a_width_printed_at_a_leaf_that_is_not_that_wide_is_the_doors_width_only_where_the_note_says_so(tmp_path):
     items, _ = _census(tmp_path, VIF_ROWS, {FIRST: [("D-3", 34, '24"')]})
-    (h,) = _split(items)
-    assert not h["by_width"] and "24\"" in h["look"][0]["words"]
+    (h,) = _split(items)                            # V.I.F.: the printed mark wins, and the drawing's disagreement is said
+    assert [(w["width_in"], w["count"]) for w in h["by_width"]] == [(24.0, 1)] and "24\" is printed at it and used" in h["look"][0]["words"]
+    items, _ = _census(tmp_path, TWO_ROWS, {FIRST: [("D-3", 34, '24"')]})
+    assert not _split(items) and not [d for d in _doubts(items) if d["by_width"]]
+    assert any("24\" is printed at it and not used" in str(i.get("detail")) for i in items)
 
 
 def _width_item(width, n, subject=None, **kw):
@@ -358,7 +361,7 @@ def test_the_answer_reaches_the_order_list_the_plain_page_and_the_chat(tmp_path,
     assert before.qty == 4 and "Size to settle: 3'-2\" or 36\"" in before.check
     after = sq.apply("p", items, _answered(q, choice))
     line = _lines(after, [("D-2", 4)]).out[0]
-    assert line.qty == 4 and said in line.check and "Ann A, admin, 2026-12-23" in line.check
+    assert line.qty == 4 and said in line.check and "Ann A, admin, Dec 23" in line.check
     assert ("Size to settle" in line.check) is (choice == "architect")
     assert any(said in c for c in plain._UNIT_SAYS.findall(line.check))
     assert said in plan_search.render_set_health(after)

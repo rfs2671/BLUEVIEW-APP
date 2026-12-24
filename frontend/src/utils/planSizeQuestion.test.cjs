@@ -58,5 +58,34 @@ ok(!W.tooSoon(null, 5) && !W.tooSoon(first, 10), 'nothing on screen yet, or a cl
 const held = (name) => new RegExp(`const ${name} = useCallback\\([\\s\\S]{0,120}?tooSoon\\(shown\\.current, Date\\.now\\(\\)\\)`).test(screen);
 ok(['answer', 'finishFollow', 'afterArchitect', 'openSize'].every(held), 'every button that answers or leaves a new screen waits');
 ok(/'Hide the places' : q\.also_line/.test(screen) && /alsoKey = q \? q\.id \|\| q\.group_id/.test(screen) && /measureLayout\(body/.test(screen), 'the open list says how to close it, and a phone brings it into view');
+
+// ── an answer that was refused, or did not go through, stays on its own question ──
+const late = { response: { status: 409, data: { detail: 'Door type D-2 was already saved as 3\'-2" by Ann A, admin, Dec 24. Your answer was not saved. You can change it here.' } } };
+ok(M.sizeFailWords(q, late, P.failWords) === late.response.data.detail, 'a late answer is told who saved which size, in the server\'s words');
+ok(M.sizeFailWords(q, {}, P.failWords) === 'Door type D-2: the app could not confirm that your answer was saved. Check the internet and tap the button again.'
+  && M.sizeFailWords(q, { response: { status: 502, data: '' } }, P.failWords) === M.sizeFailWords(q, {}, P.failWords), 'one with no reply names its door type, and does not say that it was not saved: it may have been');
+ok(M.savedNote({ ...q, picked: 'schedule', chosen_by: 'Ann A, admin, Dec 24' }) === 'Saved: 3\'-2", by Ann A, admin, Dec 24.' && M.savedNote(M.withPicked([{ ...q, chosen_by: 'Ann A, admin, Dec 24' }], 0, 'plan:1x36')[0]) === 'Saved: 36".'
+  && !/You answered: \$\{sizeQ/.test(screen), 'the note over the buttons names who saved it, never "You answered" of somebody else');
+ok(/^Door type D-2: the drawings changed/.test(M.sizeFailWords(q, { response: { status: 409, data: { detail: 'This question changed since it was shown.' } } }, P.failWords))
+  && /not a question any more/.test(M.sizeFailWords(q, { response: { status: 409, data: { detail: 'that question is no longer open' } } }, P.failWords))
+  && /company admin/.test(M.sizeFailWords(q, { response: { status: 403 } }, P.failWords)), 'and so does every other refusal');
+const other = { ...q, group_id: 'g-other', tag: 'D-9' };
+const saved = { ...q, answer: 'yes', picked: 'schedule', chosen: 'Door type D-2: 3\'-2"', chosen_by: 'Ann A, admin, Dec 24' };
+const now = M.sameQuestion({ state: 'ready', questions: [other], answered_sizes: [saved], summary: {} }, q.group_id, P.dropReadByApp);
+ok(now && now.data.questions[now.index].group_id === q.group_id && now.data.questions[now.index].picked === 'schedule', 'the question comes back with the saved answer marked, not the next one');
+const open2 = M.sameQuestion({ state: 'ready', questions: [other, q], answered_sizes: [], summary: {} }, q.group_id, P.dropReadByApp);
+ok(open2.index === 1 && M.sameQuestion({ questions: [other], answered_sizes: [] }, q.group_id, P.dropReadByApp) === null, 'or as it now stands, or not at all when it is gone');
+ok(/setNoteFor\(words, d && !now \? '\*' : q\.group_id\)/.test(screen) && /note\.id === \(sizeQ \? q\.group_id : q\.id\)/.test(screen), 'its message is shown on that question only');
+
+// ── Help, the picture, and lines that agree ──
+const zoom = read('src/components/ZoomPicture.jsx');
+ok(!/scrollToEnd/.test(screen) && /\{phone \? topOf : null\}\s*\{isWaiting/.test(screen) && /<Bar share=\{share\} colors=\{colors\} \/>\}\s*\{topOf\}/.test(screen) && (screen.match(/onPress=\{toggleHelp\}/g) || []).length === 3, 'Help opens at the top of the page, on a phone and on a laptop');
+ok(/onRetry=\{\(\) => getPicture\(q\)\}/.test(screen) && /title="Try again" onPress=\{onRetry\}/.test(zoom), 'a picture that did not load can be asked for again');
+ok(P.firstZoom(382, 366) === 1.5 && 382 * P.firstZoom(382, 366) >= 1.5 * 366 && P.firstZoom(352, 336) === 1.5 && P.firstZoom(1100, 560) === 1 && P.firstZoom(382, 0) === 1, 'the first Bigger is at least half as big again');
+ok(/unsure && !sizeQ/.test(screen) && /changing \? null : <Bar/.test(screen) && M.CHANGING === 'Saved answer', 'one line about "Not sure", and never "No questions left" over a question');
+const { keepSheets } = loadEsm('src/utils/sheetText.js');
+ok(keepSheets('Door type D-4. The door schedule says 3\'-2" wide.') === 'Door type D\u20114. The door schedule says 3\'\u20112" wide.' && keepSheets('floor-to-floor, 2019-2020') === 'floor-to-floor, 2019-2020', 'a type name and a size never break at the line\'s end');
+const doubtful = { ...q, suggested: null, choices: q.choices.map((c) => ({ ...c, suggested: false })) };
+ok(M.sizeRows(doubtful)[0].every((c) => !/Suggested/.test(c.note)) && M.sizeRows(doubtful)[0][0].note === "the schedule's size", 'with a note that cannot be placed no size is called suggested');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

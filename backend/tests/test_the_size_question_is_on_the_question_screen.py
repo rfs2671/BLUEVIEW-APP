@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -101,7 +102,14 @@ def test_a_size_is_listed_pictured_answered_once_and_reaches_the_evidence():
         body = {"verdict": "schedule", "shown": q["shown"], "seen": q["seen"]}
         said = await c.post(f"{one}/answer", headers=admin, json=body)
         assert said.status_code == 200 and said.json()["answer"] == "yes" and said.json()["picked"] == "schedule", said.text[:300]
-        assert (await c.post(f"{one}/answer", headers=admin, json=body)).status_code == 409     # the screen loaded before it
+        # the reply was lost and the same person taps the same button again: it is that answer, stored once
+        again = await c.post(f"{one}/answer", headers=admin, json=body)
+        assert again.status_code == 200 and again.json()["seen"] == said.json()["seen"] and len(db[sq.COLLECTION].docs) == 1
+        # another answer from the screen loaded before it is told who saved which size, and nothing is written over it
+        late = await c.post(f"{one}/answer", headers=_as(db, "pm"), json=dict(body, verdict="not_sure"))
+        assert late.status_code == 409 and re.fullmatch(r"Door type D-2 was already saved as 3'-2\" by Ann A, admin, [A-Z][a-z]{2} \d{1,2}\. Your answer was not saved\. You can change it here\.",
+                                                        late.json()["detail"]), late.text
+        assert db[sq.COLLECTION].docs[0]["choice"] == "schedule"
         assert not _mine(await c.get(BASE, headers=admin))
         # a changed mind, on the version the answer returned
         other = dict(body, verdict="architect", seen=said.json()["seen"])

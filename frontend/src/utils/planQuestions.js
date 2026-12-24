@@ -243,6 +243,10 @@ export function nextZoom(zoom, dir) {
   return ZOOM_LEVELS[j];
 }
 
+/** The first level of the big view of a picture that stands `inPage` wide on the page and `viewWidth` wide at level 1: the
+ * smallest one that is at least half as big again. */
+export const firstZoom = (viewWidth, inPage) => ZOOM_LEVELS.find((z) => viewWidth * z >= 1.5 * (Number(inPage) || 0)) || ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+
 /** What to tell somebody while the app finds the places on the drawings. Honest: the server's own page count
  * and the time the pages already read took. Nothing is invented before one page is done. */
 export function preparingWords(progress) {

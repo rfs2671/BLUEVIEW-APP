@@ -1750,7 +1750,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!readable) errors.push('size question: the list of other places opened out of sight');
             if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-question-places-${VIEW_W}-${theme}.png`), fullPage: false });
           }
-          await page.getByText(sizeTexts[0], { exact: true }).last().click().catch(() => null);
+          // a size is shown with a hyphen that never breaks (sheetText)
+          await page.getByText(new RegExp(`^${sizeTexts[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\\u2011]')}$`)).last().click().catch(() => null);
           await page.waitForFunction((w) => (document.body.innerText || '').includes(`Saved: ${w}.`), sizeTexts[0], { timeout: 8000 }).catch(() => null);
           const done = await page.evaluate(() => document.body.innerText || '');
           if (!done.includes(`Saved: ${sizeTexts[0]}.`)) errors.push('size question: the saved size was not said');

@@ -669,41 +669,62 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
 GRILLES = "Grilles and louvers"
 
 
-def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
+def _set_label_of(h: Dict[str, Any], labels: Optional[Dict[Optional[str], str]]) -> Optional[str]:
+    """The drawing set a finding is about, as the lines name it; None where nobody says which sets there are (`labels`), or the
+    finding does not say its own."""
+    t = h.get("track")
+    return None if labels is None or not t else labels.get(t) or S._track_label(t, [])
+
+
+def _of_its_set(ln: Line, h: Dict[str, Any], labels: Optional[Dict[Optional[str], str]]) -> bool:
+    """A line of one drawing set never carries another set's facts."""
+    label = _set_label_of(h, labels)
+    return label is None or ln.set_label == label
+
+
+def _said_for(h: Dict[str, Any], labels: Optional[Dict[Optional[str], str]]) -> str:
+    """The finding's words; where there are several sets and it does not say which one it is from, that is said."""
+    unknown = labels is not None and len(set(labels.values())) > 1 and not h.get("track")
+    return str(h.get("detail")) + (". The drawing set this was read on is not known" if unknown else "")
+
+
+def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]], labels: Optional[Dict[Optional[str], str]] = None) -> None:
     """EVERY LINE OF A MARK SAYS ITS UNIT: the scheduled size, or that it is not read and where to look; a type that
-    is not understood; and a mark the schedule types as a grille or louver goes on its own line."""
-    said: Dict[tuple, List[str]] = {}
-    grilles: set = set()
-    pictured: Dict[str, List[str]] = {}
-    for h in records:
-        if (h.get("record_type") == "set_health"
-                and h.get("kind") in ("schedule_read_from_picture", "schedule_picture_lists_more")):
-            pictured.setdefault(str(h.get("family")), []).append(str(h.get("detail")))
-    for h in records:
-        if h.get("record_type") == "set_health" and h.get("kind") in (
+    is not understood; and a mark the schedule types as a grille or louver goes on its own line. `labels`: {track: how
+    the lines name its set}, so each line has its own set's notes."""
+    health = [h for h in records if h.get("record_type") == "set_health"]
+    said: Dict[tuple, List[Dict[str, Any]]] = {}
+    grilles: Dict[tuple, List[Dict[str, Any]]] = {}
+    pictured: Dict[str, List[Dict[str, Any]]] = {}
+    for h in health:
+        if h.get("kind") in ("schedule_read_from_picture", "schedule_picture_lists_more"):
+            pictured.setdefault(str(h.get("family")), []).append(h)
+    for h in health:
+        if h.get("kind") in (
                 "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type", "schedule_plan_width_disagrees",
                 "schedule_picture_reads", "schedule_two_rows"):
             key = (str(h.get("family")), S._type_name(str(h.get("subject"))))
             if h["kind"] == "schedule_unit_type" and str(h.get("detail")).startswith("grille"):
-                grilles.add(key)
+                grilles.setdefault(key, []).append(h)
             else:
-                said.setdefault(key, []).append(str(h.get("detail")))
-    twice = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_two_widths"]
+                said.setdefault(key, []).append(h)
+    twice = [h for h in health if h.get("kind") == "schedule_two_widths"]
     for h in twice:
-        said.setdefault((str(h.get("family")), S._type_name(str(h.get("subject")))), []).append(str(h.get("detail")))
+        said.setdefault((str(h.get("family")), S._type_name(str(h.get("subject")))), []).append(h)
     for lines in (ctx.out, ctx.refused):
         for i, ln in enumerate(lines):
-            picture = pictured.get(ln.item) or []
+            def mine(got: Sequence[Dict[str, Any]]) -> List[str]:
+                return [_said_for(h, labels) for h in got if _of_its_set(ln, h, labels)]
+            key = (ln.item, ln.tag)
+            picture, own = mine(pictured.get(ln.item) or []), mine(said.get(key) or [])
             check = ln.check
             if picture:             # the picture's QTY is shown below: "there is none" would be untrue
                 check = "; ".join(x for x in check.split("; ") if x != "no schedule QTY")
             if ln.item == "Door tags by width":       # a tag of the SIZE row's width may be that type's door
-                picture = picture + [str(h.get("detail")) for h in twice
-                                     if ln.tag.startswith(f'{float(h.get("width_in") or 0):g}" doors')]
-            notes = ([check] if check else []) + said.get((ln.item, ln.tag), []) + picture
-            if (ln.item, ln.tag) in said or picture:
-                ln = ln._replace(check="; ".join(notes))
-            if (ln.item, ln.tag) in grilles:
+                picture = picture + mine([h for h in twice if ln.tag.startswith(f'{float(h.get("width_in") or 0):g}" doors')])
+            if own or picture:
+                ln = ln._replace(check="; ".join(([check] if check else []) + own + picture))
+            if mine(grilles.get(key) or []):
                 ln = ln._replace(item=GRILLES)
             lines[i] = ln
 
@@ -1249,6 +1270,9 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         one = "; ".join(labels.values()) or S._FILED_LABEL
         _book_lines(ctx, gb.totals, set_label=one, sets=len(labels), trade_of=_trade)
     ob = S.opening_books(records)
+    for h in records:                               # a set of which nothing was counted has its own name too
+        if h.get("record_type") == "set_health" and h.get("track") and h["track"] not in ob.labels:
+            ob.labels[h["track"]] = S._track_label(h["track"], records)
     for t, book in ob.tracks.items():
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
@@ -1257,8 +1281,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _unscheduled_tag_lines(ctx, records, ob)
     _plan_tag_lines(ctx, records, ob)
     _unread_page_lines(ctx, records, ob)
-    _size_notes(ctx, records)
-    _psizeq.order_lines(ctx, records)
+    _size_notes(ctx, records, ob.labels)
+    _psizeq.order_lines(ctx, records, ob.labels)
     _ambiguous_lines(ctx, records, ob)
     _table_not_read_lines(ctx, records)
     _unread_schedule_lines(ctx, records)
