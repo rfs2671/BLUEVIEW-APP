@@ -2153,7 +2153,7 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
                 from shapely.geometry import Point
                 if u_["poly"].distance(Point(float(ld[2]), float(ld[3]))) <= LEADER_END_PT:
                     un["why"] = f"the wall it reaches is {why_}"
-    # A CONCRETE BOX BETWEEN TWO WALLS OF ITS THICKNESS, IN THEIR LINE, is a pier of that wall or a column: which, nobody has
+    # A CONCRETE BOX IN LINE WITH A WALL OF ITS THICKNESS, WITH A WALL ON ITS OTHER SIDE TOO, is a pier of that wall or a column: which, nobody has
     # drawn, so its feet are in no figure and are named (2026-12-24; the layered reader says the same)
     lines_ = [(c_["ang"], p_["u0"], p_["u1"], p_["n0"], p_["n1"]) for c_ in cl["concrete"] for p_ in c_["pieces"]]
     boxes_ = []
@@ -2163,11 +2163,18 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
             got_ = _in_line(g_, b_, ppi)
             if got_ and (got_[1] >= b_[2] - 0.5 or got_[2] <= b_[1] + 0.5):
                 sides.add(got_[1] >= b_[2] - 0.5)
-                along_ = got_[2] - got_[1]
+                along_, box_ = got_[2] - got_[1], got_
+        if len(sides) == 1:
+            # ... or a wall of its own thickness on one side of it and the wall it ends against on the other
+            u_ = (box_[2], box_[2] + LAYER_GAP_PT) if True in sides else (box_[1] - LAYER_GAP_PT, box_[1])
+            end_ = _P(_unproj(box_[0], u_[0], u_[1], box_[3] + 0.5, box_[4] - 0.5))
+            if any(_P(_unproj(c_["ang"], p_["u0"], p_["u1"], p_["n0"], p_["n1"])).intersects(end_)
+                   for c_ in cl["concrete"] for p_ in c_["pieces"]):
+                sides = {True, False}
         if len(sides) == 2:
             boxes_.append((g_, along_ / ppi / 12.0))
     if boxes_:
-        not_measured.append({"what": "box in line with a wall", "why": "a concrete box as thick as the wall on both sides of it, too "
+        not_measured.append({"what": "box in line with a wall", "why": "a concrete box as thick as the wall it is in line with, between that wall and the next, too "
                              "short to be a wall run: a pier of that wall or a column, not in any figure",
                              "lf": round(sum(f_ for _g, f_ in boxes_), 2), "n": len(boxes_),
                              "places": [[round(float(v), 1) for v in g_.bounds] for g_, _f in boxes_], "viewport": viewport})

@@ -38,6 +38,14 @@ class ASmallConcretePieceIsKept(unittest.TestCase):
             got = concrete_feet(res) + named(res, "box in line with a wall")
             self.assertAlmostEqual(got, (280 + (x1 - 760) + (1200 - x1 - 60)) / 18, delta=0.15, msg=inches)
 
+    def test_a_pier_between_an_opening_and_a_corner_is_named_and_a_column_that_stands_alone_is_not(self):
+        for inches in (8, 12, 18):
+            x1 = 760 + inches * 1.5
+            res = read(INSIDE, [[R(420, 150, 700, 165)], [R(760, 150, x1, 165)], [R(x1, 80, x1 + 15, 330)]])
+            self.assertAlmostEqual(named(res, "box in line with a wall"), inches / 12, delta=0.05, msg=inches)
+        res = read(INSIDE, [[R(420, 150, 700, 165)], [R(760, 150, 778, 165)], [R(500, 700, 700, 715)]])
+        self.assertEqual(named(res, "box in line with a wall"), 0)
+
     def test_a_framed_pier_narrower_than_its_wall_is_thick_is_read_along_its_wall(self):
         for inches in (4, 5, 8):
             x1 = 560 + inches * 1.5
