@@ -89621,6 +89621,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
                         {"project_id": pid, "floors": sorted(body.floor_revs), "answer": dh.PICK if picked else dh.NOT_SURE,
                          "against_structural_slab_in": row.get("against_structural_slab_in"), "split": body.choice == dh.SPLIT,
+                         "tapped": None if picked else dh.SPLIT if body.choice == dh.SPLIT else row.get("tapped"),
                          "picked_slab_in": row.get("picked_slab_in") if picked else None, "evidence": body.evidence})
     at = next((q for q in floors if picked and dh.floor_key(q) == row.get("key")), None)
     return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows},

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import random
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -117,7 +118,7 @@ def test_two_noes_to_the_same_figure_are_one_question_and_to_none_another():
         j.a[a["_id"]] = a
     assert sorted(groups(j)) == [["2", "3"], ["4"]]
     s = next(x for x in j.screen() if len(x["floor_keys"]) == 2)
-    assert s["rejected"] == '8"' and 'You said 8" was not right.' in s["where"]
+    assert s["rejected"] == '8"' and s["where"].endswith(' 8" was not confirmed.')
 
 
 def revise(j, recs, ivs):
@@ -715,6 +716,228 @@ def test_property_no_look_is_asked_twice_whatever_was_said_before():
                 s = Screen(j, R.choice(j.plan()["asks"]))
                 s.tap(j, R.choice(["unsure", "not_sure", "not_sure", "slab:8", "slab:12"] + (["split"] if s.shown["split"] and R.random() < .2 else [])), n=60 + step)
     assert pairs > 2000 and words > 50, (pairs, words)
+
+
+# ── what a person tapped is what is told ───────────────────────────────────
+
+def seen_only(sheet, a, inches):
+    """a framing plan whose slab note was not read, with another figure printed near it: 'It could be 12"' and no No button"""
+    return [unread(sheet, a), rec(sheet, plan(a), f'{inches}" AT CORE ONLY', sheet, bbox=[100, 116, 250, 128])]
+
+
+def not_sure_as_the_app_sends_it(s):
+    """'Not sure' beside a No button sends 'unsure', else 'not_sure' (or 'unsure' once a thickness was saved)"""
+    return dh.UNSURE if s.shown["one_figure"] or s.shown["answer"] == "yes" else dh.NOT_SURE
+
+
+def test_a_not_sure_where_there_is_no_no_button_turns_nothing_down():
+    ivs = [iv(2, 3)]
+    j = job(seen_only("S-203", 3, 12), ivs)
+    s = Screen(j, j.plan()["asks"][0])
+    assert [o["label"] for o in s.shown["options"]] == ['It could be 12" (seen near the note)'] and "no" not in s.shown["buttons"]
+    s.tap(j, not_sure_as_the_app_sends_it(s), who="Cy")
+    e, = rows(j).values()
+    assert e["rejected_slab_in"] is None and e["tapped"] == "not_sure" and e["no_button"] is False
+    again, = j.screen()
+    assert again["rejected"] is None and "was not right" not in again["where"] and again["changed"] == "Cy was not sure on Dec 21."
+    revise(j, [read("S-203", 8, 3)], ivs)
+    assert j.screen()[0]["changed"] == "Cy was not sure on Dec 21. The drawings changed since."
+    assert j.applied() == [None]
+
+
+def test_a_no_after_a_thickness_is_told_as_a_no():
+    """opened again from the list of answers: the No is told with the name and the figure, also after floors were taken apart"""
+    j = job([read("S-203", 8, 3)], [iv(2, 3)])
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann")
+    s = Screen(j, j.plan()["answered"][0][0])
+    assert "no" in s.shown["buttons"]
+    s.tap(j, dh.NOT_SURE, who="Bo", n=61)
+    e, = rows(j).values()
+    assert e["tapped"] == "no" and e["no_button"] is True and e["rejected_slab_in"] == 8.0
+    assert dh.answer_words(e) == 'Bo said 8" was not right for 2nd floor.'
+    assert j.screen()[0]["changed"] == 'Ann said 8" on Dec 21. Bo said 8" was not right.'
+    ask = Screen(j, j.plan()["asks"][0])
+    ask.tap(j, not_sure_as_the_app_sends_it(ask), who="Cy", n=62)
+    assert j.screen()[0]["changed"] == 'Ann said 8" on Dec 21. Bo said 8" was not right. Cy was not sure.'
+    assert rows(j)["2"]["tapped"] == "not_sure" and dh.answer_words(rows(j)["2"]) == "Cy answered Not sure for 2nd floor."
+    assert j.applied() == [None]
+
+
+@pytest.mark.parametrize("opened_before_the_echo", [False, True])
+def test_back_on_a_screen_with_a_no_button_and_a_no_is_a_no(opened_before_the_echo):
+    """another thickness was typed first: the floor's question, opened now, has two choices and no No button; this screen has it"""
+    j = job([read("S-203", 8, 3)], [iv(2, 3)])
+    s = Screen(j, j.plan()["asks"][0])
+    if opened_before_the_echo:                                     # a screen opened before the app echoed its No button
+        s.shown["evidence"] = s.shown["evidence"].split(":")[0]
+    else:
+        s.tap(j, "o1", who="Ann")
+        s = Screen(j, j.plan()["answered"][0][0])                  # opened from the list of answers: the floor's own question
+    s.tap(j, "slab:9", who="Cy", n=61)
+    s.tap(j, dh.NOT_SURE, who="Cy", n=62)
+    assert 'Cy said 9" on Dec 21. Cy said 8" was not right.' in j.screen()[0]["changed"] and rows(j)["2"]["tapped"] == "no"
+    s.tap(j, dh.UNSURE, who="Cy", n=63)
+    assert j.screen()[0]["changed"].endswith("Cy was not sure.") and rows(j)["2"]["tapped"] == "not_sure"
+
+
+def test_a_no_is_still_told_after_these_floors_are_different():
+    j = job([read("S-203", 8, 3, 4)], I2)
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, "o1", who="Ann")
+    s.tap(j, dh.NOT_SURE, who="Ann", n=61)                          # Back, on the same screen, and No
+    ask = Screen(j, j.plan()["asks"][0])
+    assert len(ask.shown["floor_keys"]) == 2 and ask.shown["changed"] == 'Ann said 8" on Dec 21. Ann said 8" was not right.'
+    ask.tap(j, "split", who="Cy", n=62)
+    assert groups(j) == [["2"], ["3"]] and {e["tapped"] for e in rows(j).values()} == {"split"}
+    for x in j.screen():
+        assert x["changed"].startswith('Ann said 8" on Dec 21. Ann said 8" was not right. Cy tapped "These floors are different".'), x["changed"]
+        assert "was not sure" not in x["changed"]
+
+
+def test_floors_taken_apart_are_told_as_taken_apart():
+    j = job(TYPICAL, I3)
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, "slab:8", who="Ann")
+    s.tap(j, "split", who="Ann", n=61)
+    assert {x["changed"] for x in j.screen()} == {'Ann said 8" on Dec 21. Ann tapped "These floors are different".'}
+    assert dh.answer_words(rows(j)["4"]) == 'Ann tapped "These floors are different" for 4th floor.'
+    # a row an earlier version stored for the same tap says so by its revisions
+    for e in j.a[DOC]["floors"]:
+        e.pop("tapped")
+    assert {x["changed"] for x in j.screen()} == {'Ann said 8" on Dec 21. Ann tapped "These floors are different".'}
+
+
+def test_a_no_to_a_figure_the_drawings_no_longer_print_is_told_beside_a_not_sure():
+    ivs = [iv(2, 3)]
+    j = job([read("S-203", 10, 3)], ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE, who="Ann")
+    revise(j, [unread("S-203", 3), arch("8.5"), dict(arch("9"), page_id="a2", sheet_number="A-602")], ivs)
+    s = Screen(j, j.plan()["asks"][0])
+    assert s.shown["changed"] == 'Ann said 10" was not right. The drawings changed since.'
+    s.tap(j, not_sure_as_the_app_sends_it(s), who="Cy", n=61)
+    assert j.screen()[0]["changed"] == 'Ann said 10" was not right. Cy was not sure.' and j.screen()[0]["answer"] == "not_sure"
+
+
+def forget_what_was_tapped(j):
+    for e in j.a[DOC]["floors"]:
+        for k in ("tapped", "no_button", "rejected_with_no", "rejected_by_name"):
+            e.pop(k, None)
+
+
+def test_an_old_row_that_cannot_tell_a_no_from_a_not_sure_gets_words_true_for_both():
+    ivs = [iv(2, 3)]
+    j = job([read("S-203", 8, 3)], ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE, who="Ann")
+    forget_what_was_tapped(j)
+    s, = j.screen()
+    assert s["rejected"] == '8"' and s["where"] == 'S-203 prints 8". 8" was not confirmed.' and s["changed"] == ""
+    assert "not confirmed, so it is not used" in s["why"] and "you said" not in s["why"]
+    assert dh.answer_words(rows(j)["2"]) == 'Ann did not confirm 8" for 2nd floor.'
+    ask = Screen(j, j.plan()["asks"][0])                            # a Not sure on it now does not make it a No
+    ask.tap(j, not_sure_as_the_app_sends_it(ask), who="Cy", n=61)
+    s, = j.screen()
+    assert s["where"].endswith('8" was not confirmed.') and s["changed"] == "Cy was not sure on Dec 21."
+    revise(j, [unread("S-203", 3), arch("9")], ivs)
+    assert j.screen()[0]["changed"] == 'Ann did not confirm 8". Cy was not sure. The drawings changed since.'
+    # beside an earlier thickness
+    j = job([read("S-203", 8, 3)], ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann")
+    Screen(j, j.plan()["answered"][0][0]).tap(j, dh.NOT_SURE, who="Bo", n=61)
+    forget_what_was_tapped(j)
+    assert j.screen()[0]["changed"] == 'Ann said 8" on Dec 21. Bo did not confirm 8".'
+
+
+def test_a_no_and_an_old_row_that_cannot_tell_are_one_question_with_each_floors_own_words():
+    j = job([read("S-203", 8, 3), read("S-204", 8, 4)], I2)
+    one = Screen(j, j.plan()["asks"][0])
+    one.tap(j, dh.NOT_SURE, who="Ann")
+    e = rows(j)["3"]
+    for k in ("tapped", "no_button", "rejected_with_no", "rejected_by_name"):
+        e.pop(k)
+    s, = j.screen()
+    assert len(s["floor_keys"]) == 2 and s["where"].endswith('8" was not confirmed.')
+    assert s["changed"] == 'For the 2nd floor: Ann said 8" was not right.'
+
+
+@pytest.mark.parametrize("second", [115.97, None])
+def test_two_earlier_answers_that_give_no_thickness_are_one_question(second):
+    """their stored heights differ and the screen says of both that the answer could not be read: the same look, asked once"""
+    j = one_by_one(job(TYPICAL, I3[:2]), [8, 8])
+    j.a["old-0"].update(picked_inches=116.03)
+    j.a["old-1"].update(**({"picked_inches": second} if second else {"floor_to_floor_in": None, "picked_inches": 111.0}))
+    s, = j.screen()
+    assert len(s["floor_keys"]) == 2 and s["changed"] == "Ann answered before. The earlier answer could not be read."
+    assert not any(o["keep"] for o in s["options"]) and j.applied() == [None] * 2
+    Screen(j, j.plan()["asks"][0]).tap(j, "slab:9")
+    assert [a["height_in"] for a in j.applied()] == [115.0] * 2
+    # beside a thickness that can be read, or none at all, the floors stay apart
+    j = one_by_one(job(TYPICAL, I3), [8, 8, None])
+    j.a["old-0"].update(picked_inches=116.03)
+    assert groups(j) == [["4"], ["5"], ["6"]]
+
+
+def test_property_what_a_person_tapped_is_what_is_told():
+    """Every tap is made as the screen makes it and kept in a log. Whatever any screen says of a No, a Not sure or floors taken
+    apart is in the log of every floor it is said for, and the newest of them is told until a thickness replaces it."""
+    told = {"no": 0, "not_sure": 0, "split": 0}
+
+    def drawn(R):
+        out = [arch("8.5")] if R.random() < .4 else []
+        for a, b in R.choice((((3, 4), (5, None)), ((3, 5),), ((3, None), (4, 5)))):
+            t = R.random()
+            out += (seen_only(f"S-2{a:02d}", a, 12) if t < .3 and not b else [unread(f"S-2{a:02d}", a, b)] if t < .45
+                    else [read(f"S-2{a:02d}", R.choice((8, 10)), a, b)])
+        return out
+    ivs = [iv(2, 3), iv(3, 4), iv(4, 5)]
+    for seed in range(250):
+        R = random.Random(seed)
+        j, log = job(drawn(R), ivs), {}
+        for step in range(9):
+            if R.random() < .2:
+                job(drawn(R), ivs, j)
+            for s in j.screen():
+                for k in s["floor_keys"]:
+                    acts, n = log.get(k, []), k.split("#")[0].split()[-1]
+                    floor = {"2": "2nd", "3": "3rd", "4": "4th"}[n]
+                    parts = re.split(r"(For [^:]+: )", s["changed"])
+                    mine = parts[0] + " ".join(w for h, w in zip(parts[1::2], parts[2::2]) if floor in h or n in re.findall(r"\d+", h)
+                                               or (" to " in h and int(re.findall(r"\d+", h)[0]) <= int(n) <= int(re.findall(r"\d+", h)[1])))
+                    for who, fig in re.findall(r'(\w+) said ([\d.]+)" was not right', mine):
+                        assert (who, "no", float(fig)) in acts, (seed, step, k, mine, acts)
+                        told["no"] += 1
+                    for who in re.findall(r"(\w+) was not sure", mine):
+                        assert (who, "not_sure", None) in acts, (seed, step, k, mine, acts)
+                        told["not_sure"] += 1
+                    for who in re.findall(r'(\w+) tapped "These floors are different"', mine):
+                        assert (who, "split", None) in acts, (seed, step, k, mine, acts)
+                        told["split"] += 1
+                    if s["rejected"]:
+                        assert any(a[1] == "no" and f'{a[2]:g}"' == s["rejected"] for a in acts), (seed, step, k, s["where"], acts)
+                    last = acts[-1] if acts else None
+                    if last and last[1] == "no":
+                        assert f'{last[0]} said {last[2]:g}" was not right' in mine or s["rejected"] == f'{last[2]:g}"', (seed, step, k, mine, acts)
+                    if last and last[1] == "not_sure":
+                        assert f"{last[0]} was not sure" in mine, (seed, step, k, mine, acts)
+            open_ = j.plan()["asks"] + [q for q, _r in j.plan()["answered"]]
+            s, who = Screen(j, R.choice(open_)), R.choice(("Ann", "Bo", "Cy"))
+            for again in range(R.choice((1, 1, 2))):                 # 2: Back, on the same screen
+                acts = ["pick", "other", "not_sure", "not_sure"] + (["no", "no"] if "no" in s.shown["buttons"] else []) + (["split"] if s.shown["split"] else [])
+                act = R.choice(acts)
+                if act == "pick" and not s.shown["options"]:
+                    act = "other"
+                choice = {"pick": lambda: R.choice(s.shown["options"])["id"], "other": lambda: "slab:9", "no": lambda: dh.NOT_SURE,
+                          "split": lambda: "split", "not_sure": lambda: not_sure_as_the_app_sends_it(s)}[act]()
+                try:
+                    s.tap(j, choice, who=who, n=60 + 2 * step + again)
+                except dh.Refused:
+                    break                                            # taken apart in between
+                fig = float(next(o["label"] for o in s.shown["options"] if o["proposed"]).split("Yes, ")[1].split('"')[0]) if act == "no" else None
+                for k in s.shown["floor_keys"]:
+                    log.setdefault(k, []).append((who, "pick" if act in ("pick", "other") else act, fig))
+                s.shown["answer"] = "yes" if act in ("pick", "other") else "not_sure"
+                if act in ("no", "split"):
+                    break                                            # the app reads the list again
+    assert all(n > 100 for n in told.values()), told
 
 
 # ── through the app ────────────────────────────────────────────────────────
