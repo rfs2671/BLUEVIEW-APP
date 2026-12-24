@@ -1694,12 +1694,13 @@ def read_concrete(page) -> Dict[str, Any]:
         pieces = pieces[~_in_members(pieces[:, :2], [a["square"] for a in squares])]
     unread = unread_concrete(pieces, mem.get("ppi"), els)
     fills = plan_fill_styles.fill_areas(page, mem.get("ppi"), els, unread + squares, ink["segs"], _min_area_rect, edge)
-    # everything else that is drawn where a pipe could go: filled or outlined, whatever its style (lib.plan_unread). The whole
-    # sheet: no pipe goes through a title block, and a line taken for its edge by mistake must not hide a piece of the plan
+    # what else is surely drawn as something solid, in a style no reader knows (lib.plan_unread). The whole sheet: no pipe goes
+    # through a title block, and a line taken for its edge by mistake must not hide a piece of the plan
     named = [e["polygon"] for e in els if e.get("polygon")]
     seen: List[Any] = []
     left = plan_unread.areas(page, mem.get("ppi"), named + [a["square"] for a in squares] + [f["poly"] for f in fills]
-                             + [[[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]] for u in unread for c in u["cells"]], None, seen)
+                             + [[[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]] for u in unread for c in u["cells"]],
+                             [e["polygon"] for e in els if e.get("polygon") and e.get("element") != "slab_opening"] + [f["poly"] for f in fills], seen)
     if left is not None:
         fills = plan_fill_styles.drawn(fills, seen)
     return {"elements": els, "unassigned_tags": [], "fill_areas": fills, "ink_areas": left, "ink_named": named,

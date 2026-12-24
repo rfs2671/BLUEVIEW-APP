@@ -146,7 +146,8 @@ function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
     .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
-      ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}) }));
+      ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}),
+      ...(typeof r.style_note === 'string' && r.style_note ? { styleNote: r.style_note } : {}) }));
 }
 
 // ── reading a server answer ──────────────────────────────────────────────────
@@ -599,6 +600,11 @@ export function coverageFor(clash, set) {
 /** What could not be checked for ONE set: that set's own entries plus those that name no set (the standing limits). */
 export function limitsFor(clash, set) {
   return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
+}
+
+/** Which kinds of drawing the app looks for, sheet by sheet: "none found" never stands without it. */
+export function styleNotesFor(clash, set) {
+  return limitsFor(clash, set).filter((r) => r.styleNote);
 }
 
 /** The headline and the sensitivity line of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
@@ -1176,14 +1182,17 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
   // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
-  const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : ''].filter(Boolean).join(', ');
+  const styles = styleNotesFor(clash, set);
+  const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : '',
+    styles.some((r) => r.styleNote === 'not looked') ? 'some shapes not looked at' : ''].filter(Boolean).join(', ');
   const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
   // a place where a pipe goes into something the app could not name is counted beside the list, never left to "None found"
   const spots = openPlaces(clash, set);
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
     const open = unread || toSee;
-    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
+    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee].filter(Boolean).join(', ')),
+      note: [note, styles.length ? 'Shapes in a drawing style the app does not know are not listed' : ''].filter(Boolean).join('. '), canOpen: true, count: 0 };
   }
   if (mine.every((i) => i.title)) {
     // CONCRETE: two counts, the ones for an engineer and the ones to measure on site

@@ -15,12 +15,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 pytest.importorskip("pypdfium2")
 from lib import plan_clash as C, plan_page, plan_structural_concrete as SC  # noqa: E402
-from tests.test_clash_concrete_rules import A3, PAGES, REG, SCALES, stack, struct  # noqa: E402
+from tests.test_clash_concrete_rules import A3, A5, PAGES, REG, SCALES, stack, struct  # noqa: E402
 
 W, H = 1000, 700
 S3 = {"page_id": "s3", "sheet_number": "S-202.00"}
 PAIR_REG = dict(REG, dx=0.0, dy=0.0)
-ONE = "A pipe goes through a shaded area on S-202 that the app cannot name. Check what it is."
+ONE = "A pipe goes through what looks like a filled shape on S-202. The app does not know this drawing style: look at it on the structural plan, S-202."
 
 
 def sheet(tmp_path, body: str):
@@ -54,7 +54,8 @@ def check(tmp_path, body, plumbing):
     assert abs(got["evidence"]["ppi"] - 1.125) < 0.01
     left = SC.ink_left(got, got["elements"]) if hasattr(SC, "ink_left") else []
     pair = {"s": "S-202.00", "a": "A-103", "level": "FLOOR_3", "s_sheet": dict(S3), "a_sheet": dict(A3), "registration": PAIR_REG,
-            "reader": "concrete", "elements": 1, "marks_checked": True, "ppi": 1.125, "unread_areas": got["unread_areas"] + got["fill_areas"] + left}
+            "reader": "concrete", "elements": 1, "marks_checked": True, "ppi": 1.125, "unread_areas": got["unread_areas"] + got["fill_areas"] + left,
+            "ink_looked": got["ink_areas"] is not None}
     # (one column far from everything: the floor has a structure to compare with)
     rows = [dict(struct("column", [[900, 600], [920, 600], [920, 620], [900, 620]]), s_sheet=dict(S3))]
     skips = C.skipped_shapes({"t": {"rows": rows, "summary": {"pairs": [pair]}}})
@@ -85,10 +86,10 @@ def test_three_pipes_in_one_shaded_area_are_one_item_in_plain_words_with_its_pic
     assert c["box"][0] < 300 < 327 < c["box"][2]
 
 
-def test_an_empty_outline_is_called_an_outlined_area(tmp_path):
-    _got, res = check(tmp_path, "0.5 w 0.4 G 300 300 27 27 re S\n", [stack(313, 313, 2.0)])
+def test_an_empty_outline_on_something_solid_is_called_an_outline(tmp_path):
+    _got, res = check(tmp_path, grey(327, 300) + "0.5 w 0.4 G 300 300 27 27 re S\n", [stack(313, 313, 2.0)])
     items, _rows = shown(res)
-    assert [i["why"].split(" Crosses")[0] for i in items] == [ONE.replace("a shaded", "an outlined")]
+    assert [i["why"].split(" Crosses")[0] for i in items] == [ONE.replace("a filled shape", "an empty outline")]
 
 
 def test_one_picture_holds_every_mark_of_a_large_area(tmp_path):
@@ -111,33 +112,40 @@ def test_the_floor_line_says_so_when_such_a_place_exists(tmp_path):
     assert any("2 places to check on site: a pipe or sleeve goes through an area the app cannot name" in g for g in f["gaps"])
 
 
-def test_a_ninth_place_and_more_share_one_line_and_one_picture_and_none_is_dropped(tmp_path):
+@pytest.mark.parametrize("n", [1, 3, 4, 11])
+def test_at_most_three_places_are_listed_for_a_sheet_and_the_rest_are_one_line_with_the_true_count(tmp_path, n):
     body, pipes = "", []
-    for i in range(11):
+    for i in range(n):
         x, y = 80 + 75 * i, 150 + 40 * (i % 3)
         body += grey(x, y)
-        n = 3 if i >= 3 else 1                                     # the first three have one pipe each
-        pipes += [stack(x + 6 + 7 * k, y + 13, 1.5, tag=f"SS-{i}-{k}") for k in range(n)]
+        pipes += [stack(x + 6 + 7 * k, y + 13, 1.5, tag=f"SS-{i}-{k}") for k in range(3 if i >= n - 3 else 1)]
     _got, res = check(tmp_path, body, pipes)
-    items, _rows = shown(res)
-    assert len(items) == 9
+    items, rows = shown(res)
     one, more = [i for i in items if not i.get("places")], [i for i in items if i.get("places")]
-    assert len(one) == 8 and all(len(i["crop"]["marks"]) == 3 for i in one)
-    (more,) = more
-    assert more["places"] == 3 and "3 more areas on S-202 that the app cannot name" in more["why"]
-    assert len({i["id"] for i in items}) == 9
-    b = more["crop"]["box"]
-    assert len(more["crop"]["marks"]) == 3 and len(more["crop"]["tint"]) == 3
-    for x, y, _r in more["crop"]["marks"]:
-        assert b[0] < x < b[2] and b[1] < y < b[3]
-    assert any("11 places to check on site" in g for g in floor3(res)["gaps"])
+    assert len(one) == min(n, 3) and all(len(i["crop"]["marks"]) == 3 for i in one)      # those with the most pipes
+    assert C.route_payload(rows)["summary"]["headline"] == f"Nothing found yet, {n} place{'s' if n > 1 else ''} to check on site"
+    assert any(f"{n} place{'s' if n > 1 else ''} to check on site" in g for g in floor3(res)["gaps"])
+    assert len(more) == (n > 3) and len({i["id"] for i in items}) == len(items)
+    for m in more:
+        assert m["places"] == n - 3 and "does not know" in m["why"] and f"through {n} shapes on S-202" in m["why"] and f"{n - 3} more" in m["why"]
+        b = m["crop"]["box"]
+        assert len(m["crop"]["marks"]) == n - 3 and len(m["crop"]["tint"]) == n - 3
+        assert all(b[0] < x < b[2] and b[1] < y < b[3] for x, y, _r in m["crop"]["marks"])
 
 
-def test_eight_places_are_all_listed_and_there_is_no_line_of_more(tmp_path):
-    body = "".join(grey(80 + 75 * i, 150) for i in range(8))
-    _got, res = check(tmp_path, body, [stack(93 + 75 * i, 163, 2.0, tag=f"SS-{i}") for i in range(8)])
-    items, _rows = shown(res)
-    assert len(items) == 8 and not any(i.get("places") for i in items)
+def test_a_shape_under_two_plans_of_the_architect_is_one_place(tmp_path):
+    left = SC.read_concrete(sheet(tmp_path, grey(300, 300)))["ink_areas"]
+    pairs = [{"s": "S-202.00", "a": a["sheet_number"], "levels": lv, "level": lv[0], "s_sheet": dict(S3), "a_sheet": dict(a), "registration": PAIR_REG,
+              "reader": "concrete", "elements": 1, "marks_checked": True, "ppi": 1.125, "unread_areas": left, "ink_looked": True}
+             for a, lv in ((A3, ["FLOOR_3"]), (A5, ["FLOOR_5", "FLOOR_6", "FLOOR_7"]))]
+    rows = [dict(struct("column", [[900, 600], [920, 600], [920, 620], [900, 620]]), s_sheet=dict(S3))]
+    skips = C.skipped_shapes({"t": {"rows": rows, "summary": {"pairs": pairs}}})
+    pipes = [stack(313, 313, 2.0), stack(313, 313, 2.0, a=A5, p=("p5", "P-105"))]
+    alone = [shown(C.check_gated(rows, [p], PAGES, scales=SCALES, skips=skips))[0] for p in pipes]
+    assert [len(v) for v in alone] == [1, 1]
+    (it,), served = shown(C.check_gated(rows, pipes, PAGES, scales=SCALES, skips=skips))
+    assert "3" in it["what"] and "7" in it["what"]                 # every floor it is on
+    assert C.route_payload(served)["summary"]["headline"].endswith("1 place to check on site")
 
 
 def test_a_solid_black_letter_or_pointer_is_no_filled_area_and_a_solid_black_column_is(tmp_path):

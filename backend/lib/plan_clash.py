@@ -2059,7 +2059,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     sm = summ.get("summary") or {}
     out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") or n.get("ink_place") else
               {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
-               "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
+               "track": n.get("track"), "level": n.get("level"), **({"style_note": n["style_note"]} if n.get("style_note") else {})} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
             "summary": {"flags": sum(1 for i in items if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
                         "within_tolerance": sum(1 for i in items if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
@@ -2181,6 +2181,9 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         if str(n.get("what") or "").startswith(("Underground plumbing", UNDERGROUND)):
             ws.append(["Not compared", n.get("line") or f"{n['what']}: {n.get('why')}"])
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        elif n.get("style_note"):
+            ws.append(["Not listed", f"{n['what']}. {n['why']} ({SET_NAME[which_set(n.get('track'))]})"])
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     if payload.get("never_checked"):
         ws.append(["Every floor", payload["never_checked"]])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
@@ -2289,7 +2292,7 @@ def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
                         "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
                         "areas": p.get("unread_areas") or [], "elements": p.get("elements"), "unreadable": p.get("unreadable"),
                         "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or [],
-                        "marks_checked": p.get("marks_checked"), "ppi": p.get("ppi"), "viewport": p.get("viewport"),
+                        "ink_looked": p.get("ink_looked"), "marks_checked": p.get("marks_checked"), "ppi": p.get("ppi"), "viewport": p.get("viewport"),
                         "members": p.get("members")})
     return out
 
