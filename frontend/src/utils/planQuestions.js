@@ -25,21 +25,6 @@ export function progressShare(questions) {
   return qs.filter((q) => q.answer === 'yes' || q.answer === 'no').length / qs.length;
 }
 
-/** Index of the next question still to answer, starting at `from`, going round once; -1 when none is left. */
-export function nextToAnswer(questions, from = 0) {
-  const qs = Array.isArray(questions) ? questions : [];
-  const open = (q) => q.answer !== 'yes' && q.answer !== 'no';
-  for (let k = 0; k < qs.length; k += 1) {
-    const i = (from + k) % qs.length;
-    if (open(qs[i]) && qs[i].answer !== 'not_sure') return i;
-  }
-  for (let k = 0; k < qs.length; k += 1) {
-    const i = (from + k) % qs.length;
-    if (open(qs[i])) return i;
-  }
-  return -1;
-}
-
 /** How many of the batch were left "not sure" - they stay as they were, and the person is told. */
 export function unsureCount(questions) {
   return (Array.isArray(questions) ? questions : []).filter((q) => q.answer === 'not_sure').length;
@@ -98,6 +83,16 @@ export const NO_SLAB_TITLE = 'Wall square feet can\'t be worked out for these fl
 
 /** Every question has been given some answer (yes, no or not sure). */
 export const allAnswered = (questions) => (Array.isArray(questions) ? questions : []).every((q) => !!q.answer);
+
+/** The end screen when a part of the questions did not come (no reply, or the server failed): never "All done" or "Nothing
+ * to ask" over questions nobody saw. */
+export const SOME_DID_NOT_OPEN = {
+  title: 'Some questions did not open.',
+  body: 'The app could not get all of them. Your saved answers are safe. Try again in a moment.',
+};
+
+/** The list did not open right after an answer was taken. */
+export const LAST_SAVED = 'Your last answer is saved.';
 
 /** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
  * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
@@ -305,38 +300,60 @@ export const SKIP = 'Skip this one';
 export const skippedOpen = (questions, skipped) => (Array.isArray(questions) ? questions : [])
   .filter((q) => !q.answer && skipped.has(pictureKey(q)));
 
-/** The question to show after an answer: as nextToAnswer, but never one the person skipped. When only skipped ones have no
- * answer yet it is -1 (the end screen, which names them) and a "Not sure" is not asked again in front of them. */
-export function nextAfterAnswer(questions, from, skipped) {
-  if (!skippedOpen(questions, skipped).length) return nextToAnswer(questions, from);
-  return nextAfterSkip(questions, from, skipped);
-}
-
-/** The question to show after a skip: the next one nobody answered or skipped, going round once; -1 for the end screen. */
-export function nextAfterSkip(questions, from, skipped) {
+/** The question to show next, looking from `from` and going round once: first one nobody answered, then one left "Not sure"
+ * at an earlier visit. A question the person skipped, or already saw to in this visit, does not come back by itself: -1 then, the
+ * end screen, which says what is left. `skipped` and `seen` hold pictureKeys. */
+export function nextOpen(questions, from = 0, skipped = new Set(), seen = new Set()) {
   const qs = Array.isArray(questions) ? questions : [];
-  for (let k = 0; k < qs.length; k += 1) {
-    const i = (from + k) % qs.length;
-    if (!qs[i].answer && !skipped.has(pictureKey(qs[i]))) return i;
-  }
-  return -1;
+  const find = (fits) => {
+    for (let k = 0; k < qs.length; k += 1) {
+      const i = (from + k) % qs.length;
+      if (fits(qs[i], pictureKey(qs[i]))) return i;
+    }
+    return -1;
+  };
+  const i = find((q, key) => !q.answer && !skipped.has(key));
+  return i >= 0 ? i : find((q, key) => q.answer === 'not_sure' && !seen.has(key));
 }
 
-/** The end screen when questions were skipped. */
-export function skippedWords(n) {
+/** Calls about ONE question reach the server in the order they were given, however slow the line: the next leaves when the one
+ * before it has come back. (A slow Yes must not land after the No that corrected it.) `queue`: a Map; `send`: makes the call. */
+export function inOrder(queue, id, send) {
+  const before = queue.get(id);
+  const mine = before ? before.then(() => send(), () => send()) : send();
+  queue.set(id, mine);
+  const done = () => { if (queue.get(id) === mine) queue.delete(id); };
+  mine.then(done, done);
+  return mine;
+}
+
+/** Two quick taps are one answer: this long after something new came on the screen, the answers to it can be pressed. */
+export const SETTLE_MS = 700;
+
+/** The end screen when questions were skipped. `maybe`: how many of them had an answer on its way that got no reply, so the
+ * app cannot say it is open. */
+export function skippedWords(n, maybe = 0) {
   const one = n === 1;
+  const state = !maybe ? `${one ? 'It is' : 'They are'} still open.`
+    : maybe >= n ? `The app does not know yet if your answer${one ? ' was' : 's were'} saved.`
+      : `The app does not know yet if ${maybe === 1 ? 'one of your answers was' : `${maybe} of your answers were`} saved. The other${n - maybe === 1 ? ' is' : 's are'} still open.`;
   return {
     title: `You skipped ${n} question${one ? '' : 's'}.`,
-    body: `${one ? 'It is' : 'They are'} still open. `
-      + `You can answer ${one ? 'it' : 'them'} now, or the next time you open this page.`,
+    body: `${state} You can answer ${one ? 'it' : 'them'} now, or the next time you open this page.`,
     button: one ? 'Answer it now' : 'Answer them now',
   };
 }
+
+/** The line after "Skip this one". */
+export const skippedLine = (maybe) => (maybe ? 'Skipped. Your answer may be saved.' : 'Skipped. It stays open.');
 
 /** In the picture's place when it did not load. `what`: what cannot be given without it. */
 export const pictureFailedWords = (deck) => (deck
   ? 'The picture did not load. You cannot confirm a thickness without it.'
   : 'The picture did not load. You need it to answer Yes or No.');
+
+/** In the place of the help, which says what to look at in the picture. */
+export const NO_PICTURE_HELP = `Tap "Try again". If the picture still does not come, tap "${SKIP}".`;
 
 export const NO_PICTURE = 'There is no picture for this question.';
 
@@ -348,4 +365,11 @@ export function notTakenWords(error) {
   if (status) return `Your answer was not saved. The app could not take it. Try again, or tap "${SKIP}".`;
   // no reply at all: it may have arrived. Answering again is safe, the latest answer counts
   return `Your answer may not be saved. The internet may be off. Try again, or tap "${SKIP}".`;
+}
+
+/** The same on a screen too short for it: the words must not cover the drawing. '' when the long ones carry a reason of their own. */
+export function notTakenBrief(error) {
+  const status = error && error.response && error.response.status;
+  if (status === 409 || status === 403) return '';
+  return `${status ? 'Not saved' : 'Maybe not saved'}. Try again, or tap "${SKIP}".`;
 }

@@ -175,7 +175,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(len(h.db[wc.COLLECTION].docs), 1)
 
     def test_the_route_that_writes_carries_require_approved(self):
-        deps = [r for r in server.app.routes if getattr(r, "path", "") == "/api/projects/{project_id}/wall-questions/{question_id:path}/answer"][0]
+        deps = [r for r in server.app.routes if getattr(r, "path", "") == "/api/projects/{project_id}/wall-questions/{question_id:printed}/answer"][0]
         names = [getattr(d.call, "__name__", "") for d in deps.dependant.dependencies]
         self.assertIn("require_approved", names)
 

@@ -268,6 +268,7 @@ const ROUTES = [
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
+  '/projects/p1/plan-questions?pt=visit',   // one round of every question, then the end, on a slow line too
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -928,6 +929,26 @@ function apiHandler(req, res) {
     } else if (s.noPicture.test(url)) { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
     else body = { image: WALL_PNG, width: 800, height: 960 };
   }
+  // ONE ROUND, THEN THE END (?pt=visit): three wall questions, a server that remembers, and a line that is slow or lost on demand.
+  else if (current.pt === 'visit' && seen.visit && /-questions(\?|$|\/.*\/(crop|answer)(\?|$))/.test(url)) {
+    const v = seen.visit;
+    if (/\/crop/.test(url)) body = { image: WALL_PNG, width: 800, height: 960 };
+    else if (/\/answer/.test(url)) {
+      const id = url.match(/\/(w\d)\/answer/)[1]; let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        v.saved[id] = JSON.parse(raw).answer; v.sent.push(`${id}=${v.saved[id]}`);
+        const slow = v.slow; v.slow = 0;
+        setTimeout(() => { res.writeHead(200, cors); res.end(JSON.stringify({ answer: 'x', provenance: '', reason: '' })); }, slow);
+      });
+      return undefined;
+    } else if (!/wall-questions/.test(url)) body = { state: 'none', questions: [], summary: {} };
+    else if (v.lose) { res.writeHead(500, cors); return res.end('{}'); }
+    else {
+      const q = PLAN_TOOLS.wall_questions.questions[0];
+      body = { state: 'ready', summary: {}, questions: [1, 2, 3].map((n) => ({ ...q, id: `w${n}`, spot_id: `w${n}`, title: `apartment W${n}`, question: `Are the walls of W${n} covered?`, answer: v.saved[`w${n}`] || null })) };
+    }
+  }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
     body = { image: SPOT_PNG, width: 900 };
@@ -1108,6 +1129,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.listFails = false;
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
+      seen.visit = /pt=visit/.test(route) ? { saved: {}, sent: [], slow: 0, lose: false } : null;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
@@ -1115,7 +1137,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
-        if (seen.stuck && /Failed to load resource/.test(t)) return;   // the failures this route is about
+        if ((seen.stuck || seen.visit) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
@@ -1295,10 +1317,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
           }
+          // (the answers can be pressed a moment after a question came up: a second quick tap is not an answer to it)
+          const ready = () => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].filter((e) => /^(Not sure|Yes, )/.test((e.getAttribute('aria-label') || e.textContent || '').trim())); return !b.length || b.every((e) => e.getAttribute('aria-disabled') !== 'true'); }, null, { timeout: 8000 }).catch(() => null);
           // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
             if (now.includes('Floors 3 and 8: how thick is the slab?')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
@@ -1311,7 +1336,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-slab-ask-${theme}.png`), fullPage: true });
           }
           await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
-          await page.waitForTimeout(600);
+          await page.waitForTimeout(500);
           const back = await page.evaluate(() => document.body.innerText || '');
           if (!back.includes('The 2nd floor: how thick is the slab?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
@@ -1322,6 +1347,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
             if (now.includes('Correct?')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
@@ -1338,8 +1364,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(700);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-picture-${theme}.png`), fullPage: true });
           }
+          await ready();
           await page.getByText('Yes, 8" slab', { exact: true }).first().click().catch(() => null);
-          await page.waitForTimeout(600);
+          await page.waitForTimeout(500);
           // the ask for the thickness (what is asked when the app could not be sure, or after a No)
           for (let i = 0; i < 4; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
@@ -1358,6 +1385,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
             if (now.includes('Do the blue lines cover every wall')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
@@ -1430,6 +1458,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
           // "No" -> the optional follow-up: tap where a wall is missing (big markers), or skip. Counts nothing.
           seen.wallPosts = [];
+          await ready();
           await page.getByText('No, some are missing or wrong', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('Tap where a wall is missing'), null, { timeout: 8000 }).catch(() => null);
           const tt = await page.evaluate(() => document.body.innerText || '');
@@ -1462,8 +1491,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!/Question 2 of 3/.test(nx)) errors.push('the next question did not open by itself after the places were sent ("Question 2 of 3")');
             // a 409 (the walls changed since the picture) is SAID, inside the screen, and the question stays
             seen.wallFail = 409;
+            await ready();
             await page.getByText('Yes, all walls are there', { exact: false }).first().click();
-            await page.waitForTimeout(900);
+            await page.waitForTimeout(500);
             seen.wallFail = 0;
             const er = await page.evaluate(() => {
               const e = [...document.querySelectorAll('div,span')].find((x) => x.children.length === 0 && /walls of .* changed/.test(x.textContent || ''));
@@ -1491,6 +1521,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           seen.stored = true;   // from here the lists read back answered, as the server's do after "Not sure"
           for (let i = 0; i < 40; i += 1) {
             if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(700);
           }
@@ -1519,7 +1550,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // Live, 2026-12-23: a picture and every answer to it gave 404, and there was no way past it.
           const s = seen.stuck;
           const body = () => page.evaluate(() => document.body.innerText || '');
-          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 8000 }).then(() => page.waitForTimeout(300)).catch(() => errors.push(`stuck: the screen never showed ${w}`));
+          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 8000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`stuck: the screen never showed ${w}`));
           const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
           const tap = (w) => page.getByText(w, { exact: true }).first().click({ timeout: 4000 }).catch(() => errors.push(`stuck: could not tap ${w}`));
           // every button on the page: can it be pressed, and is it on the screen
@@ -1561,7 +1592,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           s.noPicture = /deck-height|wall-questions.*3M/;
           await tap('Try again');
           await page.waitForFunction(() => [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40), null, { timeout: 8000 }).catch(() => errors.push('stuck: Try again did not bring the picture'));
-          await page.waitForTimeout(400);
+          await page.waitForTimeout(1000);
           await page.locator('[role="button"][aria-label^="Yes,"]').first().click({ timeout: 4000 }).catch(() => errors.push('stuck: Yes cannot be pressed under its picture'));
           await notTaken('refused', 'The app could not take it.');
           if (!(await body()).includes('Is this a D36 door?')) errors.push('stuck: the question did not stay after a refusal');
@@ -1598,14 +1629,52 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await tap('Skip this one');
           // the end: every one is still open, and that is what it says
           await until('You skipped 5 questions.');
+          await until('one of your answers was saved. The others are still open.');   // the one still on its way is not called open
           const end = await body();
-          for (const w of ['They are still open.', 'Answer them now', 'Back to Takeoff & Model']) if (!end.includes(w)) errors.push(`stuck: the end screen did not show ${w}`);
+          for (const w of [ 'Answer them now', 'Back to Takeoff & Model']) if (!end.includes(w)) errors.push(`stuck: the end screen did not show ${w}`);
           if (/All done|Thank you/.test(end)) errors.push('stuck: says All done over skipped questions');
           await bannedWords(page, errors, 'stuck: end');
           await grab('stuck-8-end');
           s.hang = false; s.refuse = false; s.noPicture = /nothing/;
           await tap('Answer them now');
           await until('Is this a D36 door?');
+        }
+        if (route === '/projects/p1/plan-questions?pt=visit') {
+          const v = seen.visit;
+          const body = () => page.evaluate(() => document.body.innerText || '');
+          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 12000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`visit: the screen never showed ${w}`));
+          const press = (re) => page.evaluate((r) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => new RegExp(r).test((e.getAttribute('aria-label') || e.textContent || '').trim())); const x = b && b.getBoundingClientRect(); return x && { x: x.left + x.width / 2, y: x.top + x.height / 2 }; }, re)
+            .then((at) => (at ? page.mouse.click(at.x, at.y).then(() => at) : errors.push(`visit: no button ${re}`)));
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          const pictureUp = () => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => /^Yes,/.test(e.getAttribute('aria-label') || '')); return b && b.getAttribute('aria-disabled') !== 'true'; }, null, { timeout: 8000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push('visit: Yes never came on'));
+          // 1. a double tap on Yes answers ONE question: nobody confirms a drawing he has not seen
+          await until('Are the walls of W1 covered?'); await pictureUp();
+          const at = await press('^Yes,');
+          await page.waitForTimeout(350);
+          if (at) await page.mouse.click(at.x, at.y);
+          await until('Are the walls of W2 covered?'); await pictureUp();
+          if (v.sent.join() !== 'w1=yes') errors.push(`visit: two taps on Yes sent ${v.sent.join()}`);
+          // 2. a slow Yes, skipped, then corrected to No: No is what stays, on the server and on the screen
+          v.slow = 3000;
+          await press('^Yes,'); await page.waitForTimeout(200);
+          await press('^Skip this one$'); await until('Are the walls of W3 covered?');
+          await press('^Go back one question$'); await until('Are the walls of W2 covered?'); await pictureUp();
+          await press('^No,'); await until('Tap where a wall is missing');
+          await press('^Skip$'); await until('Are the walls of W3 covered?'); await pictureUp();
+          if (v.saved.w2 !== 'no') errors.push(`visit: the corrected No is ${v.saved.w2} on the server (${v.sent.join()})`);
+          await press('^Go back one question$'); await until('No: these walls are not counted.');
+          // 3. the last one skipped: the end names it
+          await press('^Skip this one$'); await until('Are the walls of W3 covered?');
+          await press('^Skip this one$'); await until('You skipped 1 question.');
+          // 4. then "Not sure" on it, and the wall list does not come any more: the end, not question 1 again and not "Nothing to ask"
+          await press('^Answer it now$'); await until('Are the walls of W3 covered?');
+          v.lose = true;
+          await press('^Not sure$'); await until('All done. Thank you.');
+          const end = await body();
+          if (!/1 left as Not sure/.test(end) || /Question \d/.test(end)) errors.push('visit: the end does not say what was left as Not sure');
+          await bannedWords(page, errors, 'visit: end');
+          await grab('visit-end');
+          if (v.sent.join() !== 'w1=yes,w2=yes,w2=no,w3=not_sure') errors.push(`visit: sent ${v.sent.join()}`);
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);

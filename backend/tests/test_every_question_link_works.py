@@ -57,12 +57,12 @@ CO, OTHER_CO = "co-links", "co-other"
 PROJ, SISTER, FOREIGN = ObjectId(), ObjectId(), ObjectId()      # SISTER: another job of the same company
 
 #: words a drawing, a file or a person can really hold, each with what breaks a link
-HARD = ["BULKHEAD / ROOF", "/ROOF/", "A//B", "..", "A/../B", "../../plan-set-questions/x", "WHERE?", "LOT #4", "50% SET",
+HARD = ["CELLAR", "BULKHEAD / ROOF", "/ROOF/", "A//B", "..", "A/../B", "../../plan-set-questions/x", "WHERE?", "LOT #4", "50% SET",
         "%2F", "%252F", "A+B", "A & B = C; D", "ÉTAGE Nº 2 “ROOF”", "x/crop", "x/answer", "x/crop/crop", "answer", "back\\slash",
         "two\nlines", " spaces ", "PLAN 1:50", "{x}", "日本"]
 
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
-PLAIN = re.compile(r"[A-Za-z0-9_:.\-]+")
+PLAIN = re.compile(r"[A-Za-z0-9_.\-]+")          # what encodeURIComponent leaves as it is: escaped twice, still the same
 
 
 def seg(text) -> str:
@@ -282,6 +282,16 @@ class EveryKindIsWalked(unittest.TestCase):
                for q in w.questions(kind) for field in kind.ids if not PLAIN.fullmatch(q[field]) or ".." in q[field]]
         self.assertEqual(bad, [])
 
+    def test_a_link_escaped_twice_on_the_way_still_works(self):
+        """"%" written as "%25" by something in between changes nothing in an id with nothing to escape."""
+        for word in ("CELLAR", "BULKHEAD / ROOF"):
+            w = World(word)
+            for name, kind in KINDS.items():
+                for q in w.questions(kind):
+                    if kind.picture and q.get("pictures") != []:
+                        with self.subTest(kind=name, printed=word):
+                            self.assertEqual(w.ask("GET", kind.picture(q).replace("%", "%25")).status_code, 200)
+
     def test_every_question_route_is_walked(self):
         """Any route of a project that shows a picture of a drawing, or takes an answer to a question, by an id."""
         found = set()
@@ -320,8 +330,7 @@ class TheStoredIdIsUnchanged(unittest.TestCase):
         self.assertEqual([d["answer"] for d in w.db[wc.COLLECTION].docs], ["no"])       # the same row, not a second one
 
     def test_a_screen_opened_before_the_update_still_gets_its_picture_and_its_answer(self):
-        # (a line break in the stored id is refused cleanly below; its new link works: EveryKindIsWalked)
-        for word in [w for w in HARD if "/" in w or w in ("..", "WHERE?", "%2F")]:
+        for word in HARD:
             with self.subTest(printed=word):
                 w = World(word)
                 raw = self._stored_id(w)

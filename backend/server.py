@@ -89718,9 +89718,9 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
                 "headline": wc.headline(t)}}
 
 
-# ":path": the stored id of a wall question holds the floor's printed title, which may hold a "/". A screen opened before the
+# ":printed" (lib.question_links): the stored id of a wall question holds the floor's printed title, "/" and all. A screen opened before the
 # list handed out link names still sends it. Nothing but this picture and this answer sits under wall-questions/.
-@api_router.get("/projects/{project_id}/wall-questions/{question_id:path}/crop",
+@api_router.get("/projects/{project_id}/wall-questions/{question_id:printed}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def wall_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
     """The picture of one question: the walls of the apartment (or the core) in ONE blue over the faded drawing,
@@ -89757,7 +89757,7 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
     return out
 
 
-@api_router.post("/projects/{project_id}/wall-questions/{question_id:path}/answer",
+@api_router.post("/projects/{project_id}/wall-questions/{question_id:printed}/answer",
                  dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def answer_wall_question(project_id: str, question_id: str, body: WallAnswer,
                                current_user=Depends(get_project_admin_user)):

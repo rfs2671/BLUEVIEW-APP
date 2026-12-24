@@ -18,9 +18,9 @@ ok(M.progressWords(0, 8) === 'Question 1 of 8' && M.progressWords(2, 8) === 'Que
 ok(M.progressWords(0, 0) === '' && M.progressWords(99, 8) === 'Question 8 of 8', 'nothing to count says nothing; never past the end');
 const qs = [{ answer: 'yes' }, { answer: null }, { answer: 'not_sure' }, { answer: null }, { answer: 'no' }];
 ok(M.progressShare(qs) === 2 / 5, 'the bar fills with questions answered yes or no (not sure is not finished)');
-ok(M.nextToAnswer(qs, 0) === 1 && M.nextToAnswer(qs, 2) === 3 && M.nextToAnswer(qs, 4) === 1, 'the next open question, going round once');
-ok(M.nextToAnswer([{ answer: 'yes' }, { answer: 'not_sure' }], 0) === 1, 'when only "not sure" is left it is asked again');
-ok(M.nextToAnswer([{ answer: 'yes' }, { answer: 'no' }], 0) === -1 && M.nextToAnswer([], 0) === -1, 'nothing left: -1');
+ok(M.nextOpen(qs, 0) === 1 && M.nextOpen(qs, 2) === 3 && M.nextOpen(qs, 4) === 1, 'the next open question, going round once');
+ok(M.nextOpen([{ answer: 'yes' }, { answer: 'not_sure' }], 0) === 1, 'when only "not sure" is left it is asked again');
+ok(M.nextOpen([{ answer: 'yes' }, { answer: 'no' }], 0) === -1 && M.nextOpen([], 0) === -1, 'nothing left: -1');
 ok(M.unsureCount(qs) === 1, 'how many were left not sure');
 
 // ── the banner on Takeoff & Model ───────────────────────────────────────────
@@ -127,7 +127,7 @@ ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
-ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && q\.id\]/.test(screen), 'a new question starts at the top of the page');
+ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && nameOf\(q\)\]/.test(screen), 'a new question starts at the top of the page');
 ok(/const side = wall && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
 ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
 ok(/onPress=\{\(\) => ready && setOpen\(true\)\}/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
@@ -183,7 +183,7 @@ const row = { floor: '3rd floor', line: 'The 3rd floor: no structural plan for t
 const none = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: [], no_slab: [row] });
 ok(M.noSlabRows(none).length === 1 && none.state === 'done' && none.questions.length === 0, 'the floors are listed when nothing is left to ask, and are no open question');
 const some = M.mergeDeck({ state: 'none', questions: [], summary: {} }, { questions: [{ kind: 'deck_height', id: 'q', answer: null }], no_slab: [row] });
-ok(M.noSlabRows(some).length === 1 && some.questions.length === 1 && M.nextToAnswer(some.questions, 0) === 0, 'and beside the questions they are not one of them');
+ok(M.noSlabRows(some).length === 1 && some.questions.length === 1 && M.nextOpen(some.questions, 0) === 0, 'and beside the questions they are not one of them');
 ok(M.noSlabRows(M.mergeDeck({ state: 'done', questions: [] }, { questions: [] })).length === 0, 'no floors, no block');
 ok(M.NO_SLAB_TITLE === "Wall square feet can't be worked out for these floors", 'the words of the block');
 const noSlabScreen = read('app/projects/[id]/plan-questions.jsx');
@@ -216,28 +216,49 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   const L = (...a) => a.map((answer, i) => ({ group_id: 'g', spot_id: `s${i}`, answer }));
   const sk = (list, ...i) => new Set(i.map((n) => M.pictureKey(list[n])));
   const three = L(null, null, null);
-  ok(M.nextAfterSkip(three, 1, sk(three, 0)) === 1 && M.nextAfterSkip(three, 2, sk(three, 1)) === 2 && M.nextAfterSkip(three, 3, sk(three, 2)) === 0, 'a skip goes on to the next open question, round once');
-  ok(M.nextAfterSkip(three, 0, sk(three, 0, 1, 2)) === -1 && M.nextAfterSkip([], 0, new Set()) === -1, 'every one skipped: the end screen');
+  ok(M.nextOpen(three, 1, sk(three, 0)) === 1 && M.nextOpen(three, 2, sk(three, 1)) === 2 && M.nextOpen(three, 3, sk(three, 2)) === 0, 'a skip goes on to the next open question, round once');
+  ok(M.nextOpen(three, 0, sk(three, 0, 1, 2)) === -1, 'every one skipped: the end screen');
   const mix = L('yes', null, 'not_sure', null);
-  ok(M.nextAfterAnswer(mix, 0, new Set()) === M.nextToAnswer(mix, 0), 'nothing skipped: the order is as it was');
-  ok(M.nextAfterAnswer(mix, 0, sk(mix, 1)) === 3 && M.nextAfterAnswer(mix, 0, sk(mix, 1, 3)) === -1, 'a skipped question does not come back by itself, and no Not sure is asked in its place');
+  ok(M.nextOpen(mix, 0, sk(mix, 1)) === 3 && M.nextOpen(mix, 0, sk(mix, 1, 3)) === 2, 'one left Not sure at an earlier visit is asked again, after the open ones');
+  const unsure = L('not_sure', 'not_sure');
+  ok(M.nextOpen(unsure, 1, new Set(), sk(unsure, 0)) === 1 && M.nextOpen(unsure, 0, new Set(), sk(unsure, 0, 1)) === -1, 'Not sure on every question goes round once, then the end screen');
+  ok(M.nextOpen(L('yes', 'no'), 1) === -1, 'every one answered: the end screen, never question 1 again');
   ok(M.skippedOpen(mix, sk(mix, 0, 1)).length === 1, 'an answered question is not a skipped one');
   ok(M.skippedOpen([{ ...three[0], geometry_hash: 'new' }], sk(three, 0)).length === 0, 'its walls changed since it was skipped: it is asked again');
   ok(M.skippedWords(1).title === 'You skipped 1 question.' && /It is still open\. You can answer it now/.test(M.skippedWords(1).body) && M.skippedWords(2).title === 'You skipped 2 questions.' && /They are still open/.test(M.skippedWords(2).body), 'the end screen says how many are open');
+  ok([[1, 1], [2, 1], [2, 2], [3, 1], [3, 2], [5, 3]].every(([n, m]) => /does not know yet/.test(M.skippedWords(n, m).body)) && !/still open/.test(M.skippedWords(2, 2).body) && !/stays open/.test(M.skippedLine(true)),
+    'an answer with no reply yet is never called open');
   const said = (status) => M.notTakenWords(status ? { response: { status, data: {} } } : { message: 'Network Error' });
   ok([0, 400, 403, 404, 409, 500].every((c) => /not (be )?saved|company admin/i.test(said(c)) && said(c).includes(`"${M.SKIP}"`)), 'an answer that was not taken is said, with the way on that always works');
   ok(/may not be saved.*internet may be off/.test(said(0)) && !/internet/.test(said(404)) && !/internet/.test(said(500)), 'the internet is blamed only when there was no reply');
   ok(!/Not sure/.test(zoomSrc) && !/Not sure/.test(M.pictureFailedWords(false) + M.pictureFailedWords(true)), 'a picture that did not load never tells a person to tap Not sure');
   ok(/title="Try again" onPress=\{onRetry\}/.test(zoomSrc) && /onError=\{onBroken\}/.test(zoomSrc), 'it offers Try again, and a picture that cannot be drawn is one that did not load');
+  ok([0, 404, 500].every((c) => M.notTakenBrief(c ? { response: { status: c } } : {}).includes(`"${M.SKIP}"`)) && !M.notTakenBrief({ response: { status: 409 } }), 'the short words have the way on too, and never replace a reason');
+  ok(M.NO_PICTURE_HELP.includes('"Try again"') && M.NO_PICTURE_HELP.includes(`"${M.SKIP}"`), 'Help without a picture says what to press');
   const code = screen.replace(/\/\/.*$/gm, '');
   const skipFn = /const skip = useCallback\(([\s\S]*?)\n  \}, \[/.exec(code)[1];
   ok(!/planToolsAPI|await|load\(|if \(saving/.test(skipFn), 'Skip this one sends nothing and waits for nothing');
   const skips = [...code.matchAll(/<(AnswerButton|PlanButton)[^>]*(text|title)=\{SKIP\}[^>]*>/g)].map((m) => m[0]);
   ok(skips.length === 3 && skips.every((b) => !/disabled|busy/.test(b)), 'it is on every question, phone and laptop, and is never greyed out');
+  ok(!/id === q\.id\)/.test(code.slice(code.indexOf('const load = '), code.indexOf('const skip = '))) && /note\.id === nameOf\(q\)/.test(code) && /inOrder\(queue, nameOf\(q\)/.test(code) && /inOrder\(queue, f\.name/.test(code), 'a question is found again by the name every kind has: a tag question has no id, a wall question\'s is the one for its link');
+  ok(/if \(!q \|\| tooSoon\(\)\) return;/.test(skipFn) && (code.match(/\|\| !settled\} onPress=\{\(\) => answer\(/g) || []).length === 6 && /looked && \(image\.state/.test(code), 'the second of two quick taps answers nothing and skips nothing');
   ok(['yes', 'no'].every((v) => new RegExp(`savingKey === '${v}'\\}\\s*disabled=\\{saving \\|\\| blind\\} onPress=\\{\\(\\) => answer\\('${v}'\\)`).test(code)), 'Yes and No need their picture on the screen');
   const picks = [...code.matchAll(/onPress=\{\(\) => answer\((o\.id|sameAs\.option_id)[^\n]*/g)].map((m) => code.slice(code.lastIndexOf('<PlanButton', m.index), m.index));
   ok(picks.length === 6 && picks.every((b) => /blind/.test(b)), 'so does every thickness');
   ok(/encodeURIComponent\(key\)\}\/\$\{n\}\/crop/.test(api) && !/(questions|disagreements)\/\$\{(?!encodeURIComponent)/.test(api), 'every id is written into its link safely');
 }
+
+// two answers to one question: the second leaves when the first has come back, also when that one failed
+(async () => {
+  const queue = new Map(); const log = []; const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const call = (name, ms, bad) => () => { log.push(`${name} sent`); return wait(ms).then(() => { log.push(`${name} back`); if (bad) throw new Error(name); return name; }); };
+  const slowYes = M.inOrder(queue, 'walls/w1', call('yes', 40, true)).catch(() => 'lost');
+  const no = M.inOrder(queue, 'walls/w1', call('no', 1));
+  const other = M.inOrder(queue, 'walls/w2', call('other', 1));
+  ok((await Promise.all([slowYes, no, other])).join() === 'lost,no,other', 'each call gets its own reply');
+  ok(log.indexOf('no sent') > log.indexOf('yes back') && log.indexOf('other sent') < log.indexOf('yes back'), 'a corrected answer never overtakes the slow one before it; another question does not wait');
+  await wait(0);
+  ok(queue.size === 0, 'nothing is kept');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+})();

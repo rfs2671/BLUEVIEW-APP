@@ -13,8 +13,18 @@ import hashlib
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-#: safe in a link as it is: nothing here is a separator, is escaped, or is changed on the way
-_PLAIN = re.compile(r"[A-Za-z0-9_:.\-]{1,200}")
+from starlette.convertors import PathConvertor, register_url_convertor
+
+#: safe in a link as it is: nothing here is a separator, is escaped (the app writes ":" as %3A), or is changed on the way
+_PLAIN = re.compile(r"[A-Za-z0-9_.\-]{1,200}")
+
+
+class _Printed(PathConvertor):
+    """A part of a route that takes a stored id, whatever is printed in it: "/" as :path does, and a line break too."""
+    regex = r"[\s\S]*"
+
+
+register_url_convertor("printed", _Printed())       # {question_id:printed}
 
 
 def link_id(stored_id: Any) -> str:
