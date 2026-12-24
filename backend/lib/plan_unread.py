@@ -1584,9 +1584,10 @@ def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_bo
                 and not _one_in_another(g, rings_):
             says = _names(said)
             frame = _tag(g, it, im, text_pt, says, [ls[i] for i in lt.query(g.buffer(1.0))] if lt is not None else [])
-            # (drawn as a tag is, with a member's name in it: it may be the member)
+            # (drawn as a tag is, or hanging on a line as a bubble does, with a member's name in it: it may be the member)
             if frame or says == "member" and _tag(g, it, im, text_pt):
-                (tags if frame else named).append(g)
+                between = frame and re.fullmatch(r"[A-Z]{1,2}[.]\d+", "".join(said).upper().replace(" ", "")) if says == "member" else None
+                (named if says == "member" and not between else tags).append(g)      # (A.5 is the grid line between A and B)
                 for i in mt.query(g.buffer(0.3), predicate="contains"):
                     live[i].why = "tag"
                 continue

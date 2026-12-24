@@ -397,3 +397,11 @@ def test_columns_dashed_with_the_gap_in_the_middle_of_each_side_are_no_brackets(
         body += "".join(path(p, w=0.42) for p in halves) + text(x + w / 2, y + h / 2, "%02d" % (n + 1), 7.0)
         pipes.append((x + 2, y + 2))
     assert listed(tmp_path, body, ppi, pipes) == set(range(12))
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_a_round_column_with_its_mark_and_a_line_up_to_it_is_on_the_sheets_line(tmp_path, ppi):
+    """A grid line's bubble looks the same: it may be either, and is not left out."""
+    r = max(15 * ppi, 11)
+    body = circle(210, 180, r) + text(210, 180, "C12", min(7, r / 2)) + line((210 + r, 180), (330, 180), w=0.3)
+    assert why(tmp_path, body, ppi, [(210 + 0.75 * r, 180)]) == {0: {"maybe"}}
