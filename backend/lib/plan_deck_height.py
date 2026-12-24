@@ -1679,6 +1679,8 @@ def from_stored(row: Dict[str, Any], key: str) -> Dict[str, Any]:
                      ("rejected_slab_in", "rejected_proposal_in")):
         if out.get(new) is None:
             out[new] = slab(row.get(old))
+    if out.get("picked_slab_in") is None and row.get("picked_inches") is not None:
+        out["unread_pick"] = str(row["picked_inches"])      # no thickness comes out of it: kept only to tell two such answers apart
     return out
 
 
@@ -2471,7 +2473,13 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
     # answered, or the very floors this person's screen answered together before (Back)
     now_ = plan_asks(project_id, questions, answers)
     sets = {frozenset(a.get("floor_keys") or [floor_key(a)]) for a in now_["asks"]} | {frozenset([floor_key(q_)]) for q_, _r in now_["answered"]}
-    if frozenset(floor_revs) not in sets and not all((have.get(k) or {}).get("sent_floors") == sorted(floor_revs) for k in floor_revs):
+    # ... or a question that was there until OTHER floors, answered after all of these, came to look the same and joined it: nobody
+    # touched these floors (their revisions were just checked), so the person who still has that question on screen may answer it
+    def joined_later(ks):
+        last = max(int((have.get(k) or {}).get("write") or 0) for k in floor_revs)
+        return ks > set(floor_revs) and all(int((have.get(k) or {}).get("write") or 0) > last for k in ks - set(floor_revs))
+    if (frozenset(floor_revs) not in sets and not any(joined_later(ks) for ks in sets)
+            and not all((have.get(k) or {}).get("sent_floors") == sorted(floor_revs) for k in floor_revs)):
         raise Refused("refresh", REFRESH)
     if choice == SPLIT:
         # "These floors are different": each is asked on its own from now on. An answer given for them together stops
@@ -2487,7 +2495,7 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
                 "rev": write, "floors": [have[k] for k in sorted(have)], "split": sorted(set(split_) | set(floor_revs)),
                 "split_rev": raised, "updated_at": now}, True
     choice = NOT_SURE if unsure_only else choice
-    pick, entered_by, picks = None, None, {}
+    pick, entered_by, picks = None, {}, {}
     typed = str(choice).startswith("slab:")
     if typed:
         picks = {floor_key(m): _entered_pick(choice, m) for m in members}      # every floor checked before any is written
@@ -2502,8 +2510,8 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
                                         if x.get("answer") == PICK and x.get("height_in") is not None
                                         and choice == _kept_id(x["picked_slab_in"])), None) for m in members}
             if all(kept.values()):
-                x = kept[floor_key(members[0])]
-                entered_by = (x.get("entered_by") or x.get("answered_by_name")) if x.get("entered") else None
+                # who entered it is each floor's own: one floor's person is never written on another floor
+                entered_by = {k: x.get("entered_by") or x.get("answered_by_name") for k, x in kept.items() if x.get("entered")}
                 picks = {k: {"id": choice, "inches": v["height_in"], "text": v["height_text"], "cite": v["cite"],
                              "slab_in": v["picked_slab_in"]} for k, v in kept.items()}
                 pick = picks[floor_key(members[0])]
@@ -2546,8 +2554,8 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
                 row["rejected_slab_in"] = q.get("rejected_slab_in")
         elif pick is None and r["state"] != "conflict" and (unsure_only or q.get("rejected_slab_in") is None):
             row["earlier_yes"] = (have.get(k) or {}).get("earlier_yes")
-        if typed or entered_by:
-            row.update(entered=True, entered_by=entered_by or name)
+        if typed or k in entered_by:
+            row.update(entered=True, entered_by=entered_by.get(k) or name)
         if pick is not None and m.get("quiet"):
             row["no_drawing"] = True                       # nothing of this floor's was there to read
         row.pop("_id", None)
@@ -2983,6 +2991,8 @@ def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[s
             "floor_to_floor_in": first["floor_to_floor_in"], "floor_to_floor": first["floor_to_floor"],
             "section_sheet": first.get("section_sheet"), "options": _merge_options(members), "types": first["types"],
             "member_ids": [m["id"] for m in members],
+            #: each floor with its own earlier answer: what is said about an earlier answer is said for the floors it is true of
+            "members": [{k: m.get(k) for k in ("key", "level", "level_token", "floor", "evidence", "earlier", "changes", "pick")} for m in members],
             "unread_structural": _union_unread(members),
             "other_notes": _listed((), [u for m in members for u in m.get("other_notes") or []]),
             "sheet_prefixes": sorted({x for m in members for x in m.get("sheet_prefixes") or []}),
@@ -3018,7 +3028,8 @@ def confirm_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict
 
 
 def conflict_question(project_id: Any, q: Dict[str, Any], pick: Dict[str, Any]) -> Dict[str, Any]:
-    """One floor whose stored pick differs from a structural figure: BOTH are shown, the structural one first."""
+    """One floor whose stored pick differs from a structural figure: BOTH are shown, the structural one first. `q` may be a
+    group (difference_group): floors whose same pick differs from the same figure on the same sheet."""
     st = q.get("settled")
     sdeck = [st["inches"]] if st else [x["deck_in"] for x in q.get("struct") or []]
     opts = [dict(o) for o in q["options"]]
@@ -3030,20 +3041,44 @@ def conflict_question(project_id: Any, q: Dict[str, Any], pick: Dict[str, Any]) 
     for o in opts:
         o["role"] = "structural" if any(_eq(o["inches"], d) for d in sdeck) else ("pick" if _eq(o["inches"], mine) else "other")
     opts.sort(key=lambda o: ({"structural": 0, "pick": 1}.get(o["role"], 2), -o["inches"]))
-    cid = hashlib.sha1(f"{project_id}|deck_conflict|{floor_key(q)}|{sdeck}|{slab}|{mine}|{q['input_hash']}".encode("utf-8")).hexdigest()[:20]
+    floors_ = "/".join(sorted(q["floor_keys"])) if q.get("group") else floor_key(q)
+    cid = hashlib.sha1(f"{project_id}|deck_conflict|{floors_}|{sdeck}|{slab}|{mine}|{q['input_hash']}".encode("utf-8")).hexdigest()[:20]
     return dict(q, id=cid, conflict=True, options=opts, against_slab=(st["slab_in"] if st else (q.get("struct") or [{}])[0].get("slab_in")), state="conflict",
                 pick=dict({k: pick.get(k) for k in ("height_text", "height_in", "cite", "answered_by_name", "answered_by_role",
                                                     "answered_at", "entered")}, slab_in=slab))
 
 
+def difference_group(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """What conflict_question() asks about: the floor itself, or the floors that share the pick, the sheet and the figure."""
+    if len(members) == 1:
+        return members[0]
+    return dict(group_question(project_id, members), struct=members[0].get("struct"), settled=members[0].get("settled"))
+
+
+def _earlier_meaning(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Tuple[Any, ...]:
+    """What the floor's earlier answer SAID: the thickness picked (or the height, where no thickness comes out of it), Not
+    sure, the figure turned down. Never which row holds it or when it was given: two floors answered one after the other with the
+    same thickness said the same."""
+    rows = _mine(q, answers, rejections=True)
+    if not rows:
+        return ()
+    newest = max(rows, key=lambda a: str(a.get("updated_at") or a.get("answered_at") or ""))
+    pick = prior_pick(q, answers)
+    said = (_said(pick) or pick.get("unread_pick")) if pick else (newest.get("earlier_yes") or {}).get("slab")
+    turned_down = newest.get("rejected_slab_in")
+    return (pick is not None, said, newest.get("answer") == NOT_SURE or bool(newest.get("unsure")),
+            None if turned_down is None else round(float(turned_down), 3))
+
+
 def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """Who is asked what, from the floors (build_questions) and the stored answers:
-      asks       conflicts first (one floor each: a pick that differs from the structural plan), then ONE question for all
-                 the floors that still need an answer and offer the same heights
+      asks       conflicts first (a pick that differs from the structural plan: one floor each, or the floors with the same
+                 pick against the same figure on the same sheet), then ONE question for all the floors that still need an answer,
+                 share the source picture, offer the same heights and whose earlier answers said the same
       answered   floors a stored pick stands for, as before (a pick can still be changed)
       settled    floors the structural plans settle: not asked, listed with how
     Every floor is in exactly one of these."""
-    asks_c, answered, settled, need, proposals = [], [], [], [], []
+    conflicts, answered, settled, need, proposals = [], [], [], [], []
     split = {k for a in answers.values() if a.get("kind") == FLOORS_KIND for k in a.get("split") or []}
     for q in questions:
         r = resolve(q, answers)
@@ -3051,14 +3086,13 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
         if r["state"] == "settled":
             settled.append((q, r))
         elif r["state"] == "conflict":
-            asks_c.append(conflict_question(project_id, q, r["pick"]))
+            conflicts.append(dict(q, pick=r["pick"]))
         elif r["state"] == "propose":
             proposals.append(q)
         elif r["state"] == "ask":
             read = q.get("settled") or _only_slab(q)
             if r.get("rejected") is not None and read:
                 q = dict(q, rejected_slab_in=r["rejected"].get("rejected_slab_in"),
-                         rejected_write=r["rejected"].get("write") or r["rejected"].get("_id"),
                          app_read_parts=[(f"{_trim(Fraction(str(read['slab_in'])).limit_denominator(16))}\" slab", list(read['sheets']))])
             need.append(q)
         else:
@@ -3081,8 +3115,18 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
         return ("own", floor_key(q))
 
     def same(q):
-        e = q.get("earlier") or {}
-        return (q["signature"], source(q), q.get("rejected_slab_in"), q.get("rejected_write"), e.get("write") or e.get("_id"))
+        return (q["signature"], source(q), q.get("rejected_slab_in"), _earlier_meaning(q, answers))
+
+    def same_difference(q):
+        """the same pick against the same figures on the same sheets; floors a person took apart stay apart"""
+        if floor_key(q) in split:
+            return floor_key(q)
+        figures = tuple((x["slab_in"], tuple(sorted(str(s) for s in x["sheets"]))) for x in q.get("struct") or [])
+        shown = tuple(sorted({str(u.get("page_id")) for u in q.get("unread_structural") or []}))
+        return (q["signature"], figures, bool(q.get("settled")), shown, _in(q["pick"]["picked_slab_in"]), _earlier_meaning(q, answers))
+    differ: Dict[Any, List[Dict[str, Any]]] = {}
+    for q in conflicts:
+        differ.setdefault(same_difference(q), []).append(q)
     groups: Dict[Any, List[Dict[str, Any]]] = {}
     for q in need:
         groups.setdefault(same(q), []).append(q)
@@ -3090,7 +3134,8 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
     confirms: Dict[Any, List[Dict[str, Any]]] = {}
     for q in proposals:
         confirms.setdefault((round(float(q["settled"]["slab_in"]), 3), same(q)), []).append(q)
-    asks = asks_c + [group_question(project_id, ms) for ms in groups.values()] + [confirm_question(project_id, ms) for ms in confirms.values()]
+    asks = [conflict_question(project_id, difference_group(project_id, ms), ms[0]["pick"]) for ms in differ.values()]
+    asks += [group_question(project_id, ms) for ms in groups.values()] + [confirm_question(project_id, ms) for ms in confirms.values()]
     return {"asks": asks, "answered": answered, "settled": settled}
 
 
@@ -3145,6 +3190,11 @@ def _unread_words(unread: Sequence[Dict[str, Any]]) -> str:
     return " ".join(out)
 
 
+def _scope(q: Dict[str, Any]) -> str:
+    """the floors a question is about, inside a sentence: 'the 4th floor' / 'floors 4 to 6'"""
+    return str(q["floor"]) if len(q.get("floor_keys") or []) > 1 else _the(q["floor"])
+
+
 def _the(floor: Any) -> str:
     f = str(floor or "")
     return f if f.lower().startswith("the ") else f"the {f}"
@@ -3154,7 +3204,34 @@ def _cite_sheets_plain(o: Dict[str, Any]) -> str:
     return ", ".join(dict.fromkeys(str(x) for x in o.get("sheets") or [])) or "the drawings"
 
 
+def _members(q: Dict[str, Any]) -> Sequence[Dict[str, Any]]:
+    """the floors of a question, each with its own earlier answer"""
+    return q.get("members") or [q]
+
+
+def _per_floor(said: Sequence[Tuple[Dict[str, Any], str]]) -> str:
+    """[(floor, sentence)] as one text: the sentence alone when it is true of every floor, else each sentence with its floors.
+    'Ann said 8".' / 'For the 4th floor: Ann said 8". For floors 5 and 6: Bo said 8".'"""
+    by: Dict[str, List[Dict[str, Any]]] = {}
+    for m, words in said:
+        by.setdefault(words, []).append(m)
+    if len(by) == 1:
+        return next(iter(by))
+    return " ".join(f"For {floors_phrase(ms)}: {words}" for words, ms in by.items() if words)
+
+
 def _changed_words(q: Dict[str, Any]) -> str:
+    return _per_floor([(m, _changed_words_of(m)) for m in _members(q)])
+
+
+def _did_words(a: Dict[str, Any]) -> str:
+    """'Ann entered 8"' / 'Ann chose 8"'"""
+    who = a.get("answered_by_name") or "Someone"
+    return (f"{who} {'entered' if a.get('entered') and a.get('entered_by') in (None, who) else 'chose'} "
+            f"{_inch_words(a['picked_slab_in'])}")
+
+
+def _changed_words_of(q: Dict[str, Any]) -> str:
     a = q.get("earlier")
     if not a:
         return ""
@@ -3249,15 +3326,23 @@ def _conflict_screen(q: Dict[str, Any]) -> Dict[str, Any]:
     st = q.get("settled")
     struct = q.get("struct") or ([dict(st, deck_in=st["inches"])] if st else [])
     mine = _inch_words(pk["slab_in"])
-    name = pk.get("answered_by_name") or "Someone"
-    day = when(pk.get("answered_at")).split(",")[0]
-    seen_then = ((q.get("earlier") or {}).get("evidence") or {}).get(floor_key(q)) or {}
-    old = seen_then.get("struct") or []
+    members = _members(q)
+    gave = [((m.get("pick") or {}).get("answered_by_name") or "Someone", when((m.get("pick") or {}).get("answered_at"))) for m in members]
+    name, day = gave[0][0], gave[0][1].split(",")[0]
+    one = len(set(gave)) == 1                          # one person, one day: said once; else each with the floors it is true of
+    by_who: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for m, g in zip(members, gave):
+        by_who.setdefault(g, []).append(m)
+    answered = _and([f"{n} answered {mine} on {d.split(',')[0]}" + ("" if one else f" for {floors_phrase(ms)}") for (n, d), ms in by_who.items()])
+    seen_then = [((m.get("earlier") or {}).get("evidence") or {}).get(floor_key(m)) or {} for m in members]
+    olds = [sorted(x.get("struct") or []) for x in seen_then]
+    old = olds[0] if all(x == olds[0] for x in olds) else []      # "it printed" is said only when it is true of every floor
     #: the walls "were" the kept height only while the floor to floor is the one the person was shown
-    was = (lambda x: f"they were {x}") if seen_then.get("f2f") == float(q["floor_to_floor_in"]) else (lambda x: f"with {mine}, {x}")
+    was = ((lambda x: f"they were {x}") if all(x.get("f2f") == float(q["floor_to_floor_in"]) for x in seen_then)
+           else (lambda x: f"with {mine}, {x}"))
     now_ = sorted({round(float(x["slab_in"]), 3) for x in struct})
-    changed = bool(old) and sorted(old) != now_
-    floor = _the(q["floor"])
+    changed = bool(old) and old != now_
+    floor = _scope(q)
     floor = floor[:1].upper() + floor[1:]
     figures = [(_inch_words(x["slab_in"]), _and(sorted({str(s) for s in x["sheets"]}, key=_sheet_key)), x) for x in struct]
     if len(figures) == 1:
@@ -3266,17 +3351,15 @@ def _conflict_screen(q: Dict[str, Any]) -> Dict[str, Any]:
         heading = f"{floor}: {sheets} {'now ' if changed else ''}{verb} {_a(fig)} slab. Use {fig}?"
         if changed:
             said = " and ".join(_inch_words(v) for v in sorted(old))
-            line = f"It printed {said} when {name} answered on {day}."
-            if said != mine:
-                line = f"It printed {said} when {name} answered {mine} on {day}."
+            line = f"It printed {said} when {name} answered on {day}." if one and said == mine else f"It printed {said} when {answered}."
             line += f" Full-height walls would be {x['text']} ({was(pk['height_text'])})."
         else:
-            line = (f"{name} answered {mine} on {day}. With {fig}, full-height walls would be {x['text']} "
+            line = (f"{answered}. With {fig}, full-height walls would be {x['text']} "
                     f"(with {mine}, {pk['height_text']}).")
     else:
         heading = (f"{floor}: the structural plans print " + " and ".join(f"{fig} ({sheets})" for fig, sheets, _x in figures)
                    + ". Which is it?")
-        line = (f"{name} answered {mine} on {day}. Full-height walls would be "
+        line = (f"{answered}. Full-height walls would be "
                 + " or ".join(f"{x['text']} with {fig}" for fig, _s, x in figures) + ".")
     options = []
     for o in q["options"]:
@@ -3286,26 +3369,40 @@ def _conflict_screen(q: Dict[str, Any]) -> Dict[str, Any]:
                             "detail": "", "sheets": o["sheets"], "proposed": True, "keep": False})
     options += [{"id": o["id"], "label": f"No, keep {mine}", "detail": "", "sheets": o["sheets"], "proposed": False, "keep": True}
                 for o in q["options"] if _eq(o["inches"], pk["height_in"])][:1]
-    note = [_changed_words(q), f"Structural plan: {_struct_words(q)}. {name}'s answer: {mine}, {when(pk.get('answered_at'))}.",
+    note = [_changed_words(q), f"Structural plan: {_struct_words(q)}.",
+            _per_floor([(m, f"{n}'s answer: {mine}, {d}.") for m, (n, d) in zip(members, gave)]),
             f"If you keep {mine}, it is listed under Drawings that disagree."]
     return {"question": heading, "where": line, "options": options, "note": " ".join(x for x in note if x)}
 
 
-def _not_sure_words(entries: Sequence[Optional[Dict[str, Any]]]) -> str:
+def _not_sure_words(e: Optional[Dict[str, Any]]) -> str:
     """'Ann said 8" on Dec 22. Bob was not sure.': a floor that had a yes and then a Not sure says both, with names"""
-    for e in entries:
-        if not e:
-            continue
+    if e:
         if e.get("unsure"):
             by, said, on, who = e.get("answered_by_name"), _said(e), e.get("answered_at"), e.get("unsure_by_name")
         elif e.get("answer") == NOT_SURE and e.get("earlier_yes"):
             y = e["earlier_yes"]
             by, said, on, who = y.get("by"), y.get("slab"), y.get("on"), e.get("answered_by_name")
         else:
-            continue
+            return ""
         if said:
             return f"{by or 'Someone'} said {said} on {when(on).split(',')[0]}. {who or 'Someone'} was not sure."
     return ""
+
+
+def _not_sure_stands(key: str, evidence: Dict[str, Any], entry: Optional[Dict[str, Any]], member_id: Optional[str],
+                     answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The floor's "Not sure" while its drawings are the ones it was said about: its row, else one an earlier version stored for
+    it alone (the id holds the drawings' readings) or for several floors together."""
+    if entry:
+        said = entry.get("unsure_evidence") if entry.get("unsure") else ((entry.get("evidence") or {}).get(key) or {}).get("hash")
+        ok = (entry.get("answer") == NOT_SURE or entry.get("unsure")) and entry.get("sent_evidence") and said == evidence.get("hash", "")
+        return entry if ok else None
+    a = answers.get(member_id) if member_id else None
+    if a and a.get("answer") == NOT_SURE:
+        return a
+    return next((a for a in answers.values() if a.get("kind") == "deck_height" and a.get("answer") == NOT_SURE and key in (a.get("floor_keys") or [])
+                 and ((a.get("evidence") or {}).get(key) or {}).get("hash") == evidence.get("hash")), None)
 
 
 def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int = 0, of: int = 0,
@@ -3324,27 +3421,16 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     keys = list(q.get("floor_keys") or [floor_key(q)])
     ev_by = q.get("evidence_by") or ({floor_key(q): q["evidence"]} if q.get("evidence") else {})
     entries = [floor_entry(k, answers) for k in keys]
-    if cur is None and all(e and (e.get("answer") == NOT_SURE or e.get("unsure"))
-                           and (e.get("sent_evidence") and (e.get("unsure_evidence") if e.get("unsure") else
-                                                            ((e.get("evidence") or {}).get(e["key"]) or {}).get("hash"))
-                                == (ev_by.get(e["key"]) or {}).get("hash", "")) for e in entries):
-        cur = dict(max(entries, key=lambda e: str(e.get("updated_at") or "")), answer=NOT_SURE)
     if cur is None:
-        # a saved "Not sure" for this very question (a floor, a group, or a conflict: the same id comes back on a reload)
+        # a saved "Not sure" for this very question (the same id comes back on a reload), or one that stands on every floor
+        # of it, however each was given: the newest of them
         a0 = answers.get(q["id"])
-        if a0 and a0.get("input_hash") == q["input_hash"] and a0.get("answer") == NOT_SURE:
+        if a0 and a0.get("input_hash") == q["input_hash"] and a0.get("answer") == NOT_SURE and not any(entries):
             cur = a0
-        elif q.get("group") and q.get("member_ids"):
-            # every floor of the group was set to Not sure on its own: the group is Not sure too (the newest of them)
-            ms = [answers.get(m) for m in q["member_ids"]]
-            if all(m and m.get("answer") == NOT_SURE for m in ms):
-                cur = max(ms, key=lambda m: str(m.get("answered_at") or ""))
-    if cur is None:
-        # a "Not sure" an earlier version stored for several floors together still shows on each of them
-        cur = next((a for a in answers.values() if a.get("kind") == "deck_height" and a.get("answer") == NOT_SURE
-                    and set(keys) <= set(a.get("floor_keys") or [])
-                    and all(((a.get("evidence") or {}).get(k) or {}).get("hash") == (ev_by.get(k) or {}).get("hash") for k in keys)
-                    and not any(floor_entry(k, answers) for k in keys)), None)
+        else:
+            each = [_not_sure_stands(k, ev_by.get(k) or {}, e, i, answers) for k, e, i in zip(keys, entries, q.get("member_ids") or [None] * len(keys))]
+            if all(each):
+                cur = dict(max(each, key=lambda e: str(e.get("updated_at") or e.get("answered_at") or "")), answer=NOT_SURE)
     n_opt = len(q["options"])
     unread = q.get("unread_structural") or []
     seen = lambda o: bool(o.get("facts")) and all(f.get("seen_only") for f in o["facts"])
@@ -3363,7 +3449,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                  "Not sure leaves it open; nothing is counted until you answer.")
     elif against:
         question, where = against["question"], against["where"]
-        finishes = f"Until you answer, no wall square feet are shown for {_the(q['floor'])}."
+        finishes = f"Until you answer, no wall square feet are shown for {_scope(q)}."
         help_ = ("Look at the yellow box. Yes uses the structural plan. No keeps the earlier answer. "
                  "Not sure leaves it open; nothing is counted until you answer.")
     elif q.get("group"):
@@ -3448,23 +3534,28 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     ea = q.get("earlier") or {}
     was = ea.get("picked_slab_in")
     kept_h = wall_height(q["floor_to_floor_in"], was) if was is not None else None
-    old_ev = next((v for v in ((ea.get("evidence") or {}).get(k) for k in keys) if v), None)
 
     def sheets_of(ev):
         return ({t.partition("\t")[0] for t in ev.get("text") or []} | {x for o_ in ev.get("offered") or [] for x in o_[1]}
                 | set(ev.get("unread") or []))
-    gone = bool(ea) and (bool(q.get("quiet")) or bool(old_ev and sheets_of(old_ev)
-                                                      and not sheets_of(old_ev) & {x for v in ev_by.values() for x in sheets_of(v)}))
-    who_ = ea.get("answered_by_name") or "Someone"
-    did_ = ("entered" if ea.get("entered") and ea.get("entered_by") in (None, who_) else "chose")
+
+    def sheet_gone(m):
+        """none of the sheets this floor's earlier answer was given on shows it now"""
+        then = ((m.get("earlier") or {}).get("evidence") or {}).get(floor_key(m))
+        left = sheets_of(then) if then else set()
+        return bool(left) and not left & sheets_of(ev_by.get(floor_key(m)) or {})
+    gone = bool(ea) and (bool(q.get("quiet")) or any(sheet_gone(m) for m in _members(q)))
+    entered = any((m.get("earlier") or {}).get("entered") for m in _members(q))
+
+    def figure_words(end):
+        """what each floor's person entered or chose; a floor with no earlier figure says nothing"""
+        return _per_floor([(m, _did_words(m["earlier"]) + end(m) if (m.get("earlier") or {}).get("picked_slab_in") is not None else "")
+                           for m in _members(q)])
     if q.get("quiet"):
         # nothing of this floor's was there to read: its true reason, never the words for a note that would not read
         where, why, help_ = q.get("why_not") or where, "", "Enter a slab only if you know it."
     if gone and was is not None:
-        left = sheets_of(old_ev) if old_ev else set()
-        here = {x for v in ev_by.values() for x in sheets_of(v)}
-        missing = " the slab sheet is no longer in the set." if not q.get("quiet") or (left and not left & here) else ""
-        where = f"{who_} {did_} {_inch_words(was)}{';' if missing else '.'}{missing} {where}".strip()
+        where = f"{figure_words(lambda m: '; the slab sheet is no longer in the set.' if sheet_gone(m) else '.')} {where}".strip()
     if against:
         out_options = against["options"]
         read_note = f"{read_note} {against['note']}".strip()
@@ -3488,12 +3579,12 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                                 "detail": "" if yes else said if one_figure else f"{said} Walls would be {o['text']}.".strip(),
                                 "sheets": o["sheets"], "proposed": yes, "keep": False})
     other = _another(q, out_options)
-    if not against and (cur or {}).get("answer") != PICK and kept_h and (ea.get("entered") or gone):
+    if not against and (cur or {}).get("answer") != PICK and kept_h and (entered or gone):
         out_options = out_options + [{"id": _kept_id(was), "label": f"Keep {_inch_words(was)}", "source": "your earlier answer",
-                                      "detail": f"{who_} {did_} {_inch_words(was)}. Walls would be {kept_h[1]}.",
+                                      "detail": f"{figure_words(lambda m: '.')} Walls would be {kept_h[1]}.",
                                       "sheets": [], "proposed": False, "keep": True}]
-    if ea.get("entered") and was is not None and _pickable(was):
-        other = dict(other, prefill=float(was), note=f"{who_} {did_} {_inch_words(was)}.")
+    if entered and was is not None and _pickable(was):
+        other = dict(other, prefill=float(was), note=figure_words(lambda m: "."))
     return {
         "kind": "deck_height", "group_id": "deck", "spot_id": q["id"], "id": q["id"],
         "tag": "", "sheet": ", ".join(sheets), "floor": q["floor"],
@@ -3507,7 +3598,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "options": out_options,
         "other": other if out_options else dict(other, label="Enter the slab thickness"),
         #: floors asked together can be told apart: the answer "split" asks each on its own
-        "split": {"label": "These floors are different"} if len(keys) > 1 and not against else None,
+        "split": {"label": "These floors are different"} if len(keys) > 1 else None,
         "confirm": confirm,
         "unread": [{"sheet": u["sheet"], "label": f"See the {'structural plan' if u.get('structural', True) else 'sheet'} {u['sheet']}"} for u in unread],
         #: what the answer must echo back (write_answer): the hash of what this screen shows, and each floor's revision
@@ -3516,7 +3607,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "buttons": dict({"not_sure": "Not sure"}, **({"no": "No, that is not right"} if one_figure and not against else {})),
         "proposal": bool(q.get("proposal")),
         # what changed since an earlier answer, and that answer (shown beside it, never applied)
-        "changed": _not_sure_words(entries) or ("" if against else _changed_words(q)), "earlier_option": _earlier_option(q),
+        "changed": _per_floor([(m, _not_sure_words(e)) for m, e in zip(_members(q), entries)]) or ("" if against else _changed_words(q)), "earlier_option": _earlier_option(q),
         **note_lists(q, unread),
         "slab_ask": slab_ask, "why": why, "rejected": q.get("rejected") or None, "floor_keys": keys,
         "pictures": _question_pictures(q, unread),

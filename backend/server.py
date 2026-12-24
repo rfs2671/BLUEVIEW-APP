@@ -89432,10 +89432,15 @@ def _deck_rebuild_answered(pid, inp, question_id, dh):
     props = [q for q in members if q.get("settled")]
     if props:
         made.append(dh.confirm_question(str(pid), props))
-    for q in members:
-        if q.get("settled") or q.get("struct"):
-            made += [dh.conflict_question(str(pid), q, {"height_in": o["inches"], "height_text": o["text"], "cite": o.get("cite"),
-                                                        "slab_in": o.get("slab_in")}) for o in q["options"]]
+    # the figure the structural plan was held against: one the drawings offer, or one a person's row still holds
+    kept = [dh.pick_of(e, members[0]) for row in rows for e in [row] + list(row.get("replaced") or [])]
+    kept = [{"height_in": p["height_in"], "height_text": p["height_text"], "cite": p["cite"], "slab_in": p["picked_slab_in"]}
+            for p in kept if p.get("height_in") is not None]
+    for ms in [[q] for q in members] + ([members] if len(members) > 1 else []):
+        if all(q.get("settled") or q.get("struct") for q in ms):
+            q = dh.difference_group(str(pid), ms)
+            made += [dh.conflict_question(str(pid), q, p) for p in [
+                {"height_in": o["inches"], "height_text": o["text"], "cite": o.get("cite"), "slab_in": o.get("slab_in")} for o in q["options"]] + kept]
     return next((c for c in made if c["id"] == question_id), None)
 
 

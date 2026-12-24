@@ -178,6 +178,9 @@ ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLine
 // the earlier figure can be kept on a conflict, and Not sure on a floor that had a yes turns nothing down
 ok(block.indexOf('options.filter((o) => o.keep)') > 0 && block.indexOf('options.filter((o) => o.keep)') < block.indexOf("answer('unsure')")
   && /answer\(q\.answer === 'yes' \? 'unsure' : 'not_sure'\)/.test(block), 'a conflict offers to keep the earlier figure after Yes');
+// several floors can share a question that differs from the structural plan, or one figure: both screens can take them apart
+ok((block.match(/\{splitButton\}/g) || []).length === 2 && /deck && q\.split \?/.test(screen) && /choice === 'split'/.test(screen),
+  'floors asked together can be taken apart on the one-figure screen and on the ask');
 // ── floors with no slab question are never silent ───────────────────────────
 const row = { floor: '3rd floor', line: 'The 3rd floor: no structural plan for this floor was found in the set.', question_id: 'x', other: { label: 'Enter the slab thickness' } };
 const none = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: [], no_slab: [row] });
