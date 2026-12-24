@@ -356,6 +356,15 @@ def test_what_lies_between_the_slab_edge_and_the_lot_line_is_no_place(tmp_path, 
 
 
 @pytest.mark.parametrize("ppi", SCALES)
+def test_the_line_round_the_walls_of_a_shaft_does_not_make_the_shaft_solid(tmp_path, ppi):
+    w, h, t = 110 * ppi, 100 * ppi, 9 * ppi
+    x, y = 210 - w / 2, 180 - h / 2
+    walls = [(x, y + 2 * t), (x + t, y + 2 * t), (x + t, y + h - 2 * t), (x + w - t, y + h - 2 * t), (x + w - t, y + 2 * t), (x + w, y + 2 * t), (x + w, y + h - t), (x, y + h - t)]
+    body = hatch(walls, 3) + path(walls, True) + path(box(x, y, w, h), True) + line((x + t, 180), (x + w - t, 180), w=1.4)
+    assert listed(tmp_path, body, ppi, [(210, 180 + 12 * ppi), (x + t / 2, 180)]) == {1}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
 def test_the_bars_round_an_opening_that_was_read_are_no_place(tmp_path, ppi):
     hole, col = mid(110 * ppi, 20 * ppi), box(20, 20, 20 * ppi, 20 * ppi)
     page = sheet(tmp_path, hatch(hole) + path(hole, True) + path(mid(170 * ppi, 34 * ppi), True, w=1.4) + path(col, True))

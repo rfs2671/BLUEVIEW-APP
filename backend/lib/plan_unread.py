@@ -1124,7 +1124,7 @@ def _sure(rings: Sequence[Tuple[str, object]], paint: Sequence, marks: Sequence[
             continue                                               # (now wide, now narrow: what lies between the slab's edge and the lot line)
         # (with a second outline in it, it may be a bath or a bed)
         bath = sum(q.area for q in inner) >= 0.3 * g.area
-        empty.append(("cap" if noted or six or bath or on and not named else "any" if how == "closed" or how == "curved" else how, g))
+        empty.append((how if sided else "cap" if noted or six or bath or on and not named else "any", g))
     return found, [(k, g) for k, g in empty if not any(t.distance(g) < 1.0 for t in tables)]
 
 
@@ -1184,6 +1184,9 @@ def _joined_on(empty: Sequence[Tuple[str, object]], hard: Sequence, grey: Sequen
         # (one that lies along a whole side is a wall, with the line that measures it)
         cap = kind != "strip" and any(h.geom_type == "Polygon" and Polygon(h.exterior).area < 0.8 * g.area and h.intersection(g).area >= 0.9 * h.area
                                       and not (_axes(h)[1] >= 0.7 * size[0] and g.exterior.intersection(h.buffer(1.0)).length >= 0.7 * size[0]) for h in near)
+        if cap and not narrow:                                     # (walls round a room, a shaft, are no cap's column)
+            u = unary_union([h for h in near if h.intersection(g).area >= 0.9 * h.area])
+            cap = u.area >= 0.5 * g.area or u.convex_hull.area < 0.7 * g.area
         if kind == "faces":
             got = _from_to(g, near, ppi) if narrow and len(near) > 1 else []
         else:
