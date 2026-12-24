@@ -116,8 +116,11 @@ class AWindowInAWallIsNotWall(unittest.TestCase):
         res = read([faces(*RUN), fill(RUN[0], WIN[0]), fill(WIN[1], RUN[1]), glass(*WIN, layer="0")])
         self.assertEqual(len(windows(res)), 1)
 
-    def test_an_unfilled_wall_is_never_cut(self):
+    def test_an_unfilled_wall_is_cut_only_by_a_layer_named_for_glass(self):
+        # (2026-12-24: glass drawn on a glazing layer is a window whatever the wall's fill; a line of an unknown layer is not)
         res = read([faces(*RUN), glass(*WIN)])
+        self.assertAlmostEqual(sum(w["lf"] for w in h_walls(res)), ((RUN[1] - RUN[0]) - (WIN[1] - WIN[0])) / Q / 12, delta=0.05)
+        res = read([faces(*RUN), glass(*WIN, layer="0")])
         self.assertAlmostEqual(sum(w["lf"] for w in h_walls(res)), (RUN[1] - RUN[0]) / Q / 12, delta=0.05)
         self.assertEqual(windows(res), [])
 

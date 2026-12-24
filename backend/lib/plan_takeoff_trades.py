@@ -1057,7 +1057,8 @@ NOT_WALL_INK = frozenset({"dashed lines", "stair lines", "boxes against a wall"}
 #: ... and the others in the few words the contractor's page has room for
 INK_WORDS = {"concrete, not measured": "concrete drawn as one shape that is not a plain rectangle",
              "painted, not read": "painted like a concrete wall, without its dots",
-             "one face only": "only one face of a wall is drawn", "short pieces": "pieces shorter than a wall is thick",
+             "one face only": "only one face of a wall is drawn",
+             "one face over a gap": "one face runs over a gap in the wall: an opening or wall", "short pieces": "pieces shorter than a wall is thick",
              "short pieces on another layer": "short wall ends on another layer",
              "drawn curved or at an angle": "curved or angled lines with no second face",
              "lines beside a wall": "a line beside a wall, too close to be a wall of its own",
