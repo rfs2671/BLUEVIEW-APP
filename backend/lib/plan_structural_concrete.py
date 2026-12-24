@@ -108,7 +108,7 @@ WALL_THICK_MAX_IN = 30.0
 DIAG_COVER_MIN = 0.4
 DIAG_ON_PT = 0.8
 
-_SCALE = re.compile(r"^(\d+)(?:/(\d+))?\"$")
+_SCALE = re.compile(r"^(\d+)(?:/(\d+))?\"(=1?.*)?$")
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -123,12 +123,12 @@ def printed_scales(page) -> set:
         m = _SCALE.match(t)
         if not m:
             continue
-        nxt = [w[0] for w in words[i + 1:i + 4]]
-        if "=" not in nxt:
+        # `3/16" = 1'-0"`, `1/4" =1'-0"` and `1/4"=1'-0"` are one note, however the words were cut
+        if not m.group(3) and not any(w[0] == "=" or re.match(r"=1'", w[0]) for w in words[i + 1:i + 4]):
             continue
         num, den = int(m.group(1)), int(m.group(2) or 1)
         if num and den:
-            seen.add(72.0 * (num / den) / 12.0)
+            seen.add(72.0 * (num / den) / 12.0 * getattr(page, "scale_k", 1.0))
     return seen
 
 
@@ -1645,7 +1645,7 @@ def underlay_sheet(page) -> Optional[dict]:
                     segs.append((it[1][0], it[1][1], it[2][0], it[2][1]))
     if not segs:
         return None
-    return {"corners": PS.viewport(PS.corners(segs), page.width, PS.display_segments(page), page.height)}
+    return {"corners": PS.viewport(PS.corners(segs), page.width, PS.display_segments(page), page.height), "segs": segs}
 
 
 def dark_ink_points(page) -> np.ndarray:

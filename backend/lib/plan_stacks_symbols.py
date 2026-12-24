@@ -927,10 +927,13 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
 
 # ── the stored row ─────────────────────────────────────────────────────────
 
-def row(base: Dict[str, Any], found: Dict[str, Any], place) -> Dict[str, Any]:
+def row(base: Dict[str, Any], found: Dict[str, Any], place, k: float = 1.0) -> Dict[str, Any]:
     """ONE row per plumbing sheet and track. `base` is the sheet pair's own reference fields (lib.plan_stacks); `place` puts a point on the
-    architect's page, or is None when the pair was refused or did not line up (`placement_refused` says which)."""
+    architect's page, or is None when the pair was refused or did not line up (`placement_refused` says which); `k` is what one point of this
+    sheet is on that page (its own scale may be another), and a placed symbol's `r` is told at that size."""
     def at(s):
+        if place is not None and k != 1.0 and s.get("r") is not None:
+            s = dict(s, r=round(float(s["r"]) * k, 2))
         return dict(s, at_arch=None if place is None else [round(v, 2) for v in place(s["x"], s["y"])])
     return {**base, "record_type": RECORD_TYPE, "row_version": ROW_VERSION, **found,
             **{k: [at(s) for s in found[k]] for k in ("symbols", "unread", "unproven")}}

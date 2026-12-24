@@ -485,7 +485,8 @@ def _toilets(sh: _Sheet) -> Optional[List[Tuple[float, float]]]:
     pages = {str(p.get("page_id")): p for p in sh.ctx.pages}
     reg = sh.row.get("registration") or {}
     out: Optional[List[Tuple[float, float]]] = None
-    for pid, off in ((str(sh.row.get("plumbing_page_id")), (float(reg.get("dx") or 0.0), float(reg.get("dy") or 0.0))), (sh.a_pid, (0.0, 0.0))):
+    for pid, off, k in ((str(sh.row.get("plumbing_page_id")), (float(reg.get("dx") or 0.0), float(reg.get("dy") or 0.0)), float(reg.get("scale") or 1.0)),
+                        (sh.a_pid, (0.0, 0.0), 1.0)):
         try:
             pg = sh.ctx.open_page(pages[pid]) if sh.ctx.open_page is not None and pid in pages else None
             if pg is None:
@@ -496,7 +497,7 @@ def _toilets(sh: _Sheet) -> Optional[List[Tuple[float, float]]]:
                 pg.close()
         except Exception:
             continue
-        out = (out or []) + [(x - off[0], y - off[1]) for t, x, y in words if TOILET_WORD.fullmatch(t)]
+        out = (out or []) + [(x * k - off[0], y * k - off[1]) for t, x, y in words if TOILET_WORD.fullmatch(t)]
     sh.toilets = out
     return out
 

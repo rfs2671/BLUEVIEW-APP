@@ -330,6 +330,42 @@ def _wall_faces(elements: Sequence[dict]) -> np.ndarray:
     return np.vstack(pts) if pts else np.zeros((0, 2))
 
 
+#: a line-up the corners prove a little less than MIN_MARGIN is accepted when the walls prove it by themselves: the runner-up is beaten by at
+#: least this much, this share of the walls stands on the architect's, this many times the runner-up's share, and no place anywhere fits them better
+NEAR_MARGIN, WALLS_PROVE_SHARE, WALLS_PROVE_RATIO = 1.10, 0.40, 2.0
+#: ... or, for a sheet that draws little of what the architect draws (a roof's framing), this share of its corners, with the full margin
+NEAR_FRACTION = 0.05
+#: the walls' own best place lies this near (pt), and no place farther than WALLS_AWAY_PT holds more than WALLS_AWAY_MAX of their share there
+WALLS_SAME_PT, WALLS_AWAY_PT, WALLS_AWAY_MAX = 9.0, 24.0, 0.8
+
+
+def walls_prove(elements: Sequence[dict], arch_sheet: dict, rg: dict) -> dict:
+    """`rg`, or `rg` made usable by independent proof: refused for its margin alone or its share of corners alone, and the walls, looked for at every place the plans overlap,
+    choose the same place by far. (Corners crowd together on a busy sheet; the walls are another reading of the same two drawings.) What the two
+    readings differ by is added to the line-up error, so nothing smaller than that is ever told as a clash."""
+    from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN
+    m, f, n = rg.get("margin"), rg.get("anchor_fraction") or 0.0, rg.get("anchors") or 0
+    floors_only = all(re.match(r"registration not confident: |drawn at \d", w.strip()) for w in str(rg.get("refused") or "").split(";"))
+    if rg.get("usable") or rg.get("turned") or rg.get("dx") is None or m is None or not floors_only or n < 3 * PS.reg.MIN_ANCHORS or m < NEAR_MARGIN or f < NEAR_FRACTION \
+            or (m < MIN_MARGIN and f < MIN_ANCHOR_FRACTION):
+        return rg
+    from lib import plan_lineup as LU
+    solid = [dict(e, element="shear_wall") if e["element"] == "column" else e for e in elements]       # columns stand on both sheets too
+    faces, aw = _wall_faces(solid) * LU.scale_of(rg), _arch_wall_points(arch_sheet)
+    if len(faces) * FACE_STEP_PT < 300 or not len(aw):
+        return rg
+    d = (rg["dx"], rg["dy"])
+    best = LU.places(faces, aw, WALL_ON_PT, n=1, apart=3.0)
+    if not best:
+        return rg
+    apart = math.dist(best[0][1], (-d[0], -d[1]))
+    away = LU.places(faces, aw, WALL_ON_PT, n=1, skip=((-d[0], -d[1]), WALLS_AWAY_PT))
+    here, there = wall_share(faces, aw, d), wall_share(faces, aw, rg["second_peak"])
+    if apart > WALLS_SAME_PT or here < WALLS_PROVE_SHARE or here < WALLS_PROVE_RATIO * there or (away and away[0][0] > WALLS_AWAY_MAX * best[0][0]):
+        return rg
+    return dict(rg, usable=True, refused=None, confirmed_by="walls", max_in=float(rg.get("max_in") or 0.0) + PS.inches(apart), walls_apart_pt=round(apart, 1))
+
+
 def wall_share(faces: np.ndarray, arch_walls: np.ndarray, d) -> float:
     """Share of the S wall-face length that lies within WALL_ON_PT of an A
     wall line once moved into A by -d."""
@@ -376,6 +412,8 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     if not len(aw):
         out["why"] = "the A plan has no wall layer to check against"
         return out
+    from lib.plan_lineup import scale_of
+    faces = faces * scale_of(registration)
     best = wall_share(faces, aw, (registration["dx"], registration["dy"]))
     second = wall_share(faces, aw, registration["second_peak"])
     out.update(wall_share_best=round(best, 4), wall_share_second=round(second, 4))
@@ -1464,8 +1502,9 @@ def to_arch(polygon, registration) -> Optional[List[List[float]]]:
     the registration is not usable."""
     if not registration or not registration.get("usable"):
         return None
-    dx, dy = registration["dx"], registration["dy"]
-    return [[round(x - dx, 2), round(y - dy, 2)] for x, y in polygon]
+    from lib.plan_lineup import scale_of
+    dx, dy, k = registration["dx"], registration["dy"], scale_of(registration)
+    return [[round(x * k - dx, 2), round(y * k - dy, 2)] for x, y in polygon]
 
 
 def _page_ref(p: dict) -> dict:
@@ -1641,14 +1680,21 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             reg_sheet = ssheet
             if not any(d.get("layer") for d in spg.drawings):
                 # a LAYERLESS S sheet (a concrete frame): register its underlay, and stand the
-                # A plan's dark linework in for a wall layer when the A plan has none either
+                # A plan's dark linework in for a wall layer when the A plan names none
                 from lib import plan_structural_concrete as SC
                 under = SC.underlay_sheet(spg)
                 if under is not None:
                     reg_sheet, basis = under, SC.UNDERLAY_BASIS
-                if not any(layer for _seg, layer in asheet["att"]):
-                    asheet["ink_pts"] = SC.dark_ink_points(apg)
+            if not len(_arch_wall_points(asheet)):       # an A plan that names no wall layer: its dark lines stand in for one
+                from lib import plan_structural_concrete as SC
+                asheet["ink_pts"] = SC.dark_ink_points(apg)
             rg = dict(register_pair(asheet, reg_sheet))
+
+            def again(scaled, under=basis is not None):
+                from lib import plan_structural_concrete as SC
+                return register_pair(asheet, SC.underlay_sheet(scaled) if under else PS.load_sheet(scaled))
+            from lib.plan_lineup import at_one_scale
+            rg = dict(at_one_scale(rg, apg, spg, again))
             if basis:
                 rg["basis"] = basis
             got = read_structure(spg, said)
@@ -1658,6 +1704,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         staged.append((pr, s, a, lv, levels, typical, rg, got, asheet))
     _corroborate_below(staged)
     for pr, s, a, lv, levels, typical, rg, got, asheet in staged:
+        rg = walls_prove(got["elements"], asheet, rg)
         rg = with_wall_check(rg, wall_check(got["elements"], asheet, rg))
         els = got["elements"]
         els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
@@ -1708,8 +1755,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
-                if rg.get("basis"):
-                    reg_row["basis"] = rg["basis"]
+                reg_row.update({k: rg[k] for k in ("basis", "scale", "confirmed_by", "turned") if rg.get(k)})
                 # the residual of THIS pair's registration, the A page it was registered to, and its verdict; None
                 # (never 0) when the pair did not register or the registration gave no residual
                 _reg_ok = rg.get("dx") is not None and rg.get("dy") is not None

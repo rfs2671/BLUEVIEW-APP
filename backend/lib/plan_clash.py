@@ -367,7 +367,7 @@ def _margin_view(rg: Optional[dict]) -> Optional[dict]:
     if not rg:
         return None
     return {k: rg.get(k) for k in ("dx", "dy", "anchors", "best_peak_anchors",
-                                   "second_peak_anchors", "margin", "rms_in", "max_in", "usable")}
+                                   "second_peak_anchors", "margin", "rms_in", "max_in", "usable")} | ({"scale": rg["scale"]} if rg.get("scale") else {})
 
 
 def _is_below(row: dict) -> bool:
@@ -1304,10 +1304,17 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
                 "the shared offset rule (plan_sheet.register_offset) refused it: no single confident "
                 "best peak, or under the anchor-fraction / margin floors"))
     c = conf.confidence(rg, rg.get("corners_arch") or 0, rg.get("corners_other") or 0)
-    if not c["confident"]:
+    if not c["confident"] and not (rg.get("confirmed_by") == "walls" and (c["fraction_ok"] or c["margin_ok"]) and _walls_far_ahead(rg)):
         return ("the registration does not meet the confidence floors: " + "; ".join(c["reasons"])
                 + " (a row stored before the floors carries no corner counts: run the pass again)")
     return None
+
+
+def _walls_far_ahead(rg: dict) -> bool:
+    """The walls' own proof (plan_structural.walls_prove), read again from the numbers on the row."""
+    from lib import plan_structural as S
+    best, second, m = rg.get("wall_share_best"), rg.get("wall_share_second"), rg.get("margin")
+    return None not in (best, second, m) and m >= S.NEAR_MARGIN and (rg.get("anchor_fraction") or 0.0) >= S.NEAR_FRACTION and best >= S.WALLS_PROVE_SHARE and best >= S.WALLS_PROVE_RATIO * second
 
 
 def _wall_problem(rg: Optional[dict]) -> Optional[str]:
@@ -2497,6 +2504,9 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
                 by_track=by_track, open_page=open_page)
     rows = M.gather(ctx)
     from lib import plan_clash_floors as F
+    for r in rows:
+        if r.get("crop"):
+            r["crop"] = M.own_scale(r["crop"], ctx.page_scale)
     rows += unplaced_marks(ctx.structure_results)
     F.steel_done(result.get("floors") or [], rows)
     pd = result.get("plan_differences") or []

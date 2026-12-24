@@ -74,6 +74,7 @@ class Ctx:
     structure_results: Dict[str, Any] = field(default_factory=dict)
     by_track: Sequence[Tuple[str, List[dict]]] = ()
     open_page: Optional[Callable[[dict], Any]] = None            # page row -> PlanPage; close it after use. May be None
+    page_scale: Dict[str, float] = field(default_factory=dict)   # page id -> k of a page a check read at the architect's scale (its points times k)
 
 
 def _no(sheet: Any) -> str:
@@ -91,6 +92,16 @@ def picture(page_id: Any, sheet: Any, x: float, y: float, *, half: Tuple[float, 
             "box": [round(x - half[0], 1), round(y - half[1], 1), round(x + half[0], 1), round(y + half[1], 1)],
             "member": r1(member), "members": [r1(p) for p in members], "tint": [r1(p) for p in tint], "hits": [r1(p) for p in hits],
             "marks": [[round(float(v), 2) for v in m] for m in marks], "runs": [r1(p) for p in runs]}
+
+
+def own_scale(crop: Optional[dict], page_scale: Dict[str, float]) -> Optional[dict]:
+    """A picture made in the points of a page read at another scale, back in that page's own points."""
+    k = page_scale.get(str((crop or {}).get("page_id")))
+    if not k or k == 1.0:
+        return crop
+    pt = lambda v: [round(float(c) / k, 2) for c in v]
+    return dict(crop, box=pt(crop["box"]), member=[pt(q) for q in crop.get("member") or []], marks=[pt(m) for m in crop.get("marks") or []],
+                **{n: [[pt(q) for q in poly] for poly in crop.get(n) or []] for n in ("members", "tint", "hits", "runs")})
 
 
 def item(*, kind: str, key: Sequence[Any], track: Any, floors: Sequence[str], sheets: Sequence[Any], title: str, place: str,

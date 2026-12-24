@@ -2117,6 +2117,12 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
     offset = (float(reg["dx"]), float(reg["dy"])) if arch_id and reg and reg.get("usable") else None
     out: Dict[str, Any] = {"why": None, "page": page_row, "arch": arch_id if offset else None, "offset": offset, "reg": reg, "groups": [], "lines": None}
     pg = ctx.open_page(page_row)
+    k = float((reg or {}).get("scale") or 1.0) if offset else 1.0
+    if k != 1.0:                                                   # a sheet drawn at another scale is read at the architect's
+        from lib.plan_lineup import ScaledPage
+        pg = ScaledPage(pg, k)
+        ctx.page_scale[str(page_row.get("page_id"))] = k
+        rows = [dict(r, stack_at=[v * k for v in r["stack_at"]], stack_radius_pt=float(r.get("stack_radius_pt") or 3.0) * k) if r.get("stack_at") else r for r in rows]
     try:
         ppi = SC.sheet_pt_per_in(pg) or (ctx.scales.get(arch_id) if offset else None)
         if not ppi and len(SC.printed_scales(pg)) == 0:

@@ -1690,7 +1690,8 @@ def pipe_symbols_row(track: str, p_page: dict, a_page: Optional[dict], got: dict
         return [dict(base, record_type=symbols.RECORD_TYPE, row_version=symbols.ROW_VERSION, status="failed", symbols=[], unread=[],
                      reason=got.get("symbols_failed") or "the sheet's pipe symbols were not read")]
     placed = refused is None and usable and reg is not None
-    return [dict(symbols.row(base, got["symbols_named"], (lambda x, y: to_arch(x, y, reg)) if placed else None), status="read")]
+    return [dict(symbols.row(base, got["symbols_named"], (lambda x, y: to_arch(x, y, reg)) if placed else None,
+                              float((reg or {}).get("scale") or 1.0)), status="read")]
 
 
 def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
@@ -2031,38 +2032,7 @@ def register_pair(arch_sheet: dict, other_sheet: dict) -> Tuple[dict, bool, List
     (ruling 63) - the stack pass's only registration call."""
     from lib.plan_sheet import register_offset
     reg = register_offset(arch_sheet, other_sheet)
-    if not reg.get("usable") and _peak_on_window_edge(arch_sheet, other_sheet, reg):
-        # THE SEARCH WINDOW CLIPPED THE PEAK (Baily P-301 on A-101): both searches look
-        # +-360pt about the sheets' bounding-box offset; the true offset lies 362.8pt out, so
-        # the exact census saw only the window's edge (403 anchors) while the fit found 1669 at
-        # the real offset. The SAME rule (every threshold unchanged) is run once more on a
-        # wider window; its verdict stands only if it is usable, else the first refusal stays.
-        wide = register_offset(arch_sheet, other_sheet, span_pt=WIDE_SPAN_PT)
-        if wide.get("usable"):
-            wide["span_pt"] = WIDE_SPAN_PT
-            return wide, True, []
     return reg, bool(reg.get("usable")), ([reg["refused"]] if reg.get("refused") else [])
-
-
-#: the wider registration window (pt) tried when the default one clips the best peak
-WIDE_SPAN_PT = 480.0
-
-
-def _peak_on_window_edge(arch_sheet: dict, other_sheet: dict, reg: dict, span: float = 360.0) -> bool:
-    """The fit's offset or the exact census' best peak lies within SECOND_PEAK_EXCL_PT of the window's edge."""
-    try:
-        import numpy as np
-        from lib.plan_sheet import _seed, SECOND_PEAK_EXCL_PT
-        A = np.asarray(arch_sheet["corners"], dtype=float).reshape(-1, 2)
-        B = np.asarray(other_sheet["corners"], dtype=float).reshape(-1, 2)
-        if reg.get("dx") is None or not len(A) or not len(B):
-            return False
-        seed = _seed(A, B)
-        # the fit's own offset, or the census' best peak, sits at the window's edge
-        return any(max(abs(p[0] - seed[0]), abs(p[1] - seed[1])) >= span - SECOND_PEAK_EXCL_PT
-                   for p in (reg.get("best_peak"), (reg["dx"], reg["dy"])) if p is not None)
-    except Exception:
-        return False
 
 
 def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Optional[dict]:
@@ -2080,7 +2050,7 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             "second_peak_anchors": reg.get("second_peak_anchors"), "margin": reg.get("margin"),
             "offset_from_best_pt": reg.get("offset_from_best_pt"),
             "corners_arch": reg.get("corners_arch"), "corners_other": reg.get("corners_other"),
-            "anchor_fraction": reg.get("anchor_fraction"),
+            "anchor_fraction": reg.get("anchor_fraction"), **{k: reg[k] for k in ("scale", "turned") if reg.get(k)},
             "rms_in": r3(reg.get("rms_in")), "max_in": r3(reg.get("max_in")),
             "usable": usable, "why_not": list(why_not) or None}
 
@@ -2088,7 +2058,8 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
 def to_arch(x: float, y: float, reg: dict) -> Tuple[float, float]:
     """A point on the other sheet in the architectural sheet's frame
     (register returns other = arch + (dx, dy))."""
-    return x - reg["dx"], y - reg["dy"]
+    k = float(reg.get("scale") or 1.0)           # a sheet drawn at another scale: its points times `scale` (lib.plan_lineup)
+    return x * k - reg["dx"], y * k - reg["dy"]
 
 
 # ── which space a stack is in ──────────────────────────────────────────────
@@ -2285,7 +2256,7 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                 ax, ay = to_arch(st["x"], st["y"], reg)
                 row.update(at_arch=(round(ax, 2), round(ay, 2)),
                            footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
-                                           "r": round(st["r"], 2), "frame": "arch_page_pt"},
+                                           "r": round(st["r"] * float(reg.get("scale") or 1.0), 2), "frame": "arch_page_pt"},
                            placement_refused=None)
                 if placed is not None and not level:
                     where, how = placed(ax, ay)
@@ -2360,7 +2331,7 @@ def _circle_rows(tbase: dict, t: dict, ld: dict, st: dict, reg, usable, why_not,
             ax, ay = to_arch(c["x"], c["y"], reg)
             row.update(at_arch=(round(ax, 2), round(ay, 2)),
                        footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
-                                       "r": round(c["r"], 2), "frame": "arch_page_pt"},
+                                       "r": round(c["r"] * float(reg.get("scale") or 1.0), 2), "frame": "arch_page_pt"},
                        placement_refused=None)
             if placed is not None and not level:
                 where_, how = placed(ax, ay)
@@ -2385,12 +2356,13 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
     P-204.00, 34 straight and 36 curved sanitary/vent pieces fall in SW 1,
     the 70 T3 counts."""
 
-    def fmtc(dx, dy):
-        return [[[[round(x - dx, 2), round(y - dy, 2)] for x, y in pl], layer_system(layer)]
+    def fmtc(dx, dy, k=1.0):
+        return [[[[round(x * k - dx, 2), round(y * k - dy, 2)] for x, y in pl], layer_system(layer)]
                 for pl, layer in curves]
-    def fmt(dx, dy):
-        return [[round(a[0] - dx, 2), round(a[1] - dy, 2), round(b[0] - dx, 2),
-                 round(b[1] - dy, 2), layer_system(layer)] for a, b, layer in segs]
+    def fmt(dx, dy, k=1.0):
+        return [[round(a[0] * k - dx, 2), round(a[1] * k - dy, 2), round(b[0] * k - dx, 2),
+                 round(b[1] * k - dy, 2), layer_system(layer)] for a, b, layer in segs]
+    k_ = float((reg or {}).get("scale") or 1.0)
     placed = refused is None and usable and reg is not None
     lvl = {"level": level} if level else {}
     extra = {} if runs is None else {"runs": runs.get("runs"), "runs_why": runs.get("why"),
@@ -2406,9 +2378,9 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
                 "sheet_title", "file_hash")},
             "frame": "arch_page_pt",
             "systems": dict(Counter(layer_system(l) or "unknown" for _a, _b, l in segs)),
-            "segments": fmt(reg["dx"], reg["dy"]) if placed else None,
+            "segments": fmt(reg["dx"], reg["dy"], k_) if placed else None,
             "segments_p": fmt(0.0, 0.0),
-            "curves": fmtc(reg["dx"], reg["dy"]) if placed else None,
+            "curves": fmtc(reg["dx"], reg["dy"], k_) if placed else None,
             "curves_p": fmtc(0.0, 0.0),
             "registration": _reg_view(reg, usable, why_not),
             "placement_refused": None if placed else (
@@ -2656,6 +2628,10 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 A = load_sheet(_DrawingOnly(arch_pg))
                 O = load_sheet(_DrawingOnly(open_page(p)))
                 reg, ok, why = register_pair(A, O)
+                if not ok:
+                    from lib.plan_lineup import at_one_scale
+                    reg = at_one_scale(reg, arch_pg, open_page(p), lambda q: register_pair(A, load_sheet(_DrawingOnly(q)))[0])
+                    ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
                 # WHY A LEGEND FIX SURFACES REGISTRATIONS (Baily, PR #1101): `reg` above
                 # reads only the two sheets' CORNERS - it never touched the wall legend and
                 # was always computable. `_membership` below does (build_space ->
