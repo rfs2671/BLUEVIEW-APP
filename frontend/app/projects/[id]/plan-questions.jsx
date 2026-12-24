@@ -31,6 +31,7 @@ import { feetInches } from '../../../src/utils/slabPicker';
 import { listsAhead, pictureAhead, pictureKey, askPicture, forgetAhead, sendAnswer } from '../../../src/utils/questionsAhead';
 import { lastKey, readLast, keepLast, dropLast } from '../../../src/utils/lastKnown';
 import { readingSeen } from '../../../src/utils/readingWatch';
+import { afterPaint } from '../../../src/utils/afterPaint';
 import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -49,12 +50,6 @@ import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 const POLL_MS = 5000;
 const PAD = 12;                      // the page's side padding on a phone: the picture gets everything else
 const PHONE_MAX = 768;
-// The next question is on the glass before the answer is sent: making the request took part of the time a tap has. A page
-// that is not being looked at draws nothing, so there it is only a short wait.
-const afterPaint = () => new Promise((done) => {
-  setTimeout(done, 120);
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(done, 0));
-});
 const DOUBLE_TAP_MS = 350;
 const SAY_SAVING_MS = 300;           // an answer that is not in by then is said to be on its way
 
@@ -251,11 +246,11 @@ export default function PlanQuestionsScreen() {
     return () => { live = false; };
   }, [lastAt]);
 
-  useEffect(() => { if (allowed) load({ again: false }); }, [allowed, load]);
-
   // THE DRAWINGS WERE READ AGAIN while this screen is open: its questions and pictures are about the old ones. The
-  // question stays to look at, cannot be answered, and everything is asked for again.
-  const ends = useReadingWatch(projectId, allowed, async () => readingSeen(projectId, await planToolsAPI.planReadingStatus(projectId)));
+  // question stays to look at, cannot be answered, and everything is asked for again. How the reading stands is asked
+  // first and the lists right behind it: one that ends in between is then an end, not a list that is old for good.
+  const ends = useReadingWatch(projectId, allowed, async () => readingSeen(projectId, await planToolsAPI.planReadingStatus(projectId)), { now: true });
+  useEffect(() => { if (allowed) load({ again: false }); }, [allowed, load]);
   useEffect(() => {
     if (!ends) return;
     crops.current.clear();
@@ -459,6 +454,7 @@ export default function PlanQuestionsScreen() {
     setSendingNow(true);
     const send = async () => {
       try {
+        // the next question is on the glass before the answer is sent: making the request took part of the time a tap has
         const res = await sendAnswer(() => afterPaint().then(() => (isWallQuestion(was) ? planToolsAPI.wallAnswer(projectId, was.id, value, was.geometry_hash)
           : planToolsAPI.spotAnswer(projectId, was.group_id, was.spot_id, value))));
         if (res && res.reset_completeness) {

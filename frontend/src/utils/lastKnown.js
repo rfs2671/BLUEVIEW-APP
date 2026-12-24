@@ -89,6 +89,19 @@ async function wipe() {
 }
 export const wipeLast = () => inTurn(wipe);
 
+/** Everything the plan tools keep, of any job. */
+export const PLAN_PARTS = ['job', 'model', 'clash', 'reading', 'takeoff', 'questions', 'questions-box', 'cover-plan-tools'];
+
+/** This person may not open the plan tools (any more): no request of theirs will be refused, so nothing else drops these. */
+export const dropPlanPages = (who) => inTurn(async () => {
+  try {
+    const list = await keptList();
+    const gone = list.map(([k]) => k).filter((k) => k.startsWith(`${PREFIX}${who}:`) && PLAN_PARTS.some((p) => k.endsWith(`:${p}`)));
+    for (const k of gone) await AsyncStorage.removeItem(k);
+    if (gone.length) await AsyncStorage.setItem(INDEX, JSON.stringify(list.filter(([k]) => !gone.includes(k))));
+  } catch (_e) { /* nothing kept, nothing shown */ }
+});
+
 // ── what a part of a screen holds ────────────────────────────────────────────
 // { loadState, data, raw, asOf?, checkFailed?, again?, seen?, since?, changed?, checked? }
 //   asOf         this is from an earlier visit, fetched then (ms)

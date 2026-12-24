@@ -12,6 +12,8 @@ import { FeatureFlagsProvider } from '../src/context/FeatureFlagsContext';
 import { InspectorLockProvider, useInspectorLock } from '../src/context/InspectorLockContext';
 import { siteDeviceTarget } from '../src/utils/inspectorConfinement';
 import { cpPathAllowed, cpNoCompanyPathAllowed, CP_HOME } from '../src/utils/cpConfinement';
+import { canUsePlanTools } from '../src/utils/planTools';
+import { dropPlanPages } from '../src/utils/lastKnown';
 import { initSentry, captureException as sentryCaptureException } from '../src/lib/sentryLazy';
 import { registerRateLimitToast } from '../src/utils/api';
 import { setupDraftAutoSync } from '../src/utils/draftSync';
@@ -191,6 +193,11 @@ function RouteGuard() {
   useEffect(() => {
     setIsMounted(true);
   }, []);
+
+  // An account that is no longer an admin's or a project manager's: what it was shown of the plan tools goes too.
+  useEffect(() => {
+    if (user && !canUsePlanTools(user)) dropPlanPages(user.id || user._id);
+  }, [user]);
 
   useEffect(() => {
     if (!isMounted || isLoading || !isAuthenticated) return;

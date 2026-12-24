@@ -16,6 +16,7 @@ import {
   sweepDocCache,
   freeDiskBytes,
 } from './docCache';
+import { asking } from './keptPages';
 
 /**
  * SITE MANIFEST STORE — the gate tablet fills itself, and never empties itself.
@@ -522,7 +523,7 @@ export async function writeManifestList(scopeKey, rows, opts = {}) {
   //    the reader, visible to the sweep, and therefore harmless.
   for (let i = 0; i < chunks; i += 1) {
     const slice = list.slice(i * size, (i + 1) * size);
-    if (!(await cacheDocList(manifestChunkKey(scopeKey, gen, i), slice))) {
+    if (!(await cacheDocList(manifestChunkKey(scopeKey, gen, i), slice, opts.from))) {
       // ABORT WITHOUT COMMITTING, and roll back ONLY WHAT THIS RUN WROTE.
       // Not "everything except the committed generation": an older orphan is
       // still naming ids in the sweep's keep-set, and a failed write is the
@@ -547,7 +548,7 @@ export async function writeManifestList(scopeKey, rows, opts = {}) {
     __manifest_at: opts.at === undefined ? Date.now()
       : (Number.isFinite(opts.at) ? opts.at : null),
   }];
-  if (!(await cacheDocList(scopeKey, commit))) {
+  if (!(await cacheDocList(scopeKey, commit, opts.from))) {
     await purgeGenerations(scopeKey, (g) => g === gen);
     return { ok: false, gen, chunks, reason: 'commit-write-failed' };
   }
@@ -683,6 +684,7 @@ export async function syncSiteManifest(projectId, opts = {}) {
   inFlight = true;
   try {
     const scopes = manifestScopes(projectId);
+    const from = asking();          // a walk takes a while: somebody else may be signed in when it ends
     const manifest = await fetchManifest(projectId, opts);
     if (!manifest.ok) {
       // An offline poll is not "the project approved nothing". Leave every
@@ -724,11 +726,11 @@ export async function syncSiteManifest(projectId, opts = {}) {
     // the age keeps growing.
     const stampedAt = Date.now();
     const commitScope = async (scopeKey, prev, next) => {
-      if (manifest.complete) return writeManifestList(scopeKey, next, { at: stampedAt });
+      if (manifest.complete) return writeManifestList(scopeKey, next, { at: stampedAt, from });
       if (prev.state !== 'complete') {
         return { ok: false, skipped: true, reason: `partial-store:${prev.reason}` };
       }
-      return writeManifestList(scopeKey, next, { at: prev.at === undefined ? null : prev.at });
+      return writeManifestList(scopeKey, next, { at: prev.at === undefined ? null : prev.at, from });
     };
     const wroteFiles = await commitScope(scopes.files, prevFiles, nextFiles);
     const wroteLogs = await commitScope(scopes.logbooks, prevLogs, nextLogs);

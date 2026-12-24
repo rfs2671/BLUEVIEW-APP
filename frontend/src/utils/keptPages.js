@@ -1,4 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system/legacy';
+import { Platform } from 'react-native';
 import { ownerOfToken, currentOwner } from './accountQueues';
 import { readNow } from './readNow';
 
@@ -17,15 +19,24 @@ import { readNow } from './readNow';
  *   - they are read before the first drawing only when they are this person's (areMine).
  * What is UNSENT is not a page and is not touched here.
  *
+ * THE PLANS SAVED FOR OFFLINE ARE NOT PAGES EITHER, and on the phone app a job's file list is a part of them: it is how a
+ * plan is found with no signal, and the only record of which files on the phone are to be kept (docCache.sweepDocCache
+ * deletes every file no list names). So there the lists stay when a session ends, and are shown to nobody but the same
+ * person signed in again. ANOTHER person signing in takes the lists and the files away together: never the one without
+ * the other. Signed out by a version that did not write down whose they were: they stay. A browser saves no plans, so
+ * there the lists are pages like the rest.
+ *
  * A GATE TABLET whose session ran out has not ended it (sessionSurvival): it keeps everything it holds.
  */
 export const PAGES_OWNER_KEY = 'bv_pages_owner';
 const JOBS = 'bv_projects_cache';
 const JOB = 'bv_project:';
-const PREFIXES = [JOB, 'bv_checkins_today:', 'bv_checkins:', 'bv_worker:', 'bv_worker_osha:', 'bv_orientations:', 'bv_doclist:'];
+const LISTS = 'bv_doclist:';
+const PREFIXES = [JOB, 'bv_checkins_today:', 'bv_checkins:', 'bv_worker:', 'bv_worker_osha:', 'bv_orientations:'];
 
-const isPage = (k) => k === JOBS || PREFIXES.some((p) => k.startsWith(p));
-const isJob = (k) => k === JOBS || k.startsWith(JOB);
+const plansDir = () => (Platform.OS !== 'web' && FileSystem.documentDirectory ? `${FileSystem.documentDirectory}documents/` : null);
+const isList = (k) => k.startsWith(LISTS);
+const isPage = (k) => k === JOBS || PREFIXES.some((p) => k.startsWith(p)) || (isList(k) && !plansDir());
 
 async function removeWhere(which) {
   let keys = [JOBS];
@@ -35,19 +46,34 @@ async function removeWhere(which) {
   }
 }
 
+const personOf = (owner) => String(owner || '').split('|')[0];
+
+/** What is kept here is `owner`'s (null: nobody wrote it down) and becomes `next`'s. */
+async function handOver(owner, next) {
+  const saved = plansDir();
+  if (saved && owner && personOf(owner) !== personOf(next)) {
+    // The files first: stopped half way, whose they are is still written down and the next sign-in does it again.
+    try { await FileSystem.deleteAsync(saved, { idempotent: true }); } catch (_e) { /* no list names them: the next sweep takes them */ }
+    await removeWhere(isList);
+  }
+  await removeWhere(isPage);
+  await AsyncStorage.setItem(PAGES_OWNER_KEY, next);
+}
+
 let turn = Promise.resolve();       // one at a time: whose they are is read, and then they are removed or claimed
 const inTurn = (fn) => { turn = turn.then(fn, fn); return turn; };
 
-/** The session is over: every kept page goes. Never throws. */
-export const clearKeptPages = () => inTurn(() => removeWhere((k) => isPage(k) || k === PAGES_OWNER_KEY));
+/** The session is over: every kept page goes. Whose the saved plans are stays written down while they are here. Never throws. */
+export const clearKeptPages = () => inTurn(() => removeWhere((k) => isPage(k) || (k === PAGES_OWNER_KEY && !plansDir())));
 
 /** `token` is about to be this device's. Pages of anybody else go first; true when there may have been some. */
 export const pagesFor = (token) => inTurn(async () => {
   const next = ownerOfToken(token);
   try {
-    if (!next || (await AsyncStorage.getItem(PAGES_OWNER_KEY)) === next || (await currentOwner()) === next) return false;
-    await removeWhere(isPage);
-    await AsyncStorage.setItem(PAGES_OWNER_KEY, next);
+    const now = await currentOwner();
+    const owner = (await AsyncStorage.getItem(PAGES_OWNER_KEY)) || now;
+    if (!next || owner === next || now === next) return false;
+    await handOver(owner, next);
   } catch (_e) { /* no owner on record: nothing is read before the server answers */ }
   return true;
 });
@@ -62,21 +88,35 @@ export function noteAsker(data, token) {
   if (!Array.isArray(data)) Object.values(data).forEach((v) => { if (Array.isArray(v)) askers.set(v, who); });
 }
 
-/** May this answer be kept as a page? Not when it was asked for by somebody who is no longer the one signed in. */
-export const mayKeep = (data) => inTurn(async () => {
+/**
+ * Whose session it is right now. A screen takes it before it asks, and gives it to keepPage with what it put together
+ * from the answers: that is a new object, and nothing on it says who asked.
+ */
+export const asking = () => { const a = {}; askers.set(a, currentOwner()); return a; };
+
+async function may(data) {
   const me = await currentOwner();
-  const asker = data && typeof data === 'object' ? askers.get(data) : null;
-  if (asker && asker !== me) return false;
-  if (!me) return true;                       // no name in the token: nobody to tell apart
+  const known = !!data && typeof data === 'object' && askers.has(data);
+  if (known && (await askers.get(data)) !== me) return false;
+  // no name in the token: nobody to tell apart. No token at all: the session is over, and so are its pages.
+  if (!me) return !!(await AsyncStorage.getItem('blueview_token').catch(() => null));
   try {
     const owner = await AsyncStorage.getItem(PAGES_OWNER_KEY);
-    if (owner === me) return true;
-    // Kept by a version that did not write down whose they were: the jobs are read again right after this, so they go.
-    // The file lists stay: they are what the plans saved for offline hang on.
-    await removeWhere(owner ? isPage : isJob);
-    await AsyncStorage.setItem(PAGES_OWNER_KEY, me);
+    if (owner !== me) await handOver(owner, me);
   } catch (_e) { /* kept without an owner: shown only after the server was asked */ }
   return true;
+}
+
+/** May this answer be kept as a page? Not when it was asked for by somebody who is no longer the one signed in. */
+export const mayKeep = (data) => inTurn(() => may(data));
+
+/** Keep one page. `from`: the answer it was made of, or what asking() gave before it was asked for. */
+export const keepPage = (key, value, from = value) => inTurn(async () => {
+  try {
+    if (!(await may(from))) return false;
+    await AsyncStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (_e) { return false; }                // no room: the page on the screen is still right
 });
 
 /** Before the first drawing, on the web: are the kept pages this person's? */
@@ -92,3 +132,8 @@ export const notAnothers = async () => {
     return !owner || owner === (await currentOwner());
   } catch (_e) { return true; }
 };
+
+/** One kept page, for when the server could not be asked; null when there is none, or it is somebody else's. */
+export async function readPage(key) {
+  try { return (await notAnothers()) ? JSON.parse(await AsyncStorage.getItem(key)) : null; } catch (_e) { return null; }
+}

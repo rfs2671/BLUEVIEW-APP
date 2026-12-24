@@ -523,7 +523,7 @@ export default function DashboardScreen() {
       }
       const _pList = Array.isArray(projectsResult.list) ? projectsResult.list : [];
       setProjects(_pList);
-      setAnswered(true);
+      setAnswered(projectsResult.online);
       // VISIBLE CONFIRM when the server was unreachable — tells you on-device
       // whether the cache was populated (write worked) or empty (need to open
       // online on THIS bundle first). Ends the code-vs-test guessing.

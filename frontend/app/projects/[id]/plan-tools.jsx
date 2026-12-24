@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
 } from 'react-native';
@@ -45,6 +45,7 @@ import { readingSeen, readingRunning } from '../../../src/utils/readingWatch';
 import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 import { useCover } from '../../../src/hooks/useCover';
 import Only from '../../../src/components/Only';
+import { useTapFirst } from '../../../src/hooks/useTapFirst';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -288,10 +289,23 @@ function Hero({ hero, onAction, colors, isDesktop }) {
   );
 }
 
+// The bottom row of a card that opens. It turns over by itself the moment the card is tapped; the page follows.
+function OpenRow({ open, openWord, closeWord, colors, tapRef, onPress }) {
+  const [shown, tap] = useTapFirst(open);
+  useImperativeHandle(tapRef, () => () => tap(!shown, onPress));
+  return (
+    <View style={[styles.openRow, { borderTopColor: colors.border.subtle }]}>
+      <Text style={[styles.openText, { color: colors.primary }]}>{shown ? closeWord : openWord}</Text>
+      {shown ? <ChevronUp size={24} color={colors.primary} /> : <ChevronDown size={24} color={colors.primary} />}
+    </View>
+  );
+}
+
 // One of the three results: what it is, its status in one pill, and (for the two that open) a plain "open" row.
 // The whole tile is the button for the two that open; Quantities carries its own two download buttons instead.
 function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors, detail, lead }) {
   const opens = open !== undefined;
+  const row = useRef(null);
   const wideScreen = useIsDesktop();
   const warned = card.tone === 'warn' || card.tone === 'stop';
   const body = (
@@ -312,19 +326,14 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
       {warned ? lead : null}
       {detail ? <CardDetails text={detail} colors={colors} about={title} /> : null}
       {children}
-      {opens ? (
-        <View style={[styles.openRow, { borderTopColor: colors.border.subtle }]}>
-          <Text style={[styles.openText, { color: colors.primary }]}>{open ? closeWord : openWord}</Text>
-          {open ? <ChevronUp size={24} color={colors.primary} /> : <ChevronDown size={24} color={colors.primary} />}
-        </View>
-      ) : null}
+      {opens ? <OpenRow open={open} openWord={openWord} closeWord={closeWord} colors={colors} tapRef={row} onPress={onPress} /> : null}
     </>
   );
   if (onPress) {
     return (
       <SoftBox
         kind="card"
-        onPress={onPress}
+        onPress={() => (row.current ? row.current() : onPress())}
         style={[styles.tileSlot, !wideScreen && styles.tileSlotPhone]}
         contentStyle={styles.tileBody}
         accessibilityRole="button"
@@ -660,13 +669,16 @@ export default function ProjectPlanToolsScreen() {
 
   // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
   const [picked, setPicked] = useState(undefined);       // undefined = nobody chose yet
-  const openCard = picked !== undefined ? picked : (cardP.canOpen && cardP.count > 0 ? 'problems' : null);
+  const opensItself = cardP.canOpen && cardP.count > 0 ? 'problems' : null;
+  const openCard = picked !== undefined ? picked : opensItself;
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
-  const toggle = (name) => setPicked(openCard === name ? null : name);
-  // THE BUTTON ANSWERS FIRST, THE LONG LIST FOLLOWS. What was tapped (the card's row, which drawings) changes at once;
-  // the panel under it is built right after. For other drawings the old list is dimmed for that moment, so it never stands
-  // there as the new one; a list that is being hidden just goes (dimming it first took longer than taking it away).
+  // Read from what was tapped last, not from what is drawn: a second tap can come before the page has followed the first.
+  const toggle = (name) => setPicked((p) => ((p !== undefined ? p : opensItself) === name ? null : name));
+  // THE BUTTON ANSWERS FIRST, THE LONG LIST FOLLOWS. What was tapped (the card's row, which drawings) changes at once, by
+  // itself (useTapFirst); the page and the panel under it are built right after. For other drawings the old list is
+  // dimmed for that moment, so it never stands there as the new one; a list that is being hidden just goes (dimming it
+  // first took longer than taking it away).
   const openPanel = useDeferredValue(openCard);
   const panelSet = useDeferredValue(activeSet);
   const catchingUp = panelSet !== activeSet;

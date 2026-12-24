@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import apiClient, { getToken } from './api';
-import { mayKeep, areMine } from './keptPages';
+import { mayKeep, areMine, notAnothers } from './keptPages';
 import { readNowJson } from './readNow';
 
 /**
@@ -32,8 +32,9 @@ const DOC_DIR = (FileSystem.documentDirectory || '') + 'documents/';
 const canUseFs = () => Platform.OS !== 'web' && !!FileSystem.documentDirectory;
 
 // ── LIST half ──────────────────────────────────────────────────────────────
-export async function cacheDocList(scopeKey, list) {
-  if (!scopeKey || !Array.isArray(list) || !(await mayKeep(list))) return false;
+// `from`: what keptPages.asking() gave before the list was asked for, when it was put together here from several answers.
+export async function cacheDocList(scopeKey, list, from = list) {
+  if (!scopeKey || !Array.isArray(list) || !(await mayKeep(from))) return false;
   try {
     await AsyncStorage.setItem(LIST_PREFIX + scopeKey, JSON.stringify(list));
     return true;
@@ -51,6 +52,7 @@ export async function dropCachedDocList(scopeKey) {
 export async function readCachedDocList(scopeKey) {
   if (!scopeKey) return [];
   try {
+    if (!(await notAnothers())) return [];        // on a phone the lists outlive the session (keptPages)
     const raw = await AsyncStorage.getItem(LIST_PREFIX + scopeKey);
     return raw ? (JSON.parse(raw) || []) : [];
   } catch (_e) { return []; }

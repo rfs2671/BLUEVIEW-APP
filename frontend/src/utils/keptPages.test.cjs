@@ -3,7 +3,8 @@
 // WHAT A DEVICE KEEPS, WHOSE IT IS, AND HOW LONG IT IS TRUE.
 //   1. A list asked for before a reading of the drawings ended is about the old drawings: it is asked for again.
 //   2. Kept pages belong to one person. They go when the session ends, in any way, and nobody else is shown them.
-//   3. The page before the app paints what this person saw last, before any answer, and never anybody else's.
+//   3. The plans saved for offline outlive a session: they are lost only when another person signs in.
+//   4. The page before the app paints what this person saw last, before any answer, and never anybody else's.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -26,8 +27,8 @@ const jwt = (sub, company, exp = NOW + 3600) => ['h', Buffer.from(JSON.stringify
 const A = jwt('anna', 'c1'); const B = jwt('ben', 'c2');
 
 /** One device, with the app's real api.js, kept pages and saved lists on it. `answer(config)` is the server. */
-function device() {
-  const store = new Map();
+function device({ phone = false } = {}) {
+  const store = new Map(); const disk = new Set();
   const AsyncStorage = {
     getItem: async (k) => (store.has(k) ? store.get(k) : null), setItem: async (k, v) => { store.set(k, String(v)); },
     removeItem: async (k) => { store.delete(k); }, getAllKeys: async () => [...store.keys()],
@@ -50,14 +51,19 @@ function device() {
       post: (url, data, c = {}) => send({ ...c, method: 'post', url, data }), put: get, delete: get, patch: get };
   } };
   const stubs = { '@react-native-async-storage/async-storage': { __esModule: true, default: AsyncStorage }, axios,
-    'expo-constants': { expoConfig: { version: '1' } }, 'react-native': { Platform: { OS: 'web' } } };
+    'expo-constants': { expoConfig: { version: '1' } }, 'react-native': { Platform: { OS: phone ? 'ios' : 'web' } },
+    'expo-file-system/legacy': { documentDirectory: phone ? '/doc/' : null, readDirectoryAsync: async () => [...disk],
+      deleteAsync: async (u) => (/\/$/.test(u) ? disk.clear() : disk.delete(u.split('/').pop())),
+      getInfoAsync: async () => ({ exists: true, size: 1 }), makeDirectoryAsync: async () => {} } };
   const globals = { console: QUIET, window: { localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null) } } };
   const load = (p, more = {}) => loadEsm(p, { stubs: { ...stubs, ...more }, globals });
   const kept = fs.existsSync(path.join(__dirname, 'keptPages.js')) ? { './keptPages': load('src/utils/keptPages.js') } : {};
   const cache = load('src/utils/projectCache.js', kept);
-  const api = load('src/utils/api.js', { ...kept, './projectCache': cache });
+  const last = load('src/utils/lastKnown.js');
+  const api = load('src/utils/api.js', { ...kept, './projectCache': cache, './lastKnown': last });
+  const docs = load('src/utils/docCache.js', { ...kept, './api': { __esModule: true, default: {}, getToken: api.getToken } });
   const refused = (status, data = { detail: 'no' }) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data, headers: {} } });
-  return { store, net, api, cache, refused };
+  return { store, disk, net, api, cache, docs, last, pages: kept['./keptPages'], refused };
 }
 const JOBS = [{ id: 'j1', name: 'Job one' }];
 const PAGES = ['bv_project:j1', 'bv_projects_cache', 'bv_checkins_today:j1', 'bv_checkins:2026-01-01', 'bv_worker:w1', 'bv_worker_osha:w1', 'bv_orientations:j1', 'bv_doclist:plans:j1', 'bv_last:anna:j1:cover-files'];
@@ -94,6 +100,43 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     W.readingSeen('p1', { running: false, last_written_at: 'now' });
     await Q.spotAhead('anna', 'p1');
     ok(calls.length === 2, 'the reading ended: asked for again');
+  });
+
+  await section('a screen that opened while the drawings were being read', async () => {
+    // one mounted screen: the real hook, a clock that is moved by hand, and a server that says how the reading stands
+    const mount = async (say, { opts, before } = {}) => {
+      let now = 1e6; const timers = []; const box = { i: 0, at: [], todo: [] }; const doc = { hidden: false };
+      const react = {
+        useState: (v) => { const i = box.i; box.i += 1; if (!(i in box.at)) box.at[i] = v; return [box.at[i], (f) => { box.at[i] = typeof f === 'function' ? f(box.at[i]) : f; }]; },
+        useRef: (v) => { const i = box.i; box.i += 1; if (!(i in box.at)) box.at[i] = { current: v }; return box.at[i]; },
+        useEffect: (f, d) => { const i = box.i; box.i += 1; if (!box.at[i] || d.some((x, k) => x !== box.at[i][k])) { box.at[i] = d; box.todo.push(f); } },
+      };
+      class Clock extends Date { static now() { return now; } }
+      const globals = { Date: Clock, document: doc, setInterval: (f, ms) => { timers.push({ f, ms, at: now + ms }); return timers.length; }, clearInterval() {} };
+      const W = loadEsm('src/utils/readingWatch.js', { globals });
+      const H = loadEsm('src/hooks/useReadingWatch.js', { stubs: { react, '../utils/readingWatch': W }, globals });
+      if (before) W.readingSeen('p1', before);
+      let asks = 0; const look = async () => { asks += 1; const a = say(now - 1e6); if (a === null) throw new Error('offline'); return W.readingSeen('p1', a); };
+      const draw = () => { box.i = 0; const n = H.useReadingWatch('p1', true, look, opts); box.todo.splice(0).forEach((f) => f()); return n; };
+      draw(); await tick(4);
+      const go = async (s) => { for (let k = 0; k < s; k += 1) { now += 1000; timers.forEach((t) => { if (now >= t.at) { t.at += t.ms; t.f(); } }); await tick(2); } return draw(); };
+      return { go, asks: () => asks };
+    };
+    const opts = { now: true }; const idle = (w) => ({ running: false, last_written_at: w });
+    let s = await mount((t) => (t < 25000 ? { running: true } : idle('new')), { opts });
+    ok(s.asks() === 1, `it asks how the reading stands as it opens, beside its lists (${s.asks()})`);
+    let n = await s.go(40);
+    ok(n === 1, `a reading that ends 25 seconds later: its lists are asked for again (${n})`);
+    s = await mount((t) => idle(t < 5000 ? 'old' : 'new'), { opts }); n = await s.go(70);
+    ok(n === 1, `begun and ended between two looks: again too (${n})`);
+    s = await mount(() => idle('old'), { opts }); n = await s.go(200);
+    ok(n === 0 && s.asks() <= 5, `nothing was read: nothing is asked again, one look a minute (${s.asks()} in 200 seconds)`);
+    s = await mount((t) => (t < 15000 ? null : idle('new')), { opts }); n = await s.go(40);
+    ok(n === 1, `the first look did not get through: what came before the first answer is asked for again (${n})`);
+    n = await s.go(100); ok(n === 1, `and only once (${n})`);
+    s = await mount(() => idle('new'), { opts, before: { running: true } }); n = await s.go(12);
+    ok(n === 1, `another screen had seen it running, and it is over (${n})`);
+    ok(/useReadingWatch\(projectId, allowed, async \(\) => readingSeen\([^;]*\), \{ now: true \}\)/.test(code('app/projects/[id]/plan-questions.jsx')), 'the questions open that way');
   });
 
   await section('every screen that keeps a list asks again', async () => {
@@ -133,6 +176,40 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(!d.cache.peekCachedProject('j1') && !d.cache.peekCachedProjectList().length, 'the same person in another company: that company\'s jobs are other ones');
   });
 
+  await section('the plans saved for offline outlive the session', async () => {
+    const plans = (j) => [1, 2, 3, 4].map((n) => ({ id: `${j}f${n}`, cache_version: 1 }));
+    const phone = async () => {
+      const d = device({ phone: true }); await d.api.setToken(A);
+      for (const j of ['ja', 'jb', 'jc']) { await d.docs.cacheDocList(`plans:${j}`, plans(j)); plans(j).forEach((f) => d.disk.add(`${f.id}.1.pdf`)); }
+      PAGES.filter((k) => !/doclist/.test(k)).forEach((k) => d.store.set(k, '[]'));
+      return d;
+    };
+    const ranOut = async (d) => {
+      d.store.set('blueview_token', jwt('anna', 'c1', NOW - 60)); d.net.answer = async () => { throw d.refused(401, { detail: 'Token expired' }); };
+      await d.api.projectsAPI.getAll().catch(() => {}); await tick();
+    };
+    // files.jsx, every time one job's files are opened with a connection
+    const openFiles = async (d, j) => { await d.docs.cacheDocList(`plans:${j}`, plans(j)); await d.docs.sweepDocCache(); };
+    for (const [how, end] of [['the session ran out', ranOut], ['she signed out', (d) => d.api.clearAuth()]]) {
+      const d = await phone(); await end(d);
+      ok(!d.store.has('blueview_token') && !PAGES.some((k) => !/doclist/.test(k) && d.store.has(k)), `${how}: every other page is gone`);
+      ok(!(await d.docs.readCachedDocList('plans:jb')).length && !d.docs.peekCachedDocList('plans:jb').length, 'nobody is shown the lists while nobody is signed in');
+      await d.api.setToken(jwt('anna', 'c1', NOW + 9000)); await openFiles(d, 'ja');
+      ok(d.disk.size === 12, `the same person signs in and opens Files of one job: the plans of all three are still there (${d.disk.size} of 12)`);
+      ok((await d.docs.readCachedDocList('plans:jb')).length === 4, 'and can be found with no signal');
+    }
+    let d = await phone(); await d.api.clearAuth(); await d.api.setToken(jwt('anna', 'c9', NOW + 9000)); await openFiles(d, 'jz');
+    ok(d.disk.size === 12, `the same person in another company: the plans stay (${d.disk.size} of 12)`);
+    for (const [how, end] of [['ran out', ranOut], ['was ended', (x) => x.api.clearAuth()], ['was signed in over', async () => {}]]) {
+      d = await phone(); await end(d); await d.api.setToken(B);
+      ok(!d.disk.size && ![...d.store.keys()].some((k) => /doclist/.test(k)), `her session ${how} and somebody else signs in: her lists and her plans go together (${d.disk.size} files left)`);
+    }
+    d = await phone(); d.store.delete('bv_pages_owner'); d.store.delete('blueview_token'); await d.api.setToken(A); await openFiles(d, 'ja');
+    ok(d.disk.size === 12, `signed out by an older version, which did not write down whose they are: no plan is deleted (${d.disk.size} of 12)`);
+    d = device(); await d.api.setToken(A); await d.docs.cacheDocList('plans:ja', plans('ja')); await d.api.clearAuth();
+    ok(![...d.store.keys()].some((k) => /^bv_/.test(k)), 'in a browser no plans are saved: the lists go with the session');
+  });
+
   await section('a renewed session cannot bring back one that was ended', async () => {
     // the server hands out a longer token with an answer; at every step after that she may be signing out
     const late = [];
@@ -165,6 +242,63 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(!d.cache.peekCachedProject('j1') && !d.cache.peekCachedProjectList().length, 'kept by an older version, nobody knows whose: not shown before the server answers');
     d.store.set('bv_pages_owner', 'anna|c1');
     ok(await d.cache.readCachedProject('j1') === null && !(await d.cache.readCachedProjectList()).length, 'another person\'s: not shown even when the server cannot be asked');
+  });
+
+  await section('an answer that comes too late, on every screen that keeps a page', async () => {
+    const d = device(); await d.api.setToken(A);
+    const go = []; d.net.answer = () => new Promise((r) => { go.push(r); });
+    const hers = d.pages.asking();                                       // what a screen puts together itself
+    const late = d.api.checkinsAPI.getByDate(new Date()); await tick();
+    await d.api.clearAuth();
+    ok(!(await d.pages.keepPage('bv_checkins:x', [], hers)) && !(await d.pages.keepPage('bv_checkins:x', [])), 'nobody is signed in: nothing is kept');
+    await d.api.setToken(B);
+    go[0]({ items: [{ worker_name: 'one of hers' }] }); const list = await late;
+    ok(list.length === 1 && !(await d.pages.keepPage('bv_checkins:x', list)) && !(await d.pages.keepPage('bv_checkins:x', list.map((x) => ({ ...x })), hers)) && !d.store.has('bv_checkins:x'),
+      'he is signed in: her workers are not kept, not as they came and not put together again');
+    ok((await d.pages.keepPage('bv_checkins:x', [{ a: 1 }], d.pages.asking())) && (await d.pages.readPage('bv_checkins:x'))[0].a === 1, 'his own are');
+    ok(!(await d.docs.cacheDocList('manifest:j1', [{ id: 'f1' }], hers)) && !d.store.has('bv_doclist:manifest:j1'), 'a long walk through a job\'s files that she began is not kept for him');
+    ok(['src/utils/siteManifestStore.js', 'src/utils/siteLogbookHistory.js'].every((f) => { const s = code(f);
+      return (s.match(/(?<!function )writeManifestList\(sc[^;]*;/g) || []).every((c) => /from \}\)/.test(c)) && /const from = asking\(\);/.test(s); }), 'and every such walk says who began it');
+    d.store.set('bv_pages_owner', 'anna|c1');
+    ok((await d.pages.readPage('bv_checkins:x')) === null, 'and nobody else\'s are read');
+  });
+
+  await section('every screen that keeps a page keeps it through keptPages', async () => {
+    const names = ['bv_checkins_today:', 'bv_checkins:', 'bv_worker:', 'bv_worker_osha:', 'bv_orientations:'];
+    const files = []; const walk = (p) => fs.readdirSync(path.join(ROOT, p), { withFileTypes: true }).forEach((e) => {
+      if (e.isDirectory()) walk(`${p}/${e.name}`); else if (/\.jsx?$/.test(e.name) && e.name !== 'keptPages.js') files.push(`${p}/${e.name}`); });
+    walk('app'); walk('src');
+    const uses = []; const wrong = [];
+    for (const f of files) {
+      const s = code(f);
+      for (const n of names.filter((x) => s.includes(`'${x}'`))) {
+        const as = (new RegExp(`const (\\w+) = '${n}'`).exec(s) || [])[1];
+        uses.push(n);
+        const lines = s.split('\n').filter((l) => as && l.includes(as));
+        if (!as || !lines.some((l) => /keepPage\(/.test(l)) || !lines.some((l) => /readPage\(/.test(l)) || !/asking\(\)/.test(s)
+          || new RegExp(`AsyncStorage\\.\\w+\\(\\s*[^;)]*${as}`).test(s)) wrong.push(`${f} ${n}`);
+      }
+    }
+    ok(uses.length === names.length && !wrong.length, `all ${uses.length} of them (not: ${wrong.join(', ') || 'none'})`);
+  });
+
+  await section('a tool this person may no longer open', async () => {
+    const d = device(); await d.api.setToken(A);
+    const mine = ['j1', 'j2'].flatMap((j) => d.last.PLAN_PARTS.map((p) => d.last.lastKey('anna', j, p)));
+    const other = [d.last.lastKey('anna', 'all', 'cover-home'), d.last.lastKey('anna', 'j1', 'cover-files')];
+    for (const k of [...mine, ...other]) await d.last.keepLast(k, { x: 1 });
+    await d.last.dropPlanPages('anna');
+    ok(mine.length === 16 && !mine.some((k) => d.store.has(k)) && other.every((k) => d.store.has(k)), 'its pages go, of every job, and the others stay');
+    const parts = ['app/projects/[id]/plan-tools.jsx', 'app/projects/[id]/plan-questions.jsx', 'src/components/PlanQuestionsBanner.jsx'].flatMap((f) => {
+      const s = code(f);
+      return [...s.matchAll(/(?:lastKey\([^)]*, |\{ key: kept\()'([\w-]+)'\)/g)].map((m) => m[1]).concat([...s.matchAll(/useCover\(who, projectId, '([\w-]+)'/g)].map((m) => `cover-${m[1]}`)); });
+    ok(parts.length === 8 && parts.every((p) => d.last.PLAN_PARTS.includes(p)), `every page those screens keep is on the list (${parts.join(', ')})`);
+    ok(/if \([^;]*user && !canUsePlanTools\(user\)\) dropPlanPages\(/.test(code('app/_layout.jsx')), 'on every start, wherever the app sends them');
+  });
+
+  await section('a page is dated by the server\'s answer, not by the visit', async () => {
+    const h = code('app/index.jsx');
+    ok(/setAnswered\(projectsResult\.online\)/.test(h) && (h.match(/setAnswered\(/g) || []).length === 1, 'home: a list that was not answered keeps its own date');
   });
 
   await section('a job that is refused, or gone', async () => {
@@ -230,6 +364,22 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     const O = loadEsm('src/components/Only.jsx', { stubs: { react: { __esModule: true, default: { memo: (fn, same) => ({ fn, same }) } } } }).default;
     const x = {};
     ok(O.same({ on: [x, 1] }, { on: [x, 1] }) && !O.same({ on: [x, 1] }, { on: [{}, 1] }) && !O.same({ on: [x] }, { on: [x, 1] }) && O.fn({ draw: () => 'part' }) === 'part', 'a part is drawn again when anything it shows is another one');
+    // the control that was tapped is drawn alone, before the page: a real tap through the hook
+    let state = null; let painted = []; let page = true; const told = [];
+    const react = { useState: () => [state, (n) => { state = typeof n === 'function' ? n(state) : n; }], startTransition: (f) => f() };
+    const { useTapFirst } = loadEsm('src/hooks/useTapFirst.js', { stubs: { react,
+      '../utils/afterPaint': { afterPaint: () => ({ then: (f) => { painted.push(f); } }) } } });
+    const draw = () => useTapFirst(page); const turn = (to) => draw()[1](to, () => { told.push(to); page = to; });
+    turn(false);
+    ok(draw()[0] === false && page === true && !told.length, 'the row has turned over, and is painted, before the page is told');
+    painted.shift()();
+    ok(draw()[0] === false && page === false && state === null, 'then the page follows, and the row shows what the page says');
+    turn(true); turn(false); painted.shift()();
+    ok(draw()[0] === false, 'a second tap stays shown while the page still follows the first');
+    painted.shift()();
+    ok(draw()[0] === false && page === false && told.join() === 'false,true,false', 'and the page ends where the last tap left it');
+    ok(/onPress=\{\(\) => \(row\.current \? row\.current\(\) : onPress\(\)\)\}/.test(t) && /useTapFirst\(open\)/.test(t) && /useTapFirst\(value\)/.test(code('src/components/PlanUI.jsx')), 'the cards that open, and the switch between drawings');
+    ok(/const toggle = \(name\) => setPicked\(\(p\) =>/.test(t), 'a second tap counts from the first one, not from what is still drawn');
     ok(/sendAnswer\(\(\) => afterPaint\(\)\.then\(/.test(q), 'the next question is up before the answer is sent, and the answer already counts as on its way');
     ok(/setIndex\(to\);\s*const picture = pictureHere\(live\.current\.questions\[to\]\);\s*if \(picture\) setImage\(picture\);/.test(q), 'and its picture comes up with it, in one drawing');
     ok(/delayPressIn=\{0\}/.test(q.slice(q.indexOf('function AnswerButton'), q.indexOf('function Notice'))), 'an answer button looks pressed at once');

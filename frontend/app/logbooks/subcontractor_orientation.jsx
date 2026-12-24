@@ -40,6 +40,7 @@ import { finalizeErrorCode, recordFinalizeError, clearFinalizeError } from '../.
 import { draftKey, readDraft, writeDraft, setDraftBackendId, markPending, clearPending } from '../../src/utils/logbookDrafts';
 import { freezeIfImmediate } from '../../src/utils/logbookTiming';
 import { settleFetch, isOfflineError } from '../../src/utils/offlineState';
+import { asking, keepPage, readPage } from '../../src/utils/keptPages';
 import { useCpProfile } from '../../src/hooks/useCpProfile';
 import { recordSignatureEvent } from '../../src/utils/signatureAudit';
 import { colors, spacing, borderRadius, typography } from '../../src/styles/theme';
@@ -158,23 +159,13 @@ const sameRecord = (a, b) => {
 };
 
 async function readCachedList(projectId) {
-  try {
-    const raw = await AsyncStorage.getItem(LIST_CACHE_PREFIX + projectId);
-    const list = raw ? JSON.parse(raw) : [];
-    return Array.isArray(list) ? list : [];
-  } catch (_e) {
-    return [];
-  }
+  const list = await readPage(LIST_CACHE_PREFIX + projectId);
+  return Array.isArray(list) ? list : [];
 }
 
-async function writeCachedList(projectId, list) {
-  try {
-    await AsyncStorage.setItem(LIST_CACHE_PREFIX + projectId, JSON.stringify(Array.isArray(list) ? list : []));
-    return true;
-  } catch (_e) {
-    return false;
-  }
-}
+// One person's (keptPages): `from` is whose session the list on screen was opened in, so that an answer or a signature that
+// comes back after they signed out is not kept for the next one.
+const writeCachedList = (projectId, list, from) => keepPage(LIST_CACHE_PREFIX + projectId, Array.isArray(list) ? list : [], from);
 
 /**
  * Pointer to the manual entry currently being typed: { workerId, date }. The
@@ -379,8 +370,10 @@ export default function SubcontractorOrientation() {
     newOsha, newOrientationNum, newChecklist, newCpSignature, newCpName,
   ]);
 
+  const openedBy = useRef(null);
   const fetchData = async () => {
     setLoading(true);
+    openedBy.current = asking();
     try {
       // Cache-first: paint the locally cached roster before touching the network,
       // so the gate screen is usable immediately and stays truthful offline.
@@ -425,7 +418,7 @@ export default function SubcontractorOrientation() {
           mergeWithPending(Array.isArray(r.data) ? r.data : [], cached),
         );
         setOrientations(merged);
-        await writeCachedList(projectId, merged);
+        await writeCachedList(projectId, merged, openedBy.current);
       }
     } catch (e) {
       console.error(e);
@@ -468,7 +461,7 @@ export default function SubcontractorOrientation() {
         sameRecord(o, orientation) ? { ...o, data: nextData } : o
       ));
       setOrientations(next);
-      await writeCachedList(projectId, next);
+      await writeCachedList(projectId, next, openedBy.current);
 
       const id = recordIdOf(orientation);
       if (id) {
@@ -641,7 +634,7 @@ export default function SubcontractorOrientation() {
       }
 
       setOrientations(next);
-      await writeCachedList(projectId, next);
+      await writeCachedList(projectId, next, openedBy.current);
 
       // ── "AN OFFLINE SIGN IS AUDITED WHEN IT SYNCS" — IT NOW IS ────────────
       //
@@ -793,7 +786,7 @@ export default function SubcontractorOrientation() {
       };
       let next = [localRecord, ...orientations];
       setOrientations(next);
-      await writeCachedList(projectId, next);
+      await writeCachedList(projectId, next, openedBy.current);
 
       // 2. Best-effort push; on failure the key goes in the pending-push list
       //    for the Phase B reconnect flush and the card stays flagged.
@@ -811,7 +804,7 @@ export default function SubcontractorOrientation() {
         await clearPending(key);
         next = next.map(o => (o._local_id === ident.workerId ? { ...created, _pending: false } : o));
         setOrientations(next);
-        await writeCachedList(projectId, next);
+        await writeCachedList(projectId, next, openedBy.current);
         if (status === 'submitted') {
           toast.success('Signed & locked', 'Orientation signed and locked. Corrections require an amendment.');
         } else {
@@ -829,7 +822,7 @@ export default function SubcontractorOrientation() {
           console.warn('Orientation push deferred but the LOCAL SAVE FAILED; not queued.');
           await recordFinalizeError(key, 'LOCAL_SAVE_FAILED', key, 'local');
           setOrientations(orientations);
-          await writeCachedList(projectId, orientations);
+          await writeCachedList(projectId, orientations, openedBy.current);
           toast.error(
             'Not saved — nothing was filed',
             'This device could not store the orientation, and it did not reach the server either. Nothing was filed and nothing is queued to retry. Free up space on the device, then add it again.',
@@ -867,7 +860,7 @@ export default function SubcontractorOrientation() {
               : o
           ));
           setOrientations(next);
-          await writeCachedList(projectId, next);
+          await writeCachedList(projectId, next, openedBy.current);
         }
       }
 

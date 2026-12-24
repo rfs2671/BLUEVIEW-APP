@@ -152,7 +152,7 @@ function load(device, rel) {
     }
     if (spec === './docCache') return load(device, 'docCache.js');
     if (spec === './siteManifestStore') return load(device, 'siteManifestStore.js');
-    if (spec === './keptPages') return { mayKeep: async () => true, areMine: () => true };
+    if (spec === './keptPages') return { mayKeep: async () => true, areMine: () => true, notAnothers: async () => true, asking: () => ({}) };
     if (spec === './readNow') return { readNowJson: () => null };
     throw new Error(`unstubbed import: ${spec}`);
   };

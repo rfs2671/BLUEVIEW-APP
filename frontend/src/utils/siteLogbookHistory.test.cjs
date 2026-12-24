@@ -232,7 +232,7 @@ function load(device, file) {
     // nothing, so there is nothing to stub it for -- see
     // src/utils/signatureDeferral.js.
     if (spec === './signatureDeferral') return load(device, 'signatureDeferral.js');
-    if (spec === './keptPages') return { mayKeep: async () => true, areMine: () => true };
+    if (spec === './keptPages') return { mayKeep: async () => true, areMine: () => true, notAnothers: async () => true, asking: () => ({}) };
     if (spec === './readNow') return { readNowJson: () => null };
     throw new Error(`unstubbed import: ${spec}`);
   };
