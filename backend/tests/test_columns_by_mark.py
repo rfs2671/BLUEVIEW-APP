@@ -29,6 +29,7 @@ class Sheet:
         self.doc = doc
         self.ocg = {}
         self.layered = layered
+        self.placed = []
 
     def _p(self, x, y):
         return fitz.Point(x, y) * self.page.derotation_matrix
@@ -56,7 +57,29 @@ class Sheet:
         r.normalize()
         self.page.draw_rect(r, color=stroke, fill=fill, width=width, oc=self.layer(layer), dashes=dashes)
 
+    def slab(self, pad=70.0, lane=50.0):
+        """The floor everything on the sheet stands in: its edge, a beam lane under each row, and a beam from each column to its
+        lane. Drawn in short pieces, and never touching what stands on the plan."""
+        def run(a, b):
+            n = max(int(math.dist(a, b) // 150) + 1, 1)
+            at = [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n + 1)]
+            for p, q in zip(at, at[1:]):
+                self.line(p, q, width=0.25)
+        if not self.placed:
+            return
+        x0, x1 = min(b[0] for b in self.placed) - pad, max(b[2] for b in self.placed) + pad
+        y0, y1 = min(b[1] for b in self.placed) - pad, max(b[3] for b in self.placed) + pad
+        for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+            run(a, b)
+        for c in self.placed:
+            x, y = (c[0] + c[2]) / 2, (c[1] + c[3]) / 2
+            self.line((x, c[3] + 4), (x, y + lane), width=0.25)
+        for y in sorted({(c[1] + c[3]) / 2 + lane for c in self.placed}):
+            run((x0, y), (x1, y))
+
     def circle(self, x, y, r, width=0.84):
+        if r > 11.5:
+            self.placed.append((x - r, y - r, x + r, y + r))
         self.page.draw_circle(self._p(x, y), r, width=width, color=(0, 0, 0))
 
 
@@ -115,7 +138,9 @@ def draw_schedule(sh, marks, cells, layout, rng):
 def outline(sh, x, y, size, turn, ppi=PPI):
     a, b = size[0] * ppi, size[1] * ppi
     w, h = (b, a) if turn else (a, b)
-    return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+    box = (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+    getattr(sh, "placed", []).append(box)
+    return box
 
 
 def make_set(seed, tmp_path, **force):
@@ -253,7 +278,8 @@ def make_set(seed, tmp_path, **force):
     for i, s in enumerate(("1. SLAB SHALL BE 8 IN.", "2. SEE S-301.")):
         plan.text(200, 1010 + 14 * i, s)
     plan.text(700, 1040, '3/16" = 1\'-0"', size=10)
-    plan.text(700, 1020, "2ND FLOOR FRAMING PLAN", size=14)
+    plan.text(700, 1020, force.get("title", "2ND FLOOR FRAMING PLAN"), size=14)
+    plan.slab()
     path = str(tmp_path / f"set{seed}.pdf")
     doc.save(path)
     doc.close()
@@ -310,7 +336,7 @@ def test_every_schedule_layout_reads_on_every_rotation(across, lines, rotation, 
 
 
 def test_a_typical_plan_counts_once_per_named_floor_and_not_by_sheet_number(tmp_path):
-    made = make_set(5, tmp_path, style="C")
+    made = make_set(5, tmp_path, style="C", title="2ND-4TH FLOOR FRAMING PLAN")
     rows = pages()
     rows[1] = dict(rows[1], sheet_number="S-999", sheet_title="2ND-4TH FLOOR FRAMING PLAN")
     got = CM.read_set(rows, lambda p: open_page(made["path"], p["page_number"]))
@@ -339,6 +365,7 @@ def test_the_architects_solid_fills_are_compared_by_mark_and_the_structural_plan
             sh.finish(color=None, fill=grey, width=0)
             sh.commit()
             a.text(x, r[1] - 6, m)
+    a.slab()
     a.circle(1400, 900, 9)                                               # an unfilled tag holding a mark
     a.text(1400, 900, gone)
     path = str(tmp_path / "with_a.pdf")
@@ -451,15 +478,15 @@ def _mutants():
     def every_outline_counts(mp):
         real = CM.floor_result
 
-        def f(plan, sc, lv, rising=False):
-            r = real(plan, sc, lv, rising)
+        def f(*a):
+            r = real(*a)
             r["by_mark"] = dict(r["by_mark"], extra=sum(1 for n in r["named"] if n["kind"] == "outline_without_mark"))
             return r
         mp.setattr(CM, "floor_result", f)
 
     def silent(mp):
         real = CM.floor_result
-        mp.setattr(CM, "floor_result", lambda p, s, lv, r=False: dict(real(p, s, lv, r), named=[]))
+        mp.setattr(CM, "floor_result", lambda *a: dict(real(*a), named=[]))
 
     def beside_ignored(mp):
         mp.setattr(CM, "BESIDE_H", -1.0)

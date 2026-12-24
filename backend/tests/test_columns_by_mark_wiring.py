@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import test_columns_by_mark as G  # noqa: E402
 import test_plan_model3d as M3  # noqa: E402
 from lib import plan_clash_concrete as X  # noqa: E402
+from lib import plan_column_certificate as CERT  # noqa: E402
 from lib import plan_columns_by_mark as CM  # noqa: E402
 from lib import plan_model3d as M  # noqa: E402
 from lib import plan_structural as S  # noqa: E402
@@ -29,6 +30,8 @@ def _set_with_a_contradiction_and_an_architect(tmp_path):
     doc = fitz.open(made["path"])
     plan = G.Sheet.__new__(G.Sheet)
     plan.page, plan.doc, plan.rotation, plan.layered, plan.ocgs = doc[1], doc, 0, False, {}
+    for a, b in (((1500, 926), (1500, 735)), ((1500, 735), (1300, 735))):          # its beam, to the slab the others stand in
+        plan.line(a, b, width=0.25)
     bad = made["marks"][1]
     a, b = made["cells"][bad][1]
     r = G.outline(plan, 1500, 950, (a, b + 6), False)
@@ -45,6 +48,7 @@ def _set_with_a_contradiction_and_an_architect(tmp_path):
             r = G.outline(arch, x, y, made["cells"][m][1], False)
             arch.rect(*r, fill=(0, 0, 0))
             arch.text(x, r[1] - 6, m)
+    arch.slab()
     path = str(tmp_path / "wired.pdf")
     doc.save(path)
     rows = G.pages() + [{"page_id": "a", "page_number": 3, "sheet_number": "A-101", "sheet_title": "2ND FLOOR PLAN",
@@ -94,9 +98,11 @@ def test_the_takeoff_shows_columns_by_size_and_floor_and_the_disagreements_with_
 
 
 def test_a_finished_floor_is_a_plain_number():
-    row = {"record_type": "structure_track", "track": "filed", "columns_by_mark": {"schedule_sheets": ["S-301"], "floors": {
-        "FLOOR_2": {"count": 3, "sheet": "S-102", "by_size": {"12X24": 3}, "named": [{"kind": "dashed", "open": False}]},
-        "FLOOR_3": {"count": 2, "sheet": "S-103", "by_size": {"12X24": 2}, "named": []}}}}
+    proven = [CERT.proof(p, True, "seen") for p in CERT.PROOFS]
+    row = {"record_type": "structure_track", "track": "filed", "columns_by_mark": {
+        "schedule_sheets": ["S-301"], "schedule_levels": {"FLOOR_2": ["C1"], "FLOOR_3": ["C1"]}, "floors": {
+            "FLOOR_2": {"count": 3, "sheet": "S-102", "by_size": {"12X24": 3}, "named": [{"kind": "dashed", "open": False}], "certificate": proven},
+            "FLOOR_3": {"count": 2, "sheet": "S-103", "by_size": {"12X24": 2}, "named": [], "certificate": proven}}}}
     result, plain = _takeoff(row)
     (r,) = [r for r in plain.rows if r.what.startswith("Concrete columns")]
     assert (r.what, r.qty, r.checked, r.minimum, r.floors) == ("Concrete columns 12x24", 5, True, False, (("2", 3), ("3", 2)))

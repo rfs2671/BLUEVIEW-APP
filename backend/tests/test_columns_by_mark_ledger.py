@@ -43,6 +43,7 @@ def build(tmp_path, plans, marks=M, cells=ALL, scale=True, extra_schedule=None, 
         same = sn == "SCHED"
         sh = sched if same else G.Sheet(doc, 0, False)
         draw(sh)
+        sh.slab()
         if scale:
             sh.text(700, 1040, SCALE, size=10)
         if same:
@@ -61,6 +62,12 @@ def sizes(got):
 
 def takeoff(res):
     return T.column_lines([{"record_type": "structure_track", "track": "filed", "columns_by_mark": CM.report(res)}])
+
+
+def whole(got, words):
+    """Whether the takeoff shows this floor's number without "at least"."""
+    here = [x for x in got.lines if x.level == words]
+    return bool(here) and not any("at least" in (x.note or "") for x in here)
 
 
 def four(rng, **kw):
@@ -201,7 +208,7 @@ def test_with_no_scale_a_bare_number_confirms_nothing(tmp_path):
     res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)], scale=False)
     floor = res["floors"]["FLOOR_2"]
     assert floor["count"] == 0
-    assert open_kinds(res)["no_scale"] == 7
+    assert (open_kinds(res)["no_scale"], open_kinds(res)["plain_marked"]) == (4, 3)
     assert all("scale could not be read" in n["why"] for n in floor["named"] if n["kind"] == "no_scale")
 
 
@@ -385,6 +392,7 @@ def mixed_sheet(tmp_path, seed, **force):
     for _ in range(force.get("callouts", rng.randint(1, 5))):
         x = dx + 150 + 62 * rng.randint(0, 3) + rng.randint(5, 55)
         sh.text(x, rng.choice([590, 690, 990]), "12X24", size=8)
+    sh.slab()
     if scale:
         sh.text(700, 1040, SCALE, size=10)
     path = str(tmp_path / f"mixed{seed}.pdf")
@@ -419,16 +427,16 @@ def check_nothing_vanishes(res, truth):
         elif kind == "wrong":
             assert counted or named, (kind, p, entries)        # no scale: the size cannot be seen, the floor is not verified
         elif kind == "plain":
-            assert not counted and any("plain outline" in r for r in said), (kind, p, entries, said)
+            assert not counted and any("plain outline" in r or "for two reasons each" in r for r in said), (kind, p, entries, said)
         else:
             assert named and not counted, (kind, p, entries)
     assert floor["count"] <= n_cols + (0 if scaled else sum(k == "wrong" for k, _ in truth))
     # shown is what is drawn, or the total is not verified and a line says why
     if floor["count"] < n_cols or any(k not in marked + ("plain",) for k, _ in truth) or not scaled:
-        assert all("at least" in t.missing for t in got.totals), [t.missing for t in got.totals]
+        assert not whole(got, "1st floor") and all("at least" in t.missing for t in got.totals), [t.missing for t in got.totals]
         assert said
     else:
-        assert all(not t.missing for t in got.totals), [t.missing for t in got.totals]
+        assert whole(got, "1st floor"), said
         assert sum(t.qty for t in sizes(got)) == n_cols == got.totals[-1].qty, [(t.item, t.qty) for t in got.totals]     # the number is what is drawn
     if scaled and any(k == "wrong" for k, _ in truth):
         assert any("with a size to settle" in r for r in said)
@@ -436,8 +444,8 @@ def check_nothing_vanishes(res, truth):
     if not scaled and floor["count"]:
         assert any("no scale on this sheet, sizes not checked" in r for r in said)
     # what was left out is said to the person, not only kept in the ledger
-    left = floor.get("left_out") or {}
-    assert not left or any(str(sum(left.values())) + " closed outline" in r for r in said)
+    left = floor.get("left_out") or []
+    assert not left or any(f"{sum(g['n'] for g in left)} other outline" in r and all(g["size"] in r and g["why"] in r for g in left) for r in said)
 
 
 @pytest.mark.parametrize("seed", range(60))
@@ -450,7 +458,8 @@ def test_a_size_callout_under_the_table_does_not_stretch_it(tmp_path):
     assert res["floors"]["FLOOR_1"]["count"] == 8
     assert not [n for n in res["floors"]["FLOOR_1"]["named"] if n["open"]]
     (total,) = sizes(takeoff(res))
-    assert total.qty == 8.0 and not total.missing
+    assert total.qty == 8.0 and whole(takeoff(res), "1st floor")
+    assert "2nd floor (no plan of it was counted)" in total.missing, "the schedule has columns on floors no plan was counted for"
 
 
 def test_a_column_of_no_scheduled_size_is_named_with_its_size(tmp_path):
@@ -508,12 +517,12 @@ def test_a_marked_column_of_the_wrong_size_is_in_the_number_and_in_no_size(tmp_p
     floor = res["floors"]["FLOOR_1"]
     assert floor["count"] == len(truth)
     got = takeoff(res)
-    assert sum(t.qty for t in sizes(got)) == len(truth) and not any(t.missing for t in got.totals)
+    assert sum(t.qty for t in sizes(got)) == len(truth) and whole(got, "1st floor")
     assert sum(t.qty for t in got.totals if "size to settle" in t.item) == 1 + seed % 3
     assert sum("which size is right?" in r.reason for r in got.refused) == 1 + seed % 3
 
 
-def test_small_dots_all_alike_are_bar_marks_and_a_dot_of_a_columns_size_is_named(tmp_path):
+def test_a_small_dot_is_a_bar_mark_only_with_its_bar_and_without_one_it_is_named(tmp_path):
     rng = random.Random(14)
 
     def draw(sh):
@@ -529,8 +538,10 @@ def test_small_dots_all_alike_are_bar_marks_and_a_dot_of_a_columns_size_is_named
                 head.draw_polyline([sh._p(x, tip), sh._p(x - 2, base), sh._p(x + 2, base), sh._p(x, tip)])
                 head.finish(color=None, fill=(0.6, 0.6, 0.6))
                 head.commit()
+            if arrows and r < 5:
+                sh.text(x + 13, 690, "#5@12", size=7)
     res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
     floor = res["floors"]["FLOOR_2"]
-    assert open_kinds(res) == {"outline_other_size": 1}, floor["named"]
+    assert open_kinds(res) == {"outline_other_size": 2}, floor["named"]      # the big one, and the small one no arrow ends
     assert "18 in round" in str(floor["named"])
-    assert any("bar or leader mark" in w and n == 3 for w, n in floor["left_out"].items())
+    assert [(g["n"], g["size"]) for g in floor["left_out"]] == [(2, "8 in round")], floor["left_out"]

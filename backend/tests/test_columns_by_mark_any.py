@@ -154,7 +154,17 @@ class Set:
     def add(s, sn, title):
         s.pages.append(dict(page_id=sn, page_number=len(s.doc), sheet_number=sn, sheet_title=title, discipline="S"))
 
-    def plan(s, sn="S-102", title="2ND FLOOR FRAMING PLAN", scale=None):
+    def slab(s, sh, pts, pad=70):
+        """The floor the columns stand in: its edge, and a beam line through every one. One connected drawing."""
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, y0, x1, y1 = min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+        sh.path([[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]], w=0.8)
+        for x in sorted(set(xs)):
+            sh.line((x, y0), (x, y1), 0.25)
+        for y in sorted(set(ys)):
+            sh.line((x0, y), (x1, y), 0.25)
+
+    def plan(s, sn="S-102", title="2ND FLOOR FRAMING PLAN", scale=None, slab=True):
         sh = Sh(s.doc, s.rot)
         s.add(sn, title)
         sh.sn = sn
@@ -163,6 +173,8 @@ class Set:
         if s.scale if scale is None else scale:
             sh.text(1200, 1660, f"SCALE: {SC[s.ppi]} = 1'-0\"", 10)
         sh.spots = [(200 + 210 * i, 200 + 190 * j) for j in range(7) for i in range(10)]
+        if slab:
+            s.slab(sh, sh.spots)
         s.rng.shuffle(sh.spots)
         return sh
 
@@ -628,9 +640,11 @@ def two_plans_one_sheet(s):
     sh = s.plan(
         title=s.rng.choice(
             ["2ND & 3RD FLOOR FRAMING PLANS", "2ND AND 3RD FLOOR FRAMING PLAN", "2ND FLOOR AND 3RD FLOOR FRAMING PLANS"]
-        )
+        ),
+        slab=False,
     )
     for dy, n in ((0, 2), (800, 3)):
+        s.slab(sh, [(200 + 250 * i, 300 + dy + 250 * j) for i in range(len(s.marks)) for j in range(2)])
         for i, m in enumerate(s.marks):
             s.col(sh, 200 + 250 * i, 300 + dy, m)
         sh.text(900, 700 + dy, FL[n - 1] + " FRAMING PLAN", 14)
@@ -764,6 +778,7 @@ def _sched_on_plan(s, style):
     sh.sn = "S-102"
     sh.text(1200, 1660, f"SCALE: {SC[s.ppi]} = 1'-0\"", 10)
     sh.text(205, 1500, "2ND FLOOR", 12)
+    s.slab(sh, [(300 + 60 * i, 700 + 60 * i) for i in range(len(s.marks))] + [(1300 + 100 * i, 900) for i in range(len(s.marks))])
     for i, m in enumerate(s.marks):
         s.col(sh, 300 + 60 * i, 700 + 60 * i, m)
         s.col(sh, 1300 + 100 * i, 900, m)
@@ -814,6 +829,7 @@ def sched2_title_below(s):
     sh.sn = "S-102"
     sh.text(1200, 1660, f"SCALE: {SC[s.ppi]} = 1'-0\"", 10)
     sh.text(215, 1500, "2ND FLOOR FRAMING PLAN", 14)
+    s.slab(sh, [(300 + 60 * i, 1000 + 20 * i) for i in range(len(s.marks))] + [(1300 + 100 * i, 900) for i in range(len(s.marks))])
     for i, m in enumerate(s.marks):
         s.col(sh, 300 + 60 * i, 1000 + 20 * i, m)
         s.col(sh, 1300 + 100 * i, 900, m)
@@ -830,6 +846,7 @@ def sched3_title_below(s):
     sh.sn = "S-102"
     sh.text(1200, 1660, f"SCALE: {SC[s.ppi]} = 1'-0\"", 10)
     sh.text(215, 1500, "2ND FLOOR FRAMING PLAN", 14)
+    s.slab(sh, [(300 + 60 * i, 1000 + 20 * i) for i in range(len(s.marks))] + [(1300 + 100 * i, 900) for i in range(len(s.marks))])
     for i, m in enumerate(s.marks):
         s.col(sh, 300 + 60 * i, 1000 + 20 * i, m)
         s.col(sh, 1300 + 100 * i, 900, m)
@@ -906,9 +923,39 @@ def col_plan_and_details(s):
     s.tag = t
 
 
+@scen
+def whole_building(s):
+    s.schedule()
+    for i, f in enumerate(FL):
+        s.base(s.plan(f"S-10{i + 1}", f + " FRAMING PLAN"))
+
+
+@scen
+def whole_building_but_one(s):
+    s.schedule()
+    for i, f in enumerate(FL[1:]):
+        s.base(s.plan(f"S-10{i + 2}", f + " FRAMING PLAN"))
+
+
+def said_of_floors(got):
+    """{floor: (number, whether it is said without "at least")} as the takeoff prints them"""
+    out = {}
+    for ln in got.lines:
+        n, whole = out.get(ln.level, (0, True))
+        out[ln.level] = (n + int(ln.qty or 0), whole and "at least" not in (ln.note or ""))
+    return out
+
+
 def judge(s, res, got):
     """what the person sees against what was drawn"""
     fails = []
+    floors = said_of_floors(got)
+    for lv, f in res["floors"].items():
+        here = [p for p in s.pages if p["sheet_number"] == f.get("sheet") and len(CM.levels_of(p["sheet_title"])) == 1]
+        n, whole = floors.get(T.floor_words(lv), (0, False))
+        drawn = len(s.truth.get(here[0]["sheet_number"], [])) if here else None
+        if here and (n > drawn or whole and n != drawn):
+            fails.append(("WRONG_FLOOR", f"{lv} shown {n} {'exact' if whole else 'at least'}, drawn {drawn}"))
     one = [t for t in got.totals if not t.item.startswith("All ")]
     n = int(sum(t.qty for t in one))
     exact = bool(got.totals) and not any(t.missing for t in got.totals)
@@ -924,15 +971,15 @@ def judge(s, res, got):
         fl = [f for f in res["floors"].values() if f.get("sheet") == p["sheet_number"]]
         if not fl:
             continue
-        if any(x["kind"] == "unsplit_sheet" for x in fl[0]["named"]):
-            continue
         f = dict(columns=[c for q in fl for c in q["columns"]], named=[c for q in fl for c in q["named"]])
+        out = [p for q in fl for g in q.get("left_out") or [] if isinstance(g, dict) for p in g["at"]]
         for t in s.truth.get(p["sheet_number"], []):
             near = lambda q: q is not None and any(math.dist(q, a) <= 8 + 0.6 * t["half"] * (k == 0) for k, a in enumerate(t["at"]))
             if any(near(c["at"]) for c in f["columns"]):
                 continue
             op = [x for x in f["named"] if x["open"] and near(x["at"])]
-            if not op and (t["evident"] or t["marked"]):
+            # filled, speckled, hatched or marked: a column, so it is asked. Plain with no mark: at least listed with its place
+            if not op and (t["evident"] or t["marked"] or not any(near(p) for p in out)):
                 led = [e for e in plan["ledger"] if near(e["at"])]
                 fails.append(
                     (
@@ -950,9 +997,9 @@ def name_number(n):
     return sum((i + 1) * ord(c) for i, c in enumerate(n))
 
 
-# ordinary drawings: here "at least" would be a false alarm
-EXACT = ["control", "all_plain_in", "two_sched_sheets", "grid_positions", "full_height_line", "two_plans_one_sheet", "legend", "bar_dots_no_arrows",
-         "enlarged_same_sheet", "dim_arrows_round_marked", "two_storey_schedule_on_plan_plain", "sched2_title_below", "sched3_title_below", "ABA"]
+# ordinary drawings, whose floor is proven whole: here "at least" would be a false alarm
+EXACT = ["control", "all_plain_in", "two_sched_sheets", "grid_positions", "full_height_line", "dim_arrows_round_marked", "ABA",
+         "whole_building", "whole_building_but_one", "layered_nothing_text_notes"]
 MORE = [("all_plain_two_marks_word", 1), ("batched_fill", 1), ("in_wall_open_side", 1), ("full_height_line", 1), ("untitled_no_scale", 3)]
 
 
@@ -969,4 +1016,6 @@ def test_a_number_is_exact_or_at_least_and_what_is_left_out_is_named(tmp_path, n
     shown, drawn, exact, fails, said = judge(s, res, got)
     assert not fails, (shown, drawn, exact, said)
     if name in EXACT:
-        assert exact and shown == drawn, (shown, drawn, said)
+        assert all(whole for _n, whole in said_of_floors(got).values()) and shown == drawn, (shown, drawn, said)
+    # the building's own number is whole only when every floor of the schedule is counted
+    assert exact == (name == "whole_building"), said

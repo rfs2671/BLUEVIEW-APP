@@ -12,6 +12,7 @@ from tests import test_columns_by_mark as G  # noqa: E402
 from tests import test_columns_by_mark_ledger as L  # noqa: E402
 from tests import test_columns_by_mark_wiring as W  # noqa: E402
 from tests import test_plan_model3d as M3  # noqa: E402
+from lib import plan_column_certificate as CERT  # noqa: E402
 from lib import plan_columns_by_mark as CM  # noqa: E402
 from lib import plan_model3d as M  # noqa: E402
 from lib import plan_structural as S  # noqa: E402
@@ -23,13 +24,16 @@ from lib.plan_page import open_page  # noqa: E402
 REG = {"usable": True, "margin": 3.0, "anchor_fraction": 0.9, "anchors": 40, "best_peak_anchors": 40, "second_peak_anchors": 10}
 
 
-def floor(count, sheet="S-102", named=(), **more):
-    return dict({"count": count, "sheet": sheet, "by_size": {"12X24": count} if count else {}, "named": list(named)}, **more)
+def floor(count, sheet="S-102", named=(), lost=None, **more):
+    """A stored floor. Its certificate is whole but for `lost`, {proof: reason}; something open loses "nothing left out"."""
+    lost = dict({CERT.NOTHING_LEFT_OUT: "1 outline not counted"} if any(n.get("open") for n in named) else {}, **(lost or {}))
+    return dict({"count": count, "sheet": sheet, "by_size": {"12X24": count} if count else {}, "named": list(named),
+                 "certificate": [CERT.proof(p, p not in lost, lost.get(p, "seen")) for p in CERT.PROOFS]}, **more)
 
 
 def track(floors=None, **more):
     return dict({"record_type": "structure_track", "track": "filed", "columns_by_mark": dict(
-        {"schedule_sheets": ["S-301"], "floors": floors or {}}, **more)})
+        {"schedule_sheets": ["S-301"], "schedule_levels": {lv: ["C1"] for lv in floors or {}}, "floors": floors or {}}, **more)})
 
 
 def member(level, element="column", sheet="S-109", drawn_as="at_level", n=1, **attrs):
@@ -106,13 +110,13 @@ def test_a_counted_column_in_question_is_never_listed_as_left_out():
     assert s["checked"] == 3, "the sum of the rows is not one more thing counted"
 
 
-@pytest.mark.parametrize("kind", ["bubble", "dashed", "other_view", "scheduled_one_side_not_found", "number_not_taken_as_mark"])
+@pytest.mark.parametrize("kind", ["bubble", "dashed", "mark_in_words", "scheduled_one_side_not_found", "number_not_taken_as_mark"])
 def test_everything_named_reaches_the_person(kind):
     p, _rows, _page = read(track({"FLOOR_2": floor(3, named=[{"kind": kind, "mark": "C7", "at": [720, 360], "open": False, "why": "w"}])}))
     assert the_number(p).checked and any("C7" in n.what and "S-102" in n.what for n in p.left_out())
 
 
-@pytest.mark.parametrize("kind", ["shear_wall", "odd_outline", "bubble_or_column", "no_scale", "beyond_edge", "in_schedule_box"])
+@pytest.mark.parametrize("kind", ["shear_wall", "odd_outline", "bubble_or_column", "no_scale", "apart", "in_schedule_box"])
 def test_what_unfinishes_a_floor_is_said_with_its_mark_size_and_place(kind):
     p, _rows, _page = read(track({"FLOOR_2": floor(3, named=[
         {"kind": kind, "mark": "C7", "at": [720, 360], "size": "16x36 in", "open": True, "why": "it may be a column"}])}))
@@ -123,24 +127,63 @@ def test_what_unfinishes_a_floor_is_said_with_its_mark_size_and_place(kind):
 def test_the_sentences_hold_no_codes_and_the_cell_beside_the_number_is_short():
     many = [{"kind": "outline_other_size", "mark": None, "at": [72 * k, 72], "size": f"{9 + k}x20 in", "open": True, "why": "w"}
             for k in range(20)]
-    p, _rows, page = read(track({"FLOOR_2": floor(3, named=many), "ELEVATOR_BULKHEAD": floor(0, "S-110")}))
+    p, _rows, page = read(track({"FLOOR_2": floor(3, named=many, lost={CERT.NOTHING_LEFT_OUT: "20 outlines not counted"}), "ELEVATOR_BULKHEAD": floor(0, "S-110")}))
     assert "FLOOR_" not in page and "unfinished" not in page and "ELEVATOR_" not in page
     assert len(the_number(p).minimum_why) < 90 and "20 outlines not counted" in the_number(p).minimum_why
 
 
 def test_a_typical_plan_is_labelled_and_said_once():
-    f = dict(plain={"24x40 in": 2}, typical=["FLOOR_5", "FLOOR_6"])
+    f = dict(left_out=[{"why": "seen twice", "size": "24x40 in", "n": 2, "at": [[72, 144], [144, 72]], "solid": False}], typical=["FLOOR_5", "FLOOR_6"])
     p, _rows, _page = read(track({"FLOOR_5": floor(7, "S-104", **f), "FLOOR_6": floor(7, "S-104", **f)}))
     assert the_number(p).qty == 14 and "one plan drawn for the 5th floor and 6th floor" in the_number(p).checked_text
     (line,) = p.left_out()
     assert "5th floor and 6th floor" in line.what
 
 
-@pytest.mark.parametrize("drawn_plain", [True, False])
-def test_plain_outlines_are_unlike_columns_only_where_columns_are_not_plain(drawn_plain):
-    p, _rows, page = read(track({"FLOOR_2": floor(3, plain={"24x40 in": 2}, drawn_plain=drawn_plain)}))
-    assert the_number(p).checked and "2 plain outline(s)" in page
-    assert ("not filled or speckled like columns" in page) is not drawn_plain
+def test_what_is_left_out_for_two_reasons_is_said_with_both_its_size_and_its_places():
+    why = CERT.words(["size", "unfilled"])
+    p, _rows, page = read(track({"FLOOR_2": floor(3, left_out=[{"why": why, "size": "24x40 in", "n": 2, "at": [[72, 144], [144, 72]], "solid": False}])}))
+    assert the_number(p).checked
+    for want in ("2 other outlines", "24x40 in", why, "1.0 in from the left, 2.0 in from the top"):
+        assert want in page, want
+
+
+# ── a number without "at least" is earned ─────────────────────────────────
+
+@pytest.mark.parametrize("proof", CERT.PROOFS)
+@pytest.mark.parametrize("how", ["lost", "missing", "no evidence"])
+def test_a_floor_with_any_proof_missing_is_at_least_everywhere_it_is_printed(proof, how):
+    f = floor(3, lost={proof: "the reason of it"} if how == "lost" else None)
+    if how == "missing":
+        f["certificate"] = [p for p in f["certificate"] if p["proof"] != proof]
+    if how == "no evidence":
+        f["certificate"] = [dict(p, said="") if p["proof"] == proof else p for p in f["certificate"]]
+    p, _rows, page = read(track({"FLOOR_2": f, "FLOOR_3": floor(5, "S-103")}))
+    r = the_number(p)
+    assert r.minimum and not r.checked and r.qty == 8 and "2nd floor" in r.minimum_why
+    assert PL.floor_cells(r, ["2", "3"]) == ["at least 3", 5, PL.floor_cells(r, ["2", "3"])[-1]] and "at least 3" in page
+    if how == "lost":
+        assert "the reason of it" in r.minimum_why
+
+
+def test_a_stored_floor_with_no_certificate_is_at_least():
+    f = floor(3)
+    del f["certificate"]
+    assert the_number(read(track({"FLOOR_2": f}))[0]).minimum
+
+
+@pytest.mark.parametrize("more", [{"schedule_levels": {"FLOOR_2": ["C1"], "FLOOR_4": ["C1", "C7"]}}, {"building_levels": ["FLOOR_2", "FLOOR_4"]}])
+def test_a_floor_with_no_counted_plan_is_named_and_the_building_is_at_least(more):
+    p, _rows, page = read(track({"FLOOR_2": floor(3)}, **more))
+    r = the_number(p)
+    assert r.minimum and "4th floor" in r.minimum_why and "no structural plan of it was counted" in page
+    assert ("C7" in page) is ("schedule_levels" in more)
+    assert PL.floor_cells(r, ["2", "4"])[:2] == [3, PL.NOT_COUNTED_CELL]
+
+
+def test_a_building_is_whole_only_when_the_schedules_levels_are_known():
+    assert the_number(read(track({"FLOOR_2": floor(3)}))[0]).checked
+    assert the_number(read(track({"FLOOR_2": floor(3)}, schedule_levels={}))[0]).minimum
 
 
 @pytest.mark.parametrize("f", [None, {}, {"count": 5}, {"count": 5, "by_size": {"12X24": 3}},
@@ -240,7 +283,8 @@ def test_a_short_line_beside_a_size_does_not_break_the_schedule_search(tmp_path,
 def test_a_plot_plan_with_no_column_is_no_missing_floor(tmp_path):
     res = L.build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", L.four(random.Random(1))),
                              ("S-001", "PLOT PLAN AND NOTES", lambda sh: sh.text(300, 300, "GENERAL NOTES"))])
-    assert not any(t.missing for t in L.takeoff(res).totals)
+    got = L.takeoff(res)
+    assert L.whole(got, "2nd floor") and not any("S-001" in str(x) for x in (*got.totals, *got.refused))
 
 
 def test_a_bulkhead_and_an_elevator_bulkhead_are_two_levels(tmp_path):

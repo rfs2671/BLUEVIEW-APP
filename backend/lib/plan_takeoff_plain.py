@@ -93,6 +93,7 @@ class Item(NamedTuple):
     caveat: str = ""        # a checked number that still carries a plain warning
     not_counted: Tuple[str, ...] = ()   # floors the drawings refused for this item: "not counted", never a blank
     minimum_why: str = ""   # why it is "at least", per row; "" falls back to AT_LEAST_WHY (tags could not be read)
+    least_floors: Tuple[str, ...] = ()   # the floors whose own number is "at least"; the others stand proven
 
     @property
     def checked_text(self) -> str:
@@ -197,7 +198,7 @@ def _named_levels(reason: str) -> List[int]:
     return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
 
 
-from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM  # noqa: E402
+from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, NO_NUMBER  # noqa: E402
 
 
 def _said_once(notes: Sequence[str]) -> str:
@@ -209,29 +210,36 @@ def _said_once(notes: Sequence[str]) -> str:
     return "; ".join((", ".join(f) + ": " if f else "") + n for n, f in by.items())
 
 
-def _column_row(sk: str, t, lines) -> "Item":
+def _column_row(sk: str, t, lines, refused=()) -> "Item":
     """One size of concrete column, floor by floor, or all of them; "at least" when a floor has an unfinished item."""
     every = t.item == ALL_COLUMNS
     mine = [l for l in lines if l.trade == "Structure" and l.track == t.track
             and (l.item == t.item or every and l.item.startswith(COLUMN_ITEM))]
     floors: Dict[str, float] = OrderedDict()
+
+    def column(level: str) -> str:
+        k = floor_key(level)
+        return level if k == "Other" or "ulkhead" in level else k            # a bulkhead's columns are not the roof's
     for l in sorted(mine, key=lambda l: _floor_order(floor_key(l.level))) if every else mine:
-        k = floor_key(l.level)
-        k = l.level if k == "Other" or "ulkhead" in l.level else k           # a bulkhead's columns are not the roof's
+        k = column(l.level)
         floors[k] = floors.get(k, 0.0) + float(l.qty or 0)
+    short = tuple(dict.fromkeys(column(l.level) for l in mine if str(l.note or "").startswith("at least")))
+    none = tuple(dict.fromkeys(k for l in refused if l.trade == "Structure" and l.track == t.track and l.note == NO_NUMBER
+                               for k in (column(l.level),) if k not in floors))
     what = ALL_COLUMNS + " (every size together)" if every else "Concrete columns " + t.item[len(COLUMN_ITEM):].strip()
     if "structure per the filed set" in t.track:
         what += " (from the city-filed drawings)"
     least = bool(t.missing)
     if t.qty is None:
         return Item(sk, TRADE_NAME.get(t.trade, t.trade), what, None, _unit(t.unit), False,
-                    f"{NOT_COUNTED} - " + t.missing.replace("at least this many: ", ""))
+                    f"{NOT_COUNTED} - " + t.missing.replace("at least this many: ", ""), not_counted=none)
     # what the count lines say beside their number: sizes not checked, a typical plan
     cav = _said_once([x for l in mine for x in str(l.note or "").split("; ")
                       if x and not x.startswith("at least") and not (every and "not in this figure" in x)])
     why = "; ".join(x for x in (t.missing[:1].upper() + t.missing[1:], cav) if x) if least else ""
     return Item(sk, TRADE_NAME.get(t.trade, t.trade), what + (AT_LEAST_NAME if least else ""), _r(t.qty), _unit(t.unit),
-                not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least, caveat=cav, minimum_why=why)
+                not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least, caveat=cav, minimum_why=why,
+                not_counted=none, least_floors=short)
 
 
 def is_sum_row(r: "Item") -> bool:
@@ -679,7 +687,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 continue
             sk = which_set(t.track)
             if t.trade == "Structure" and (t.item == ALL_COLUMNS or t.item.startswith(COLUMN_ITEM)):
-                rows.append(_column_row(sk, t, tr.lines))
+                rows.append(_column_row(sk, t, tr.lines, tr.refused))
                 continue
             if t.trade == "Plumbing stacks":
                 what = _STACK_ITEM.get(t.item, t.item)
@@ -1029,13 +1037,13 @@ FOOTNOTE = ("Counts are for the whole building where a row says Yes. A row marke
             "part of it was not counted (the By floor page shows which floors). Wall lengths do not include the "
             "header over a door that could not be matched on the drawing.")
 BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whole building. \"not counted\" means the "
-                  "drawings did not let us count that floor; an empty box means there are none on that floor.")
+                  "drawings did not let us count that floor, \"at least\" that there may be more on it; an empty box means none were counted there.")
 
 
 def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
-    """One by-floor row: the number, "not counted" for a refused floor, None (blank) for none on that floor,
-    then the whole building (a number only when the row is checked)."""
-    d = dict(r.floors)
+    """One by-floor row: the number ("at least 11" where that floor's own is not proven whole), "not counted" for a refused floor,
+    None (blank) for none on that floor, then the whole building (a number only when the row is checked)."""
+    d = {f: f"at least {_fmt(q)}" if f in r.least_floors else q for f, q in r.floors}
     cells = [NOT_COUNTED_CELL if f in r.not_counted else d.get(f) for f in floors]
     return cells + [r.qty if r.qty is not None else NOT_COUNTED_CELL]
 
@@ -1128,7 +1136,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                 cells = floor_cells(r, floors)
 
                 def cell(v, last=False):
-                    t = f"<span class='no'>{NOT_COUNTED_CELL}</span>" if v == NOT_COUNTED_CELL else _fmt(v)
+                    t = f"<span class='no'>{NOT_COUNTED_CELL}</span>" if v == NOT_COUNTED_CELL else e(v) if isinstance(v, str) else _fmt(v)
                     return f"<td class='n'>{'<b>' + t + '</b>' if last and v != NOT_COUNTED_CELL else t}</td>"
                 out.append(f"<tr><td>{e(r.what)}{'' if r.unit == 'each' or r.what.endswith('(length)') else ' (' + e(shown_unit(r.unit)) + ')'}</td>"
                            + "".join(cell(v) for v in cells[:-1]) + cell(cells[-1], True) + "</tr>")

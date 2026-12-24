@@ -1,4 +1,4 @@
-"""What is DRAWN on a plan sheet at a column's size, and which drawing of the sheet it stands in. For lib.plan_columns_by_mark.
+"""What is DRAWN on a plan sheet at a column's size. For lib.plan_columns_by_mark (lib.plan_column_views: in which drawing of it).
 
 Everything here is judged by the ink on the paper, never by how the PDF grouped it: speckle drawn as one path or as two hundred,
 a fill drawn as one polygon, as triangles, as a thick stroke or together with every other fill of the sheet reads the same.
@@ -7,7 +7,6 @@ a fill drawn as one polygon, as triangles, as a thick stroke or together with ev
             hatch strokes, and a picture of what is filled
   shapes    the outlines that could be a column, with the ink found INSIDE each; then every filled or speckled patch of a column's
             size that no outline accounts for
-  views     the separate drawings of one sheet, by their own printed titles and the white space between them
   scales    every scale the sheet prints, in every spelling
 
 Pure: a PlanPage in, rows out.
@@ -16,9 +15,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
-from statistics import median
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -246,24 +243,40 @@ class Ink:
         j = np.clip((pts[:, 0] * RASTER).astype(int), 0, self.filled.shape[1] - 1)
         return float(self.filled[i, j].mean())
 
-    def hatched(self, box) -> bool:
-        """Three or more parallel slanted strokes that run across the outline from side to side and stop at it."""
-        short = min(_size(box))
+    def _across(self, poly, box) -> np.ndarray:
+        """The directions, in degrees, of the straight strokes that run inside the outline from its edge to its edge."""
         lo, hi = np.searchsorted(self.hatch_x, (box[0], box[2]))
         g = self.hatch[lo:hi]
-        if len(g) < HATCH_MIN:
-            return False
         t = 1.5
-        ok = ((np.minimum(g[:, 0], g[:, 2]) >= box[0] - t) & (np.maximum(g[:, 0], g[:, 2]) <= box[2] + t)
-              & (np.minimum(g[:, 1], g[:, 3]) >= box[1] - t) & (np.maximum(g[:, 1], g[:, 3]) <= box[3] + t))
-        edge = lambda x, y: np.minimum(np.minimum(np.abs(x - box[0]), np.abs(x - box[2])),              # noqa: E731
-                                       np.minimum(np.abs(y - box[1]), np.abs(y - box[3]))) <= 2.0
-        g = g[ok]
-        g = g[edge(g[:, 0], g[:, 1]) & edge(g[:, 2], g[:, 3])]
-        dx, dy = g[:, 2] - g[:, 0], g[:, 3] - g[:, 1]
-        g_ok = (np.hypot(dx, dy) >= 0.35 * short) & (np.abs(dx) > 0.5) & (np.abs(dy) > 0.5)
-        ang = np.degrees(np.arctan2(dy[g_ok], dx[g_ok])) % 180.0
-        return any(int((np.abs((ang - a + 90.0) % 180.0 - 90.0) <= 2.0).sum()) >= HATCH_MIN for a in ang[:12])
+        g = g[(np.minimum(g[:, 0], g[:, 2]) >= box[0] - t) & (np.maximum(g[:, 0], g[:, 2]) <= box[2] + t)
+              & (np.minimum(g[:, 1], g[:, 3]) >= box[1] - t) & (np.maximum(g[:, 1], g[:, 3]) <= box[3] + t)]
+        g = g[np.hypot(g[:, 2] - g[:, 0], g[:, 3] - g[:, 1]) >= 0.35 * min(_size(box))]
+        if not len(g):
+            return np.zeros(0)
+        p = np.array(poly, dtype=float)
+        q = np.roll(p, -1, axis=0)
+
+        def off(xy):
+            d = q - p
+            u = np.clip(((xy[:, None] - p[None]) * d[None]).sum(2) / np.maximum((d * d).sum(1), 1e-9)[None], 0.0, 1.0)
+            return np.linalg.norm(p[None] + u[..., None] * d[None] - xy[:, None], axis=2).min(axis=1)
+        mid = (g[:, :2] + g[:, 2:]) / 2
+        g = g[(off(g[:, :2]) <= 2.0) & (off(g[:, 2:]) <= 2.0) & (off(mid) > 1.0) & SC.inside(poly, mid)]
+        return np.degrees(np.arctan2(g[:, 3] - g[:, 1], g[:, 2] - g[:, 0])) % 180.0
+
+    def hatched(self, poly, box) -> bool:
+        """Three or more parallel strokes that run across the outline from side to side, slanted to its sides, and stop at it."""
+        ang = self._across(poly, box)
+        turn = lambda a, b: np.abs((a - b + 90.0) % 180.0 - 90.0)                                      # noqa: E731
+        if len(poly) == 4:
+            th = SC.rect_angle(poly)
+            ang = ang[(turn(ang, th) > 5.0) & (turn(ang, th + 90.0) > 5.0)] if th is not None else ang
+        return any(int((turn(ang, a) <= 2.0).sum()) >= HATCH_MIN for a in ang[:12])
+
+    def empty(self, poly, box) -> bool:
+        """Nothing is drawn inside that could be a fill: no tone, no speckle, no run of strokes."""
+        return (self.cover(poly, box) <= 0.1 and len(self.bits_in(poly, box)) < SC.SPECKLE_MIN
+                and len(self._across(poly, box)) < HATCH_MIN)
 
 
 def spread(bits: np.ndarray, least: int = SC.SPECKLE_MIN) -> bool:
@@ -334,7 +347,7 @@ def raw_shapes(ink: Ink) -> List[dict]:
         s["shaded"] = s["texture"] >= SC.SPECKLE_MIN and ink.of_area(s["polygon"], s["box"], s["texture"])
         # an outline another fill was drawn into, whatever path that fill is part of
         s["filled"] = s["filled"] or ink.cover(s["polygon"], s["box"]) >= COVER_MIN
-        s["hatched"] = not s["filled"] and s["texture"] < SC.SPECKLE_MIN and s["shape"] != "odd" and ink.hatched(s["box"])
+        s["hatched"] = not s["filled"] and s["texture"] < SC.SPECKLE_MIN and ink.hatched(s["polygon"], s["box"])
     return list(out.values())
 
 
@@ -351,20 +364,16 @@ def fits(s: dict, ppi: Optional[float], scheduled: Callable[[dict], bool] = lamb
         a, b = short / ppi, long_ / ppi
         if a < SIDE_MIN_IN - 0.25 or b > SIDE_MAX_IN + 1.0:
             return False
-        plain = b <= PLAIN_MAX_IN and long_ <= PLAIN_ASPECT * short
-        return (inked(s) or plain and s["shape"] != "odd" or scheduled(s))
+        return inked(s) or b <= PLAIN_MAX_IN and long_ <= PLAIN_ASPECT * short or scheduled(s)
     if short < PLAIN_MIN_PT or long_ > INKED_MAX_PT:
         return False
-    return inked(s) or s["shape"] != "odd" and long_ <= PLAIN_MAX_PT and long_ <= PLAIN_ASPECT * short
+    return inked(s) or long_ <= PLAIN_MAX_PT and long_ <= PLAIN_ASPECT * short
 
 
 def is_long(s: dict, ppi: Optional[float]) -> bool:
     """Longer or thinner than an ordinary column: a blade column or a piece of wall."""
     short, long_ = s["sides"]
     return long_ > (PLAIN_MAX_IN * ppi if ppi else PLAIN_MAX_PT) or long_ > PLAIN_ASPECT * short
-
-
-LETTER = "a letter of filled lettering"
 
 
 def lettering(shapes: Sequence[dict]) -> set:
@@ -383,15 +392,14 @@ def lettering(shapes: Sequence[dict]) -> set:
     return {k for k in odd if len(link[k]) >= 3}
 
 
-def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float], heights: float) -> Tuple[List[dict], List[dict], List[tuple]]:
-    """(patches, set aside, walls): the filled and the speckled regions of a column's size that no outline in `shapes` accounts for;
-    those that are an arrowhead or filled lettering, with why; and the boxes of the concrete that is longer than any column."""
+def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[List[dict], List[tuple]]:
+    """(patches, walls): the filled and the speckled regions of a column's size that no outline in `shapes` accounts for, with
+    "triangle" or "letter" on those of that form; and the boxes of the concrete that is longer than any column."""
     from scipy import ndimage
     unit = ppi or 1.0
     least = SIDE_MIN_IN * ppi if ppi else PLAIN_MIN_PT + 2.0
     most = SIDE_MAX_IN * ppi if ppi else INKED_MAX_PT
     found: List[dict] = []
-    aside: List[dict] = []
     walls: List[tuple] = []
     own = [s for s in shapes if inked(s)]
     # ── filled ──
@@ -418,17 +426,11 @@ def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float], heights: flo
             inner = [s for s in own if _in_box(s["box"], b, 2.0)]
             if any(_in_box(b, s["box"], 2.0) for s in own) or sum(SC.area(s["polygon"]) for s in inner) >= 0.7 * a:
                 continue
-            at = _mid(b)
-            if any(_in_box(t, b, 1.5) and _in_box(b, t, 1.5) for t in ink.triangles):
-                aside.append({"box": b, "at": at, "why": "a filled triangle: an arrowhead or a section pointer"})
-                continue
             line = sum(1 for c, ch in tops if c is not b and abs(c[3] - b[3]) <= 0.25 * h and 0.6 * h <= ch <= 1.6 * h
                        and max(c[0] - b[2], b[0] - c[2], 0.0) <= 0.9 * h)
-            if line >= 2:
-                aside.append({"box": b, "at": at, "why": LETTER})
-                continue
             full = a >= 0.85 * sides[0] * sides[1]
-            found.append(dict(_patch(b, "rect" if full else "odd", filled=True), sides=sides))
+            found.append(dict(_patch(b, "rect" if full else "odd", filled=True), sides=sides, letter=line >= 2,
+                              triangle=any(_in_box(t, b, 1.5) and _in_box(b, t, 1.5) for t in ink.triangles)))
     # ── speckled ──
     free = ink.bits
     if len(free):
@@ -469,7 +471,7 @@ def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float], heights: flo
                 walls.append(b)
             elif min(w, h) >= 0.5 * least and max(w, h) >= least and not any(_in_box(b, s["box"], 2.0) for s in own):
                 found.append(_patch(b, "odd", texture=len(pts)))
-    return found, aside, walls
+    return found, walls
 
 
 def _denser(bits: np.ndarray, g: np.ndarray, strewn: np.ndarray) -> bool:
@@ -515,10 +517,6 @@ def _patch(b, shape, filled=False, texture=0) -> dict:
 
 def _in_box(a, b, tol: float) -> bool:
     return a[0] >= b[0] - tol and a[1] >= b[1] - tol and a[2] <= b[2] + tol and a[3] <= b[3] + tol
-
-
-def _mid(b) -> Tuple[float, float]:
-    return (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
 
 
 def _groups(pts: np.ndarray, link: float) -> List[np.ndarray]:
@@ -580,168 +578,4 @@ def scale_at(found: Sequence[Tuple[float, tuple]], title: Optional[dict]) -> Opt
     return near.pop() if len(near) == 1 else None
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# the drawings of one sheet
-# ══════════════════════════════════════════════════════════════════════════
-
-_POINTS_AWAY = re.compile(r"\b(SEE|REFER|PER|SHOWN|NOTES?|DWGS?|DRAWINGS?|INDICATED|FOR|CALLED|ON|SHALL|WITH|AS|LIST)\b")
-_SAMPLES = re.compile(r"\b(LEGENDS?|SYMBOLS?|ABBREVIATIONS?)\b")
-_PIECE = re.compile(r"\b(PARTIAL|PART|ENLARGED|KEY|BLOW[- ]?UP|ALTERNATE)\b.*\bPLANS?\b|\bPLANS?\b.*\b(PARTIAL|ENLARGED|ALTERNATE)\b|\bKEY ?PLANS?\b")
-_CUT = re.compile(r"\b(SECTIONS?|DETAILS?|ELEVATIONS?|DIAGRAMS?|ISOMETRICS?)\b")
-_PLAN = re.compile(r"\bPLANS?\b|\bLAYOUTS?\b")
-_EXPLAINS = re.compile(r"\b(INDICATES?|DENOTES?|REPRESENTS?|DESIGNATES?)\b")
-
-
-def titles(page, phrases: Sequence[dict], found_scales: Sequence[Tuple[float, tuple]], edge: float) -> List[dict]:
-    """The titles printed under (or over) the separate drawings of a sheet: {"text", "box", "kind"}; kind plan | piece (a part,
-    enlarged, alternate or key plan) | samples (a legend) | cut (a section, detail or elevation)."""
-    heights = [min(p["box"][3] - p["box"][1], p["box"][2] - p["box"][0]) for p in phrases if len(p["text"]) > 1]
-    if not heights:
-        return []
-    usual = median(heights)
-    out = []
-    for p in phrases:
-        t = re.sub(r"[^A-Z0-9&,\- ]", " ", p["text"].upper()).strip()
-        if p["dir"] != "ltr" or len(t.split()) > 9 or _POINTS_AWAY.search(t) or _mid(p["box"])[0] >= edge:
-            continue
-        h = p["box"][3] - p["box"][1]
-        if h < 1.15 * usual and scale_at(found_scales, p) is None:
-            continue
-        kind = ("samples" if _SAMPLES.search(t) else "piece" if _PIECE.search(t) else "cut" if _CUT.search(t)
-                else "plan" if _PLAN.search(t) else None)
-        if kind:
-            out.append({"text": re.sub(r"\s+", " ", t), "box": p["box"], "kind": kind})
-    return out
-
-
-class Blocks:
-    """The sheet's ink and words as blocks parted by white space."""
-    #: half the white space that parts two blocks, in cells of 4 pt: tried widest first
-    STEPS = (4, 3, 2, 1)
-
-    def __init__(self, page, phrases: Sequence[dict]):
-        from PIL import Image, ImageDraw
-        W, H = page.width, page.height
-        self.q = 0.25
-        size = (int(W * self.q) + 2, int(H * self.q) + 2)
-        ink = Image.new("1", size, 0)
-        pen = ImageDraw.Draw(ink)
-        for d in page.drawings:
-            for it in d["items"]:
-                pts = [it[1], it[-1]] if it[0] == "l" else list(it[1:])
-                if max(abs(pts[0][0] - pts[-1][0]) / W, abs(pts[0][1] - pts[-1][1]) / H) >= 0.7:      # a border, a match line
-                    continue
-                pen.line([(x * self.q, y * self.q) for x, y in pts], fill=1)
-        self.ink = np.asarray(ink, dtype=bool)
-        for p in phrases:
-            b = p["box"]
-            pen.rectangle([b[0] * self.q, b[1] * self.q, b[2] * self.q, b[3] * self.q], fill=1)
-        self.all = np.asarray(ink, dtype=bool).copy()
-        self._labels: Dict[int, np.ndarray] = {}
-
-    def labels(self, step: int) -> np.ndarray:
-        if step not in self._labels:
-            from scipy import ndimage
-            self._labels[step] = ndimage.label(ndimage.binary_dilation(self.all, np.ones((2 * step + 1,) * 2, dtype=bool)),
-                                               np.ones((3, 3)))[0]
-        return self._labels[step]
-
-    def at(self, step: int, x: float, y: float) -> int:
-        lab = self.labels(step)
-        i, j = int(y * self.q), int(x * self.q)
-        return int(lab[min(max(i, 0), lab.shape[0] - 1), min(max(j, 0), lab.shape[1] - 1)])
-
-    def of_title(self, step: int, title: dict) -> int:
-        """The block a title belongs to: its own when that holds a drawing, else the nearest one right over it, else the one under."""
-        own = self.at(step, *_mid(title["box"]))
-        if own and self.has_ink(step, own):
-            return own
-        lab = self.labels(step)
-        x0, y0, x1, y1 = title["box"]
-        for rng in (range(int(y0 * self.q) - 1, max(int((y0 - 110) * self.q), 0), -1),
-                    range(int(y1 * self.q) + 1, min(int((y1 + 60) * self.q), lab.shape[0]))):
-            for i in rng:
-                row = lab[i, int(max(x0, 0) * self.q):int(x1 * self.q) + 1]
-                for v in np.unique(row[(row > 0) & (row != own)]):
-                    if self.has_ink(step, int(v)):
-                        return int(v)
-        return 0
-
-    def has_ink(self, step: int, k: int) -> bool:
-        return bool(((self.labels(step) == k) & self.ink).any())
-
-
-def explained(s: dict, phrases: Sequence[dict]) -> bool:
-    """A sample in a legend: the words right of it on its line say what it indicates."""
-    b = s["box"]
-    cy = (b[1] + b[3]) / 2.0
-    return any(_EXPLAINS.search(p["text"].upper()) and p["dir"] == "ltr" and -2 <= p["box"][0] - b[2] <= 110
-               and p["box"][1] - 14 <= cy <= p["box"][3] + 14 for p in phrases)
-
-
-def split_by_titles(points: Sequence[Tuple[float, float]], heads: Sequence[dict], blocks: Optional[Blocks]) -> Optional[List[int]]:
-    """Which of the titled drawings each point stands in, or None when that cannot be shown. By the white space between the
-    drawings when it parts them; else by the titles' own places: each under (or each over) its drawing, in rows."""
-    if not points:
-        return []
-    if blocks is not None:
-        for step in Blocks.STEPS:
-            of = [blocks.of_title(step, t) for t in heads]
-            if 0 in of or len(set(of)) < len(of):
-                continue
-            where = [blocks.at(step, x, y) for x, y in points]
-            if set(where) <= set(of):
-                return [of.index(k) for k in where]
-    order = sorted(range(len(heads)), key=lambda i: _mid(heads[i]["box"])[1])
-    rows: List[List[int]] = []
-    for i in order:
-        if rows and _mid(heads[i]["box"])[1] - _mid(heads[rows[-1][0]]["box"])[1] <= 60.0:
-            rows[-1].append(i)
-        else:
-            rows.append([i])
-    for under in (True, False):
-        out = []
-        for x, y in points:
-            tops = [min(heads[i]["box"][1] for i in r) for r in rows]
-            ends = [max(heads[i]["box"][3] for i in r) for r in rows]
-            fit = [k for k in range(len(rows)) if (y < tops[k] if under else y > ends[k])]
-            if not fit:
-                break
-            row = sorted(rows[fit[0] if under else fit[-1]], key=lambda i: heads[i]["box"][0])
-            near = min(row, key=lambda i: abs(_mid(heads[i]["box"])[0] - x))
-            after = [i for i in row if heads[i]["box"][0] - 12 <= x]
-            if len(row) > 1 and near != (after[-1] if after else row[0]):
-                return None
-            out.append(near)
-        else:
-            return out
-    return None
-
-
-def two_groups(points: Sequence[Tuple[float, float]], marks: Sequence[str], page) -> bool:
-    """Whether the marked columns stand in two groups far apart that carry much the same marks: a plan drawn twice."""
-    if len(points) < 6:
-        return False
-    for ax, whole in ((0, page.width), (1, page.height)):
-        order = sorted(range(len(points)), key=lambda i: points[i][ax])
-        gaps = [points[b][ax] - points[a][ax] for a, b in zip(order, order[1:])]
-        k = max(range(len(gaps)), key=lambda i: gaps[i])
-        rest = sorted(gaps[:k] + gaps[k + 1:])
-        one, two = [marks[i] for i in order[:k + 1]], [marks[i] for i in order[k + 1:]]
-        if gaps[k] < 0.15 * whole or gaps[k] < 1.8 * rest[-1] or min(len(one), len(two)) < 3:
-            continue
-        both = set(one) & set(two)
-        if len(both) >= 0.6 * max(len(set(one)), len(set(two))) and len(both) >= 2:
-            return True
-    return False
-
-
-def by_block(points) -> Dict[Any, list]:
-    out = defaultdict(list)
-    for k, v in points:
-        out[k].append(v)
-    return out
-
-
-__all__ = ["Ink", "raw_shapes", "patches", "inked", "fits", "is_long", "scales", "scale_at", "titles", "Blocks", "explained",
-           "split_by_titles", "two_groups", "spread"]
+__all__ = ["Ink", "raw_shapes", "patches", "inked", "fits", "is_long", "scales", "scale_at", "lettering", "spread"]
