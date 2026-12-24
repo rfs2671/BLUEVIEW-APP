@@ -69043,6 +69043,27 @@ async def _opening_schedules_for_questions(pid: str, page_ids: List[str],
     return stored + read
 
 
+def _filed_mech_for(own: List[dict], filed: List[dict], by_number) -> List[dict]:
+    """The filed mechanical plans a second drawing set is read with: those of the floors its own architectural plans are
+    titled for. By sheet number only when a title names no floor."""
+    from lib import plan_sheet_ledger as _pl
+    from lib import plan_sheet_roles as _sr
+    floors: set = set()
+    for p in own:
+        info = _sr.classify_sheet(p)
+        if info["plan"] and info["discipline"] == "A":
+            floors |= set(_pl._levels([p.get("sheet_title")]))
+            if "roof" in floors and _pl.shows_bulkhead(p):
+                floors.add("bulkhead")
+    out = []
+    for p in filed:
+        info = _sr.classify_sheet(p)
+        mine = set(_pl._levels([p.get("sheet_title")])) if info["plan"] and info["discipline"] == "M" else set()
+        if (mine & floors) if mine and floors else by_number(p):
+            out.append(p)
+    return out
+
+
 def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
                        live: set, decisions: Optional[List[dict]] = None,
                        notes: Optional[List[dict]] = None) -> List[Tuple[str, List[dict]]]:
@@ -69101,7 +69122,7 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
     out = [("filed", current.get("filed", []))]
     for t in sorted(k for k in current if k != "filed"):
         seqs = {plan(p, "A") for p in current[t]} - {None}
-        mech = [p for p in current.get("filed", []) if plan(p, "M") in seqs]
+        mech = _filed_mech_for(current[t], current.get("filed", []), lambda p: plan(p, "M") in seqs)
         out.append((t, current[t] + mech))
     return out
 

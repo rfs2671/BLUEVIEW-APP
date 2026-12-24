@@ -104,6 +104,10 @@ def numbering_states_the_floors(pages: Sequence[dict]) -> bool:
     not when a sheet of the A plan series is titled as something else, or a
     number pairs two sheets whose titles name different floors."""
     from lib import plan_sheet_roles as roles
+    arch = [bool(PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper())) for p in pages
+            for i in [roles.classify_sheet(p)] if i["plan"] and i["levels"] and i["discipline"] == "A"]
+    if arch and not any(arch):
+        return False            # the architect's floor plans carry other numbers: no number pairs them
     by: Dict[Tuple[str, str], List[dict]] = {}
     for p in pages:
         m = PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper())
@@ -148,7 +152,8 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     plan whose number is outside the series (the second consultant's A.1.x)
     - it has no mechanical partner it could ever be paired by number with.
     """
-    pages = list(pages)
+    from lib.plan_title_floors import without_set_count
+    pages = without_set_count(pages)
     if not numbering_states_the_floors(pages):
         # FLOORS COME FROM THE TITLES: the plans are whatever the titles say
         # they are, and a mechanical plan partners the one plan of its floor.
@@ -204,6 +209,7 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     alone: List[dict] = []
     several: List[dict] = []
     from lib import plan_sheet_roles as _sr
+    from lib.plan_sheet_kind import part_why
     from lib.plan_title_floors import floor_reason
     # THE SAME CLAIM CHECK AS A SET NUMBERED ANOTHER WAY: a second sheet of a floor is never read beside the floor's plan
     a_plans = [(p, i) for (disc, _seq), pp in sorted(by_key.items()) if disc == "A" for p in pp
@@ -220,6 +226,10 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                                        "ambiguous, not paired", role[disc]))
         if len(a) > 1 or len(m) > 1:
             continue
+        part = part_why(m[0]) if m else None          # a plan of part of a floor is never the floor's
+        if part:
+            refused.append((m[0], f"{m[0]['sheet_number']} ({m[0].get('sheet_title')}): {part}", ROLE_MECHANICAL))
+            m = []
         if a and id(a[0]) in not_read:
             refused.append((a[0], not_read[id(a[0])], ROLE_ARCHITECTURAL))
             a = []
@@ -243,6 +253,8 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                                       "title does not say which", ROLE_ARCHITECTURAL))
             elif why:
                 refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}): {why}", ROLE_ARCHITECTURAL))
+            elif info["plan"] and not info["levels"]:
+                refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}): its title names no floor", ROLE_ARCHITECTURAL))
             else:
                 refused.append((a[0], f"{a[0]['sheet_number']} has no mechanical "
                                       f"partner M-{seq}", ROLE_ARCHITECTURAL))

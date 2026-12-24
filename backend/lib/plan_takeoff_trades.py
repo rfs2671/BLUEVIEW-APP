@@ -761,6 +761,8 @@ def _stack_level(r: dict) -> str:
     t = (r.get("a_sheet") or {}).get("sheet_title") or ""
     if r.get("level") == "BELOW_SLAB":
         return f"under-slab plan, paired to {t or r.get('arch_sheet')}".strip()
+    if str(r.get("level") or "").startswith("FLOOR_"):
+        return f"FLOOR {r['level'][6:]}"
     return str(t or r.get("arch_sheet") or "")
 
 
@@ -817,7 +819,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
         a = agg.setdefault(k, {"n": 0, "level": level, "source": source, "reg": r.get("registration"),
                                "arch": r.get("arch_sheet"), "sys": r.get("tag_system"),
                                "drawn": set(), "aim": 0.0})
-        a["n"] += 1
+        a["n"] += len(r.get("typical_floors") or ()) or 1
         a["drawn"].add(r.get("pipe_drawn") or "?")
         a["aim"] = max(a["aim"], r.get("aim_off_pt") or 0.0)
     for (label, track, psheet, tag), a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], _tagkey(kv[0][3]))):
@@ -837,8 +839,9 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
     for track, ls in sorted(by.items()):
         miss = _group_missing([(x.reason[:90], f"{x.item} {x.sheet}") for x in refused if x.track == track])
         ids = sorted({l.item for l in ls})
+        new = _group_missing([(x.reason[:90], f"{x.item} {x.sheet}") for x in refused if x.track == track and x.item not in ids])
         totals.append(Total(STACKS, "Distinct stack IDs located", "IDs", track, float(len(ids)), "ids", len(ls),
-                            ("not located or not placed: " + miss) if miss else ""))
+                            ("not located or not placed: " + new) if new else ""))
         totals.append(Total(STACKS, "Stack-floor locations (a riser counted once per floor)", "Floor locations",
                             track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
                             ("not located or not placed: " + miss) if miss else ""))

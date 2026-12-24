@@ -108,7 +108,7 @@ class NotChecked(NamedTuple):
     trade: str
     what: str               # a short plain reason
     count: int
-    kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line
+    kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line; "named": a sheet that leaves no total short
     noun: Tuple[str, str] = ()   # what one counted entry IS when it is not a "line" (a sheet, a riser tag)
     places: Tuple[Tuple[str, str], ...] = ()   # every (set, trade) it is left out of, when more than its own: one entry, said once
 
@@ -627,6 +627,7 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
         # a floor with no plan is not a sheet, and is counted as what it is
         gap = u["step"] == "gap"
         out.append(NotChecked(places[0][0], ", ".join(names), said, len(u.get("floors") or sheets) if gap else len(sheets),
+                              kind="named" if note and not short_of else "gap",
                               noun=("page", "pages") if u["step"] == "paper" else ("floor without a plan", "floors without a plan") if gap
                               else ("sheet", "sheets"), places=tuple(places)))
     for i, why in short.items():
@@ -767,7 +768,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what, None, _unit(t.unit), False,
                                  f"{NOT_COUNTED} - part of it could not be counted (see the Not checked list)"))
                 continue
-            rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what, _r(t.qty), _unit(t.unit), True, ""))
+            short = bool(t.missing) and t.trade == "Plumbing stacks"
+            rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what, _r(t.qty), _unit(t.unit), not short, "", minimum=short,
+                             minimum_why="At least this many - riser tags on " + ", ".join(sorted(set(re.findall(
+                                 r"\bP[A-Z]{0,2}-?[\d.]*\d\b", " ".join(re.findall(r"\[([^\]]*)\]", t.missing)))))) + " are not in it" if short else ""))
     rows, unread = _with_unread(rows, getattr(takeoff, "not_read", ()) or ())
     rows = _with_title_only(rows, getattr(takeoff, "title_only", ()) or ())
     order = {v: i for i, v in enumerate(TRADE_NAME.values())}
@@ -1056,7 +1060,7 @@ def floor_label(f: str) -> str:
 
 def trades_for(p: Plain, k: str) -> List[str]:
     """Every trade that has a row or a not-checked item in set k, in page order."""
-    have = {r.trade for r in p.rows if r.set_key == k} | {t for n in p.not_checked for s, t in n.of() if s == k and t != NO_TRADE}
+    have = {r.trade for r in p.rows if r.set_key == k} | {t for n in p.not_checked for s, t in n.of() if s == k and t != NO_TRADE and n.kind != "named"}
     order = list(TRADE_NAME.values())
     return sorted(have, key=lambda t: order.index(t) if t in order else 99)
 

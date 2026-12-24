@@ -1146,19 +1146,26 @@ def undeclared_forms(title: Any) -> List[str]:
 #: letter or number of its own; PARTIAL, ENLARGED. "AMENITY AREA", "NET AREA" name no part. What only looks like one (an
 #: area schedule, a flood zone, a block wall, a tax block) is taken out first.
 _NO_PART = re.compile(
-    r"\bBLOCK\s*[:#]?\s*\d+\W+(?:AND\s+)?LOTS?\b|\b(?:FLOOR|FLOOD)\s+(?:AREAS?|ZONES?)\b|\bWING\s+WALLS?\b"
+    r"\bBLOCK\s*[:#]?\s*\d+\W+(?:AND\s+)?LOTS?\b|\b(?:FLOOR|FLOOD)\s+(?:AREAS?|ZONES?)\b(?!\s+[\x27\x22]?[A-Z0-9]\b)|\bWING\s+WALLS?\b"
+    r"|\bZONE\s+[RCM]\d{1,2}[A-Z]?\b|\b(?:STREET|ST|AVENUE|AVE|ROAD|RD|PLACE|PL|BOULEVARD|BLVD)\b\.?,?\s+[NS]\.?\s?[EW]\b\.?"
+    r"|\b[NS]\.?\s?[EW]\b\.?\s+(?=\d{1,3}(?:ST|ND|RD|TH)?\s+(?:STREET|ST|AVENUE|AVE|ROAD|RD|PLACE|PL|BOULEVARD|BLVD)\b)"
     r"|\bAREA\s+(?:DRAINS?|SCHEDULES?|CALC[A-Z]*|TABLES?|TABULATIONS?|DIAGRAMS?)\b|\bHALF\s+(?:BATHS?|HEIGHT|SIZE|SCALE)\b")
 _DIRECTION = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
-_LABEL = r"(?:[A-Z]|\d{1,2}(?![\d,.])[A-Z]?|[A-Z]\d{1,2}|II|III|IV|ONE|TWO|THREE)\b"
+_LABEL = r"['\"\u2018\u2019\u201c\u201d]?(?:[A-Z]|\d{1,2}(?![\d,.])[A-Z]?|[A-Z]\d{1,2}|II|III|IV|ONE|TWO|THREE)\b"
 _PART_OF = re.compile(
     r"\b(?:WINGS?|HALF|HALVES|SECTORS?|QUADRANT|PORTION|SEGMENT|PARTIAL|ENLARGED)\b"
-    r"|\b(?:AREA|ZONE|PART|BLOCK)\s*-?\s*" + _LABEL +
+    r"|(?<!& )(?<!AND )\b(?:AREA|ZONE|PART|BLOCK|POD|SPACE|SECTION)[\s-]+" + _LABEL +
+    r"|\b(?:SUITE|STE)\.?\s*#?\s*(?:\d+[A-Z]?|[A-Z])\b"
+    r"|\b[NS]\.\s?[EW]\b\.?"
+    r"|(?<![\d/])\b\d+\s+OF\s+\d+\b"
+    # what stands between two lines of the grid
+    r"|\b(?:GRIDS?|(?:COLUMN|COL\.?|GRID)\s+LINES?|LINES)\s*\.?\s*[A-Z\d]{1,3}(?:\.\d)?\s*(?:-|TO\b|THRU\b|THROUGH\b)\s*[A-Z\d]{1,3}(?:\.\d)?\b"
     # one apartment; a run of them ("APARTMENTS 2A TO 2D") may be all the floor has
-    r"|\b(?:UNITS?|APTS?|APARTMENTS?)\b\.?\s*[-#]?\s*" + _LABEL + r"(?!\s*(?:-|&|,|TO\b|THRU\b|THROUGH\b|AND\b)\s*\d{0,2}[A-Z]\b)"
+    r"|\b(?:UNITS?|APTS?|APARTMENTS?)\b\.?\s*[-#]?\s*" + _LABEL + r"(?!\s*(?:-|&|,|TO\b|THRU\b|THROUGH\b|AND\b)\s*(?:\d{1,2}[A-Z]?|[A-Z])\b(?!\s*FL[A-Z]*\b\.?(?!\s*\d)))"
     # the part of the job a floor's plan is drawn for; in front of the floor it names the job ("PHASE 2 - 3RD FLOOR PLAN")
     r"|(?<=[A-Z)\s-])(?<!^)\bPHASE\s*-?\s*" + _LABEL + r"(?!.*\bFL)"
     r"|\b(?:" + _DIRECTION + r"|LEFT|RIGHT|REAR|FRONT)\s+(?:SIDE|AREA|PART|END)\b"
-    r"|\b(?:FLOORS?|FLRS?|FL|LEVEL)\.?\s+" + _DIRECTION + r"\s+(?:[A-Z]+\s+)?PLANS?\b|\bPLANS?\W+" + _DIRECTION + r"\W*$"
+    r"|\b(?:FLOORS?|FLRS?|FL|LEVEL)\.?\s+" + _DIRECTION + r"\s+(?:[A-Z]+\s+)?PLANS?\b|\bPLANS?\W+" + _DIRECTION + r"(?:\s*/\s*" + _DIRECTION + r")?\W*$"
     r"|(?:^|[-(,:])\s*" + _DIRECTION + r"\s*(?:$|[-),:])|^\W*" + _DIRECTION + r"\s+\d{1,2}(?:ST|ND|RD|TH)\s+FL"
     r"|-\s*(?:[NSEW]|NE|NW|SE|SW)\W*$")
 
@@ -1173,6 +1180,19 @@ def _part_of(title: Any) -> Optional[str]:
     return m.group(0).strip(" -(),:") if m else None
 
 
+def part_reason(title: Any) -> str:
+    """Why a plan `coverage` calls partial is not taken as its floor's, in words for a person."""
+    t = _NO_PART.sub(" ", re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip())
+    m = re.search(r"\b(?:(SHEET|SHT|PAGE|PART|DWG|DRAWING)\.?\s*)?(\d+\s+OF\s+\d+)\b", t)
+    if m:
+        word = {"SHT": "sheet ", "DWG": "drawing "}.get(m.group(1), (m.group(1) or "").lower() + " " if m.group(1) else "")
+        return f"its title says {word}{m.group(2).lower()}, and whether the rest of its floor is on another sheet cannot be told"
+    part = _part_of(title) or ""
+    if part.startswith("PHASE"):
+        return f"it is drawn for {part.lower()} only"
+    return "it shows only part of its floor"
+
+
 #: a room or a part of the building whose own plan a title may be ("2ND FLOOR KITCHEN PLAN"): not shown to be the whole floor
 _A_ROOM = re.compile(r"\b(?:APARTMENTS?|APTS?|UNITS?|KITCHENS?|BATHROOMS?|BATHS?|TOILETS?|STAIRS?|STAIRCASES?|ELEVATORS?|ELEV|LOBBY|CORRIDORS?|"
                      r"ROOMS?|SHAFTS?|KEY|AREAS?|ZONES?)\b", re.I)
@@ -1182,6 +1202,29 @@ _A_ROOM = re.compile(r"\b(?:APARTMENTS?|APTS?|UNITS?|KITCHENS?|BATHROOMS?|BATHS?
 _A_PART = re.compile(r"\b(?:PART|PARTIAL|ENLARGED|MATCH\s*LINES?|(?:NORTH|SOUTH)?(?:EAST|WEST)|NORTH|SOUTH)\b|\bOF\s+\d|(?<![\d/])\d+/\d+(?!\s*[\"\u201d\u2033])")
 #: a compass word in front of a numbered street
 _ON_A_STREET = re.compile(r"\b(?:NORTH|SOUTH|EAST|WEST)\s+(?=(?:\d+(?:ST|ND|RD|TH)|[A-Z]+)\s+(?:STREET|ST|AVENUE|AVE|ROAD|RD)\b)")
+
+
+_SET_COUNT = re.compile(r"[\s,(-]*\b(?:SHEET|SHT|PAGE|DWG|DRAWING)\.?\s*(\d{1,3})\s+OF\s+(\d{1,3})\b\s*\)?", re.I)
+
+
+def without_set_count(pages):
+    """Pages whose titles count the sheets of the SET ("SHEET 2 OF 3"), without that count: sheets 1 to m, of one trade or of all,
+    are all here and no two of a trade name the same floors. A count that is not whole, or that runs over one floor, stays: it may be
+    a floor in parts."""
+    from lib.plan_sheet_roles import _prefix, title_levels
+    pages, by = list(pages), {}
+    for k, p in enumerate(pages):
+        m = _SET_COUNT.search(str(p.get("sheet_title") or ""))
+        if m:
+            for d in {_prefix(str(p.get("sheet_number") or "")), None}:
+                by.setdefault((d, int(m.group(2))), []).append((k, int(m.group(1))))
+    for (_d, of), got in by.items():
+        floors = [f and (_prefix(str(pages[k].get("sheet_number") or "")),) + f
+                  for k, _n in got for f in [tuple(title_levels(pages[k].get("sheet_title")))]]
+        if sorted(n for _k, n in got) == list(range(1, of + 1)) and len(set(x for x in floors if x)) == sum(map(bool, floors)):
+            for k, _n in got:
+                pages[k] = dict(pages[k], sheet_title=_SET_COUNT.sub("", str(pages[k]["sheet_title"])).strip())
+    return pages
 
 
 def levels_said(title: Any) -> tuple:

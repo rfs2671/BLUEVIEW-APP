@@ -53,7 +53,8 @@ _LABELS = frozenset("BUILDING BUILDINGS BLDG BLDGS TOWER HOUSE STRUCTURE OPTION 
                     "BLOCK TYPE TYPES NO NOS NUMBER JOB PROJECT FILE DOC DOCUMENT SCALE STAIR STAIRS STAIRCASE ELEVATOR ELEV ROOM RM SUITE "
                     "LINE LINES GRID GRIDS COLUMN SECTION DETAIL DETAILS DET CODE VERSION VER STAGE STEP PACKAGE PKG ITEM NOTE NOTES "
                     "DISTRICT VOLUME VOL YEAR SKETCH SK KEYNOTE CHAPTER RISER RISERS SHAFT PHASE CLASS GROUP APARTMENT APARTMENTS APT "
-                    "APTS UNIT UNITS AREA ZONE PART SECTOR QUADRANT WING SEGMENT PORTION".split())
+                    "APTS UNIT UNITS AREA ZONE PART SECTOR QUADRANT WING SEGMENT PORTION "
+                    "SCHOOL DORMITORY PARCEL HANGAR PIER MODEL SCENARIO POD SPACE ENGINE CO COMPANY SET PRICING".split())
 _UNIT_OF = frozenset("IN INCH INCHES FT FEET FOOT SF SQFT PSF PSI KSI MM CM LB LBS KIP KIPS GA DEG HR HRS HOUR HOURS AMP AMPS VOLT VOLTS KW TON "
                      "TONS CFM GPM BTU PERCENT".split())
 
@@ -70,7 +71,10 @@ _LIST, _TO = frozenset({"&", "AND", ",", "/", "+", ";"}), frozenset({"TO", "THRU
 #: words between a number and its FLOOR that say nothing of which floor
 _BETWEEN = frozenset("PROPOSED NEW EXISTING TYPICAL TYP OVERALL ENLARGED PARTIAL".split())
 #: words that say which of the floors a title counts, or that it is about another floor: nothing settles them here
-_WHICH = frozenset("EXCEPT EXCEPTING EXCL EXCLUDING EXCLUDES EVEN ODD OTHER SIMILAR SIM MATCH MATCHES MATCHING MATCHLINE BUT".split())
+_WHICH = frozenset("EXCEPT EXCEPTING EXCL EXCLUDING EXCLUDES EVEN ODD OTHER SIMILAR SIM MATCH MATCHES MATCHING MATCHLINE BUT "
+                   "LESS MINUS OMIT OMITS OMITTING DIFFERS DIFFER DIFFERENT UNLIKE VARIES EVERY".split())
+#: a number with the unit it is measured or counted in, written as one word: "208V", "2BR"
+_WITH_UNIT = re.compile(r"\d+(?:BR|BA|BD|V|KVA|KW|HP|PH|SF|PSF|PSI|CFM|GPM|MM|CM)")
 _SEE = frozenset("SEE REFER REF".split())
 _OVER = frozenset("ABOVE BELOW OVER UNDER BENEATH".split())
 #: words before a second floor phrase that make it something other than one more floor of the list
@@ -82,12 +86,30 @@ _NAMED = {"ROOF": "roof", "MEZZ": "mezzanine", "MEZZANINE": "mezzanine", "CELLAR
 _ON_A_ROOF = frozenset("DRAIN DRAINS LEADER LEADERS HATCH GUTTER GUTTERS".split())
 #: names of the floor at the street; a floor of its own only when nothing gives it a number
 _STREET_FLOOR = frozenset("GROUND LOBBY STREET MAIN".split())
+#: names of a floor no number can be put to: joined to a numbered floor by a list or a range they are one more floor of it
+_NO_NUMBER = _STREET_FLOOR | frozenset("GRADE PLAZA PARLOR PARLOUR GARDEN CONCOURSE LOWER ENTRY ENTRANCE PROMENADE COMMERCIAL RETAIL GARAGE PARKING".split())
+#: of those, the ones an address ends with: behind a name they are the address ("MAIN STREET, 2ND FLOOR")
+_IN_AN_ADDRESS = frozenset("STREET PLAZA GARDEN PROMENADE CONCOURSE GRADE".split())
+#: the end of a range that is no number, and words that say there are more floors than the title lists
+_AN_END = frozenset("TOP LAST UPPERMOST HIGHEST UPPER".split())
+_MORE = frozenset("REMAINING SUBSEQUENT SUCCEEDING ONWARD ONWARDS ETC BALANCE OTHERS".split())
+#: things work is above or below of that are no floor of the title
+_NO_LEVEL = frozenset("SLAB SLABS GRADE CEILING CEILINGS DECK GROUND RAISED FINISHED FINISH GARAGE RETAIL STAIR STAIRS LOBBY ENTRY PORCH COUNTER BEAM BEAMS "
+                      "DOOR DOORS WINDOW WINDOWS TRANSFER CRAWL SIDEWALK YARD DRIVEWAY PARKING STORE STORES COMMERCIAL THIS".split())
+#: a second floor phrase in front of these is a thing on that floor, not that floor's plan
+_THINGS = frozenset("ROOM ROOMS OPENINGS OPENING BEAMS BEAM STAIR STAIRS SHAFT TERRACE BALCONY BALCONIES COLUMNS WALLS CEILING CEILINGS RCP PART "
+                    "PARTIAL BATHROOM BATHROOMS KITCHEN KITCHENS TOILET TOILETS LOBBY CORRIDOR".split())
+#: what may follow a floor that is drawn like another one
+_ALIKE = frozenset("IDENTICAL SAME REVERSED OPPOSITE TYPICAL TYP".split())
+#: words of a trade or a use, which may stand between a list mark and the next floor
+_TRADE_WORDS = frozenset("ARCHITECTURAL STRUCTURAL MECHANICAL PLUMBING HVAC SPRINKLER ELECTRICAL RESIDENTIAL COMMERCIAL".split())
 #: roofs that are not the main roof
 _ROOF_OF_ITS_OWN = frozenset("LOW LOWER UPPER HIGH HIGHER SETBACK".split())
 
 _TOKEN = re.compile(
     r"(?P<date>\b\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{2,4}\b)"
-    r"|(?P<of>\b\d+\s+OF\s+\d+\b)"
+    r"|(?P<of>\b\d+\s+OF\s+\d+\b|\b(?:P\.?\s?S|I\.?\s?S|M\.?\s?S|J\.?\s?H\.?\s?S|H\.?\s?S)\b\.?\s*#?\s*\d{1,3}\b(?!\s*(?:ST|ND|RD|TH)?\s*FL))"
+    r"|(?P<dec>(?<![\w.])(?<!LEVEL )(?<!FLOOR )(?<!FLOORS )(?<!LEVELS )\d{1,4}\.\d{1,3}(?![\w.])\s*(?:'|\u2019|\u2032|\")?)"
     r"|(?P<size>\d+(?:\s*-?\s*\d+/\d+)?\s*(?:[\"\u201d\u2033]|'|\u2019|\u2032)(?:\s*-?\s*\d+(?:\s*\d+/\d+)?\s*[\"\u201d\u2033])?|=|(?<![\d/])\d+/(?:2|4|8|16|32|64)(?![\d/A-Z])(?!\s*(?:FL|FLR|FLOORS?)\b))"
     r"|(?P<ord>(?<!\d)(?<!\d\.)\d{1,2}(?:ST|ND|RD|TH)(?=\b|FLOOR|FLR|FL\b)|(?<!\d)(?<!\d\.)\d{1,2}\s(?:ST|ND|RD|TH)\b)"
     r"|(?P<lnum>\b(?:LVL|L)\.?\s?-?\s?\d{1,2}\b(?![-./]\d))"
@@ -161,7 +183,7 @@ _REFERENCE = re.compile(r"[(\[]\s*(?:SEE|REFER\s+TO|REF\.?(?:\s+TO)?)\b[^()\[\]]
 
 def _tokens(title: str) -> Tuple[Optional[List[_T]], Optional[str]]:
     t = re.sub(r"[\u2010-\u2015\u2212\u2026]|\.{2,}", "-", title.upper())
-    t = spelled(t)
+    t = spelled(t).replace("@", " AT ")
     t = re.sub(r"\bTHRU\.", "THRU", re.sub(r"\bAND\s*/\s*OR\b", " OR ", t))
     # a bracket that opens with SEE or REFER TO points elsewhere; an empty "(SEE)" is no reference
     t = re.sub(rf"(?:\b\d{{1,2}}(?:ST|ND|RD|TH)|\b(?:{'|'.join(WRITTEN)}))\s+(?=UNDERGROUND\s+FL)", "", t)        # "FIRST UNDERGROUND FLOOR"
@@ -204,7 +226,7 @@ def _tokens(title: str) -> Tuple[Optional[List[_T]], Optional[str]]:
                 out.append(_T(_word_kind(s), s))
         elif k == "sep":
             out.append(_T(k, "WITH" if s[0] == "W" else s))
-        elif k in ("size", "date", "of", "code", "colon"):
+        elif k in ("size", "date", "of", "dec", "code", "colon"):
             out.append(_T("settled", s))
         else:
             out.append(_T(k, s))
@@ -356,7 +378,8 @@ def _read(title: str) -> Read:
     phrases = _phrases(toks)
     if phrases:
         for i, t in enumerate(toks):      # said first: it is why the numbers cannot be put together
-            if t.kind == "word" and (t.text in _WHICH or (t.text in ("ALTERNATE", "ALTERNATING") and kind(i + 1) in ("floor", "level"))):
+            if t.kind == "word" and (t.text in _WHICH or (t.text == "ALTERNATE" and kind(i + 1) in ("floor", "level"))
+                                     or (t.text == "ALTERNATING" and text(i + 1) not in ("TREAD", "TREADS"))):
                 return Read(None, f"its title says {t.text}", frozenset(), ())
     names: List[str] = []
     drop: set = set()
@@ -451,8 +474,11 @@ def _read(title: str) -> Read:
             each_a_plan = "plan" in got and "plan" in marks_between(
                 q.b, tied[at + 1].a if at + 1 < len(tied) else n)
             told = any(toks[j].text in ("TYPICAL", "TYP") for j in range(max(p.b, q.a - 2), q.a))
+            end_q = tied[at + 1].a if at + 1 < len(tied) else n
             if set(q.numbers) == numbers:
                 pass
+            elif not told and not _one_more(toks, p.b, q, end_q):
+                return Read(None, f"it names {_said(numbers)} and {_said(q.numbers)}, and does not say both are drawn", frozenset(), ())
             elif words & _NOT_ONE_MORE and not told:
                 return Read(None, f"it names {_said(numbers)} and {_said(q.numbers)}, and the words between them do not join them", frozenset(), ())
             elif "range" in got or not ("list" in got or each_a_plan or told or numbers <= set(q.numbers)):
@@ -468,6 +494,8 @@ def _read(title: str) -> Read:
     elif orphans:
         return Read(None, f"it prints {_said(orphans[0].numbers, True)} with no FLOOR word of its own", frozenset(), ())
 
+    roof_only = False
+
     def joined(at: int, end: int) -> bool:
         """Whether a list mark joins the level at [at, end) to a numbered floor."""
         for p in tied:
@@ -477,6 +505,14 @@ def _read(title: str) -> Read:
                 return True
         return False
 
+    if tied:
+        for p in tied:
+            name = _nameless_neighbour(toks, p, settled)
+            if name:
+                return Read(None, f"one of its floors has a name and no number ({name})", frozenset(), ())
+        more = next((t.text for i, t in enumerate(toks) if i not in settled and _says_more(toks, i, in_phrase)), None)
+        if more:
+            return Read(None, f"its title says {more}", frozenset(), ())
     for p in levels:
         name = "level " + "-".join(str(x) for x in (p.numbers[:1] + p.numbers[-1:] if len(p.numbers) > 1 else p.numbers))
         names.append(name)
@@ -497,8 +533,13 @@ def _read(title: str) -> Read:
             alias.append((names[-1], i, None if joined(i, i + 1) else False))
         elif t.text in _ROOF_OF_ITS_OWN and text(nxt) in ("ROOF", "ROOFS"):
             names.append({"LOW": "low", "LOWER": "low", "HIGH": "upper", "HIGHER": "upper"}.get(t.text, t.text.lower()) + " roof")
+            if len(tied) == 1 and len(tied[0].numbers) == 1 and not alias and (
+                    tied[0].b == i or (tied[0].a == i + 3 and text(i + 2) in ("AT", "OF", "ON", "OVER"))):
+                numbered, roof_only = set(), True          # "3RD FLOOR SETBACK ROOF": the roof at that floor, not the floor
         elif t.text == "ROOF" and text(nxt) in ("TERRACE", "TERRACES"):
             names.append("roof terrace")
+    if roof_only:
+        return Read((), None, frozenset({"roof"}), tuple(dict.fromkeys(names)))
     if numbered and alias:
         for name, _at, agrees in alias:
             if agrees is None:
@@ -521,7 +562,11 @@ def _read(title: str) -> Read:
         a, b = (p.b, i) if p.b <= i else (i + 1, p.a)
         got = {"list" for j in range(a, b) if toks[j].kind == "sep"} | {k for k in marks_between(a, b) if k != "list"}
         only = len(p.numbers) == 1
-        if (text(i + 1) in _DOCUMENT and "list" in got) or (level == "roof" and text(i + 1) in _ON_A_ROOF):
+        if p.a > i and "list" in got and "plan" in got and not _its_own_plan(toks, p.b, n, True):
+            # "ROOF PLAN & 7TH FLOOR MECHANICAL ROOM"
+            return Read(None, f"it names the {level} and {_said(p.numbers)}, and does not say both are drawn", frozenset(), tuple(names))
+        if (text(i + 1) in _DOCUMENT and "list" in got) or (level == "roof" and text(i + 1) in _ON_A_ROOF) or (
+                p.b <= i and "list" in got and "plan" in got and text(i + 1) in _THINGS and not any(t.text in _PLAN for t in toks[i + 1:])):
             drop.add(level)                                  # "4TH FLOOR PLAN & ROOF DETAILS"
         elif "range" in got:
             return Read(None, f"a range from the {level} and {_said(p.numbers)} does not say which floors are between them", frozenset(), tuple(names))
@@ -558,7 +603,7 @@ def _read(title: str) -> Read:
                 return Read(None, "it names a typical floor beside a numbered one", frozenset(), tuple(names))
             elif t.kind == "num" and not _number_settled(toks, i, in_phrase):
                 return Read(None, f"nothing says what the number {t.text} in its title counts", frozenset(), tuple(names))
-            elif t.kind == "mixed" and not _label_settled(toks, i):
+            elif t.kind == "mixed" and not _WITH_UNIT.fullmatch(t.text) and not _label_settled(toks, i):
                 return Read(None, f"nothing says what {t.text} in its title is", frozenset(), tuple(names))
     elif has_floor_word and any(t.text in ("EVEN", "ODD") and kind(i + 1) == "floor" for i, t in enumerate(toks)):
         return Read(None, "its title says EVEN or ODD floors and does not list them", frozenset(), tuple(names))
@@ -577,12 +622,95 @@ def _said(numbers, bare: bool = False) -> str:
     return ", ".join(got) + ("" if bare else " floor")
 
 
+def _nameless_neighbour(toks: Sequence[_T], p: _Phrase, settled) -> Optional[str]:
+    """A floor with a name and no number that a list or a range joins to a numbered phrase: "GROUND THRU 5TH FLOOR", "LOBBY & 2ND
+    FLOOR", "2ND THRU TOP FLOOR". One slash beside the 1st floor alone is a second name of it ("GROUND / 1ST FLOOR")."""
+    n = len(toks)
+
+    def marks(j: int, step: int) -> int:
+        while 0 <= j < n and toks[j].kind in ("sep", "to", "dash") and toks[j].text != "WITH":
+            j += step
+        return j
+
+    def counts(got: Sequence[_T]) -> bool:
+        return any(m.kind in ("sep", "to") for m in got) and not (p.numbers == (1,) and len(got) == 1 and got[0].text == "/")
+
+    j = marks(p.a - 1, -1)
+    got = toks[j + 1:p.a]
+    if j >= 0 and j not in settled and toks[j].kind == "word" and counts(got):
+        w, prev = toks[j].text, toks[j - 1] if j else None
+        address = w in _IN_AN_ADDRESS and prev is not None and prev.kind in ("word", "num", "settled") and prev.text not in _BETWEEN | {"THE"}
+        if (w in _NO_NUMBER and not address) or (got[0].text in ("THRU", "THROUGH") and w not in _NAMED and w not in _DOCUMENT):
+            return w.lower()
+    k = marks(p.b, 1)
+    got = toks[p.b:k]
+    if k < n and toks[k].kind == "word" and counts(got):
+        w, nxt = toks[k].text, toks[k + 1] if k + 1 < n else None
+        ends = nxt is None or nxt.kind in ("close", "dash", "sep", "floor", "level") or nxt.text in _PLAN
+        if (w in _NO_NUMBER and ends) or (got[-1].kind == "to" and w in _AN_END):
+            return w.lower()
+    return None
+
+
+def _says_more(toks: Sequence[_T], i: int, in_phrase) -> bool:
+    """A word that says there are more floors than the title lists: "AND REMAINING FLOORS", "ALL RESIDENTIAL FLOORS", "EACH 2ND FLOOR"."""
+    t = toks[i]
+    if t.text in _MORE:
+        return True
+    if t.text not in ("ALL", "EACH"):
+        return False
+    if t.text == "EACH" and i + 1 in in_phrase:
+        return True
+    k = i + 1
+    if k < len(toks) and toks[k].kind == "word" and toks[k].text not in _PLAN:
+        k += 1
+    return k < len(toks) and toks[k].kind in ("floor", "level") and (k == i + 1 or t.text == "EACH" or toks[k].text.endswith("S"))
+
+
+def _one_more(toks: Sequence[_T], after: int, q: _Phrase, end: int) -> bool:
+    """Whether a second floor phrase is one more floor the sheet draws: a mark stands right in front of it, or a plan has just
+    ended there, and what follows is a PLAN of its own, not a thing on that floor. "2ND FLOOR PLAN W/ 3RD FLOOR BEAMS" and
+    "2ND FLOOR PLAN & 3RD FLOOR STAIR PLAN" draw the 2nd floor alone."""
+    skip = _BETWEEN | _PLAN | _TRADE_WORDS | {"THE"}
+    j = q.a - 1
+    if j - 1 >= after and toks[j - 1].text in _LABELS:
+        j -= 2                                            # "BUILDING A 2ND FLOOR / BUILDING B 3RD FLOOR PLAN"
+    if not (j >= after and (toks[j].text in _PLAN or toks[j].text == "|")):
+        while j >= after and (toks[j].text in skip or toks[j].kind in ("open", "floor")):
+            j -= 1
+        if j >= after and not (toks[j].kind in ("sep", "to", "dash", "close") and toks[j].text != "WITH"):
+            return False
+    return _its_own_plan(toks, q.b, end, any(t.text in _PLAN for t in toks[after:q.a]))
+
+
+def _its_own_plan(toks: Sequence[_T], a: int, end: int, ended: bool) -> bool:
+    """Whether the words behind a floor, up to the next one, leave it a floor's plan. `ended`: a plan before it has had its own
+    PLAN word, so this one needs its own ("2ND FLOOR PLAN & 3RD FLOOR OPENINGS")."""
+    rest = toks[a:end]
+    first = next((t.text for t in rest if t.kind == "word"), None)
+    if first is None or first in _ALIKE:
+        return True
+    at = next((k for k, t in enumerate(rest) if t.text in _PLAN), None)
+    if ended:
+        return at is not None and not any(t.text in _THINGS or t.text in _DOCUMENT for t in rest[:at])
+    return at is not None or not any(t.text in _THINGS for t in rest)
+
+
 def _over_settled(toks: Sequence[_T], i: int, in_phrase) -> bool:
     """ABOVE, BELOW, OVER, UNDER that speak of a thing and not of a floor: "BELOW SLAB", "OVER GARAGE", "BEAMS ABOVE"."""
     nxt = toks[i + 1] if i + 1 < len(toks) else None
+    prev = toks[i - 1] if i else None
+    j = i + 1
+    while j < len(toks) and toks[j].text == "THE":
+        j += 1
+    if j in in_phrase:                                    # "PIPING BELOW 1ST FLOOR": work of another level
+        return False
+    if nxt is not None and nxt.text in _NO_LEVEL:
+        return True
+    if prev is not None and (i - 1 in in_phrase or prev.kind == "sep" or prev.text == "OR"):
+        return False                                      # "3RD FLOOR AND ABOVE HVAC PLAN"
     if nxt is not None and nxt.kind == "word" and nxt.text not in _NAMED and nxt.text not in _PLAN:
         return True
-    prev = toks[i - 1] if i else None
     return bool(prev and prev.kind == "word" and i - 1 not in in_phrase and prev.text not in _PLAN and prev.text not in _NAMED
                 and prev.text not in ("SLAB", "OR", "AS", "IS", "THE", "ALL"))
 
@@ -599,6 +727,8 @@ def _number_settled(toks: Sequence[_T], i: int, in_phrase) -> bool:
     if j >= 0 and toks[j].text in _LABELS:
         return True
     nxt = toks[i + 1] if i + 1 < len(toks) else None
+    if nxt and nxt.kind == "dash" and i + 2 < len(toks) and toks[i + 2].text in _COUNTED:
+        return True                                       # "4-STORY BUILDING"
     return bool(nxt and nxt.kind == "word" and nxt.text not in _PLAN and nxt.text not in _WHICH and nxt.text not in _OVER
                 and nxt.text not in _NAMED and nxt.text not in ("OR", "TYPICAL", "TYP"))
 

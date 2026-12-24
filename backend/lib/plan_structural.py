@@ -81,6 +81,8 @@ COLLECTION = "plan_structural"
 #: sanitary plans as 2xx), sequence; the revision suffix is ignored
 # letters, an optional separator, the type digit, the sequence, an optional revision: A-101, A101, A.101, A1.01, A-101.00
 from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
+from lib import plan_sheet_roles as _R
+from lib import plan_title_floors as _TF
 
 PLAN_SERIES = _K.PLAN_NUMBER
 
@@ -192,12 +194,20 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": f"{numbers[i]} pages of {sn} in this track: "
                                                  "which one governs is not decided here"})
             continue
+        part = _K.part_why(p)
+        if part:
+            refused.append({"page": p, "reason": f"{sn} ({title}): {part}"})
+            continue
         lvs = title_levels(title)
         if lvs is None:
             refused.append({"page": p, "reason": _K.not_plain_floor(sn, title)})
             continue
         lv = level_text(lvs)
         cands = a_by_level.get(lvs, [])
+        if not cands and lvs in (("CELLAR",), ("BASEMENT",)):      # one place under two names, unless either side draws both
+            swap = ("BASEMENT",) if lvs == ("CELLAR",) else ("CELLAR",)
+            if not any(title_levels(q.get("sheet_title")) == swap for _i, q in plans.get(disc, [])):
+                cands = a_by_level.get(swap, [])
         if not cands and allow_compound:  # a compound plan ("ROOF & MECHANICAL BULKHEAD PLAN") covers the single level it names
             cands = [c for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
         if not cands:
@@ -212,17 +222,29 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                                                   "no partner is picked" if off else
                                                   f"no architectural plan in this track is titled {lv} ({sn} {title!r})")})
             continue
-        whole = [c for c in cands if not _K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
+        # a word nobody knows hides no floor (plan_sheet_roles.floor_claims asks the same): only a plan known to be less is left out
+        whole = [c for c in cands if not _K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title"))
+                 or (_K.coverage_of(c[1].get("sheet_title")) == "unknown" and not _K.never_the_floor_plan(c[1].get("sheet_title")))]
         if cands and not whole:
             refused.append({"page": p, "reason": "; ".join(_K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in cands)
                             + f"; {sn} ({lv}) is not paired"})
             continue
         plain = [c for c in whole if not _K.not_the_floor_plan_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
+        if whole and not plain:       # as plan_sheet_roles.floor_claims: one worded another way stands for its floor when it is alone
+            other = [c for c in whole if not _K.never_the_floor_plan(c[1].get("sheet_title"))]
+            plain = other if len(other) == 1 else []
         if whole and not plain:
             refused.append({"page": p, "reason": "; ".join(_K.not_the_floor_plan_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
                             + f"; no plain plan of {lv} exists, so {sn} is not paired"})
             continue
         cands = plain
+        if len(cands) > 1:            # a floor drawn beside another drawing ("FIRST FLOOR & SITE PLAN") is no rival of the floor's own plan
+            own = [c for c in cands if classify_sheet(c[1])["plan"]]
+            cands = own if len(own) == 1 else cands
+        if len(cands) > 1:            # BULKHEAD PLAN and BULKHEAD ROOF PLAN are two levels of one bulkhead: each goes with its own
+            top = "bulkhead_top" in _R.title_levels(title)
+            same = [c for c in cands if ("bulkhead_top" in _R.title_levels(c[1].get("sheet_title"))) == top]
+            cands = same if len(same) == 1 else cands
         if len(cands) > 1:
             refused.append({"page": p, "reason": f"{len(cands)} architectural plans are titled {lv}: "
                                                  + ", ".join(str(c[1].get('sheet_number')) for c in cands)})
@@ -1508,7 +1530,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
 
     THE ENTRY POINT. Nothing in the server calls it yet: it writes nothing,
     and a pass that stores its rows waits for the operator (see the PR)."""
-    pairing = pair_by_level(pages, series=plan_series(pages, "S"), arch_series=plan_series(pages, "A"))
+    pairing = pairing_of(pages)
     rows: List[dict] = []
     schedule: Dict[Tuple[str, str], dict] = {}
     hold_notes: List[dict] = []
@@ -1661,6 +1683,27 @@ def _structural_pages(pages: Sequence[dict]) -> List[dict]:
     return [p for p in pages if _K.is_discipline(p, "S")]
 
 
+def pages_per_track(tracks: Sequence[Tuple[str, List[dict]]], source: str = "filed") -> List[Tuple[str, List[dict], Optional[str]]]:
+    """[(track, the pages its structure is read from, the track they are borrowed from or None)]: see run_tracks. The ledger of
+    sheets asks the same pairing of the same pages."""
+    tracks = [(t, _TF.without_set_count(ps)) for t, ps in tracks]
+    by = {t: list(ps) for t, ps in tracks}
+    out = []
+    for t, ps in tracks:
+        if _structural_pages(ps) or t == source or source not in by:
+            out.append((t, list(ps), None))
+        else:
+            mine = {str(q.get("page_id")) for q in ps}
+            out.append((t, list(ps) + [p for p in _structural_pages(by[source]) if str(p.get("page_id")) not in mine], source))
+    return out
+
+
+def pairing_of(pages: Sequence[dict]) -> Dict[str, Any]:
+    """The framing plans of one track's pages and the floor plans they stand on: `pair_by_level` in the series the set uses."""
+    pages = _TF.without_set_count(pages)
+    return pair_by_level(pages, series=plan_series(pages, "S"), arch_series=plan_series(pages, "A"))
+
+
 def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],
                *, source: str = "filed") -> Dict[str, Dict[str, Any]]:
     """run_track per drawing track (server._glyph_pages' (track, pages)).
@@ -1669,16 +1712,9 @@ def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[di
     the owner's post-CO set prints no S sheet, so its plans are read against
     the filed set's S-1xx - and every row says "structure per filed set
     S-1xx; the owner's set has no structural sheets"."""
-    by = {t: list(ps) for t, ps in tracks}
     out = {}
-    for t, ps in tracks:
-        own = _structural_pages(ps)
-        if own or t == source or source not in by:
-            out[t] = run_track(ps, open_page, track=t)
-        else:
-            borrowed = [p for p in _structural_pages(by[source])
-                        if str(p.get("page_id")) not in {str(q.get("page_id")) for q in ps}]
-            out[t] = run_track(list(ps) + borrowed, open_page, track=t, borrowed_from=source)
+    for t, ps, borrowed in pages_per_track(tracks, source):
+        out[t] = run_track(ps, open_page, track=t, **({"borrowed_from": borrowed} if borrowed else {}))
     return out
 
 

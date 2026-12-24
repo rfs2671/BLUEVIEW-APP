@@ -69,7 +69,14 @@ _NOT_A_PLAN = re.compile(
     r"UNIT\s+PLANS?|SITE|PLOT|SURVEY|ZONING|LIFE\s+SAFETY|EGRESS|DEMOLITION|DEMO|"
     r"FINISH(ES)?|FURNITURE|COVER|INDEX|ENERGY|ADA|ACCESSIBILITY|ISOMETRIC|HEIGHT|"
     r"DEDUCTIONS?|FLOOR\s+AREA|LOT|COVERAGE|GRIDLINES?|RENDERS?|UNDERGROUND)\b", re.I)
+#: the tax lot in a title says where the building stands ("BLOCK 1234 LOT 5"): it is no drawing of a lot
+_TAX_LOT = re.compile(r"\b(?:TAX\s+)?(?:(?:BLOCK|BLK)\.?\s*[:#]?\s*\d+\W*(?:AND\s+)?)?LOTS?\.?\s*[:#]?\s*\d+\b", re.I)
 _PLAN_WORD = re.compile(r"\bPLANS?\b", re.I)
+
+
+def not_a_plan(title: str) -> Optional["re.Match"]:
+    """The word that makes a title no plan of a level (a section, a schedule, lot coverage), else None."""
+    return _NOT_A_PLAN.search(_TAX_LOT.sub(" ", title))
 
 # ── levels ─────────────────────────────────────────────────────────────────
 
@@ -83,7 +90,11 @@ _UNDERGROUND = re.compile(r"\bUNDERGROUND\b", re.I)
 _LISTED_UNDERGROUND = re.compile(r"(?:&|\bAND\b|[,/+])\s*UNDERGROUND\b|\bUNDERGROUND\s*(?:&|\bAND\b|[,/+])\s*\d", re.I)
 #: the level below the cellar: a level of its own
 _SUBCELLAR = re.compile(r"\bSUB[- ]?(CELLAR|BASEMENT)\b|\b(CELLAR|BASEMENT)\s+LEVEL\s+[2-9]\b"
-                        r"|\b[2-9]\s?(ND|RD|TH)\s+(CELLAR|BASEMENT)\b", re.I)
+                        r"|\b[2-9]\s?(ND|RD|TH)\s+(CELLAR|BASEMENT)\b"
+                        r"|\bLOWER\s+(CELLAR|BASEMENT)\b|\b(CELLAR|BASEMENT)\s+(LEVEL\s+)?B?[2-9]\b(?!\W*(?:FAMIL|STOR|BED|UNIT|CAR))", re.I)
+
+
+_ROOF_OF_BULKHEAD = re.compile(r"\bBULK?HEADS?\s+ROOFS?\b", re.I)
 
 
 def title_levels(title: Optional[str]) -> List[str]:
@@ -112,6 +123,9 @@ def title_levels(title: Optional[str]) -> List[str]:
         if rx.search(t):
             t = rx.sub(" ", t)
             got.add(token.lower())
+    if _ROOF_OF_BULKHEAD.search(t):        # "BULKHEAD ROOF PLAN": the bulkhead's own roof, not the building's
+        t = _ROOF_OF_BULKHEAD.sub(" ", t)
+        got.add("bulkhead_top")
     if TOP_OF_BULKHEAD.search(t):
         t = TOP_OF_BULKHEAD.sub(" ", t)
         got.add("bulkhead_top")
@@ -133,6 +147,9 @@ def _prefix(num: str) -> Optional[str]:
         if letters == pre:
             return disc
     return None
+
+
+_TRADE_AND_FLOOR = re.compile(r"\W*(?:(?:MECHANICAL|HVAC|PLUMBING|SPRINKLER|ARCHITECTURAL|STRUCTURAL|FRAMING|PROPOSED|SUB-?|CELLAR|BASEMENT|FL|\d+(?:ST|ND|RD|TH)|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH)\b\W*)+$", re.I)
 
 
 def classify_sheet(page: Dict[str, Any]) -> Dict[str, Any]:
@@ -167,9 +184,11 @@ def classify_sheet(page: Dict[str, Any]) -> Dict[str, Any]:
     word = _PLAN_WORD.search(title)
     bare_level = bool(levels) and re.search(r"\b(FLOORS?|FLRS?|LEVELS?|ROOF|MEZZANINE|PENTHOUSE|BULKHEAD)\b",
                                             title, re.I)
+    if levels and not bare_level:        # "MECHANICAL 1ST FL.", "PLUMBING BASEMENT": a trade and a floor and nothing else
+        bare_level = _TRADE_AND_FLOOR.match(title)
     from lib.plan_title_floors import TITLE_CUT
     cut = TITLE_CUT in title
-    other = _NOT_A_PLAN.search(without_pointer(title))
+    other = not_a_plan(without_pointer(title))
     is_plan = bool(title) and not cut and not other and bool(word or bare_level)
     if cut:
         why.append("part of the title is not read: it is not taken as a plan of any floor")
@@ -299,6 +318,7 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
     `multi_level` are architectural plans naming more than one level: the
     pass reads their viewports (separate_viewports) and refuses the sheet by
     name when they cannot be told apart."""
+    from lib.plan_sheet_kind import part_why
     from lib.plan_title_floors import floor_reason
     pages = list(pages)
     infos = [(p, classify_sheet(p)) for p in pages]
@@ -352,6 +372,10 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
         # verified scale and a proven registration, neither of which is
         # assumed here (the old reason assumed 1/4" = 1'-0", and counting a
         # tag needs no scale at all). Every proof gate downstream is unchanged.
+        part = part_why(p)
+        if part:
+            refused.append((p, f"{label} ({p.get('sheet_title')}): {part}", role_m))
+            continue
         q = _with(p, label, i, level=i["levels"][0] if len(i["levels"]) == 1 else None)
         q["generic_numbering"] = True
         q["sheet_scope_why"] = (f"{label} is numbered outside the M-1xx.yy plan series, so it is read by its "

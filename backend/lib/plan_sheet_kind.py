@@ -178,11 +178,17 @@ _BESIDE_A_PLAN = re.compile(
     r"(?<=PLAN)\s*(?:AND|&|,|/|WITH|W/|\+|-)\s*(?:[A-Z]+\s+){0,2}(?:SCHEDULES?|DETAILS?|NOTES?|LEGENDS?|SECTIONS?|ELEVATIONS?)\b.*$"
     r"|(?<=PLAN)\W+(?:SEE|REFER\s+TO|REF\.?|CONT(?:INUED|\.|D)?\s+ON)\b.*$"
     r"|\W+(?:REV(?:ISION)?|ADDENDUM|BULLETIN|ASI|RFI|ISSUE|SUBMISSION|AMENDMENT)\b\.?\s*[-#]?\s*\d*\s*\)?"
+    r"|\W+(?:(?:TAX\s+)?(?:BLOCK|BLK|LOTS?)\b\.?\s*[:#]?\s*\d+\W*(?:AND\s+)?)+"
     r"|\b(?:BUILDING|BLDG|TOWER|PHASE|OPTION)\.?\s*[-#]?\s*(?:\d{1,2}|[A-Z])\b", re.I)
+
+
+#: how many homes a floor has: "1ST FLOOR PLAN - 4 UNITS" ("TYP. OF 4 UNITS" is one home's plan)
+_HOW_MANY = re.compile(r"(?<!OF )(?<!FOR )\b\d{1,3}\s+(?:DWELLING\s+|RESIDENTIAL\s+)?(?:UNITS|APARTMENTS|APTS)\b", re.I)
 
 
 def _of_the_plan(t: str) -> str:
     """A floor plan's title without what is printed beside the plan; any other title as it is."""
+    t = _HOW_MANY.sub(" ", t)
     return _BESIDE_A_PLAN.sub(" ", t) if re.search(r"\bFL(?:OO)?R?S?\b.*\bPLAN\b|\b(?:ROOF|CELLAR|BASEMENT)\b.*\bPLAN\b", t, re.I) else t
 
 
@@ -247,17 +253,34 @@ def not_the_floor_plan_why(sheet: Any, title: Any) -> Optional[str]:
 #: words that make an architectural sheet NEVER its floor's plan, however few other plans the floor has: it is made for
 #: something else, or it shows only part of the floor. CLOSED.
 _NEVER_THE_FLOOR_PLAN = frozenset("""DEMOLITION DEMO REFLECTED CEILING CEILINGS RCP FURNITURE FINISH FINISHES POWER
-    LIGHTING KEY ENLARGED PARTIAL PART UNIT UNITS EGRESS SAFETY SEPARATION SMOKE OCCUPANCY ACCESSIBILITY ADA""".split())
+    LIGHTING KEY ENLARGED PARTIAL PART UNIT UNITS EGRESS SAFETY SEPARATION SMOKE OCCUPANCY ACCESSIBILITY ADA TOILET TOILETS
+    BATHROOM BATHROOMS KITCHEN KITCHENS""".split())
 
 
 def never_the_floor_plan(title: Any) -> bool:
     """Whether a sheet that is not plainly its floor's plan may still never be taken for it. One that may (a partition,
     dimension or "2ND FL. PLAN" sheet) stands for its floor only when nothing plainer and nothing else claims it."""
     from lib.plan_title_floors import readable
-    t = readable(title)
+    t = _HOW_MANY.sub(" ", readable(title))
     words = set(re.findall(r"[A-Z]+", t.upper()))
-    return bool(words & _NEVER_THE_FLOOR_PLAN or _NOT_A_PLAN.search(t) or plan_area(t) or coverage_of(t) == "partial"
+    return bool(words & _NEVER_THE_FLOOR_PLAN or _NOT_A_PLAN.search(R._TAX_LOT.sub(" ", t)) or plan_area(t) or coverage_of(t) == "partial"
                 or _secondary(t))
+
+
+#: a room named behind a trade's plan: "2ND FLOOR HVAC PLAN - ELEVATOR LOBBY" is that room's. An "&", a WITH or a comma joins one more thing
+_ROOM_BEHIND = re.compile(r"\bPLANS?\s*[-:(\s]\s*(?:(?!AND\b|WITH\b|SEE\b|REFER\b|FOR\b|AT\b|INCL)[A-Z]+\s+){0,3}"
+                          r"(?:ROOMS?|LOBBY|TOILETS?|BATHROOMS?|KITCHENS?|CORRIDORS?|STAIRS?|SHAFTS?)\s*\)?\s*$", re.I)
+
+
+def part_why(page: Dict[str, Any]) -> Optional[str]:
+    """Why a mechanical, structural or plumbing plan is not its whole floor's plan, else None: THE ONE QUESTION its pairing and
+    the page list ask of it, so that the count and what is said of it never disagree. (An architect's plan is judged by floor_claims.)"""
+    from lib import plan_title_floors as TF
+    title = page.get("sheet_title")
+    if coverage_of(title) == "partial":
+        return TF.part_reason(title)
+    room = _ROOM_BEHIND.search(TF.readable(title)) if discipline_of(page) != "A" else None
+    return "it shows only part of its floor" if room else None
 
 
 def partial_why(sheet: Any, title: Any) -> Optional[str]:
@@ -392,7 +415,7 @@ def floor_plan_info(page: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """{"levels", "typical", "secondary"} when the title is a plan of one or more levels, else None."""
     from lib.plan_title_floors import readable
     title = readable(page.get("sheet_title"))
-    if not title or _NOT_A_PLAN.search(title):
+    if not title or _NOT_A_PLAN.search(R._TAX_LOT.sub(" ", title)):
         return None
     levels = floors_of(title)
     if not levels:

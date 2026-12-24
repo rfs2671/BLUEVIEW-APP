@@ -1459,7 +1459,14 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             i, j = _K.plan_number(d["p_sheet"]), _K.plan_number(d["a"].get("sheet_number"))
             offs[k] = (i[1] - j[1]) if i and j else None
         majority = _majority(list(offs.values()))
+        # the order the stack step pairs these sheets by: a sheet drawn for several floors shifts the numbers after it
+        from lib.plan_stacks import in_building_order
+        in_step = in_building_order([(k, _K.plan_number(d["p_sheet"])[1], (_K.plan_number(d["a"].get("sheet_number"))[1],))
+                                     for k, d in ok if offs[k] is not None],
+                                    {k for k, _d in ok if majority is not None and offs[k] == majority})
         for k, d in ok:
+            if k in in_step:
+                continue
             if offs[k] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
                             "the series offset cannot be read")

@@ -152,7 +152,8 @@ def test_a_plan_of_part_of_a_floor_is_not_the_floor(part, trade):
     p = b[(trade, 2)] = titled(b[(trade, 2)], f"2ND FLOOR {KW[trade]} - {part}")
     pages = list(b.values())
     assert K.coverage_of(p["sheet_title"]) == "partial"
-    assert groups(pages)[p["page_id"]]["group"] == "named" and short(H.title_items(pages)) == {trade}
+    # no framing is taken off a plan of part of a floor
+    assert groups(pages)[p["page_id"]]["group"] == "named" and short(H.title_items(pages)) == ({"A", "S"} if trade == "A" else {trade})
 
 
 @pytest.mark.parametrize("title", ["2ND FL. PLAN", "2ND FLOOR DIMENSION PLAN", "2ND FLOOR PARTITION PLAN", "2ND FLOOR PLAN - BLOCK 1234, LOT 5",
@@ -174,7 +175,9 @@ def test_a_floor_plan_that_shares_its_sheet_is_named_and_shortens(title):
     e = groups(list(b.values()))[b[("A", 1)]["page_id"]]
     assert e["group"] in ("named", "used"), e["what"]
     if e["group"] == "named":
-        assert short(H.title_items(list(b.values()))) == {"A"} and "not a floor's plan" not in e["what"]
+        got = short(H.title_items(list(b.values())))
+        assert {"A"} <= got <= {"A", "S"} and "not a floor's plan" not in e["what"]
+        assert ("S" in got) == (groups(list(b.values()))[b[("S", 1)]["page_id"]]["group"] == "named")
 
 
 @pytest.mark.parametrize("title", ["1ST & 2ND FLOOR REFLECTED CEILING PLAN", "CELLAR & FIRST FLOOR EGRESS PLAN", "FIRST FLOOR POWER & LIGHTING PLAN",
@@ -320,7 +323,7 @@ def test_a_paper_is_of_no_trade():
 
 
 def test_a_line_that_shortens_several_trades_is_one_entry():
-    unread = H.unread_list(H.title_items([p for k, p in building().items() if k != ("A", 2)]))
+    unread = H.unread_list(H.title_items([p for k, p in building("A").items() if k != ("A", 2)]))
     rows, left = PL._with_unread([row(t, sk) for sk in ("filed", "latest") for t in ("Doors & windows", "Walls")], unread)
     assert all(r.minimum for r in rows) and len(left) == 1 and left[0].count == 1
     p = PL.Plain(rows, left, None)

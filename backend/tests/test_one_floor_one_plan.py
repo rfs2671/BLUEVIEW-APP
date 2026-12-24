@@ -82,7 +82,11 @@ def test_plain_titles_pair_as_before():
 
 
 def test_the_structural_pairing_uses_the_same_claim():
-    pages = [P(1, "A-101.00", "1ST FLOOR PARTITION PLAN"), P(2, "S-101.00", "1ST FLOOR FRAMING PLAN")]
-    for p, d in zip(pages, ("AR", "ST")):
+    pages = [P(1, "A-101.00", "1ST FLOOR PARTITION PLAN"), P(2, "S-101.00", "1ST FLOOR FRAMING PLAN"),
+             P(3, "A-111.00", "1ST FLOOR DEMOLITION PLAN")]
+    for p, d in zip(pages, ("AR", "ST", "AR")):
         p["discipline"] = d
-    assert T.pair_by_level(pages)["pairs"] == []
+    assert [x["a"]["sheet_number"] for x in T.pair_by_level(pages)["pairs"]] == ["A-101.00"]      # alone, it stands for its floor
+    assert T.pair_by_level(pages[1:])["pairs"] == []                                              # a demolition plan never does
+    two = pages[:2] + [dict(P(4, "A-121.00", "1ST FLOOR DIMENSION PLAN"), discipline="AR")]
+    assert T.pair_by_level(two)["pairs"] == []                                                    # and of two, neither is picked

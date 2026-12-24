@@ -206,8 +206,11 @@ def test_one_drawing_of_the_roof_and_the_bulkhead_serves_both(title):
     read, paired, _f = resolve(the_set(("A201", "1ST FLOOR PLAN"), ("A204", title)), [_drawing(title)])
     assert [(p["sheet_number"], p["sheet_reading"]["level"]) for p in read if p["sheet_number"] == "A204"] == [("A204", "roof")]
     assert not paired["not_apart"]
+    pages = the_set(*WHOLE[:3], ("A-104", title), *FRAMES[:3], ("S-104", title.replace("PLAN", "FRAMING PLAN")))
+    assert short(pages) == [] and said(pages)["S-104"][0] == "used", lines(pages)
+    # a second framing sheet on that one drawing breaks the numbers' run, and the structure step does not take it
     pages = the_set(*WHOLE[:3], ("A-104", title), *FRAMES, ("S-105", "BULKHEAD FRAMING PLAN"))
-    assert short(pages) == [], lines(pages)
+    assert short(pages) == ["S"] and len(lines(pages)) == 1 and "S-105" in lines(pages)[0], lines(pages)
 
 
 def test_two_drawings_go_by_their_captions_and_none_is_a_refusal_with_that_reason():
@@ -349,7 +352,8 @@ def test_every_complete_set_reads_exact_and_every_missing_plan_reads_at_least():
         assert short(the_set(*rows, *extra)) == [], rows
         gone = rng.randrange(len(rows))
         left = the_set(*(r for i, r in enumerate(rows) if i != gone))
-        assert short(left) == [rows[gone][0][0]], (rows[gone], lines(left))
+        # a framing plan is counted on the architect's plan of its floor: without that plan neither trade is whole
+        assert short(left) == (["A", "S"] if rows[gone][0][0] == "A" else [rows[gone][0][0]]), (rows[gone], lines(left))
 
 
 def test_no_step_names_a_sheet_without_a_word_of_why():

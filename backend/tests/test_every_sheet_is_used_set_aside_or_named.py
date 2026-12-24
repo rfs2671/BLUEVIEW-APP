@@ -77,7 +77,8 @@ def test_a_leftover_sheet_makes_totals_at_least():
 def test_a_plan_read_from_its_caption_alone_still_says_so(num, disc):
     p = page(2, num, "ROOF PLAN", sources={"caption": ["ROOF PLAN"]})
     p["discipline"] = disc
-    assert "Floor name read from the drawing's caption" in item(p)["detail"]
+    items = H.title_items([page(1, "A-104", "ROOF PLAN"), p])
+    assert any("Floor name read from the drawing's caption" in i["detail"] for i in items if i["sheet"] == num), items
 
 
 @pytest.mark.parametrize("num,title", [("A-600", "DOOR SCHEDULE"), ("A-500", "WALL SECTIONS"), ("A-700", "DETAILS"),
@@ -350,12 +351,14 @@ def test_property_a_removed_plan_makes_its_trade_at_least_and_names_the_floor():
         t = gone["sheet_number"][0]
         floor = floors[int(gone["sheet_number"][-2:])]
         items = H.title_items([p for p in pages if p is not gone])
-        assert [(i["trades"], i["floors"]) for i in items] == [([t], [floor])], (gone["sheet_title"], items)
+        # a framing plan stands on the architect's plan of its floor: without that plan it is named, and Structure is short too
+        both = ["S", "A"] if t == "A" else [t]
+        assert [(i["trades"], i["floors"]) for i in items] == [([x], [floor]) for x in both], (gone["sheet_title"], items)
         _before, after, _left = _rows(floors, items)
         short = {r.what for r in after if r.minimum}
-        assert short == set(_TRADES_OF[t]), (gone["sheet_title"], short)
+        assert short == {x for y in both for x in _TRADES_OF[y]}, (gone["sheet_title"], short)
         said = "cellar" if floor == "cellar" else "roof" if floor == "roof" else f"floor {floor}"
-        assert all(said in r.minimum_why for r in after if r.minimum)
+        assert all(said in r.minimum_why for r in after if r.minimum and r.what in _TRADES_OF[t])
 
 
 def _extra(rng, n, floors):
@@ -401,8 +404,8 @@ def test_a_named_sheet_touches_only_its_own_kind():
     floors, pages = _complete_set(random.Random(1))
     one = [p for p in pages if not (p["sheet_number"][0] == "A" and p["sheet_number"].endswith("01"))]
     items = H.title_items(one + [page(90, "A.4.1", "PLUMBING PLAN")])
-    assert {tuple(i["trades"]) for i in items} == {(), ("A",)}
-    assert [i for i in items if i["subject"].startswith("unused")][0]["own"] == ["P"]
+    assert {tuple(i["trades"]) for i in items} == {(), ("A",), ("S",)}        # the framing plan of the floor left out has no plan to stand on
+    assert [i["own"] for i in items if i["sheet"] == "A.4.1"] == [["P"]]
 
 
 def test_a_second_set_is_asked_about_once():

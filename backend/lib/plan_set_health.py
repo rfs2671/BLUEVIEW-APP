@@ -591,15 +591,16 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
 NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Title could not be read",
          "conflict": "Its title is read two ways", "cut": "Part of its title could not be read",
          "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
+         "floor": "Which floor it shows cannot be told", "one_set": "Its framing is not counted in every drawing set",
          "gap": "No plan is used for a floor", "paper": "Papers, not drawings",
          "callouts": "Its callout bubbles could not be read, so a missing sheet they point to may not be named"}
 
-#: the trades whose totals are "at least" when only the bulkhead has no plan
-_BULKHEAD_SHORT = ("A", "S")
+#: said of a sheet that IS used
+_USED_STEPS = ("caption", "callouts", "floor", "one_set")
 _TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
 
 
-_LEVEL_WORD = {"subcellar": "sub-cellar"}
+_LEVEL_WORD = {"subcellar": "sub-cellar", "bulkhead_top": "roof of the bulkhead"}
 
 
 def floors_said(floors: Sequence[str]) -> str:
@@ -638,10 +639,12 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
         elif step == "paper":
             detail = f"{where}: {NOTES[step].lower()}"
         else:
-            detail = f"{e['name']}: {what}. Not used."
+            detail = f"{e['name']}: {what}." + ("" if step in _USED_STEPS else " Not used.")
         short = e["short"]
         alike = step == "paper" or n_sets < 2 or (len(short) == n_sets and len({tuple(v) for v in short.values()}) == 1)
         for track, trades in ([(None, e["trades"])] if alike or not short else short.items()):
+            if step == "one_set" and track is not None and track not in e["not_in"]:
+                continue               # nothing to say of the set that uses it
             out.append({"kind": SHEET_NOT_READ, "sheet": e["name"], "track": track, "subject": f"{step} {where}",
                         "file": p.get("file_name"), "reason": what, "floors": e["floors"], "structural": e["structural"],
                         "trades": trades, "own": sorted(e["own"] or ()), "can_hold": bool(trades), "detail": detail})
@@ -656,7 +659,7 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
         track = None if k in alike_gaps else g["track"]
         # a bulkhead with no plan of its own is said of every trade; only architectural and structural totals are "at
         # least" for it (what stands in a bulkhead for the others is drawn on the floors below and the roof)
-        aside = [f for f in floors if f == "bulkhead" and t not in _BULKHEAD_SHORT]
+        aside = [f for f in floors if f in ledger._ON_THE_ROOF and t not in ledger.BULKHEAD_SHORT]
         for part, short, name in (([f for f in floors if f not in aside], True, "plans"), (aside, False, "bulkhead plan")):
             if not part:
                 continue
@@ -664,11 +667,40 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
             detail = f"No {word} plan is used for {said}: what is there is not counted"
             if not short and g["roof"]:       # a used roof plan may well draw it, in shapes no words name
                 detail = f"No {word} plan is titled for {said}: check that the roof plan shows it"
+            # another drawing set's sheet IS titled for it: named, so nobody is sent to look on the roof
+            there = sorted({g["elsewhere"][f] for f in part if f in (g.get("elsewhere") or {})})
+            if there:
+                detail = (f"No {word} plan of this drawing set is used for {said}: {', '.join(there)} of another drawing set "
+                          f"{'is' if len(there) == 1 else 'are'} titled for it")
             out.append({"kind": SHEET_NOT_READ, "sheet": f"the {word} {name}", "track": track,
                         "subject": f"gap {t} {name}", "file": None, "reason": f"no {word} plan is used for {said}",
                         "floors": part, "structural": t == "S", "trades": [t] if short else [], "own": [t],
                         "can_hold": short, "detail": detail})
     return out
+
+
+#: what a sheet's own reason comes to, said of several sheets at once: (how the reason reads, the words for them all)
+_ALIKE = ((r"which floor it shows cannot be told", "which floor each shows cannot be told from its title"),
+          (r"its title says .*, which is no numbered floor", "their titles name floors by no number the app can place"),
+          (r"^\d+ current .* sheets", "more than one current sheet carries the same number"),
+          (r"is claimed by more than one architectural plan", "more than one architectural plan is titled for the same floor"),
+          (r"is not shown to be (?:the floor's own|a) plan", "they are not shown to be their floors' own plans"),
+          (r"its title says .* and whether the rest of its floor", "their titles count sheets, and whether each floor is whole cannot be told"),
+          (r"names no (?:level|floor)", "their titles name no floor"),
+          (r"no architectural plan is used under its number", "no architectural plan is used under their numbers, and they are read only beside one"),
+          (r"has no mechanical partner|with no mechanical partner", "no mechanical plan carries their numbers"),
+          (r"under an? \w+ sheet's number", "they are titled as floor plans under another trade's numbers: no step reads them"),
+          (r"its title says [A-Z ]+, so it is not shown", "a word in their titles says they are no floor's plan"),
+          (r"is a plan of a level but its number", "their numbers are not read as plan numbers"))
+
+
+def _reason_of(u: dict) -> str:
+    """What makes two sheets' troubles one, in words for several of them: a sheet's own title and number are no part of it."""
+    said = str(u.get("reason") or u["note"])
+    for rx, words in _ALIKE:
+        if re.search(rx, said):
+            return words
+    return re.sub(r"^titled (?:'.*?'|\".*?\"): ", "", said)
 
 
 def _listed(names: Sequence[str]) -> str:
@@ -693,14 +725,15 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
         elif step == "gap":
             key = (step, u["sheet"], u.get("track"))
         else:
-            key = (step, u.get("file"), None if step == "conflict" else u.get("reason"),
+            key = (step, u.get("file"), None if step == "conflict" else _reason_of(u),
                    u["sheet"] if step == "conflict" else None, tuple(u.get("trades") or ()), u["quantity"], u.get("track"))
         g = by.get(key)
         if g is None:
-            g = by[key] = dict(u, sheets=[], trades=list(u.get("trades") or []), own=list(u.get("own") or []),
+            g = by[key] = dict(u, sheets=[], reasons=[], trades=list(u.get("trades") or []), own=list(u.get("own") or []),
                                floors=list(u.get("floors") or []))
             out.append(g)
         g["sheets"].append(u["sheet"])
+        g["reasons"].append(str(u.get("reason") or u["note"]))
         g["quantity"] = g["quantity"] or u["quantity"]
         for k in ("trades", "own", "floors"):
             g[k] += [v for v in u.get(k) or [] if v not in g[k]]
@@ -709,9 +742,8 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
         if g["step"] == "paper":
             g["why"] = f"{NOTES['paper']} ({n} page{'s' if n != 1 else ''})"
         elif n > 1 and g["step"] not in ("second", "gap"):
-            said = str(g.get("reason") or g["note"])
-            g["why"] = f"{g.get('file')}: {n} sheets ({_listed(g['sheets'])}): {said}"
-            if g["step"] not in ("caption", "callouts"):       # its floor is read from its caption, and it IS used
+            g["why"] = f"{g.get('file')}: {n} sheets ({_listed(g['sheets'])}): {_reason_of(g) if len(set(g['reasons'])) > 1 else g['reasons'][0]}"
+            if g["step"] not in _USED_STEPS:       # its floor is read from its caption, and it IS used
                 g["why"] += ". Not used."
     return out
 
