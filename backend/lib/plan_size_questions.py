@@ -596,6 +596,7 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
             est = ppt._from_drawing(o, proven) if len(proven) >= ppt.PROOF_DOORS else None
             drawn = {"in": float(est if est else o["drawn_in"]), "proven": bool(est)}
         out.append({"mark": t["text"], "sheet": sheet, "levels": list(levels), "leaves": int(o.get("n") or 1),
+                    "each": int(o.get("n") or 1) == 2 and sum(x["text"] == t["text"] for x in o["tags"]) == 2,
                     "width_in": width, "text": feet(width) if width is not None and "'" in text else None, "box": box, "label": [round(v, 1) for v in label] if label else None, "tag": tag,
                     "near": _near_room(o["box"], words, ppi), "drawn": drawn,
                     "said": None if o.get("unprinted") or width is not None else o.get("why"),
@@ -791,7 +792,7 @@ def settle(items: Sequence[Dict[str, Any]], facts: Sequence[Dict[str, Any]], rea
             could = {w for g in got for w in g["could"]}
             stated = next(iter(could)) if len(could) == 1 else None
             printed = [d for d in doors if d["width_in"] is not None]
-            other = [d for d in printed if not any(w and abs(d["leaves"] * d["width_in"] - w) <= 0.01 for w in could)]
+            other = [d for d in printed if not any(_fits(d, w) for w in could)]
             mine = [it for it in out if it.get("kind") == DOUBT and it.get("family") in families and it.get("subject") == mark]
             vif = next(((f, g) for f, g in zip(families, got) if g["vif"]), None)
             if not vif and mine and any(str(s) in str(m.get("detail")) for s in failed for m in mine):
@@ -815,6 +816,13 @@ def settle(items: Sequence[Dict[str, Any]], facts: Sequence[Dict[str, Any]], rea
             if new or len(families) > 1:
                 out = [it for it in out if it not in mine] + new
     return _by_type(out, door_rows, by_mark)
+
+
+def _fits(door: Dict[str, Any], width: Optional[float]) -> bool:
+    """The door has the row's width. Two leaves with the mark over EACH are one double door or two doors that face each other:
+    the row may give the leaf or the pair, so either one agrees."""
+    return bool(width) and (abs(door["leaves"] * door["width_in"] - width) <= 0.01
+                            or bool(door.get("each")) and abs(door["width_in"] - width) <= 0.01)
 
 
 def _as_printed(fact: Dict[str, Any], width: float) -> str:

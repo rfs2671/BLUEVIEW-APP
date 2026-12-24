@@ -365,7 +365,7 @@ export default function PlanQuestionsScreen() {
   // a new question starts at the top: the picture first (the buttons are far below it, so the page was left scrolled down)
   useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.id]);
   // and so does a size put back on screen, the words for the architect, and the closing screen
-  useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [finished, !!asked]);
+  useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.group_id, finished, !!asked]);
   // the line after an answer goes by itself
   useEffect(() => {
     if (!saved) return undefined;

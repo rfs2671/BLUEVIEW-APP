@@ -331,6 +331,23 @@ def _place(width, leaves=1):
     return {"mark": "D-2", "sheet": "A-101", "box": [1, 1, 9, 9], "label": [2, 2, 3, 3], "tag": None, "near": "", "levels": ["1"], "crowd": 0, "width_in": float(width), "leaves": leaves}
 
 
+@pytest.mark.parametrize("marks,stated,doubt", [(2, 36, False), (2, 72, False), (1, 36, True), (1, 72, False), (2, 40, True)])
+def test_a_mark_over_each_of_two_leaves_agrees_with_a_row_that_gives_the_leaf_or_the_pair(monkeypatch, marks, stated, doubt):
+    from types import SimpleNamespace
+    from lib import plan_tag_symbols as pts
+    tag = {"text": "F1", "x": 50.0, "y": 50.0}
+    door = {"tags": [tag, dict(tag, x=90.0)][:marks], "n": 2, "width_in": 36.0, "drawn_in": 36.0, "box": (40, 40, 100, 60), "centre": (70, 50)}
+    words = [("F1", 45, 45, 55, 55, 0), ('36"', 60, 45, 70, 55, 0)]
+    monkeypatch.setattr(pts, "word_frame", lambda page: (words, ""))
+    page = SimpleNamespace(size_doors=[door])
+    row = {"mark": "F1", "kind": "door", "family": ONE, "sheet": "A-900", "width_in": float(stated), "height_in": 84.0, "size_text": "",
+           "width_said": "", "height_said": "", "in_inches": True}
+    facts = sq.page_facts(page, "A-101", ["1"], [row], ["F1"], lambda p: ([], None))
+    assert len(facts) == 1 and facts[0]["leaves"] == 2
+    read = {(ONE, "F1"): {"vif": False, "remark": None, "place": None, "row": row, "all": [row], "could": [float(stated)]}}
+    assert bool([i for i in sq.settle([], facts, read, [row], "filed") if i["kind"] == sq.DOUBT]) is doubt
+
+
 def _doubt(doors, agree=0):
     row = {"mark": "D-2", "width_in": 38.0, "words": "", "family": ONE, "sheet": "A-900", "kind": "door", "size_text": ""}
     fact = {"row": row, "place": {"sheet": "A-900", "box": [1, 1, 2, 2], "mark_box": None}, "remark": None}
