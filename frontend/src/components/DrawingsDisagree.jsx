@@ -69,7 +69,8 @@ function Finding({ projectId, f }) {
   );
 }
 
-export default function DrawingsDisagree({ projectId, allowed }) {
+// `again` goes up when the drawings were read again, or something was answered: the list is asked for once more.
+function DrawingsDisagree({ projectId, allowed, again = 0 }) {
   const { colors } = useTheme();
   const [data, setData] = useState(null);
   const [unread, setUnread] = useState('');       // the server could not compare just now: said, never shown as nothing
@@ -82,7 +83,7 @@ export default function DrawingsDisagree({ projectId, allowed }) {
     });
     return () => { live = false; };
   }, [projectId, allowed]);
-  useEffect(() => load(), [load]);
+  useEffect(() => load(), [load, again]);
   const part = (data && data.slab_unread) || '';  // only the slab comparison could not be made
   const list = unread ? [] : orderedFindings(data);
   const alone = unread || (list.length ? '' : part);
@@ -118,3 +119,6 @@ const styles = StyleSheet.create({
   caption: { fontSize: 16, lineHeight: 24, fontWeight: '700' },
   small: { fontSize: 16, lineHeight: 24 },
 });
+
+// Drawn again when it is given something else, not with every tap on the page around it.
+export default React.memo(DrawingsDisagree);

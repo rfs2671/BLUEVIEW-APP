@@ -127,7 +127,10 @@ function apiWith(answers) {
       removeItem: async (k) => { delete store[k]; },
     },
     './cpProfileCache': { clearAllCpProfiles: async () => {} },
+    './lastKnown': { wipeLast: async () => {} },
     './accountQueues': { clearAccountQueues: async () => {} },
+    './keptPages': { clearKeptPages: async () => {}, pagesFor: async () => {}, noteAsker: () => {} },
+    './projectCache': { dropCachedProject: async () => {} },
     'expo-constants': { expoConfig: { version: '9.9.9' } },
     './sessionSurvival': session,
   });

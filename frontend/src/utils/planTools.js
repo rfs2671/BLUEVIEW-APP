@@ -31,6 +31,7 @@
 
 import { isOfflineError } from './offlineState';
 import { stoppedWords } from './readingProgress';
+import { monthDay } from './plainDates';
 
 // ── who ──────────────────────────────────────────────────────────────────────
 
@@ -654,16 +655,14 @@ export const PLAN_READING_TAKES = 'an hour or two';
 function dateWords(iso) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, true);
 }
 
 /** "Dec 15" (this year) or "Dec 15, 2025"; null when there is no usable date. `now` is for tests. */
 export function shortDate(iso, now = new Date()) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' }
-    : { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, d.getFullYear() !== now.getFullYear());
 }
 
 /**
@@ -773,7 +772,8 @@ export function runOutcome(body, error) {
 export function readingHero({ load, reading, mayRun, online, starting, now, known }) {
   const offlineWhy = 'Connect to the internet first.';
   // `known` false = the real answer has not come yet: no read button may show before it does.
-  if (load === 'loading' || known === false) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
+  // A refusal IS the answer, and leaves nothing to know.
+  if (load === 'loading' || (known === false && !['forbidden', 'unavailable', 'offline', 'failed'].includes(load))) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
   if (load !== 'ok') {
     const words = {
       offline: ['You are offline', 'Connect to the internet to see this job.'],

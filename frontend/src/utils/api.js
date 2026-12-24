@@ -2,9 +2,12 @@ import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
 import { clearAccountQueues } from './accountQueues';
+import { wipeLast } from './lastKnown';
+import { clearKeptPages, pagesFor, noteAsker } from './keptPages';
+import { dropCachedProject } from './projectCache';
 import Constants from 'expo-constants';
 import {
-  refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
+  refreshedTokenFrom, unauthorizedVerdict, samePerson, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
 
 // The NATIVE build's version, which is what eligibility for an OTA is keyed on.
@@ -98,6 +101,15 @@ export const newRequestId = () => {
   ].join('-');
 };
 
+/**
+ * OUR server answered, and the answer is that this person may not have it or that it is not there. Its refusals carry a
+ * `detail`; a 404 without one is the host saying the server is not up, and says nothing about the job.
+ */
+export const isRefusal = (e) => {
+  const r = e && e.response;
+  return !!r && [403, 404, 410].includes(r.status) && !!(r.data && r.data.detail);
+};
+
 // Create axios instance
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -116,7 +128,13 @@ export const getToken = async () => {
   }
 };
 
-export const setToken = async (token) => {
+export const setToken = async (token, { renewed = false } = {}) => {
+  // Somebody else is signing in: the pages kept for the one before are gone before this token is here.
+  // A RENEWED token is the same person's and is written at once: anything waited for here is time in which they may sign
+  // out, and this write would bring the ended session back.
+  if (!renewed) {
+    try { if ((await pagesFor(token)) || !samePerson(await getToken(), token)) await wipeLast(); } catch (_e) { /* best effort */ }
+  }
   try {
     await AsyncStorage.setItem('blueview_token', token);
   } catch (e) {
@@ -176,6 +194,8 @@ export const clearAuth = async () => {
   await removeToken();
   await removeStoredUser();
   await clearAllCpProfiles();
+  await clearKeptPages();
+  await wipeLast();
 };
 
 // Request interceptor to attach JWT
@@ -261,13 +281,22 @@ export const parseRateLimitError = (err) => {
 // before this one) leaves the device exactly as it was, and refreshedTokenFrom
 // refuses anything that is not a live JWT rather than writing it over a token
 // that is currently working.
+// AND ONLY FOR THE PERSON WHO ASKED. An answer can arrive after a sign-out, or after somebody else has signed in on the
+// same phone: a renewed token of the first person is then not stored, and a refusal of theirs (handleUnauthorized) is
+// not a refusal of the session that is here now.
+const askedWith = (config) => {
+  const sent = String((config && config.headers && config.headers.Authorization) || '');
+  return sent.startsWith('Bearer ') ? sent.slice(7) : null;
+};
+
 apiClient.interceptors.response.use(
   (response) => {
     try {
+      noteAsker(response.data, askedWith(response.config));
       const fresh = refreshedTokenFrom(response);
       // Not awaited: this is a housekeeping write, and making every response
       // in the app wait on AsyncStorage to satisfy it would be a poor trade.
-      if (fresh) setToken(fresh);
+      if (fresh) getToken().then((now) => { if (samePerson(fresh, now)) setToken(fresh, { renewed: true }); });
     } catch (_e) { /* never let the success path throw */ }
     return response;
   },
@@ -314,12 +343,15 @@ const endSession = async () => {
  * a log typed while the token was dead is waiting in them, and every queued
  * item carries its owner (accountQueues.ownerOfToken), so it is sent when
  * the same person signs back in and dropped for anyone else. Signer profiles
- * still go, as at every logout (a signature must never cross accounts).
+ * still go, as at every logout (a signature must never cross accounts), and so
+ * does every page kept for a quick start: whoever signs in next is not shown them.
  */
 export const expireSession = async () => {
   try { await removeToken(); } catch (_e) { /* best effort */ }
   try { await removeStoredUser(); } catch (_e) { /* best effort */ }
   try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
+  try { await clearKeptPages(); } catch (_e) { /* best effort */ }
+  try { await wipeLast(); } catch (_e) { /* best effort */ }
   try {
     if (_onAuthRejected) _onAuthRejected('expired');
   } catch (_e) { /* the sign-out must complete even if a listener throws */ }
@@ -340,6 +372,8 @@ export const handleUnauthorized = async (error) => {
   try {
     const url = error?.config?.url || '';
     const token = await getToken();
+    const sent = askedWith(error?.config);
+    if (sent && sent !== token) return;
     const verdict = unauthorizedVerdict({ url, token });
 
     if (verdict === KEEP) return;
@@ -548,8 +582,14 @@ export const projectsAPI = {
   },
 
   getById: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}`);
-    return response.data;
+    try {
+      const response = await apiClient.get(`/api/projects/${projectId}`);
+      return response.data;
+    } catch (e) {
+      // Refused or gone: the copy kept on this device goes too, so no screen falls back on it.
+      if (isRefusal(e)) await dropCachedProject(projectId);
+      throw e;
+    }
   },
 
   // PR #15D — Compliance Risk forecast. Returns the

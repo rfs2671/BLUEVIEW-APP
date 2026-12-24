@@ -12,6 +12,7 @@ import { prefetchSoftAssets } from '../utils/prefetchSoftAssets';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { applyTheme, getActiveMode, colors as themeColors } from '../styles/theme';
 import { effectiveIsDark } from '../utils/themeMode';
+import { readNow, readNowJson } from '../utils/readNow';
 
 const THEME_KEY = 'blueview_theme';
 const ThemeContext = createContext(null);
@@ -21,8 +22,10 @@ export const ThemeProvider = ({ children }) => {
   // account is held to the light theme on every page (see `forceTheme` below): its tablet is wall-mounted or handed
   // to an inspector, and the person using it never chose a theme. Their stored choice is left alone, so the same
   // browser or phone goes back to it the moment a normal account signs in.
-  const [userIsDark, setUserIsDark] = useState(true);
-  const [forced, setForced]         = useState(null);   // null | 'light' | 'dark'
+  // READ BEFORE THE FIRST DRAWING where that is possible (the web). Everybody who chose light had every screen built
+  // twice on every opening: once dark, then thrown away and built again in light when the stored choice had been read.
+  const [userIsDark, setUserIsDark] = useState(() => readNow(THEME_KEY) !== 'light');
+  const [forced, setForced]         = useState(() => (readNowJson('blueview_user')?.site_mode ? 'light' : null));   // null | 'light' | 'dark'
   const isDark = effectiveIsDark(userIsDark, forced);
   // The palette `colors` currently holds (it starts dark) and how many times it has changed. The palette is switched
   // DURING RENDER, before any child reads it, so a frame can never be drawn with isDark and `colors` disagreeing;

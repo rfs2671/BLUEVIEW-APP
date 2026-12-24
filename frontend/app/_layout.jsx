@@ -12,7 +12,9 @@ import { FeatureFlagsProvider } from '../src/context/FeatureFlagsContext';
 import { InspectorLockProvider, useInspectorLock } from '../src/context/InspectorLockContext';
 import { siteDeviceTarget } from '../src/utils/inspectorConfinement';
 import { cpPathAllowed, cpNoCompanyPathAllowed, CP_HOME } from '../src/utils/cpConfinement';
-import { initSentry, captureException as sentryCaptureException } from '../src/lib/sentry';
+import { canUsePlanTools } from '../src/utils/planTools';
+import { dropPlanPages } from '../src/utils/lastKnown';
+import { initSentry, captureException as sentryCaptureException } from '../src/lib/sentryLazy';
 import { registerRateLimitToast } from '../src/utils/api';
 import { setupDraftAutoSync } from '../src/utils/draftSync';
 import { setupFiledPhotoAutoDrain } from '../src/utils/filedPhotoQueue';
@@ -192,6 +194,11 @@ function RouteGuard() {
     setIsMounted(true);
   }, []);
 
+  // An account that is no longer an admin's or a project manager's: what it was shown of the plan tools goes too.
+  useEffect(() => {
+    if (user && !canUsePlanTools(user)) dropPlanPages(user.id || user._id);
+  }, [user]);
+
   useEffect(() => {
     if (!isMounted || isLoading || !isAuthenticated) return;
 
@@ -360,6 +367,8 @@ function SiteManifestSync() {
  */
 const PLAN_PREFETCH_ROLES = new Set(['admin', 'owner', 'superintendent']);
 
+const PLAN_PREFETCH_AFTER_MS = 8000;
+
 function AdminPlanPrefetch() {
   const { user, siteMode, isAuthenticated } = useAuth();
   const role = String(user?.role || '').trim().toLowerCase();
@@ -368,8 +377,12 @@ function AdminPlanPrefetch() {
   useEffect(() => {
     // `enabled` is also read at fire time inside the hook, so a sign-out stops
     // a walk that is already scheduled rather than only preventing the next.
-    const stop = setupAdminPlanPrefetch(() => enabled);
-    return () => { if (typeof stop === 'function') stop(); };
+    //
+    // NOT WHILE THE APP IS OPENING. It asks for every project and then a file list for each one, and those requests and
+    // the work of keeping their answers used to run beside the first screen's own. It waits until that is done.
+    let stop;
+    const later = setTimeout(() => { stop = setupAdminPlanPrefetch(() => enabled); }, PLAN_PREFETCH_AFTER_MS);
+    return () => { clearTimeout(later); if (typeof stop === 'function') stop(); };
   }, [enabled]);
 
   return null;
@@ -393,8 +406,22 @@ function SiteDeviceLightMode() {
   return null;
 }
 
+/**
+ * A NUMBER THAT GOES UP WHEN SOMEBODY ELSE SIGNS IN. The screens under the one on show stay as they are when a session
+ * ends, with the last person's job still in them; the Back button would bring them up again for the next one. With this
+ * in their key they are made new. The same person signing in again, or anybody signing in first, changes nothing.
+ */
+function usePersonTurn() {
+  const { user } = useAuth();
+  const id = String((user && (user.id || user._id)) || '');
+  const last = useRef({ id: '', n: 0 });
+  if (id && id !== last.current.id) last.current = { id, n: last.current.id ? last.current.n + 1 : 0 };
+  return last.current.n;
+}
+
 function AppShell() {
   const { isDark, themeKey } = useTheme();
+  const person = usePersonTurn();
   const toast = useToast();
   const bg = isDark ? '#1C2B38' : '#ECEDE9';
   // RN-Web desktop presentation layer. False on native and on web < 1024,
@@ -489,8 +516,8 @@ function AppShell() {
           <UnfiledDailyLogNotice />
         </React.Fragment>
         {isDesktop
-          ? <DesktopShell><View key={themeKey} style={styles.themed}>{stack}</View></DesktopShell>
-          : <View key={themeKey} style={styles.themed}>{stack}</View>}
+          ? <DesktopShell><View key={`${themeKey}-${person}`} style={styles.themed}>{stack}</View></DesktopShell>
+          : <View key={`${themeKey}-${person}`} style={styles.themed}>{stack}</View>}
         <React.Fragment key={`corner-${themeKey}`}>
           <CornerSettings />
         </React.Fragment>

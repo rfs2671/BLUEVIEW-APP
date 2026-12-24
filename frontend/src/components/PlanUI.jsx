@@ -3,6 +3,7 @@ import { View, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
 import Text from './PlanText';
 import { CheckCircle2, Clock, AlertTriangle, Info } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
+import { useTapFirst } from '../hooks/useTapFirst';
 import { spacing } from '../styles/theme';
 import { withAlpha } from '../styles/semanticColors';
 import { LONGEST_WORD } from '../styles/wordWidth';
@@ -97,15 +98,16 @@ export function StatusPill({ tone, children, busy, style }) {
 export function Segmented({ options, value, onChange, style, minWidth = 88, label }) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
+  const [shown, tap] = useTapFirst(value);
   return (
     <View style={[styles.segTrack, { backgroundColor: isDark ? 'rgba(10, 16, 21, 0.45)' : 'rgba(36, 55, 70, 0.09)' }, style]}
           accessibilityRole="radiogroup" accessibilityLabel={label}>
       {options.map((o) => {
-        const on = o.key === value;
+        const on = o.key === shown;
         return (
           <Pressable
             key={String(o.key)}
-            onPress={() => onChange(o.key)}
+            onPress={() => tap(o.key, () => onChange(o.key))}
             accessibilityRole="button"
             accessibilityLabel={o.hint || o.label}
             accessibilityState={{ selected: on }}

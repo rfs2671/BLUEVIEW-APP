@@ -30,9 +30,9 @@ import { spacing, borderRadius, typography } from '../src/styles/theme';
 import { useTheme } from '../src/context/ThemeContext';
 import HeaderBrand from '../src/components/HeaderBrand';
 import { semantic, withAlpha } from '../src/styles/semanticColors';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { checkinsAPI } from '../src/utils/api';
 import { settleFetch } from '../src/utils/offlineState';
+import { asking, keepPage, readPage } from '../src/utils/keptPages';
 import {
   checkinCompany, checkinProject, checkinWorker,
   distinctCompanies, distinctProjects,
@@ -57,21 +57,12 @@ const CHECKINS_PREFIX = 'bv_checkins:';
 const dayKey = (date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(date);
 
-async function cacheCheckIns(date, list) {
-  if (!Array.isArray(list)) return;
-  try {
-    await AsyncStorage.setItem(`${CHECKINS_PREFIX}${dayKey(date)}`, JSON.stringify(list));
-  } catch (_e) { /* non-fatal — the network read still succeeded */ }
-}
+// One person's (keptPages): kept only for whoever asked, read only by them.
+const cacheCheckIns = (date, list, from) => keepPage(`${CHECKINS_PREFIX}${dayKey(date)}`, list, from);
 
 async function readCachedCheckIns(date) {
-  try {
-    const raw = await AsyncStorage.getItem(`${CHECKINS_PREFIX}${dayKey(date)}`);
-    const list = raw ? JSON.parse(raw) : null;
-    return Array.isArray(list) ? list : null;
-  } catch (_e) {
-    return null;
-  }
+  const list = await readPage(`${CHECKINS_PREFIX}${dayKey(date)}`);
+  return Array.isArray(list) ? list : null;
 }
 
 /**
@@ -247,6 +238,7 @@ export default function WorkersScreen() {
   // Fetch the selected date's check-ins (cache-first fallback, write-through)
   const fetchCheckIns = async (date) => {
     setCheckInsLoading(true);
+    const from = asking();
     const r = await settleFetch(() => checkinsAPI.getByDate(date));
 
     if (r.status === 'ok') {
@@ -254,7 +246,7 @@ export default function WorkersScreen() {
       setTodayCheckIns(list);
       setFetchState('ok');
       setFromCache(false);
-      cacheCheckIns(date, list); // write-through
+      cacheCheckIns(date, list, from); // write-through
     } else {
       console.error('Failed to fetch check-ins:', r.error);
       const cached = await readCachedCheckIns(date);

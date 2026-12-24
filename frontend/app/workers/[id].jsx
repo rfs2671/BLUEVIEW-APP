@@ -49,7 +49,6 @@ import OfflineNotice from '../../src/components/OfflineNotice';
 import { spacing, borderRadius, typography, touchTarget } from '../../src/styles/theme';
 import { semantic, chrome, withAlpha } from '../../src/styles/semanticColors';
 import { useTheme } from '../../src/context/ThemeContext';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import HeaderBrand from '../../src/components/HeaderBrand';
 import { VoiceLanguageSetting } from '../../src/components/whatsapp/VoiceLanguagePicker';
 import { expiryStatus, expirySuffix } from '../../src/utils/expiry';
@@ -61,6 +60,7 @@ import {
 } from '../../src/utils/oshaLogModel';
 import { pairingLine, hasPairing } from '../../src/utils/workerPairingCopy';
 import { settleFetch, failureDetail } from '../../src/utils/offlineState';
+import { asking, keepPage, readPage } from '../../src/utils/keptPages';
 
 import SheenView from '../../src/components/SheenView';
 /**
@@ -77,38 +77,12 @@ import SheenView from '../../src/components/SheenView';
 const WORKER_PREFIX = 'bv_worker:';
 const WORKER_OSHA_PREFIX = 'bv_worker_osha:';
 
-async function cacheWorkerDetail(workerId, data) {
-  if (!workerId || !data) return;
-  try {
-    await AsyncStorage.setItem(`${WORKER_PREFIX}${workerId}`, JSON.stringify(data));
-  } catch (_e) { /* non-fatal — the network read still succeeded */ }
-}
-
-async function readCachedWorkerDetail(workerId) {
-  try {
-    const raw = await AsyncStorage.getItem(`${WORKER_PREFIX}${workerId}`);
-    return raw ? JSON.parse(raw) : null;
-  } catch (_e) {
-    return null;
-  }
-}
-
+// One person's (keptPages): kept only for whoever asked, read only by them.
+const cacheWorkerDetail = (workerId, data, from) => keepPage(`${WORKER_PREFIX}${workerId}`, data, from);
+const readCachedWorkerDetail = (workerId) => readPage(`${WORKER_PREFIX}${workerId}`);
 /** The base64 card image + parsed fields, keyed per worker. */
-async function cacheWorkerOsha(workerId, data) {
-  if (!workerId || !data) return;
-  try {
-    await AsyncStorage.setItem(`${WORKER_OSHA_PREFIX}${workerId}`, JSON.stringify(data));
-  } catch (_e) { /* non-fatal */ }
-}
-
-async function readCachedWorkerOsha(workerId) {
-  try {
-    const raw = await AsyncStorage.getItem(`${WORKER_OSHA_PREFIX}${workerId}`);
-    return raw ? JSON.parse(raw) : null;
-  } catch (_e) {
-    return null;
-  }
-}
+const cacheWorkerOsha = (workerId, data, from) => keepPage(`${WORKER_OSHA_PREFIX}${workerId}`, data, from);
+const readCachedWorkerOsha = (workerId) => readPage(`${WORKER_OSHA_PREFIX}${workerId}`);
 
 export default function WorkerDetailScreen() {
   const { colors, isDark } = useTheme();
@@ -296,6 +270,7 @@ export default function WorkerDetailScreen() {
   const fetchWorker = async () => {
     // getWorkerById() swallows its own error and returns null, so the
     // workersAPI call below is what actually surfaces the offline rejection.
+    const from = asking();
     const r = await settleFetch(async () => {
       let workerData = await getWorkerById(workerId);
       if (!workerData || !workerData.signature) {
@@ -307,7 +282,7 @@ export default function WorkerDetailScreen() {
     if (r.status === 'ok' && r.data) {
       applyWorker(r.data);
       setDetailState('ok');
-      cacheWorkerDetail(workerId, r.data); // write-through
+      cacheWorkerDetail(workerId, r.data, from); // write-through
     } else {
       console.error('Failed to fetch worker:', r.error);
       // KEEP THE ERROR. It used to go to the console and nowhere else, so a
@@ -345,6 +320,7 @@ export default function WorkerDetailScreen() {
   const fetchOshaData = async () => {
     setLoadingOsha(true);
     // Use centralized API utility to handle tokens and headers automatically
+    const from = asking();
     const r = await settleFetch(() => workersAPI.getOshaCard(workerId));
 
     if (r.status === 'ok' && r.data) {
@@ -353,7 +329,7 @@ export default function WorkerDetailScreen() {
       setOshaState('ok');
       // The card image is base64 inline in this payload — caching the payload
       // caches the card itself.
-      cacheWorkerOsha(workerId, r.data);
+      cacheWorkerOsha(workerId, r.data, from);
     } else {
       console.error('Failed to fetch OSHA data:', r.error);
       const cached = await readCachedWorkerOsha(workerId);

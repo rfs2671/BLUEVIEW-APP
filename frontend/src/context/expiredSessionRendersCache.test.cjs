@@ -123,12 +123,14 @@ const tick = async (n = 12) => {
 
 /**
  * Transpile and mount the REAL AuthProvider. `require` is shimmed so
- * ./utils/api and ./lib/sentry are fakes and everything else — notably
+ * ./utils/api and ./lib/sentryLazy are fakes and everything else — notably
  * ../utils/sessionSurvival — is the shipped module, compiled and evaluated.
  */
 async function mountAuthProvider({ token, storedUser, meAnswers }) {
+  // What is on the device: a sign-out empties it, a sign-in puts somebody else on it.
+  const disk = { token, user: storedUser };
   const calls = {
-    clearAuth: 0, expireSession: 0, getMe: 0, storedWrites: [], rejectedHandler: null,
+    disk, clearAuth: 0, expireSession: 0, getMe: 0, storedWrites: [], rejectedHandler: null,
   };
   const api = {
     authAPI: {
@@ -138,13 +140,13 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
         if (answer instanceof Error) throw answer;
         return answer;
       },
-      login: async () => ({}),
-      logout: async () => {},
+      login: async (next) => { disk.token = next; return {}; },
+      logout: async () => { disk.token = null; disk.user = null; },
     },
-    getToken: async () => token,
-    getStoredUser: async () => storedUser,
-    setStoredUser: async (u) => { calls.storedWrites.push(u); },
-    clearAuth: async () => { calls.clearAuth += 1; },
+    getToken: async () => disk.token,
+    getStoredUser: async () => disk.user,
+    setStoredUser: async (u) => { calls.storedWrites.push(u); disk.user = u; },
+    clearAuth: async () => { calls.clearAuth += 1; disk.token = null; disk.user = null; },
     expireSession: async () => { calls.expireSession += 1; },
     registerAuthRejectedHandler: (fn) => { calls.rejectedHandler = fn; },
   };
@@ -175,7 +177,7 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
     const req = (spec) => {
       if (spec === 'react') return React;
       if (/utils\/api$/.test(spec)) return api;
-      if (/lib\/sentry$/.test(spec)) return sentry;
+      if (/lib\/sentryLazy$/.test(spec)) return sentry;
       // The logout-queues modules pull in NetInfo and the RN packages this
       // harness cannot load; the session-restore path never calls them.
       if (/utils\/logoutQueues$/.test(spec)) return logoutQueues;
@@ -371,6 +373,86 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
         'and calling it drops the session immediately, which is what makes '
         + 'the comment true');
       ok(after.siteMode === false, 'site mode drops with it');
+    }
+  }
+
+  // ── The screens do not wait for the check ────────────────────────────────
+  console.log('\n── a live session opens before /auth/me has answered ──');
+  {
+    const PM = { id: 'u1', name: 'A', full_name: 'A', role: 'admin', company_id: 'c1' };
+    const HERS = jwtOf({ sub: 'u1', role: 'admin', exp: (Date.now() + 20 * 24 * HOUR) / 1000 });
+    let say;
+    const slow = await mountAuthProvider({
+      token: HERS, storedUser: PM, meAnswers: () => new Promise((r) => { say = r; }),
+    });
+    ok(slow.calls.getMe === 1 && slow.value.isLoading === false && slow.value.isAuthenticated === true
+      && slow.value.user.id === 'u1', 'the stored account is in use while the server is still being asked');
+    const before = slow.value.user;
+    say({ ...PM });
+    ok((await slow.reread()).user === before, 'the same answer keeps the same object: no screen loads twice');
+    const moved = await mountAuthProvider({ token: HERS, storedUser: PM, meAnswers: () => ({ ...PM, role: 'cp' }) });
+    ok(moved.value.user.role === 'cp', 'a role that changed on the server replaces the stored one');
+    const tablet = await mountAuthProvider({ token: LIVE, storedUser: CACHED_DEVICE, meAnswers: () => new Promise(() => {}) });
+    ok(tablet.value.isLoading === true, 'a gate tablet still waits for the server');
+    const refused = await mountAuthProvider({ token: HERS, storedUser: PM,
+      meAnswers: () => Object.assign(new Error('401'), { response: { status: 401 } }) });
+    ok(refused.value.isAuthenticated === false && !refused.value.user, 'and a refusal signs the person out');
+  }
+
+  // ── An answer that comes after the person has gone ────────────────────────
+  console.log('\n── the account check answers late ──');
+  {
+    const later = () => { const x = {}; x.p = new Promise((a, b) => { x.say = a; x.no = b; }); return x; };
+    const tokenOf = (sub, days = 20) => jwtOf({ sub, role: 'admin', exp: (Date.now() + days * 24 * HOUR) / 1000 });
+    const A = { id: 'a1', name: 'A', full_name: 'A', role: 'admin', company_id: 'c1' };
+    const B = { id: 'b1', name: 'B', full_name: 'B', role: 'admin', company_id: 'c2' };
+    const down = Object.assign(new Error('503'), { response: { status: 503 } });
+    const no = Object.assign(new Error('401'), { response: { status: 401 } });
+    const out = (v, m) => !v.isAuthenticated && !v.user && !m.calls.disk.user && !m.calls.disk.token;
+
+    for (const [name, answer] of [['an answer', (c) => c.say({ ...A })], ['a failure', (c) => c.no(down)]]) {
+      const check = later();
+      const m = await mountAuthProvider({ token: tokenOf('a1'), storedUser: A, meAnswers: () => check.p });
+      await m.value.logout({ drain: false });
+      ok(out(await m.reread(), m), 'signed out while the check is still running');
+      answer(check);
+      ok(out(await m.reread(), m), `${name} after that does not sign the person back in`);
+      ok(m.calls.storedWrites.length === 0, 'and stores nothing');
+    }
+
+    for (const [name, answer] of [['answer', (c) => c.say({ ...A })], ['failure', (c) => c.no(down)], ['refusal', (c) => c.no(no)]]) {
+      const check = later();
+      let asked = 0;
+      const m = await mountAuthProvider({ token: tokenOf('a1'), storedUser: A, meAnswers: () => { asked += 1; return asked === 1 ? check.p : { ...B }; } });
+      await m.value.logout({ drain: false });
+      await m.value.login(tokenOf('b1'), 'x');
+      answer(check);
+      const v = await m.reread();
+      ok(v.isAuthenticated && v.user.id === 'b1' && m.calls.disk.user.id === 'b1' && m.calls.disk.token,
+        `the next person stays who they are after the first one's late ${name}`);
+    }
+
+    {
+      const check = later();
+      const m = await mountAuthProvider({ token: tokenOf('a1'), storedUser: A, meAnswers: () => check.p });
+      m.calls.disk.token = null; m.calls.disk.user = null;          // signed out in another tab: this one was not told
+      check.say({ ...A });
+      ok(out(await m.reread(), m), 'signed out in another tab: this tab signs out too, and stores nobody');
+    }
+    {
+      const check = later();
+      const m = await mountAuthProvider({ token: tokenOf('a1'), storedUser: A, meAnswers: () => check.p });
+      m.calls.rejectedHandler('expired');
+      check.say({ ...A });
+      const v = await m.reread();
+      ok(!v.isAuthenticated && !v.user && v.sessionNotice === 'expired', 'a session that ended stays ended');
+    }
+    {
+      const check = later();
+      const m = await mountAuthProvider({ token: tokenOf('a1'), storedUser: A, meAnswers: () => check.p });
+      m.calls.disk.token = tokenOf('a1', 30);                       // the server hands out a longer session with the same answer
+      check.say({ ...A, role: 'pm' });
+      ok((await m.reread()).user.role === 'pm', 'a renewed token of the same person is still that person');
     }
   }
 

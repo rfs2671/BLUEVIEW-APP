@@ -3,17 +3,28 @@ import {
   authAPI, getToken, getStoredUser, setStoredUser, clearAuth,
   registerAuthRejectedHandler, expireSession,
 } from '../utils/api';
-import { isTokenExpired, isSiteDeviceToken } from '../utils/sessionSurvival';
-import { setSentryUser, clearSentryUser } from '../lib/sentry';
+import { isTokenExpired, isSiteDeviceToken, samePerson } from '../utils/sessionSurvival';
+import { mayOpenFromStored, storedFor, sameAccount, inFirstDrawing } from '../utils/openFromStored';
+import { readNow, readNowJson } from '../utils/readNow';
+import { setSentryUser, clearSentryUser } from '../lib/sentryLazy';
 import { drainAccountQueues, drainAndClearAccountQueues } from '../utils/logoutQueues';
 import { countPendingWrites } from '../utils/accountQueues';
 
 const AuthContext = createContext(null);
 
+// The stored account, when it may be used from the first drawing on (openFromStored has the rule), else null.
+const accountAtStart = () => {
+  if (typeof window === 'undefined' || !window.location || !inFirstDrawing(window.location.pathname)) return null;
+  const token = readNow('blueview_token');
+  const stored = readNowJson('blueview_user');
+  if (!token || token.split('.').length !== 3 || isTokenExpired(token) || isSiteDeviceToken(token)) return null;
+  return mayOpenFromStored(stored) && storedFor(stored, token) ? { ...stored, full_name: stored.full_name || stored.name } : null;
+};
+
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [user, setUser] = useState(accountAtStart);
+  const [isLoading, setIsLoading] = useState(() => !user);
+  const [isAuthenticated, setIsAuthenticated] = useState(() => !!user);
   const [siteMode, setSiteMode] = useState(false);
   const [siteProject, setSiteProject] = useState(null);
   // READ-ONLY CACHED MODE. True when the token on disk has run out and the
@@ -27,6 +38,11 @@ export const AuthProvider = ({ children }) => {
 
   // Guard: when true, the 401 interceptor should NOT wipe auth
   const isValidatingRef = useRef(false);
+  // WHOSE CHECK IS IT. The screens are in use while /auth/me is still being asked (validateSession), so the person can
+  // sign out, and somebody else can sign in, before it answers. Each check has a number; a sign-out, a sign-in and a
+  // session that ended move it on, and a check whose number has passed changes nothing: not the screen, not the device.
+  const checkRef = useRef(0);
+  const endCheck = () => { checkRef.current += 1; };
 
   useEffect(() => {
     validateSession();
@@ -39,6 +55,7 @@ export const AuthProvider = ({ children }) => {
   // looking fine until the next cold boot. This is that missing wire.
   useEffect(() => {
     registerAuthRejectedHandler((reason) => {
+      endCheck();
       setSessionNotice(reason === 'expired' ? 'expired' : null);
       setUser(null);
       setIsAuthenticated(false);
@@ -60,7 +77,7 @@ export const AuthProvider = ({ children }) => {
       ...storedUser,
       full_name: storedUser.full_name || storedUser.name,
     };
-    setUser(normalizedUser);
+    setUser((now) => (sameAccount(now, normalizedUser) ? now : normalizedUser));
     setIsAuthenticated(true);
 
     if (storedUser?.site_mode) {
@@ -74,9 +91,21 @@ export const AuthProvider = ({ children }) => {
 
   const validateSession = async () => {
     isValidatingRef.current = true;
+    const run = (checkRef.current += 1);
+    let token = null;
+    // May this check still say who is signed in? Not when it was ended (endCheck), and not when the device holds nobody's
+    // or another person's token by now: another tab signed out, and this check starts over with what is there.
+    const mine = async () => {
+      const now = await getToken();
+      if (run !== checkRef.current) return false;
+      if (token ? samePerson(token, now) : !now) return true;
+      validateSession();
+      return false;
+    };
     try {
-      const token = await getToken();
+      token = await getToken();
       const storedUser = await getStoredUser();
+      if (run !== checkRef.current) return;
 
       if (!token || token.split('.').length !== 3) {
         throw new Error('Invalid or missing token format');
@@ -127,15 +156,22 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (token && storedUser) {
+        // The screens start on the stored account while the server is asked (see openFromStored).
+        if (!isSiteDeviceToken(token) && mayOpenFromStored(storedUser) && storedFor(storedUser, token)) {
+          adoptStoredUser(storedUser);
+          setIsLoading(false);
+        }
         try {
           const userData = await authAPI.getMe();
+          if (!(await mine())) return;
           const normalizedUser = {
             ...userData,
             full_name: userData.full_name || userData.name,
           };
 
-          setUser(normalizedUser);
+          setUser((now) => (sameAccount(now, normalizedUser) ? now : normalizedUser));
           await setStoredUser(normalizedUser);
+          if (run !== checkRef.current) return;
           setIsAuthenticated(true);
           // The server answered, so this is a live session however it got
           // here — including a device that woke up in cached mode and then
@@ -167,6 +203,7 @@ export const AuthProvider = ({ children }) => {
             setSiteProject(null);
           }
         } catch (apiError) {
+          if (!(await mine())) return;
           // 401 = token genuinely invalid → wipe and go to login
           if (apiError?.response?.status === 401) {
             throw new Error('Token rejected by server');
@@ -188,6 +225,7 @@ export const AuthProvider = ({ children }) => {
       // token, and an expired token with an empty cache behind it. A local
       // expiry on a device that HAS a cache no longer throws, which is the
       // whole point — that throw is what deleted the credentials.
+      if (!(await mine())) return;
       console.error('Auth cleanup triggered:', error.message);
       await clearAuth();
       setUser(null);
@@ -215,6 +253,8 @@ export const AuthProvider = ({ children }) => {
     if (answer && answer.choose_company === true) {
       return { choose_company: true, accounts: answer.accounts || [] };
     }
+
+    endCheck();                        // the token on the device is this person's now
 
     const userData = await authAPI.getMe();
     const normalizedUser = {
@@ -273,6 +313,7 @@ export const AuthProvider = ({ children }) => {
   // straight to onPress, which hands it an event, or nothing.)
   const logout = async (opts) => {
     const drain = !(opts && opts.drain === false);
+    endCheck();
     try {
       await drainAndClearAccountQueues({ drain });
     } catch (e) {
@@ -304,8 +345,11 @@ export const AuthProvider = ({ children }) => {
   // a screen mounted later reads it, not the value from sign-in.
   const updateUser = async (patch) => {
     if (!user) return;
+    const idOf = (u) => String((u && (u.id || u._id)) || '');
+    // The save may come back after this person signed out: then there is nobody here to change.
+    if (!(await getToken()) || idOf(await getStoredUser()) !== idOf(user)) return;
     const next = { ...user, ...patch };
-    setUser(next);
+    setUser((now) => (idOf(now) === idOf(next) ? { ...now, ...patch } : now));
     try { await setStoredUser(next); } catch (e) { /* the server has it */ }
   };
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -71,10 +71,11 @@ import { useAuth, isCompanyAdmin } from '../../src/context/AuthContext';
 import { useProjects } from '../../src/hooks/useProjects';
 import { useCheckIns } from '../../src/hooks/useCheckIns';
 import OfflineIndicator from '../../src/components/OfflineIndicator';
-import { projectsAPI, checkinsAPI, checklistsAPI, whatsappAPI } from '../../src/utils/api';
-import { cacheProject, readCachedProject } from '../../src/utils/projectCache';
+import { projectsAPI, checkinsAPI, checklistsAPI, whatsappAPI, isRefusal } from '../../src/utils/api';
+import { cacheProject, readCachedProject, peekCachedProject } from '../../src/utils/projectCache';
 import OfflineNotice from '../../src/components/OfflineNotice';
 import { settleFetch, isOfflineError } from '../../src/utils/offlineState';
+import { useCover } from '../../src/hooks/useCover';
 import apiClient from '../../src/utils/api';
 import { isValidBin } from '../../src/utils/bin';
 import * as NfcHelper from '../../src/utils/nfcHelper';
@@ -84,6 +85,7 @@ import { auraRim, auraShadow } from '../../src/styles/aura';
 import CardSheen from '../../src/components/CardSheen';
 import { SoftBox } from '../../src/components/SoftPanel';
 import { useIsDesktop } from '../../src/hooks/useIsDesktop';
+import { useAfterFirstPaint } from '../../src/hooks/useAfterFirstPaint';
 import { useTheme } from '../../src/context/ThemeContext';
 import HeaderBrand from '../../src/components/HeaderBrand';
 import { useT } from '../../src/i18n';
@@ -168,10 +170,13 @@ export default function ProjectDetailScreen() {
   // Desktop (RN-Web >=1024) renders the 2-column triage layout; mobile renders
   // exactly what it does today. Called unconditionally (hooks rule).
   const isDesktop = useIsDesktop();
+  const drawn = useAfterFirstPaint();
 
-  const [loading, setLoading] = useState(true);
+  // The copy saved on this device, from the first drawing on where it can be read at once.
+  const [saved0] = useState(() => peekCachedProject(projectId));
+  const [loading, setLoading] = useState(!saved0);
   const [refreshing, setRefreshing] = useState(false);
-  const [project, setProject] = useState(null);
+  const [project, setProject] = useState(saved0);
   // DOB standing-open exposure for THIS project, one call to dob-summary
   // (?project_id). Desktop-only; fetch is gated on isDesktop below.
   const [dobExposure, setDobExposure] = useState(null);
@@ -181,14 +186,14 @@ export default function ProjectDetailScreen() {
   // rendered "No workers on site", "No site devices registered", "No checklists
   // assigned", "No files in this folder" and 0-valued stat tiles — each an
   // assertion about the project that the app never actually verified.
-  // 'ok' | 'offline' | 'error' per read; the render branches on these BEFORE
+  // 'checking' (not answered yet) | 'ok' | 'offline' | 'error' per read; the render branches on these BEFORE
   // reaching any empty state.
-  const [projectState, setProjectState] = useState('ok');
-  const [projectFromCache, setProjectFromCache] = useState(false);
+  const [projectState, setProjectState] = useState(saved0 ? 'checking' : 'ok');
+  const [projectFromCache, setProjectFromCache] = useState(!!saved0);
   const [dobExpState, setDobExpState] = useState('ok');
-  const [nfcState, setNfcState] = useState('ok');
-  const [devicesState, setDevicesState] = useState('ok');
-  const [onSiteState, setOnSiteState] = useState('ok');
+  const [nfcState, setNfcState] = useState('checking');
+  const [devicesState, setDevicesState] = useState('checking');
+  const [onSiteState, setOnSiteState] = useState('checking');
   const [checklistsState, setChecklistsState] = useState('ok');
   const [waGroupsState, setWaGroupsState] = useState('ok');
   const { getProjectById } = useProjects();
@@ -297,6 +302,11 @@ export default function ProjectDetailScreen() {
     checkNfcCapability();
   }, []);
 
+  useCover(user && (user.id || user._id), projectId, 'project', projectState === 'refused' ? false : projectState !== 'ok' || projectFromCache || !project ? null : {
+    title: project.name || project.address, cards: [{ h: 'Address', lines: [project.address || project.location] }, { h: 'Opening the rest of this job...' }],
+  });
+  const shownFor = useRef(projectId);
+  shownFor.current = projectId;
   const fetchData = async () => {
     try {
       // PR D: read the SERVER object FIRST. WatermelonDB's local projects schema
@@ -306,70 +316,99 @@ export default function ProjectDetailScreen() {
       // FALLBACK only — this screen needs the network anyway (DOB tiles, sync
       // state, plans). We deliberately do NOT mirror those columns locally;
       // that recreates the divergence every time the server model grows.
-      let projectData = null;
-      let projectError = null;
-      try {
-        projectData = await projectsAPI.getById(projectId);
-        cacheProject(projectData);  // P1: cache for offline selection
-        setProjectState('ok');
-        setProjectFromCache(false);
-      } catch (e) {
-        projectError = e;
-        console.warn('Server project fetch failed, using local fallback:', e?.message);
+      //
+      // EVERYTHING IS ASKED FOR AT ONCE, and each part shows when its own answer comes. The project, the tags, the
+      // devices, WhatsApp and the check-ins used to wait for each other, five round trips in a row, behind one
+      // spinner. None of them needs another's answer. The copy saved on this device is shown first, and the line
+      // under the header says it is being checked until the server has answered.
+      const forId = projectId;
+      let answered = false;
+      const saved = readCachedProject(projectId);
+      if (loading) {
+        saved.then((copy) => {
+          if (!copy || answered || forId !== shownFor.current) return;
+          setProject(copy);
+          setProjectFromCache(true);
+          setProjectState('checking');
+          setLoading(false);
+        });
       }
-      if (!projectData) {
-        // P1: AsyncStorage cache first (populated on every online load). The
-        // WatermelonDB getProjectById stays as a last resort but is empty in
-        // practice (dormant store), which is why offline used to error here.
-        projectData = await readCachedProject(projectId) || await getProjectById(projectId);
-        // Cached data is fine to show — but the screen has to SAY it is a saved
-        // copy, otherwise stale fields read as current server truth.
-        setProjectState(isOfflineError(projectError) ? 'offline' : 'error');
-        setProjectFromCache(!!projectData);
-      }
-      setProject(projectData);
 
-        {
-          const nfcR = await settleFetch(() => projectsAPI.getNfcTags(projectId));
-          setNfcState(nfcR.status);
-          if (nfcR.status === 'ok') {
-            setNfcTags(Array.isArray(nfcR.data) ? nfcR.data : []);
-          } else {
-            // The project payload carries its own tag list — a real (possibly
-            // cached) fallback, not a fabricated empty.
-            setNfcTags(projectData?.nfc_tags || []);
-          }
+      const readProject = async () => {
+        let projectData = null;
+        let projectError = null;
+        try {
+          projectData = await projectsAPI.getById(projectId);
+          cacheProject(projectData);  // P1: cache for offline selection
+          setProjectState('ok');
+          setProjectFromCache(false);
+        } catch (e) {
+          projectError = e;
+          console.warn('Server project fetch failed, using local fallback:', e?.message);
         }
+        if (!projectData) {
+          // P1: AsyncStorage cache first (populated on every online load). The
+          // WatermelonDB getProjectById stays as a last resort but is empty in
+          // practice (dormant store), which is why offline used to error here.
+          // REFUSED OR GONE IS AN ANSWER: nothing saved is shown over it, and the copy on this device is deleted.
+          projectData = isRefusal(projectError) ? null : await saved || await getProjectById(projectId);
+          // Cached data is fine to show — but the screen has to SAY it is a saved
+          // copy, otherwise stale fields read as current server truth.
+          setProjectState(isRefusal(projectError) ? 'refused' : isOfflineError(projectError) ? 'offline' : 'error');
+          setProjectFromCache(!!projectData);
+        }
+        answered = true;
+        setProject(projectData);
+        setLoading(false);
+        return projectData;
+      };
+      const projectRead = readProject();
+
+      const readTags = async () => {
+        const nfcR = await settleFetch(() => projectsAPI.getNfcTags(projectId));
+        if (nfcR.status === 'ok') {
+          setNfcTags(Array.isArray(nfcR.data) ? nfcR.data : []);
+        } else {
+          // The project payload carries its own tag list — a real (possibly
+          // cached) fallback, not a fabricated empty.
+          const projectData = await projectRead;
+          setNfcTags(projectData?.nfc_tags || []);
+        }
+        setNfcState(nfcR.status);
+      };
 
       // Fetch site devices for this project
-      if (isAdmin) {
+      const readDevices = async () => {
+        if (!isAdmin) return;
         const devR = await settleFetch(() => siteDevicesAPI.getByProject(projectId));
         setDevicesState(devR.status);
         if (devR.status === 'ok') {
           setSiteDevices(Array.isArray(devR.data) ? devR.data : []);
         }
-      }
+      };
 
       // Fetch WhatsApp status
-      try {
-        const waStatus = await whatsappAPI.getStatus();
-        const isActive = waStatus?.company_active === true;
-        setWhatsappActive(isActive);
-        if (isActive) {
-          const groupsR = await settleFetch(() => whatsappAPI.getGroups(projectId));
-          setWaGroupsState(groupsR.status);
-          if (groupsR.status === 'ok') {
-            setWhatsappGroups(Array.isArray(groupsR.data) ? groupsR.data : []);
+      const readWhatsapp = async () => {
+        try {
+          const waStatus = await whatsappAPI.getStatus();
+          const isActive = waStatus?.company_active === true;
+          if (isActive) {
+            const groupsR = await settleFetch(() => whatsappAPI.getGroups(projectId));
+            setWaGroupsState(groupsR.status);
+            if (groupsR.status === 'ok') {
+              setWhatsappGroups(Array.isArray(groupsR.data) ? groupsR.data : []);
+            }
           }
+          setWhatsappActive(isActive);
+        } catch (e) {
+          // Status itself is unknown — the card stays hidden rather than claiming
+          // anything about linked groups.
+          setWhatsappActive(false);
         }
-      } catch (e) {
-        // Status itself is unknown — the card stays hidden rather than claiming
-        // anything about linked groups.
-        setWhatsappActive(false);
-      }
+      };
 
       // Fetch active check-ins for this project
-      {
+      const readOnSite = async () => {
         const workersR = await settleFetch(() => getActiveCheckIns(projectId));
         setOnSiteState(workersR.status);
         if (workersR.status === 'ok') {
@@ -400,7 +439,10 @@ export default function ProjectDetailScreen() {
         // On failure: leave stats/workersByCompany untouched. The ON SITE tile
         // renders "—" and the ON-SITE WORKERS section renders a notice, so
         // nothing here ever says "no workers on site" on our behalf.
-      }
+      };
+
+      fetchChecklists();
+      await Promise.all([projectRead, readTags(), readDevices(), readWhatsapp(), readOnSite()]);
     } catch (error) {
       console.error('Failed to fetch project:', error);
       toast.error(
@@ -410,7 +452,6 @@ export default function ProjectDetailScreen() {
           : 'Could not load project details',
       );
     } finally {
-      fetchChecklists();
       setLoading(false);
       setRefreshing(false);
     }
@@ -801,9 +842,24 @@ export default function ProjectDetailScreen() {
     return (
       <AnimatedBackground>
         <SafeAreaView style={s.container} edges={['top']}>
-          <View style={s.loadingContainer}>
-            <ActivityIndicator size="large" color={colors.text.primary} />
-            <Text style={s.loadingText}>Loading project...</Text>
+          {/* The shape of the page that is coming, with a way back, instead of a spinner on an empty screen. */}
+          <View style={s.header}>
+            <View style={s.headerLeft}>
+              <GlassButton
+                variant="icon"
+                icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
+                onPress={() => router.back()}
+              />
+              <HeaderBrand />
+            </View>
+          </View>
+          <View style={s.scrollContent} accessibilityLabel="Loading the project">
+            <Text style={s.freshLine}>Opening the project...</Text>
+            <View style={[s.waitBlock, { height: 132 }]} />
+            <View style={s.statsRow}>
+              {[0, 1, 2].map((n) => <View key={n} style={[s.waitBlock, { flex: 1, height: 92 }]} />)}
+            </View>
+            {[0, 1].map((n) => <View key={n} style={[s.waitBlock, { height: 108 }]} />)}
           </View>
         </SafeAreaView>
       </AnimatedBackground>
@@ -817,7 +873,9 @@ export default function ProjectDetailScreen() {
           <View style={s.loadingContainer}>
             {/* "Project not found" is what a 404 means. When the read FAILED and
                 nothing is cached, the project's existence is unknown. */}
-            {projectState !== 'ok' ? (
+            {projectState === 'refused' ? (
+              <Text style={s.loadingText}>You cannot open this job, or it is no longer here. Ask a company admin.</Text>
+            ) : projectState !== 'ok' ? (
               <OfflineNotice
                 mode={projectState}
                 detail={
@@ -864,9 +922,13 @@ export default function ProjectDetailScreen() {
           {/* The project object on screen is a saved copy, not a live read.
               Say so once, at the top, rather than letting stale fields pass as
               current server state. */}
-          {projectState !== 'ok' && projectFromCache && (
+          {['offline', 'error'].includes(projectState) && projectFromCache && (
             <OfflineNotice mode={projectState} cachedCount={1} />
           )}
+          {/* One line, always as tall: when the check is done its words go and nothing under a thumb moves. */}
+          <Text style={s.freshLine} accessibilityLiveRegion="polite">
+            {projectState === 'checking' ? 'Saved from your last visit. Checking for changes...' : ' '}
+          </Text>
 
           {isDesktop ? renderDesktopTop() : (
           <>
@@ -990,6 +1052,8 @@ export default function ProjectDetailScreen() {
           </>
           )}
 
+          {/* Everything from here on is below the first screen: built right after it is up (useAfterFirstPaint). */}
+          {drawn ? (<>
           {/* V2.3 Commit 7 — Notifications inbox inline preview.
               Up to 3 most-recent unread items + a "See all →" link
               to the standalone route at /project/{id}/notifications.
@@ -1183,6 +1247,8 @@ export default function ProjectDetailScreen() {
                     </GlassCard>
                   ))}
                 </View>
+              ) : nfcState === 'checking' ? (
+                <Text style={s.checkingLine}>Checking...</Text>
               ) : nfcState !== 'ok' ? (
                 /* The tag list failed to load AND the project payload carried
                    none — "No NFC tags registered" would be a guess. */
@@ -1244,6 +1310,8 @@ export default function ProjectDetailScreen() {
                     </GlassCard>
                   ))}
                 </View>
+              ) : devicesState === 'checking' ? (
+                <Text style={s.checkingLine}>Checking...</Text>
               ) : devicesState !== 'ok' ? (
                 <OfflineNotice mode={devicesState} />
               ) : (
@@ -1317,6 +1385,8 @@ export default function ProjectDetailScreen() {
                 </View>
               </GlassCard>
             ))
+          ) : onSiteState === 'checking' ? (
+            <Text style={s.checkingLine}>Checking who is on site...</Text>
           ) : onSiteState !== 'ok' ? (
             /* "No workers on site" is a safety claim. It may only render when
                the check-in endpoint actually answered with an empty list. */
@@ -1476,6 +1546,7 @@ export default function ProjectDetailScreen() {
               )}
             </GlassCard>
           )}
+          </>) : null}
         </ScrollView>
 
         {/* Add NFC Tag Modal */}
@@ -1711,6 +1782,9 @@ function buildStyles(colors, isDark) {
   container: {
     flex: 1,
   },
+  freshLine: { fontSize: 16, lineHeight: 22, minHeight: 22, marginBottom: spacing.sm, color: colors.text.secondary },
+  checkingLine: { fontSize: 16, lineHeight: 24, paddingVertical: spacing.md, color: colors.text.secondary },
+  waitBlock: { borderRadius: 18, marginBottom: spacing.md, backgroundColor: colors.border.subtle },
   loadingContainer: {
     flex: 1,
     alignItems: 'center',
