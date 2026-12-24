@@ -735,7 +735,32 @@ def annotate(plan: _Plan, taken: T.Taken) -> Dict[str, List[Any]]:
     groups.sort(key=lambda g: (-len(g), g[0]["no"]))
     things = [t for k, g in enumerate(groups) for t in [_tag_thing(k, g, plan)] + _dim_things(k, g, plan)]
     T.settle(things, taken)
-    out: Dict[str, List[Any]] = {"tags": [], "dims": [], "conflicts": []}
+    out: Dict[str, List[Any]] = {"tags": [], "dims": [], "conflicts": [], "left": []}
+    # a group's dimensions that found no clear room together look for it one by one
+    for t in [t for t in things if t.who[0] != "tag" and t.at and t.at["conflicts"] >= T.THROUGH and len(groups[t.who[1]]) > 1]:
+        if taken.looked > 2 * T.ENOUGH:
+            break
+        axis, k = t.who[:2]
+        apart = [x for i, s in enumerate(groups[k]) for x in _dim_things((k, i), [s], plan) if x.who[0] == axis and (len(t.who) == 2 or x.who[2:] == t.who[2:])]
+        own = [_symbol_box(plan.at(s["at_pt"]), _radius_pt(s, plan.ppi)) for s in groups[k]]
+        held, was = t.at, t.at["conflicts"]
+        taken.lift(t.who)
+        for x in apart:
+            x.own = own
+            x.place(taken)
+        if len(apart) > 0 and sum(x.at["conflicts"] if x.at else 1e9 for x in apart) < was - 1e-6:
+            things.remove(t)
+            things += apart
+        else:
+            for x in apart:
+                taken.lift(x.who)
+            taken.add(t.who, held["boxes"], held["segs"])
+    # and one that still would stand on other words is not written on the plan: the schedule has it, and the notes say so
+    for t in [t for t in things if t.who[0] != "tag" and t.at and t.at["conflicts"] >= T.TEXT]:
+        out["left"] += [n for q in t.at["ink"] for n in q["of"]]
+        taken.lift(t.who)
+        things.remove(t)
+    out["left"] = sorted(set(out["left"]))
     for t in things:
         if t.at:
             out["tags" if t.who[0] == "tag" else "dims"] += t.at["ink"]
@@ -851,7 +876,7 @@ def _cap(t: str) -> str:
     return t[:1].upper() + t[1:]
 
 
-def note_lines(doc: dict, listed: str = "NOT PLACED") -> List[str]:
+def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) -> List[str]:
     """The notes of the sheet, in the order they are numbered. `listed`: where the pipes that are not placed are listed."""
     tol = doc.get("tolerance")
     g = doc["grids"]
@@ -861,6 +886,9 @@ def note_lines(doc: dict, listed: str = "NOT PLACED") -> List[str]:
                 else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the distance printed between them")
         out.append(f"{what}, to the centre of the sleeve. They are read from the drawings"
                    + (f" to within {said(tol['total_in'])} either way" if tol else "") + ". Measure on the deck before the pour.")
+        if left:
+            from lib.plan_sleeve_places import _nos
+            out.append(f"There was no clear room on the plan for every dimension of {_nos(left).lower()}: {'they are' if len(left) > 1 else 'it is'} in the schedule.")
     elif doc["sleeves"]:
         out.append("NO DIMENSIONS ON THIS FLOOR: " + (g.get("why") or "no grid lines could be proven") + ". Do not measure this sheet with a ruler.")
         if tol:
@@ -1077,7 +1105,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
     first = new(title_of(doc), paper)
     w, h = paper[1], paper[2]
     left, right, top, foot = EDGE, w - EDGE - STRIP, EDGE + BAND, h - EDGE
-    notes = {"tags": [], "dims": [], "conflicts": []}
+    notes = {"tags": [], "dims": [], "conflicts": [], "left": []}
     below = top + 20
     if plan:
         bw, bh = plan.box[2] - plan.box[0], plan.box[3] - plan.box[1]
@@ -1106,7 +1134,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
     def beside(f):
         red = doc["hole_rule"]["source"] == "none"
         return ([_legend(doc, sw, f)] if doc["sleeves"] or plan else []) + [_Block("SIZE OF THE HOLES", _para(rule_words(doc["hole_rule"]), sw, f, colour=RED if red else INK)), _decide(doc, sw, f),
-                _Block("NOTES", [r for i, t in enumerate(note_lines(doc), 1) for r in _para(t, sw, f, lead=f"{i}.")]), _sources(doc, sw, f)]
+                _Block("NOTES", [r for i, t in enumerate(note_lines(doc, left=notes["left"]), 1) for r in _para(t, sw, f, lead=f"{i}.")]), _sources(doc, sw, f)]
 
     def lists(f):
         cw = SCHEDULE_W * f / 7.8

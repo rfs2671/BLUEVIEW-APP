@@ -69,6 +69,7 @@ class Taken:
         self.solid: List[Box] = []                       # columns: better left clear
         self.segs: List[Tuple[Any, Seg]] = []            # lines
         self._made: Optional[tuple] = None
+        self.looked = 0                                  # places tried so far
 
     def add(self, who: Any, boxes: Sequence[Box] = (), segs: Sequence[Seg] = ()):
         self.boxes += [(who, b) for b in boxes]
@@ -88,6 +89,7 @@ class Taken:
 
     def cost(self, boxes: Sequence[Box], segs: Sequence[Seg], own: Sequence[Box] = (), stop: float = math.inf) -> float:
         """`own`: boxes this thing's lines are meant to touch (its sleeves)."""
+        self.looked += 1
         B, S, C = self._arrays()
         x0, y0, x1, y1 = self.inside
         c = 0.0
@@ -159,6 +161,10 @@ class Thing:
         return False
 
 
+#: places tried on one floor before what stands is taken as it is. Counted, not timed: the same floor always gives the same sheet.
+ENOUGH = 8000
+
+
 def settle(things: Sequence[Thing], taken: Taken, rounds: int = 4) -> None:
     """Every thing placed; then each that stands in conflict is lifted with those it meets and chooses first, and the change is kept when all of them together
     stand better than before."""
@@ -167,6 +173,8 @@ def settle(things: Sequence[Thing], taken: Taken, rounds: int = 4) -> None:
     for _ in range(rounds):
         moved = False
         for t in sorted((t for t in things if t.at and t.at["conflicts"] > 0), key=lambda t: -t.at["conflicts"]):
+            if taken.looked > ENOUGH:
+                return
             group = [t] + [x for x in things if x is not t and t.meets(x)]
             held = [(x, x.at) for x in group]
             before = sum(x.at["cost"] for x in group)

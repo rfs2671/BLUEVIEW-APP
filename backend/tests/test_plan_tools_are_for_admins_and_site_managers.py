@@ -42,6 +42,16 @@ PATHS = {
     ("get", "/projects/{project_id}/plan-clash"),
     ("get", "/projects/{project_id}/plan-clash.xlsx"),
     ("get", "/projects/{project_id}/plan-glyphs/status"),
+    ("get", "/projects/{project_id}/sleeve-drawings"),
+    ("put", "/projects/{project_id}/sleeve-drawings/rule"),
+    ("put", "/projects/{project_id}/sleeve-drawings/{floor}/answer"),
+    ("get", "/projects/{project_id}/sleeve-drawings/all/sheets.pdf"),
+    ("get", "/projects/{project_id}/sleeve-drawings/all/schedule.xlsx"),
+    ("get", "/projects/{project_id}/sleeve-drawings/{floor}"),
+    ("get", "/projects/{project_id}/sleeve-drawings/{floor}/picture"),
+    ("get", "/projects/{project_id}/sleeve-drawings/{floor}/sheet.pdf"),
+    ("get", "/projects/{project_id}/sleeve-drawings/{floor}/schedule.xlsx"),
+    ("get", "/projects/{project_id}/sleeve-drawings/{floor}/drawing.dxf"),
 }
 
 

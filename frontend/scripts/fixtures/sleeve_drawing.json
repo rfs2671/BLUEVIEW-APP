@@ -1,0 +1,1298 @@
+{
+"no_rule": {
+"list": {
+"status": "ready",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"made_at": "2026-12-05T10:00:00Z",
+"date": "December 5, 2026",
+"sets": [
+{
+"track": "filed",
+"label": "Filed set"
+}
+],
+"set": "filed",
+"rule": {
+"source": "none",
+"add_in": null,
+"words": "TO CONFIRM. No note of the set says how large a floor's hole is. Nobody has picked a rule yet, so no hole size is given on this sheet.",
+"suggested_add_in": 2.0,
+"needed": true,
+"by": null,
+"at": null
+},
+"floors": [
+{
+"key": "1",
+"label": "1st floor",
+"number": "SL-01",
+"placed": 1,
+"not_placed": 34,
+"decide": 0,
+"questions": 3,
+"dimensions": true,
+"drawn": true
+},
+{
+"key": "2",
+"label": "2nd floor",
+"number": "SL-02",
+"placed": 31,
+"not_placed": 7,
+"decide": 2,
+"questions": 5,
+"dimensions": true,
+"drawn": true
+}
+]
+},
+"floors": {
+"1": {
+"key": "1",
+"label": "1st floor",
+"title": "1ST FLOOR SLEEVE PLAN",
+"number": "SL-01",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"decide": [],
+"not_placed": [
+{
+"count": 31,
+"names": [
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-12",
+"T-13",
+"T-14",
+"T-15",
+"T-16",
+"T-17",
+"T-18",
+"T-19",
+"T-2",
+"T-20",
+"T-21",
+"T-23",
+"T-24",
+"T-25",
+"T-26",
+"T-27",
+"T-28",
+"T-3",
+"T-30",
+"T-32",
+"T-33",
+"T-4",
+"T-5",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor and goes through the slab above, not this one"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-101",
+"reason": "no UP or DN could be read beside it on P-101"
+}
+],
+"questions": [
+{
+"id": "pass:57e92fa0ceb5",
+"n": 1,
+"text": "Does the gas T-22 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:3262e3e3e0b1",
+"n": 2,
+"text": "Does the vent T-29 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2dd5e2f3fb7d",
+"n": 3,
+"text": "Does the hot water T-31 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "sanitary",
+"code": "S",
+"riser": "S-90",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "8'-4\" right of 2",
+"y": "1'-8\" above B",
+"decide": []
+}
+],
+"comparison": null
+},
+"2": {
+"key": "2",
+"label": "2nd floor",
+"title": "2ND FLOOR SLEEVE PLAN",
+"number": "SL-02",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"decide": [
+{
+"no": 1,
+"text": "Sleeves 1 and 2 are within 3 ft of a concrete column C0 (nearest 2'-1 1/2\"): a hole there weakens the slab at the column.",
+"sleeves": [
+1,
+2
+],
+"certain": true
+},
+{
+"no": 2,
+"text": "Sleeves 3 to 7 are within 3 ft of a concrete column C2 (nearest 0'-5 1/4\"): a hole there weakens the slab at the column.",
+"sleeves": [
+3,
+4,
+5,
+6,
+7
+],
+"certain": true
+}
+],
+"not_placed": [
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "no UP or DN could be read beside it on P-102, nor on P-101 below"
+},
+{
+"count": 3,
+"names": [
+"sanitary",
+"vent"
+],
+"sheet": "P-102",
+"reason": "the plan draws a pipe end here without a tag, and does not say whether it goes up or down"
+},
+{
+"count": 1,
+"names": [
+"S-90"
+],
+"sheet": "P-102",
+"reason": "the two plans disagree: P-102 says UP and P-101, below, says DN"
+}
+],
+"questions": [
+{
+"id": "pass:b1fbaae51fa4",
+"n": 1,
+"text": "Does the gas T-22 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2614afbe8a0f",
+"n": 2,
+"text": "Does the vent T-29 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:4d75ba8f8241",
+"n": 3,
+"text": "Does the hot water T-31 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:e15abf89af00",
+"n": 4,
+"text": "Does the sanitary S-90 go through the 2nd floor slab?",
+"why": "the two plans disagree: P-102 says UP and P-101, below, says DN",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "ends:2",
+"n": null,
+"text": "The plan marks 3 pipe ends without a tag (toilet outlets, branches in walls). Which of them go through the 2nd floor slab?",
+"why": "the plan does not say whether they go up or down",
+"kind": "ends",
+"choices": [
+{
+"id": "625f5b9a3e5b",
+"n": 1,
+"service": "sanitary"
+},
+{
+"id": "bb47f55774fe",
+"n": 2,
+"service": "sanitary"
+},
+{
+"id": "5622f42ead3f",
+"n": 3,
+"service": "vent"
+}
+]
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "hot water",
+"code": "HW",
+"riser": "T-16",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "2'-6 3/4\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+1
+]
+},
+{
+"no": 2,
+"service": "gas",
+"code": "G",
+"riser": "T-17",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "3'-3 1/2\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+1
+]
+},
+{
+"no": 3,
+"service": "sanitary",
+"code": "S",
+"riser": "T-19",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "2'-0\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+2
+]
+},
+{
+"no": 4,
+"service": "hot water",
+"code": "HW",
+"riser": "T-26",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "1'-11 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+2
+]
+},
+{
+"no": 5,
+"service": "sanitary",
+"code": "S",
+"riser": "T-27",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "1'-3 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+2
+]
+},
+{
+"no": 6,
+"service": "hot water",
+"code": "HW",
+"riser": "T-20",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "0'-9 1/2\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+2
+]
+},
+{
+"no": 7,
+"service": "storm",
+"code": "ST",
+"riser": "T-21",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "0'-3 3/4\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+2
+]
+},
+{
+"no": 8,
+"service": "gas",
+"code": "G",
+"riser": "T-23",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "1'-8 1/4\" right of 3",
+"y": "4'-7 1/4\" below A",
+"decide": []
+},
+{
+"no": 9,
+"service": "sanitary",
+"code": "S",
+"riser": "T-0",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "1'-7 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 10,
+"service": "storm",
+"code": "ST",
+"riser": "T-1",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "0'-9 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 11,
+"service": "storm",
+"code": "ST",
+"riser": "T-2",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "0'-1 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 12,
+"service": "vent",
+"code": "V",
+"riser": "T-3",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "0'-11\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 13,
+"service": "hot water",
+"code": "HW",
+"riser": "T-4",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "2'-2 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 14,
+"service": "sanitary",
+"code": "S",
+"riser": "T-5",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "2'-8 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 15,
+"service": "gas",
+"code": "G",
+"riser": "T-12",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "4'-6 3/4\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 16,
+"service": "sanitary",
+"code": "S",
+"riser": "T-13",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "5'-10 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 17,
+"service": "vent",
+"code": "V",
+"riser": "T-14",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "6'-11 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 18,
+"service": "sanitary",
+"code": "S",
+"riser": "T-15",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "7'-7 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 19,
+"service": "hot water",
+"code": "HW",
+"riser": "T-28",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "7'-0\" right of 1",
+"y": "3'-7 1/4\" above B",
+"decide": []
+},
+{
+"no": 20,
+"service": "hot water",
+"code": "HW",
+"riser": "T-30",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "7'-11\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": []
+},
+{
+"no": 21,
+"service": "storm",
+"code": "ST",
+"riser": "T-32",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "6'-9 1/2\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": []
+},
+{
+"no": 22,
+"service": "sanitary",
+"code": "S",
+"riser": "T-33",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "on 2",
+"y": "5'-8\" above B",
+"decide": []
+},
+{
+"no": 23,
+"service": "hot water",
+"code": "HW",
+"riser": "T-24",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "7'-4 1/4\" right of 1",
+"y": "1'-5\" above B",
+"decide": []
+},
+{
+"no": 24,
+"service": "storm",
+"code": "ST",
+"riser": "T-25",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "8'-0\" left of 2",
+"y": "1'-5\" above B",
+"decide": []
+},
+{
+"no": 25,
+"service": "sanitary",
+"code": "S",
+"riser": "T-18",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "7'-6\" left of 2",
+"y": "0'-1 1/4\" above B",
+"decide": []
+},
+{
+"no": 26,
+"service": "hot water",
+"code": "HW",
+"riser": "T-6",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "11'-8 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 27,
+"service": "vent",
+"code": "V",
+"riser": "T-7",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "12'-11 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 28,
+"service": "hot water",
+"code": "HW",
+"riser": "T-8",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "14'-0 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 29,
+"service": "vent",
+"code": "V",
+"riser": "T-9",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "15'-1 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 30,
+"service": "sanitary",
+"code": "S",
+"riser": "T-10",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "15'-8 3/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 31,
+"service": "sanitary",
+"code": "S",
+"riser": "T-11",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "16'-9 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+}
+],
+"comparison": null
+}
+}
+},
+"ready": {
+"list": {
+"status": "ready",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"made_at": "2026-12-05T10:00:00Z",
+"date": "December 5, 2026",
+"sets": [
+{
+"track": "filed",
+"label": "Filed set"
+}
+],
+"set": "filed",
+"rule": {
+"source": "user_choice",
+"add_in": 2.0,
+"words": "Hole = pipe size + 2\", made up to the next size a hole is formed in, picked by Pat Smith on 2026-12-05. It is the app's suggestion, not the engineer's.",
+"suggested_add_in": 2.0,
+"needed": false,
+"by": "Pat Smith",
+"at": "2026-12-05T10:00:00"
+},
+"floors": [
+{
+"key": "1",
+"label": "1st floor",
+"number": "SL-01",
+"placed": 1,
+"not_placed": 34,
+"decide": 0,
+"questions": 3,
+"dimensions": true,
+"drawn": true
+},
+{
+"key": "2",
+"label": "2nd floor",
+"number": "SL-02",
+"placed": 31,
+"not_placed": 7,
+"decide": 4,
+"questions": 5,
+"dimensions": true,
+"drawn": true
+}
+]
+},
+"floors": {
+"1": {
+"key": "1",
+"label": "1st floor",
+"title": "1ST FLOOR SLEEVE PLAN",
+"number": "SL-01",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"decide": [],
+"not_placed": [
+{
+"count": 31,
+"names": [
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-12",
+"T-13",
+"T-14",
+"T-15",
+"T-16",
+"T-17",
+"T-18",
+"T-19",
+"T-2",
+"T-20",
+"T-21",
+"T-23",
+"T-24",
+"T-25",
+"T-26",
+"T-27",
+"T-28",
+"T-3",
+"T-30",
+"T-32",
+"T-33",
+"T-4",
+"T-5",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor and goes through the slab above, not this one"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-101",
+"reason": "no UP or DN could be read beside it on P-101"
+}
+],
+"questions": [
+{
+"id": "pass:57e92fa0ceb5",
+"n": 1,
+"text": "Does the gas T-22 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:3262e3e3e0b1",
+"n": 2,
+"text": "Does the vent T-29 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2dd5e2f3fb7d",
+"n": 3,
+"text": "Does the hot water T-31 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "sanitary",
+"code": "S",
+"riser": "S-90",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "8'-4\" right of 2",
+"y": "1'-8\" above B",
+"decide": []
+}
+],
+"comparison": null
+},
+"2": {
+"key": "2",
+"label": "2nd floor",
+"title": "2ND FLOOR SLEEVE PLAN",
+"number": "SL-02",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"decide": [
+{
+"no": 1,
+"text": "Sleeves 6 and 7 stand less than 1 in apart: too little slab between the holes.",
+"sleeves": [
+6,
+7
+],
+"certain": true
+},
+{
+"no": 2,
+"text": "Sleeves 13 and 14 stand less than 1 in apart: too little slab between the holes.",
+"sleeves": [
+13,
+14
+],
+"certain": true
+},
+{
+"no": 3,
+"text": "Sleeves 1 and 2 are within 3 ft of a concrete column C0 (nearest 2'-0 1/2\"): a hole there weakens the slab at the column.",
+"sleeves": [
+1,
+2
+],
+"certain": true
+},
+{
+"no": 4,
+"text": "Sleeves 3 to 8 are within 3 ft of a concrete column C2 (nearest 0'-4 1/4\"): a hole there weakens the slab at the column.",
+"sleeves": [
+3,
+4,
+5,
+6,
+7,
+8
+],
+"certain": true
+}
+],
+"not_placed": [
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "no UP or DN could be read beside it on P-102, nor on P-101 below"
+},
+{
+"count": 3,
+"names": [
+"sanitary",
+"vent"
+],
+"sheet": "P-102",
+"reason": "the plan draws a pipe end here without a tag, and does not say whether it goes up or down"
+},
+{
+"count": 1,
+"names": [
+"S-90"
+],
+"sheet": "P-102",
+"reason": "the two plans disagree: P-102 says UP and P-101, below, says DN"
+}
+],
+"questions": [
+{
+"id": "pass:b1fbaae51fa4",
+"n": 1,
+"text": "Does the gas T-22 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2614afbe8a0f",
+"n": 2,
+"text": "Does the vent T-29 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:4d75ba8f8241",
+"n": 3,
+"text": "Does the hot water T-31 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:e15abf89af00",
+"n": 4,
+"text": "Does the sanitary S-90 go through the 2nd floor slab?",
+"why": "the two plans disagree: P-102 says UP and P-101, below, says DN",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "ends:2",
+"n": null,
+"text": "The plan marks 3 pipe ends without a tag (toilet outlets, branches in walls). Which of them go through the 2nd floor slab?",
+"why": "the plan does not say whether they go up or down",
+"kind": "ends",
+"choices": [
+{
+"id": "625f5b9a3e5b",
+"n": 1,
+"service": "sanitary"
+},
+{
+"id": "bb47f55774fe",
+"n": 2,
+"service": "sanitary"
+},
+{
+"id": "5622f42ead3f",
+"n": 3,
+"service": "vent"
+}
+]
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "hot water",
+"code": "HW",
+"riser": "T-16",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "2'-6 3/4\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+3
+]
+},
+{
+"no": 2,
+"service": "gas",
+"code": "G",
+"riser": "T-17",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "3'-3 1/2\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+3
+]
+},
+{
+"no": 3,
+"service": "sanitary",
+"code": "S",
+"riser": "T-19",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "2'-0\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+4
+]
+},
+{
+"no": 4,
+"service": "hot water",
+"code": "HW",
+"riser": "T-26",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "1'-11 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+4
+]
+},
+{
+"no": 5,
+"service": "sanitary",
+"code": "S",
+"riser": "T-27",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "1'-3 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+4
+]
+},
+{
+"no": 6,
+"service": "hot water",
+"code": "HW",
+"riser": "T-20",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "0'-9 1/2\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+1,
+4
+]
+},
+{
+"no": 7,
+"service": "storm",
+"code": "ST",
+"riser": "T-21",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "0'-3 3/4\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+1,
+4
+]
+},
+{
+"no": 8,
+"service": "gas",
+"code": "G",
+"riser": "T-23",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "1'-8 1/4\" right of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+4
+]
+},
+{
+"no": 9,
+"service": "sanitary",
+"code": "S",
+"riser": "T-0",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "1'-7 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 10,
+"service": "storm",
+"code": "ST",
+"riser": "T-1",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "0'-9 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 11,
+"service": "storm",
+"code": "ST",
+"riser": "T-2",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "0'-1 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 12,
+"service": "vent",
+"code": "V",
+"riser": "T-3",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "0'-11\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": []
+},
+{
+"no": 13,
+"service": "hot water",
+"code": "HW",
+"riser": "T-4",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "2'-2 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [
+2
+]
+},
+{
+"no": 14,
+"service": "sanitary",
+"code": "S",
+"riser": "T-5",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "2'-8 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [
+2
+]
+},
+{
+"no": 15,
+"service": "gas",
+"code": "G",
+"riser": "T-12",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "4'-6 3/4\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 16,
+"service": "sanitary",
+"code": "S",
+"riser": "T-13",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "5'-10 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 17,
+"service": "vent",
+"code": "V",
+"riser": "T-14",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "6'-11 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 18,
+"service": "sanitary",
+"code": "S",
+"riser": "T-15",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "7'-7 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": []
+},
+{
+"no": 19,
+"service": "hot water",
+"code": "HW",
+"riser": "T-28",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "7'-0\" right of 1",
+"y": "3'-7 1/4\" above B",
+"decide": []
+},
+{
+"no": 20,
+"service": "hot water",
+"code": "HW",
+"riser": "T-30",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "7'-11\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": []
+},
+{
+"no": 21,
+"service": "storm",
+"code": "ST",
+"riser": "T-32",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "6'-9 1/2\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": []
+},
+{
+"no": 22,
+"service": "sanitary",
+"code": "S",
+"riser": "T-33",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "on 2",
+"y": "5'-8\" above B",
+"decide": []
+},
+{
+"no": 23,
+"service": "hot water",
+"code": "HW",
+"riser": "T-24",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "7'-4 1/4\" right of 1",
+"y": "1'-5\" above B",
+"decide": []
+},
+{
+"no": 24,
+"service": "storm",
+"code": "ST",
+"riser": "T-25",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "8'-0\" left of 2",
+"y": "1'-5\" above B",
+"decide": []
+},
+{
+"no": 25,
+"service": "sanitary",
+"code": "S",
+"riser": "T-18",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "7'-6\" left of 2",
+"y": "0'-1 1/4\" above B",
+"decide": []
+},
+{
+"no": 26,
+"service": "hot water",
+"code": "HW",
+"riser": "T-6",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "11'-8 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 27,
+"service": "vent",
+"code": "V",
+"riser": "T-7",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "12'-11 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 28,
+"service": "hot water",
+"code": "HW",
+"riser": "T-8",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "14'-0 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 29,
+"service": "vent",
+"code": "V",
+"riser": "T-9",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "15'-1 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 30,
+"service": "sanitary",
+"code": "S",
+"riser": "T-10",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "15'-8 3/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+},
+{
+"no": 31,
+"service": "sanitary",
+"code": "S",
+"riser": "T-11",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "16'-9 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": []
+}
+],
+"comparison": null
+}
+}
+},
+"picture": {
+"width": 1199,
+"height": 706,
+"pages": 1,
+"title": "2ND FLOOR SLEEVE PLAN",
+"draft": "DRAFT FOR ENGINEER REVIEW"
+}
+}

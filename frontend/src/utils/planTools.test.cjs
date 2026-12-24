@@ -513,8 +513,8 @@ ok(M.readingHero({ load: 'ok', reading: M.describePlanReading(null), mayRun: tru
 ok(M.modelCard({ load: 'ok', model: null }).tone === 'wait' && M.problemsCard({ load: 'ok', clash: null, set: null }).tone === 'wait'
   && !/Could not load/.test(M.modelCard({ load: 'ok', model: null }).badge), 'ux 1: an "ok" with no answer is "Checking...", never "Could not load"');
 const scrU = read('app/projects/[id]/plan-tools.jsx');
-ok(!/allowed \? [^:]+ : null\)/.test(scrU) && (scrU.match(/: NOT_YET\)/g) || []).length === 5 && /known: readingPart\.data != null/.test(scrU),
-  'ux 1: the five loaders say NOT_YET before the account is known, and the hero is told whether the reading state is known');
+ok(!/allowed \? [^:]+ : null\)/.test(scrU) && (scrU.match(/: NOT_YET\)/g) || []).length === 6 && /known: readingPart\.data != null/.test(scrU),
+  'ux 1: the six loaders say NOT_YET before the account is known, and the hero is told whether the reading state is known');
 ok(/setPart\(startPart\)/.test(scrU) && /setPart\(settlePart\(data\)\)/.test(scrU), 'ux 1: usePart uses the pure start/settle rules');
 
 // 2. ConfirmDialog: both buttons shrink to fit and stay 44 high.

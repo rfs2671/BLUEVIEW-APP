@@ -82,6 +82,8 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
         if not docs:
             continue
         out.append({"record_type": R_INPUT, "track": t["track"], "version": VERSION, "data": pack(held)})
+        if len(out[-1]["data"]) > MOST_BYTES:            # said as a failure, never as "nothing to draw"
+            raise ValueError("what the sleeve drawing is made from is too large to keep")
         want: Dict[str, Dict[str, dict]] = {"plumbing": {}, "framing": {}}
         for d in docs:
             for s in d["sheets_used"]:

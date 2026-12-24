@@ -1,4 +1,4 @@
-import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { View, Image, Modal, ScrollView, Pressable, StyleSheet, useWindowDimensions, ActivityIndicator } from 'react-native';
 import Text from './PlanText';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,14 +16,16 @@ import { zoomWidth, nextZoom, ZOOM_LEVELS } from '../utils/planQuestions';
 // box is the full width with the picture letterboxed to `maxHeight`, as before.
 const DOUBLE_TAP_MS = 320;
 
+// `bigUri`: a sharper picture for the big view, once it is there (`onOpen` is told when somebody opens it, so it is fetched only then).
 // `ref.open()` opens the big view, so a button can sit OUTSIDE the picture (a phone: beside the question, never over the drawing).
-const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title }, ref) {
+const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title, bigUri, onOpen, waiting }, ref) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
   const [zoom, setZoom] = useState(startZoom);
   const lastTap = useRef(0);
   useImperativeHandle(ref, () => ({ open: () => setOpen(true) }));
+  useEffect(() => { if (open && onOpen) onOpen(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const ratio = width && height ? width / height : 900 / 625;
   const ready = state === 'ok' && !!uri;
   const viewW = Math.max(280, win.width - 8);
@@ -53,7 +55,7 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
           : state === 'failed'
             ? <Text style={[styles.msg, { color: colors.text.secondary }]}>The picture did not load. Tap "Not sure", or try again later.</Text>
             : <View style={styles.wait}><ActivityIndicator color={colors.primary} />
-              <Text style={[styles.msg, { color: colors.text.secondary }]}>Getting the picture...</Text></View>}
+              <Text style={[styles.msg, { color: colors.text.secondary }]}>{waiting || 'Getting the picture...'}</Text></View>}
       </Pressable>
       {ready && !fit ? <PlanButton big title={bigName} onPress={() => setOpen(true)} style={styles.bigBtn} /> : null}
       <Modal visible={open} animationType="fade" onRequestClose={() => setOpen(false)}>
@@ -68,7 +70,7 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
           <ScrollView style={styles.flex} contentContainerStyle={{ width: w }} bounces={false} nestedScrollEnabled>
             <ScrollView horizontal bounces={false} contentContainerStyle={{ width: w }} nestedScrollEnabled>
               <Pressable onPress={flip} accessibilityLabel={label}>
-                <Image source={{ uri }} style={{ width: w, height: w / ratio, backgroundColor: '#ffffff' }} resizeMode="contain" />
+                <Image source={{ uri: bigUri || uri }} style={{ width: w, height: w / ratio, backgroundColor: '#ffffff' }} resizeMode="contain" />
               </Pressable>
             </ScrollView>
           </ScrollView>

@@ -2123,17 +2123,50 @@ export const planToolsAPI = {
     return response.data;
   },
   // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob, fileName }
-  workbook: async (projectId, name) => {
+  // `fileName`: the caller's own name for the file (the sleeve drawing's files carry DRAFT in theirs)
+  workbook: async (projectId, name, fileName) => {
     const response = await apiClient.get(`/api/projects/${projectId}/${name}`, {
       responseType: 'blob',
       timeout: 120000,
     });
     // The file name is made here, not read from the response: a browser hides
     // that response header from a cross-origin page unless the server exposes it.
+    if (fileName) return { blob: response.data, fileName };
     const isPdf = name === 'takeoff.pdf';
     const stem = name === 'plan-clash.xlsx' ? 'clash' : isPdf ? 'what_to_order' : name.replace(/\.xlsx$/, '');
     const day = new Date().toISOString().slice(0, 10);
     return { blob: response.data, fileName: `Levelog_${stem}_${day}.${isPdf ? 'pdf' : 'xlsx'}` };
+  },
+  // THE SLEEVE DRAWING (backend lib/plan_sleeve_store.py), always a draft for the engineer. `set`: which drawings, or null for the server's first.
+  // { status: ready | not_ready | failed, floors: [...], rule: {...}, sets: [...], set }
+  sleeves: async (projectId, set) => {
+    const url = `/api/projects/${projectId}/sleeve-drawings`;
+    try {
+      return (await apiClient.get(url, { params: set ? { set } : {}, timeout: 60000 })).data;
+    } catch (e) {                  // a new reading no longer has that set: the server's own first one
+      if (!set || !e.response || e.response.status !== 404) throw e;
+      return (await apiClient.get(url, { timeout: 60000 })).data;
+    }
+  },
+  sleeveFloor: async (projectId, floor, set) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}`, { params: set ? { set } : {}, timeout: 60000 });
+    return response.data;
+  },
+  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no'. { image: 'data:image/png;base64,...', width, height, pages, title }
+  sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false } = {}) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/picture`,
+      { params: { view, page, large, ...(set ? { set } : {}) }, timeout: 120000 });
+    return response.data;
+  },
+  // how many inches larger than the pipe the hole is, for the whole job; null = back to the drawings' own rule
+  sleeveRule: async (projectId, addIn) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/rule`, { add_in: addIn });
+    return response.data;
+  },
+  // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)
+  sleeveAnswer: async (projectId, floor, id, value, set) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value }, { params: set ? { set } : {} });
+    return response.data;
   },
   // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
   planSettings: async (projectId) => {

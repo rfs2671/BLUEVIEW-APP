@@ -267,6 +267,8 @@ const ROUTES = [
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
   '/projects/p1/plan-tools?pt=noslab_walls',
   '/projects/p1/plan-tools?pt=noslab_retry',
+  // THE SLEEVE DRAWING: the picture of a floor first, the hole size picked once, what an engineer must decide, the numbered pipe ends, the files.
+  '/projects/p1/plan-tools?pt=sleeves',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
@@ -511,6 +513,9 @@ const DOB_FRESHNESS = DOB_546.freshness;
 const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Complaints checked on DOB BIS'];
 
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
+// An INVENTED building through the real backend code (fixtures/make_sleeve_drawing.py): the floors before and after the hole size is picked.
+const SLEEVES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_drawing.json'), 'utf8'));
+const SLEEVE_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_plan.png')).toString('base64');
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
 // The newer shape of the model (windows, doors with an open leaf, openings, lighter walls, room names, a stair run): INVENTED, made by
 // fixtures/make_model_v3.py. The "latest drawings" set (the one the screen opens) is this; the "city-filed" set stays the OLD shape, so
@@ -811,6 +816,63 @@ async function modelLookChecks(page, errors, phone, theme) {
   if (/(^|\n)(Doors|Windows)(\n|$)|Lighter walls: read from/.test(old.body)) errors.push(`${tag}: the older-shaped model (no doors, no windows) is shown with doors, windows or lighter walls`);
 }
 
+// THE SLEEVE DRAWING: picture first, the hole size once, what the engineer decides, the numbered ends, the files, and never a word that says "build it".
+async function sleeveChecks(page, errors, theme, phone) {
+  const tag = 'the sleeve drawing';
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
+  const text = () => page.evaluate(() => document.body.innerText || '');
+  const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
+  const tap = (name) => page.getByRole('button', { name }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
+  await waits('Draft of 2 floors. Pick the hole size.');
+  await tap(/^Sleeve drawing\./);
+  await waits('How big should the holes be?');
+  await waits('Nothing in the way was found on this floor. The engineer still has to check the whole drawing.');
+  await page.waitForFunction(() => !!document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"] img'), null, { timeout: 20000 }).catch(() => null);
+  const before = await page.evaluate(() => {
+    const pic = document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"]');
+    const ask = [...document.querySelectorAll('*')].find((e) => e.children.length === 0 && e.textContent === 'How big should the holes be?');
+    return { pic: pic && pic.getBoundingClientRect(), img: !!(pic && pic.querySelector('img')), ask: ask && ask.getBoundingClientRect().top };
+  });
+  if (!before.pic || !before.img) errors.push(`${tag}: no picture of the floor`);
+  else if (before.pic.top > before.ask) errors.push(`${tag}: the picture comes after the question about the holes`);
+  await shot('ask');
+  await tap(/The hole is 2 inches bigger than the pipe/);
+  await waits('Hole size: the pipe size plus 2 inches');
+  if (JSON.stringify(seen.sleevePuts) !== '[["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
+  await waits('Draft of 2 floors for the engineer');
+  if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
+  await tap(/^2nd floor\./);
+  await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
+  await waits(SLEEVES.ready.floors['2'].decide[0].text);
+  await shot('ready');
+  await tap(/^Make it bigger$/);
+  await page.getByText('Close', { exact: true }).last().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: the big picture did not open`));
+  for (let i = 0; i < 40 && !seen.sleevePictures.some((q) => /large=true/.test(q)); i++) await page.waitForTimeout(200);
+  if (!seen.sleevePictures.some((q) => /large=true/.test(q))) errors.push(`${tag}: the sharp picture was not fetched for the big view`);
+  await page.getByText('Close', { exact: true }).last().click();
+  await page.waitForTimeout(500);
+  await page.getByText(/^You can help: /).first().click().catch(() => errors.push(`${tag}: no questions to open`));
+  await tap(/^Number 1, /);
+  await tap(/^Number 3, /);
+  await shot('questions');
+  await tap(/^Draw these 2$/);
+  await page.waitForTimeout(700);
+  const ends = SLEEVES.ready.floors['2'].questions.find((q) => q.kind === 'ends');
+  const sent = seen.sleevePuts[seen.sleevePuts.length - 1];
+  if (JSON.stringify(sent) !== JSON.stringify(['/2/answer', { id: ends.id, value: [ends.choices[0].id, ends.choices[2].id] }])) errors.push(`${tag}: the picked numbers sent ${JSON.stringify(sent)}`);
+  seen.sleeveNames = [];
+  page.on('download', (d) => seen.sleeveNames.push(d.suggestedFilename()));
+  for (const [b, f] of [[/^PDF drawing$/, '/2/sheet.pdf'], [/^Excel list$/, '/2/schedule.xlsx'], [/^CAD file \(DXF\)$/, '/2/drawing.dxf'], [/^All floors, PDF$/, '/all/sheets.pdf']]) {
+    await tap(b);
+    await page.waitForTimeout(400);
+    if (!seen.sleeveFiles.includes(f)) errors.push(`${tag}: ${b} did not fetch ${f}`);
+  }
+  if (!seen.sleeveNames.length || !seen.sleeveNames.every((x) => /^Levelog_sleeves_DRAFT_/.test(x))) errors.push(`${tag}: a file came without DRAFT in its name: ${seen.sleeveNames}`);
+  const t = await text();
+  const bad = t.match(/\bapproved\b|\bfinal\b|for construction|\bNaN\b|undefined|\[object/i);
+  if (bad) errors.push(`${tag}: the screen says "${bad[0]}"`);
+}
+
 const PENDING_DELETION = {
   count: 4,
   items: [
@@ -988,6 +1050,32 @@ function apiHandler(req, res) {
     body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
       : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
   }
+  // THE SLEEVE DRAWING (backend lib/plan_sleeve_store.py)
+  else if (/\/sleeve-drawings(\/|\?|$)/.test(url)) {
+    const u = new URL(url, 'http://x');
+    const rest = u.pathname.split('/sleeve-drawings')[1];
+    const has = seen.sleeveRule ? SLEEVES.ready : SLEEVES.no_rule;
+    if (req.method === 'PUT') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const said = JSON.parse(raw || '{}');
+        (seen.sleevePuts = seen.sleevePuts || []).push([rest, said]);
+        if (rest === '/rule') seen.sleeveRule = said.add_in;
+        res.writeHead(200, cors); res.end(JSON.stringify({ ok: true, changed_at: 'x' }));
+      });
+      return undefined;
+    }
+    if (/\/picture$/.test(rest)) {
+      (seen.sleevePictures = seen.sleevePictures || []).push(u.search);
+      body = { ...SLEEVES.picture, image: SLEEVE_PNG };
+    } else if (/\.(pdf|xlsx|dxf)$/.test(rest)) {
+      (seen.sleeveFiles = seen.sleeveFiles || []).push(rest);
+      res.writeHead(200, { ...cors, 'Content-Type': 'application/octet-stream' });
+      return res.end('stub');
+    } else if (rest) body = has.floors[decodeURIComponent(rest.slice(1))];
+    else body = current.pt === 'sleeves' ? has.list : { status: 'not_ready', floors: [], sets: [] };
+  }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
@@ -1091,6 +1179,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       current.me = me;
       seen.floorRefused = false;
       seen.listFails = false;
+      seen.sleeveRule = null; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
       seen.stored = false;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
@@ -1666,6 +1755,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (w.warnBottom == null || w.dlTop == null) errors.push('Quantities: could not find the partial-list warning and Download Excel');
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
         }
+        if (route === '/projects/p1/plan-tools?pt=sleeves') await sleeveChecks(page, errors, theme, PHONE);
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
         const denied = await page.evaluate((panels) => {

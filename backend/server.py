@@ -90600,8 +90600,11 @@ async def _sleeve_person(project_id: str, change, user) -> dict:
         raise HTTPException(status_code=422, detail=str(e))
     new["project_id"] = pid
     try:
-        done = await db[_slv.ANSWERS].update_one({"_id": f"sleeves:{pid}", "changed_at": (old or {}).get("changed_at")}, {"$set": new}, upsert=old is None)
-        lost = not (done.matched_count or done.upserted_id)
+        if old is None:
+            await db[_slv.ANSWERS].insert_one(dict(new, _id=f"sleeves:{pid}"))
+            lost = False
+        else:
+            lost = not (await db[_slv.ANSWERS].update_one({"_id": old["_id"], "changed_at": old.get("changed_at")}, {"$set": new})).matched_count
     except DuplicateKeyError:
         lost = True
     if lost:
