@@ -134,11 +134,16 @@ ok(M.defaultSet(['filed', 'post_co']) === 'post_co' && M.defaultSet(['filed']) =
   ok(off === 'Pipe V-4 is drawn about 2 ft away from where the other floors show it. See drawing P-904.00.', off);
   ok(M.disagreeLine({ note: 'something else' }) === '', 'a note it does not know makes no sentence');
   const groups = M.groupByFloor([real('a', 'b'), real('c', 'd', { id: 'z', level: 'FLOOR_2' }), real('e', 'f', { id: 'y' })]);
-  ok(M.pageGroups(groups, 1)[0].total === 2 && M.floorsLine(groups) === '1st floor: 2, 2nd floor: 1', M.floorsLine(groups));
+  ok(M.pageGroups(groups, 1)[0].flags === 2 && M.floorsLine(groups) === 'To check: 1st floor 2, 2nd floor 1.', M.floorsLine(groups));
+  const fine = { status: 'within_tolerance' };
+  const mixed = M.groupByFloor([real('a', 'b'), real('c', 'd', { id: 'z', ...fine }), real('e', 'f', { id: 'y', level: 'ROOF', ...fine })]);
+  ok(mixed.map(M.floorCount).join('|') === '1st floor: 1 to check, 1 probably fine|Roof: 1 probably fine' && M.floorsLine(mixed) === 'To check: 1st floor 1.', `the floors add up to the number on the card: ${mixed.map(M.floorCount).join('|')}`);
+  const order = M.groupByFloor([real('a', 'b', { level: 'MEZZANINE' }), real('c', 'd', { id: 'z', level: 'FLOOR_4' })], ['FLOOR_1', 'FLOOR_4', 'MEZZANINE', 'ROOF']);
+  ok(order.map((g) => g.label).join() === '4th floor,Mezzanine', 'in the order the building has them, when the building is there');
   const page = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
   ok(/`\/project\/\$\{projectId\}`/.test(page) && !/`\/projects\/\$\{projectId\}`/.test(page) && /backOr\(router, /.test(page), 'Back goes to the job, on a screen that is there');
   ok(/title="See the 3D building"/.test(page) && page.indexOf('title="See the 3D building"') < page.indexOf('<PlanQuestionsBanner'), 'the building can be opened from the top of the page');
-  ok(/title="See this floor in 3D"/.test(page) && /\$\{g\.label\}: \$\{g\.total\}/.test(page), 'a problem opens its floor in 3D, and each floor says how many it has');
+  ok(/title="See this floor in 3D"/.test(page) && /\{floorCount\(g\)\}/.test(page), 'a problem opens its floor in 3D, and each floor says how many it has');
 }
 const itm = M.normalizeClash({ status: 'ready', items: [
   { id: 'a', level: 'FLOOR_2', track: 'filed', a: 'Duct D-1', b: 'Beam B-4', where: 'Gridline C/4, sheet M-102.00', status: 'flag',

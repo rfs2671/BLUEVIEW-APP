@@ -589,16 +589,23 @@ export function itemDetails(item) {
   return rows;
 }
 
-/** "1st floor: 6, 2nd floor: 8": how many each floor has. */
+/** "To check: 1st floor 6, 2nd floor 8.": they add up to the number on the card. */
 export function floorsLine(groups) {
-  return (groups || []).map((g) => `${g.label}: ${g.total}`).join(', ');
+  const some = (groups || []).filter((g) => g.flags);
+  return some.length ? `To check: ${some.map((g) => `${g.label.replace(/^[A-Z]/, (c) => c.toLowerCase())} ${g.flags}`).join(', ')}.` : '';
+}
+
+/** "1st floor: 4 to check, 3 probably fine". */
+export function floorCount(g) {
+  return `${g.label}: ${[g.flags ? `${g.flags} to check` : '', g.fine ? `${g.fine} probably fine` : ''].filter(Boolean).join(', ')}`;
 }
 
 /**
  * Items grouped by floor, lowest floor first; inside a floor the ones to check
- * come first. [{ level, label, items }]
+ * come first. [{ level, label, flags, fine, items }]. `building`: the floors of the 3D building from the bottom up, when it is there: it
+ * knows where a mezzanine really is.
  */
-export function groupByFloor(items) {
+export function groupByFloor(items, building = []) {
   const by = new Map();
   for (const it of items || []) {
     const key = it.level == null ? '' : it.level;
@@ -606,12 +613,13 @@ export function groupByFloor(items) {
     by.get(key).push(it);
   }
   const keyed = [...by.keys()].filter((k) => k !== '');
-  const order = sortLevels(keyed);
+  const order = keyed.every((k) => building.includes(k)) ? [...keyed].sort((a, b) => building.indexOf(a) - building.indexOf(b)) : sortLevels(keyed);
   if (by.has('')) order.push('');
   return order.map((k) => ({
     level: k === '' ? null : k,
     label: k === '' ? 'Floor not stated' : levelLabel(k),
-    total: by.get(k).length,
+    flags: countClash(by.get(k)).flags,
+    fine: countClash(by.get(k)).withinTolerance,
     items: [...by.get(k)].sort((x, y) => (x.status === CLASH_STATUS.flag ? 0 : 1) - (y.status === CLASH_STATUS.flag ? 0 : 1)),
   }));
 }
