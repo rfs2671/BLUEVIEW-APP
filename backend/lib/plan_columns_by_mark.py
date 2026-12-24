@@ -757,6 +757,13 @@ def _segment_box(segs_h, segs_v, x, y, ppi, word=None) -> Optional[dict]:
                 end = hi
         return total / max(b - a, 1e-6), n
 
+    def middle(segs, pos, a, b) -> Optional[float]:
+        """How long the one gap of a side is, when it lies right in the middle of it."""
+        iv = sorted((max(s[1], a), min(s[2], b)) for s in segs if abs(s[0] - pos) < 0.4 and s[2] > a and s[1] < b)
+        ends = [max(q[1] for q in iv[:k]) for k in range(1, len(iv))]
+        gaps = [(e, q[0]) for e, q in zip(ends, iv[1:]) if q[0] > e + 0.5]
+        return gaps[0][1] - gaps[0][0] if len(gaps) == 1 and abs((gaps[0][0] - a) - (b - gaps[0][1])) <= 1.2 else None
+
     best = None
     for t in tops:
         for bo in bots:
@@ -776,8 +783,12 @@ def _segment_box(segs_h, segs_v, x, y, ppi, word=None) -> Optional[dict]:
                         continue                               # four lines that cross: no outline, and no size to say
                     state = ""
                     if low < 0.95:
-                        # drawn broken: gaps in two sides or more. One opening is a joint, at a wall or a bar over it
-                        if sum(n >= 2 and c < 0.95 for c, n in cov) >= 2:
+                        # drawn broken: gaps in most sides, or several in each of two, or in each of two one of the same length and right
+                        # in the middle, as a long dash falls. One opening in a side, or two where a line passes through, is a joint
+                        broken = [k for k, (c, n) in enumerate(cov) if n >= 2 and c < 0.95]
+                        even = [middle(near_h, p, le, ri) if k < 2 else middle(near_v, p, t, bo) for k, p in enumerate((t, bo, le, ri)) if k in broken]
+                        if len(broken) >= 3 or sum(cov[k][1] >= 3 for k in broken) >= 2 or \
+                                len(broken) == 2 and None not in even and abs(even[0] - even[1]) <= 0.6:
                             state = "dashed"
                         elif any(n >= 2 for _c, n in cov) or low >= 0.75:
                             state = "gap" if low < 0.75 else ""

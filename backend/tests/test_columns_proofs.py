@@ -464,6 +464,10 @@ def test_a_single_gap_in_a_side_is_a_joint_and_not_a_broken_line():
         v = [(10.0, 10.0, 50.0), (40.0, 10.0, 50.0)]
         return CM._segment_box(h, v, 25.0, 30.0, 1.5)
     assert box([(10.0, 22.0), (25.0, 40.0)])["dashed"] is False
+    # one gap in each of two sides: a line passes through, or, right in the middle of both, a long dash falls so
+    for a, b, broken in ((36.0, 41.0, False), (27.5, 32.5, True)):
+        got = CM._segment_box([(10.0, 10.0, 40.0), (50.0, 10.0, 40.0)], [(x, *p) for x in (10.0, 40.0) for p in ((10.0, a), (b, 50.0))], 25.0, 30.0, 1.5)
+        assert got["dashed"] is broken
     dash = [(10.0 + 6 * k, 14.0 + 6 * k) for k in range(5)]
     h = [(y, a, b) for y in (10.0, 50.0) for a, b in dash]
     v = [(x, a, a + 4.0) for x in (10.0, 40.0) for a in (10.0, 16.0, 22.0, 28.0, 34.0, 40.0, 46.0)]
