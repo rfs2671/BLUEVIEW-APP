@@ -2560,10 +2560,16 @@ export const whatsappAPI = {
     return response.data;
   },
 
-  verifyLink: async (code, projectId) => {
+  // Two steps: without `confirmGroupId` the server answers
+  // {status: 'confirm', group_name, project_name} and links nothing; with the
+  // group it named, it links.
+  verifyLink: async (code, projectId, confirmGroupId) => {
     const response = await apiClient.post('/api/whatsapp/group-link/verify', {
       code,
       project_id: projectId,
+      ...(confirmGroupId
+        ? { confirm_group_id: confirmGroupId }
+        : { confirm_by_name: true }),
     });
     return response.data;
   },
