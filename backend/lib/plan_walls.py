@@ -314,18 +314,28 @@ def _spans_by_coord(L: Sequence[Tuple[float, float, float]], join: float) -> Dic
     return out
 
 
+#: a strip in front of a wall is a space (furring, a chase) from this deep; a thinner one is the wall's own boards and channels
+STRIP_IN = 3.0
+
+
 def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
           max_t_in: float, keep: Sequence[Tuple[float, float, float]] = (), fits: Sequence[float] = (),
           cross: Sequence[Tuple[float, float, float]] = (), fill: Sequence[Tuple[float, float]] = (),
           soft: Iterable[float] = (), aside: Optional[List[Dict[str, Any]]] = None,
-          ends_in: Sequence[Tuple[float, float]] = (), dashed: Iterable[Tuple[float, float, float]] = ()) -> List[Tuple[float, float, float, float]]:
+          ends_in: Sequence[Tuple[float, float]] = (), dashed: Iterable[Tuple[float, float, float]] = (),
+          columns: Sequence[Tuple[float, float, float, float]] = ()) -> List[Tuple[float, float, float, float]]:
     """[(s, e, a, b)] wall pieces along one axis (see the module note and PAIR_RUNS).
     `keep`: face stubs shorter than MIN_FACE_IN that are nevertheless faces
     (jamb_stubs). `fits`: the legend's wall thicknesses (inches). `cross`: the lines across this axis (a box's returns).
     `fill`: (along, across) of the hatch strokes. `soft`: the coordinates of a structural outline's lines, never the
     outer face where a wall line lies beyond. `ends_in`: (along, across) where wall-type tags' leaders end.
     `aside` (a list, filled): what is drawn against a wall and is not read as one: {"s", "e", "a", "b", "kind"} with kind
-    "box" (closed by a return at both ends) or "line" (a line beside it at no wall's thickness).
+    "box" (closed by a return at both ends), "line" (a line beside it at no wall's thickness), "furring" (IN FRONT OF A
+    WALL, 2026-12-24: the wall's own face runs on past the strip, where the line before it stops, so the wall is as thick
+    there as it is past it, whatever wall type the two together are as thick as) or "wrap" (a column's: see `columns`).
+    `columns`: (along from, across from, along to, across to) of the drawn columns. A strip in front of a wall that one column
+    fills together with that wall is the wrap of that column: one wall of the full depth when a legend's wall is that thick,
+    else named; never a second wall.
     THE OUTERMOST FACE: lines between a wall's two faces are its layers (layered set B draws a 10" exterior wall as 2"
     of skins, a stud line and the inner face). A WALL BUILT AGAINST ANOTHER: the line beyond a pair, a wall's thickness
     off, is a second wall's far face when it carries its own fill, or a tag's leader ends in it, or both are as thick as
@@ -384,6 +394,24 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
         return bool(ends[0] and ends[1]) and b - a <= BOX_ASPECT * (e - s) and any(
             lo >= s - 1.0 and hi <= e + 1.0 for es in ends for lo, hi in es)
 
+    def runs_on(c, m, a, b, t) -> bool:
+        """The line at `c` runs on past the stretch a..b, at one end, by more than `t`."""
+        x, y = span(c, m)
+        return max(a - x, y - b) > t
+
+    def in_front(cl, i, k, j, a, b, m) -> bool:
+        """The line k between i and j is the face of a wall as thick as one of the legend, with an empty strip on its other
+        side: it runs on past the stretch of the pair by more than the pair is thick. Never where a tag's leader ends in the
+        pair, over the length the line k runs in it: the tag says what stands there."""
+        t = cl[j][-1] - cl[i][0]
+        x, y = span(cl[k][0], m)
+        if any(max(a, x) <= p <= min(b, y) and cl[i][0] < q < cl[j][-1] for p, q in ends_in):
+            return False
+        for z, strip in (((cl[k][0], cl[j][-1]), (cl[i][-1], cl[k][0])), ((cl[i][0], cl[k][-1]), (cl[k][-1], cl[j][0]))):
+            if min(b, y) - max(a, x) >= strip[1] - strip[0] >= STRIP_IN * ppi and fit(z[1] - z[0]) and not filled(strip[0], strip[1], a, b) and any(runs_on(c, m, a, b, t) for c in cl[k]):
+                return True
+        return False
+
     def choose(cl, u, v) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int, int]]]:
         """(the walls, the second walls or lines drawn against one of them: (from, to, the shared cluster))"""
         n, m = len(cl), (u + v) / 2
@@ -410,7 +438,7 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
             # a line between the two that runs on well past them is a wall's own face, not a layer of this pair: what
             # stands beyond it is added to that wall (a jamb, a box), and the thickness of both is no wall type's
             on = [k for k in range(i + 1, j) if max((y - x_ for z in ((i, k), (k, j)) if z in ok for x_, y in (ok[z],)),
-                                                    default=0.0) >= 2.0 * (b - a)]
+                                                    default=0.0) >= 2.0 * (b - a) or in_front(cl, i, k, j, a, b, m)]
             if on and f:
                 f = None
             x = (0.5 if f is False else 1.0) + (PAIR_FITS if f else 0.0) + PAIR_RUNS * (b - a) / top \
@@ -487,12 +515,32 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
         closed = all(any(abs(c - x) <= 1.0 and lo <= s + 1.0 and hi >= e - 1.0 for c, lo, hi in cross) for x in (a, b))
         box = closed and b - a <= BOX_ASPECT * t
         tagged = any(a <= x <= b and s + 0.5 < y < e - 0.5 for x, y in ends_in)
+        # the face the strip shares with its wall, and whether that wall runs on where the strip stops
+        own = [c for u, v, cl, prim, _sec in cells if u >= a - EPS_PT and v <= b + EPS_PT for pi, pj in prim
+               for k_, x in ((pi, e), (pj, s)) if abs(cl[k_][0] - x) <= gap or abs(cl[k_][-1] - x) <= gap for c in cl[k_]]
+        mid = (a + b) / 2
+        out_ = [span(z, mid) for z in (s, e) if z not in own]
+        far = [z for u, v, cl, prim, _sec in cells if u >= a - EPS_PT and v <= b + EPS_PT for pi, pj in prim
+               if set(cl[pi] + cl[pj]) & set(own) for z in (cl[pi][0], cl[pj][-1])] + [s, e]
+        said = any(a <= x <= b and min(far) < y < max(far) for x, y in ends_in)
+        ahead = not said and b - a >= t >= STRIP_IN * ppi and not filled(s, e, a, b) and len(out_) == 1 and any(
+            x < a - t and out_[0][0] >= a - 1.0 or y > b + t and out_[0][1] <= b + 1.0 for x, y in (span(c, mid) for c in set(own)))
         beside = [cl[pj][0] - cl[pi][0] for u, v, cl, prim, _sec in cells if u >= a - EPS_PT and v <= b + EPS_PT
                   for pi, pj in prim if abs(cl[pj][0] - s) <= gap or abs(cl[pi][-1] - e) <= gap]
         both = [max(cl[pj][-1], e) - min(cl[pi][0], s) for u, v, cl, prim, _sec in cells if u >= a - EPS_PT and v <= b + EPS_PT
                 for pi, pj in prim if abs(cl[pj][0] - s) <= gap or abs(cl[pi][-1] - e) <= gap]
-        if filled(s, e, a, b) or (fit(t) and tagged):
+        wrap = any(min(z[2], b) - max(z[0], a) > 0.5 * min(b - a, z[2] - z[0]) and min(z[3], e) - max(z[1], s) > 0.5 * t
+                   and (z[3] > e + 2.0 or z[1] < s - 2.0) for z in columns)
+        if wrap and both:
+            if all(fit(z) for z in both):
+                layer2.append((s, e, a, b))
+            elif aside is not None:
+                aside.append({"s": s, "e": e, "a": a, "b": b, "kind": "wrap"})
+        elif filled(s, e, a, b) or (fit(t) and tagged):
             walls2.append((s, e, a, b))
+        elif ahead and both and all(fit(z) for z in both) and beside and all(fit(z) for z in beside):
+            if aside is not None:
+                aside.append({"s": s, "e": e, "a": a, "b": b, "kind": "furring"})
         elif not box and both and all(fit(z) for z in both):
             layer2.append((s, e, a, b))                # the two together are ONE wall of the legend, a layer line in it
         elif fit(t) and not box and beside and all(fit(z) for z in beside):
@@ -3662,18 +3710,21 @@ def _not_measured(walls: Sequence[Dict[str, Any]], short: Sequence[Piece], aside
         "them: a pier of it or a column, not in any figure", list(set_aside))
     say("short pieces", "shorter than the wall is thick, not in line with a wall they touch: not in any figure", left)
     say("stair lines", "short pairs of lines inside a stair (its treads): not walls", stair)
-    box, line = [], []
+    box, line, front, wrap = [], [], [], []
     for ax in ("h", "v"):
         for g in aside[ax]:
             r = (g["a"], g["s"], g["b"], g["e"]) if ax == "h" else (g["s"], g["a"], g["e"], g["b"])
             if share(r) > 0.3 or any(_inside(r, b, 1.0) for b in boxes) or g["b"] - g["a"] < UNREAD_MIN_IN * ppi:
                 continue
-            (box if g["kind"] == "box" else line).append(((g["b"] - g["a"]) / ppi / 12, r))
+            {"box": box, "furring": front, "wrap": wrap}.get(g["kind"], line).append(((g["b"] - g["a"]) / ppi / 12, r))
     say("boxes against a wall", "a box closed at both ends drawn against a wall (a shelf, a ledge, a tub's end): not "
         "counted as a wall", box)
     say("lines beside a wall", "a line drawn beside a counted wall, not as far off as any wall of the legend is thick: "
         "not counted as a second wall", line)
-    covers = solid + list(boxes) + [r for _f, r in left + stair + box + line] + [tuple(b) for b in openings]
+    say("furring in front of a wall", "a line drawn in front of a counted wall whose own face runs on behind it: furring or a "
+        "lining, not counted as part of the wall's thickness or as a second wall", front)
+    say("a column's wrap", "the boards around a column that stands in a counted wall: not counted as a second wall", wrap)
+    covers = solid + list(boxes) + [r for _f, r in left + stair + box + line + front + wrap] + [tuple(b) for b in openings]
     lines_ = unread_lines(ink, covers, ppi)
     say("dashed lines", "a dashed line on the wall layer, a legend wall's thickness from no wall: not a wall",
         [((b - a) / ppi / 12, (a, c, b, c) if ax == "h" else (c, a, c, b)) for ax, c, a, b in lines_
@@ -4026,7 +4077,8 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         turn = lambda ax, q: q if ax == "h" else [(y, x) for x, y in q]           # noqa: E731 - (along, across)
         pieces = [Piece(ax, s, e, a, b, vp=k) for ax in ("h", "v")
                   for s, e, a, b in bands(faces_[ax], ppi, max_t_in, stubs[ax], fits, ink["v" if ax == "h" else "h"],
-                                          turn(ax, marks_at), soft_at[ax], aside[ax], turn(ax, tips), dashed[ax])]
+                                          turn(ax, marks_at), soft_at[ax], aside[ax], turn(ax, tips), dashed[ax],
+                                          [z if ax == "h" else (z[1], z[0], z[3], z[2]) for z in list(solids) + col_boxes])]
         # ... and a piece inside a perpendicular wall's band is a stroke across that wall
         across = inside_perpendicular(pieces)
         fill_lf = sum(p.length for p, x in zip(pieces, across) if x) / ppi / 12
