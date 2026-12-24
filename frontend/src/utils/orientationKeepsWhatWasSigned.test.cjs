@@ -375,6 +375,41 @@ const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map
   await P.trade('Ana', 'Steel');
   ok(P.held('Ana') === 'ink-1' && /already signed/.test(P.last()), `a trade does not undo a signature: ${P.held('Ana')} ${P.last()}`);
 
+  // ── filed in error, deleted at the office, and registered again that day ──
+  // `before`: signed on the version before this one, whose draft names no record.
+  for (const before of [false, true]) {
+    for (const net of ['on', 'off']) {
+      const at = `registered again, ${before ? 'old draft, ' : ''}signal ${net}`;
+      [O, P] = await start([man('a', 'Ana')]);
+      await P.sign('Ana', 1);
+      const k = [...P.disk.keys()].find((x) => x.startsWith('logbook_draft:'));
+      if (before) P.disk.set(k, JSON.stringify({ ...JSON.parse(P.disk.get(k)), backend_id: null }));
+      O.rows = [man('b', 'Ana', { data: { worker_id: 'w-a', worker_trade: '' } })];
+      await P.open();
+      ok(P.row('Ana').status === 'draft', `${at}: a new, open record`);
+      P.net = before ? 'on' : net;
+      await P.trade('Ana', 'Steel');
+      ok(/^success/.test(P.last()) && P.row('Ana').data.worker_trade === 'Steel', `${at}: he can be given a trade: ${P.last()}`);
+      await P.sign('Ana', 2);
+      ok(/^success/.test(P.last()) && P.row('Ana').status === 'submitted', `${at}: and signed: ${P.last()}`);
+      P.net = 'on';
+      await P.sync.syncPendingDrafts();
+      await P.open();
+      ok(inkOf(O, 'Ana') === 'ink-2' && O.rows.length === 1 && O.rows[0].data.worker_trade === 'Steel', `${at}: his new record is filed: ${inkOf(O, 'Ana')}`);
+      ok(P.pending().length === 0 && P.note('Ana') === '' && /ink-1/.test(P.held('Ana')), `${at}: nothing waits, and the first signature is still kept: ${P.held('Ana')}`);
+    }
+  }
+  // Signed here with no signal, deleted at the office meanwhile, registered
+  // again: that signature still waits, and a trade does not undo it.
+  [O, P] = await start([man('a', 'Ana')]);
+  P.net = 'off'; await P.sign('Ana', 1);
+  O.rows = [man('b', 'Ana', { data: { worker_id: 'w-a', worker_trade: '' } })];
+  const again = copy(O.rows);
+  P.state.rows = again; await P.trade('Ana', 'Steel');
+  ok(P.held('Ana') === 'ink-1' && P.pending().length === 1 && /already signed/.test(P.last()), `a waiting signature stays: ${P.held('Ana')} ${P.last()}`);
+  P.net = 'on'; await P.sync.syncPendingDrafts();
+  ok(inkOf(O, 'Ana') === 'ink-1', 'and is filed');
+
   // ── he signs what he sees ────────────────────────────────────────────────
   [O, P] = await start([man('a', 'Ana')]);
   O.rows[0].data.worker_trade = 'Steel'; // on another phone, after he opened the list

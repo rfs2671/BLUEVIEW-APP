@@ -37,7 +37,7 @@ import { readsLogbooksOnly } from '../../src/utils/pmLogbooks';
 import { collapseChains } from '../../src/utils/amendmentChain';
 import { logbooksAPI } from '../../src/utils/api';
 import { finalizeErrorCode, recordFinalizeError, readFinalizeError, clearFinalizeError, sameDraft, takeOffQueue, sendLater } from '../../src/utils/draftSync';
-import { draftKey, readDraft, writeDraft, setDraftBackendId, markPending, clearPending, getPendingKeys, discardFinalizedDraft, discardUnsignedDraft, changeStoredList, nextStamp } from '../../src/utils/logbookDrafts';
+import { draftKey, readDraft, writeDraft, setDraftBackendId, markPending, clearPending, getPendingKeys, discardFinalizedDraft, discardUnsignedDraft, setAsideOtherRecord, changeStoredList, nextStamp } from '../../src/utils/logbookDrafts';
 import { freezeIfImmediate } from '../../src/utils/logbookTiming';
 import { settleFetch, isOfflineError, isNotNow, isRefusal } from '../../src/utils/offlineState';
 import { useCpProfile } from '../../src/hooks/useCpProfile';
@@ -46,7 +46,7 @@ import { colors, spacing, borderRadius, typography } from '../../src/styles/them
 import { useTheme } from '../../src/context/ThemeContext';
 import { semantic, withAlpha } from '../../src/styles/semanticColors';
 import { easternToday } from '../../src/utils/dates';
-import { isAffirmedSignature, affirmationHintKey } from '../../src/utils/signatureAffirmed';
+import { isAffirmedSignature, affirmationHintKey, sameMark } from '../../src/utils/signatureAffirmed';
 import { useT } from '../../src/i18n';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
 
@@ -224,18 +224,6 @@ const whenSent = (e) => {
   return !e || isOfflineError(e)
     ? 'It will be sent when you have a signal.'
     : 'The office could not take it just now. It will be sent again in a minute or two.';
-};
-
-/**
- * One signature, however it is stored: when it was made, and by whom. The
- * office adds its own time to it, and a list leaves the drawing out.
- */
-const sameMark = (a, b) => {
-  const act = (s) => {
-    const at = s?.affirmedAt || s?.timestamp;
-    return JSON.stringify(at ? [at, s.signerName || null] : s?.data ?? s ?? null);
-  };
-  return !!a && !!b && act(a) === act(b);
 };
 
 /** The draft holds a signature he was told is kept. No trade and no refusal may undo it. */
@@ -626,15 +614,18 @@ export default function SubcontractorOrientation() {
     const who = nextData.worker_name || 'Worker';
     const key = draftKeyOf(projectId, orientation);
     try {
+      await setAsideOtherRecord(key, id);
       const before = await readDraft(key);
-      if (isSignedDraft(before)) {
+      const wasQueued = (await getPendingKeys()).includes(key);
+      // Locked and not waiting: that signature is done with. It is not on this
+      // card, which is open, or the office says so.
+      if (isSignedDraft(before) && (wasQueued || !before.finalized)) {
         // The card is older than the draft. Read the list again, which shows it.
         toast.error('Trade not saved', `${who} is already signed.`);
         setAssigningTrade(null);
         await fetchData({ quiet: true });
         return;
       }
-      const wasQueued = (await getPendingKeys()).includes(key);
       const saved = await writeDraft(key, { data: nextData, status: 'draft' });
       if (saved && needsItsId(orientation)) await setDraftBackendId(key, id);
       if (saved) {
@@ -738,6 +729,7 @@ export default function SubcontractorOrientation() {
       //    and this call used to discard that, so step 4 froze the record and
       //    step 5 said "Signed & locked on this device" whether or not the
       //    device held anything.
+      await setAsideOtherRecord(key, id);
       const before = await readDraft(key);
       const wasQueued = (await getPendingKeys()).includes(key);
       let localSaved = false;
@@ -858,7 +850,8 @@ export default function SubcontractorOrientation() {
       }
 
       if (landed) {
-        await takeOffQueue(key, sent);
+        await setDraftBackendId(key, id);
+        await takeOffQueue(key, sent, id);
         // The push landed: take down any banner from an earlier offline sign.
         await clearFinalizeError(key);
         if (id) await clearFinalizeError(id);

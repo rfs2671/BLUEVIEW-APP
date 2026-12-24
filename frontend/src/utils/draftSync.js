@@ -5,7 +5,7 @@ import {
   getPendingKeys, readDraft, setDraftBackendId, markPending, clearPending, writeDraft,
   uploadPendingActivityPhotos,
 } from './logbookDrafts';
-import { isAffirmedSignature } from './signatureAffirmed';
+import { isAffirmedSignature, sameMark } from './signatureAffirmed';
 // The timing CLASS, asked of the same mirror LogbookLockBar and the editors
 // ask. It is what tells a freeze this drain skipped from a freeze that will
 // never happen: sweep_stale_end_of_day_logs excludes VISIT_LOG_TYPES, so a
@@ -233,13 +233,26 @@ export function sameDraft(a, b) {
  * would leave that signature on this phone for good, on a card that says it
  * will be sent. OFF FIRST, THEN LOOK: a change made after the look puts the
  * key back itself.
+ *
+ * A FILED LOG IS NOT SENT AGAIN FOR WHAT ITS SCREEN WROTE SINCE. The daily log
+ * stays open after it is signed, and one more man at the gate is enough to
+ * change it. The office can only refuse that, and he read "not locked on the
+ * server" on a log that was filed. `id`: the record this save went to.
  */
-export async function takeOffQueue(key, sent) {
+export const takeOffQueue = (key, sent, id) => inTurn(key, async () => {
   await clearPending(key);
-  if (sameDraft(await readDraft(key), sent)) return true;
+  const now = await readDraft(key);
+  if (sameDraft(now, sent) || (filesIt(sent) && !stillOwed(now, sent, id))) return true;
   await markPending(key);
   return false;
-}
+});
+
+const filesIt = (d) => d?.status === 'submitted' && isAffirmedSignature(d.cp_signature);
+/** After `sent` filed the log: a correction of it, a new signature, or the freeze. */
+const stillOwed = (now, sent, id) => !!now && (
+  (!!now.backend_id && !!id && String(now.backend_id) !== String(id))
+  || (isAffirmedSignature(now.cp_signature) && !sameMark(now.cp_signature, sent.cp_signature))
+  || (!!now.finalized && sameDraft({ ...now, finalized: sent.finalized }, sent)));
 
 async function pushOne(key) {
   const parsed = parseDraftKey(key);
@@ -467,7 +480,7 @@ async function pushOne(key) {
   // the Finalize button LogbookLockBar already renders — which is reachable,
   // because the id exists by then.
   // Signed or changed while it was on its way: see takeOffQueue.
-  const finished = async () => photosStillPending || takeOffQueue(key, onDisk);
+  const finished = async (id) => photosStillPending || takeOffQueue(key, onDisk, id);
   const CHANGED = { key, ok: false, reason: 'changed-while-sending' };
 
   const FREEZE_NOT_OWED = 'no-freeze-owed';
@@ -547,7 +560,7 @@ async function pushOne(key) {
       }
       const held = await handleSkippedFreeze(frozen, draft.backend_id, 'update');
       if (held) return held;
-      if (!(await finished())) return CHANGED;
+      if (!(await finished(draft.backend_id))) return CHANGED;
       await clearUnsyncedBanner(key, draft.backend_id);
       return { key, ok: true, mode: 'update', photosPending: photosStillPending };
     }
@@ -595,7 +608,7 @@ async function pushOne(key) {
     }
     const held = await handleSkippedFreeze(frozen, newId, 'create');
     if (held) return held;
-    if (!(await finished())) return CHANGED;
+    if (!(await finished(newId))) return CHANGED;
     await clearUnsyncedBanner(key, newId);
     return { key, ok: true, mode: 'create', photosPending: photosStillPending };
   } catch (e) {

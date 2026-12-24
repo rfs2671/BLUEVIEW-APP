@@ -303,6 +303,22 @@ export const discardUnsignedDraft = (key) => inTurn(key, async () => {
   return null;
 });
 
+/**
+ * One man can have two records in one day: the first was filed, the office
+ * deleted it, and he registered again. Both use this key. The signed draft of
+ * the first is kept under its own record's id, out of the way of `id`. Not
+ * while it waits to be sent.
+ */
+export const setAsideOtherRecord = (key, id) => inTurn(key, async () => {
+  try {
+    const draft = await readDraft(key);
+    if (!id || !draft?.cp_signature || !draft.backend_id || draft.backend_id === id) return;
+    if ((JSON.parse(await AsyncStorage.getItem(PENDING_KEY)) || []).includes(key)) return;
+    await AsyncStorage.setItem(`${key}:${draft.backend_id}`, await AsyncStorage.getItem(key));
+    await AsyncStorage.removeItem(key);
+  } catch (_e) { /* it stays where it is */ }
+});
+
 // ── pending-push index (Phase B drains this; Phase A only records) ──────────
 
 export async function markPending(key) {

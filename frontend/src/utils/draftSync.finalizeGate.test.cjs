@@ -486,7 +486,7 @@ const gateRejection = (code) => ({
   // check. The claim is that the refusal guard returns BEFORE the pending key
   // is cleared; the bounded gap keeps the update path distinguishable from the
   // create path's identical clearPending without pinning what sits in between.
-  const clearAt = pushOneSrc.search(/if \(!\(await finished\(\)\)\) return CHANGED;[\s\S]{0,200}?return \{ key, ok: true, mode: 'update'/);
+  const clearAt = pushOneSrc.search(/if \(!\(await finished\([\w.]*\)\)\) return CHANGED;[\s\S]{0,200}?return \{ key, ok: true, mode: 'update'/);
   ok(guardAt > 0, 'draftSync: located the finalize-refusal guard');
   ok(clearAt > 0, 'draftSync: located clearPending on the update path');
   ok(clearAt > guardAt,
