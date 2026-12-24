@@ -1664,7 +1664,9 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
                       and (r.get("track"), _a_page_id(r)) in conc_keys]
         plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
         res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
-    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=facts, skips=skips)
+    marks_left = [dict(o, track=sr.get("track"), floor=str(sr.get("floor")), a_pid=str((sr.get("a_sheet") or {}).get("page_id")))
+                  for sr in sleeve_sheets if sr.get("status") == "read" for o in sr.get("left_out") or [] if o.get("at_arch")]
+    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=dict(facts or {}, holes_left_out=marks_left), skips=skips)
     #: the rows whose sheets are shown to be one floor (never stored): what more_checks reads
     res["gated"] = {k: _both(res["gated"][k], cx["gate"][k]) for k in ("structure", "plumbing", "sleeves")}
     nc = list(res["not_checked"]) + list(cx["not_checked"])
@@ -1674,6 +1676,9 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
                 "sleeve sheet", (sr.get("sheet") or {}).get("sheet_title") or (sr.get("sheet") or {}).get("sheet_number")
                 or "a sleeve sheet", sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
                 _sheet(sr.get("a_sheet")), "the sleeve sheet is not read: " + str(sr.get("reason")), material="concrete"))
+        elif sr.get("left_out"):
+            nc.append(_not_checked("sleeve symbols", X.left_out_label(sr, floors_words), sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
+                                   _sheet(sr.get("a_sheet")), X.left_out_why(sr["left_out"]), material="concrete"))
     for v in versions:
         nc.append(_not_checked("sleeve versions", f"Which sleeve drawing of {floors_words([v['floor']])} is current", v["track"], None, _sheet(v["a_sheet"]), v["why"], material="concrete"))
     res["flags"] = sorted(res["flags"] + cx["flags"], key=_flag_order)

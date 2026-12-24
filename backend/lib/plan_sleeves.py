@@ -35,7 +35,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 #: the stored rows' shape; bump when a row's meaning changes
 EMIT_VERSION = 1
@@ -57,10 +57,15 @@ OPENING_SYSTEMS = ("duct openings", "elec. lines")
 #: a sheet is a sleeve sheet by its content when its legend names at least this many of the systems
 MIN_LEGEND_SYSTEMS = 4
 
-#: a ring is 4 curves, nearly square across, between these diameters (display pt at 1/4"=1'-0")
-RING_MIN_PT, RING_MAX_PT = 2.5, 30.0
-#: a rectangle symbol is between these sides
-RECT_MIN_PT, RECT_MAX_PT = 6.0, 90.0
+#: a ring is 4 curves, nearly square across, and a hole for a pipe is between these sizes in the building (in): what it measures on paper
+#: goes with the scale the sheet is drawn at (`symbol_limits`)
+RING_MIN_IN, RING_MAX_IN = 1.25, 20.0
+#: a rectangle symbol is between these sides (in)
+RECT_MIN_IN, RECT_MAX_IN = 4.0, 60.0
+#: with no scale known a ring from this size up is read (pt); a smaller one is left out by name
+RING_UNKNOWN_PT = 2.5
+#: under this a mark is a dot of the pen, over it no symbol (pt)
+INK_MIN_PT, INK_MAX_PT = 0.6, 120.0
 #: two drawn outlines with centres this close are ONE symbol drawn twice (the sheet doubles every outline)
 DUP_PT = 0.6
 #: a legend swatch: a filled rectangle at least this wide, left of its name within these distances
@@ -237,15 +242,40 @@ def _centre(d: dict) -> Tuple[float, float]:
     return (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
 
 
-def _is_ring(d: dict) -> bool:
+class Limits(NamedTuple):
+    ring: Tuple[float, float]
+    rect: Tuple[float, float]
+    known: bool
+
+
+def symbol_limits(scales: Sequence[Optional[float]]) -> Limits:
+    """The sizes on paper (pt) a hole symbol may have, from the scales (pt per real inch) the sheet may be drawn at: its printed note, and
+    what its own rings measure against the sizes printed in them. Two that differ (a note left from another print) leave room for both."""
+    v = [s for s in scales if s]
+    lo, hi = (min(v), max(v)) if v else (PLAN_PPI[0], PLAN_PPI[1])
+    return Limits((max(RING_MIN_IN * lo, INK_MIN_PT) if v else RING_UNKNOWN_PT, RING_MAX_IN * hi), (RECT_MIN_IN * lo, RECT_MAX_IN * hi), bool(v))
+
+
+#: 1/8" and 1/4" to the foot, in paper points per real inch: the scales a floor plan is drawn at
+PLAN_PPI = (0.75, 1.5)
+
+
+def _round_shape(d: dict) -> bool:
+    """A closed round outline of any size and any number of curves."""
+    it = d.get("items") or []
+    w, h = _bbox_wh(d)
+    return (len(it) >= 2 and sum(i[0] == "c" for i in it) >= max(2, 0.7 * len(it)) and INK_MIN_PT <= max(w, h) <= INK_MAX_PT and abs(w - h) <= 0.25 * max(w, h))
+
+
+def _is_ring(d: dict, limits: Limits) -> bool:
     it = d.get("items") or []
     if d.get("filled") or len(it) != 4 or any(i[0] != "c" for i in it):
         return False
     w, h = _bbox_wh(d)
-    return RING_MIN_PT <= w <= RING_MAX_PT and abs(w - h) <= 0.15 * max(w, h)
+    return limits.ring[0] <= w <= limits.ring[1] and abs(w - h) <= 0.15 * max(w, h)
 
 
-def _rect_corners(d: dict) -> Optional[List[Tuple[float, float]]]:
+def _rect_corners(d: dict, limits: Limits) -> Optional[List[Tuple[float, float]]]:
     """The four corners of a symbol drawn as one closed chain of 4 lines meeting at right angles with
     opposite sides equal (a rectangle, turned however the plan turns it), else None."""
     it = d.get("items") or []
@@ -257,7 +287,7 @@ def _rect_corners(d: dict) -> Optional[List[Tuple[float, float]]]:
             return None
     vec = [(i[2][0] - i[1][0], i[2][1] - i[1][1]) for i in it]
     sides = [math.hypot(*v) for v in vec]
-    if min(sides) < RECT_MIN_PT or max(sides) > RECT_MAX_PT:
+    if min(sides) < limits.rect[0] or max(sides) > limits.rect[1]:
         return None
     if abs(sides[0] - sides[2]) > 0.06 * max(sides[0], sides[2]) or abs(sides[1] - sides[3]) > 0.06 * max(sides[1], sides[3]):
         return None
@@ -298,7 +328,19 @@ def read_sheet(page) -> Dict[str, Any]:
     centre; a ring with none readable (two sizes printed on one another) is still a sleeve at its place, with
     `printed_size_in` None, and is counted. An opening is an unfilled rectangle (turned as the plan is) of 4
     lines at right angles in a legend colour with printed text inside it; one with none is not read and is
-    counted in `skipped`."""
+    counted in `skipped`.
+
+    LEFT OUT, NEVER SILENT: a round outline in the colour of a pipe system that is not read as a hole (its size is no pipe hole's at the
+    sheet's scale, it is not drawn as a ring, or the scale is not known and it is small) is in "left_out" with its place and the reason."""
+    note = page_scale(page)[0] if hasattr(page, "directed_word_boxes") else None
+    read = _read_at(page, symbol_limits([note]))
+    drawn = symbol_scale(read).get("pt_per_in")
+    if drawn and (not note or abs(drawn - note) > 0.06 * note):      # the rings themselves say another scale than the note
+        read = _read_at(page, symbol_limits([note, drawn]))
+    return read
+
+
+def _read_at(page, limits: Limits) -> Dict[str, Any]:
     drawings = page.drawings
     words = list(page.words)
     legend = read_legend(words, drawings)
@@ -306,23 +348,31 @@ def read_sheet(page) -> Dict[str, Any]:
     skipped = {"rings_without_readable_size": 0, "rectangles_without_printed_size": 0,
                "outlines_drawn_twice_merged": 0}
     if len(ent) < MIN_LEGEND_SYSTEMS:
-        return {"legend": legend, "sleeves": [], "skipped": skipped, "refused":
+        return {"legend": legend, "sleeves": [], "skipped": skipped, "left_out": [], "refused":
                 "the sheet's legend does not give colours to enough systems to read a sleeve's system"}
     ring_colours = [c for n, c in ent.items() if n in ROUND_SYSTEMS]
     open_colours = [c for n, c in ent.items() if n in OPENING_SYSTEMS]
     wl = [(str(t), float(x), float(y)) for t, x, y in words]
     raw_rings: List[dict] = []
     raw_rects: List[dict] = []
+    odd: List[dict] = []
     for d in drawings:
         col = _rgb(d.get("colour"))
         if col is None:
             continue
-        if _is_ring(d) and any(_close(col, c) for c in ring_colours):
+        if _is_ring(d, limits) and any(_close(col, c) for c in ring_colours):
             cx, cy = _centre(d)
             raw_rings.append({"kind": "round", "x": cx, "y": cy, "r": _bbox_wh(d)[0] / 2,
                               "layer": d.get("layer") or "", "colour": col})
+        elif _round_shape(d) and any(_close(col, c) for c in ring_colours):
+            cx, cy = _centre(d)
+            w = max(_bbox_wh(d))
+            odd.append({"kind": "round", "x": cx, "y": cy, "r": w / 2, "system": _system_for("round", col, ent)[0], "filled": bool(d.get("filled")),
+                        "why": ("small, and the scale of the sheet is not known" if not limits.known and w < limits.ring[0]
+                                else "too small to be a pipe hole" if w < limits.ring[0] else "too large to be a pipe hole" if w > limits.ring[1]
+                                else "not drawn as a plain ring")})
         elif any(_close(col, c) for c in open_colours):
-            cs = _rect_corners(d)
+            cs = _rect_corners(d, limits)
             if cs:
                 cx = sum(c[0] for c in cs) / 4
                 cy = sum(c[1] for c in cs) / 4
@@ -333,6 +383,8 @@ def read_sheet(page) -> Dict[str, Any]:
     # the sheet draws every outline twice a hair apart: keep the larger of a pair
     raw_rings.sort(key=lambda s: -s["r"])
     rings = _dedupe(raw_rings)
+    # an outline inside, round or upon a ring that was read is part of that ring's symbol
+    left_out = [o for o in _dedupe(odd) if not any(math.hypot(o["x"] - s["x"], o["y"] - s["y"]) <= max(s["r"], o["r"]) for s in rings)]
     rects = _dedupe(raw_rects)
     skipped["outlines_drawn_twice_merged"] = (len(raw_rings) - len(rings)) + (len(raw_rects) - len(rects))
     sleeves: List[dict] = []
@@ -371,7 +423,7 @@ def read_sheet(page) -> Dict[str, Any]:
         sleeves.append(dict(s, system=system, system_note=note, printed_text=raw,
                             printed_size_in=list(got) if got else None))
     sleeves.sort(key=lambda s: (round(s["y"]), round(s["x"])))
-    return {"legend": legend, "sleeves": sleeves, "skipped": skipped, "refused": None}
+    return {"legend": legend, "sleeves": sleeves, "skipped": skipped, "left_out": left_out, "refused": None}
 
 
 def symbol_scale(read: Dict[str, Any]) -> Dict[str, Any]:
@@ -907,6 +959,9 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                 srow["scale_note_matches_drawing"] = bool(s_note and sym.get("pt_per_in")
                                                           and abs(s_note - sym["pt_per_in"]) < 0.06 * s_note)
                 srow["revision_dates"] = _revision_dates(pg.words)
+                srow["left_out"] = [{"system": o["system"], "why": o["why"], "at_sheet": [round(o["x"], 1), round(o["y"], 1)],
+                                     "at_arch": [round(o["x"] * k - reg["dx"], 1), round(o["y"] * k - reg["dy"], 1)] if reg.get("usable") else None,
+                                     "across_in": round(2 * o["r"] * k / a_scale_pt, 1)} for o in read["left_out"]]
                 srow["redraw_columns"] = len(red["columns"])
                 srow["redraw_walls"] = len(red["walls"])
                 sheets.append(srow)

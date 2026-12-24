@@ -98,6 +98,9 @@ def refusal_line(n: dict) -> Optional[str]:
     why, what = str(n.get("reason") or n.get("why") or ""), str(n.get("what") or "")
     if what == "sleeve versions":
         return f"{n.get('label')} could not be told: {why}."
+    if what == "sleeve symbols":
+        one = str(n.get("label")).startswith("1 ")
+        return f"{n.get('label')} {'was' if one else 'were'} not compared: {'it is' if one else 'they are'} {why}."
     if what not in _SUBJECT or not (is_program(why) or "no shear wall or braced frame is placed" in why.lower()):
         return None
     label = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
