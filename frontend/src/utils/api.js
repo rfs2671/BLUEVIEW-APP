@@ -2178,7 +2178,7 @@ export const planToolsAPI = {
   // The picture of one question: { image: 'data:image/png;base64,...' }
   spotCrop: async (projectId, groupId, spotId) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/crop`, { timeout: 60000 });
     return response.data;
   },
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings'
@@ -2190,7 +2190,7 @@ export const planToolsAPI = {
   // part: 'wall' (the wall-type detail) | 'slab' (the drawing of choice n, 0-based)
   deckCrop: async (projectId, id, part = 'wall', n = 0, k = 0) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/deck-height-questions/${id}/crop?part=${part}&n=${n}&k=${k}`, { timeout: 60000 });
+      `/api/projects/${projectId}/deck-height-questions/${encodeURIComponent(id)}/crop?part=${part}&n=${n}&k=${k}`, { timeout: 60000 });
     return response.data;
   },
   // choice: an option id ('o1'...) or 'not_sure'
@@ -2201,7 +2201,7 @@ export const planToolsAPI = {
     if (evidence) body.evidence = evidence;
     if (floorRevs) body.floor_revs = floorRevs;
     const response = await apiClient.post(
-      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, body);
+      `/api/projects/${projectId}/deck-height-questions/${encodeURIComponent(id)}/answer`, body);
     return response.data;
   },
   // DO THE BLUE LINES COVER EVERY WALL? (backend lib/plan_wall_confirm.py): one question per apartment per drawing, and one
@@ -2233,13 +2233,13 @@ export const planToolsAPI = {
   // The picture of one place of one finding: { image: 'data:image/png;base64,...', width, height }
   drawingDisagreementCrop: async (projectId, key, n) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/drawing-disagreements/${key}/${n}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/drawing-disagreements/${encodeURIComponent(key)}/${n}/crop`, { timeout: 60000 });
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   spotAnswer: async (projectId, groupId, spotId, answer) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/answer`, { answer });
+      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/answer`, { answer });
     return response.data;
   },
 };

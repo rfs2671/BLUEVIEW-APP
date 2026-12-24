@@ -34,6 +34,7 @@ Opt-out semantics:
 from __future__ import annotations
 
 import logging
+from html import escape
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 from enum import Enum
@@ -370,7 +371,7 @@ def digest_html(alerts: List[RenewalAlert], company_name: str) -> str:
     return (
         "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
         "max-width:600px;color:#0A1929;line-height:1.5'>"
-        f"<h2 style='margin:0 0 8px'>Daily renewal digest — {company_name}</h2>"
+        f"<h2 style='margin:0 0 8px'>Daily renewal digest — {escape(str(company_name))}</h2>"
         "<p style='color:#666;margin:0 0 16px;font-size:14px'>"
         # "crossing threshold today" was true of every alert until the
         # unreadable kind, which crosses nothing — it is here because a
@@ -393,9 +394,9 @@ def _alert_row_html(a: RenewalAlert) -> str:
     if a.kind == AlertKind.INSURANCE_UNREADABLE:
         return (
             f"<li style='margin:6px 0'>"
-            f"<strong style='color:#dc2626'>{a.expiry_label}</strong>: "
+            f"<strong style='color:#dc2626'>{escape(str(a.expiry_label))}</strong>: "
             f"<span style='color:#dc2626'>{INSURANCE_DATE_UNREADABLE}</span> "
-            f"— stored as <code>{a.expiry_date}</code>. This is NOT the same "
+            f"— stored as <code>{escape(str(a.expiry_date))}</code>. This is NOT the same "
             "as no insurance on file; the date is on the record and cannot be "
             "read, so no renewal reminder can be sent for it. Re-enter it in "
             "Settings &rarr; Insurance.</li>"
@@ -407,12 +408,12 @@ def _alert_row_html(a: RenewalAlert) -> str:
     color = "#dc2626" if a.threshold_days <= 7 else "#d97706" if a.threshold_days <= 14 else "#0A1929"
     permit_clause = ""
     if a.permit_job_number:
-        permit_clause = f" — Job <code>{a.permit_job_number}</code>"
+        permit_clause = f" — Job <code>{escape(str(a.permit_job_number))}</code>"
         if a.project_name:
-            permit_clause += f" at {a.project_name}"
+            permit_clause += f" at {escape(str(a.project_name))}"
     return (
         f"<li style='margin:6px 0'>"
-        f"<strong style='color:{color}'>{a.expiry_label}</strong>: "
-        f"<span style='color:{color}'>{days_phrase}</span> ({a.expiry_date})"
+        f"<strong style='color:{color}'>{escape(str(a.expiry_label))}</strong>: "
+        f"<span style='color:{color}'>{days_phrase}</span> ({escape(str(a.expiry_date))})"
         f"{permit_clause}</li>"
     )
