@@ -47,6 +47,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_fill_styles
+from lib import plan_unread
 from lib.plan_member_marks import census as member_census
 
 #: a stroke/fill is ink when its mean channel is at most this (0-255)
@@ -1674,6 +1675,23 @@ def dark_ink_points(page) -> np.ndarray:
     return np.vstack(pts) if pts else np.zeros((0, 2))
 
 
+def ink_left(got: Dict[str, Any], els: Sequence[dict]) -> List[dict]:
+    """The drawn things no reader named, on the members as they STAND: the place of one that was dropped is such a thing again."""
+    if got.get("ink_areas") is None:
+        return []
+    key = lambda p: tuple(round(float(v), 1) for q in p for v in q)
+    now = {key(e["polygon"]) for e in els if e.get("polygon")}
+    ppi = (got.get("evidence") or {}).get("ppi") or 1.0
+    out = list(got["ink_areas"])
+    for p in got.get("ink_named") or []:
+        if key(p) not in now:
+            xs, ys = [float(q[0]) for q in p], [float(q[1]) for q in p]
+            out.append({"ink": "outline", "box": [round(v, 2) for v in (min(xs), min(ys), max(xs), max(ys))],
+                        "size_in": [round((max(xs) - min(xs)) / ppi), round((max(ys) - min(ys)) / ppi)],
+                        "polys": [[[round(float(x), 2), round(float(y), 2)] for x, y in p]]})
+    return out
+
+
 def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
     """Every concrete element on one framing plan, in ITS display space (the shape
     plan_structural.read_elements returns)."""
@@ -1709,9 +1727,8 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
                    unread=[u for u in ink["unread"] if not any(all(abs(u[1][i] - b[i]) <= 3.0 for i in range(4)) for b in notes)])
     skipped += _unread_outlines(ink, mem.get("ppi"), els, skipped)
     from lib import plan_sheet as PS
-    skipped += _texture_left(ink, mem.get("ppi"), PS.pc.title_block_edge(PS.display_segments(page), page.width, page.height),
-                             els, skipped)
-    edge = PS.pc.title_block_edge(PS.display_segments(page), page.width, page.height)
+    edge = PS.pc.drawing_edge(PS.display_segments(page), page.width, page.height)
+    skipped += _texture_left(ink, mem.get("ppi"), edge, els, skipped)
     skipped = _hatched_ends(skipped, mem.get("ppi"))
     pieces = concrete_pieces(ink, els)
     pieces = pieces[pieces[:, 0] < edge]
@@ -1719,7 +1736,17 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
         pieces = pieces[~_in_members(pieces[:, :2], [a["square"] for a in squares])]
     unread = unread_concrete(pieces, mem.get("ppi"), els)
     fills = plan_fill_styles.fill_areas(page, mem.get("ppi"), els, unread + squares, ink["segs"], _min_area_rect, edge)
-    return {"elements": els, "unassigned_tags": [], "fill_areas": fills,
+    # what else is surely drawn as something solid, in a style no reader knows (lib.plan_unread). The whole sheet: no pipe goes
+    # through a title block, and a line taken for its edge by mistake must not hide a piece of the plan
+    named = [e["polygon"] for e in els if e.get("polygon")]
+    seen: List[Any] = []
+    more = [a["square"] for a in squares] + [f["poly"] for f in fills] \
+        + [[[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]] for u in unread for c in u["cells"]]
+    left = plan_unread.areas(page, mem.get("ppi"), named + more,
+                             [e["polygon"] for e in els if e.get("polygon") and e.get("element") != "slab_opening"] + more, seen)
+    if left is not None:
+        fills = plan_fill_styles.drawn(fills, seen)
+    return {"elements": els, "unassigned_tags": [], "fill_areas": fills, "ink_areas": left, "ink_named": named,
             "skipped": skipped,
             "viewport": [0.0, 0.0, round(float(edge), 1), round(float(page.height), 1)],
             "texture_pieces": pieces.round(2).tolist(),

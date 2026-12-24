@@ -36,7 +36,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  coverageFor, limitsFor, unreadFor, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
+  coverageFor, limitsFor, styleNotesFor, unreadFor, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
   downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups, firstPlaces, everyPlace, placesTap, comparedFor, nothingFoundLine,
@@ -302,9 +302,9 @@ function CardDetails({ text, colors, about, label }) {
   );
 }
 
-// A section that stays shut until it is tapped.
-function Collapsible({ title, children, colors, isOpen, onToggle }) {
-  const [own, setOwn] = useState(false);
+// A section that stays shut until it is tapped, unless it starts open.
+function Collapsible({ title, children, colors, isOpen, onToggle, startOpen }) {
+  const [own, setOwn] = useState(!!startOpen);
   const open = onToggle ? isOpen : own;
   const wash = useWash();
   return (
@@ -466,6 +466,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const cov = coverageFor(clash, set);
   const limits = limitsFor(clash, set);
   const unread = unreadFor(clash, set);
+  const spots = openPlaces(clash, set);
   const floors = floorsFor(clash, set);
   const floorLine = floorSummaryFor(clash, set);
   const showChecked = () => {
@@ -496,6 +497,9 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           {nothingFoundLine(clash, set, trackLabel(set))}
         </Text>
       ) : null}
+      {mine.length === 0 ? styleNotesFor(clash, set).map((r) => (
+        <Text key={r.why} style={[styles.small, { color: colors.text.secondary }]}>{plain(r.why)}</Text>
+      )) : null}
       {groups.map((g) => (
         <View key={g.label}>
           <Text style={[styles.floorHead, { color: colors.text.primary }]}>{g.label}</Text>
@@ -514,7 +518,8 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
         <PlanButton title={`More places (${everyPlace(everything).length - everyPlace(mine).length})`} onPress={() => { setAll(true); setShown(everything.length); }} />
       ) : null}
       {unread.places.length ? (
-        <Collapsible title={`Areas the app could not read (${unread.places.length})`} colors={colors}>
+        <Collapsible title={spots ? `Check on site: areas the app could not name (${unread.places.length})` : `Areas the app could not read (${unread.places.length})`}
+                     colors={colors} startOpen={spots > 0}>
           {unread.places.map((p, n) => (
             <View key={p.id} style={styles.gap2}>
               {n > 0 ? <Rule colors={colors} /> : null}

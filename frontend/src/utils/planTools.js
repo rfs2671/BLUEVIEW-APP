@@ -146,7 +146,8 @@ function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
     .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
-      ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}) }));
+      ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}),
+      ...(typeof r.style_note === 'string' && r.style_note ? { styleNote: r.style_note } : {}) }));
 }
 
 // ── reading a server answer ──────────────────────────────────────────────────
@@ -247,7 +248,8 @@ export function normalizeClash(body) {
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
-        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true })),
+        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true,
+        count: Math.max(1, Math.floor(Number(r.places) || 1)) })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
@@ -610,6 +612,11 @@ export function limitsFor(clash, set) {
   return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
 }
 
+/** Which kinds of drawing the app looks for, sheet by sheet: "none found" never stands without it. */
+export function styleNotesFor(clash, set) {
+  return limitsFor(clash, set).filter((r) => r.styleNote);
+}
+
 /** The headline and the count of close places of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
  *  sets' counts); a list with one set shows its own as before. */
 export function summaryFor(clash, set) {
@@ -627,6 +634,11 @@ export function unreadFor(clash, set) {
   const mine = (r) => !r.track || !set || r.track === set;
   return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
     places: ((clash && clash.unreadPlaces) || []).filter(mine) };
+}
+
+/** How many places have something going through a thing the app could not read or name: counted with the list, never left out. */
+export function openPlaces(clash, set) {
+  return unreadFor(clash, set).places.filter((p) => p.crosses).reduce((n, p) => n + (p.count || 1), 0);
 }
 
 export function floorsFor(clash, set) {
@@ -674,14 +686,18 @@ export function noRecord(clash) {
   return !((clash && clash.comparisons) || []).length;
 }
 
-/** The words of an empty list of ONE set, `label` being the set's name: never "nothing found" about what was not compared. */
+/** The words of an empty list of ONE set, `label` being the set's name: never "nothing found" about what was not compared, and never
+ *  without the places where a pipe goes through a thing the app could not name (openPlaces): they are listed under it. */
 export function nothingFoundLine(clash, set, label) {
   const name = String(label || 'drawings').toLowerCase();
-  if (noRecord(clash)) return `This list does not say whether the ${name} were compared. Read the drawings again.`;
+  const spots = openPlaces(clash, set);
+  const see = spots ? ` ${spots === 1 ? 'One place' : `${spots} places`} to check on site ${spots === 1 ? 'is' : 'are'} listed below.` : '';
+  if (noRecord(clash)) return `This list does not say whether the ${name} were compared. Read the drawings again.${see}`;
   if (neverCompared(clash, set)) {
     const other = ((clash && clash.comparisons) || []).some((x) => x.track && x.track !== set && x.done.length > 0);
-    return `The ${name} were not compared.${other ? ' Pick the other set above to see its list.' : ' See what was not checked below.'}`;
+    return `The ${name} were not compared.${other ? ' Pick the other set above to see its list.' : ' See what was not checked below.'}${see}`;
   }
+  if (spots) return `Nothing found for certain in the ${name}.${see}`;
   if (unreadFor(clash, set).lines.length) return `Nothing found in what could be read of the ${name}.`;
   return floorsNotChecked(clash, set) || floorsInPart(clash, set) ? `Nothing found in what was checked of the ${name}.` : `Nothing found for the ${name}.`;
 }
@@ -1307,16 +1323,19 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
   // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
-  const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : ''].filter(Boolean).join(', ');
+  const styles = styleNotesFor(clash, set);
+  const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : '',
+    styles.some((r) => r.styleNote === 'not looked') ? 'some shapes not looked at' : ''].filter(Boolean).join(', ');
   const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
   // a place where a pipe goes into something the app could not name is counted beside the list, never left to "None found"
-  const spots = unreadFor(clash, set).places.filter((p) => p.crosses).length;
+  const spots = openPlaces(clash, set);
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
-    if (neverCompared(clash, set)) return { tone: 'warn', badge: noRecord(clash) ? 'Not known what was compared' : 'These drawings were not compared', note, canOpen: true, count: 0 };
+    if (neverCompared(clash, set)) return { tone: 'warn', badge: [noRecord(clash) ? 'Not known what was compared' : 'These drawings were not compared', toSee].filter(Boolean).join(', '), note, canOpen: true, count: 0 };
     const part = floorsInPart(clash, set);
     const open = unread || toSee || part;
-    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee, part].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
+    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee, part].filter(Boolean).join(', ')),
+      note: [note, styles.length ? 'Shapes in a drawing style the app does not know are not listed' : ''].filter(Boolean).join('. '), canOpen: true, count: 0 };
   }
   if (mine.every((i) => i.title)) {
     // CONCRETE: two counts, the ones for an engineer and the ones to measure on site

@@ -1587,6 +1587,9 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     sleeves, sleeve_sheets, pair_refusals = list(sleeves or []), list(sleeve_sheets or []), list(pair_refusals or ())
     res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
                             redraw=redraw, facts=facts, skips=skips)
+    under = underground_sheets(plumbing)
+    if under:
+        res["underground"] = under
     extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
                           "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
              for r in pair_refusals or ()]
@@ -1831,11 +1834,35 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
               now: datetime) -> List[dict]:
     """What the pass stores: `rows_for_store` plus one summary row (summary, sensitivity, limits, when).
     Replace the project's rows whole, like every other pass collection."""
+    under = _underground_rows(result)
+    if under:
+        result = dict(result, not_checked=list(result.get("not_checked") or []) + under)
     rows = rows_for_store(result, project_id=project_id, company_id=company_id)
     rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
                  "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
                  "limits": result.get("limits") or limits_for(())})
     return rows
+
+
+UNDERGROUND = "underground plumbing"
+
+
+def underground_sheets(plumbing: Sequence[dict]) -> List[Tuple[Any, str]]:
+    """The plumbing plans drawn below the lowest slab, [(track, sheet number)]: they are compared with nothing (ruling 117: that is
+    no storey), and the pipes on them still meet foundation walls, footings and grade beams."""
+    return sorted({(r.get("track"), str(r["plumbing_sheet"])) for r in plumbing if r.get("plumbing_sheet")
+                   and r.get("record_type") in ("pipe_segments", "stack", "stack_sheet") and _below_slab_text(row=r)}, key=str)
+
+
+def _underground_rows(result: Dict[str, Any]) -> List[dict]:
+    """One line of the list per underground plumbing plan, by the sheet's number."""
+    return [_not_checked(UNDERGROUND, sheet, track, "below slab", None,
+                         f"the pipes on {_sheet_plain(sheet)}, the underground plumbing plan, are not compared with foundation walls, footings "
+                         "or grade beams", plumbing_sheet=sheet) for track, sheet in result.get("underground") or ()]
+
+
+def _sheet_plain(sheet: Any) -> str:
+    return re.sub(r"\.00$", "", str(sheet))
 
 
 def failure_row(reason: str, *, project_id: str, company_id: Optional[str], now: datetime) -> dict:
@@ -2002,7 +2029,18 @@ def _places(items: List[dict]) -> List[dict]:
     return [dict(p, more=True) if i.get("more") else p for i in items for p in L.every_place([i])]
 
 
-def _headline(items: List[dict]) -> Optional[str]:
+def _open_places(not_checked: Sequence[dict], track: Optional[str] = None) -> int:
+    """How many places on the list have something going through a thing the app could not read or name (planTools.problemsCard
+    counts them the same way)."""
+    return sum(max(1, int(n.get("places") or 1)) for n in not_checked if n.get("crop") and n.get("id") and n.get("crosses")
+               and (track is None or not n.get("track") or str(n.get("track")) == track))
+
+
+def _headline(items: List[dict], spots: int = 0) -> Optional[str]:
+    """The list in one line. `spots`: the places of _open_places, which are not items and are never left out of the line."""
+    see = f"{spots} {'more ' if items else ''}place{'s' if spots != 1 else ''} to check on site"
+    if not items and spots:
+        return f"Nothing found yet, {see}"
     if not any(i.get("floors") for i in items):
         return None
     items = _places(items)
@@ -2020,6 +2058,8 @@ def _headline(items: List[dict]) -> Optional[str]:
     more = sum(1 for i in items if i.get("more"))
     if more:
         parts.append(f"{more} of them under \u201cmore\u201d")
+    if spots:
+        parts.append(see)
     return ", ".join(parts) or "nothing to check"
 
 
@@ -2066,11 +2106,11 @@ def _unread_view(n: dict) -> Dict[str, Any]:
     where = ", ".join(x for x in (n.get("floors_text"), n.get("place")) if x)
     crosses = ", ".join(n.get("crosses") or [])
     # a hatched or filled area keeps its own name: nothing says it is concrete
-    name = str(n.get("what")) if n.get("fill_style") else "Concrete the app could not read"
+    name = str(n.get("what")) if n.get("fill_style") or n.get("ink_place") else "Concrete the app could not read"
     return {"what": name + (f": {where}" if where else ""),
             "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
             "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop"),
-            "crosses": bool(n.get("crosses"))}
+            "crosses": bool(n.get("crosses")), **({"places": n["places"]} if n.get("places") else {})}
 
 
 def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
@@ -2108,7 +2148,7 @@ def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
     out = _route_payload(rows)
-    h = _headline(out.get("items") or []) if out.get("status") == "ready" else None
+    h = _headline(out.get("items") or [], _open_places(out.get("not_checked") or [])) if out.get("status") == "ready" else None
     if h:
         out["summary"]["headline"] = h
         from lib import plan_clash_concrete as _X
@@ -2168,9 +2208,10 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     sm = summ.get("summary") or {}
     from lib import plan_clash_pages as _P
     pipe_nc, rest_nc = _P.pipe_lines(nc)
-    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") else
+    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") or n.get("ink_place") else
               {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
-               "track": n.get("track"), "level": n.get("level"), **({"line": line} if line else {})}
+               "track": n.get("track"), "level": n.get("level"), **({"line": line} if line else {}),
+               **({"style_note": n["style_note"]} if n.get("style_note") else {})}
               for n in rest_nc for line in [_P.refusal_line(n)]] + pipe_nc + list(summ.get("limits") or limits_for(()))
     more_nc, sheets_, kinds_ = _coverage_lines(rows, gaps_)
     out_nc += more_nc
@@ -2214,9 +2255,10 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
         payload["comparisons"] = kinds_
     if pd:
         payload["summary"]["plan_differences"] = sum(1 for i in _places(items) if i["status"] == STATUS_DIFF)
-    tr_ = sorted({str(i.get("track")) for i in items if i.get("track") is not None})
-    if len(tr_) > 1 and any(i.get("floors") for i in items):       # concrete lists only: a steel list's payload is unchanged
-        payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t]) for t in tr_}
+    tr_ = sorted({str(i.get("track")) for i in items if i.get("track") is not None}
+                 | {str(n["track"]) for n in out_nc if n.get("track") is not None and _open_places([n])})
+    if len(tr_) > 1 and (any(i.get("floors") for i in items) or _open_places(out_nc)):       # concrete lists only: a steel list's payload is unchanged
+        payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t], _open_places(out_nc, t)) for t in tr_}
         sbt = sm.get("sensitivity_by_track") or {}
         payload["summary"]["sensitivity_by_track"] = {t: _close_places(v) or 0 for t, v in sbt.items()}
     return payload
@@ -2320,6 +2362,20 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         if f.get("status") != "full":
             ws.cell(row=ws.max_row, column=2).font = Font(bold=True, color="8A1C1C")
+    spots = [n for n in payload.get("not_checked") or [] if n.get("crop") and n.get("crosses")]
+    for t in dict.fromkeys(which_set(n.get("track")) for n in spots):
+        n_ = _open_places([n for n in spots if which_set(n.get("track")) == t])
+        ws.append(["Check on site", f"{n_} place{'s' if n_ != 1 else ''} where a pipe or sleeve goes through something the app could not name "
+                   f"({SET_NAME[t]}). {'They are' if n_ != 1 else 'It is'} at the end of this page."])
+        for col in (1, 2):
+            ws.cell(row=ws.max_row, column=col).font = Font(bold=True, color="8A1C1C")
+    for n in payload.get("not_checked") or []:
+        if str(n.get("what") or "").startswith(("Underground plumbing", UNDERGROUND)):
+            ws.append(["Not compared", n.get("line") or f"{n['what']}: {n.get('why')}"])
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        elif n.get("style_note"):
+            ws.append(["Not listed", f"{n['what']}. {n['why']} ({SET_NAME[which_set(n.get('track'))]})"])
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     if payload.get("never_checked"):
         ws.append(["Every floor", payload["never_checked"]])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
@@ -2437,13 +2493,13 @@ def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
     out: List[dict] = []
     for t, res in (results or {}).items():
         for p in ((res or {}).get("summary") or {}).get("pairs") or []:
-            if not p.get("unread_areas") and p.get("reader") != "concrete":
+            if not p.get("unread_areas") and p.get("reader") != "concrete" and p.get("ink_looked") is None:
                 continue
             out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
                         "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
                         "areas": p.get("unread_areas") or [], "elements": p.get("elements"), "unreadable": p.get("unreadable"),
                         "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or [],
-                        "marks_checked": p.get("marks_checked"), "ppi": p.get("ppi"), "viewport": p.get("viewport"),
+                        "ink_looked": p.get("ink_looked"), "marks_checked": p.get("marks_checked"), "ppi": p.get("ppi"), "viewport": p.get("viewport"),
                         "members": p.get("members")})
     return out
 

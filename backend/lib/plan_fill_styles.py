@@ -196,6 +196,21 @@ def fill_areas(page, ppi: Optional[float], members: Sequence[dict], listed: Sequ
     return out
 
 
+def drawn(areas: Sequence[dict], seen: Sequence[Any]) -> List[dict]:
+    """Without the "solid black" shapes that are annotation (letters, arrowheads, the pointer of a section mark, a dot on a
+    bar): `seen` is everything lib.plan_unread takes for a drawn thing on this sheet."""
+    from shapely import Polygon, STRtree
+    tree = STRtree(list(seen)) if len(seen) else None
+    out = []
+    for a in areas:
+        if a.get("style") == "solid black fill":
+            g = Polygon(a["poly"]).buffer(0)
+            if tree is None or sum(seen[i].intersection(g).area for i in tree.query(g)) < 0.3 * g.area:
+                continue
+        out.append(a)
+    return out
+
+
 # ── the line per sheet, the question per style, and what an answer does ──
 
 def line(sheet: str, style: str, n: int) -> str:
@@ -234,4 +249,4 @@ def questions(skips: Sequence[dict]) -> List[dict]:
     return out
 
 
-__all__ = ["fill_areas", "symbols", "shaped", "questions", "apply_answers", "line", "QUESTION", "BUTTONS"]
+__all__ = ["drawn", "fill_areas", "symbols", "shaped", "questions", "apply_answers", "line", "QUESTION", "BUTTONS"]

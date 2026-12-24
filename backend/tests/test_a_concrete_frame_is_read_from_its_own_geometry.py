@@ -544,8 +544,8 @@ class Dispatch(NeedsReader):
     def test_a_layered_page_is_read_by_the_layered_reader_and_a_layerless_one_by_geometry(self):
         layered = FakePage([dict(rect_path(1, 1, 5, 5), layer="X-REF|WALL")])
         layered.words = [("6J16", 1, 1), ("6J18", 2, 2)]                  # it prints stud marks: a layered steel stud plan
-        with patch.object(ST, "read_elements", return_value={"elements": [], "layered": True}) as le:
-            self.assertTrue(ST.read_structure(layered)["layered"])
+        with patch.object(ST, "read_elements", return_value={"elements": [], "by": "layers"}) as le:
+            self.assertEqual(ST.read_structure(layered)["by"], "layers")
             le.assert_called_once()
         self.assertEqual(ST.read_structure(FakePage(column_at(100, 100)))["elements"][0]["element"], "column")
 

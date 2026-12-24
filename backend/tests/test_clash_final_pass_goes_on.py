@@ -134,5 +134,6 @@ def test_too_few_words_and_words_in_the_wrong_place_are_two_reasons(n, off, plai
 def test_the_plan_check_survives_a_count_that_stops():
     src = Path(__file__).resolve().parents[1].joinpath("server.py").read_text(encoding="utf-8")
     at = src.index("await asyncio.to_thread(run_pass, pages, open_page, schedules")
-    before, after = src[at - 400:at], src[at:at + 900]
+    # all that is done about a count that stopped, up to where the reading goes on with its rows
+    before, after = src[at - 400:at], src[at:src.index('rows += out["rows"]', at)]
     assert re.search(r"try:\s+out = $", before) and "except Exception" in after and "sheet_refusal(" in after

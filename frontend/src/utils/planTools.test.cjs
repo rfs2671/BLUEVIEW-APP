@@ -837,10 +837,36 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   const card = (items, places) => M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items, not_checked: places, comparisons: [{ track: 'filed', done: ['pipes against columns'] }] }), set: 'filed', now: NOW });
   ok(card([], [place]).badge === 'Nothing found yet, 1 place to check on site' && card([], [place]).tone === 'warn', 'never "None found" over a place to check');
   ok(card([], [place, { ...place, id: 'u2' }]).badge === 'Nothing found yet, 2 places to check on site', 'two places');
+  ok(card([], [place, { ...place, id: 'u3', places: 4 }]).badge === 'Nothing found yet, 5 places to check on site', 'one line for four places counts four');
   ok(card([], [{ ...place, crosses: false }]).badge === 'None found', 'an area no pipe goes through is not a place to check');
   ok(/1 more place to check on site/.test(card([{ id: 'a', track: 'filed', status: 'flag', title: 'A pipe' }], [place]).badge), 'beside the list too');
+  // the opened list says the same as the card: never "Nothing found" over a place to check, and the places are open to see
+  const both = M.normalizeClash({ status: 'ready', items: [], not_checked: [{ ...place, track: 'filed' }, { ...place, id: 'u4', places: 3, track: 'filed' }, { ...place, id: 'u5', track: 'post_co' }, { ...place, id: 'u6', crosses: false }] });
+  ok(M.openPlaces(both, 'filed') === 4 && M.openPlaces(both, 'post_co') === 1 && M.openPlaces(null, 'filed') === 0, 'places to check, per set, as the card counts them');
+  const list = fs.readFileSync(path.join(ROOT, 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
+  const shown = list.slice(list.indexOf('function ProblemsPanel'), list.indexOf('function FloorLines'));
+  ok(/mine\.length === 0 \?[\s\S]*?\{nothingFoundLine\(clash, set, trackLabel\(set\)\)\}/.test(shown) && /const spots = openPlaces\(clash, set\)/.test(shown), 'the empty list asks for the places first');
+  for (const comparisons of [[{ track: 'filed', done: ['x'] }, { track: 'post_co', done: ['x'] }], [{ track: 'filed', done: [] }], undefined]) {
+    const at = { ...both, comparisons: M.normalizeClash({ status: 'ready', items: [], comparisons }).comparisons };
+    const said = M.nothingFoundLine(at, 'filed', 'Filed drawings');
+    ok(said.endsWith(' 4 places to check on site are listed below.') && !/Nothing found (?:for the|in what)/.test(said), `the empty list says the places: ${said}`);
+    ok(/4 places to check on site/.test(M.problemsCard({ load: 'ok', clash: at, set: 'filed', now: NOW }).badge), 'and so does the card, whatever was compared');
+  }
+  ok(M.nothingFoundLine({ ...both, comparisons: [{ track: 'post_co', done: ['x'] }] }, 'post_co', 'Owner drawings') === 'Nothing found for certain in the owner drawings. One place to check on site is listed below.', 'one place');
+  ok(/startOpen=\{spots > 0\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
   const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;
   ok(basis === "Structure: S-202 '3RD FLOOR'. Pipes: P-303 'THIRD'", `"Based on" is words, not an object: ${basis}`);
+  // "None found" never stands without which drawing styles are looked for
+  const kinds = { what: 'Shapes in another drawing style', why: 'S-201 and S-202: the app looks for hatched shapes. Shapes drawn in any other style are not listed.', track: 'filed', style_note: 'kinds' };
+  const late = { ...kinds, why: 'S-203: the app could not go through everything drawn here.', style_note: 'not looked' };
+  const none = card([], [kinds]);
+  ok(none.badge === 'None found' && /style the app does not know are not listed/.test(none.note) && /Updated|^Shapes/.test(none.note), `the card says so beside "None found": ${none.note}`);
+  ok(card([], []).note === 'No date for the last update' || !/style/.test(card([], []).note || ''), 'a set the search did not go over says nothing of it');
+  ok(/some shapes not looked at/.test(card([], [kinds, late]).badge) && card([], [kinds, late]).badge !== 'None found', 'a sheet that was not looked at is on the badge');
+  const two = M.normalizeClash({ status: 'ready', items: [], not_checked: [kinds, { ...late, track: 'post_co' }] });
+  ok(M.styleNotesFor(two, 'filed').length === 1 && M.styleNotesFor(two, 'post_co')[0].styleNote === 'not looked' && M.styleNotesFor(null, 'filed').length === 0, 'each set has its own');
+  ok(M.clashReasonRows(M.styleNotesFor(two, 'filed'))[0].why.includes('any other style are not listed'), 'under what is not checked the sentence is whole');
+  ok(/mine\.length === 0 \? styleNotesFor\(clash, set\)\.map/.test(shown) && shown.indexOf('styleNotesFor(clash, set).map') > shown.indexOf('{nothingFoundLine(clash'), 'the page says it right under "Nothing found"');
   ok(M.basisWords('structure against architect') === 'structure against architect' && M.basisWords(null) === '', 'a line stays a line');
 }
 

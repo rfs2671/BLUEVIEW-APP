@@ -511,7 +511,7 @@ def _measure(fp: dict, poly, ppi: float, drawn: bool, confirmed: bool) -> Option
             depth = round(_in(d, ppi), 2) if inside else 0.0
             touch_only = False
         else:
-            if not inside and d > r:
+            if not inside and d > r + DRAWN_LINE_PT:                 # (clear by under one drawn line: as for a sleeve, not a clearance)
                 return None
             overlap = None
             depth = round(_in(d, ppi), 2) if inside else 0.0
@@ -615,7 +615,8 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
     sym = m.get("symbol_overlap_in")
     if touch_only and not drawn:
         basis = ("the centre is outside the " + "member" + (f" by {m['centre_gap_in']:g} in" if m.get("centre_gap_in") is not None else "")
-                 + (f" and the drawn circle reaches {sym:g} in into it" if sym else "")
+                 + (f" and the drawn circle reaches {sym:g} in into it" if sym
+                    else f" and the drawn circle is clear of it by {out_gap:g} in, less than one drawn line" if out_gap else "")
                  + ": a pipe symbol is not the pipe, so no overlap of the pipe is claimed")
     elif on_line:
         basis = (f"it touches the concrete as drawn: the gap is under one drawn line, which is {line_in:.1f} in at this scale: "
@@ -681,11 +682,12 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
         sheet = _plain_sheet_no(pr.get("s_sheet"))
         reg = pr.get("registration") or {}
         for k in pr.get("areas") or []:
-            if not (k.get("round") or k.get("style")):
+            if not (k.get("round") or k.get("style") or k.get("ink")):
                 counts[(track, sheet)].add(tuple(k["box"]))
             if not a_pid:
                 continue
-            polys = [S.to_arch([[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]], reg) for c in k["cells"]]
+            polys = [S.to_arch([[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]], reg) for c in k.get("cells") or []] \
+                or [S.to_arch(p, reg) for p in k.get("polys") or []]
             if k.get("poly"):
                 polys = [S.to_arch(k["poly"], reg)]                  # a band drawn at its own angle
             if not polys or polys[0] is None:
@@ -699,17 +701,101 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
                 ring = (c_[0], c_[1], r_)
                 polys = [S.to_arch(k["square"], reg)]
                 shape = polys[0]
-            by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "style": k.get("style"), "levels": set(pr.get("levels") or []),
+            by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "style": k.get("style"), "ink": k.get("ink"),
+                                       "ink_shape": " ".join(f"{v:.0f}" for v in b) if k.get("ink") or k.get("style") else None, "levels": set(pr.get("levels") or []),
                                        "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
     rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     return by, rows
 
 
-FILL_WHAT = "Hatched or filled area the app could not identify"
+INK_WHAT = "Check on site"
+#: this many places are listed one by one on one structural sheet; the rest share one line and one picture
+INK_MOST = 3
+INK_KIND = {"fill": "a filled shape", "outline": "an empty outline", "hatched": "a hatched shape"}
+INK_LOOK = "The app does not know this drawing style: look at it on the structural plan"
 
 
-def _fill_words(style: str) -> str:
-    return "a hatched area" if "hatching" in style else ("a filled area" if "fill" in style else "a marked area")
+def ink_words(sheet: str, kind: str, crosses: Sequence[str]) -> str:
+    """The sentence of a place where something crosses a solid shape in a style the reader does not know."""
+    who = "A pipe" if any("pipe" in c or "riser" in c for c in crosses) or not crosses else ("An opening" if any("opening" in c for c in crosses) else "A sleeve")
+    return f"{who} goes through what looks like {INK_KIND.get(kind, 'a filled shape')} on {sheet}. {INK_LOOK}, {sheet}."
+
+
+def _ink_once(items: List[dict]) -> List[dict]:
+    """One shape on a structural sheet is one place, over all the architect's plans it is laid on. The picture is the one with the
+    most crossings."""
+    by: Dict[Tuple, List[dict]] = defaultdict(list)
+    for it in items:
+        if it.get("ink_shape"):
+            by[(it.get("track"), it.get("structural_sheet"), it["ink_shape"])].append(it)
+    gone = set()
+    for its in by.values():
+        if len(its) > 1:
+            best = min(its, key=lambda it: (-it["ink_place"], str(it["id"])))
+            floors = _floor_order({f for it in its for f in it["floors"]})
+            best.update(floors=floors, floors_text=C.floors_words(floors), level=level_name(floors[0]), crosses=sorted({c for it in its for c in it["crosses"]}))
+            gone |= {id(it) for it in its if it is not best}
+    return [it for it in items if id(it) not in gone]
+
+
+def _floor_order(floors) -> List[str]:
+    return sorted(floors, key=lambda v: (not str(v).isdigit(), int(v) if str(v).isdigit() else 0, str(v)))
+
+
+def _ink_over(items: List[dict]) -> List[dict]:
+    """At most INK_MOST places one by one on one structural sheet, the ones with the most pipes; the rest are one line for the sheet, with
+    the true count and one picture. Nothing is left out without being counted."""
+    by: Dict[Tuple, List[dict]] = defaultdict(list)
+    for it in items:
+        if it.get("ink_shape"):
+            by[(it.get("track"), it.get("structural_sheet"))].append(it)
+    gone, more = set(), []
+    for (track, sheet), its in by.items():
+        if len(its) <= INK_MOST:
+            continue
+        rest = sorted(its, key=lambda it: (-it["ink_place"], str(it["id"])))[INK_MOST:]
+        gone |= {id(it) for it in rest}
+        page = max(sorted({it["crop"]["page_id"] for it in rest}), key=lambda v: sum(it["crop"]["page_id"] == v for it in rest))
+        shown = [it for it in rest if it["crop"]["page_id"] == page]
+        first = shown[0]
+        P = [q for it in shown for q in ([(m[0], m[1]) for m in it["crop"]["marks"]] + [((it["crop"]["box"][0] + it["crop"]["box"][2]) / 2,
+                                                                                       (it["crop"]["box"][1] + it["crop"]["box"][3]) / 2)])]
+        xs, ys = [q[0] for q in P], [q[1] for q in P]
+        cx, cy, hw, hh = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (max(xs) - min(xs)) / 2 + 60.0, (max(ys) - min(ys)) / 2 + 60.0
+        hw, hh = max(hw, CROP_HALF_PT[0]), max(hh, CROP_HALF_PT[1])
+        crop = {"page_id": page, "sheet": first["crop"]["sheet"], "box": [round(cx - hw, 1), round(cy - hh, 1), round(cx + hw, 1), round(cy + hh, 1)],
+                "member": [], "hits": []}
+        for k in ("tint", "marks", "runs"):
+            crop[k] = [v for it in shown for v in it["crop"][k]]
+        floors = _floor_order({f for it in rest for f in it["floors"]})
+        n, k = len(rest), len(shown)
+        why = (f"Pipes or sleeves go through {len(its)} shapes on {sheet} that look solid. {INK_MOST} are listed on their own, {n} more {'is' if n == 1 else 'are'} "
+               f"counted here. {'It is' if n == 1 else f'All {n} are' if k == n else f'{k} of them are'} marked on the picture. "
+               f"The app does not know their drawing style: look at them on the structural plan, {sheet}.")
+        more.append(dict(first, reason=why, floors=floors, floors_text=C.floors_words(floors), level=level_name(floors[0]),
+                         place=f"plan {first['crop']['sheet']}", crosses=sorted({c for it in rest for c in it["crosses"]}), crop=crop,
+                         places=n, ink_place=sum(it["ink_place"] for it in rest), id=C._flag_id("unread more", track, sheet), fill_style=None))
+    return [it for it in items if id(it) not in gone] + more
+
+
+def style_notes(skips: Sequence[dict]) -> List[dict]:
+    """What the search for solid shapes looks for (lib.plan_unread), said for every structural sheet it went over, and which sheets it did not finish."""
+    out = []
+    for track in dict.fromkeys(pr.get("track") for pr in skips or ()):
+        mine = [pr for pr in skips if pr.get("track") == track and pr.get("ink_looked") is not None]
+        names = lambda looked: list(dict.fromkeys(_plain_sheet_no(pr.get("s_sheet")) for pr in mine if bool(pr["ink_looked"]) == looked))
+        for style, sheets, why in (("kinds", names(True), STYLES_LOOKED_FOR), ("not looked", names(False), STYLES_NOT_LOOKED)):
+            if sheets:
+                who = sheets[0] if len(sheets) == 1 else f"{', '.join(sheets[:-1])} and {sheets[-1]}"
+                out.append(C._not_checked("Shapes in another drawing style", None, track, None, None, f"{who}: {why}", style_note=style))
+    return out
+
+
+STYLES_LOOKED_FOR = ("the app looks for concrete in the styles it knows, for painted, hatched and dotted shapes up to about 10 feet wide, and for "
+                     "plain outlines that join such concrete. A shape in any other style, or one the app cannot tell for sure, is not listed: "
+                     "look for it on the structural plan.")
+STYLES_NOT_LOOKED = ("the app could not go through everything drawn here, so shapes in a style it does not know are not listed. Look for them on "
+                     "the structural plan.")
 
 
 def unread_line(row: dict) -> str:
@@ -721,8 +807,37 @@ def unread_line(row: dict) -> str:
 _FAR_PT = 72.0
 
 
-def _crosses(pt, r: float, polys) -> bool:
-    return any(C.point_in_poly(pt, p) or C.boundary_dist(pt, p) <= r for p in polys)
+def _boxed(polys) -> List[Tuple[Any, Tuple[float, float, float, float]]]:
+    """Every polygon with its box: one whose box is out of reach is not measured."""
+    return [(p, (min(q[0] for q in p), min(q[1] for q in p), max(q[0] for q in p), max(q[1] for q in p))) for p in polys if p]
+
+
+def _within(boxed, x0: float, y0: float, x1: float, y1: float, reach: float) -> list:
+    """The polygons whose box comes within `reach` of the box x0..y1 (a hair more, never less)."""
+    reach += 0.01
+    return [p for p, b in boxed if b[0] <= x1 + reach and b[2] >= x0 - reach and b[1] <= y1 + reach and b[3] >= y0 - reach]
+
+
+def _crosses(pt, r: float, boxed) -> bool:
+    return any(C.point_in_poly(pt, p) or C.boundary_dist(pt, p) <= r for p in _within(boxed, pt[0], pt[1], pt[0], pt[1], r))
+
+
+#: of a shape with a pipe through it, the picture is tinted this far round the pipe (display points)
+_TINT_PT = 40.0
+
+
+def _tint_near(polys, marks, runs) -> List[List[List[float]]]:
+    """What the picture tints of a shape: the part round its pipes, as few points as draw it. A band can run across the whole
+    sheet, and its thousands of points would only make the page slow to open."""
+    from lib import plan_unread
+    from shapely import LineString, Point, Polygon
+    from shapely.ops import unary_union
+    whole = unary_union([g if (g := Polygon(p)).is_valid else g.buffer(0) for p in polys if len(p) >= 3])
+    by = [Point(m[0], m[1]).buffer((m[2] if len(m) > 2 else 0.0) + _TINT_PT, 2) for m in marks] \
+        + [LineString(r).buffer(_TINT_PT, 2) for r in runs if len(r) > 1]
+    part = whole.intersection(unary_union(by)) if by else whole
+    out = [[[round(x, 1), round(y, 1)] for x, y in p] for p in plan_unread.pieces(part.simplify(0.4))]
+    return out or [[[round(q[0], 1), round(q[1], 1)] for q in p] for p in polys]
 
 
 def _along(points: Sequence[Sequence[float]], step: float = 1.0):
@@ -748,7 +863,7 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
             continue
         bx0, by0 = min(q[0] for q in z["shape"]) - _FAR_PT, min(q[1] for q in z["shape"]) - _FAR_PT
         bx1, by1 = max(q[0] for q in z["shape"]) + _FAR_PT, max(q[1] for q in z["shape"]) + _FAR_PT
-        ring = z.get("ring")
+        ring, boxed = z.get("ring"), _boxed(z["polys"])
         for t in things:
             fp = t.get("footprint_arch") or {}
             if fp.get("x") is None:
@@ -774,7 +889,7 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
                 if fp["type"] == "circle":
                     return C.boundary_dist((fp["x"], fp["y"]), p) <= fp["r"] + tol
                 return C.poly_poly_dist(fp["polygon"], p) <= tol
-            if not any(touches(p) for p in z["polys"]):
+            if not any(touches(p) for p in _within(boxed, fp["x"], fp["y"], fp["x"], fp["y"], reach + _FAR_PT)):
                 continue
             what = "riser" if t.get("source") == "riser" else ("opening" if t.get("kind") == "opening" else "sleeve")
             sheet = t.get("plumbing_sheet") or t.get("sheet")
@@ -790,12 +905,13 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
                 if (max(q[0] for q in pts) < bx0 or min(q[0] for q in pts) > bx1
                         or max(q[1] for q in pts) < by0 or min(q[1] for q in pts) > by1):
                     continue
-                if min(C.path_poly_dist(pts, p) for p in z["polys"]) > tol:
+                hit = _within(boxed, min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts), tol)
+                if min((C.path_poly_dist(pts, p) for p in hit), default=math.inf) > tol:
                     continue
                 if ring and any(math.hypot(q[0] - ring[0], q[1] - ring[1]) <= ring[2] for q in _along(pts, 0.5)):
                     continue
                 # what lies inside a column or wall that was read is that member's business (flagged above, or a riser there)
-                inside_ = [q for q in _along(pts, 0.5) if _crosses(q, tol, z["polys"])]
+                inside_ = [q for q in _along(pts, 0.5) if _crosses(q, tol, boxed)]
                 if inside_ and all(any(C.point_in_poly(q, m) for m in solid) for q in inside_):
                     continue
                 name = f"{system} pipe" if system and system != "unknown" else "pipe"
@@ -808,15 +924,15 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
     """One "not checked" item per place, over all the floors it stands on."""
     out = []
     for (track, a_pid, cx, cy), f in sorted(found.items(), key=lambda kv: tuple(str(v) for v in kv[0])):
-        z, floors = f["z"], sorted(f["floors"], key=lambda v: (not str(v).isdigit(), int(v) if str(v).isdigit() else 0, str(v)))
+        z, floors = f["z"], _floor_order(f["floors"])
         ppi = _ppi(scales, a_pid) or PT_PER_INCH
         x = sum(q[0] for q in z["shape"]) / len(z["shape"])
         y = sum(q[1] for q in z["shape"]) / len(z["shape"])
-        marks = f["marks"][:12]
-        runs = f["runs"][:24]
+        marks, runs = f["marks"], f["runs"]
         pts = [(m[0], m[1]) for m in marks]
+        boxed = _boxed(z["polys"])
         for run_ in runs:
-            pts += [q for q in _along(run_, 4.0) if _crosses(q, 24.0 * ppi, z["polys"])]
+            pts += [q for q in _along(run_, 4.0) if _crosses(q, 24.0 * ppi, boxed)]
         if pts:                                  # the picture is cut where the crossing is, not at the middle of a big slab
             x, y = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
         near = sorted(((math.hypot(l["x"] - x, l["y"] - y) / ppi, l["text"]) for l in (labels.get(str(a_pid)) or [])
@@ -826,26 +942,37 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         hw, hh = CROP_HALF_PT
         crop = {"page_id": str(a_pid), "sheet": _plain_sheet_no(a_ref),
                 "box": [round(x - hw, 1), round(y - hh, 1), round(x + hw, 1), round(y + hh, 1)],
-                "member": [], "tint": [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]], "hits": [],
+                "member": [], "hits": [],
+                "tint": _tint_near(z["polys"], marks, runs) if z.get("ink") else [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
         crosses = sorted(f["labels"])
         what, why = UNREAD_WHAT, AROUND_WHY if z.get("ring") else UNREAD_WHY
         style = z.get("style")
-        if style and crosses:
-            what = FILL_WHAT
-            why = f"Check on site: goes through {_fill_words(style)} the app could not identify."
-        elif style:
+        kind = z.get("ink") or (crosses and style and ("hatched" if "hatching" in style else "fill"))
+        if style and not crosses:
             what = f"{style[0].upper()}{style[1:]} not checked as concrete"
             why = f"{style[0].upper()}{style[1:]} ({f.get('n', 1)} area{'s' if f.get('n', 1) != 1 else ''}) " \
                   "was not checked as concrete."
+        if kind:
+            what, why = INK_WHAT, ink_words(_plain_sheet_no(z["s_sheet"]), kind, crosses)
+        if kind and pts:                 # one picture holds every mark of the place
+            x0, x1, y0, y1 = min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts)
+            hw, hh = max(hw, (x1 - x0) / 2 + 40.0), max(hh, (y1 - y0) / 2 + 40.0)
+            crop["box"] = [round((x0 + x1) / 2 - hw, 1), round((y0 + y1) / 2 - hh, 1), round((x0 + x1) / 2 + hw, 1), round((y0 + y1) / 2 + hh, 1)]
+        if z.get("ink") or style:                # (only the pieces in the picture: a large area can be thousands)
+            b_ = crop["box"]
+            crop["tint"] = [t for t in crop["tint"] if max(q[0] for q in t) >= b_[0] and min(q[0] for q in t) <= b_[2]
+                            and max(q[1] for q in t) >= b_[1] and min(q[1] for q in t) <= b_[3]]
         item = C._not_checked(what, floors_words(floors), track, level_name(floors[0]), C._sheet(a_ref), why,
                               material=CONCRETE, floors=floors, floors_text=floors_words(floors), place=place,
                               crosses=crosses, crop=crop, structural_sheet=_plain_sheet_no(z["s_sheet"]))
         item["id"] = C._flag_id("unread", track, a_pid, cx, cy)
         if style:
             item["fill_style"] = style
+        if kind:
+            item.update(ink_place=len(f["marks"]) + len(f["runs"]), ink_shape=z["ink_shape"])
         out.append(item)
-    return out
+    return _ink_over(_ink_once(out))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1536,8 +1663,9 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             areas = unread_by.get(key) or []
             for z, hit in unread_hits(areas, fl, list(risers) + my_sleeves, pipe_rows, elements, ppi):
                 xs_, ys_ = [q[0] for q in z["shape"]], [q[1] for q in z["shape"]]
-                f = found.setdefault((track, a_pid, round((min(xs_) + max(xs_)) / 8), round((min(ys_) + max(ys_)) / 8)),
-                                     {"z": z, "floors": set(), "labels": set(), "marks": [], "runs": []})
+                at_ = ("ink " + _plain_sheet_no(z["s_sheet"]), " ".join(f"{v:.1f}" for v in (min(xs_), min(ys_), max(xs_), max(ys_)))) \
+                    if z.get("ink") else (round((min(xs_) + max(xs_)) / 8), round((min(ys_) + max(ys_)) / 8))
+                f = found.setdefault((track, a_pid, *at_), {"z": z, "floors": set(), "labels": set(), "marks": [], "runs": []})
                 f["floors"].add(fl)
                 f["labels"].add(hit["label"])
                 f["marks"] += [m for m in hit["marks"] if m not in f["marks"]]
@@ -1545,7 +1673,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     f["runs"].append(hit["run"])
             here: Dict[str, int] = defaultdict(int)
             for z in areas:
-                if level_name(fl) in z["levels"] and not z.get("ring") and not z.get("style"):
+                if level_name(fl) in z["levels"] and not (z.get("ring") or z.get("style") or z.get("ink")):
                     here[_plain_sheet_no(z["s_sheet"])] += 1
             for row_ in unread_sheets:
                 if row_["track"] == track and row_["sheet"] in here:
@@ -1589,7 +1717,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             found[(track, a_pid, sheet_, style_)] = {
                 "z": z, "floors": {floor_of_level(v) for v in z["levels"]}, "labels": set(), "marks": [], "runs": [], "n": len(zs)}
         for z in areas:
-            if z.get("ring") or z.get("style") or not z["levels"]:
+            if z.get("ring") or z.get("style") or z.get("ink") or not z["levels"]:      # (a thing no pipe crosses is no place to check)
                 continue
             xs_, ys_ = [q[0] for q in z["shape"]], [q[1] for q in z["shape"]]
             f = found.setdefault((track, a_pid, round((min(xs_) + max(xs_)) / 8), round((min(ys_) + max(ys_)) / 8)),
@@ -1597,6 +1725,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             f["floors"].update(floor_of_level(v) for v in z["levels"])
     # structure differences (the sleeve sheet's redraw against the structural sheets)
     differences += structure_differences(g["structure"], scales, idx, facts.get("labels") or {})
+    not_checked += style_notes(skips)
     not_checked += unread_items(found, facts.get("labels") or {}, scales, C.floors_words)
     return {"flags": flags, "within_tolerance": tol_items, "differences": differences, "not_checked": not_checked,
             "coverage": coverage, "gate": g, "unread_sheets": unread_sheets}
@@ -3206,6 +3335,8 @@ def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
         if any(k in why for k in ("plans are titled", "register", "scale of the plan", "not placed")):
             return f"{who} doesn't match a floor plan, so its holes were not compared."
         return f"{who} could not be read, so its holes were not compared."
+    if what.startswith(C.UNDERGROUND):
+        return f"{why[:1].upper()}{why[1:]}."
     if what.startswith("structure pair"):
         sheet = what[len("structure pair"):].strip().replace(".00", "")
         m = re.search(r"is titled ([A-Z0-9 ]+?) \(", why)
@@ -3242,12 +3373,16 @@ def plain_not_checked(entries: Sequence[Any]) -> List[dict]:
                 if w == key:
                     row = {"what": what, "why": why}
                     break
+        if w.startswith(C.UNDERGROUND):
+            row = {"what": "Underground plumbing" + re.sub(r"\.00$", "", w[len(C.UNDERGROUND):]), "why": str(e.get("why") or "")}
         row = row or {"what": w, "why": str(e.get("why") or "")}
         line = _plain_line(w, str(e.get("why") or ""), e.get("level"))
         if line:
             row = dict(row, line=line)
         if e.get("track"):
             row["track"] = e["track"]                       # a line of one set is never merged into, or shown for, the other
+        if e.get("style_note"):
+            row["style_note"] = e["style_note"]
         k = (row["what"], row["why"], row.get("track"))
         if k not in seen:
             seen.add(k)
