@@ -373,3 +373,27 @@ def test_two_lines_side_by_side_share_the_sheets_one_line_and_a_closed_outline_h
 def test_a_strip_painted_as_triangles_with_a_repeated_corner_is_read(tmp_path):
     flat = "0 g 300 40 m 320 40 l 320 60 l h 300 40 m 300 40 l 320 60 l h f\n"
     assert why(tmp_path, flat + rect(200, 100, 27, 27), 1.125, [(213, 113)]) == {0: {"one by one"}}
+
+
+def test_a_white_box_laid_behind_a_letter_is_nothing(tmp_path):
+    box_ = "q 1 g 1 G 0 w 203 173 14 14 re B Q\n"
+    assert why(tmp_path, line((60, 180), (380, 180)) + box_ + text(210, 180, "S"), 1.125, [(214, 184)]) == {}
+
+
+@pytest.mark.parametrize("ppi", [1.125, 1.5])
+@pytest.mark.parametrize("turned", [False, True])
+def test_columns_dashed_with_the_gap_in_the_middle_of_each_side_are_no_brackets(tmp_path, ppi, turned):
+    """Twelve of them, each in two halves round its printed number: a row of "[ ]" to look at."""
+    body, pipes = "", []
+    for n in range(12):
+        x, y, w, h = 40 + 60 * (n % 6), 90 + 110 * (n // 6), 24 * ppi, 12 * ppi
+        if turned:
+            w, h = h, w
+        a, b = 0.42, 0.58
+        if turned:
+            halves = [[(x, y + a * h), (x, y), (x + w, y), (x + w, y + a * h)], [(x, y + b * h), (x, y + h), (x + w, y + h), (x + w, y + b * h)]]
+        else:
+            halves = [[(x + a * w, y), (x, y), (x, y + h), (x + a * w, y + h)], [(x + b * w, y), (x + w, y), (x + w, y + h), (x + b * w, y + h)]]
+        body += "".join(path(p, w=0.42) for p in halves) + text(x + w / 2, y + h / 2, "%02d" % (n + 1), 7.0)
+        pipes.append((x + 2, y + 2))
+    assert listed(tmp_path, body, ppi, pipes) == set(range(12))

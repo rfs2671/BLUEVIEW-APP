@@ -383,6 +383,40 @@ def lettering(marks: Sequence[Mark], printed: Sequence[float] = ()) -> float:
 
 # ───────────────────────── symbols ─────────────────────────
 
+def _brackets(marks: Sequence[Mark], text_pt: float, least: float) -> None:
+    """The halves of a small dashed outline look like brackets, and a sheet full of them like lettering. Pieces that close up into a
+    rectangle, taller than the lettering, with a gap in at least two of its sides, are its outline again."""
+    from shapely import STRtree, Polygon, box
+    side = max(least, 1.2 * text_pt)
+    some = []
+    for m in marks:
+        if m.why == "text" and not m.fill and not m.closed and not m.curved and 2 <= len(m.p) <= 6 and m.size >= 0.6 * side:
+            d = np.diff(m.p, axis=0)
+            n = np.hypot(*d.T)
+            if len(d) == 1 or (n > 0).all() and np.abs((d[:-1] * d[1:]).sum(axis=1)).max() <= 0.02 * (n[:-1] * n[1:]).max():
+                some.append(m)
+    if len(some) < 2:
+        return
+    ls = O.lines(some, lambda a, b: False)
+    gaps = [np.array(l.p) for l in ls if l.gap > 0.5]
+    tree = None
+    for p in O.joined([(l.p, l.gap) for l in ls if l.len >= 0.5 * side], 0.8):
+        g = Polygon(p)
+        if len(p) > 8 or not g.is_valid or g.area < 0.97 * g.minimum_rotated_rectangle.area or g.buffer(-0.49 * side).is_empty:
+            continue
+        if sum(g.exterior.distance(_mid(q)) <= 0.5 for q in gaps) < 2:
+            continue
+        tree = tree or STRtree([box(*m.box) for m in some])
+        for i in tree.query(g.buffer(0.6), predicate="contains"):
+            if g.exterior.buffer(0.6).contains(_drawn([some[i]])[0]):
+                some[i].why = some[i].row = None
+
+
+def _mid(q: np.ndarray):
+    from shapely import Point
+    return Point((q[0] + q[1]) / 2)
+
+
 def _corners(p: np.ndarray) -> np.ndarray:
     """The corners of a closed ring: points where the pen turns."""
     q = p[:-1] if math.dist(p[0], p[-1]) < 0.05 else p
@@ -1790,9 +1824,10 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
             elif share >= 0.34:
                 left.append(m)
         marks = left
-    back = [m for m in marks if not m.fill and lum(m.obj.stroke) >= BACKGROUND_LUM]
+    back = [m for m in marks if not m.fill and lum(m.obj.stroke) >= BACKGROUND_LUM and min(m.obj.stroke) < PAPER]      # (white on white is nothing)
     marks = [m for m in marks if m.fill or lum(m.obj.stroke) < BACKGROUND_LUM]
     text_pt = lettering(marks, printed)
+    _brackets(marks, text_pt, least)
     targets(marks, img, text_pt)
     symbols(marks, text_pt)
     pitch = PITCH_TEXT * max(text_pt, 6.5)
