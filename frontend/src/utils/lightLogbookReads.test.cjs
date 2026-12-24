@@ -52,7 +52,7 @@ const logbooksAPI = new Function('apiClient', `${block}; return logbooksAPI;`)(a
   ok(typeof logbooksAPI.getDayStatus === 'function', 'the home has its own read');
   if (logbooksAPI.getDayStatus) {
     same(await request(() => logbooksAPI.getDayStatus('p', '2026-01-02')),
-      ['/api/logbooks/project/p', { date: '2026-01-02', view: 'index' }], 'home');
+      ['/api/logbooks/project/p', { date: '2026-01-02', view: 'index', limit: 500 }], 'home');
   }
   same(await request(() => logbooksAPI.getAllByProject('p', 'subcontractor_orientation')),
     ['/api/logbooks/project/p', { log_type: 'subcontractor_orientation', limit: 500, view: 'text' }], 'orientation list');
@@ -92,7 +92,7 @@ const logbooksAPI = new Function('apiClient', `${block}; return logbooksAPI;`)(a
   // The focus effect reads the selected project; choosing the cached one must
   // not ask a second time.
   ok(/if \(isAuthenticated && selectedProject\) \{\s*fetchProjectData\(/.test(home), 'selecting a project reads its logs');
-  ok((home.match(/fetchProjectData\(/g) || []).length === 2, 'and nothing else asks, but picking the same job again');
+  ok((home.match(/fetchProjectData\(/g) || []).length === 3, 'and nothing else asks, but picking the same job again, and a tap to try again');
 
   // ── the same words on the screen from a light record ──────────────────────
   const { logTypeStatus, collapseChains } = load('src', 'utils', 'amendmentChain.js');

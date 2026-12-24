@@ -74,7 +74,7 @@ ok(/const \{ projectId: requestedProjectId \} = useLocalSearchParams\(\)/.test(h
 ok(/if \(readOnly\) return pmLogbookProjects\(user, arr\);/.test(hub), 'hub lists the PM\'s jobs only');
 ok(/picked = initialProject\(cachedVisible\)/.test(hub) && /setSelectedProject\(initialProject\(visibleProjects\)\)/.test(hub),
   'hub opens on the job he tapped, cached and live');
-ok(/if \(readOnly && !pmMayOpen\(filed \? 'submitted' : null\)\) \{[\s\S]{0,500}?PM_NOT_FILED_TITLE[\s\S]{0,40}?return;/.test(hub),
+ok(/if \(readOnly && !pmMayOpen\(filed \? 'submitted' : null\)\) \{[\s\S]{0,700}?PM_NOT_FILED_TITLE[\s\S]{0,40}?return;/.test(hub),
   'an unfiled log is named, not opened');
 ok(/const openable = readOnly\s*\?\s*pmMayOpen\(status\)/.test(hub), 'tile chevron/lock follows the PM rule');
 ok(/\(!readOnly \|\| isAdminUser\) && selectedProject && activations\.length > 0/.test(hub),

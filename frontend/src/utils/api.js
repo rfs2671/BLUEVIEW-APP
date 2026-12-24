@@ -1380,7 +1380,9 @@ export const logbooksAPI = {
   // screen reads the same way.
   getDayStatus: async (projectId, date) => {
     const response = await apiClient.get(`/api/logbooks/project/${projectId}`, {
-      params: { date, view: 'index' },
+      // The most the server gives: each new man's orientation is a record of its
+      // own, so a busy day passes the usual 50 and the rest went missing.
+      params: { date, view: 'index', limit: 500 },
     });
     const data = response.data;
     return Array.isArray(data) ? data : (data?.items ?? []);

@@ -25,7 +25,8 @@ const refAt = src.indexOf('  const shown = useRef(');
 const reads = src.slice(refAt < 0 ? src.indexOf('  const fetchProjectData = async') : refAt,
   src.indexOf('  // ── WHOSE LOG IS THIS'));
 const code = `${reads}\n${cut('  const sameSwitch = ', '  const getVisibleLogTypes')}
-return { fetchProjectData, handleProjectSelect, handleToggleLogbook };`;
+return { fetchProjectData, handleProjectSelect, handleToggleLogbook,
+  readAgain: typeof readAgain === 'undefined' ? () => {} : readAgain };`;
 
 let passed = 0;
 let failed = 0;
@@ -64,7 +65,8 @@ function home() {
     logbookActivationAPI: { set: ask('toggle') },
     logTypeStatus: (rows) => (rows && rows[0] ? rows[0].status : null),
     toast: { success() {}, error() {} },
-    readOnly: false, today: '2026-01-02', console: { error() {} }, NO_ALERTS: { none: true },
+    readOnly: false, today: '2026-01-02', console: { error() {} }, NO_ALERTS: { none: true }, NOT_READ: 'not read',
+    setNotChecked: set('notChecked'),
     setLateArrivals: set('late'), setTodayLogs: set('logs'), setNotifications: set('alerts'),
     setRequiredLogbooks: set('required'), setLogTypeCatalog: set('types'), setLogsRead: set('read'),
     setScaffoldActive: set('scaffold'), setToolboxDoneThisWeek: set('toolbox'), setShowProjectPicker: set('picker'),
@@ -75,7 +77,7 @@ function home() {
     },
   };
   // eslint-disable-next-line no-new-func
-  const make = () => new Function(...Object.keys(env), 'selectedProject', code)(...Object.values(env), state.project);
+  const make = () => new Function(...Object.keys(env), 'selectedProject', 'notChecked', code)(...Object.values(env), state.project, state.notChecked);
   // The ref outlives a render, as React's does.
   const kept = {};
   env.useRef = (v) => { if (!kept.ref) kept.ref = { current: v }; return kept.ref; };
@@ -87,7 +89,19 @@ function home() {
     }
     await settle();
   };
-  return { state, calls, release, waiting, screen: () => screen(), pick: async (p) => { screen().handleProjectSelect(p); await settle(); } };
+  // Everything waiting is answered, but for the named reads, which fail.
+  const answer = async (...failing) => {
+    while (waiting.length) {
+      for (const w of waiting.splice(0)) {
+        const job = w.job || state.project.id;
+        if (failing.includes(w.what) || failing.includes('all')) w.reject(new Error('no signal'));
+        else w.resolve(answers(job)[w.what]);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await settle();
+    }
+  };
+  return { state, calls, release, answer, waiting, screen: () => screen(), pick: async (p) => { screen().handleProjectSelect(p); await settle(); } };
 }
 const all = async (h, job) => { await h.release(undefined); await h.release('types'); await h.release(job); await h.release(undefined); await h.release(job); await h.release(undefined); };
 const shows = (h) => JSON.stringify([Object.values(h.state.logs || {})[0]?.[0]?.id, h.state.alerts?.job,
@@ -161,6 +175,45 @@ const isJob = (j) => JSON.stringify([j, j, j, j, j === 'A']);
     await settle();
     ok(shows(h) === isJob('B'), `a switch on the other job (${fails ? 'refused' : 'saved'}): ${shows(h)}`);
   }
+
+  // ── a read that fails is not an empty answer ──────────────────────────────
+  // Known: what is filed AND what is due. Until then no Pending, no "0 of 6".
+  for (const failing of ['logs', 'required', 'all']) {
+    h = home();
+    await h.pick(A);
+    await h.answer(failing);
+    ok(!h.state.read && h.state.notChecked === true, `first read, ${failing} failed: not known, and it says so`);
+    h.screen().readAgain();
+    await settle();
+    ok(h.state.notChecked === 'trying', 'a tap tries again');
+    const n2 = h.calls.length;
+    h.screen().readAgain();
+    await settle();
+    ok(h.calls.length === n2, 'a second tap meanwhile does not ask twice');
+    await h.answer();
+    ok(h.state.read === true && h.state.notChecked === false && shows(h) === isJob('A'), `and it is all there: ${shows(h)}`);
+  }
+  for (const failing of ['logs', 'alerts', 'required', 'all', 'scaffold', 'types', 'late']) {
+    h = home();
+    await h.pick(A);
+    await h.answer();
+    await h.pick(A);
+    await h.answer(failing);
+    ok(shows(h) === isJob('A') && h.state.read === true, `${failing} failed later: what was shown stays: ${shows(h)}`);
+    ok(h.state.notChecked === ['logs', 'alerts', 'required', 'all'].includes(failing), `${failing}: the line shows only for what he acts on`);
+    await h.pick(B);
+    ok(h.state.notChecked === false && h.state.read === false, 'another job starts clean');
+  }
+  // An older read failing while a newer one is on its way says nothing.
+  h = home();
+  await h.pick(A);
+  const older = h.waiting.splice(0);
+  await h.pick(A);
+  older.forEach((w) => w.reject(new Error('no signal')));
+  await settle();
+  ok(!h.state.notChecked, 'the newer read decides');
+  await h.answer();
+  ok(h.state.notChecked === false && shows(h) === isJob('A'), 'and it answered');
 
   // ── the first open does not ask twice either ──────────────────────────────
   const first = cut('  const fetchInitial = async', '  const fetchProjectData = async').replace(/^\s*\/\/.*$/gm, '');
