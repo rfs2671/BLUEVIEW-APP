@@ -270,6 +270,11 @@ const ROUTES = [
   '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
   '/projects/p1/plan-questions?pt=visit',   // one round of every question, then the end, on a slow line too
   '/projects/p1/plan-questions?pt=ends',    // the end says only what is true: new questions, a change that was lost, a list that did not come
+  // A SET THAT CHANGED AFTER THE READING, with a file that could not be read and one that is not used: said on
+  // Files, on Takeoff & Model and on the questions.
+  '/projects/p1/files?pt=changed',
+  '/projects/p1/plan-tools?pt=changed',
+  '/projects/p1/plan-questions?pt=changed',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -545,11 +550,33 @@ const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
   'We compared 554 door and window sizes'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
-  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
+  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take up to an hour and a half', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
-  reading: ['Reading your drawings', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
+  reading: ['Reading the drawings for Smoke Site', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
 };
+// The drawing files of the changed set (GET drawing-files-status), and the folder listing the Files screen shows.
+const CHANGED_SENTENCE = 'The drawings changed on Dec 22, after these numbers were read.';
+const DRAWING_FILES = {
+  files: [
+    { file_id: 'f1', name: 'Architectural.pdf', state: 'read', label: 'Read, 42 pages', next_step: '', pages: 42, not_used: null },
+    { file_id: 'f2', name: 'Structural.pdf', state: 'failed', label: 'Could not be read: it is locked with a password',
+      next_step: 'Ask whoever sent it for a copy without a password. Add the new copy, then delete this one.', pages: 0, not_used: null },
+    { file_id: 'f3', name: 'Plumbing.pdf', state: 'reading', label: 'Reading', next_step: 'This can take a while. You can leave this screen.', pages: 0, not_used: null },
+    { file_id: 'f4', name: 'Building B.pdf', state: 'partial', label: 'Read 6 of 8 pages. 2 pages could not be opened.', next_step: 'Press Sync to try them again.', pages: 6,
+      not_used: '"Building B.pdf" is not used: "Architectural.pdf" has the same sheet numbers, and "Architectural.pdf" is used instead. If they are two different buildings, keep only this job\'s drawings here.' },
+  ],
+  failed_count: 1,
+  missing_pages: '2 pages of Building B.pdf could not be read. They are not in these numbers.',
+  drawings_changed: { sentence: CHANGED_SENTENCE, on: '2026-12-22T15:00:00+00:00' },
+};
+const DRAWING_LIST = DRAWING_FILES.files.map((f, i) => ({ listed_twice: i === 0, gone_from_dropbox: i === 3, id: f.file_id, name: f.name, path: `/Job/${f.name}`, type: 'file', size: 1048576, modified: '2026-12-20T12:00:00Z', r2_url: 'x', cache_version: 1, source: 'direct_upload' }));
+const CHANGED_MUST_SHOW = {
+  '/projects/p1/files?pt=changed': ['Read, 42 pages', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
+  '/projects/p1/plan-tools?pt=changed': [CHANGED_SENTENCE, 'Update from drawings', '1 file could not be read. It is not in these numbers.', 'Could not be read: it is locked with a password', 'Read, 42 pages', '"Building B.pdf" is not used', 'Drawings read on Dec 3', '2 pages of Building B.pdf could not be read. They are not in these numbers.'],
+  '/projects/p1/plan-questions?pt=changed': [CHANGED_SENTENCE, 'Go to Update from drawings'],
+};
+
 // The Bailey state: said, and never said.
 const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
   'Cannot be made from these drawings. The floor levels could not be read from them, so the floors cannot be stacked into a building.',
@@ -1031,6 +1058,8 @@ function apiHandler(req, res) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
       : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
   }
+  else if (/\/drawing-files-status(\?|$)/.test(url)) body = current.pt === 'changed' ? DRAWING_FILES : { files: [], failed_count: 0, drawings_changed: null };
+  else if (current.pt === 'changed' && /\/dropbox-files(\?|$)/.test(url)) body = DRAWING_LIST;
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
     body = { unread: PLAN_TOOLS.reading_unread, reading: PLAN_TOOLS.reading_running, failed: PLAN_TOOLS.reading_failed }[current.pt] || PLAN_TOOLS.reading;
   }
@@ -1863,6 +1892,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           });
           if (w.warnBottom == null || w.dlTop == null) errors.push('Quantities: could not find the partial-list warning and Download Excel');
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
+        }
+        if (CHANGED_MUST_SHOW[route]) {
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), CHANGED_MUST_SHOW[route][0], { timeout: 20000 }).catch(() => null);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `changed-${route.split('/')[3].split('?')[0]}-${theme}.png`), fullPage: true });
+          }
         }
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.

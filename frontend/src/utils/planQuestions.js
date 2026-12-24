@@ -100,7 +100,7 @@ export function mergeLists(was, got) {
     if (came[name]) unchecked = true; else lost = true;
     return came[name] ? kept : null;
   };
-  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress }) || { state: 'none', questions: [], summary: {} };
+  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
   const walls = part('walls', { questions: old('walls') });
   return { ...mergeWalls(mergeDeck(spot, deck), walls), spot_state: spot.state, came, lost, unchecked };
@@ -232,6 +232,8 @@ export function nextZoom(zoom, dir) {
  * and the time the pages already read took. Nothing is invented before one page is done. */
 export function preparingWords(progress) {
   const p = progress || {};
+  // Waiting its turn behind other jobs' work: the server's own words.
+  if (p.waiting) return `${p.waiting} This starts by itself.`;
   const total = Number(p.pages_total) || 0;
   const done = Number(p.pages_done) || 0;
   const head = total ? `Looking at drawing ${Math.min(done + 1, total)} of ${total}` : 'Getting the questions ready';

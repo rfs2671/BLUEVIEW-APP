@@ -153,8 +153,8 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     const t = code('app/projects/[id]/plan-tools.jsx'); const q = code('app/projects/[id]/plan-questions.jsx');
     ok([t, q].every((s) => /readingSeen\(projectId, await planToolsAPI\.planReadingStatus\(projectId\)\)/.test(s) && /useReadingWatch\(projectId, allowed/.test(s)), 'both watch the reading');
     const onEnd = (s) => { const i = s.indexOf('if (!ends) return;'); return i < 0 ? '' : s.slice(i, s.indexOf('}, [ends', i)); };
-    ok(/reloadModel\(.*reloadClash\(.*reloadSummary\(/.test(onEnd(t)) && /setAsksAgain\(/.test(onEnd(t)), 'Takeoff & Model: the results and the questions box');
-    ok(/<PlanQuestionsBanner[^>]*again=\{asksAgain\}/.test(t) && /<DrawingsDisagree[^>]*again=\{asksAgain\}/.test(t) && /\[load, again\]/.test(code('src/components/DrawingsDisagree.jsx')), 'and the drawings that disagree');
+    ok(/reloadModel\(.*reloadClash\(.*reloadSummary\(/.test(onEnd(t)) && /setLooks\(/.test(onEnd(t)), 'Takeoff & Model: the results and the questions box');
+    ok(/<PlanQuestionsBanner[^>]*again=\{looks\}/.test(t) && /<DrawingsDisagree[^>]*again=\{looks\}/.test(t) && /\[load, again\]/.test(code('src/components/DrawingsDisagree.jsx')), 'and the drawings that disagree');
     ok(/crops\.current\.clear\(\)/.test(onEnd(q)) && /checking: true, came: \{\}/.test(onEnd(q)) && /reads\.shown = reads\.begun \+ 1/.test(onEnd(q)) && /load\(/.test(onEnd(q)), 'the questions: the old one cannot be answered, its pictures go, all is asked for again');
     ok(/!readingRunning\(projectId\)\) spotAhead/.test(t), 'nothing is asked for ahead while the drawings are being read');
   });

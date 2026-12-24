@@ -103,7 +103,7 @@ const when = () => 'on Dec 18';
     const scr = code('app/projects/[id]/plan-tools.jsx');
     ok(/ok: readingAtRest/.test(scr) && /!r\.running && !r\.failedLast/.test(scr), 'a reading in progress is never shown again on another day');
     ok(/setTimeout\(\(\) => setGone\(true\), SAME_MS\)/.test(scr) && /quiet=\{running\}/.test(scr), '"Nothing has changed" goes away after a moment, and at once while the drawings are being read');
-    ok(/useFocusEffect\(/.test(scr) && /answersSent\(\)/.test(scr) && /reloadSummary\(\{ after \}\)/.test(scr) && /<PlanQuestionsBanner[^>]*again=\{asksAgain\}/.test(scr), 'back from the questions: the quantities and the questions box are asked for again');
+    ok(/useFocusEffect\(/.test(scr) && /answersSent\(\)/.test(scr) && /reloadSummary\(\{ after \}\)/.test(scr) && /<PlanQuestionsBanner[^>]*again=\{looks\}/.test(scr), 'back from the questions: the quantities and the questions box are asked for again');
     ok(/\['Drawings read', running \? null : readingPart\]/.test(scr), 'a reading that is still going on is not named as a change');
     ok(/hero\.again && !readingPart\.asOf/.test(scr), '"Read again" waits for today\'s answer');
     ok(/state === 'forbidden' \|\| state === 'unavailable'\) dropLast\(key\)/.test(scr), 'a refusal deletes what was kept');

@@ -133,6 +133,7 @@ function apiWith(answers) {
     './projectCache': { dropCachedProject: async () => {} },
     'expo-constants': { expoConfig: { version: '9.9.9' } },
     './sessionSurvival': session,
+    './uploadIdentity': load('src/utils/uploadIdentity.js'),
   });
   return { api, posts, store };
 }
