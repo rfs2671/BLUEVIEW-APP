@@ -274,7 +274,7 @@ def loops(marks, text_pt: float) -> Tuple[List[np.ndarray], List[Tuple[np.ndarra
     paths: List[Tuple[np.ndarray, tuple]] = []
     by = defaultdict(list)
     for m in marks:
-        if not m.fill and not m.closed and 0.4 <= m.len <= 6 * text_pt:
+        if not m.fill and not m.closed and 0.4 <= m.len <= 10 * text_pt:
             by[m.style].append(m)
     for style, ms in by.items():
         if len(ms) < 4:

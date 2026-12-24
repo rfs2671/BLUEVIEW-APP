@@ -758,6 +758,12 @@ def _inside(g, own: Sequence[Mark], thick: float) -> List[Mark]:
     return [m for m, far in zip(own, np.maximum.reduceat(d, np.cumsum([0] + [len(v) for v in q[:-1]]))) if far > max(0.45, 0.05 * thick)]
 
 
+def _trimmed(m: Mark) -> np.ndarray:
+    """A straight stroke without its last point at each end: one cut off at an outline shows as far as the outline's own ink."""
+    u = (m.p[-1] - m.p[0]) / m.len if m.straight and m.len > 3.0 else 0.0
+    return np.array([m.p[0] + u, m.p[-1] - u]) if m.straight and m.len > 3.0 else m.p
+
+
 def _pieces_of(ms: Sequence[Mark]) -> int:
     return sum(1 if m.curved or m.size < 1.0 else min(len(m.p) - 1, 6) for m in ms)
 
@@ -1016,7 +1022,7 @@ def _sure(rings: Sequence[Tuple[str, object]], paint: Sequence, marks: Sequence[
     from shapely import LineString, STRtree, unary_union
     least, most = LEAST_IN * ppi, MEMBER_MAX_IN * ppi
     free = [m for m in marks if m.why in (None, "dimension", "arrowhead")]
-    at = STRtree([LineString(m.p) for m in free])
+    at = STRtree([LineString(_trimmed(m)) for m in free])
     tt = STRtree(list(texts)) if texts else None
     # a round outline up to a bubble's size with lettering in it, or with a pointer painted on it, is a symbol, and so is its pointer
     round_ = [g for _h, g in rings if g.area >= 0.94 * g.convex_hull.area and max(_axes(g)[1:]) <= 7 * text_pt and g.area <= 0.9 * g.minimum_rotated_rectangle.area

@@ -143,6 +143,15 @@ def test_a_filled_outline_is_listed_whatever_its_shape_and_its_fill(tmp_path, se
 
 
 @pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("q", [mid(27, 27), mid(120, 12), ring(18), ring(20, n=8)], ids=["square", "wall", "round", "eight sides"])
+def test_a_fill_that_the_outline_cuts_off_is_a_fill(tmp_path, q, ppi):
+    """The lines run on past the outline and are cut off there when the sheet is printed: some programs write a fill so."""
+    k = ppi / 1.125
+    q = [(210 + (x - 210) * k, 180 + (y - 180) * k) for x, y in q]
+    assert listed(tmp_path, clipped(q, hatch(mid(300, 300), 3.0)) + path(q, True), ppi, [(210, 180)]) == {0}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
 @pytest.mark.parametrize("fill", sorted(set(FILLS) - {"hatching", "steep hatching", "a net", "light hatching", "dots", "small triangles"}))
 def test_a_colour_needs_no_line_round_it(tmp_path, fill, ppi):
     p = mid(24 * ppi, 24 * ppi)
