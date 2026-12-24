@@ -41,7 +41,7 @@ import {
   clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   runOutcome, runHeading, updateButton, runConfirm, jobLabel, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
-  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, placeWords, disagreeLine, floorsLine, itemDetails, groupByFloor, pageGroups,
+  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, placeWords, disagreeLine, floorsLine, floorCount, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
 
@@ -415,7 +415,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, floors3d
   const [shown, setShown] = useState(PAGE);
   useEffect(() => { setShown(PAGE); }, [set]);
   const mine = filterClash(clash.items, { track: set });
-  const all = groupByFloor(mine);
+  const all = groupByFloor(mine, floors3d);
   const groups = pageGroups(all, shown);
   const disagree = filterClash(clash.inconsistencies, { track: set });
   const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
@@ -426,10 +426,10 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, floors3d
           {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
         </Text>
       ) : null}
-      {all.length > 1 ? <Text style={[styles.body2, { color: colors.text.primary }]}>{floorsLine(all)}</Text> : null}
+      {all.length > 1 && floorsLine(all) ? <Text style={[styles.body2, { color: colors.text.primary }]}>{floorsLine(all)}</Text> : null}
       {groups.map((g) => (
         <View key={g.label}>
-          <Text accessibilityRole="header" style={[styles.floorHead, { color: colors.text.primary }]}>{`${g.label}: ${g.total}`}</Text>
+          <Text accessibilityRole="header" style={[styles.floorHead, { color: colors.text.primary }]}>{floorCount(g)}</Text>
           {g.items.map((i, n) => (
             <View key={i.id}>
               {n > 0 ? <Rule colors={colors} /> : null}
