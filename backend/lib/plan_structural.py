@@ -1586,8 +1586,10 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             from lib import plan_structural_concrete as SC
             around = got.get("around_areas") or []
             pair_summary["unread_areas"] = SC.unread_concrete(
-                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around + (got.get("fill_areas") or [])
+                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around + (got.get("fill_areas") or []) \
+                + SC.ink_left(got, els)
             pair_summary["reader"] = "concrete"
+            pair_summary["ink_looked"] = got.get("ink_areas") is not None
             pair_summary["note_symbols"] = got.get("note_symbols") or 0
             pair_summary["untied_marks"] = got.get("untied_marks") or []
             pair_summary.update(marks_checked=bool(got.get("marks_checked")), ppi=(got.get("evidence") or {}).get("ppi"),

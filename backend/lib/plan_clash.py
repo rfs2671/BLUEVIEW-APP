@@ -1948,11 +1948,11 @@ def _unread_view(n: dict) -> Dict[str, Any]:
     where = ", ".join(x for x in (n.get("floors_text"), n.get("place")) if x)
     crosses = ", ".join(n.get("crosses") or [])
     # a hatched or filled area keeps its own name: nothing says it is concrete
-    name = str(n.get("what")) if n.get("fill_style") else "Concrete the app could not read"
+    name = str(n.get("what")) if n.get("fill_style") or n.get("ink_place") else "Concrete the app could not read"
     return {"what": name + (f": {where}" if where else ""),
             "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
             "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop"),
-            "crosses": bool(n.get("crosses"))}
+            "crosses": bool(n.get("crosses")), **({"places": n["places"]} if n.get("places") else {})}
 
 
 def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:
@@ -2017,7 +2017,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     pd = [i for i in pd if i["status"] != "plan_note"]
     items = [i for i in pd if i["status"] == STATUS_FLAG] + items + [i for i in pd if i["status"] != STATUS_FLAG]
     sm = summ.get("summary") or {}
-    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") else
+    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") or n.get("ink_place") else
               {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),

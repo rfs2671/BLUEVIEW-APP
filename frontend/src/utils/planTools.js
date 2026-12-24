@@ -242,7 +242,8 @@ export function normalizeClash(body) {
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
-        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true })),
+        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true,
+        count: Math.max(1, Math.floor(Number(r.places) || 1)) })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
@@ -1173,7 +1174,7 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : ''].filter(Boolean).join(', ');
   const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
   // a place where a pipe goes into something the app could not name is counted beside the list, never left to "None found"
-  const spots = unreadFor(clash, set).places.filter((p) => p.crosses).length;
+  const spots = unreadFor(clash, set).places.filter((p) => p.crosses).reduce((n, p) => n + (p.count || 1), 0);
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
     const open = unread || toSee;

@@ -682,6 +682,7 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   const card = (items, places) => M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items, not_checked: places }), set: 'filed', now: NOW });
   ok(card([], [place]).badge === 'Nothing found yet, 1 place to check on site' && card([], [place]).tone === 'warn', 'never "None found" over a place to check');
   ok(card([], [place, { ...place, id: 'u2' }]).badge === 'Nothing found yet, 2 places to check on site', 'two places');
+  ok(card([], [place, { ...place, id: 'u3', places: 4 }]).badge === 'Nothing found yet, 5 places to check on site', 'one line for four places counts four');
   ok(card([], [{ ...place, crosses: false }]).badge === 'None found', 'an area no pipe goes through is not a place to check');
   ok(/1 more place to check on site/.test(card([{ id: 'a', track: 'filed', status: 'flag', title: 'A pipe' }], [place]).badge), 'beside the list too');
   const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;

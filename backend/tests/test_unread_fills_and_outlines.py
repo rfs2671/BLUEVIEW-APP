@@ -1,0 +1,214 @@
+"""What is drawn over an area is listed, whatever its style; what is written, pointed or measured is not.
+
+The sheets are made here: every fill and every note is drawn at three sizes and scales, on an empty page.
+"""
+import math
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+pytest.importorskip("pypdfium2")
+from lib import plan_page, plan_unread  # noqa: E402
+
+W, H = 400, 300
+
+
+def sheet(tmp_path, body: str):
+    body = (f"1 0 0 -1 0 {H} cm\n" + body).encode()                 # y runs down, as on the read page
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Contents 4 0 R /Resources << >> >>".encode(),
+            b"<< /Length %d >>\nstream\n" % len(body) + body + b"\nendstream"]
+    out, at = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        at.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 5\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % a for a in at)
+    out += b"trailer << /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % x
+    f = tmp_path / "sheet.pdf"
+    f.write_bytes(out)
+    return plan_page.open_page(str(f), 1)
+
+
+def line(*p, w=0.25, g=0.0):
+    return f"{w} w {g} G " + " ".join(f"{x:.2f} {y:.2f} {'l' if i else 'm'}" for i, (x, y) in enumerate(p)) + " S\n"
+
+
+def ring(*p, w=0.4):
+    return f"{w} w 0 G " + " ".join(f"{x:.2f} {y:.2f} {'l' if i else 'm'}" for i, (x, y) in enumerate(p)) + " h S\n"
+
+
+def box(x, y, w, h):
+    return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+
+
+def hatch(x, y, w, h, step=4.0):
+    out, d = "", -h + step / 2
+    while d < w:
+        a, b = max(d, 0), min(d + h, w)
+        if b - a > 0.5:
+            out += line((x + a, y + a - d), (x + b, y + b - d))
+        d += step
+    return out
+
+
+def triangles(x, y, w, h, step=5.0):
+    n, m = max(int(w / step), 2), max(int(h / step), 2)
+    return "".join(ring((x + (i + .5) * w / n - 1, y + (j + .5) * h / m + 1), (x + (i + .5) * w / n + 1, y + (j + .5) * h / m + 1),
+                        (x + (i + .5) * w / n, y + (j + .5) * h / m - 1), w=0.15) for i in range(n) for j in range(m))
+
+
+FILLS = {
+    "hatching without an edge": hatch,
+    "small triangles": triangles,
+    "a grey tone": lambda x, y, w, h: f"0.8 g {x} {y} {w} {h} re f\n",
+    "an empty outline": lambda x, y, w, h: ring(*box(x, y, w, h)),
+    "an empty outline in four strokes": lambda x, y, w, h: "".join(line(a, b, w=0.4) for a, b in zip(box(x, y, w, h), box(x, y, w, h)[1:] + box(x, y, w, h)[:1])),
+    "close ruled lines": lambda x, y, w, h: "".join(line((x + .5 + i, y), (x + .5 + i, y + h), w=0.7, g=0.6) for i in range(int(w))),
+}
+
+
+@pytest.mark.parametrize("name", sorted(FILLS))
+@pytest.mark.parametrize("ppi", [0.75, 1.125, 1.5])
+@pytest.mark.parametrize("size", [(12, 12), (12, 24), (60, 10)])
+def test_a_fill_under_a_pipe_is_listed(tmp_path, name, ppi, size):
+    w, h = size[0] * ppi, size[1] * ppi
+    areas = plan_unread.find(sheet(tmp_path, FILLS[name](150.0, 120.0, w, h)), ppi)
+    pipe = {"id": 1, "kind": "riser", "x": 150 + w / 2, "y": 120 + h / 2, "r": 1.0}
+    assert [p["pipes"] for p in plan_unread.places(areas, [pipe])] == [[1]]
+
+
+LETTERS = {"A": [[(0, 7), (2.5, 0), (5, 7)], [(1, 4.5), (4, 4.5)]], "E": [[(5, 0), (0, 0), (0, 7), (5, 7)], [(0, 3.5), (4, 3.5)]],
+           "L": [[(0, 0), (0, 7), (5, 7)]], "T": [[(0, 0), (5, 0)], [(2.5, 0), (2.5, 7)]], "N": [[(0, 7), (0, 0), (5, 7), (5, 0)]],
+           "Z": [[(0, 0), (5, 0), (0, 7), (5, 7)]]}
+
+
+def words(x, y, t):
+    out = ""
+    for c in t:
+        for s in LETTERS.get(c, []):
+            out += line(*[(x + a, y + b) for a, b in s], w=0.4)
+        x += 7
+    return out
+
+
+NOTES = {
+    "a drawn note": lambda x, y: words(x - 30, y - 4, "TALLEAZNET"),
+    "one heavy bar": lambda x, y: line((x - 80, y), (x + 80, y), w=1.4),
+    "a dimension": lambda x, y: line((x - 60, y), (x + 60, y)) + "".join(line((x + d - 2, y + 2), (x + d + 2, y - 2), w=.6) for d in (-60, 0, 60)),
+    "a leader": lambda x, y: line((x, y), (x + 60, y - 30)) + f"0 g {x} {y} m {x + 6.0} {y - 4.6} l {x + 4.8} {y - 1.0} l h f\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NOTES))
+@pytest.mark.parametrize("ppi", [0.75, 1.125, 1.5])
+def test_a_note_is_not_listed(tmp_path, name, ppi):
+    areas = plan_unread.find(sheet(tmp_path, NOTES[name](200.0, 150.0)), ppi)
+    pipes = [{"id": d, "kind": "riser", "x": 200.0 + d, "y": 150.0, "r": 2.0} for d in (-20, 0, 3, 20)]
+    assert plan_unread.places(areas, pipes) == []
+
+
+def test_what_is_already_read_is_not_listed_again(tmp_path):
+    page = sheet(tmp_path, hatch(150, 120, 30, 30))
+    assert plan_unread.find(page, 1.0)
+    assert plan_unread.find(page, 1.0, known=[box(150, 120, 30, 30)]) == []
+
+
+def test_the_pieces_of_an_area_cover_it_and_leave_its_hole_open(tmp_path):
+    from shapely import Point, Polygon, unary_union
+    page = sheet(tmp_path, FILLS["an empty outline"](150, 120, 40, 20))
+    a, = plan_unread.areas(page, 1.0)
+    assert math.isclose(unary_union([Polygon(p) for p in a["polys"]]).area, 800, rel_tol=0.1) and a["ink"] == "outline"
+    frame = Polygon(box(0, 0, 100, 60), [box(20, 20, 60, 20)])
+    got = [Polygon(p) for p in plan_unread.pieces(frame)]
+    assert math.isclose(sum(g.area for g in got), frame.area, rel_tol=0.01) and not any(g.contains(Point(50, 30)) for g in got)
+
+
+# ── outlines that are not closed, not whole, or not strokes ──
+
+def dashes(a, b, on=5.0, off=2.5, w=0.8, g=0.0):
+    n, out, L = 0.0, "", math.dist(a, b)
+    ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+    while n < L:
+        e = min(n + on, L)
+        out += line((a[0] + ux * n, a[1] + uy * n), (a[0] + ux * e, a[1] + uy * e), w=w, g=g)
+        n += on + off
+    return out
+
+
+def slabs(a, b, on=7.0, off=3.0, t=1.1):
+    """The same dashes as some programs write them: each one painted as two black triangles."""
+    out, x = "0 g\n", a[0]
+    while x < b[0]:
+        e = min(x + on, b[0])
+        out += f"{x} {a[1]} m {e} {a[1]} l {e} {a[1] + t} l h {x} {a[1]} m {e} {a[1] + t} l {x} {a[1] + t} l h f\n"
+        x += on + off
+    return out
+
+
+def circle(x, y, r, n=14, share=0.6, w=0.6, m=4):
+    out = ""
+    for k in range(n):
+        t0, t1 = 2 * math.pi * k / n, 2 * math.pi * (k + share) / n
+        out += line(*[(x + r * math.cos(t0 + (t1 - t0) * i / m), y + r * math.sin(t0 + (t1 - t0) * i / m)) for i in range(m + 1)], w=w)
+    return out
+
+
+ENDS = ring(*box(108, 138, 12, 24), w=1.0) + ring(*box(280, 138, 12, 24), w=1.0)
+OPEN = {
+    "a dashed beam between two columns": ENDS + dashes((120, 142), (280, 142)) + dashes((120, 158), (280, 158)),
+    "a dashed beam painted in triangles": ENDS + slabs((120, 142), (280, 142)) + slabs((120, 158), (280, 158)),
+    "a column of light broken strokes": dashes((190, 140), (214, 140), 4, 2, .5, .5) + dashes((214, 140), (214, 164), 4, 2, .5, .5)
+    + dashes((214, 164), (190, 164), 4, 2, .5, .5) + dashes((190, 164), (190, 140), 4, 2, .5, .5),
+    "a round pile of short dashes": circle(200, 150, 9),
+    "a wall between two columns": ENDS + line((120, 143), (280, 143), w=.7) + line((120, 157), (280, 157), w=.7),
+    "strokes in pairs": "".join(line((150 + 9 * i + d, 130), (150 + 9 * i + d, 170)) for i in range(11) for d in (0, 2)),
+    "short dashes at every turn": "".join(line((150 + 7 * i + 2 * ((i * 7 + j * 3) % 5) / 5, 130 + 7 * j),
+                                               (150 + 7 * i + 3.4 * math.cos(i * 2.1 + j), 130 + 7 * j + 3.4 * math.sin(i * 2.1 + j)))
+                                          for i in range(14) for j in range(6)),
+    "two marks by turns": "".join(line((150 + 6 * i, 130 + 6 * j), (152 + 6 * i, 133 + 6 * j), (154 + 6 * i, 130 + 6 * j), w=.3) if (i + j) % 2
+                                  else line((150 + 6 * i, 130 + 6 * j), (150 + 6 * i, 133 + 6 * j), (153.5 + 6 * i, 133 + 6 * j), w=.3)
+                                  for i in range(16) for j in range(7)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(OPEN))
+def test_an_open_or_broken_drawing_under_a_pipe_is_listed(tmp_path, name):
+    areas = plan_unread.find(sheet(tmp_path, OPEN[name]), 1.125)
+    pipe = {"id": 1, "kind": "riser", "x": 200.0, "y": 150.0, "r": 2.0}
+    assert [p["pipes"] for p in plan_unread.places(areas, [pipe])] == [[1]]
+
+
+def bows(x, y, w, h, r=5.0):
+    """A cloud round a note: a closed line of equal bows."""
+    p = [(x + 2 * r * i, y) for i in range(int(w / 2 / r))] + [(x + w, y + 2 * r * i) for i in range(int(h / 2 / r))] \
+        + [(x + w - 2 * r * i, y + h) for i in range(int(w / 2 / r))] + [(x, y + h - 2 * r * i) for i in range(int(h / 2 / r))]
+    out = []
+    for a, b in zip(p, p[1:] + p[:1]):
+        c, t = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), math.atan2(a[1] - b[1], a[0] - b[0])
+        out += [(c[0] + r * math.cos(t + math.pi * k / 8), c[1] + r * math.sin(t + math.pi * k / 8)) for k in range(8)]
+    return ring(*out, w=.6)
+
+
+QUIET = {
+    "a frame drawn close round a note": ring(*box(140, 143, 120, 14)) + words(147, 146.5, "TALLEANETZLATENT"),
+    "a cloud round a changed note": bows(150, 120, 100, 60) + words(166, 146.5, "TALLEANETZ"),
+    "a ring at the tail of an arrow": circle(200, 150, 3, 1, 1.0, m=24) + line((200, 147), (200, 138), w=1) + line((197, 141), (200, 138), w=1)
+    + line((203, 141), (200, 138), w=1),
+    "the thin scatter on a slab": "".join(f"0 g {40 + (i * 137) % 320} {30 + (i * 89) % 240} .4 .4 re f\n" for i in range(60)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(QUIET))
+def test_a_mark_that_belongs_to_a_note_is_not_listed(tmp_path, name):
+    areas = plan_unread.find(sheet(tmp_path, QUIET[name]), 1.125)
+    pipes = [{"id": d, "kind": "riser", "x": 200.0 + d, "y": 150.0, "r": 2.0} for d in (-40, -20, 0, 20, 40)]
+    assert plan_unread.places(areas, pipes) == []
+
+
+def test_a_frame_round_a_short_name_is_listed_it_may_be_a_member(tmp_path):
+    areas = plan_unread.find(sheet(tmp_path, ring(*box(185, 142, 30, 16)) + words(190, 146.5, "TZA")), 1.125)
+    assert plan_unread.places(areas, [{"id": 1, "kind": "riser", "x": 200.0, "y": 150.0, "r": 2.0}])

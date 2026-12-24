@@ -208,8 +208,10 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
         placed_sl = [r for r in srows if r.get("footprint_arch")]
         if any(str(n.get("what", "")).startswith("plumbing pair") for n in refused):
             placed_p = []
-        areas = sum(len([a for a in (r.get("areas") or []) if not (a.get("round") or a.get("style"))])
+        areas = sum(len([a for a in (r.get("areas") or []) if not (a.get("round") or a.get("style") or a.get("ink"))])
                     + len(r.get("untied_marks") or []) for r in mine_reads)
+        spots = sum(int(n.get("places") or 1) for n in not_checked if n.get("ink_place") and not n.get("fill_style")
+                    and n.get("track") == track and floor in [str(v) for v in (n.get("floors") or [])])
         hatched = len({a["style"] for r in mine_reads for a in (r.get("areas") or []) if a.get("style")})
 
         why_s: List[str] = []                       # what is missing on the concrete side
@@ -266,6 +268,8 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             reasons = list(dict.fromkeys(why_s + extra))
             bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) \
                 + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) \
+                + ([f"{spots} place{'s' if spots != 1 else ''} to check on site: a pipe goes through an area the app cannot name"]
+                   if spots else []) \
                 + reasons \
                 + [g for g in _gaps(covs, areas, hatched)
                    if not (SHEET_NOT_USED in reasons and g.startswith("Sleeves not checked: no sleeve sheet"))]

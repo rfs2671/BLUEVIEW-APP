@@ -1,0 +1,159 @@
+"""A pipe through something drawn on the structural sheet that the app cannot name is one "Check on site" item with its picture.
+
+Everything is drawn here: a structural sheet as a real (made) drawing file, pipes and the architect's plan as rows. The path is
+the product's own: the sheet is read, the pass hands over what it could not name, the clash check tests the pipes against it."""
+from __future__ import annotations
+
+import math
+import os
+import sys
+from datetime import datetime, timezone
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+pytest.importorskip("pypdfium2")
+from lib import plan_clash as C, plan_page, plan_structural_concrete as SC  # noqa: E402
+from tests.test_clash_concrete_rules import A3, PAGES, REG, SCALES, stack, struct  # noqa: E402
+
+W, H = 1000, 700
+S3 = {"page_id": "s3", "sheet_number": "S-202.00"}
+PAIR_REG = dict(REG, dx=0.0, dy=0.0)
+ONE = "A pipe goes through a shaded area on S-202 that the app cannot name. Check what it is."
+
+
+def sheet(tmp_path, body: str):
+    text = "".join(f"BT /F1 9 Tf 1 0 0 1 {x} {H - 660} Tm ({t}) Tj ET\n" for t, x in (('3/16"', 700), ("=", 728), ("1'-0\"", 740)))
+    data = (text + f"q 1 0 0 -1 0 {H} cm\n" + body + "Q\n").encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".encode(),
+            b"<< /Length %d >>\nstream\n" % len(data) + data + b"\nendstream", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, at = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        at.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % a for a in at)
+    f = tmp_path / "sheet.pdf"
+    f.write_bytes(out + b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % x)
+    return plan_page.open_page(str(f), 1)
+
+
+def grey(x, y, w=27.0, h=27.0):
+    """A plain shaded square: no texture, no hatching, no tag. No reader has a name for it."""
+    return f"0.75 g {x} {y} {w} {h} re f\n"
+
+
+def black(*p):
+    return "0 g " + " ".join(f"{a} {b} {'l' if i else 'm'}" for i, (a, b) in enumerate(p)) + " h f\n"
+
+
+def check(tmp_path, body, plumbing):
+    got = SC.read_concrete(sheet(tmp_path, body))
+    assert abs(got["evidence"]["ppi"] - 1.125) < 0.01
+    left = SC.ink_left(got, got["elements"]) if hasattr(SC, "ink_left") else []
+    pair = {"s": "S-202.00", "a": "A-103", "level": "FLOOR_3", "s_sheet": dict(S3), "a_sheet": dict(A3), "registration": PAIR_REG,
+            "reader": "concrete", "elements": 1, "marks_checked": True, "ppi": 1.125, "unread_areas": got["unread_areas"] + got["fill_areas"] + left}
+    # (one column far from everything: the floor has a structure to compare with)
+    rows = [dict(struct("column", [[900, 600], [920, 600], [920, 620], [900, 620]]), s_sheet=dict(S3))]
+    skips = C.skipped_shapes({"t": {"rows": rows, "summary": {"pairs": [pair]}}})
+    return got, C.check_gated(rows, plumbing, PAGES, scales=SCALES, skips=skips)
+
+
+def shown(res):
+    rows = C.pass_rows(res, project_id="p", company_id="c", now=datetime(2026, 12, 23, tzinfo=timezone.utc))
+    return [n for n in C.route_payload(rows)["not_checked"] if n.get("crosses")], rows
+
+
+def floor3(res):
+    (row,) = [f for f in res["floors"] if f["floor"] == "3"]
+    return row
+
+
+def test_three_pipes_in_one_shaded_area_are_one_item_in_plain_words_with_its_picture(tmp_path):
+    _got, res = check(tmp_path, grey(300, 300), [stack(308 + 6 * i, 312, 2.0, tag=f"SS-{i}") for i in range(3)])
+    items, _rows = shown(res)
+    assert len(items) == 1
+    it = items[0]
+    assert it["what"].startswith("Check on site: ") and "A-103" in it["what"]
+    assert it["why"].startswith(ONE)
+    c = it["crop"]
+    assert c["page_id"] == "a3" and len(c["marks"]) == 3 and c["tint"]
+    xs, ys = [q[0] for p in c["tint"] for q in p], [q[1] for p in c["tint"] for q in p]
+    assert max(abs(min(xs) - 300), abs(max(xs) - 327), abs(min(ys) - 300), abs(max(ys) - 327)) < 1.5
+    assert c["box"][0] < 300 < 327 < c["box"][2]
+
+
+def test_an_empty_outline_is_called_an_outlined_area(tmp_path):
+    _got, res = check(tmp_path, "0.5 w 0.4 G 300 300 27 27 re S\n", [stack(313, 313, 2.0)])
+    items, _rows = shown(res)
+    assert [i["why"].split(" Crosses")[0] for i in items] == [ONE.replace("a shaded", "an outlined")]
+
+
+def test_a_place_no_pipe_crosses_is_no_item_and_the_floor_line_does_not_name_it(tmp_path):
+    _got, res = check(tmp_path, grey(300, 300), [stack(500, 313, 2.0)])
+    assert shown(res)[0] == []
+    assert not any("cannot name" in g for g in floor3(res)["gaps"])
+
+
+def test_the_floor_line_says_so_when_such_a_place_exists(tmp_path):
+    _got, res = check(tmp_path, grey(300, 300) + grey(400, 300), [stack(313, 313, 2.0), stack(413, 313, 2.0)])
+    f = floor3(res)
+    assert f["status"] == "partial"
+    assert any("2 places to check on site: a pipe goes through an area the app cannot name" in g for g in f["gaps"])
+
+
+def test_a_ninth_place_and_more_share_one_line_and_one_picture_and_none_is_dropped(tmp_path):
+    body, pipes = "", []
+    for i in range(11):
+        x, y = 80 + 75 * i, 150 + 40 * (i % 3)
+        body += grey(x, y)
+        n = 3 if i >= 3 else 1                                     # the first three have one pipe each
+        pipes += [stack(x + 6 + 7 * k, y + 13, 1.5, tag=f"SS-{i}-{k}") for k in range(n)]
+    _got, res = check(tmp_path, body, pipes)
+    items, _rows = shown(res)
+    assert len(items) == 9
+    one, more = [i for i in items if not i.get("places")], [i for i in items if i.get("places")]
+    assert len(one) == 8 and all(len(i["crop"]["marks"]) == 3 for i in one)
+    (more,) = more
+    assert more["places"] == 3 and "3 more areas on S-202 that the app cannot name" in more["why"]
+    assert len({i["id"] for i in items}) == 9
+    b = more["crop"]["box"]
+    assert len(more["crop"]["marks"]) == 3 and len(more["crop"]["tint"]) == 3
+    for x, y, _r in more["crop"]["marks"]:
+        assert b[0] < x < b[2] and b[1] < y < b[3]
+    assert any("11 places to check on site" in g for g in floor3(res)["gaps"])
+
+
+def test_eight_places_are_all_listed_and_there_is_no_line_of_more(tmp_path):
+    body = "".join(grey(80 + 75 * i, 150) for i in range(8))
+    _got, res = check(tmp_path, body, [stack(93 + 75 * i, 163, 2.0, tag=f"SS-{i}") for i in range(8)])
+    items, _rows = shown(res)
+    assert len(items) == 8 and not any(i.get("places") for i in items)
+
+
+def test_a_solid_black_letter_or_pointer_is_no_filled_area_and_a_solid_black_column_is(tmp_path):
+    dot = [(400 + 5 * math.cos(math.pi * k / 12), 300 + 5 * math.sin(math.pi * k / 12)) for k in range(24)]
+    notes = "1.4 w 0 G 330 300 m 470 300 l S 0.3 w 400 240 m 400 360 l S\n" + black(*dot) \
+        + black((400, 240), (396, 252), (400, 250), (404, 252)) + black((400, 360), (396, 348), (400, 350), (404, 348))
+    got = SC.read_concrete(sheet(tmp_path, notes + black((600, 300), (627, 300), (627, 327), (600, 327))))
+    assert [a["style"] for a in got["fill_areas"]] == ["solid black fill"]
+    assert abs(got["fill_areas"][0]["box"][0] - 600) < 1
+    pipes = [stack(400, 300, 2.0), stack(613, 313, 2.0)]
+    _got, res = check(tmp_path, notes + black((600, 300), (627, 300), (627, 327), (600, 327)), pipes)
+    items, _rows = shown(res)
+    assert len(items) == 1 and abs(items[0]["crop"]["marks"][0][0] - 613) < 1
+
+
+def test_the_place_of_a_member_that_was_dropped_is_looked_at_again():
+    sq = lambda x: [[x, 0.0], [x + 20, 0.0], [x + 20, 20.0], [x, 20.0]]
+    got = {"ink_areas": [], "ink_named": [sq(0), sq(100)], "evidence": {"ppi": 1.0}}
+    left = SC.ink_left(got, [{"polygon": sq(0)}])
+    assert [a["box"] for a in left] == [[100.0, 0.0, 120.0, 20.0]] and left[0]["polys"] and left[0]["ink"]
+    assert SC.ink_left({"ink_areas": None, "ink_named": [sq(0)]}, []) == []
+
+
+def test_a_page_with_no_drawing_file_behind_it_is_said_not_to_be_looked_at():
+    from tests.test_a_concrete_frame_is_read_from_its_own_geometry import FakePage, column_at
+    assert SC.read_concrete(FakePage(column_at(100, 100)))["ink_areas"] is None
