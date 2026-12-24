@@ -51,3 +51,15 @@ def test_what_is_the_same_on_several_floors_is_said_once():
     words, _more = X._pipe_count_words(base)
     assert words == "2 pipes (1 each on the 4th floor, the 5th floor and the 6th floor)"
     assert X._pipe_count_words(base[2:])[0] == "2 pipes (1 on the 6th floor)"
+
+
+def test_a_column_beside_a_stair_is_not_called_the_stair_wall():
+    from lib import plan_clash_concrete as X
+    lift = {"kind": "stair wall", "by": [{"text": "Elevator"}]}
+    assert X.side_phrase(lift, "column") == "Column, by the stair and Elevator"
+    assert X.side_phrase({"kind": "elevator wall", "by": []}, "column") == "Column, by the elevator"
+    assert X.side_phrase({"kind": "elevator wall", "by": []}, "beam") == "Beam, by the elevator"
+    # a wall keeps its name, and the name that gave it is not denied
+    assert X.side_phrase(lift, "wall") == "Stair wall, by Elevator"
+    assert X.side_phrase({"kind": "stair wall", "by": []}, "wall") == "Stair wall; no other room name is printed within 16 ft of it"
+    assert X.side_phrase({"kind": None, "by": []}, "column") == "Column; no room name is printed within 16 ft of it"

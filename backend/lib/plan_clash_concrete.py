@@ -2497,10 +2497,14 @@ def _noun_of(element: Any) -> str:
 def side_phrase(sd: Optional[dict], noun: str) -> str:
     """"Stair wall, by Bedroom 117 SF and Corridor" - what the printed room names say stands beside the member."""
     sd = sd or {}
-    lead = (sd.get("kind") or noun).capitalize()
+    kind = sd.get("kind") or ""
+    lead = (kind if kind and noun.lower() == "wall" else noun).capitalize()          # only a wall is "the stair wall": a column stands BY the stair
     parts = [b["text"] + (f" of apartment {b['apt']}" if b.get("apt") else "") for b in sd.get("by") or []]
+    if kind and noun.lower() != "wall":
+        near = "the " + kind.replace(" wall", "")
+        parts = [near] + [p for p in parts if p.lower() not in (near[4:], near[4:] + "s")]
     if not parts:
-        return f"{lead}; no room name is printed within {SIDE_REACH_FT:.0f} ft of it"
+        return f"{lead}; no {'other ' if kind else ''}room name is printed within {SIDE_REACH_FT:.0f} ft of it"
     return f"{lead}, by {_list_words(parts)}"
 
 
