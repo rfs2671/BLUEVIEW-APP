@@ -86,6 +86,16 @@ def test_a_pairs_dimension_across_both_its_leaves_is_the_pairs(tmp_path, gap):
     assert _used(_one_type(tmp_path, "5'-0\" x 8'-0\"", f"PAIR. {VIF}", plan())) == [(72.0, 1)]
 
 
+def test_a_shorter_line_beside_the_doorway_is_named_for_what_it_is(tmp_path):
+    """A 2'-6" line in front of a 36" doorway may be the floor space of a wheelchair: the line never claims it measures the doorway."""
+    s = Sheet()
+    s.door((400, 400), 36, turn=-90, text="")
+    s.oval((430, 340), "D-3")
+    Wall.across(s, 402, 402 + 30 * PPI, 430, "2'-6\"")
+    said = _words(_one_type(tmp_path, "3'-0\" x 8'-0\"", "", s), "D-3")
+    assert "2'-6\" is printed near it and not used: it is the length of a line drawn beside the doorway" in said and "across" not in said, said
+
+
 # ── a thin wall, and no dimension line anywhere ────────────────────────────
 
 @pytest.mark.parametrize("thick", [4.0, 4.875, 6.0, 8.0])

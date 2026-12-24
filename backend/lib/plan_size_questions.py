@@ -1142,7 +1142,7 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
             continue                                # the door has the schedule's size printed and drawn: the other is another door's, or no leaf is that wide
         why = {"clear": "it is a clear or a least opening", "uneven": "it gives two leaves of two widths", "bare": "it has no unit", "wide": "one leaf is drawn, and no leaf is that wide",
                "untagged": "it is as near to a door that has no mark", "next": "it may be the next door's, whose leaf is drawn so",
-               "opening": f'it is measured across the doorway, and {"the leaf is" if d["leaves"] == 1 else "the leaves are"} drawn about {round(d.get("drawn_in") or 0)}" wide',
+               "opening": f'it is the length of a line drawn beside the doorway, and {"the leaf is" if d["leaves"] == 1 else "the leaves are"} drawn about {round(d.get("drawn_in") or 0)}" wide',
                "second": f"{_as_text(own['text']) or _inch(own['v'])} is printed at the door itself" if own else ""}.get(x["why"]) or "it is not certain that it is this door's"
         notes.append((x["v"], f"{_as_text(x['text'])} is printed near it and not used: {why}"))
     return out
