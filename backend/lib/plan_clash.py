@@ -2152,6 +2152,11 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     gaps_ = [i for i in pd if i["status"] == "plan_not_checked"]
     pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared")]
     items = _order_items(items + pd)
+    from lib.plan_clash_concrete import picture_words
+    for it in items:
+        said = picture_words(it.get("crop"))
+        if said and not any(d.get("label") == "Picture" for d in it.get("detail") or []):
+            it["detail"] = list(it.get("detail") or []) + [{"label": "Picture", "value": said}]
     sm = summ.get("summary") or {}
     from lib import plan_clash_pages as _P
     pipe_nc, rest_nc = _P.pipe_lines(nc)

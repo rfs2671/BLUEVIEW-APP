@@ -219,18 +219,18 @@ class StructureDifferenceDirection(unittest.TestCase):
         return {"track": "filed", "level": level, "element": "column", "tag": None, "a_sheet": a,
                 "polygon_a": [[x0 * k, 0], [(x0 + 27) * k, 0], [(x0 + 27) * k, 27 * k], [x0 * k, 27 * k]], "attrs": at}
 
-    def test_a_column_moved_between_the_sheets_is_two_lines_at_every_scale(self):
+    def test_a_column_moved_between_the_sheets_is_one_line_that_names_both_at_every_scale(self):
         for k in (0.5, 1.0, 3.0):
             rows = X.structure_differences([self._col(20, False, k=k), self._col(0, True, level="5", k=k)], {"A5": 1.125 * k}, {})
-            self.assertEqual(len(rows), 2, k)
-            self.assertEqual(len({r["flag_id"] for r in rows}), 2)
+            self.assertEqual(len(rows), 1, k)
+            self.assertAlmostEqual(rows[0]["off_in"], 20 / 1.125, delta=0.1)
             notes = [l["note"] for l in X.merge_inconsistencies(rows, C.floors_words)]
-            self.assertTrue(any("drawn on the structural sheet" in n for n in notes) and any("drawn on the sleeve sheet" in n for n in notes), notes)
+            self.assertTrue("structural sheet" in notes[0] and "sleeve sheet" in notes[0], notes)
 
     def test_the_same_column_on_two_floors_is_one_line(self):
         rows = X.structure_differences([self._col(20, False, "FLOOR_5"), self._col(20, False, "FLOOR_6"),
                                         self._col(0, True, "5"), self._col(0, True, "6")], {"A5": 1.125, "A6": 1.125}, {})
-        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows), 1)
         self.assertTrue(all(len(r["floors"]) == 2 for r in rows), [r["floors"] for r in rows])
 
 

@@ -961,7 +961,7 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                 srow["revision_dates"] = _revision_dates(pg.words)
                 srow["left_out"] = [{"system": o["system"], "why": o["why"], "at_sheet": [round(o["x"], 1), round(o["y"], 1)],
                                      "at_arch": [round(o["x"] * k - reg["dx"], 1), round(o["y"] * k - reg["dy"], 1)] if reg.get("usable") else None,
-                                     "across_in": round(2 * o["r"] * k / a_scale_pt, 1)} for o in read["left_out"]]
+                                     "across_in": round(2 * o["r"] * k / a_scale_pt, 1)} for o in read.get("left_out") or []]
                 srow["redraw_columns"] = len(red["columns"])
                 srow["redraw_walls"] = len(red["walls"])
                 sheets.append(srow)

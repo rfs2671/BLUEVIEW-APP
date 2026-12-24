@@ -518,7 +518,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           {disagree.map((r) => (
             <View key={r.id} style={styles.gap2}>
               <Text style={[styles.small, { color: colors.text.primary }]}>{whereWords(r)}</Text>
-              <Text style={[styles.small, { color: colors.text.secondary }]}>{r.plain ? `${plain(r.plain)} Ask the engineer to look.` : 'Two drawings do not match here. Ask the engineer to look.'}</Text>
+              <Text style={[styles.small, { color: colors.text.secondary }]}>{r.plain ? `${plain(r.plain)} ${plain(r.action)}`.trim() : 'Two drawings do not match here. Ask the engineer to look.'}</Text>
               {r.note ? <CardDetails text={plain(r.note)} about={whereWords(r)} colors={colors} /> : null}
             </View>
           ))}

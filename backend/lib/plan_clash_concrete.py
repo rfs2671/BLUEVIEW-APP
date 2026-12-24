@@ -1596,7 +1596,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                  {"z": z, "floors": set(), "labels": set(), "marks": [], "runs": []})
             f["floors"].update(floor_of_level(v) for v in z["levels"])
     # structure differences (the sleeve sheet's redraw against the structural sheets)
-    differences += structure_differences(g["structure"], scales, idx)
+    differences += structure_differences(g["structure"], scales, idx, facts.get("labels") or {})
     not_checked += unread_items(found, facts.get("labels") or {}, scales, C.floors_words)
     return {"flags": flags, "within_tolerance": tol_items, "differences": differences, "not_checked": not_checked,
             "coverage": coverage, "gate": g, "unread_sheets": unread_sheets}
@@ -1770,11 +1770,15 @@ def _count_sentence(n: Dict[str, int]) -> str:
     return "; ".join(bits)
 
 
-def structure_differences(structure: Sequence[dict], scales: Dict[str, float], idx: Dict[str, dict]) -> List[dict]:
-    """Where the sleeve sheet's redraw and a structural sheet are BOTH placed on one plan: a column or a concrete
-    wall drawn on one and not on the other (no element of the same kind with its centre within SAME_ELEMENT_IN).
-    A difference between two drawings to verify. Dates are not compared here: the sleeve sheet's own revision date is
-    on its row, and the structural sheets' dates are shown by the report."""
+def structure_differences(structure: Sequence[dict], scales: Dict[str, float], idx: Dict[str, dict], labels: Optional[Dict[str, List[dict]]] = None) -> List[dict]:
+    """Where the sleeve sheet's redraw and a structural sheet are BOTH placed on one plan: a column or a concrete wall the two draw differently.
+
+    MEMBERS FIRST, ONE ROW EACH: a member on one sheet is paired with the member of the same kind it lies on, or that stands nearest within
+    SAME_ELEMENT_IN when neither sheet has anything at the other's place; a pair is one row, whichever sheet it is seen from. What differs is a
+    DISTANCE (how far the concrete of one reaches past the other's, in), so a small column and a long wall are held to the same measure, and it
+    is compared with the line-up error of these two sheets: inside it the row is `within` (check on site), never an engineer's place. The union
+    of the other sheet's concrete is what a member is measured against: a core drawn as six limbs or as two boxes is the same concrete. Dates
+    are not compared here: the sleeve sheet's own revision date is on its row."""
     by: Dict[Tuple, Dict[str, List[dict]]] = defaultdict(lambda: {"real": [], "redraw": []})
     for r in structure:
         if r.get("element") not in SOLID or not r.get("polygon_a"):
@@ -1782,15 +1786,8 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
         if (r.get("attrs") or {}).get("drawn_as") == "below":
             continue                      # a column drawn dashed from the floor beneath is not this floor's concrete
         by[_a_key(r)]["redraw" if (r.get("attrs") or {}).get("source") == REDRAW_SOURCE else "real"].append(r)
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
-    out = []
-    jobs = []
-    for key, d in by.items():
-        if not d["real"] or not d["redraw"]:
-            continue
-        for lv in sorted({str(r.get("level")) for r in d["redraw"]}):
-            jobs.append((key, {"real": d["real"], "redraw": [r for r in d["redraw"] if str(r.get("level")) == lv]}, lv))
 
     def poly(r):
         try:
@@ -1798,50 +1795,113 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
             return g if g.is_valid else g.buffer(0)
         except Exception:
             return None
-    for key, d, lv in jobs:
+
+    def reach(g, other) -> float:
+        """How far g's concrete stands out of the other sheet's (pt); inf with none there at all."""
+        if other is None or not g.intersects(other):
+            return math.inf
+        out_ = g.difference(other)
+        geoms = [q for q in getattr(out_, "geoms", [out_]) if q.geom_type == "Polygon" and q.area > 0]
+        return max((Point(p).distance(other) for q in geoms for p in q.exterior.coords), default=0.0)
+
+    out: List[dict] = []
+    for key, d in by.items():
         ppi = _ppi(scales, key[1])
-        if ppi is None:
+        if ppi is None or not d["real"] or not d["redraw"]:
             continue
-        a_ref = C._sheet((d["real"][0].get("a_sheet")))
-        floors = [lv]
-        for elem in SOLID:
-            R = [(r, poly(r)) for r in d["real"] if r["element"] == elem]
-            W = [(r, poly(r)) for r in d["redraw"] if r["element"] == elem]
-            R = [(r, g) for r, g in R if g is not None and g.area > 0]
-            W = [(r, g) for r, g in W if g is not None and g.area > 0]
-            if not R and not W:
-                continue
-            # THE UNION OF FOOTPRINTS: a core the structural sheet draws as six limbs and the sleeve sheet as two
-            # whole cores is the same concrete. A member is a difference only where the other sheet's concrete covers
-            # less than 90% of it.
-            uR = unary_union([g for _r, g in R]) if R else None
-            uW = unary_union([g for _r, g in W]) if W else None
-            for src, other_u, tag_src, tag_other in ((W, uR, "sleeve sheet", "structural sheet"), (R, uW, "structural sheet", "sleeve sheet")):
-                for r, g in src:
-                    cov = 0.0 if other_u is None else g.intersection(other_u).area / g.area
-                    if cov >= 0.9:
+        for lv in sorted({str(r.get("level")) for r in d["redraw"]}):
+            for elem in SOLID:
+                S, L = ([(r, g) for r in rows for g in [poly(r)] if r["element"] == elem and g is not None and g.area > 0]
+                        for rows in (d["real"], [r for r in d["redraw"] if str(r.get("level")) == lv]))
+                uS, uL = (unary_union([g for _r, g in v]) if v else None for v in (S, L))
+                err = _sheets_err_in(S, L, ppi)
+                odd = [("structural sheet", r, g, reach(g, uL)) for r, g in S] + [("sleeve sheet", r, g, reach(g, uS)) for r, g in L]
+                odd = [o for o in odd if o[3] / ppi > DRAWN_SMALLER_IN]
+                used: set = set()
+
+                def partner(n, o):
+                    """The other sheet's member this one is: the one it shares most concrete with, else the nearest one that stands alone too."""
+                    rest = [(m, q) for m, q in enumerate(odd) if m not in used and m != n and q[0] != o[0]]
+                    on = [(o[2].intersection(q[2]).area, m) for m, q in rest if o[2].intersects(q[2])]
+                    if on:
+                        return max(on)[1]
+                    if o[3] != math.inf:
+                        return None
+                    near = [(math.dist(_centre(o[1]["polygon_a"]), _centre(q[1]["polygon_a"])), m) for m, q in rest if q[3] == math.inf]
+                    return min(near)[1] if near and min(near)[0] <= SAME_ELEMENT_IN * ppi else None
+                for n, o in enumerate(odd):
+                    if n in used:
                         continue
-                    c = _centre(r["polygon_a"])
-                    bx = g.bounds
-                    dims = f"{(bx[2] - bx[0]) / ppi:.0f} x {(bx[3] - bx[1]) / ppi:.0f} in"
-                    msg = (f"{_STRUCT_WORD[elem]} drawn on the {tag_src} that the {tag_other} does not cover" if cov < 0.1 else
-                           f"{_STRUCT_WORD[elem]} drawn on the {tag_src} only {cov * 100:.0f}% covered by the {tag_other}")
-                    fl = floors[0]
-                    out.append({"record_type": "clash_inconsistency", "emit_version": C.EMIT_VERSION,
-                                "kind": KIND_DIFF_STRUCT, "label": "drawings differ: verify", "concrete": True,
-                                "track": key[0], "level": level_name(fl), "floor": fl,
-                                "typical_floors": [], "a_sheet": a_ref,
-                                "flag_id": C._flag_id(KIND_DIFF_STRUCT, key, lv, elem, tag_src, round(c[0], 1), round(c[1], 1)),
-                                "message": msg,
-                                "detail": (f"a {_STRUCT_WORD[elem]} about {dims} is drawn on the {tag_src} at plan point ({c[0]:.0f}, {c[1]:.0f}); "
-                                           f"the {tag_other}'s concrete covers {cov * 100:.0f}% of it (the union of all its columns and walls is compared, "
-                                           "so a wall drawn in several pieces on one sheet and whole on the other is not a difference). "
-                                           "The two sheets may differ in date: a difference to verify, not a clash"),
-                                "centre": [round(c[0], 1), round(c[1], 1)], "dims": dims, "element": elem,
-                                "drawn_on": tag_src, "scale_pt_per_in": ppi,
-                                "frame": {"label": _element_name(r), "name": _element_name(r)},
-                                "plumbing": {"sheet_number": None}})
+                    used.add(n)
+                    m = partner(n, o)
+                    pair = {o[0]: o}
+                    if m is not None:
+                        used.add(m)
+                        pair[odd[m][0]] = odd[m]
+                    else:                # the other sheet's member lies wholly in this one: the two are one member when each meets no other
+                        mine, theirs, name = (S, L, "sleeve sheet") if o[0] == "structural sheet" else (L, S, "structural sheet")
+                        on = [(r2, g2) for r2, g2 in theirs if g2.intersects(o[2])]
+                        if len(on) == 1 and sum(g1.intersects(on[0][1]) for _r1, g1 in mine) == 1:
+                            pair[name] = (name, *on[0], 0.0)
+                    out.append(_member_difference(key, d, lv, elem, pair, uS, uL, err, ppi, labels))
     return _summarise_structure_differences(out)
+
+
+def _sheets_err_in(S, L, ppi: float) -> float:
+    """How far two sheets of one plan can seem apart by the way they are laid on it (real in): each one's largest measured residual."""
+    from lib.plan_structure_vs_arch import REG_PT_PER_IN
+    v = [max((float((r.get("registration") or {}).get("max_in") or 1.0) for r, _g in rows), default=0.0) for rows in (S, L)]
+    return max(sum(v) * REG_PT_PER_IN / ppi, DRAWN_SMALLER_IN)
+
+
+def _size_words(g, ppi: float) -> str:
+    x0, y0, x1, y1 = g.bounds
+    return f"{(x1 - x0) / ppi:.0f} x {(y1 - y0) / ppi:.0f} in"
+
+
+def _member_difference(key, d, lv, elem, pair, uS, uL, err, ppi, labels) -> dict:
+    """One member of two sheets and what differs: {"how": "missing" | "moved" | "size" | "partly", "off_in", "line_up_in", "within"}."""
+    word = _STRUCT_WORD[elem]
+    src = "structural sheet" if "structural sheet" in pair else "sleeve sheet"
+    other = "sleeve sheet" if src == "structural sheet" else "structural sheet"
+    _s, r, g, far = pair[src]
+    c = _centre(r["polygon_a"])
+    a_ref = C._sheet(d["real"][0].get("a_sheet"))
+    both = other in pair
+    off = far / ppi
+    if both:
+        h = pair[other][2]
+        (x0, y0, x1, y1), (u0, v0, u1, v1) = g.bounds, h.bounds
+        moved = math.hypot((x0 + x1 - u0 - u1) / 2, (y0 + y1 - v0 - v1) / 2) / ppi
+        size = max(abs((x1 - x0) - (u1 - u0)), abs((y1 - y0) - (v1 - v0))) / ppi
+        how = "size" if size > moved else "moved"
+        off = max(moved, size)
+        what = (f"about {_size_words(g, ppi)} on the {src} and {_size_words(h, ppi)} on the {other}" if how == "size" else f"{off:.1f} in apart on the {src} and the {other}")
+    elif far == math.inf:
+        how, off = "missing", None
+        what = f"drawn on the {src}, and the {other} draws no {word} there: it does not cover it"
+    else:
+        how, what = "partly", f"drawn on the {src} up to {off:.1f} in past the concrete of the {other}"
+    within = off is not None and off <= err
+    item = {"record_type": "clash_inconsistency", "emit_version": C.EMIT_VERSION, "kind": KIND_DIFF_STRUCT, "label": "drawings differ: verify", "concrete": True,
+            "track": key[0], "level": level_name(lv), "floor": lv, "typical_floors": [], "a_sheet": a_ref,
+            "flag_id": C._flag_id(KIND_DIFF_STRUCT, key, lv, elem, src, round(c[0], 1), round(c[1], 1)),
+            "message": f"{word} {what}",
+            "detail": (f"a {word} about {_size_words(g, ppi)}, {what}. "
+                       + ("" if off is None else f"The two sheets are laid on the plan to about {err:.1f} in, so this is " + ("no more than that error: check on site. " if within else "more than that error. "))
+                       + "All the columns and walls of a sheet are compared together, so a wall drawn in several pieces on one and whole on the other is not a difference. "
+                       "The two sheets may differ in date"),
+            "centre": [round(c[0], 1), round(c[1], 1)], "dims": _size_words(g, ppi), "element": elem, "drawn_on": "both" if both else src, "scale_pt_per_in": ppi,
+            "how": how, "off_in": None if off is None else round(off, 1), "line_up_in": round(err, 1), "within": within,
+            "sizes": {k: _size_words(v[2], ppi) for k, v in pair.items()},
+            "frame": {"label": _element_name(r), "name": _element_name(r)}, "plumbing": {"sheet_number": None}}
+    near = dict(item, frame={"polygon_a": r["polygon_a"]}, entries=[{"x": c[0], "y": c[1]}])
+    _attach_surroundings(near, [], (labels or {}).get(key[1]) or [], ppi)
+    by = _sides_of(near)
+    rooms = list(dict.fromkeys(([by["kind"].split()[0].lower()] if by.get("kind") else []) + [_said_once(b["text"]).lower() for b in by["by"]]))[:2]
+    item["place"] = (f"by {_list_words(rooms)}" if rooms else f"about {c[0] / ppi / 12:.0f} ft across and {c[1] / ppi / 12:.0f} ft down from the top left corner of "
+                     + re.sub(r"\.00$", "", str((a_ref or {}).get("sheet_number") or "the plan")))
+    return item
 
 
 def _summarise_structure_differences(items: List[dict]) -> List[dict]:
@@ -1859,7 +1919,7 @@ def _summarise_structure_differences(items: List[dict]) -> List[dict]:
                 # real inches (30 pt at 3/16 in = 1 ft), so the same two spots are the same distance apart at every drawing scale
                 ppi_ = f.get("scale_pt_per_in") or it.get("scale_pt_per_in")
                 d_ = math.hypot(f["centre"][0] - it["centre"][0], f["centre"][1] - it["centre"][1])
-                if f["element"] == it["element"] and f.get("drawn_on") == it.get("drawn_on") \
+                if f["element"] == it["element"] and f.get("drawn_on") == it.get("drawn_on") and f.get("within") == it.get("within") \
                         and (d_ / ppi_ <= SAME_SPOT_IN if ppi_ else d_ <= 30):
                     cl.append(it)
                     break
@@ -1867,7 +1927,7 @@ def _summarise_structure_differences(items: List[dict]) -> List[dict]:
             clusters.append([it])
     out = []
     for cl in clusters:
-        first = cl[0]
+        first = max(cl, key=lambda x: x.get("off_in") or 0.0)
         fls = [str(x.get("floor")) for x in cl]
         out.append(dict(first, message=first["message"] + (f" ({floor_words_list(fls)})"),
                         floors=fls, places=[{"floor": x.get("floor"), "detail": x["detail"]} for x in cl],
@@ -2261,6 +2321,44 @@ def render_crop(page, crop: dict, dpi: float):
     return draw_crop(img, dict(crop, box=box), dpi)
 
 
+#: a drawn piece shorter than this share of the picture is lost on a phone: it gets a ring round it, of at least RING_SHARE of the picture (radius)
+SEEN_SHARE, RING_SHARE = 0.09, 0.045
+
+
+def small_pieces(crop: dict) -> List[List[float]]:
+    """[[x, y, r]] (plan points): a ring round every pipe or opening the picture draws too small to find. Pieces that stand together are one
+    thing to look at (a pipe is drawn as many short lines), and a marked circle has a ring already. A size is what is seen inside the picture,
+    never what its edge cut off."""
+    x0, y0, x1, y1 = (float(v) for v in crop["box"])
+    side = min(x1 - x0, y1 - y0)
+    boxes: List[List[float]] = []
+    for pts in list(crop.get("runs") or []) + list(crop.get("hits") or []):
+        inside = [(min(max(float(q[0]), x0), x1), min(max(float(q[1]), y0), y1)) for q in pts]
+        if not inside:
+            continue
+        new = [min(q[0] for q in inside), min(q[1] for q in inside), max(q[0] for q in inside), max(q[1] for q in inside)]
+        gap = SEEN_SHARE * side / 4
+        while True:
+            near = [k for k in boxes if k[0] - gap <= new[2] and new[0] <= k[2] + gap and k[1] - gap <= new[3] and new[1] <= k[3] + gap]
+            if not near:
+                break
+            boxes = [k for k in boxes if not any(k is n for n in near)]
+            new = [min(new[0], *(k[0] for k in near)), min(new[1], *(k[1] for k in near)), max(new[2], *(k[2] for k in near)), max(new[3], *(k[3] for k in near))]
+        boxes.append(new)
+    out = []
+    for a, b, c, d in boxes:
+        far, mid = math.hypot(c - a, d - b), ((a + c) / 2, (b + d) / 2)
+        r = max(RING_SHARE * side, 0.75 * far)
+        if far < SEEN_SHARE * side and not any(math.dist(mid, m[:2]) <= r for m in crop.get("marks") or []):
+            out.append([*mid, r])
+    return out
+
+
+def picture_words(crop: Optional[dict]) -> Optional[str]:
+    n = len(small_pieces(crop)) if crop and crop.get("box") else 0
+    return None if not n else ("The pink ring is" if n == 1 else "The pink rings are") + " drawn round the place because the pipe or opening itself is very small in the picture."
+
+
 def draw_crop(img, crop: dict, dpi: float):
     """The cut of the plan with the concrete tinted (orange), the member outlined (red), the pipes or holes ringed (magenta) and any ceiling
     pipe drawn as a blue line. `img` is the rendered box (RGB PIL image); returns an RGB image. Never raises on a short geometry."""
@@ -2299,6 +2397,10 @@ def draw_crop(img, crop: dict, dpi: float):
     for m in crop.get("marks") or []:
         cx, cy = px(m)
         rr = max(float(m[2]) * sc * 1.6, 7.0)
+        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=(230, 0, 230, 255), width=max(3, int(sc * 1.5)))
+    for x, y, r in small_pieces(crop):
+        cx, cy = px((x, y))
+        rr = r * sc
         d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=(230, 0, 230, 255), width=max(3, int(sc * 1.5)))
     return out.convert("RGB")
 
@@ -3472,6 +3574,15 @@ def _difference_plain(r: dict, floors_words) -> str:
     other = "sleeve sheet" if on == "structural sheet" else "structural sheet"
     fls = sorted({str(f).replace("FLOOR_", "") for f in r.get("floors") or [r.get("floor")] if f}, key=_floor_rank)
     where = f" ({floors_words(fls)})" if fls else ""
+    if r.get("how"):
+        at = f"A {thing}" + (f" {r['place']}" if r.get("place") else "") + where
+        far, sizes = r.get("off_in"), r.get("sizes") or {}
+        if r["how"] == "missing":
+            return f"{at} is on the {names[on]} and not on the {names[other]}."
+        said = (f"{at} is {sizes.get('structural sheet')} on the structural plan and {sizes.get('sleeve sheet')} on the sleeve drawing" if r["how"] == "size" else
+                f"{at} is drawn about {far:.0f} in to the side on one of the two drawings, the structural plan and the sleeve drawing" if r["how"] == "moved" else
+                f"{at}: the {names[on]} draws it up to {far:.0f} in past the concrete of the {names[other]}")
+        return said + (f". The two drawings can be laid on each other to about {r['line_up_in']:.0f} in, so this may be no difference at all." if r.get("within") else ".")
     how = "not on" if "does not cover" in str(r.get("message")) else "only partly on"
     return f"A {thing} on the {names[on]} is {how} the {names[other]}{where}."
 
@@ -3504,7 +3615,8 @@ def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
             note += (f"; {tot.get('none_within_30', 0)} have none within {NEAR_MAX_IN:g} in. How many have a hole of their own is not said: "
                      "this list is from an older check, run it again")
         out.append({"id": "riser-sleeve-summary", "level": None, "track": summ[0].get("track"), "where": fl,
-                    "plain": _riser_plain(tot, fl, [q for r in summ for q in r.get("not_told") or []]), "note": note + ". Two drawings differ: nothing here is a clash"})
+                    "plain": _riser_plain(tot, fl, [q for r in summ for q in r.get("not_told") or []]),
+                    "action": "The places where a hole is missing are in the list above." if tot.get("groups_listed") else "", "note": note + ". Two drawings differ: nothing here is a clash"})
     groups = [r for r in inc if r.get("difference") == "no_sleeve" and not r.get("crop")]      # with a picture they are places (no_hole_places)
     cl: List[List[dict]] = []
     for r in groups:
@@ -3541,5 +3653,6 @@ def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
             continue
         out.append({"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
                     "where": f"{(r.get('a_sheet') or {}).get('sheet_number')}", "note": (r.get("message") or "") + ": " + (r.get("detail") or ""),
-                    **({"plain": _difference_plain(r, floors_words)} if r.get("element") else {})})
+                    **({"plain": _difference_plain(r, floors_words),
+                        "action": "Check on site." if r.get("within") else "Ask the engineer which drawing is right."} if r.get("element") else {})})
     return out

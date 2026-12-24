@@ -234,7 +234,9 @@ export function normalizeClash(body) {
       .map((i, n) => ({ id: String(i.id != null ? i.id : `inc-${n}`),
         level: i.level == null || i.level === '' ? null : String(i.level),
         track: typeof i.track === 'string' ? i.track : null,
-        where: String(i.where || ''), note: String(i.note || ''), plain: String(i.plain || '') })),
+        where: String(i.where || ''), note: String(i.note || ''), plain: String(i.plain || ''),
+        // what to do comes from the server with the line itself, never one sentence added to every line of the group
+        action: typeof i.action === 'string' ? i.action : '' })),
     neverChecked: typeof b.never_checked === 'string' ? b.never_checked : '',
     floorSummary: (Array.isArray(b.floor_summary) ? b.floor_summary : []).filter((f) => f && f.line)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, line: String(f.line) })),
