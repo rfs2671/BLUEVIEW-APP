@@ -90117,8 +90117,10 @@ async def _layer_inputs(pid: str) -> dict:
     pid = str(pid)
     walls = await _takeoff_pass_rows(pid, _WALLS)
     # at most lq.MAX_PER_SET questions per set, most feet first; the rest are named with their feet, never asked
-    got = lq.asked(walls)
-    return {"answers": await _layer_answers(pid), "units": got["units"], "not_asked": got["not_asked"]}
+    answers = await _layer_answers(pid)
+    # (an answered question stays listed and changeable while its answer decides any wall)
+    got = lq.asked(walls, answers)
+    return {"answers": answers, "units": got["units"], "not_asked": got["not_asked"]}
 
 
 @api_router.get("/projects/{project_id}/layer-questions",
@@ -90211,7 +90213,10 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
                     {"project_id": pid, "answer": body.answer, "layer": u["layer"], "track": u["track"],
                      "geometry_hash": u["geometry_hash"], "rev": cur["rev"],
                      **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") in (lq.THICK, lq.TAG_Q, lq.BETWEEN_Q, lq.MISMATCH_Q) else {})})
-    return {"id": question_id, "answer": body.answer, "provenance": lq.provenance(doc), "rev": cur["rev"],
+    said = lq.state_of(u, {**inp["answers"], question_id: cur})
+    return {"id": question_id, "answer": body.answer, "rev": cur["rev"],
+            # who the standing answer is by: a "Not sure" never renames another person's
+            "provenance": lq.provenance(said["event"] or doc),
             "evidence_hash": lq.evidence_hash(u, {**inp["answers"], question_id: cur})}
 
 

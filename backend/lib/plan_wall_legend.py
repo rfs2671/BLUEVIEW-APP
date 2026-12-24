@@ -903,19 +903,25 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
     With no entry in the set, the rows are returned exactly as they were."""
     if not found:
         return wall_rows
+    from lib.plan_wall_type import LEGEND_KEYS
     from lib.plan_walls import CITE, RECORD_TYPE, WALLS_VERSION
+    brief = lambda e: {k: e.get(k) for k in LEGEND_KEYS}                                            # noqa: E731
     idx = index([e for e, _p in found])
     page_of = {(e.sheet, e.page): p for e, p in found}
     for r in wall_rows:
         p = r.get("payload") or {}
+        if p.get("source") != "unlayered" and (p.get("kind") == "unattached_tag" or r.get("status") == "ambiguous"):
+            # a wall an ANSWER may type carries the entry of every type it may be given (lib.plan_wall_type.Read.entry)
+            got = {t: legend_for(idx, t, str(r.get("sheet_title") or ""))[0] for t in dict.fromkeys(
+                str(t) for t in [p.get("tag")] + list(p.get("between_types") or []) + list(p.get("tags") or []) if t)}
+            p["type_legends"] = {t: brief(e) for t, e in got.items() if e}
         if p.get("kind") != "wall" or r.get("status") != "typed" or not p.get("wall_type") or p.get("source") == "unlayered":
             continue
         ent, why = legend_for(idx, str(p["wall_type"]), str(r.get("sheet_title") or ""))
         if ent is None:
             p["legend_why"] = why
             continue
-        p["legend"] = {k: ent.get(k) for k in ("sheet", "page", "title", "thick_in", "thick_from", "full_height", "rating",
-                                               "materials", "boards")}
+        p["legend"] = brief(ent)
         if ent["thick_in"] is not None and p.get("thick_in") is not None \
                 and abs(float(p["thick_in"]) - float(ent["thick_in"])) > AGREE_IN:
             p["legend_mismatch"] = True
@@ -988,7 +994,7 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
         p["drawn_in"] = drawn
         p["thickness_options"] = [{"tag": e["tag"], "thick_in": float(e["thick_in"]), "material": kind_of(e["title"] or ""),
                                    "says": f"{e['title']}, {_fi(e['thick_in'])}" + (f", {e['rating']} hour" if e.get("rating") else ""),
-                                   "sheet": e.get("sheet"),
+                                   "sheet": e.get("sheet"), "legend": brief(e),
                                    **({"fill_not_drawn": True} if fills and not fill and kind_of(e["title"] or "") == "concrete" else {})}
                                   for e in near]
         if not near:
@@ -1010,7 +1016,9 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
                                            "says": (f"type {t}, not in the legend's types at this thickness: tagged on "
                                                     f"{ft[t]:,.0f} ft of walls drawn {_fi(th_)} on this set"
                                                     if ft[t] else f"type {t}, suggested by the tag in this wall's corner"),
-                                           "sheet": None, "from_tags": True} for t in sorted(ft, key=_tag_order)]
+                                           "sheet": None, "from_tags": True,
+                                           **({"legend": brief(e_)} if (e_ := legend_for(idx, t, str(r.get("sheet_title") or ""))[0])
+                                              else {})} for t in sorted(ft, key=_tag_order)]
             else:
                 p["options_why"] = (f"no {'concrete ' if fill else ''}type of the legend is within {_fi(OPTION_IN)} of "
                                     f"{_fi(drawn)}, the thickness these walls are drawn at")

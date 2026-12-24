@@ -102,9 +102,27 @@ MIN_WALL_IN = 2.5
 AT_LEAST = "at least"
 
 
-def at_least_note(open_layers: str) -> str:
-    return (f"{AT_LEAST}: the walls proven on this floor; {open_layers} not counted until a person answers "
-            f"\"Are these walls?\" - that answer decides only the rest")
+def at_least_note(layers: str) -> str:
+    """`layers`: what is known of the floor's layers that are not in the figure (layers_said)."""
+    return f"{AT_LEAST}: the walls proven on this floor; {layers}"
+
+
+def layers_said(track: str, unlisted: Sequence[dict], layer_says: Dict[Tuple[str, str], str], left_out) -> str:
+    """The layers of a floor whose lines are not in its figure, each with where its question stands (2026-12-24): asked and
+    waiting, not asked, or answered yes and not read again yet."""
+    from lib import plan_layer_questions as _lq
+    got: Dict[str, List[str]] = {"open": [], "left": [], "yes": []}
+    for p in unlisted:
+        a = layer_says.get((track, _lq.layer_key(p.get("layer"))))
+        if a == _lq.NO:
+            continue
+        got["yes" if a == _lq.YES else "left" if _lq.question_id(track, _lq.layer_key(p.get("layer"))) in left_out else "open"].append(
+            f"layer {p.get('layer')!r} ({float(p.get('paired_lf') or 0):g} LF of paired faces)")
+    return ", ".join(x for x in (
+        f"{', '.join(got['open'])} not counted until a person answers \"Are these walls?\" - that answer decides only the rest"
+        if got["open"] else "",
+        f"{', '.join(got['left'])} not counted, not known whether they are walls ({_lq.NOT_ASKED_WHY})" if got["left"] else "",
+        f"{', '.join(got['yes'])} not counted yet: a person said they are walls, read the drawings again" if got["yes"] else "") if x)
 
 
 class TLine(NamedTuple):
@@ -463,11 +481,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         hold = _lq.floor_hold(track, unl, layer_says, left_out) if unl else ""
         if hold:
             open_ = [p_ for p_ in unl if layer_says.get((track, _lq.layer_key(p_.get("layer")))) != _lq.NO]
-            names = ", ".join(f"layer {p_.get('layer')!r} ({float(p_.get('paired_lf') or 0):g} LF of paired faces)"
-                              for p_ in open_)
+            names = layers_said(track, unl, layer_says, left_out)
             refuse("Walls on this floor, the rest", f"{len(open_)} layer(s) not known to be walls or not", hold,
-                   qty_note="the walls proven on this floor are stated as at least; this answer decides only the rest")
-            track_missing[label][(sheet, f"{AT_LEAST}: {names} not in it until a person answers")] += 0.0
+                   qty_note="the walls proven on this floor are stated as at least; these layers decide only the rest")
+            track_missing[label][(sheet, f"{AT_LEAST}: {names}")] += 0.0
             held[(label, sheet, level)] = names
 
         # --- openings of this page, deduplicated by (tag, symbol)
@@ -734,8 +751,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 # floor's total (2026-12-23). A GUESS NEVER BEATS A TAG (lib.plan_walls.guess_never_beats_a_tag): a wall a
                 # tag's leader reaches without settling it is in the floor's total too, on a line of its own that says why
                 reached = bool(p.get("tag_reach") or p.get("guess_refused"))
+                q_ = typed_by.asked.of_wall(track, _lq.wall_sig(r))
+                # WHERE ITS QUESTION STANDS is read off the questions on the screen (2026-12-24)
                 ut = (said_no if said.by_answer else asked_ut if reached else untagged).setdefault(
-                    (label, track, sheet, level), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
+                    (label, track, sheet, level) + ((q_,) if reached and not said.by_answer else ()), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
                                                    "page": first.get("page_number"), "scale": p.get("scale_text"),
                                                    "open": 0.0, "door": 0.0, "nd": 0, "whys": []})
                 w_ = said.by_answer or p.get("why")
@@ -784,7 +803,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     # ONE LINE PER FLOOR, TAG AND REASON, WITH THE FEET (2026-12-24)
                     btw = [str(t) for t in p.get("between_types") or []] if status == "ambiguous" else []
                     tg_ = [str(t) for t in p.get("tags") or []] if status == "ambiguous" and len(p.get("tags") or []) > 1 else []
-                    hd = said.held or {"key": why, "open": bool(btw), "say": (
+                    hd = said.held or {"key": why, "open": typed_by.asked.of_wall(track, _lq.wall_sig(r)) == "open", "say": (
                         f"between walls tagged {' and '.join(btw)}, not tagged itself" if btw else
                         f"tagged {' and '.join(tg_)}, which do not agree" if tg_ else
                         _SHORT_WHY.get(why.split(" (")[0], why.split(" (ambiguous")[0]))}
@@ -813,7 +832,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a = agg.setdefault(k, {"gross": 0.0, "net": 0.0, "matched": 0.0, "n": 0, "unm_gap": 0.0,
                                    "file": first.get("file_name"), "page": first.get("page_number"),
                                    "scale": p.get("scale_text"), "tags": 0})
-            if a.get("mats") is None:
+            if not a.get("mats"):
+                # the type's own legend entry, whichever row comes first and whatever decided its type (2026-12-24)
                 a["mats"], a["boards"], a["mats_why"] = _materials(p, said.legend)
             a["gross"] += gross
             a["net"] += net
@@ -869,16 +889,21 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                              held_tag=", ".join(u_["tags"])))
         if not no_wall:
             track_missing[label_][(sheet_, f"{what_}, not measured (LF)")] += u_["lf"]
-    for (label_, track_, sheet_, level_), ut in sorted(asked_ut.items(), key=lambda kv: (kv[0][1], kv[0][2])):
-        lines.append(TLine(WALLS, "Walls, type asked", "walls a tag's leader reaches without saying which wall it names, or "
-                           "that a guess would have typed against a tag: never typed until a person answers",
+    for (label_, track_, sheet_, level_, q_), ut in sorted(asked_ut.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
+        wait = q_ == "open"
+        lines.append(TLine(WALLS, "Walls, type asked" if wait else "Walls, type not settled",
+                           "walls a tag's leader reaches without saying which wall it names, or "
+                           "that a guess would have typed against a tag: "
+                           + ("never typed until a person answers" if wait else f"type not known ({_lq.NOT_ASKED_WHY})"
+                              if q_ == "not asked" else "a person answered that tag's question and did not give it to these walls"
+                              if q_ == "answered" else "type not known"),
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",
                            "wall-layer faces (plan_walls) + wall-type tag leaders; scale " + str(ut["scale"])
                            + " verified for the drawing",
                            _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); " + "; ".join(ut["whys"][:4]),
                            VERIFIED,
-                           "; ".join(x for x in ("part of the floor's wall total; not any type's figure until the tag's "
-                                                 "question is answered", _left_out_words(ut["open"], ut["door"], ut["nd"]))
+                           "; ".join(x for x in ("part of the floor's wall total; not any type's figure"
+                                                 + (" until the tag's question is answered" if wait else ""), _left_out_words(ut["open"], ut["door"], ut["nd"]))
                                      if x), ""))
     for (label_, track_, sheet_, level_), ut in sorted(said_no.items(), key=lambda kv: (kv[0][1], kv[0][2])):
         lines.append(TLine(WALLS, "Walls, type not shown", "walls whose tag a person said is not their type",

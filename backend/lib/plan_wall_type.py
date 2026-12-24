@@ -40,18 +40,53 @@ def _track(r: Dict[str, Any]) -> str:
     return str(p.get("track") or p.get("drawing_track") or "filed")
 
 
+#: what a wall keeps of its type's legend entry
+LEGEND_KEYS = ("sheet", "page", "title", "thick_in", "thick_from", "full_height", "rating", "materials", "boards")
+
+
+def _entries(r: Dict[str, Any]):
+    """Every (tag, its legend entry) a stored row holds."""
+    p = r.get("payload") or {}
+    if p.get("kind") == "wall" and p.get("legend") and p.get("wall_type"):
+        yield str(p["wall_type"]), p["legend"]
+    if p.get("kind") == "unattached_tag" and p.get("legend"):
+        yield str(p.get("tag")), p["legend"]
+    for o in p.get("thickness_options") or []:
+        if o.get("legend"):
+            yield str(o["tag"]), o["legend"]
+    for t, e in (p.get("type_legends") or {}).items():
+        yield str(t), e
+
+
 class Read:
     def __init__(self, wall_rows: Sequence[Dict[str, Any]], layer_answers: Optional[Dict[str, Dict[str, Any]]] = None):
         from lib import plan_layer_questions as lq
         self.lq = lq
         a = layer_answers or {}
-        self.legend_says = lq.legend_says(a)
+        # THE QUESTIONS ON THE SCREEN (2026-12-24): what waits, what is answered and what is not asked is read from that list
+        self.asked = lq.Asked(wall_rows, a)
+        # an answer about one tag or one wall stands only while its question is still raised: it can always be changed
+        live = self.asked.ids | self.asked.left_out
+        a = {q: d for q, d in a.items() if d.get("kind") not in (lq.TAG_Q, lq.BETWEEN_Q)
+             or lq.question_id(d.get("track"), d.get("key")) in live}
+        self.legend_answers = {(str(d.get("track")), str(d.get("key"))): d for d in a.values()
+                               if str(d.get("key") or "").startswith(("CONFLICT:", "STUD:"))}
         self.thick_says = lq.thickness_says(a)
         self.mismatch_says = lq.mismatch_says(a)
         self.tag_picks = lq.tag_says(a)
         self.between_picks = lq.between_says(a)
         # EIGHT QUESTIONS AT MOST PER SET (2026-12-23): what is not asked is named "type not known", never waited on
-        self.left_out = lq.not_asked_ids(wall_rows)
+        self.left_out = self.asked.left_out
+        # A TYPE'S LEGEND ENTRY BY ITS TAG (2026-12-24), whatever decided the type: the one for the wall's own plan (a legend
+        # may be limited to some floors), else the set's when every plan has the same
+        self.by_tag: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+        for r in wall_rows:
+            p = r.get("payload") or {}
+            for tag, e in _entries(r):
+                for k in ((_track(r), tag, str(r.get("page_id"))), (_track(r), tag)):
+                    old = self.by_tag.setdefault(k, e)
+                    if (old.get("sheet"), old.get("page")) != (e.get("sheet"), e.get("page")):
+                        self.by_tag[k] = {}
         # what the set's legend leaves to ask, per (track, tag)
         self.open: Dict[Tuple[str, str], set] = defaultdict(set)
         self.places: Dict[Tuple[str, str], list] = {}
@@ -63,10 +98,16 @@ class Read:
                 continue
             k = (str(p.get("track") or "filed"), str(p.get("tag")))
             self.open[k].add(str(p.get("issue")))
+            if p.get("issue") == "stud_width":
+                self.places[(*k, "STUD")] = list(p.get("places") or [])
             if p.get("issue") == "legend_conflict":
                 self.places[k] = list(p.get("places") or [])
                 if p.get("material_differs"):
                     self.two[k] = "; ".join(f"{x.get('sheet')} calls it \"{x.get('title')}\"" for x in p.get("places") or [])
+
+    def entry(self, track: str, tag: Any, page_id: Any) -> Optional[Dict[str, Any]]:
+        """The set's legend entry of a tag, for a plan (LEGEND keys of lib.plan_wall_legend), or None."""
+        return self.by_tag.get((track, str(tag), str(page_id))) or self.by_tag.get((track, str(tag))) or None
 
     def of(self, r: Dict[str, Any]) -> Said:
         from lib.plan_wall_legend import _fi
@@ -75,7 +116,7 @@ class Read:
         wt, status = p.get("wall_type"), str(r.get("status") or "")
         why = by = note = two = ""
         held: Optional[Dict[str, Any]] = None
-        legend = p.get("legend")
+        legend, stored = p.get("legend"), wt
         if p.get("source") == "unlayered" or p.get("kind") != "wall":
             return Said(status, wt, legend=legend)
         sig = lq.wall_sig(r)
@@ -105,24 +146,28 @@ class Read:
         if status == "typed" and wt:
             wt = str(wt)
             k = (track, wt)
+            if not legend or wt != str(stored or ""):
+                legend = self.entry(track, wt, r.get("page_id"))
             issues = self.open.get(k) or set()
             if "legend_conflict" in issues:
-                a = self.legend_says.get((track, f"CONFLICT:{wt}"))
-                pl = self.places.get(k) or []
+                a = lq.legend_state(f"CONFLICT:{wt}", self.legend_answers.get((track, f"CONFLICT:{wt}")), self.places.get(k) or [])
                 not_asked = lq.question_id(track, f"CONFLICT:{wt}") in self.left_out
-                if a in ("yes", "no"):
+                if a["entry"] is not None:
                     note = f"wall type {wt} as a person chose between the two sheets that define it"
-                    legend = (pl[0] if a == "yes" else pl[1] if len(pl) > 1 else None) or legend
+                    legend = a["entry"]
                 else:
                     two = self.two.get(k) or ""
                     why = f"two sheets of the set define wall type {wt} differently: " + (
                         f"type not known (not asked: the set's {lq.MAX_PER_SET} questions with the most feet are asked)"
                         if not_asked else "not counted as any type until a person answers which one is right")
                     held = {"key": "conflict", "say": "two sheets define this type differently", "open": not not_asked}
-            if "stud_width" in issues and self.legend_says.get((track, f"STUD:{wt}")) != "yes":
+            stud = lq.legend_state(f"STUD:{wt}", self.legend_answers.get((track, f"STUD:{wt}")), self.places.get((track, wt, "STUD")) or [])
+            if "stud_width" in issues and not (stud["entry"] is not None and stud["answer"] == "yes"):
+                q_ = self.asked.of(lq.question_id(track, f"STUD:{wt}"))
                 note = (note + "; " if note else "") + (
                     f"the legend gives wall type {wt}'s stud no width ("
-                    + ("not asked" if lq.question_id(track, f"STUD:{wt}") in self.left_out else "asked") + ")")
+                    + ("asked" if q_ == "open" else "a person said it is not the one its entry prints elsewhere: ask the architect"
+                       if q_ == "answered" else "not asked" if q_ else "ask the architect") + ")")
             if p.get("legend_mismatch") and not why:
                 lg = p.get("legend") or {}
                 key = lq.mismatch_key(p)
@@ -142,4 +187,4 @@ class Read:
         return Said(status, wt, why, held, by, note, two, legend)
 
 
-__all__ = ["Read", "Said"]
+__all__ = ["Read", "Said", "LEGEND_KEYS"]

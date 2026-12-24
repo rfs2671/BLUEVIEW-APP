@@ -199,10 +199,27 @@ def answer_of(u_or_qid: Any, answers: Dict[str, Dict[str, Any]]) -> Optional[Dic
 
 
 def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[str]:
-    """The answer that stands for this layer and set: yes / no / not_sure, or None. It is bound to the layer NAME and the
-    SET (the ruling's key), not to the geometry: a re-read that moves a line keeps it."""
-    a = answer_of(u, answers)
-    return a.get("answer") if a and a.get("answer") in ANSWERS else None
+    """The answer that stands for this question: yes / no / not_sure, or None (none, or two people disagree). A layer's is
+    bound to the layer NAME and the SET (the ruling's key), not to the geometry: a re-read that moves a line keeps it; one
+    about the legend to the entry it chose (legend_state); one about walls to the walls it covered (thickness_state)."""
+    st = state_of(u, answers)
+    return None if st["disputed"] or st["stale"] else st["answer"]
+
+
+def state_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """`standing` for any question, with "stale": what was answered no longer settles it."""
+    if u.get("kind") in ABOUT_WALLS:
+        return thickness_state(u, answers)
+    if u.get("kind") == KIND:
+        return dict(standing(events_of(answer_of(u, answers)), {"": "said they are not walls"}), stale=False)
+    return legend_state(u["key"], answer_of(u, answers), u.get("places") or [])
+
+
+def is_answered(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> bool:
+    """Does an answer of this question decide any of its walls now, or do two people disagree about it: it stays on the
+    screen to be changed, whatever its feet (2026-12-24)."""
+    st = state_of(u, answers)
+    return bool(st["disputed"] or st.get("counts") or (st["answer"] in (YES, NO) and not st["stale"]))
 
 
 def rev_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> int:
@@ -218,26 +235,58 @@ def evidence_hash(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> str:
                               first.get("page_number") or first.get("page"), rev_of(u, answers)]).encode()).hexdigest()[:16]
 
 
-def legend_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], str]:
-    """{(track, key): answer} for the questions about the legend itself (CONFLICT / STUD keys). The answers about WALLS drawn
-    off their legend are read wall by wall (mismatch_says)."""
-    return {(str(a.get("track")), str(a.get("key"))): str(a.get("answer")) for a in (answers or {}).values()
-            if a.get("key") and not str(a.get("key")).startswith("LAYER:") and a.get("answer") in ANSWERS}
+#: what an answer about the legend keeps of the entry it chose (2026-12-24)
+CHOSE = ("sheet", "title", "thick_in", "rating", "materials", "no_width_stud", "width_elsewhere")
+
+
+def _chose(e: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The legend entry an answer chose, as it was: stored with it (`chose`); an answer from before that: the evidence it was
+    given on (the first entry for a yes, the second for a no)."""
+    if e.get("chose"):
+        return e["chose"]
+    ev = [x for x in e.get("evidence") or [] if "thick_in" in x]
+    n = 1 if e.get("answer") == NO and str(e.get("key") or "").startswith("CONFLICT:") else 0
+    return {k: ev[n].get(k) for k in ("sheet", "title", "thick_in")} if e.get("answer") in (YES, NO) and len(ev) > n else None
+
+
+def _is_entry(x: Dict[str, Any], chose: Dict[str, Any]) -> bool:
+    return all((x.get(k) or None) == (v or None) for k, v in chose.items())
+
+
+def legend_state(key: str, a: Optional[Dict[str, Any]], places: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """`standing` for a question about the legend itself (CONFLICT / STUD), its answers compared by the ENTRY each chose,
+    plus "entry": the chosen entry as it is among the choices now; "stale": the entry that was chosen is no longer one of
+    them (the legend changed): nothing stands and it is asked again."""
+    conflict = str(key).startswith("CONFLICT:")
+    evs = [dict(e, said=(f"chose {c.get('title')}, {_fi(c.get('thick_in'))} on {c.get('sheet')}" if conflict else
+                         "said yes, that width" if e.get("answer") == YES else "said no"))
+           if (c := _chose(e)) else e for e in events_of(a)]
+
+    def same(e):
+        c = _chose(e)
+        return (repr(sorted((k, str(c.get(k))) for k in ("sheet", "title", "thick_in"))) if conflict and c else e.get("answer"))
+    st = dict(standing(evs, None, same), entry=None, stale=False)
+    if st["answer"] in (YES, NO) and not st["disputed"]:
+        c = _chose(st["event"])
+        now = [x for x in places if c and _is_entry(x, c)]
+        if now:
+            st["entry"] = now[0]
+        elif c or conflict:
+            st["stale"] = True
+    return st
 
 
 def mismatch_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str, str], Tuple[str, str]]:
     """{(track, key, wall place): (yes | no, who)}: a standing answer (not disputed) for exactly the walls its screen
     showed. An answer stored without that list covers none: those walls are asked again."""
-    out: Dict[Tuple[str, str, str], Tuple[str, str]] = {}
-    for a in (answers or {}).values():
-        if a.get("kind") != MISMATCH_Q:
-            continue
-        st = _said(a)
-        if st["disputed"] or st["answer"] not in (YES, NO):
-            continue
-        for sig in a.get("covers") or ():
-            out[(str(a.get("track")), str(a.get("key")), str(sig))] = (st["answer"], st["who"])
-    return out
+    return {(str(a.get("track")), str(a.get("key")), sig): (st["answer"], st["who"])
+            for a, sig, st in wall_says(answers, MISMATCH_Q) if not st["disputed"] and st["answer"] in (YES, NO)}
+
+
+def _layer_state(a: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The answer that stands for a layer: one two people disagree about is open (None)."""
+    st = standing(events_of(a))
+    return None if st["disputed"] else st["answer"]
 
 
 def by_track(answers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
@@ -245,15 +294,16 @@ def by_track(answers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
     `layer_answers`). not_sure is not an answer the pass acts on."""
     out: Dict[str, Dict[str, str]] = defaultdict(dict)
     for a in (answers or {}).values():
-        if a.get("answer") in (YES, NO) and a.get("layer") and a.get("track") and str(a.get("key") or "LAYER:").startswith("LAYER:"):
-            out[str(a["track"])][str(a["layer"])] = a["answer"]
+        if a.get("layer") and a.get("track") and str(a.get("key") or "LAYER:").startswith("LAYER:") \
+                and _layer_state(a) in (YES, NO):
+            out[str(a["track"])][str(a["layer"])] = _layer_state(a)
     return dict(out)
 
 
 def lookup(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], str]:
     """{(track, LAYER): answer} - what the takeoff checks a floor's unlisted layers against."""
-    return {(str(a.get("track")), layer_key(a.get("layer"))): str(a.get("answer"))
-            for a in (answers or {}).values() if a.get("layer") and a.get("track") and a.get("answer") in ANSWERS
+    return {(str(a.get("track")), layer_key(a.get("layer"))): _layer_state(a)
+            for a in (answers or {}).values() if a.get("layer") and a.get("track") and _layer_state(a)
             and str(a.get("key") or "LAYER:").startswith("LAYER:")}
 
 
@@ -299,11 +349,12 @@ def provenance(a: Dict[str, Any]) -> str:
 
 
 def _legend_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
-    ans = state(u, answers)
-    pl = u.get("places") or [{}]
-    tag = u["tag"]
     if u["kind"] == MISMATCH_Q:
         return _mismatch_question(u, answers, number, of)
+    ans = state(u, answers)
+    st = state_of(u, answers)
+    pl = u.get("places") or [{}]
+    tag = u["tag"]
     if u["kind"] == "legend_conflict":
         a, b = pl[0], (pl[1] if len(pl) > 1 else {})
 
@@ -326,22 +377,33 @@ def _legend_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numb
             "where": where, "help": helps, "finishes": "Answering lets the walls tagged " + tag + " be counted.",
             "floors": u.get("sheets") or [], "sheets": u.get("sheets") or [], "geometry_hash": u["geometry_hash"],
             "buttons": buttons, "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers), "answer": ans,
-            "stale": False, "provenance": provenance(answer_of(u, answers) or {}) if ans else ""}
+            **_standing_words(st, "walls tagged " + tag + " are counted as no type",
+                              "The legend on the drawings changed since: that entry is no longer one of the two."
+                              if u["kind"] == "legend_conflict" else "The legend on the drawings changed since.")}
+
+
+def _standing_words(st: Dict[str, Any], none: str, changed: str) -> Dict[str, Any]:
+    """The state of a question that is not about a list of walls, for its screen: who answered it, or why it is open."""
+    out = {"disputed": st["disputed"], "stale": st["stale"],
+           "provenance": provenance(st["event"]) if st["event"] and not st["disputed"] and not st["stale"] else ""}
+    if st["disputed"]:
+        out["callout"] = "; ".join(st["sides"]) + f". These disagree, so {none} until it is settled: look, then answer."
+    elif st["stale"]:
+        out["callout"] = f"{st['said']}. {changed} You are asked again."
+    return out
 
 
 def _mismatch_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     st = thickness_state(u, answers)
-    a = answer_of(u, answers)
     tag, lg = u["tag"], u.get("legend") or {}
     plans = _plural(len(u["pages"]), "floor plan")
     callout = []
     if st["disputed"]:
         callout.append("; ".join(st["sides"]) + ". These disagree, so the walls are counted as no type until it is settled: "
                        "look at every plan, then answer.")
-    elif st["stale"] and a and a.get("answer") != NOT_SURE:
-        callout.append(f"{st['said'] or 'This was answered'}, for other walls than the ones shown now. That answer still "
-                       "counts for the walls it was given on; these are asked again.")
-    standing = a if (a and not st["stale"]) else None
+    elif st["stale"] and st["said"]:
+        callout.append(_stale_words(st))
+    by = st["event"] if not st["stale"] else None
     sheets = [str(pg.get("sheet") or "") for pg in u["pages"]]
     drawn = _inches(u.get("drawn_in"))
     return {"kind": u["kind"], "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
@@ -359,9 +421,20 @@ def _mismatch_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], nu
             "buttons": {YES: f"Yes, type {tag}", NO: "No, type not shown", NOT_SURE: "Not sure"},
             "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers),
             "disputed": st["disputed"], "stale": st["stale"],
-            "answer": None if (st["disputed"] or not standing) else st["answer"],
-            "provenance": provenance(standing) if standing and not st["disputed"] else "",
+            "answer": None if (st["disputed"] or not by) else st["answer"],
+            "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
+
+
+def _stale_words(st: Dict[str, Any]) -> str:
+    """What was answered, for a question that now shows walls without an answer of their own."""
+    return (f"{st['said']}, for some of these walls only. That still counts for the walls it was given on; the others have no "
+            "answer yet." if st.get("counts") else
+            f"{st['said']}, for other walls than the ones shown now. That answer decides none of these: you are asked again.")
+
+
+#: the questions whose answer is for a list of walls
+ABOUT_WALLS = ("wall_thickness", "tag_wall", "wall_between_types", "legend_mismatch")
 
 
 def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
@@ -389,8 +462,8 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
             "finishes": ("Answering lets the wall count of " + (f"{len(sheets)} floors" if many else str(first.get("sheet")))
                          + " be confirmed. A Yes needs the drawings read again to count the new walls."),
             "floors": sheets, "sheets": sheets, "geometry_hash": u["geometry_hash"], "buttons": dict(BUTTONS),
-            "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers), "answer": ans, "stale": False,
-            "provenance": provenance(answer_of(u, answers) or {}) if ans else ""}
+            "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers), "answer": ans,
+            **_standing_words(state_of(u, answers), "the layer's lines are in no figure", "")}
 
 
 def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str, *, user_id: str, name: str,
@@ -398,22 +471,28 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
     """The answer document. A question per thickness (THICK) also stores the type picked (`choice`: one of the types the
     question offered, required with a yes - ValueError otherwise), the walls it covers, every earlier answer of the
     question (`history`, from `prior`) and whether it was given on a screen that showed a dispute (`settles`)."""
-    if u.get("kind") in (THICK, TAG_Q, BETWEEN_Q, MISMATCH_Q):
+    # EVERY KIND OF QUESTION KEEPS ITS HISTORY AND ITS DISPUTES THE SAME WAY (2026-12-24)
+    hist = list((prior or {}).get("history") or []) + (
+        [{k: v for k, v in prior.items() if k not in ("history", "_id", "rev")}] if prior else [])
+    settles = bool(prior) and bool(state_of(u, {u["id"]: prior})["disputed"])
+    if u.get("kind") in ABOUT_WALLS:
         if answer == YES and u["kind"] != MISMATCH_Q and str(choice or "") not in (u.get("options") or {}):
             raise ValueError(f"pick one of the types offered: {', '.join(u.get('options') or {})}")
-        hist = list((prior or {}).get("history") or []) + (
-            [{k: v for k, v in prior.items() if k not in ("history", "_id", "rev")}] if prior else [])
         return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
                 "choice": str(choice) if answer == YES and u["kind"] != MISMATCH_Q else None, "track": u["track"], "layer": "", "key": u["key"],
                 "kind": u["kind"], "tag": u.get("tag") or "", "thickness_in": u.get("thickness_in"),
                 "geometry_hash": u["geometry_hash"],
                 "covers": list(u["covers"]), "options": dict(u["options"]),
                 **({"choice_covers": {k: list(v) for k, v in u["choice_covers"].items()}} if u.get("choice_covers") else {}),
-                "settles": bool(prior) and _said({**prior})["disputed"], "history": hist,
+                "settles": settles, "history": hist,
                 "evidence": [{"sheet": pg.get("sheet"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
                               "lf": pg.get("paired_lf")} for pg in u["pages"]],
                 "answered_by": user_id, "answered_by_name": name, "answered_by_role": role, "answered_at": now}
+    pl = u.get("places") or []
+    n = 1 if answer == NO and u.get("kind") == "legend_conflict" else 0
+    chose = {k: pl[n].get(k) for k in CHOSE if pl[n].get(k) is not None} if answer in (YES, NO) and len(pl) > n else None
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
+            "settles": settles, "history": hist, **({"chose": chose} if chose else {}),
             "track": u["track"], "layer": u["layer"], "key": u.get("key") or ("LAYER:" + layer_key(u["layer"])),
             "kind": u.get("kind") or KIND, "tag": u.get("tag"), "geometry_hash": u["geometry_hash"],
             "evidence": [{"sheet": pg.get("sheet"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
@@ -432,7 +511,7 @@ def crop_targets(u: Dict[str, Any]) -> List[Dict[str, Any]]:
     """What a question's picture shows, one tile each: {file_id, file_hash, page_number, rect, pieces, label}. A layer:
     the floor where it draws the most, its paired faces filled red. A legend question: each legend entry asked about
     boxed red (and, for walls drawn off their legend, the walls on the plan)."""
-    if u.get("kind") in (TAG_Q, BETWEEN_Q):
+    if u.get("kind") in ("tag_wall", "wall_between_types"):
         return [dict(t) for t in u.get("tiles") or []]
     out = []
     for pg in (u.get("pages") or [])[:None if u.get("kind") in (THICK, MISMATCH_Q) else 1]:
@@ -489,7 +568,8 @@ def render_crop(tiles: Sequence[Tuple[Any, Dict[str, Any]]], *, width_px: int = 
 # Every question a set's walls raise is weighed by the feet its answer decides: a layer's paired faces, the walls tagged
 # with a type the legend leaves open, the walls drawn off their legend's thickness, the walls no tag reaches. The set is
 # asked the MAX_PER_SET with the most feet; every other one is named with its feet as "type not known" - never asked,
-# never waited on.
+# never waited on. AN ANSWERED QUESTION STAYS LISTED (2026-12-24): one whose answer decides any wall now, or that two people
+# disagree about, is on the screen to be changed, however many bigger ones a later reading raises; it takes no other's place.
 
 MAX_PER_SET = 8
 
@@ -526,9 +606,17 @@ def unit_words(u: Dict[str, Any]) -> str:
     return f"walls tagged {u.get('tag')}, whose stud the legend leaves open: type not known"
 
 
-def asked(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = True) -> Dict[str, Any]:
-    """{"units": the questions asked (at most MAX_PER_SET per set, most feet first), "not_asked": [{"id", "kind",
-    "track", "what", "lf"}] (most feet first)}."""
+def asked(wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None, *,
+          evidence: bool = True) -> Dict[str, Any]:
+    """{"units": the questions asked (at most MAX_PER_SET per set, most feet first, and every answered one), "not_asked":
+    [{"id", "kind", "track", "what", "lf"}] (most feet first; none with an answer that stands)}."""
+    keep, left = _ranked(wall_rows, answers, evidence)
+    return {"units": keep, "not_asked": [{"id": u["id"], "kind": u["kind"], "track": str(u.get("track")), "what": unit_words(u),
+                                          "lf": f_} for f_, u in left]}
+
+
+def _ranked(wall_rows, answers, evidence):
+    """(the questions asked, [(feet, a question not asked)])"""
     us = (layer_units(wall_rows) + legend_units(wall_rows) + thickness_units(wall_rows, evidence=evidence)
           + tag_units(wall_rows) + between_units(wall_rows))
     by: Dict[str, List[Tuple[float, Dict[str, Any]]]] = defaultdict(list)
@@ -537,14 +625,44 @@ def asked(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = True) -> Dict
     keep, left = [], []
     for tr in sorted(by):
         ranked = sorted(by[tr], key=lambda fu: (-fu[0], str(fu[1]["id"])))
-        keep += [u for _f, u in ranked[:MAX_PER_SET]]
-        left += [{"id": u["id"], "kind": u["kind"], "track": tr, "what": unit_words(u), "lf": f_}
-                 for f_, u in ranked[MAX_PER_SET:]]
-    return {"units": keep, "not_asked": left}
+        for n, (f_, u) in enumerate(ranked):
+            if n < MAX_PER_SET or (answers and answer_of(u, answers) and is_answered(u, answers)):
+                keep.append(u)
+            else:
+                left.append((f_, u))
+    return keep, left
 
 
-def not_asked_ids(wall_rows: Sequence[Dict[str, Any]]) -> set:
-    return {x["id"] for x in asked(wall_rows, evidence=False)["not_asked"]}
+class Asked:
+    """THE ONE LIST OF THE QUESTIONS ON THE SCREEN (2026-12-24): every sentence that says a wall waits for an answer, was
+    not asked or was answered is read from here (lib.plan_wall_type, lib.plan_takeoff_trades), never worked out again."""
+
+    def __init__(self, wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None):
+        keep, left = _ranked(wall_rows, answers, False)
+        self.ids = {u["id"] for u in keep}
+        self.left_out = {u["id"] for _f, u in left}
+        self.waits = {u["id"] for u in keep if state(u, answers or {}) not in (YES, NO)}
+        self._walls: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+        for u in keep + [u for _f, u in left]:
+            for sig in u.get("covers") or ():
+                self._walls[(str(u.get("track")), str(sig))].append(u["id"])
+
+    def of(self, qid: str) -> str:
+        """"open" (on the screen, waiting) / "answered" / "not asked" (the set's limit) / "" (no such question)."""
+        return ("open" if qid in self.waits else "answered") if qid in self.ids else "not asked" if qid in self.left_out else ""
+
+    def of_wall(self, track: str, sig: str) -> str:
+        """The same for the questions a wall is in: "open" when any of them waits."""
+        got = {self.of(q) for q in self._walls.get((track, sig), ())}
+        return next((x for x in ("open", "answered", "not asked") if x in got), "")
+
+
+#: why a question that was raised is not on the screen
+NOT_ASKED_WHY = f"not asked: the set's {MAX_PER_SET} questions with the most feet are asked"
+
+
+def not_asked_ids(wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None) -> set:
+    return {x["id"] for x in asked(wall_rows, answers, evidence=False)["not_asked"]}
 
 
 # ── WHAT TYPE ARE THESE WALLS? ONE QUESTION PER THICKNESS PER SET (ruled 2026-12-23) ────────────────────────────
@@ -752,36 +870,79 @@ def _when_key(e: Dict[str, Any]) -> str:
     return str(e.get("answered_at") or "")
 
 
-def _said(a: Optional[Dict[str, Any]], label: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """What a thickness question's stored answers leave it as: {"answer", "choice", "who", "disputed", "sides"
-    [the answers that disagree, in words], "settled_by"}. One person's pick against another's, or against "they are
-    different types", is a DISPUTE until an answer given on the screen that showed it (`settles`)."""
-    st: Dict[str, Any] = {"answer": None, "choice": None, "who": "", "uid": "", "disputed": False, "sides": [], "said": ""}
-    if not a:
-        return st
-    for e in sorted(list(a.get("history") or []) + [a], key=_when_key):
+def events_of(a: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every answer a question was ever given, oldest first (its history, then the stored one)."""
+    return sorted(list((a or {}).get("history") or []) + ([a] if a else []), key=_when_key)
+
+
+def standing(events: Sequence[Dict[str, Any]], label: Optional[Dict[str, str]] = None, same=None) -> Dict[str, Any]:
+    """WHAT A LIST OF ANSWERS LEAVES (2026-12-24), oldest first: {"answer", "choice", "who", "event" (the answer that stands),
+    "disputed", "sides" [the answers that disagree, in words], "said", "settled_by"}. Each person's own last yes or no counts;
+    their own "Not sure" takes only their own back, and never anybody else's. Two people's different answers are a DISPUTE
+    until an answer given on the screen that showed it (`settles`). `same(event)`: what is compared (default: the answer and
+    its pick)."""
+    st: Dict[str, Any] = {"answer": None, "choice": None, "who": "", "uid": "", "disputed": False, "sides": [], "said": "",
+                          "event": None}
+    same = same or (lambda e: (e.get("answer"), str(e.get("choice")) if e.get("answer") == YES and e.get("choice") else None))
+    by: Dict[str, Dict[str, Any]] = {}                           # person -> their own answer that stands, in order given
+    unsure = None
+
+    def words(e) -> str:
         ans = e.get("answer")
-        words = (f"{e.get('answered_by_name') or 'someone'} "
-                 + (f"picked {(label or {}).get(str(e.get('choice'))) or 'type ' + str(e.get('choice'))}" if ans == YES else (label or {}).get("", "said they are different types") if ans == NO
-                    else "was not sure") + f" on {_day(e.get('answered_at'))}")
-        if ans == NOT_SURE:
-            if not st["disputed"] and st["uid"] in ("", e.get("answered_by")):
-                st.update(answer=NOT_SURE, choice=None, who=e.get("answered_by_name") or "", uid=e.get("answered_by"),
-                          said=words)
+        pick = (label or {}).get(str(e.get("choice")))
+        return (f"{e.get('answered_by_name') or 'someone'} "
+                + ("was not sure" if ans == NOT_SURE else e["said"] if e.get("said") else
+                   f"picked {pick or 'type ' + str(e.get('choice'))}" if ans == YES and e.get("choice") else
+                   "said yes" if ans == YES else (label or {}).get("", "said they are different types"
+                                                                  if e.get("kind") in (THICK, None) else "said no"))
+                + f" on {_day(e.get('answered_at'))}")
+    for e in events:
+        ans, uid = e.get("answer"), str(e.get("answered_by") or e.get("answered_by_name") or "")
+        if ans not in ANSWERS:
             continue
-        mine = (ans, e.get("choice") if ans == YES else None)
-        if e.get("settles") and st["disputed"]:
-            st["disputed"] = False
-            st["settled_by"] = words
-        elif st["disputed"] or (st["answer"] in (YES, NO) and st["uid"] != e.get("answered_by")
-                                and (st["answer"], st["choice"]) != mine):
+        if ans == NOT_SURE:
+            unsure = e
             if not st["disputed"]:
-                st["sides"] = [st["said"]]
+                by.pop(uid, None)
+            continue
+        if e.get("settles") and st["disputed"]:
+            st.update(disputed=False, sides=[], settled_by=words(e))
+            by = {}
+        by.pop(uid, None)
+        others = [x for x in by.values() if same(x) != same(e)]
+        if others or st["disputed"]:
+            if not st["disputed"]:
+                st["sides"] = [words(x) for x in others]
+                st.pop("settled_by", None)
             st["disputed"] = True
-            st["sides"] = st["sides"] + [words]
-            st.pop("settled_by", None)
-        st.update(answer=ans, choice=mine[1], who=e.get("answered_by_name") or "", uid=e.get("answered_by"), said=words)
+            st["sides"] = st["sides"] + [words(e)]
+        by[uid] = e
+    e = list(by.values())[-1] if by else unsure
+    if e is not None:
+        st.update(answer=e.get("answer"), choice=e.get("choice") if e.get("answer") == YES else None, event=e,
+                  who=e.get("answered_by_name") or "", uid=e.get("answered_by"), said=words(e))
     return st
+
+
+def _said(a: Optional[Dict[str, Any]], label: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """What a question's stored answers leave, for the whole question (standing)."""
+    return standing(events_of(a), label)
+
+
+def wall_says(answers: Dict[str, Dict[str, Any]], kind: str):
+    """Yields (the stored answer, wall place, standing) for every wall any answer of a question of `kind` COVERED: resolved
+    wall by wall, only from the answers whose own list holds that wall (2026-12-24)."""
+    for a in (answers or {}).values():
+        if a.get("kind") != kind:
+            continue
+        evs = events_of(a)
+        lists = [(e, frozenset(str(s) for s in e.get("covers") or ())) for e in evs]
+        done: Dict[tuple, Dict[str, Any]] = {}
+        for sig in sorted(set().union(*(c for _e, c in lists))) if lists else ():
+            mine = tuple(i for i, (_e, c) in enumerate(lists) if sig in c)
+            if mine not in done:
+                done[mine] = standing([evs[i] for i in mine])
+            yield a, sig, done[mine]
 
 
 def _day(when: Any) -> str:
@@ -792,41 +953,57 @@ def _day(when: Any) -> str:
 
 
 def thickness_state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """_said for the question, plus "stale": the question now shows walls its standing answer did not cover."""
+    """What stands for a question about walls, read wall by wall: `standing` when one answer covers every wall shown;
+    "disputed" when two people disagree about any of them; "stale" when some wall shown has no answer of its own while
+    others do, or never was on an answered screen ("said": what was answered for the others)."""
     a = answer_of(u, answers)
-    st = _said(a, dict({k: (v if k == TAG_ALL else f"the wall {v}") for k, v in (u.get("options") or {}).items()},
-                       **{"": "said none of these walls"})
-               if u.get("kind") == TAG_Q else None)
-    st["stale"] = bool(a) and not set(u.get("covers") or ()) <= set(a.get("covers") or ())
-    return st
+    label = (dict({k: (v if k == TAG_ALL else f"the wall {v}") for k, v in (u.get("options") or {}).items()},
+                  **{"": "said none of these walls"}) if u.get("kind") == TAG_Q else
+             {"": f"said they are not type {u.get('tag')}"} if u.get("kind") == MISMATCH_Q else
+             {"": "said neither of them"} if u.get("kind") == BETWEEN_Q else None)
+    evs = events_of(a)
+    lists = [frozenset(str(s) for s in e.get("covers") or ()) for e in evs]
+    per: Dict[tuple, Dict[str, Any]] = {}
+    of = []
+    for sig in u.get("covers") or ():
+        mine = tuple(i for i, c in enumerate(lists) if str(sig) in c)
+        if mine not in per:
+            per[mine] = standing([evs[i] for i in mine], label)
+        of.append(per[mine])
+    out = dict(standing([], label), stale=False)
+    bad = next((s for s in per.values() if s["disputed"]), None)
+    if bad:
+        return dict(bad, stale=False)
+    yes = [s for s in per.values() if s["answer"] in (YES, NO)]
+    kinds = {(s["answer"], s["choice"]) for s in yes}
+    if yes and len(kinds) == 1 and all(s["answer"] in (YES, NO) for s in of):
+        return dict(max(yes, key=lambda s: _when_key(s["event"])), stale=False)
+    if yes:
+        out.update(stale=True, said="; ".join(dict.fromkeys(s["said"] for s in yes)), counts=True)
+    elif of and all(s["answer"] == NOT_SURE for s in of):
+        return dict(max(per.values(), key=lambda s: _when_key(s["event"])), stale=False)
+    elif a:
+        old = standing(evs, label)
+        out.update(stale=True, said=old["said"] if old["answer"] in (YES, NO) or old["disputed"] else "")
+    return out
 
 
 def thickness_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str, str], Tuple[str, str]]:
-    """{(track, thickness key, wall place): (the type a person picked, who)} for every standing pick (a yes, not
-    disputed): the takeoff counts those walls as that type, said to be a person's answer."""
-    out: Dict[Tuple[str, str, str], Tuple[str, str]] = {}
-    for a in (answers or {}).values():
-        if a.get("kind") != THICK:
-            continue
-        st = _said(a)
-        if st["disputed"] or st["answer"] != YES or not st["choice"]:
-            continue
-        for sig in a.get("covers") or ():
-            out[(str(a.get("track")), str(a.get("key")), str(sig))] = (str(st["choice"]), st["who"])
-    return out
+    """{(track, thickness key, wall place): (the type a person picked, who)} for every standing pick (a yes that covered that
+    wall, not disputed): the takeoff counts those walls as that type, said to be that person's answer."""
+    return {(str(a.get("track")), str(a.get("key")), sig): (str(st["choice"]), st["who"])
+            for a, sig, st in wall_says(answers, THICK) if not st["disputed"] and st["answer"] == YES and st["choice"]}
 
 
 def tag_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tuple[str, str]]:
     """{(track, wall place): (the tag, who)} for every standing pick of "which wall does this tag name?"."""
     out: Dict[Tuple[str, str], Tuple[str, str]] = {}
-    for a in (answers or {}).values():
-        if a.get("kind") != TAG_Q:
-            continue
-        st = _said(a)
+    for a, sig, st in wall_says(answers, TAG_Q):
         if not st["disputed"] and st["answer"] == YES and st["choice"]:
             # the walls the pick names: that wall on every floor of the question, or every wall offered (TAG_ALL)
-            for sig in (a.get("choice_covers") or {}).get(str(st["choice"])) or [str(st["choice"])]:
-                out[(str(a.get("track")), str(sig))] = (str(a.get("tag")), st["who"])
+            e = st["event"]
+            if sig in [str(s) for s in (e.get("choice_covers") or {}).get(str(st["choice"])) or [str(st["choice"])]]:
+                out[(str(a.get("track")), sig)] = (str(e.get("tag") or a.get("tag")), st["who"])
     return out
 
 
@@ -853,7 +1030,6 @@ def _suggested_words(u: Dict[str, Any]) -> str:
 
 def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     st = thickness_state(u, answers)
-    a = answer_of(u, answers)
     t = _inches(u["thickness_in"])
     looks = " and filled as concrete" if u.get("fill") else ""
     plans = _plural(len(u["pages"]), "floor plan")
@@ -862,10 +1038,9 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
     if st["disputed"]:
         callout.append("; ".join(st["sides"]) + ". These disagree, so nothing is counted as a type until it is settled: "
                        "look at every plan, then answer.")
-    elif st["stale"] and a and a.get("answer") != NOT_SURE:
-        callout.append(f"{st['said']}, when fewer walls read this way. That answer still counts for the walls it was "
-                       "given on; these walls are asked again.")
-    standing = a if (a and not st["stale"]) else None
+    elif st["stale"] and st["said"]:
+        callout.append(_stale_words(st))
+    by = st["event"] if not st["stale"] else None
     sheets = [str(pg.get("sheet") or "") for pg in u["pages"]]
     return {"kind": THICK, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
             "title": f"{t} walls with no tag", "layer": "", "track": u["track"], "tag": "",
@@ -892,9 +1067,9 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
             "prefill": _thick_prefill(u),
             "buttons": dict(THICK_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
-            "answer": None if (st["disputed"] or not standing) else st["answer"],
-            "choice": None if (st["disputed"] or not standing) else st["choice"],
-            "provenance": provenance(standing) if standing and not st["disputed"] else "",
+            "answer": None if (st["disputed"] or not by) else st["answer"],
+            "choice": None if (st["disputed"] or not by) else st["choice"],
+            "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
 
 
@@ -1023,17 +1198,15 @@ def _tag_units_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
 
 def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     st = thickness_state(u, answers)
-    a = answer_of(u, answers)
     tag = u["tag"]
     sheet = str(u["pages"][0].get("sheet") or "")
     callout = []
     if st["disputed"]:
         callout.append("; ".join(st["sides"]) + ". These disagree, so the tag "
                        "names no wall until it is settled: look at every picture, then answer.")
-    elif st["stale"] and a and a.get("answer") != NOT_SURE:
-        callout.append(f"{st['said']}, when the drawing read other walls here. That answer no longer counts; you are asked "
-                       "again.")
-    standing = a if (a and not st["stale"]) else None
+    elif st["stale"] and st["said"]:
+        callout.append(_stale_words(st))
+    by = st["event"] if not st["stale"] else None
     cs = u["candidates"]
     one = len(cs) == 1
     sheets = list(dict.fromkeys(str(pg.get("sheet") or "") for pg in u["pages"]))
@@ -1064,9 +1237,9 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
             "evidence": [], "prefill": cs[0]["sig"] if one else None,
             "buttons": dict(TAG_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
-            "answer": None if (st["disputed"] or not standing) else st["answer"],
-            "choice": None if (st["disputed"] or not standing) else st["choice"],
-            "provenance": provenance(standing) if standing and not st["disputed"] else "",
+            "answer": None if (st["disputed"] or not by) else st["answer"],
+            "choice": None if (st["disputed"] or not by) else st["choice"],
+            "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
 
 
@@ -1104,27 +1277,19 @@ def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def between_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tuple[str, str]]:
     """{(track, wall place): (the type picked, who)} for every standing pick of a wall between two tags."""
-    out: Dict[Tuple[str, str], Tuple[str, str]] = {}
-    for a in (answers or {}).values():
-        if a.get("kind") != BETWEEN_Q:
-            continue
-        st = _said(a)
-        if not st["disputed"] and st["answer"] == YES and st["choice"]:
-            for sig in a.get("covers") or ():
-                out[(str(a.get("track")), str(sig))] = (str(st["choice"]), st["who"])
-    return out
+    return {(str(a.get("track")), sig): (str(st["choice"]), st["who"]) for a, sig, st in wall_says(answers, BETWEEN_Q)
+            if not st["disputed"] and st["answer"] == YES and st["choice"]}
 
 
 def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     st = thickness_state(u, answers)
-    a = answer_of(u, answers)
     sheet = str(u["pages"][0].get("sheet") or "")
     tags = list(u["options"])
     callout = []
     if st["disputed"]:
         callout.append("; ".join(st["sides"]) + ". These disagree, so the wall is counted as no type until it is "
                        "settled: look at the picture, then answer.")
-    standing = a if (a and not st["stale"]) else None
+    by = st["event"] if not st["stale"] else None
     return {"kind": BETWEEN_Q, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
             "title": f"a wall on {sheet}", "layer": "", "track": u["track"], "tag": "",
             "question": (f"The wall in red on {sheet} lies between walls tagged {' and '.join(tags)}"
@@ -1138,13 +1303,13 @@ def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], num
             "choices": [{"value": t, "text": f"Type {t}"} for t in tags], "evidence": [], "prefill": None,
             "buttons": dict(BETWEEN_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
-            "answer": None if (st["disputed"] or not standing) else st["answer"],
-            "choice": None if (st["disputed"] or not standing) else st["choice"],
-            "provenance": provenance(standing) if standing and not st["disputed"] else "",
+            "answer": None if (st["disputed"] or not by) else st["answer"],
+            "choice": None if (st["disputed"] or not by) else st["choice"],
+            "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
 
 
-__all__ = ["MISMATCH_Q", "mismatch_says", "BETWEEN_Q", "between_units", "between_says", "TAG_Q", "TAG_ALL", "tag_units", "tag_says", "MAX_PER_SET", "asked", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
+__all__ = ["MISMATCH_Q", "mismatch_says", "standing", "events_of", "state_of", "legend_state", "is_answered", "BETWEEN_Q", "between_units", "between_says", "TAG_Q", "TAG_ALL", "tag_units", "tag_says", "MAX_PER_SET", "asked", "Asked", "NOT_ASKED_WHY", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
            "COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
            "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
-           "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "legend_says", "mismatch_key"]
+           "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "mismatch_key"]
