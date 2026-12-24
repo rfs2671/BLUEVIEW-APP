@@ -27,6 +27,8 @@ SORTS: Dict[str, Tuple[str, str]] = {
                 "People leave the building this way in a fire, so the width counts."),
     "open_room": ("{n} places where pipes come up in the open floor of a room",
                   "The app found no wall or shaft around these pipes. Find out where each one should stand before its hole is made."),
+    "goes_up": ("{n} places where pipes go up from the open part of a room",
+                "The notes say these pipes only go up from this floor, so no hole in it belongs to them. Most such pipes turn at the ceiling."),
     "fixture": ("{n} places where pipes are drawn in a bathtub or another fixture", "A pipe cannot come up there."),
     "wall": ("{n} places where pipes or holes are drawn in or against a concrete wall", "A hole in such a wall can cut its steel bars."),
     "beam": ("{n} places where pipes or holes are drawn in or against a concrete beam", "A hole in a beam can cut its steel bars."),
@@ -36,16 +38,23 @@ SORTS: Dict[str, Tuple[str, str]] = {
     "line_up": ("{n} places where the holes do not line up from one floor to the next", "A straight pipe cannot go through both floors there."),
     "floor_openings": ("{n} places with a floor opening that is not settled", "The structural plan has to show every big opening before the floor is poured."),
     "columns": ("{n} places where a column is drawn differently on the two plans", "The structural plan and the architect's plan have to show the same column."),
+    "steel_wall": ("{n} steel walls or frames with pipes drawn in them", "They keep the building from swaying, and a hole can cut their steel."),
+    "steel_member": ("{n} places where pipes are drawn in steel beams, posts or bearing walls", "The hole for a pipe there would cut steel that carries the building."),
+    "steel_opening": ("{n} places where a window or a door is drawn where the structural plan puts steel", "Both plans have to show the same thing before the wall is framed."),
     "plans": ("{n} places where the structural plan and the architect's plan differ", "Both plans have to show the same thing before the pour."),
 }
 
 _DO = {FLAG: "Flag for engineer review before pouring.", SITE: "Check each place on site before pouring.", DIFF: "Ask the engineer and the architect which plan is right."}
+#: steel is framed, not poured
+_DO_STEEL = {FLAG: "Flag for engineer review before framing.", SITE: "Check each place on site before framing.", DIFF: _DO[DIFF]}
 
 
 def _sort_of(i: dict) -> Optional[str]:
     k, rank, title = i.get("kind"), i.get("rank"), str(i.get("title") or "")
     if k in ("exit_width",) or k == "pipes_in_open_floor" and rank == 0:
         return "way_out"
+    if k == "pipes_in_open_floor" and i.get("goes_up"):
+        return "goes_up"
     if k == "pipes_in_open_floor":
         if re.search(r"bath|tub|shower|toilet|sink|fixture|counter|bench|cabinet", title, re.I):
             return "fixture"
@@ -59,7 +68,7 @@ def _sort_of(i: dict) -> Optional[str]:
     if k == "structure_vs_architect":
         return "columns" if re.match(r"(\d+ more )?columns?\b", title, re.I) else "plans"
     return {"pipes_without_hole": "no_hole", "pipes_in_openings": "in_opening", "holes_floor_to_floor": "line_up", "big_openings": "floor_openings",
-            "openings_without_shaft": "floor_openings"}.get(str(k))
+            "openings_without_shaft": "floor_openings", "pipes_in_steel_frame": "steel_wall", "steel_members": "steel_member", "steel_openings": "steel_opening"}.get(str(k))
 
 
 def every_place(items: Sequence[dict]) -> List[dict]:
@@ -131,9 +140,50 @@ def _same_member(a: dict, b: dict) -> bool:
     return gap <= 2 * min(m[2] - m[0], m[3] - m[1])
 
 
+#: what is asked of pipes about their holes: settled where the pipes stand in one opening
+_HOLE_KINDS = ("pipes_without_hole", "unread_pipe_symbols")
+
+
+def _inside(p: Sequence[float], poly: Sequence[Sequence[float]]) -> bool:
+    x, y, on = p[0], p[1], False
+    for (x1, y1), (x2, y2) in zip(poly, [*poly[1:], poly[0]]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            on = not on
+    return on
+
+
+def join_in_openings(items: Sequence[dict]) -> List[dict]:
+    """Pipes that all stand in one opening are one place, however many tags they carry: "no hole near these pipes" of each tag is said in the opening's
+    item. Where the architect calls the opening a shaft the opening is their hole, so nothing more serious is said of them than of the opening."""
+    items = list(items)
+    gone = set()
+    for n, a in enumerate(items):
+        crop = a.get("crop") or {}
+        if a.get("kind") != "pipes_in_openings" or not crop.get("hits"):
+            continue
+        said = []
+        for m, b in enumerate(items):
+            c = b.get("crop") or {}
+            marks = c.get("marks") or []
+            if m in gone or b.get("kind") not in _HOLE_KINDS or b.get("member") or c.get("member") or b.get("track") != a.get("track") or c.get("page_id") != crop.get("page_id") \
+                    or not marks or not _floors(b) or not _floors(b) <= _floors(a) or not all(any(_inside(q, h) for h in crop["hits"]) for q in marks):
+                continue
+            gone.add(m)
+            said.append(b)
+        if said:
+            tags = list(dict.fromkeys(t.strip() for b in said for t in str(b.get("tag") or "").split(",") if t.strip()))
+            who = ("pipes " + ", ".join(tags) if len(tags) > 1 else "pipe group " + tags[0]) if tags else "these pipes"
+            words = f"the sleeve drawing draws no hole of their own for {who} near them" + (": this opening may be meant for them" if a.get("called") else "")
+            worst = a["status"] if a.get("called") else min([a["status"], *(b["status"] for b in said)], key=lambda s: _ORDER.get(s, 0))
+            items[n] = dict(a, detail=[*(a.get("detail") or []), {"label": "Pipe holes", "value": words}], note=f"{a.get('note') or ''} Pipe holes: {words}.".strip(), status=worst,
+                            joined=[*(a.get("joined") or []), *(b.get("id") for b in said)], sheets=list(dict.fromkeys([*(a.get("sheets") or []), *(s for b in said for s in b.get("sheets") or [])])))
+    return [i for m, i in enumerate(items) if m not in gone]
+
+
 def join_same_place(items: Sequence[dict]) -> List[dict]:
     """Two items that show the same thing on the same drawing, on the same floors, are one: the more serious one stays, and says what the other
     said. Items on other floors, on another sheet or of another set are never joined: nothing shows that they are one place."""
+    items = join_in_openings(items)
     left = sorted(range(len(items)), key=lambda n: (_ORDER.get(items[n].get("status"), 0), items[n].get("rank", 1), -len(_floors(items[n])), n))
     kept: List[int] = []
     more: Dict[int, List[dict]] = defaultdict(list)
@@ -206,7 +256,8 @@ def _line(sort: str, places: List[dict], floors_words: Callable[[Sequence[str]],
     ft = floors_words([f if f.isdigit() else f.lower() for f in floors]) if floors else ""
     where = (ft[:1].upper() + ft[1:] + ".") if ft else ""
     title = title.format(n=len(places))
-    story = [know, _DO.get(first.get("status"), _DO[FLAG])]
+    do = _DO_STEEL if sort.startswith("steel_") else _DO
+    story = [know, do.get(first.get("status"), do[FLAG])]
     sheets = list(dict.fromkeys(s for p in places for s in p.get("sheets") or []))
     return {"id": "sort-" + "-".join(str(x) for x in (first.get("track") or "one", first.get("status"), sort)), "kind": first.get("kind"), "track": first.get("track"), "level": None,
             "floors": floors, "floors_text": ft, "title": title, "a": title, "place": where, "b": where, "where": where, "story": story, "detail": [], "note": " ".join(story),
@@ -243,4 +294,4 @@ def fold(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str], li
     return out
 
 
-__all__ = ["LINES_FIRST", "FOLD_AT", "SORTS", "every_place", "join_same_place", "tell_apart", "fold"]
+__all__ = ["LINES_FIRST", "FOLD_AT", "SORTS", "every_place", "join_in_openings", "join_same_place", "tell_apart", "fold"]

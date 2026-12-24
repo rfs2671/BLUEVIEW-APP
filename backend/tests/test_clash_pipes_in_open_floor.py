@@ -487,9 +487,21 @@ def test_a_beam_or_a_slab_opening_over_a_pipe_does_not_hide_it():
         p = plan()
         items, _ = run(p, rows_for(p, [(246, 30)]), [CORR(p)], gated={"structure": [column(p, 200, 20, 300, 40, element=el)]}, result={})
         assert kinds(items) == ["1 pipe drawn in the open in the corridor"], el
+
+
+@pytest.mark.parametrize("material,checked", [("concrete", True), ("concrete", False), (None, True), (None, False)])
+def test_a_pipe_in_a_member_is_left_to_the_concrete_check_only_where_that_check_ran(material, checked):
+    """"Left to the check of pipes against concrete" is said of concrete, on a set where that check counted columns or walls; of a steel post,
+    or where nothing was compared, the pipe is named as not compared."""
     p = plan()
-    items, lines = run(p, rows_for(p, [(246, 30), (60, -2.5)]), [CORR(p)], gated={"structure": [column(p, 236, 20, 260, 44)]}, result={})
-    assert any("1 pipe inside a concrete column" in (l.get("text") or "") for l in lines)
+    col = column(p, 236, 20, 260, 44, attrs={"material": material} if material else {})
+    items, lines = run(p, rows_for(p, [(246, 30), (60, -2.5)]), [CORR(p)], gated={"structure": [col]},
+                       result={"coverage": [{"track": "t", "counts": {"columns": 1, "risers": 2}}]} if checked else {})
+    assert not [i for i in items if "pipe" in i["title"]]
+    left = [l for l in lines if "left to the check of pipes against concrete" in (l.get("text") or "")]
+    named = [l for l in lines if l["state"] == "not_compared" and "1 pipe inside a concrete" in str(l.get("what"))]
+    steel = [l for l in lines if "1 pipe inside a steel wall or post" in (l.get("text") or "")]
+    assert (len(left), len(named), len(steel)) == ((0, 0, 1) if not material else (1, 0, 0) if checked else (0, 1, 0)), lines
 
 
 # ── the note, in its own words ───────────────────────────────────────────

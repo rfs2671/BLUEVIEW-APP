@@ -1256,6 +1256,8 @@ def _words(names: Sequence[str]) -> str:
 _NOTE_PIPES = {"CW", "HW", "HWR", "HWC", "DCW", "DHW", "DHWR", "RHW", "S", "SAN", "SANITARY", "SOIL", "W", "WASTE", "V", "VENT", "ST", "SD", "STORM", "RD",
                "G", "GAS", "PIPE", "PIPES", "WATER", "COLD", "HOT", "&", "AND"}
 _NOTE_UP, _NOTE_DOWN = {"UP", "RISE", "RISES"}, {"DN", "DOWN"}
+#: a fixture's own mark beside a pipe ("BT-1", "LAV-1") says nothing about the pipe
+_NOTE_MARKS = {"BT", "KS", "WC", "LAV", "FD", "DHWS", "GPM", "MBH", "SQFT", "SEE"}
 _NOTE_SIZE = re.compile(r"^\d+(?:[-.]?\d*/?\d*)?[\"\u201d\u2033']*$")
 
 
@@ -1269,6 +1271,30 @@ def note_way(note: Any) -> str:
     return "down" if any(w in _NOTE_DOWN for w in words) else "up" if any(w in _NOTE_UP for w in words) else ""
 
 
+def ocr_way(row: dict) -> str:
+    """"up" or "down" from a note that is drawn, not lettered, and was read from its picture (`note_ocr`: the text left and right of the pipe).
+    Sizes and stray marks are read badly there, UP and DN are not: only a side that holds one of them counts, and only when it holds no other
+    word (FROM, TO, RISER, VTR ...). Two sides that disagree, which may be two pipes' notes, say nothing."""
+    note = row.get("note_ocr")
+    got = set()
+    for t in (note.values() if isinstance(note, dict) else [note] if note else ()):
+        words = re.findall(r"[A-Z]+", re.sub(r"\([^)]*\)", " ", str(t or "").upper()))
+        up, down = any(w in _NOTE_UP for w in words), any(w in _NOTE_DOWN for w in words)
+        if not up and not down:
+            continue
+        if any(w not in _NOTE_PIPES | _NOTE_UP | _NOTE_DOWN and (len(w) > 2 or w in ("TO", "FR", "BE")) and w not in _NOTE_MARKS for w in words):
+            return ""
+        got.add("down" if down else "up")
+    if got == {"up"} and row.get("_below"):                        # the same tag stands on a lower floor: a DN beside this UP was not read
+        return ""
+    return got.pop() if len(got) == 1 else ""
+
+
+def _from_picture(row: dict) -> bool:
+    """The pipe has no lettered note, and the picture of its note was read."""
+    return not notes_of([row]) and bool(ocr_way(row))
+
+
 def notes_of(rows: Sequence[dict]) -> List[str]:
     return list(dict.fromkeys(str(t).strip() for r in rows for t in (r.get("note_lines") or []) if str(t).strip()))
 
@@ -1276,7 +1302,7 @@ def notes_of(rows: Sequence[dict]) -> List[str]:
 def way(rows: Sequence[dict]) -> str:
     """What the notes of these pipes plainly say: "up" (all of them, from this floor), "down" (all of them, through it), "some" (at least
     one of them down through it), "" when they say neither plainly or were not read."""
-    got = [note_way(t) for t in notes_of(rows)]
+    got = [note_way(t) for t in notes_of(rows)] + [ocr_way(r) for r in rows if _from_picture(r)]
     if got and all(g == "down" for g in got):
         return "down"
     if "down" in got:
@@ -1423,21 +1449,31 @@ def _tags(rows: Sequence[dict]) -> str:
     return ", ".join(dict.fromkeys(str(r["tag_id"]) for r in rows if r.get("tag_id")))
 
 
+#: a pipe line that meets a circle shows a turn only when it goes on for this much (in)
+TURN_LONG_IN = 12.0
+
+
 def _quote(notes: Sequence[str]) -> str:
     return ", ".join(f'"{t}"' for t in notes[:4]) + (" and more" if len(notes) > 4 else "")
 
 
-def _way_words(w: str, n: int, notes: Sequence[str]) -> str:
-    """The note in its own words, and only what a plain UP or DN says."""
-    says = ("The note says " if len(notes) == 1 else "The notes say ") + _quote(notes)
+def _way_words(w: str, n: int, notes: Sequence[str], picture: Sequence[str] = (), turned: bool = False) -> str:
+    """The note in its own words, and only what a plain UP or DN says. `picture`: UP and DN read from the picture of drawn notes. `turned`: every one
+    of the pipes is met by a pipe drawn sideways."""
+    if notes:
+        says = ("The note says " if len(notes) == 1 else "The notes say ") + _quote(notes)
+    else:
+        says = f"The note{'' if n == 1 else 's'} read{'s' if n == 1 else ''} " + _names(["UP" if v == "up" else "DN" for v in picture]) if picture else ""
     it, they = ("it", "the pipe goes") if n == 1 else ("they", "the pipes go")
+    if w == "up" and turned:
+        return f"{says}, and {'a pipe drawn sideways meets it' if n == 1 else 'pipes drawn sideways meet them'}: {they} up from here, with no hole in this floor. Check on site that {it} turn{'s' if n == 1 else ''} at the ceiling, not at the floor."
     if w == "up":
         return f"{says}: {they} up from here, so {it} may turn at the ceiling. Check on site that nothing stands in the way."
     if w == "down":
         return f"{says}: {they} down through this floor. Ask the engineer and the architect where the wall round {'it' if n == 1 else 'them'} is."
     if w == "some":
         return f"{says}: at least one pipe of this group goes down through this floor. Ask the engineer and the architect where the wall round it is."
-    if notes:
+    if says:
         return f"{says}. That does not say plainly whether {it} turn{'s' if n == 1 else ''} at the ceiling. Check on site."
     return f"Whether {it} turn{'s' if n == 1 else ''} at the ceiling could not be read from the sheet. Check on site."
 
@@ -1474,6 +1510,10 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     lo, n = _count(grp)
     every = [r for q in grp for r in q["g"]["rows"]]
     tags, notes, going = _tags(every), notes_of(every), way(every)
+    picture = sorted({ocr_way(r) for r in every if _from_picture(r)}, reverse=True)      # "up" before "down"
+    turned = all(r.get("_turned") for q in grp for r in q["g"]["open_rows"])
+    # a pipe that only goes up from here does not come through this floor
+    up = going == "up"
     sheets = list(dict.fromkeys(_sheet_of(q["sheet"]["page"]) for q in grp))
     room = g["room"].lower() if g.get("room") else None
     by = _words(g.get("names") or [])
@@ -1486,7 +1526,7 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     part = part_of_sheet(*g["centre"], f["sheet"].get("size"))
     exit_ = bool(room or exit_names(g.get("names")) or g.get("stair") or g["kind"] == "stair" or long_)
     rank = M.EXIT if exit_ else M.FIXTURE                          # a door or passage inside an apartment comes after the way out
-    spot = f"on the open floor, with no wall or shaft found around {'it' if n == 1 else 'them'}"
+    spot = f"{'away from the walls' if up else 'on the open floor'}, with no wall or shaft found around {'it' if n == 1 else 'them'}"
     if g["kind"] == "door":
         h = g["door"]
         d = h["door"]
@@ -1533,7 +1573,7 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
         detail.append(("Nearest line of the plan", f"{round(g['clear_in'])} in from the middle of the nearest pipe"))
     if g["kind"] in ("door", "passage", "stair", "room") and not g.get("names"):
         detail.append(("Room name", "could not be read here: check whether this is the way out"))
-    detail.append(("What the pipe note says", " / ".join(notes) or "not read"))
+    detail.append(("What the pipe note says", " / ".join(notes) or (_names(["UP" if v == "up" else "DN" for v in picture]) + " (read from the picture of the drawing)" if picture else "not read")))
     if not tags:
         detail.append(("Pipe tag", "could not be read"))
     elif any(not r.get("tag_id") for q in grp for r in q["g"]["open_rows"]):
@@ -1542,13 +1582,14 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     if len(grp) > 1:
         detail.append(("Picture", _sheet_of(page)))
     story = [f"{_names(sheets)} draw{'s' if len(sheets) == 1 else ''} {'this pipe' if n == 1 else 'these pipes'}{' (' + tags + ')' if tags else ''} {spot}.",
-             _way_words(going, n, notes)]
-    return M.item(kind=KIND_PIPES, key=(page.get("page_id"), round(g["centre"][0] / 12), round(g["centre"][1] / 12)), track=track, floors=_floors_of(grp),
+             _way_words(going, n, notes, picture, turned)]
+    it = M.item(kind=KIND_PIPES, key=(page.get("page_id"), round(g["centre"][0] / 12), round(g["centre"][1] / 12)), track=track, floors=_floors_of(grp),
                   sheets=sheets, tag=tags or None, title=title, place=place, story=story,
-                  status=M.FLAG if going in ("down", "some") else M.SITE, rank=rank,
+                  status=M.FLAG if going in ("down", "some") and way([dict(r, note_ocr=None) for r in every]) in ("down", "some") else M.SITE, rank=rank,
                   crop=M.picture(page["page_id"], _sheet_of(page), *g["centre"],
                                  marks=[[*r["_xy"], max(6.0, 1.6 * float(r.get("stack_radius_pt") or 3.0))] for r in g["open_rows"]], hits=hits),
                   detail=detail)
+    return dict(it, goes_up=True) if up else it
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1804,21 +1845,34 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
             if not kept:
                 kept.append(segments(pg.drawings))
             return kept[0]
-        concrete = []
+        solid: Dict[str, List[np.ndarray]] = {"in_concrete": [], "in_steel": []}
         if offset:
-            concrete = [np.array(m["polygon_a"], dtype=float) + np.array(offset) for m in (ctx.gated or {}).get("structure") or []
-                        if m.get("polygon_a") and str((m.get("a_sheet") or {}).get("page_id")) == arch_id
-                        and re.search(r"col|wall|pier", str(m.get("element") or ""))]
+            for m in (ctx.gated or {}).get("structure") or []:
+                if m.get("polygon_a") and str((m.get("a_sheet") or {}).get("page_id")) == arch_id and re.search(r"col|wall|pier", str(m.get("element") or "")):
+                    solid["in_concrete" if (m.get("attrs") or {}).get("material") == "concrete" else "in_steel"].append(np.array(m["polygon_a"], dtype=float) + np.array(offset))
         todo = [dict(r, _xy=(float(r["stack_at"][0]), float(r["stack_at"][1]))) for r in rows]
-        if concrete:                                               # a pipe in the engineer's concrete is not on the open floor
-            from lib.plan_clash import point_in_poly
-            stay = [r for r in todo if not any(point_in_poly(r["_xy"], [tuple(q) for q in c]) for c in concrete)]
-            out["in_concrete"] = len(todo) - len(stay)
+        from lib.plan_clash import point_in_poly
+        for key, polys in solid.items():                           # a pipe in the engineer's wall or column is not on the open floor
+            stay = [r for r in todo if not any(point_in_poly(r["_xy"], [tuple(q) for q in c]) for c in polys)] if polys else todo
+            out[key] = len(todo) - len(stay)
             todo = stay
+        runs = segments([d for d in pg.drawings if layers and str(d.get("layer") or "") in layers]) if any(way([r]) == "up" for r in todo) else np.zeros((0, 4))
+        for r in todo:
+            r["_turned"] = way([r]) == "up" and met_sideways(runs, r["_xy"], float(r.get("stack_radius_pt") or 3.0), ppi)
         out["groups"] = [read_group(S, ink, g, labels, ppi, bg["solid"], bg["small"]) for g in together(todo, ppi)]
     finally:
         pg.close()
     return out
+
+
+def met_sideways(runs: np.ndarray, at: Tuple[float, float], r: float, ppi: float) -> bool:
+    """A pipe line of the plan ends at the circle and goes on for TURN_LONG_IN: the pipe turns here."""
+    if not len(runs):
+        return False
+    d = np.stack([np.hypot(runs[:, i] - at[0], runs[:, i + 1] - at[1]) for i in (0, 2)])
+    touch = np.abs(d.min(0) - r) <= 1.5
+    touch |= d.min(0) < r
+    return bool((touch & (d.max(0) >= r + TURN_LONG_IN * ppi)).any())
 
 
 def _one_frame(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[Tuple[float, float]]:
@@ -1883,6 +1937,14 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
         if r.get("record_type", "stack") == "stack" and r.get("status") == "located" and r.get("stack_at") and str(r.get("plumbing_page_id")) in pages \
                 and r.get("level") != "BELOW_SLAB":
             by_track[r.get("track")][str(r["plumbing_page_id"])].append(r)
+    lowest: Dict[Any, int] = {}                                    # (set, tag) -> the lowest floor whose plan draws it
+    floor_no = lambda r: min((int(f) if f.isdigit() else -1 if f in ("cellar", "basement") else 99 for f in X.floors_of(pages[str(r["plumbing_page_id"])].get("sheet_title"))), default=99)
+    for t_, by_ in by_track.items():
+        for r in (r for rs in by_.values() for r in rs if r.get("tag_id")):
+            lowest[(t_, r["tag_id"])] = min(lowest.get((t_, r["tag_id"]), 99), floor_no(r))
+    for t_, by_ in by_track.items():
+        for k, rs in by_.items():
+            by_[k] = [dict(r, _below=lowest[(t_, r["tag_id"])] < floor_no(r)) if r.get("tag_id") else r for r in rs]
     tracks = list(dict.fromkeys([r.get("track") for r in ctx.plumbing] + [r.get("track") for r in ctx.structure] + [t for t, _p in ctx.by_track or ()]))
     tracks = [t for t in tracks if t is not None] or tracks[:1]    # a summary row carries no track of its own
     what = "Pipes standing on the open floor, in corridors and in doorways"
@@ -1911,9 +1973,10 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
         for why, ps in bad.items():
             lines.append(M.not_compared(KIND_PIPES, track=track, what="Pipes in open rooms on " + _names([_sheet_no(p) for p in ps]), why=why,
                                         page_id=ps[0].get("page_id"), sheet=ps[0].get("sheet_number")))
-        found, unsure, inside = [], defaultdict(list), 0
+        found, unsure, inside, framed = [], defaultdict(list), 0, 0
         for sh in read:
             inside += sh.get("in_concrete") or 0
+            framed += sh.get("in_steel") or 0
             for g in sh["groups"]:
                 if g["unsure"]:
                     unsure[_sheet_no(sh["page"])] += g["unsure"]
@@ -1927,7 +1990,12 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
                                         why=f"it could not be told whether {'it stands' if n == 1 else 'they stand'} in a wall, a shaft, a fixture or on the open floor"))
         if read:
             t = f"every {'other ' if unsure else ''}pipe placed on {_names([_sheet_no(q['page']) for q in read])}, against the walls, doors and rooms drawn under it"
-            if inside:
+            if framed:
+                t += f"; {_n(framed)} inside a steel wall or post of the structural plan {'is' if framed == 1 else 'are'} not on the open floor and not listed here"
+            against = any(c.get("track") == track and any((c.get("counts") or {}).get(k) for k in ("columns", "shear_walls")) for c in (ctx.result or {}).get("coverage") or [])
+            if inside and not against:
+                lines.append(M.not_compared(KIND_PIPES, track=track, what=f"{_n(inside)} inside a concrete column or wall", why="the check of pipes against the concrete was not made on this set"))
+            elif inside:
                 t += f"; {_n(inside)} inside a concrete column or wall {'is' if inside == 1 else 'are'} left to the check of pipes against concrete"
             if roof:
                 t += "; pipes through the roof stand in the open on purpose and are not listed"
@@ -1945,7 +2013,8 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
     lines: List[dict] = []
     members = [m for m in (ctx.gated or {}).get("structure") or [] if m.get("track") == track and m.get("polygon_a")
                and re.search(r"col|wall|pier", str(m.get("element") or ""))]
-    want = "Clear width of corridors beside columns and concrete walls"
+    solid = "columns and concrete walls" if any((m.get("attrs") or {}).get("material") == "concrete" for m in members) or not members else "steel posts and walls"
+    want = f"Clear width of corridors beside {solid}"
     if not members:
         return {"items": [], "lines": [M.not_compared(KIND_WIDTH, track=track, what=want, why="no structural plan is lined up with the architect's plan")]}
     by_arch = {q["arch"]: q for q in read if q["arch"]}
@@ -2028,7 +2097,7 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         lines.append(M.not_compared(KIND_WIDTH, track=track, what=f"{want}, {_floors(loose)}",
                                     why="the app could not fully prove how the sheets line up there; a place found there is to be checked on site"))
     if floors_done:
-        lines.append(M.compared(KIND_WIDTH, track=track, text=("the other " if unnamed or unmeasured else "") + "columns and concrete walls against the width of the named corridors and lobbies, " +
+        lines.append(M.compared(KIND_WIDTH, track=track, text=("the other " if unnamed or unmeasured else "") + solid + " against the width of the named corridors and lobbies, " +
                                 _floors(floors_done) + f"; a loss under {WIDTH_MIN_IN:g} in that leaves {_ft(TIGHT_IN)} or more is not listed" + (f" ({small} here)" if small else "")
                                 + (f"; {wide} standing in a corridor or lobby wider than {_ft(PASSAGE_MAX_IN)} leaving {_ft(WIDE_LEFT_IN)} or more not listed" if wide else "")
                                 + (f"; {roomy} standing in a wide space that no name calls a corridor or a lobby, leaving {_ft(WIDE_LEFT_IN)} or more, not listed" if roomy else ""), page_ids=[q["page"]["page_id"] for q in by_arch.values()]))

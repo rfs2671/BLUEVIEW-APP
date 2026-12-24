@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 logger = logging.getLogger(__name__)
 
 #: the modules that add to the list (backend/lib/<name>.py); one that does not exist is skipped
-MODULES = ("plan_clash_open", "plan_clash_holes", "plan_clash_symbols", "plan_clash_boxes")
+MODULES = ("plan_clash_open", "plan_clash_holes", "plan_clash_symbols", "plan_clash_boxes", "plan_clash_steel")
 
 FLAG, SITE, DIFFERENCE = "flag", "within_tolerance", "plan_difference"
 
@@ -46,6 +46,7 @@ KINDS: Dict[str, str] = {
     "exit_width": "how much width the concrete leaves in corridors and exit routes",
     "columns_in_shafts": "columns that stand inside a shaft",
     "equipment": "heating, cooling and other equipment against the columns",
+    "floor_equipment": "pits, traps and other plumbing equipment drawn on the floor against the meters, boilers and other equipment of the architect's plans",
     "floor_heights": "the floor heights printed on the structural drawings against the architect's sections",
 }
 

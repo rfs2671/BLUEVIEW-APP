@@ -52,7 +52,34 @@ _GAPS = (("no beam is placed on this plan", "Pipes through beams not checked: no
          ("printed beam and wall marks were not cross-checked", "Beam and wall marks not cross-checked"))
 
 
+#: on a floor with steel beams, posts or bearing walls until the check that compares them says it did (steel_done)
+STEEL_LEFT = "pipes that go up through the floors not checked against the steel beams, posts and bearing walls"
+STEEL_DONE = "and pipes that go up through the floors against the steel beams, posts and bearing walls"
 SHEET_NOT_USED = "sleeves not checked: the sleeve drawing for this floor could not be used"
+
+
+def is_steel_member(r: dict) -> bool:
+    return r.get("element") in ("beam", "header", "post", "bearing_wall") and (r.get("attrs") or {}).get("material") != "concrete"
+
+
+def _full_text(r: dict, bits: Sequence[str]) -> str:
+    return " ".join([f"{_words(str(r['floor']))}: {r['done']}."] + [_sentence(s) for s in bits])
+
+
+def steel_done(floors: Sequence[dict], lines: Sequence[dict]) -> None:
+    """The floors where the upright pipes WERE compared with the steel beams, posts and bearing walls (lib.plan_clash_steel's line names them)
+    lose that gap. A check that failed or did not run leaves it."""
+    done = {(r.get("track"), str(f)) for r in lines if r.get("record_type") == "clash_line" and r.get("state") == "compared"
+            and r.get("kind") == "steel_members" for f in r.get("floors") or []}
+    gap = _sentence(STEEL_LEFT)[:-1]
+    for r in floors:
+        if (r.get("track"), str(r.get("floor"))) not in done or gap not in (r.get("gaps") or []) or r.get("status") == NOT_CHECKED:
+            continue
+        r["gaps"] = [g for g in r["gaps"] if g != gap]
+        r["reasons"] = [x for x in r.get("reasons") or [] if x != STEEL_LEFT]
+        r["done"] = f"{r.get('done')} {STEEL_DONE}"
+        r["status"] = PARTIAL if r["gaps"] else FULL
+        r["text"] = _full_text(r, r["gaps"])
 
 
 def is_never_line(line: str) -> bool:
@@ -257,6 +284,8 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
                 why_s.append("this floor's plan could not be checked (no floor or scale read from it)")
                 compared = False
 
+        if not covs and any(is_steel_member(r) for r in placed_struct):
+            extra.append(STEEL_LEFT)
         done, bits = None, []
         if not compared or why_p:
             status = NOT_CHECKED

@@ -605,8 +605,7 @@ class TheComparison(unittest.TestCase):
 
     def test_untagged_pipes_on_a_floor_with_nothing_to_compare_are_said(self):
         items, lines = _run(_row([_symbol("pipe", 1000, 800, "storm", None, None)]))
-        self.assertEqual((items, sorted(l["what"] for l in lines)), ([], ["P-106: 1 pipe without a round tag against concrete",
-                                                                         "P-106: 1 pipe without a round tag against sleeves"]))
+        self.assertEqual((items, sorted(l["what"] for l in lines)), ([], ["P-106: 1 pipe without a round tag against concrete and sleeves"]))
 
     def test_nothing_read_is_never_called_compared(self):
         self.assertFalse([l for l in _run(_row(), [_hole("storm", 1000, 800)])[1] if l["state"] == "compared"])

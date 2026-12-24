@@ -106,7 +106,38 @@ def refusal_line(n: dict) -> Optional[str]:
         label = f"{m.group(2)} on plumbing plan {m.group(1)}" if m else label
     if not label:
         return None
-    return f"{_SUBJECT[what].format(label)} {'were' if what == 'pipes' else 'was'} not compared: {re.sub(r'^it could', 'the drawing could', plain_reason(why)).rstrip('.')}."
+    with_ = " with the structural plans and the sleeve drawings" if what == "pipes" else ""
+    return f"{_SUBJECT[what].format(label)} {'were' if what == 'pipes' else 'was'} not compared{with_}: {re.sub(r'^it could', 'the drawing could', plain_reason(why)).rstrip('.')}."
+
+
+#: pipe tags said in one line before "and N more"
+TAGS_SAID = 6
+
+
+def pipe_lines(not_checked: Sequence[dict]) -> Tuple[List[dict], List[dict]]:
+    """(one line per plumbing plan and reason for the pipes with a round tag that were not compared, the refusals left): {"what", "why", "line", "track", "level",
+    "count"}. A sheet has dozens of pipes, and one cause. A line says WHICH comparison was not made: the pipes may well have been compared with the
+    architect's walls and rooms, which needs no second drawing."""
+    groups: Dict[Tuple, List[dict]] = {}
+    rest = []
+    for n in not_checked:
+        sheet = _no(n.get("plumbing_sheet")) or _first_no(n.get("label"))
+        if n.get("what") != "stack" or not sheet:
+            rest.append(n)
+            continue
+        groups.setdefault((n.get("track"), sheet, plain_reason(n.get("reason") or n.get("why"))), []).append(n)
+    out = []
+    for (track, sheet, why), rows in groups.items():
+        tags = [re.sub(r"^\S+\s+", "", str(r.get("label") or "")).strip() if len(str(r.get("label") or "").split()) > 1 else "" for r in rows]
+        tags = list(dict.fromkeys(t for t in tags if t and t != "None"))
+        k = len(rows)
+        said = ", ".join(tags[:TAGS_SAID]) + (f" and {len(tags) - TAGS_SAID} more" if len(tags) > TAGS_SAID else "")
+        why = re.sub(r"^the arrow of its tag does not end at a pipe", "the arrow of the tag does not end at a pipe", why) or "they could not be placed on the architect's plan"
+        why = re.sub(r"^it could", "the drawing could", why)
+        what = f"{k} pipe{'' if k == 1 else 's'} with a round tag on plumbing plan {sheet}"
+        line = f"{what}{' (' + said + ')' if said else ''} {'was' if k == 1 else 'were'} not compared with the structural plans and the sleeve drawings: {why.rstrip('.')}."
+        out.append({"what": what, "why": why, "line": line, "track": track, "level": None, "count": k})
+    return out, rest
 
 
 def _title_why(title: str) -> str:

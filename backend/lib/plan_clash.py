@@ -957,7 +957,7 @@ def _inconsistency(f: dict, prow: dict, e: dict, info: dict, mine: Sequence[dict
                 f"{', '.join(info['agree_sheets'])} agree on"
                 + (f"; also drawn at this position on {', '.join(info['repeated_on'])}"
                    if info["repeated_on"] else "")
-                + ". Not reported as a clash: the drawn position is the drafting error (ruling 116). "
+                + ". Not reported as a clash (ruling 116): whether the pipe turns there or was drawn in the wrong place is not shown. "
                 f"At the agreed position the stack is "
                 + (f"{round(inches(gap), 2)} in outside" if rel == "outside" else rel)
                 + f" {f['label']}"),
@@ -1372,7 +1372,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     # ── S pairs: one decision per (track, S page, A page) ──────────────────
     spairs: Dict[Tuple, dict] = {}
     for r in structure:
-        if r.get("element") not in FRAME_ELEMENTS and r.get("element") != "hold_down":
+        if r.get("element") not in FRAME_ELEMENTS and r.get("element") not in ("hold_down", "beam", "header", "post", "bearing_wall"):
             continue
         s, a = r.get("s_sheet") or {}, r.get("a_sheet") or {}
         k = (r.get("track"), str(s.get("page_id")), str(a.get("page_id")))
@@ -1980,9 +1980,37 @@ def _inconsistency_lines(inc: List[dict]) -> List[dict]:
     if any(r.get("concrete") for r in inc):
         from lib import plan_clash_concrete as _X
         return _X.merge_inconsistencies(sorted(inc, key=_flag_order), floors_words)
-    return [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
+    moved: Dict[Tuple, List[dict]] = {}
+    for r in sorted(inc, key=_flag_order):
+        g = r.get("agreed") or {}
+        if r.get("kind") == KIND_INCONSISTENCY and r.get("stack") and g.get("sheets"):
+            moved.setdefault((r.get("track"), r["stack"].get("tag_id"), tuple(g["sheets"])), []).append(r)
+    done = {id(r) for v in moved.values() for r in v}
+    out = [_moved_pipe_line(v) for v in moved.values()]
+    return out + [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
              "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} ({r.get('track')})",
-             "note": r.get("message") + ": " + r.get("detail", "")} for r in sorted(inc, key=_flag_order)]
+             "note": r.get("message") + ": " + r.get("detail", "")} for r in sorted(inc, key=_flag_order) if id(r) not in done]
+
+
+def _moved_pipe_line(rows: List[dict]) -> Dict[str, Any]:
+    """One pipe that some floors' plans draw away from where the other floors draw it, over all its sheets, in plain words. Which of the two is right
+    the drawings do not say: the pipe may turn there."""
+    from lib.plan_clash_concrete import _list_words, floor_of_level
+    r = rows[0]
+    no = lambda xs: _list_words(list(dict.fromkeys(re.sub(r"\.00$", "", str(x)) for x in xs)))
+    tag, off = r["stack"].get("tag_id"), max(float(x.get("offset_in") or 0) for x in rows)
+    kinds = [str(k) for k in r["stack"].get("pipe_systems") or []]
+    far = f"about {round(off / 12)} ft" if off >= 18 else f"about {round(off)} in"
+    here = sorted({str(x["stack"].get("plumbing_sheet")) for x in rows} | {str(s) for x in rows for s in x.get("same_position_on") or []})
+    floors = floors_words(sorted({floor_of_level(x.get("level")) for x in rows}, key=lambda f: (not f.isdigit(), int(f) if f.isdigit() else 0, f)))
+    name = f"{kinds[0].capitalize() if len(kinds) == 1 else 'Pipe'} {tag}" if len(kinds) != 1 else f"{kinds[0].capitalize()} pipe {tag}"
+    wall = str((r.get("frame") or {}).get("tag") or "")
+    inside = (r.get("agreed") or {}).get("relation") == "inside"
+    plain = (f"{name} is drawn {far} away from where {no(r['agreed']['sheets'])} draw it, on {'both ' if len(here) == 2 else ''}{no(here)} ({floors}). "
+             + (f"Where the other floors draw it, it stands in {'braced wall ' + wall if wall else 'a braced wall'}. " if inside else "")
+             + "Ask the plumber whether the pipe turns there or which place is right.")
+    return {"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"), "where": f"{no(here)}, {floors}", "plain": plain,
+            "note": plain + f" Distance: {off:g} in." + (" The pieces drawn at that place are not listed as a clash of their own.")}
 
 
 def _unread_view(n: dict) -> Dict[str, Any]:
@@ -2071,7 +2099,9 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     shs = [r for r in rows if r.get("record_type") == "clash_sleeve_sheet"]
     floor_rows = [r for r in rows if r.get("record_type") == "clash_floor"]
     floors_ = [{k: r.get(k) for k in ("track", "floor", "level", "status", "count", "reasons", "text")} for r in floor_rows]
-    items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order)])
+    # a flag that an item says in its place (a braced wall over all its floors) is not a line of its own; it stays stored and in the review queue
+    said_ = {str(v) for r in rows if r.get("record_type") == "clash_more_item" for v in r.get("replaces") or []}
+    items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order) if str(r.get("flag_id")) not in said_])
     if inc:
         from lib import plan_clash_concrete as _Xh
         items += _Xh.no_hole_places(inc, floors_words)
@@ -2085,10 +2115,11 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     items = _order_items(items + pd)
     sm = summ.get("summary") or {}
     from lib import plan_clash_pages as _P
+    pipe_nc, rest_nc = _P.pipe_lines(nc)
     out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") else
               {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level"), **({"line": line} if line else {})}
-              for n in nc for line in [_P.refusal_line(n)]] + list(summ.get("limits") or STANDING_LIMITS)
+              for n in rest_nc for line in [_P.refusal_line(n)]] + pipe_nc + list(summ.get("limits") or STANDING_LIMITS)
     more_nc, sheets_, kinds_ = _coverage_lines(rows, gaps_)
     out_nc += more_nc
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
@@ -2409,6 +2440,8 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
                 doors=list(doors), gated=dict(result.get("gated") or {}), result=result, structure_results=dict(structure_results or {}),
                 by_track=by_track, open_page=open_page)
     rows = M.gather(ctx)
+    from lib import plan_clash_floors as F
+    F.steel_done(result.get("floors") or [], rows)
     pd = result.get("plan_differences") or []
     used = P.used_pages(result)
     used |= {(r.get("track"), str(p)) for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "compared" for p in r.get("page_ids") or []}

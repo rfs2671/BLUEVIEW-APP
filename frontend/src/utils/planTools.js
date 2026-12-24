@@ -646,15 +646,33 @@ export function floorsNotChecked(clash, set) {
   return n ? `${n} floor${n === 1 ? '' : 's'} not checked` : '';
 }
 
+/** "2 floors checked in part", or '' when no compared floor names a part that was left out (its sleeves, its steel, an unproven line-up). */
+export function floorsInPart(clash, set) {
+  const n = floorsFor(clash, set).filter((f) => f.status === 'partial').length;
+  return n ? `${n} floor${n === 1 ? '' : 's'} checked in part` : '';
+}
+
 /** The kinds of comparison that were made on ONE set, in words. [] for an older list. */
 export function comparedFor(clash, set) {
   return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
 }
 
-/** The check says which sets it compared, and this one is not among them: nothing found there means nothing. False for an older list. */
+/** The check says what it compared on each set, and for this one it says nothing: no row of it, or rows with no comparison made (a set
+ *  that lacks a drawing gets such a row). Nothing found there means nothing. False for an older list. */
 export function neverCompared(clash, set) {
   const c = (clash && clash.comparisons) || [];
-  return !!set && c.length > 0 && c.every((x) => x.track && x.track !== set);
+  return c.length > 0 && !c.some((x) => (!x.track || !set || x.track === set) && x.done.length > 0);
+}
+
+/** The words of an empty list of ONE set, `label` being the set's name: never "nothing found" about what was not compared. */
+export function nothingFoundLine(clash, set, label) {
+  const name = String(label || 'drawings').toLowerCase();
+  if (neverCompared(clash, set)) {
+    const other = ((clash && clash.comparisons) || []).some((x) => x.track && x.track !== set && x.done.length > 0);
+    return `The ${name} were not compared.${other ? ' Pick the other set above to see its list.' : ' See what was not checked below.'}`;
+  }
+  if (unreadFor(clash, set).lines.length) return `Nothing found in what could be read of the ${name}.`;
+  return floorsNotChecked(clash, set) || floorsInPart(clash, set) ? `Nothing found in what was checked of the ${name}.` : `Nothing found for the ${name}.`;
 }
 
 /** The list a person sees first: without the places the server put under "more", until they ask for them. */
@@ -1212,8 +1230,9 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
     if (neverCompared(clash, set)) return { tone: 'warn', badge: 'These drawings were not compared', note, canOpen: true, count: 0 };
-    const open = unread || toSee;
-    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
+    const part = floorsInPart(clash, set);
+    const open = unread || toSee || part;
+    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee, part].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
   }
   if (mine.every((i) => i.title)) {
     // CONCRETE: two counts, the ones for an engineer and the ones to measure on site

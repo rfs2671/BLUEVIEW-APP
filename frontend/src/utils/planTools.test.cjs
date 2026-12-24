@@ -154,6 +154,22 @@ const onlyFiled = M.normalizeClash({ status: 'ready', items: [], comparisons: [{
 ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).badge === 'These drawings were not compared' && M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).tone === 'warn',
   'problems card: a set the check never compared does not say none found');
 ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'filed', now: NOW }).badge === 'None found', 'problems card: the compared set may say none found');
+// A SET WHOSE ROW SAYS THAT NO COMPARISON WAS MADE (it lacks a drawing) was not compared, on its own and beside a set that was
+for (const beside of [[], [{ track: 'filed', done: ['pipes against columns'], not_done: [] }]]) {
+  const none = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: [], not_done: ['pipes against columns'] }, ...beside] });
+  const c = M.problemsCard({ load: 'ok', clash: none, set: 'post_co', now: NOW });
+  ok(c.badge === 'These drawings were not compared' && c.tone === 'warn' && M.neverCompared(none, 'post_co'), 'problems card: a set with an empty list of comparisons was not compared');
+  const said = M.nothingFoundLine(none, 'post_co', 'Owner drawings');
+  ok(/were not compared/.test(said) && /other set/.test(said) === beside.length > 0, 'the list sends a person to the other set only when that one was compared');
+}
+// A FLOOR LINE THAT NAMES A PART LEFT OUT: the card and the list do not say that nothing is there
+for (const [status, words] of [['partial', '1 floor checked in part'], ['not_checked', '1 floor not checked'], ['full', '']]) {
+  const some = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }],
+    floors: [{ track: 'post_co', level: 'FLOOR_1', status, text: 'Floor 1: x.' }, { track: 'post_co', level: 'FLOOR_2', status: 'full', text: 'Floor 2: x.' }] });
+  const c = M.problemsCard({ load: 'ok', clash: some, set: 'post_co', now: NOW });
+  ok(words ? c.badge === `Nothing found yet, ${words}` && c.tone === 'warn' : c.badge === 'None found' && c.tone === 'none', `problems card: a floor that is ${status}`);
+  ok(M.nothingFoundLine(some, 'post_co', 'X') === (words ? 'Nothing found in what was checked of the x.' : 'Nothing found for the x.'), `the empty list: a floor that is ${status}`);
+}
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === 'Nothing to check',
   'problems card: only "probably fine" items is nothing to check');
 const pn = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'The last run could not finish. Why.' }), set: 'post_co', now: NOW });
