@@ -24,11 +24,12 @@ UNKNOWN = (127, 127, 127, 255)
 
 
 class Obj:
-    """One painted object. `subs`: [(N x 2 points, closed, curved)]; `fill` / `stroke`: (r, g, b) or None."""
-    __slots__ = ("z", "kind", "subs", "fill", "stroke", "pen", "dash", "box")
+    """One painted object. `subs`: [(N x 2 points, closed, curved)]; `fill` / `stroke`: (r, g, b) or None; `text`: what a
+    printed text says."""
+    __slots__ = ("z", "kind", "subs", "fill", "stroke", "pen", "dash", "box", "text")
 
-    def __init__(self, z, kind, subs, fill=None, stroke=None, pen=0.0, dash=0, box=None):
-        self.z, self.kind, self.subs = z, kind, subs
+    def __init__(self, z, kind, subs, fill=None, stroke=None, pen=0.0, dash=0, box=None, text=""):
+        self.z, self.kind, self.subs, self.text = z, kind, subs, text
         self.fill, self.stroke, self.pen, self.dash = fill, stroke, pen, dash
         if box is not None:
             self.box = box
@@ -163,10 +164,11 @@ def read(page) -> List[Obj]:
             quad = R.FS_QUADPOINTSF()
             if k == R.FPDF_PAGEOBJ_TEXT and R.FPDFPageObj_GetRotatedBounds(o, ctypes.byref(quad)):
                 c = [(quad.x1, quad.y1), (quad.x2, quad.y2), (quad.x3, quad.y3), (quad.x4, quad.y4), (quad.x1, quad.y1)]
-                t = "".join(_wording(R, o, tp).split())
+                said = " ".join(_wording(R, o, tp).split())
+                t = said.replace(" ", "")
                 q = show(c, pm)
                 if is_wording(t):
-                    out.append(Obj(z, "text", [(q, True, False)]))
+                    out.append(Obj(z, "text", [(q, True, False)], text=said))
                     return
                 long = 0 if math.dist(q[0], q[1]) >= math.dist(q[1], q[2]) else 1      # cut along its length, a piece to a letter
                 a, b, c_, d = np.roll(q[:4], -long, axis=0)

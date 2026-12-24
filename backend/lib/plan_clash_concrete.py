@@ -109,6 +109,9 @@ CONCRETE_LIMITS = [
      "checked: a thing inside a drawn slab opening is not flagged, and one outside it is not flagged either"},
     {"what": "ducts through shear walls", "why": "duct runs are not read; a duct opening is read only where the sleeve "
      "sheet draws one"},
+    {"what": "wide outlines", "why": "an empty outline more than about ten feet clear both ways is taken as open floor, one with a "
+     "cross through it as an opening in the floor, and outlines in a light pen as the architect's background: a pipe in one of "
+     "them is not listed"},
     {"what": "anything with unproven height", "why": "this is a plan-view comparison: no pipe's, beam's or wall's height is "
      "proven from the drawings, so a pipe drawn across a beam in plan may pass above or below it. Every flag is "
      "for an engineer to look at, none is a finding"},
@@ -512,7 +515,7 @@ def _measure(fp: dict, poly, ppi: float, drawn: bool, confirmed: bool) -> Option
             depth = round(_in(d, ppi), 2) if inside else 0.0
             touch_only = False
         else:
-            if not inside and d > r:
+            if not inside and d > r + DRAWN_LINE_PT:                 # (clear by under one drawn line: as for a sleeve, not a clearance)
                 return None
             overlap = None
             depth = round(_in(d, ppi), 2) if inside else 0.0
@@ -600,7 +603,8 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
     sym = m.get("symbol_overlap_in")
     if touch_only and not drawn:
         basis = ("the centre is outside the " + "member" + (f" by {m['centre_gap_in']:g} in" if m.get("centre_gap_in") is not None else "")
-                 + (f" and the drawn circle reaches {sym:g} in into it" if sym else "")
+                 + (f" and the drawn circle reaches {sym:g} in into it" if sym
+                    else f" and the drawn circle is clear of it by {out_gap:g} in, less than one drawn line" if out_gap else "")
                  + ": a pipe symbol is not the pipe, so no overlap of the pipe is claimed")
     elif on_line:
         basis = (f"it touches the concrete as drawn: the gap is under one drawn line, which is {line_in:.1f} in at this scale: "
@@ -695,12 +699,19 @@ FILL_WHAT = "Hatched or filled area the app could not identify"
 INK_WHAT = "Check on site"
 #: this many places are listed one by one on one sheet; the rest share one line and one picture
 INK_MOST = 8
+#: shapes drawn as concrete may be drawn, and as a floor line, a bay or the architect's light background may be too: always one line
+#: for the sheet, with the count and every one of them on its picture
+MAYBE = "maybe"
 INK_KIND = {"fill": "a shaded", "lines": "a hatched or dashed", "outline": "an outlined"}
 
 
 def ink_words(sheet: str, kind: str, crosses: Sequence[str], n: int = 1) -> str:
     """The sentence of a place where something crosses a drawn thing the app cannot name."""
     who = "A pipe" if any("pipe" in c or "riser" in c for c in crosses) or not crosses else ("An opening" if any("opening" in c for c in crosses) else "A sleeve")
+    if kind == MAYBE:
+        what = "a shape that may be" if n == 1 else f"{n} shapes that may be"
+        return (f"{who if n == 1 else 'Pipes or sleeves'} {'goes' if n == 1 else 'go'} through {what} concrete, or only floor lines or a light background, on {sheet}. "
+                f"{'It is' if n == 1 else f'All {n} are'} marked on the picture. Check what {'it is' if n == 1 else 'they are'}.")
     if n > 1:
         return f"Pipes or sleeves go through {n} more areas on {sheet} that the app cannot name. All {n} are marked on the picture. Check what they are."
     return f"{who} goes through {INK_KIND.get(kind, 'a shaded')} area on {sheet} that the app cannot name. Check what it is."
@@ -712,12 +723,13 @@ def _ink_over(items: List[dict]) -> List[dict]:
     by: Dict[Tuple, List[dict]] = defaultdict(list)
     for it in items:
         if it.get("ink_place"):
-            by[(it.get("track"), it.get("structural_sheet"), it["crop"]["page_id"])].append(it)
+            by[(it.get("track"), it.get("structural_sheet"), it["crop"]["page_id"], bool(it.get("maybe")))].append(it)
     gone, more = set(), []
-    for (track, sheet, a_pid), its in by.items():
-        if len(its) <= INK_MOST:
+    for (track, sheet, a_pid, maybe), its in by.items():
+        most = 0 if maybe else INK_MOST
+        if len(its) <= max(most, 1):
             continue
-        rest = sorted(its, key=lambda it: (-it["ink_place"], str(it["id"])))[INK_MOST:]
+        rest = sorted(its, key=lambda it: (-it["ink_place"], str(it["id"])))[most:]
         gone |= {id(it) for it in rest}
         first = rest[0]
         P = [q for it in rest for q in ([(m[0], m[1]) for m in it["crop"]["marks"]] + [((it["crop"]["box"][0] + it["crop"]["box"][2]) / 2,
@@ -730,11 +742,11 @@ def _ink_over(items: List[dict]) -> List[dict]:
         for k in ("tint", "marks", "runs"):
             crop[k] = [v for it in rest for v in it["crop"][k]]
         floors = sorted({f for it in rest for f in it["floors"]}, key=lambda v: (not str(v).isdigit(), int(v) if str(v).isdigit() else 0, str(v)))
-        item = dict(first, reason=ink_words(sheet, "fill", [], len(rest)) if len(rest) > 1 else first["reason"], floors=floors,
+        item = dict(first, reason=ink_words(sheet, MAYBE if maybe else "fill", [], len(rest)) if len(rest) > 1 else first["reason"], floors=floors,
                     floors_text=C.floors_words(floors), level=level_name(floors[0]),
                     place=f"plan {first['crop']['sheet']}", crosses=sorted({c for it in rest for c in it["crosses"]}), crop=crop,
-                    places=len(rest), ink_place=sum(it["ink_place"] for it in rest),
-                    id=C._flag_id("unread more", track, sheet, a_pid))
+                    places=1 if maybe else len(rest), shapes=len(rest), ink_place=sum(it["ink_place"] for it in rest),
+                    id=C._flag_id("unread maybe" if maybe else "unread more", track, sheet, a_pid))
         item.pop("fill_style", None)
         item["what"] = INK_WHAT
         more.append(item if len(rest) > 1 else first)
@@ -845,8 +857,7 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         ppi = _ppi(scales, a_pid) or PT_PER_INCH
         x = sum(q[0] for q in z["shape"]) / len(z["shape"])
         y = sum(q[1] for q in z["shape"]) / len(z["shape"])
-        marks = f["marks"][:12]
-        runs = f["runs"][:24]
+        marks, runs = f["marks"], f["runs"]
         pts = [(m[0], m[1]) for m in marks]
         for run_ in runs:
             pts += [q for q in _along(run_, 4.0) if _crosses(q, 24.0 * ppi, z["polys"])]
@@ -889,6 +900,8 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
             item["fill_style"] = style
         if (z.get("ink") or style) and crosses:
             item["ink_place"] = len(f["marks"]) + len(f["runs"])
+            if z.get("ink") == MAYBE:
+                item["maybe"] = True
         out.append(item)
     return _ink_over(out)
 
@@ -2621,6 +2634,8 @@ _PLAIN_NC = (
     ("rebar", "Reinforcing steel", "is not read from the drawings."),
     ("slab penetrations", "Openings through the floors", "are not checked: whether a hole or opening is approved is not read."),
     ("ducts through shear walls", "Ducts", "are not checked, except the duct openings the sleeve drawing shows."),
+    ("wide outlines", "Large or light empty outlines", "are not listed: more than about 10 feet clear is taken as open floor, a cross through "
+     "it as an opening in the floor, light grey lines as the architect's background."),
     ("anything with unproven height", "Heights", "are not known from the drawings: a pipe drawn across a beam may pass above or below it."),
 )
 
@@ -2643,6 +2658,8 @@ def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
         if any(k in why for k in ("plans are titled", "register", "scale of the plan", "not placed")):
             return f"{who} doesn't match a floor plan, so its holes were not compared."
         return f"{who} could not be read, so its holes were not compared."
+    if what.startswith(C.UNDERGROUND):
+        return f"{why[:1].upper()}{why[1:]}."
     if what.startswith("structure pair"):
         sheet = what[len("structure pair"):].strip().replace(".00", "")
         m = re.search(r"is titled ([A-Z0-9 ]+?) \(", why)
@@ -2673,6 +2690,8 @@ def plain_not_checked(entries: Sequence[Any]) -> List[dict]:
                 if w == key:
                     row = {"what": what, "why": why}
                     break
+        if w.startswith(C.UNDERGROUND):
+            row = {"what": "Underground plumbing" + re.sub(r"\.00$", "", w[len(C.UNDERGROUND):]), "why": str(e.get("why") or "")}
         row = row or {"what": w, "why": str(e.get("why") or "")}
         line = _plain_line(w, str(e.get("why") or ""), e.get("level"))
         if line:

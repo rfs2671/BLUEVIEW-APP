@@ -620,6 +620,11 @@ export function unreadFor(clash, set) {
     places: ((clash && clash.unreadPlaces) || []).filter(mine) };
 }
 
+/** How many places have something going through a thing the app could not read or name: counted with the list, never left out. */
+export function openPlaces(clash, set) {
+  return unreadFor(clash, set).places.filter((p) => p.crosses).reduce((n, p) => n + (p.count || 1), 0);
+}
+
 export function floorsFor(clash, set) {
   return ((clash && clash.floors) || []).filter((f) => !f.track || !set || f.track === set);
 }
@@ -1174,7 +1179,7 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : ''].filter(Boolean).join(', ');
   const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
   // a place where a pipe goes into something the app could not name is counted beside the list, never left to "None found"
-  const spots = unreadFor(clash, set).places.filter((p) => p.crosses).reduce((n, p) => n + (p.count || 1), 0);
+  const spots = openPlaces(clash, set);
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
     const open = unread || toSee;

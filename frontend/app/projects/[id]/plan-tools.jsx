@@ -34,7 +34,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  coverageFor, limitsFor, unreadFor, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
+  coverageFor, limitsFor, unreadFor, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -285,9 +285,9 @@ function CardDetails({ text, colors, about, label }) {
   );
 }
 
-// A section that stays shut until it is tapped.
-function Collapsible({ title, children, colors, isOpen, onToggle }) {
-  const [own, setOwn] = useState(false);
+// A section that stays shut until it is tapped, unless it starts open.
+function Collapsible({ title, children, colors, isOpen, onToggle, startOpen }) {
+  const [own, setOwn] = useState(!!startOpen);
   const open = onToggle ? isOpen : own;
   const wash = useWash();
   return (
@@ -432,6 +432,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const cov = coverageFor(clash, set);
   const limits = limitsFor(clash, set);
   const unread = unreadFor(clash, set);
+  const spots = openPlaces(clash, set);
   const floors = floorsFor(clash, set);
   const missed = floors.some((f) => f.status === 'not_checked');
   const floorLine = floorSummaryFor(clash, set);
@@ -460,7 +461,8 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       ) : null}
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
-          {unread.lines.length || missed ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
+          {spots ? `Nothing found for certain in the ${trackLabel(set).toLowerCase()}. ${spots === 1 ? 'One place' : `${spots} places`} to check on site ${spots === 1 ? 'is' : 'are'} listed below.`
+            : unread.lines.length || missed ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
             : `Nothing found for the ${trackLabel(set).toLowerCase()}.`}
         </Text>
       ) : null}
@@ -479,7 +481,8 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
       {unread.places.length ? (
-        <Collapsible title={`Areas the app could not read (${unread.places.length})`} colors={colors}>
+        <Collapsible title={spots ? `Check on site: areas the app could not name (${unread.places.length})` : `Areas the app could not read (${unread.places.length})`}
+                     colors={colors} startOpen={spots > 0}>
           {unread.places.map((p, n) => (
             <View key={p.id} style={styles.gap2}>
               {n > 0 ? <Rule colors={colors} /> : null}

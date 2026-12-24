@@ -1,7 +1,7 @@
 """EMPTY OUTLINES OF STRUCTURAL SIZE, however they are drawn: in one go, in separate strokes, in dashes, round, broken by a
 label, or as the two faces of a beam or a wall that ends on other members and has no end lines of its own.
 
-A face is a line; a line is every stroke, dash and piece of a polyline lying end to end in one direction. Lines that carry a
+Faces need not begin and end together: a wall turns corners and is broken by what runs into it (`bands`, `nested`). A face is a line; a line is every stroke, dash and piece of a polyline lying end to end in one direction. Lines that carry a
 dimension (ticks or arrowheads where other lines meet them) are no faces."""
 from __future__ import annotations
 
@@ -397,4 +397,223 @@ def strips(ls: Sequence[Line], ppi: float, text_pt: float, ink: np.ndarray, px: 
     return keep
 
 
-__all__ = ["Line", "joined", "lines", "loops", "measured", "strips"]
+def sides(p: np.ndarray, m) -> List[Line]:
+    """The sides of a closed outline, as lines."""
+    q = [p[0]]
+    for a, b in zip(p[:-1], p[1:]):                                # (points on one straight side are one side)
+        if len(q) > 1:
+            u, v = q[-1] - q[-2], b - q[-2]
+            if abs(u[0] * v[1] - u[1] * v[0]) <= 0.02 * np.hypot(*u) * np.hypot(*v) and u @ (b - q[-1]) > 0:
+                q[-1] = b
+                continue
+        q.append(b)
+    return [Line(np.array([a, b]), 0.0, (m.obj.stroke, round(m.obj.pen, 1)), [m]) for a, b in zip(q[:-1], q[1:]) if math.dist(a, b) >= 0.3]
+
+
+def _narrowest(width: Sequence[float], ends: Sequence[tuple], S: np.ndarray, sure: Sequence[bool]) -> List[int]:
+    """Which of these bands are members. The space between two beams is not a third one: both its sides are the faces of something
+    narrower on their other side. Where that holds for one side only, the band stays if it is closed (`sure`) or not much wider."""
+    M, D = S.mean(axis=1), S[:, 1] - S[:, 0]
+    E = D / np.hypot(*D.T)[:, None]
+    of = defaultdict(list)
+    for j, (p, q, *_r) in enumerate(ends):
+        of[p].append(j)
+        of[q].append(j)
+    keep = []
+    for i, (a, b, lo, hi) in enumerate(ends):
+        by = []
+        for s, o in ((a, b), (b, a)):
+            way = np.sign((M[o] - M[s]) @ np.array([-E[s, 1], E[s, 0]]))
+            u = np.sort([(q - M[s]) @ E[s] for q in (lo, hi)])
+            near = 0.0
+            for j in of[s]:
+                p, q, c, d = ends[j]
+                r = q if s == p else p
+                v = np.sort([(k - M[s]) @ E[s] for k in (c, d)])
+                if j != i and width[j] < 0.98 * width[i] and np.sign((M[r] - M[s]) @ np.array([-E[s, 1], E[s, 0]])) == -way \
+                        and min(u[1], v[1]) - max(u[0], v[0]) > 0.3 * (u[1] - u[0]):
+                    near = max(near, width[j])
+            by.append(near)
+        if all(by) or not sure[i] and max(by) and width[i] > 2.0 * max(by):
+            continue
+        keep.append(i)
+    return keep
+
+
+def bands(ls: Sequence[Line], ppi: float, text_pt: float, ink: np.ndarray, px: float, least: float, most: float) -> List[np.ndarray]:
+    """What lies between two faces of a wall or a beam, over the length they run beside each other. The faces need not start and
+    stop together: a wall that turns a corner has a longer outer face, one that another member runs into has a face in pieces. Each
+    end of the band must be the end of a member: ink runs across it, or the face that stops there turns away from the other one (a
+    corner, or the side of what runs into it), or both faces stop together (the member is cut there)."""
+    from shapely import STRtree, linestrings
+    side, slack = 0.875 * least, max(CORNER_IN * ppi, 0.35 * text_pt)
+    L = [l for l in ls if l.len >= max(side, 0.6 * text_pt)]
+    if len(L) < 2:
+        return []
+    H, W = ink.shape
+    S = np.array([l.p for l in L])
+    M, D = S.mean(axis=1), S[:, 1] - S[:, 0]
+    n = np.hypot(*D.T)
+    E = D / n[:, None]
+    dash = np.array([l.gap > 0 for l in L])
+    kind = {k: i for i, k in enumerate(dict.fromkeys((l.style[0], l.style[1]) for l in L))}
+    pen = np.array([kind[(l.style[0], l.style[1])] for l in L])
+    # where the end of a line meets another of its kind: on which side of it does that one go away? (+1 left, -1 right)
+    G = linestrings(S)
+    tree = STRtree(G)
+    from shapely import points
+    tol = max(CORNER_IN * ppi, 0.6)
+    pt, on = tree.query(points(S.reshape(-1, 2)), predicate="dwithin", distance=max(3 * tol, 4.0) if dash.any() else tol)
+    turns: List[set] = [set() for _ in range(2 * len(L))]
+    for e, c in zip(pt.tolist(), on.tolist()):
+        i, k = divmod(e, 2)
+        if c == i or pen[c] != pen[i] or abs(E[c] @ E[i]) > 0.94:
+            continue
+        q = S[i, k]
+        u = np.clip((q - S[c, 0]) @ E[c], 0, n[c])
+        if math.dist(q, S[c, 0] + E[c] * u) > (max(tol, 1.5 * max(L[i].gap, L[c].gap)) if dash[i] or dash[c] else tol):
+            continue
+        for v in (S[c, 0] - q, S[c, 1] - q):
+            h = float(v @ np.array([-E[i, 1], E[i, 0]]))
+            if abs(h) >= side:
+                turns[e].add(1 if h > 0 else -1)
+    t = np.linspace(0.08, 0.92, 24)[:, None]
+
+    def closed(a: int, b: int, u: float) -> bool:
+        """Does ink run across from line a to line b, near `u` along a?"""
+        pa = S[a, 0] + E[a] * u
+        eb = E[b] if E[b] @ E[a] > 0 else -E[b]
+        pb = S[b, 0] + eb * ((pa - S[b, 0]) @ eb)
+        away = np.arange(-slack, slack + 0.01, 0.5 / px)
+        w = (pa + (pb - pa) * t)[None] + away[:, None, None] * E[a]
+        x, y = np.clip((w[..., 0] * px).astype(int), 0, W - 1), np.clip((w[..., 1] * px).astype(int), 0, H - 1)
+        return bool((ink[y, x].mean(axis=1) >= 0.9).any())
+    out, width, ends, sure = [], [], [], []
+    for a in range(len(L)):
+        v = M - M[a]
+        cross = v[:, 1] * E[a, 0] - v[:, 0] * E[a, 1]              # (positive: on the left of a)
+        off = np.abs(cross)
+        mid = v @ E[a]
+        lo, hi = np.maximum(-n[a] / 2, mid - n / 2), np.minimum(n[a] / 2, mid + n / 2)
+        ok = (np.abs(E @ E[a]) >= 0.9995) & (off >= side) & (off <= most) & (pen == pen[a]) & (dash == dash[a]) & (hi - lo >= np.maximum(off, 1.2 * text_pt))
+        ok[:a + 1] = False                                         # each pair once
+        for b in np.flatnonzero(ok):
+            lo_, hi_ = float(lo[b]), float(hi[b])
+            between = (np.abs(E @ E[a]) >= 0.9995) & (pen == pen[a]) & (cross * np.sign(cross[b]) > 0.12 * off[b]) & (off < 0.88 * off[b]) \
+                & (np.minimum(hi, hi_) - np.maximum(lo, lo_) > 0.5 * (hi_ - lo_))
+            if between.any():
+                continue
+            how = []
+            for u, up in ((lo_, False), (hi_, True)):
+                if closed(a, b, u + n[a] / 2):
+                    how.append("closed")
+                    continue
+                both = []
+                for s, o in ((a, b), (b, a)):
+                    e = (S[s] - M[a]) @ E[a]
+                    k = int(np.argmax(e) if up else np.argmin(e))
+                    here = abs(e[k] - u) <= (slack if not dash[a] else slack + 2 * max(L[a].gap, L[b].gap))
+                    if here:
+                        away = -np.sign((M[o] - S[s, k]) @ np.array([-E[s, 1], E[s, 0]]))
+                        both.append("turns" if away in turns[2 * s + k] else "stops")
+                if "turns" in both:
+                    how.append("turns")
+                elif len(both) == 2:
+                    how.append("stops")
+                else:
+                    break
+            if len(how) < 2:
+                continue
+            if how == ["stops", "stops"]:                          # nothing but two lines: long ones, and no third at their spacing
+                if hi_ - lo_ < 3 * off[b]:
+                    continue
+                va = np.abs(cross - cross[b])
+                row = (np.abs(E @ E[a]) >= 0.9995) & (np.minimum(hi, hi_) - np.maximum(lo, lo_) > 0.6 * (hi_ - lo_)) \
+                    & ((np.abs(off - off[b]) <= 0.35 * off[b]) & (cross * cross[b] < 0) | (np.abs(va - off[b]) <= 0.35 * off[b]) & (cross * np.sign(cross[b]) > off[b]))
+                if row.any():
+                    continue
+            q, w = M[a] + E[a] * lo_, M[a] + E[a] * hi_
+            N = np.array([-E[a, 1], E[a, 0]]) * cross[b]
+            out.append(np.array([q, w, w + N, q + N, q]))
+            width.append(float(off[b]))
+            ends.append((a, int(b), q, w))
+            sure.append(how == ["closed", "closed"])
+    keep = _narrowest(width, ends, S, sure) if out else []
+    return _corners([out[i] for i in keep], slack)
+
+
+def _corners(got: Sequence[np.ndarray], slack: float) -> List[np.ndarray]:
+    """The bands, each with the corners where it meets another: the ground two walls have in common goes with the longer one."""
+    from shapely import STRtree, polygons, unary_union
+    if len(got) < 2:
+        return list(got)
+    P = np.array([p[:4] for p in got])                             # (corners 0 and 1 on one face, 2 and 3 on the other)
+    e = P[:, 1] - P[:, 0]
+    e = e / np.hypot(*e.T)[:, None]
+    w = np.hypot(*(P[:, 3] - P[:, 0]).T)
+    g = polygons(P)
+    more: Dict[int, list] = defaultdict(list)
+    a, b = STRtree(g).query(g, predicate="dwithin", distance=float(w.max()) * 1.5 + slack)
+    for i, j in zip(a.tolist(), b.tolist()):
+        turn = abs(e[i, 0] * e[j, 1] - e[i, 1] * e[j, 0])
+        if i >= j or turn < 0.26:
+            continue
+        long_ = []
+        for k, o in ((i, j), (j, i)):
+            d = e[k] * (1.1 * w[o] / turn + slack)
+            long_.append(polygons([P[k, 0] - d, P[k, 1] + d, P[k, 2] + d, P[k, 3] - d]))
+        c = long_[0].intersection(long_[1])
+        if c.geom_type == "Polygon" and c.area > 0 and c.distance(g[i]) <= slack and c.distance(g[j]) <= slack:
+            k = i if math.dist(P[i, 0], P[i, 1]) >= math.dist(P[j, 0], P[j, 1]) else j
+            more[k].append(c.buffer(0.3, join_style="mitre"))
+    out = []
+    for k, q in enumerate(got):
+        u = unary_union([g[k], *more[k]]) if k in more else None
+        out.append(np.asarray(u.exterior.coords) if u is not None and u.geom_type == "Polygon" else q)
+    return out
+
+
+def bows(marks, least: float, most: float) -> List[np.ndarray]:
+    """The same for two curved faces: one stays at one distance from the other all along."""
+    from shapely import LineString, STRtree, points, shortest_line, get_coordinates
+    from shapely import distance as far
+    c = [m for m in marks if m.curved and not m.closed and not m.fill and m.len >= 2 * least]
+    if len(c) < 2:
+        return []
+    G = [LineString(m.p) for m in c]
+    out = []
+    i, j = STRtree(G).query(G, predicate="dwithin", distance=most)
+    for a, b in zip(i.tolist(), j.tolist()):
+        if a == b or c[a].style != c[b].style or c[a].len > c[b].len or c[a].len == c[b].len and a < b:
+            continue
+        q = points(np.array([G[a].interpolate(u, normalized=True).coords[0] for u in np.linspace(0.05, 0.95, 19)]))
+        d = far(q, G[b])
+        w = float(np.median(d))
+        if 0.875 * least <= w <= most and np.abs(d - w).max() <= 0.08 * w and c[a].len >= 1.5 * w:
+            on = get_coordinates(shortest_line(q, G[b])).reshape(-1, 2, 2)
+            out.append(np.vstack([on[:, 0], on[::-1, 1], on[:1, 0]]))
+    return out
+
+
+def nested(rooms: Sequence, rings: Sequence, least: float, most: float) -> List:
+    """What lies between an outline too wide for a member and the outlines inside it, where that is a wall all round: of one
+    thickness, and thinner than the room it leaves."""
+    from shapely import STRtree, unary_union
+    if not rooms:
+        return []
+    tree, out = STRtree(list(rings)), []
+    for g in rooms:
+        inside = [rings[i] for i in tree.query(g, predicate="contains") if 0.03 * g.area < rings[i].area < 0.985 * g.area]
+        if not inside:
+            continue
+        hole = unary_union(inside)
+        if hole.area < 0.25 * g.area:
+            continue
+        w = g.difference(hole)
+        t = 2 * w.area / max(w.length, 1e-6)                       # (a band's area is its length times its thickness)
+        if 0.9 * least <= t <= most and w.buffer(-0.85 * t).is_empty and w.buffer(-0.4 * t).area > 0 and not hole.buffer(-0.5 * t).is_empty:
+            out.append(w)
+    return out
+
+
+__all__ = ["Line", "bands", "bows", "joined", "lines", "loops", "measured", "nested", "sides", "strips"]

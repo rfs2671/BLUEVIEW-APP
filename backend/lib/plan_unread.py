@@ -14,6 +14,7 @@ Limits are inches on the building, or multiples of the sheet's own lettering hei
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -26,6 +27,8 @@ from lib import plan_unread_outlines as O
 LEAST_IN = 4.0
 #: a closed ring with more room than this inside is a room or a slab, not a member (inches)
 MEMBER_MAX_IN = 62.0
+#: ... unless it is drawn by itself, in one go: then up to this
+CAP_IN = 124.0
 #: a line drawing this much lighter than black is the architect's background (0 black, 255 paper)
 BACKGROUND_LUM = 190.0
 #: paper, in the printed picture
@@ -34,6 +37,10 @@ PAPER = 246
 PITCH_TEXT = 1.4
 #: ... and no more than this apart on the building (inches)
 PITCH_IN = 14.0
+#: strokes at one spacing exactly, and dots standing alone together, may stand this many heights apart
+FAR_TEXT = 4.0
+#: a light pen with more strokes than this draws no outlines of members: it is the background
+LIGHT_MOST = 4000
 #: neighbours in one fill differ in spacing by no more than this factor
 EVEN = 3.0
 #: pixels to a point
@@ -905,7 +912,8 @@ def _like_marks(marks: Sequence[Mark], pitch: float, least: float, region: np.nd
     region |= np.array(im) > 0
 
 
-def _wide_lines(marks: Sequence[Mark], width: float, height: float, pitch: float, done: np.ndarray, texts: Sequence, least: float) -> List:
+def _wide_lines(marks: Sequence[Mark], width: float, height: float, pitch: float, done: np.ndarray, texts: Sequence, least: float,
+                even: float = 1.5) -> List:
     """The same further apart than small lettering is high: five strokes or more at one spacing. Rules with a row of lettering
     between them are a table."""
     from shapely import STRtree
@@ -917,7 +925,7 @@ def _wide_lines(marks: Sequence[Mark], width: float, height: float, pitch: float
     if len(left) < 5:
         return []
     region = np.zeros_like(done)
-    _side_by_side(left, width, height, pitch, region, 1.5)
+    _side_by_side(left, width, height, pitch, region, even)
     if not region.any():
         return []
     lt, tt = STRtree(_drawn(left)), STRtree(list(texts)) if len(texts) else None
@@ -973,9 +981,10 @@ def _any_pen(marks: Sequence[Mark], pitch: float, texts: Sequence, least: float)
     return out
 
 
-def _scattered(marks: Sequence[Mark], ls: Sequence[O.Line], pitch: float, reach: float, least: float, done: np.ndarray) -> List:
+def _scattered(marks: Sequence[Mark], ls: Sequence[O.Line], pitch: float, reach: float, least: float, done: np.ndarray, most: float = 0.0) -> List:
     """Small marks of any pen standing together further apart than like marks do: eight or more, about evenly, and clearly closer
-    than the thin scatter of dots that is drawn all over a slab."""
+    than the thin scatter of dots that is drawn all over a slab. `most`: a group no further than this from its edge anywhere, with
+    next to nothing round it, counts however thin it is."""
     from scipy.spatial import Delaunay, QhullError, cKDTree
     from shapely import polygons, unary_union
     dashes = {id(m) for l in ls if l.gap > 0 and l.len > 2 * reach for m in l.of}
@@ -1002,7 +1011,7 @@ def _scattered(marks: Sequence[Mark], ls: Sequence[O.Line], pitch: float, reach:
     except QhullError:
         return []
     E = np.stack([np.hypot(*(C[T[:, i]] - C[T[:, (i + 1) % 3]]).T) for i in range(3)], axis=1)
-    T = T[E.max(axis=1) <= np.minimum(1.7 * near[T].max(axis=1), 1.4 * reach)]
+    T = T[E.max(axis=1) <= (np.minimum(1.7 * near[T].max(axis=1), 1.4 * reach) if not most else np.minimum(4.0 * np.median(near[T], axis=1), 1.4 * reach))]
     if not len(T):
         return []
     sets = _Sets(len(C))
@@ -1024,6 +1033,11 @@ def _scattered(marks: Sequence[Mark], ls: Sequence[O.Line], pitch: float, reach:
         round_ = ((C > lo) & (C < hi)).all(axis=1).sum() - len(own)
         wide = float(np.prod(hi - lo)) - area.area
         if round_ >= 4 and round_ / wide > 0.25 * len(own) / max(area.area, 1e-6):
+            continue
+        if most:
+            if len(own) >= 12 and round_ / max(wide, 1e-6) <= 0.1 * len(own) / max(area.area, 1e-6) and area.buffer(-most).is_empty \
+                    and big[own].max() <= 3 * max(big[own].min(), 0.5) and _two_ways(area, least):
+                out.append(area.buffer(0.1))
             continue
         # (dots far apart next to their own size, and not at one spacing, are the scatter on a slab as well)
         step = tree.query(C[own], k=2)[0][:, 1]
@@ -1221,16 +1235,21 @@ def _lines(marks: Sequence[Mark], img: np.ndarray, text_boxes: np.ndarray, text_
     return [l for i, l in enumerate(ls) if i not in dims]
 
 
+def _ink(img: np.ndarray) -> np.ndarray:
+    """Where the sheet is printed on, one pixel wider all round."""
+    from scipy import ndimage as N
+    return N.binary_dilation(img < PAPER, structure=np.ones((3, 3))).astype(np.uint8)
+
+
 def _outlines(live: Sequence[Mark], ls: Sequence[O.Line], img: np.ndarray, text_pt: float, ppi: float, least: float, most: float) -> List[np.ndarray]:
     """Outlines put together from lines, dashes and faces (lib.plan_unread_outlines)."""
-    from scipy import ndimage as N
     open_ = [m for m in live if not m.fill and not m.closed]
     base = min(max(O.CORNER_IN * ppi, 0.8), 2.0)
     round_, dots = O.dotted(live)
     ls = [*ls, *dots]
     bent = [(m.p, 0.0) for m in open_ if not m.straight and (m.curved or len(m.p) > 40)]
     out = round_ + O.joined([(l.p, l.gap) for l in ls if l.len >= 0.25 * least] + bent, base)
-    ink = N.binary_dilation(img < PAPER, structure=np.ones((3, 3))).astype(np.uint8)
+    ink = _ink(img)
     out += O.strips(ls, ppi, text_pt, ink, PX, least, most)
     # lines of far-off dashes with dots between are mostly grid and lot lines: two of them are one member only where they stand
     # close to each other
@@ -1240,11 +1259,59 @@ def _outlines(live: Sequence[Mark], ls: Sequence[O.Line], img: np.ndarray, text_
     return out
 
 
-def _tag(g, rows: Sequence, inside_marks: Sequence[Mark], text_pt: float) -> bool:
-    """Is this outline drawn round a piece of lettering? Its lettering stands wholly inside, in the middle, and fits it. A
-    plain rectangle with one or two rows of lettering is left alone: a column with its number in it looks the same."""
+#: what is written on a member: its mark, its size, its bars, or a word for what it is
+_MARK = re.compile(r"[A-Z]{1,4}[-. ]?\d{1,2}[A-Z]?")
+_SIZE = re.compile(r"\d+[\"'\u201d]?[ ]?[X\u00d7][ ]?\d+[\"'\u201d]?.*|\(?\d*\)?-?#\d+.*")
+_WORD = re.compile(r"\b(CONC|CONCRETE|WALLS?|COLS?|COLUMNS?|PIERS?|BEAMS?|GIRDERS?|CAPS?|PILES?|FOOTINGS?|FTGS?|FDN|FOUNDATION|LINTEL|HEADER|JOISTS?|SHEAR|DIA|CMU|BRICK|STEEL|CORE)\b|\u00d8|\u2300")
+#: a note is longer than what is written on a member
+_LABEL_WORDS = 8
+
+
+def _names(words: Sequence[Optional[str]]) -> Optional[str]:
+    """What an outline's own lettering says it is: "member" where it reads like what is written on one, "name" for a letter or a
+    number alone, "note" for anything else, None where the lettering is drawn and cannot be read here."""
+    if not words or any(w is None for w in words):
+        return None
+    t = " ".join(words).upper()
+    part = t.split()
+    if not any(c.isalnum() for c in t):
+        return None
+    if len(part) <= _LABEL_WORDS and (_WORD.search(t) or any(_MARK.fullmatch(p) or _SIZE.fullmatch(p) for p in [*part, *(w.upper() for w in words)])):
+        return "member"
+    return "name" if re.fullmatch(r"[A-Z]{1,2}([.']?\d*)?|\d{1,3}([.']?\d+|[A-Z])?|[A-Z]\.?\d*", t.replace(" ", "")) else "note"
+
+
+def _held(g, lines: Sequence) -> bool:
+    """Does the bubble hang on a line (one straight line leaves its rim, away from its middle), or does a line cut it in two?"""
+    o = np.array([g.centroid.x, g.centroid.y])
+    size = max(g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])
+    from shapely import Point
+    ways = []
+    for l in lines:
+        a, b = np.asarray(l.p[0]), np.asarray(l.p[-1])
+        n = math.dist(a, b)
+        if n < 0.8 * size:
+            continue
+        e = (b - a) / n
+        off = abs((o - a) @ np.array([-e[1], e[0]]))
+        on = [g.exterior.distance(Point(q)) <= max(0.06 * size, 0.6) for q in (a, b)]
+        if all(on) and off <= 0.3 * size:
+            return True
+        if off <= 0.15 * size and (on[0] or on[1]):
+            out = a if on[1] else b
+            if math.dist(out, o) >= size:
+                ways.append((out - o) / math.dist(out, o))
+    return bool(ways) and not any(p @ q < -0.9 for p in ways for q in ways)
+
+
+def _tag(g, rows: Sequence, inside_marks: Sequence[Mark], text_pt: float, says: Optional[str] = None, lines: Sequence = ()) -> bool:
+    """Is this outline drawn round a piece of lettering? Its lettering stands wholly inside, in the middle, and fits it. What
+    may be a member with its own name in it is no tag: a plain rectangle with one or two rows of lettering that cannot be read,
+    and any outline whose lettering reads like a member's, unless it hangs on a line as a bubble does."""
     from shapely import box
     from shapely.ops import unary_union
+    if says == "member":
+        return g.area < 0.97 * g.minimum_rotated_rectangle.area and _held(g, lines)
     if len(inside_marks) > 24 or len(_clumps(inside_marks, 0.12)) > 8 if inside_marks else False:      # more stands in it than lettering
         return False
     if rows:
@@ -1266,7 +1333,7 @@ def _tag(g, rows: Sequence, inside_marks: Sequence[Mark], text_pt: float) -> boo
     if g.area < 0.97 * g.convex_hull.area:
         return False
     if g.area > 0.97 * g.minimum_rotated_rectangle.area:
-        return len(rows) >= 3 or _note_box(g, rows) and sum(box(*m.box).distance(t.convex_hull) > 0.1 * text_pt for m in inside_marks) <= 2
+        return len(rows) >= 3 or _note_box(g, rows, says) and sum(box(*m.box).distance(t.convex_hull) > 0.1 * text_pt for m in inside_marks) <= 2
     c = _corners(np.array(g.exterior.coords))
     if len(c) == 4:                                                # of the four-sided shapes only the diamond is a tag
         e = np.hypot(*(np.roll(c, -1, axis=0) - c).T)
@@ -1274,6 +1341,8 @@ def _tag(g, rows: Sequence, inside_marks: Sequence[Mark], text_pt: float) -> boo
             return False
     own = np.array(t.minimum_rotated_rectangle.exterior.coords) if t.area > 0 else np.zeros((3, 2))
     a, b = sorted((math.dist(own[0], own[1]), math.dist(own[1], own[2])))
+    if says == "name" and max(x1 - x0, y1 - y0) <= 3.6 * max(text_pt, b):      # (a letter alone is narrow)
+        return True
     return g.exterior.distance(t) <= 0.75 * max(text_pt, min(b, 1.4 * a))
 
 
@@ -1316,8 +1385,9 @@ def _runs_out(g, near: Sequence) -> bool:
     return n >= 4 and len(sides) >= 3
 
 
-def _note_box(g, rows: Sequence) -> bool:
-    """A frame drawn close round a note. A name of up to six or seven letters is left alone: it may be a member's."""
+def _note_box(g, rows: Sequence, says: Optional[str] = None) -> bool:
+    """A frame drawn close round a note. A name of up to six or seven letters that cannot be read is left alone: it may be a
+    member's."""
     if not rows:
         return False
     from shapely.ops import unary_union
@@ -1332,10 +1402,10 @@ def _note_box(g, rows: Sequence) -> bool:
     h = max(high)
     c = np.array(g.minimum_rotated_rectangle.exterior.coords)
     t = unary_union(list(rows))
-    if long_ < 6.0 * h:
+    if long_ < 6.0 * h and says != "note":
         return False
     from shapely import LineString
-    return all(LineString(c[i:i + 2]).distance(t) <= 1.1 * h for i in range(4))
+    return all(LineString(c[i:i + 2]).distance(t) <= (2.0 if says == "note" else 1.1) * h for i in range(4))
 
 
 def _cloud(p: np.ndarray, text_pt: float) -> bool:
@@ -1395,7 +1465,7 @@ def _whole(subs: Sequence[tuple]) -> List[tuple]:
         if out and closed and not curved and len(p) == 4 and out[-1][1] and len(out[-1][0]) == 4 and not out[-1][2]:
             a, b = out[-1][0][:3], p[:3]
             same = np.hypot(*(a[:, None] - b[None]).transpose(2, 0, 1)) < 0.02
-            if same.any(axis=1).sum() == 2:
+            if same.any(axis=1).sum() == 2 == same.any(axis=0).sum():
                 lone, k = b[~same.any(axis=0)][0], int(np.flatnonzero(~same.any(axis=1))[0])
                 out[-1] = (np.array([a[k], a[(k + 1) % 3], lone, a[(k + 2) % 3], a[k]]), True, False)
                 continue
@@ -1416,10 +1486,27 @@ def _strip(p: np.ndarray) -> Optional[Tuple[np.ndarray, float]]:
     return np.array([(a + d) / 2, (b + c) / 2]), max(round(float(t), 1), 0.25)
 
 
+def _caps(drawn: Sequence, members: Sequence, most: float) -> List:
+    """Outlines wider than a member that are drawn by themselves, in one go, up to CAP_IN clear: a pile cap, a footing, a very wide
+    girder. One that runs along members on half its length is the room or the bay between them."""
+    from shapely import STRtree, unary_union
+    out = []
+    cap = [g for g in drawn if g.buffer(-0.5 * most * CAP_IN / MEMBER_MAX_IN).is_empty]
+    if not cap:
+        return out
+    tree = STRtree(list(members)) if members else None
+    for g in cap:
+        near = [m.boundary for i in tree.query(g, predicate="dwithin", distance=1.0) if (m := members[i]).area < 0.9 * g.area] if tree is not None else []
+        if not near or g.exterior.intersection(unary_union(near).buffer(1.0)).length < 0.5 * g.exterior.length:
+            out.append(g)
+    return out
+
+
 def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_boxes: np.ndarray, img: np.ndarray, text_pt: float,
-           ppi: float, least: float) -> List:
+           ppi: float, least: float, words: Sequence[Optional[str]] = (), wide: Optional[list] = None, maybe: Optional[list] = None) -> List:
     """The empty outlines of structural size. One made round its lettering is a tag, and what stands in it or points from it is
-    marked as part of it."""
+    marked as part of it. `wide` collects the outlines too wide for a member; `maybe` what is drawn as a
+    member may be and as a floor area, a bay or two unrelated lines may be too."""
     from shapely import Point, Polygon, STRtree, box, convex_hull, polygons
     most = MEMBER_MAX_IN * ppi
     live = [m for m in marks if m.why is None]
@@ -1432,7 +1519,7 @@ def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_bo
     small = [m for m in marks if m.why in (None, "text") and not (m.fill and m.size > text_pt)]
     st = STRtree(_drawn(small)) if small else None
     lt = STRtree([box(*np.min(l.p, axis=0), *np.max(l.p, axis=0)) for l in ls]) if ls else None
-    out, tags = [], []
+    out, tags, rooms, named = [], [], [], []
     tips = [m for m in marks if m.why == "arrowhead"]
     rings = _rings(marks, text_boxes, text_pt, least, most) + _outlines(live, ls, img, text_pt, ppi, least, most)
     for p in rings:
@@ -1441,33 +1528,62 @@ def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_bo
             g = g.buffer(0)
             if g.geom_type != "Polygon":
                 g = max(getattr(g, "geoms", [g]), key=lambda q: q.area)
-        if g.is_empty or not _two_ways(g, least):
+        # (walls in one outline fill little of the box round them: there the outline's own width counts)
+        if g.is_empty or not _two_ways(g, least) and g.buffer(-0.44 * least).is_empty:
             continue
         if _cloud(p, text_pt):
             for i in at.query(g.exterior.buffer(0.3), predicate="contains"):
                 live[i].why = "cloud"
             continue
         if not g.buffer(-0.5 * most).is_empty:
+            rooms.append((p, g))
             continue
         round_ = [i for i in tt.query(g.buffer(0.3), predicate="intersects")] if tt is not None else []
-        it = [t if part >= 0.97 * t.area else t.intersection(g) for t in (texts[i] for i in round_)
-              if (part := t.intersection(g).area) >= (0.75 if len(p) > 12 else 0.97) * t.area]      # (a word may touch its bubble)
+        round_ = [i for i in sorted(round_) if texts[i].intersection(g).area >= (0.75 if len(p) > 12 else 0.97) * texts[i].area]      # (a word may touch its bubble)
+        it = [t if t.intersection(g).area >= 0.97 * t.area else t.intersection(g) for t in (texts[i] for i in round_)]
+        said = [words[i] if i < len(words) else None for i in round_]
         im = [live[i] for i in at.query(g, predicate="contains") if live[i].p is not p]
         end = _steps([p[-2:]], 0.5)[0] if math.dist(p[-2], p[-1]) > 1.5 * text_pt else None      # (closed by us over a label's gap: no tag)
         # (a frame round lettering is drawn whole; a dashed outline is something hidden, whatever is written in it)
-        if (end is None or _shows(img, end).mean() > 0.5) and _shows(img, _steps([p], 0.4)[0]).mean() > 0.96 and _tag(g, it, im, text_pt) \
+        if (end is None or _shows(img, end).mean() > 0.5) and _shows(img, _steps([p], 0.4)[0]).mean() > 0.96 \
                 and not (st is not None and _runs_out(g, [m for i in st.query(g, predicate="intersects") if (m := small[i]).p is not p])) \
                 and not _one_in_another(g, rings_):
-            tags.append(g)
-            for i in mt.query(g.buffer(0.3), predicate="contains"):
-                live[i].why = "tag"
-            continue
+            says = _names(said)
+            frame = _tag(g, it, im, text_pt, says, [ls[i] for i in lt.query(g.buffer(1.0))] if lt is not None else [])
+            # (drawn as a tag is, with a member's name in it: it may be the member)
+            if frame or says == "member" and _tag(g, it, im, text_pt):
+                (tags if frame else named).append(g)
+                for i in mt.query(g.buffer(0.3), predicate="contains"):
+                    live[i].why = "tag"
+                continue
         size = max(g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])
         if _symbol_ring(g, p, [live[i] for i in mt.query(g.buffer(0.5 + (2 * size if size <= 2.2 * text_pt else 0.0))) if live[i].p is not p],
                         [ls[i] for i in lt.query(g.buffer(0.5))] if lt is not None else [], text_pt, tips) \
                 and not _one_in_another(g, rings_):
             continue
         out.append(g)
+    whole = {id(m.p): m for m in live if m.closed and not m.fill}
+    # the sides of an outline round a room are faces of its walls, and so are those of the outline of the room itself
+    own = {id(p) for p, _g in rooms}
+    rt = STRtree([r.buffer(0.1) for _p, r in rooms]) if rooms else None
+    for p in rings if rooms else []:
+        m = whole.get(id(p))
+        if m is None or len(p) <= 3 or id(p) in own:
+            continue
+        q = Polygon(p)
+        if q.is_valid and any(8 * q.area >= rooms[i][1].area and m.size < float(np.ptp(rooms[i][0], axis=0).max()) + 1.0 for i in rt.query(q, predicate="within")):
+            own.add(id(p))
+    faces = [*ls, *(l for i in own if (m := whole.get(i)) is not None and not m.curved and len(m.p) <= 40 for l in O.sides(m.p, m))]
+    drawn = [g for p, g in rooms if id(p) in whole]
+    rooms = [g for _p, g in rooms]
+    if wide is not None:
+        wide += rooms
+    out += O.nested(rooms, rooms + out, least, most)
+    # two faces with nothing between them are a wall whatever it is made of, and a floor line beside another as well
+    band = [g for p in O.bands(faces, ppi, text_pt, _ink(img), PX, least, most) if (g := Polygon(p)).is_valid and _two_ways(g, 0.9 * least)]
+    bows = [g for p in O.bows([m for m in live if m.why is None], least, most) if (g := Polygon(p)).is_valid and _two_ways(g, least)]
+    maybe = out if maybe is None else maybe
+    maybe += _caps(drawn, out + band, most) + band + bows + named
     for t in tags:                                                 # the solid pointer on a tag: a triangle standing on it
         c, r = t.centroid, math.sqrt(t.area / math.pi)
         for i in mt.query(t.buffer(0.5), predicate="intersects"):
@@ -1478,13 +1594,142 @@ def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_bo
     return [g for g in out if not any(t.contains(g.centroid) and g.area < 1.05 * t.area for t in tags)]
 
 
+def _patterns(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, width: float, height: float, pitch: float, wide: float,
+              least: float, text_pt: float, ppi: float) -> List[Tuple[str, object]]:
+    """What is drawn over and over: strokes side by side, like marks beside each other."""
+    H, W = int(height / _CELL) + 2, int(width / _CELL) + 2
+    found: List[Tuple[str, object]] = []
+    region = np.zeros((H, W), dtype=bool)
+    _side_by_side(marks, W * _CELL, height, pitch, region)
+    found += [("lines", g) for g in _opened(region, least, marks)]
+    found += [("lines", g) for g in _wide_lines(marks, W * _CELL, height, wide, region, texts, least)]
+    if FAR_TEXT * text_pt > wide:                                  # further apart still: only at one spacing exactly
+        found += [("far", g) for g in _wide_lines(marks, W * _CELL, height, FAR_TEXT * text_pt, region, texts, least, 1.1)]
+    found += [("lines", g) for g in _any_pen(marks, wide, texts, least)]
+    region[:] = False
+    _side_by_side([m for m in marks if not m.closed and not m.fill and not m.straight and len(m.p) >= 6 and math.dist(m.p[0], m.p[-1]) >= max(least, 0.3 * m.len)],
+                  W * _CELL, height, wide, region, 1.5, True)
+    found += [("lines", g) for g in _opened(region, least, marks)]
+    region[:] = False
+    _like_marks(marks, pitch, least, region)
+    found += [("marks", g) for g in _opened(region, least)]
+    found += [("marks", g) for g in _scattered(marks, ls, pitch, wide, least, region)]
+    if FAR_TEXT * text_pt > wide:
+        found += [("far", g) for g in _scattered(marks, ls, pitch, FAR_TEXT * text_pt, least, np.zeros_like(region), 0.5 * CAP_IN * ppi)]
+    return found
+
+
+def _light(back: Sequence[Mark], img: np.ndarray, texts: Sequence, words: Sequence, text_pt: float, ppi: float, least: float, height: float,
+           pitch: float, wide: float) -> Tuple[List[Tuple[str, object]], List]:
+    """What is drawn in light pens: (areas, areas that may be the background's own). Where the light pens do little else than fill
+    or outline things of a member's size, they draw members; where they draw rooms and doors as well, that is the architect's
+    background, and a light fill cannot be told from the architect's own."""
+    from shapely import contains_xy, prepare, unary_union
+    found: List[Tuple[str, object]] = []
+    by = defaultdict(list)
+    for m in back:
+        by[m.obj.stroke].append(m)
+    if back:
+        lettering(back)
+    held, every, room = 0.0, 0.0, False
+    for ms in by.values():
+        ms = [m for m in ms if m.why is None]
+        if not ms:
+            continue
+        ls = _lines(ms, img, np.zeros((0, 4)), text_pt)
+        got = _patterns(ms, ls, texts, img.shape[1] / PX, height, pitch, wide, least, text_pt, ppi)
+        if len(ms) <= LIGHT_MOST:
+            rooms: list = []
+            loose: list = []                                       # (two light lines side by side are the walls of the background)
+            own = _empty(ms, ls, texts, np.zeros((0, 4)), img, text_pt, ppi, least, words, rooms, loose)
+            got += [("outline", g) for g in own] if not rooms else []      # (a pen that draws rooms draws the building)
+            room = room or bool(rooms)
+        S, _n = _steps([m.p for m in ms], 1.0)
+        every += len(S)
+        if not got:
+            continue
+        u = unary_union([g for _w, g in got]).buffer(1.0)
+        prepare(u)
+        share = float(contains_xy(u, S[:, 0], S[:, 1]).mean())
+        held += share * len(S)
+        found += [(w, g) for w, g in got if w != "outline" or share >= 0.6]
+    if found and (room or len(back) > LIGHT_MOST or held < 0.6 * every):
+        return [], [g for _w, g in found]
+    return found, []
+
+
+def _beside_known(found: Sequence[Tuple[str, object]], known_u: Sequence, ppi: float, least: float) -> List[Tuple[str, object]]:
+    """What of each shape is not read already."""
+    from shapely import STRtree, unary_union
+    if not known_u:
+        return list(found)
+    kt = STRtree(known_u)
+    left = []
+    for why, g in found:
+        near = [known_u[i] for i in kt.query(g)]
+        if near:
+            # (round a wall that was read, what its outline leaves over is its rim: less than half as thick as the outline)
+            thin = 0.4 * least
+            if why in ("outline", "maybe") and g.geom_type == "Polygon" and len(g.exterior.coords) <= 60 and not g.buffer(-0.5 * thin).is_empty:
+                lo, hi = thin, MEMBER_MAX_IN * ppi
+                s = g.simplify(0.1 * least)
+                while hi - lo > 0.1 * lo:
+                    lo, hi = ((lo + hi) / 2, hi) if not s.buffer(-(lo + hi) / 4).is_empty else (lo, (lo + hi) / 2)
+                thin = max(thin, 0.24 * lo)
+            g = g.difference(unary_union(near).buffer(0.12 * least + 1.0))
+            # what is left must be a thing itself: the teeth and slivers along the edge of what was read are not
+            wide_ = g.buffer(-thin)
+            if wide_.is_empty:
+                continue
+            g = g.intersection(wide_.buffer(thin + 1.0))
+        left.append((why, g))
+    return left
+
+
+def _together(found: Sequence[Tuple[str, object]], ppi: float, least: float) -> List[dict]:
+    """The shapes as places."""
+    from shapely import STRtree, unary_union
+    # what covers the same ground is one place, and so are pieces of a fill that touch; but two fills lying along each other
+    # are two: a stair beside a wall
+    out: List[dict] = []
+    if found:
+        gs = [g for _w, g in found]
+        s = _Sets(len(gs))
+        a, b = STRtree(gs).query(gs, predicate="dwithin", distance=0.5)
+        near = [(int(i), int(j)) for i, j in zip(a, b) if i < j]
+        for i, j in near:
+            if gs[i].intersection(gs[j]).area >= 0.25 * min(gs[i].area, gs[j].area):
+                s.join(i, j)
+        parts = defaultdict(list)
+        for i in range(len(gs)):
+            parts[s.top(i)].append(i)
+        whole = {k: (unary_union([gs[i] for i in c]), any(found[i][0] != "outline" for i in c)) for k, c in parts.items()}
+        for i, j in {(min(p), max(p)) for x, y in near if len(set(p := (s.top(x), s.top(y)))) == 2}:
+            (g, fill), (o, fill_) = whole[i], whole[j]
+            along = g.buffer(0.6).intersection(o.boundary).length
+            side = along > 0.3 * min(g.length, o.length) / 2 and along > 2 * least
+            # outlines with a side in common are one drawing (the treads of a stair); where one ends on another or crosses it
+            # they are two members, and so are an outline and the filled thing beside it
+            if side if fill and fill_ else fill or fill_ or not side:
+                continue
+            s.join(i, j)
+        parts = defaultdict(list)
+        for i in range(len(gs)):
+            parts[s.top(i)].append(i)
+        for c in parts.values():
+            g = unary_union([gs[i] for i in c])
+            x0, y0, x1, y1 = g.bounds
+            out.append({"why": sorted({found[i][0] for i in c}), "shape": g, "box": [x0, y0, x1, y1],
+                        "size_in": [round((x1 - x0) / ppi), round((y1 - y0) / ppi)]})
+    return out
+
+
 def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float] = None, debug: Optional[dict] = None) -> List[dict]:
     """[area]: {"why": what holds, "shape": shapely shape, "box", "size_in"} for everything on the page, in the sheet's points,
     that nothing in `known` (polygons already read or listed) accounts for."""
     if not ppi:
         return []
-    from shapely import Polygon, STRtree, box, convex_hull, multipoints, points
-    from shapely.ops import unary_union
+    from shapely import Polygon, STRtree, convex_hull, multipoints, points
     least = LEAST_IN * ppi
     objs = U.read(page)
     img = U.picture(page, PX)
@@ -1493,6 +1738,7 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
         objs = [o for o in objs if o.box[0] < edge]
     marks: List[Mark] = []
     texts = [Polygon(o.subs[0][0]) for o in objs if o.kind == "text"]
+    words = [getattr(o, "text", "") or None for o in objs if o.kind == "text"]
     for o in objs:
         if o.kind not in ("path", "glyphs"):
             continue
@@ -1558,75 +1804,23 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
     texts += [convex_hull(multipoints(np.vstack(v))) for v in rows.values()]
     text_boxes = np.array([t.bounds for t in texts]).reshape(-1, 4)
     ls = _lines(marks, img, text_boxes, text_pt)
-    empty = _empty(marks, ls, texts, text_boxes, img, text_pt, ppi, least)
-    H, W = int(page.height / _CELL) + 2, int(img.shape[1] / PX / _CELL) + 2
+    maybe: list = []
+    empty = _empty(marks, ls, texts, text_boxes, img, text_pt, ppi, least, words, None, maybe)
     found: List[Tuple[str, object]] = []
     found += [("tone", g) for g in _tone(img, least, [m for m in marks if m.why], [m for m in marks if not m.fill and m.why is None and m.obj.pen < 0.9 * least], back)]
     found += [("painted", g) for g in _painted(objs, marks, img, least)]
-    region = np.zeros((H, W), dtype=bool)
-    _side_by_side(marks, W * _CELL, page.height, pitch, region)
-    found += [("lines", g) for g in _opened(region, least, marks)]
-    found += [("lines", g) for g in _wide_lines(marks, W * _CELL, page.height, wide, region, texts, least)]
-    found += [("lines", g) for g in _any_pen(marks, wide, texts, least)]
-    region[:] = False
-    _side_by_side([m for m in marks if not m.closed and not m.fill and not m.straight and len(m.p) >= 6 and math.dist(m.p[0], m.p[-1]) >= max(least, 0.3 * m.len)],
-                  W * _CELL, page.height, wide, region, 1.5, True)
-    found += [("lines", g) for g in _opened(region, least, marks)]
-    region[:] = False
-    _like_marks(marks, pitch, least, region)
-    found += [("marks", g) for g in _opened(region, least)]
-    found += [("marks", g) for g in _scattered(marks, ls, pitch, wide, least, region)]
+    found += _patterns(marks, ls, texts, img.shape[1] / PX, page.height, pitch, wide, least, text_pt, ppi)
     found += [("outline", g) for g in empty]
+    light, pale = _light(back, img, texts, words, text_pt, ppi, least, page.height, pitch, wide)
+    found += light
+    maybe += pale + [g for w, g in found if w == "far"]
+    found = [(w, g) for w, g in found if w != "far"]
     if debug is not None:
-        debug.update(marks=marks, text_pt=text_pt, found=found, pitch=pitch, lines=ls)
+        debug.update(marks=marks, text_pt=text_pt, found=found + [("maybe", g) for g in maybe], pitch=pitch, lines=ls)
     known_u = [Polygon(k).buffer(0) if not hasattr(k, "geom_type") else k for k in known if hasattr(k, "geom_type") or len(k) >= 3]
-    if known_u:
-        kt = STRtree(known_u)
-        left = []
-        for why, g in found:
-            near = [known_u[i] for i in kt.query(g)]
-            if near:
-                g = g.difference(unary_union(near).buffer(0.12 * least + 1.0))
-                # what is left must be a thing itself: the teeth and slivers along the edge of what was read are not
-                wide_ = g.buffer(-0.4 * least)
-                if wide_.is_empty:
-                    continue
-                g = g.intersection(wide_.buffer(0.4 * least + 1.0))
-            left.append((why, g))
-        found = left
-    # what covers the same ground is one place, and so are pieces of a fill that touch; but two fills lying along each other
-    # are two: a stair beside a wall
-    out: List[dict] = []
-    if found:
-        gs = [g for _w, g in found]
-        s = _Sets(len(gs))
-        a, b = STRtree(gs).query(gs, predicate="dwithin", distance=0.5)
-        near = [(int(i), int(j)) for i, j in zip(a, b) if i < j]
-        for i, j in near:
-            if gs[i].intersection(gs[j]).area >= 0.25 * min(gs[i].area, gs[j].area):
-                s.join(i, j)
-        parts = defaultdict(list)
-        for i in range(len(gs)):
-            parts[s.top(i)].append(i)
-        whole = {k: (unary_union([gs[i] for i in c]), any(found[i][0] != "outline" for i in c)) for k, c in parts.items()}
-        for i, j in {(min(p), max(p)) for x, y in near if len(set(p := (s.top(x), s.top(y)))) == 2}:
-            (g, fill), (o, fill_) = whole[i], whole[j]
-            along = g.buffer(0.6).intersection(o.boundary).length
-            side = along > 0.3 * min(g.length, o.length) / 2 and along > 2 * least
-            # outlines with a side in common are one drawing (the treads of a stair); where one ends on another or crosses it
-            # they are two members, and so are an outline and the filled thing beside it
-            if side if fill and fill_ else fill or fill_ or not side:
-                continue
-            s.join(i, j)
-        parts = defaultdict(list)
-        for i in range(len(gs)):
-            parts[s.top(i)].append(i)
-        for c in parts.values():
-            g = unary_union([gs[i] for i in c])
-            x0, y0, x1, y1 = g.bounds
-            out.append({"why": sorted({found[i][0] for i in c}), "shape": g, "box": [x0, y0, x1, y1],
-                        "size_in": [round((x1 - x0) / ppi), round((y1 - y0) / ppi)]})
-    return out
+    sure = _together(_beside_known(found, known_u, ppi, least), ppi, least)
+    rest = _beside_known([("maybe", g) for g in maybe], known_u + [a["shape"] for a in sure], ppi, least)
+    return sure + _together(rest, ppi, least)
 
 
 def places(areas: Sequence[dict], pipes: Sequence[dict]) -> List[dict]:
@@ -1678,7 +1872,7 @@ def areas(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float
     got = find(page, ppi, known, edge, debug)
     if seen is not None:
         seen += [g for _w, g in debug.get("found") or []]
-    kind = lambda why: "fill" if {"tone", "painted"} & set(why) else "outline" if why == ["outline"] else "lines"
+    kind = lambda why: "maybe" if why == ["maybe"] else "fill" if {"tone", "painted"} & set(why) else "outline" if why == ["outline"] else "lines"
     return [{"ink": kind(a["why"]), "box": [round(v, 2) for v in a["box"]], "size_in": a["size_in"],
              "polys": pieces(a["shape"])} for a in got]
 
