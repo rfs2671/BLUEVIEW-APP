@@ -667,6 +667,9 @@ def thickness_units(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = Tru
                     "materials": {str(o["tag"]): str(o.get("material") or "") for o in opts},
                     "pages": pages, "lf": lf, "paired_lf": lf, "n": len(rs), "covers": covers, "geometry_hash": geo,
                     "suggested": {k: round(v, 2) for k, v in sorted(sug.items())},
+                    # the legend draws no type this thick: the types offered are the ones the set's own tags put on
+                    # walls drawn this thick (lib.plan_wall_legend.apply), said so in the question
+                    "not_in_legend": all(o.get("from_tags") for o in opts),
                     "elsewhere": _elsewhere(rs, [r for r in wall_rows if _track(r) == track],
                                             {str(o["tag"]): "" for o in opts}, reg) if evidence else []})
     out.sort(key=lambda u: (-u["lf"], u["key"]))
@@ -798,8 +801,13 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
             "title": f"{t} walls with no tag", "layer": "", "track": u["track"], "tag": "",
             "question": f"{t} walls with no tag: {u['lf']:,.0f} ft on {plans}. What type are they?",
             "where": ", ".join(sheets),
-            "help": (f"The walls in red are drawn {t} thick and no wall-type tag reaches them. The legend's "
-                     + ("type of that thickness is " if len(opts) == 1 else "types of that thickness are ")
+            "help": (f"The walls in red are drawn {t} thick and no wall-type tag reaches them. "
+                     + ((f"THE LEGEND DRAWS NO WALL TYPE {t} THICK. "
+                         + ("The type" if len(opts) == 1 else "The types")
+                         + f" offered here {'is' if len(opts) == 1 else 'are'} the one{'' if len(opts) == 1 else 's'} "
+                           f"this set's own tags put on other walls drawn {t} thick - not the legend's: ")
+                        if u.get("not_in_legend") else
+                        ("The legend's " + ("type of that thickness is " if len(opts) == 1 else "types of that thickness are ")))
                      + "; ".join(f"{k}: {v}" for k, v in opts.items())
                      + ". There is a picture of every plan they are on: look at each. Your answer is for all of them. "
                        "If they are not all one type, press They are different types."),

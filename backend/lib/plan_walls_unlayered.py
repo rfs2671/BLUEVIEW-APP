@@ -1471,23 +1471,36 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
         mx, my = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         corners = [(mx, box[1]), (mx, box[3]), (box[0], my), (box[2], my)]
         leader = end = None
-        top = 0.0
+        ranked = []
         if etree is not None:
             hit = set()
             for vx, vy in corners:
                 for k in etree.query_ball_point([vx, vy], 1.0, p=np.inf):
                     hit.add(k)
             n = len(A)
+            # EVERY LEADER (2026-12-23): the longest line leaving the diamond in each direction from each corner, longest
+            # first, ties by place - never by the order they are drawn in (lib.plan_walls_ink.walls_its_leaders_reach names every
+            # wall a leader reaches)
+            per: Dict[Tuple[int, int, int], Tuple[float, Tuple[float, float, float, float]]] = {}
             for k in hit:
                 i, first = (k, True) if k < n else (k - n, False)
-                x1, y1, x2, y2 = A[i]
+                x1, y1, x2, y2 = (float(z) for z in A[i])
                 (px, py), (qx, qy) = ((x1, y1), (x2, y2)) if first else ((x2, y2), (x1, y1))
                 if box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1:
                     continue
+                c_ = min(range(4), key=lambda j: (abs(px - corners[j][0]) + abs(py - corners[j][1]), j))
+                key = (c_, (qx > px) - (qx < px) if abs(qx - px) >= 0.1 else 0,
+                       (qy > py) - (qy < py) if abs(qy - py) >= 0.1 else 0)
                 ln = abs(qx - px) + abs(qy - py)
-                if ln > top:
-                    top, leader, end = ln, (px, py, qx, qy), (qx, qy)
-        out.append({"text": norm_tag(b[0]), "x": mx, "y": my, "box": box, "leader": leader, "end": end})
+                ld = (px, py, qx, qy)
+                pl = tuple(round(z, 2) for z in ld)
+                if key not in per or (ln, pl) > (per[key][0], tuple(round(z, 2) for z in per[key][1])):
+                    per[key] = (ln, ld)
+            ranked = [ld for _ln, ld in sorted(per.values(), key=lambda v: (-round(v[0], 3), tuple(round(z, 2) for z in v[1])))]
+            if ranked:
+                leader, end = ranked[0], (ranked[0][2], ranked[0][3])
+        out.append({"text": norm_tag(b[0]), "x": mx, "y": my, "box": box, "leader": leader, "end": end,
+                    "others": ranked[1:]})
     out.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
     return out
 

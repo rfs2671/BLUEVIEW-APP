@@ -41,6 +41,11 @@ class ARowsLengthIsItsDrawnBox(unittest.TestCase):
         r = row([0, 0, 17, 88.9], 4.94, corner_trim_lf=0.39)
         self.assertEqual(A.box_offenders([r], lambda _r: PPI), [])
 
+    def test_a_corner_square_inside_the_box_is_no_offence(self):
+        # the square is one of the row's own pieces: the row is its box, the square explains nothing beyond it
+        r = row([0, 0, 17, 88.9], 4.94, corner_lf=1.5)
+        self.assertEqual(A.box_offenders([r], lambda _r: PPI), [])
+
     def test_openings_count_in_the_gross(self):
         r = row([0, 0, 17, 180.0], 8.0, opening_lf=2.0)    # 10 ft box: 8 ft solid + a 2 ft doorway
         self.assertEqual(A.box_offenders([r], lambda _r: PPI), [])

@@ -287,6 +287,31 @@ def _doorways_left(gap_ft: Sequence[float], door_ft: float) -> Optional[int]:
     return sizes.pop() if len(sizes) == 1 else None
 
 
+def _openings_left_out(p: dict, open_lf: float) -> Tuple[float, float, Optional[int]]:
+    """(opening feet, of which doorway feet, how many doorways or None) of a wall row whose figure holds only its solid
+    length (no type, asked, refused): its openings are in no figure, so its line says them (THE UNTYPED DOORWAY,
+    2026-12-23)."""
+    if open_lf <= RECONCILE_FT:
+        return 0.0, 0.0, 0
+    win = min(_f(p.get("window_lf")) or 0.0, open_lf)
+    door = max(0.0, open_lf - win)
+    ppi = pt_per_inch(p.get("scale_text"))
+    nd = _doorways_left([(g[1] - g[0]) / ppi / 12.0 for g in _gaps(p)], door) if (ppi and door > RECONCILE_FT) else 0
+    return open_lf, door, nd
+
+
+def _left_out_words(open_ft: float, door_ft: float, n: Optional[int]) -> str:
+    """"left out of this figure: 2 doorways (6 LF) in these walls' runs ...", or "" when there is none."""
+    if open_ft <= RECONCILE_FT:
+        return ""
+    doors = (f"{n} doorway{'s' if n != 1 else ''} ({_r2(door_ft):g} LF)" if n else f"{_r2(door_ft):g} LF of doorway") \
+        if door_ft > RECONCILE_FT else ""
+    win = _r2(open_ft - door_ft)
+    parts = [x for x in (doors, f"{win:g} LF of window" if win > RECONCILE_FT else "") if x]
+    return ("left out of this figure: " + " and ".join(parts) + " in these walls' runs - the figure is solid wall "
+            "only, and an opening's height is not drawn")
+
+
 def _gaps(payload: dict) -> List[Tuple[float, float, float, float]]:
     """The gaps between the pieces of one wall row along its axis, as
     (from, to, perp_lo, perp_hi) in page points."""
@@ -651,6 +676,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     "page": first.get("page_number"), "scale": p.get("scale_text")})
                 pk["lf"] += lf
                 pk["n"] += 1
+                o_, d_, n_ = _openings_left_out(p, open_lf)
+                pk["open"] = pk.get("open", 0.0) + o_
+                pk["door"] = pk.get("door", 0.0) + d_
+                pk["nd"] = None if n_ is None or pk.get("nd", 0) is None else pk.get("nd", 0) + n_
                 for k_, v_ in (("notes", pp.get("note")), ("doubt", pp.get("height_why"))):
                     if v_ and v_ not in pk[k_]:
                         pk[k_].append(v_)
@@ -738,9 +767,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 # A WALL NO TAG REACHES is never typed by its look: its LF counts under "type not shown", a line of the
                 # floor's total (2026-12-23)
                 ut = untagged.setdefault((label, track, sheet, level), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
-                                                                        "page": first.get("page_number"), "scale": p.get("scale_text")})
+                                                                        "page": first.get("page_number"), "scale": p.get("scale_text"),
+                                                                        "open": 0.0, "door": 0.0, "nd": 0})
                 ut["lf"] += lf
                 ut["n"] += 1
+                o_, d_, n_ = _openings_left_out(p, open_lf)
+                ut["open"] += o_
+                ut["door"] += d_
+                ut["nd"] = None if n_ is None or ut["nd"] is None else ut["nd"] + n_
                 beside[(label, sheet)]["untyped"] += lf
                 continue
             if why:
@@ -760,6 +794,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                                               "scale": p.get("scale_text")})
                 ns["lf"] += lf
                 ns["n"] += 1
+                o_, d_, n_ = _openings_left_out(p, open_lf)
+                ns["open"] = ns.get("open", 0.0) + o_
+                ns["door"] = ns.get("door", 0.0) + d_
+                ns["nd"] = None if n_ is None or ns.get("nd", 0) is None else ns.get("nd", 0) + n_
                 if p.get("confirmed_by"):
                     ns.setdefault("people", defaultdict(float))[p["confirmed_by"]] += lf
                 for o_ in p.get("type_options") or []:
@@ -769,8 +807,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             if why:
                 beside[(label, sheet)]["untyped" if r.get("status") != "typed" else "other"] += lf or 0.0
                 track_missing[label][(sheet, f"{r.get('status') or 'refused'} wall length (LF)")] += lf or 0.0
+                lo_ = _left_out_words(*_openings_left_out(p, open_lf))
                 refuse("Wall, no type" if not wt else f"Wall type {wt}", f"{_r2(lf or 0)} LF at {p.get('scale_text') or '?'}",
-                       why, qty_note=f"length {_r2(lf or 0)} LF measured; not stated as any type")
+                       why, qty_note=f"length {_r2(lf or 0)} LF measured; not stated as any type"
+                                     + (f"; {lo_}" if lo_ else ""))
                 continue
             rid = str(r.get("_id") or id(r))
             gross = lf + open_lf + cross_w.get(rid, 0.0)
@@ -819,7 +859,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",
                            "wall-layer faces (plan_walls); scale " + str(ut["scale"]) + " verified for the drawing",
                            _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); no tag names their type", VERIFIED,
-                           "part of the floor's wall total; the type of these walls is not shown on the drawing", ""))
+                           "; ".join(x for x in ("part of the floor's wall total; the type of these walls is not shown on "
+                                                 "the drawing", _left_out_words(ut["open"], ut["door"], ut["nd"])) if x),
+                           ""))
     for (label_, track_, sheet_, level_, h_), pk in sorted(parapets.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4] or 0)):
         notes_ = "; ".join(f'"{x}"' for x in pk["notes"])
         lines.append(TLine(WALLS, f"Parapet, {_pw.feet_inches(h_)} high" if h_ else "Parapet, height not printed",
@@ -830,7 +872,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            _src(sheet_, pk["file"], pk["page"]),
                            f"{pk['n']} wall run(s)" + (f"; tagged {', '.join(pk['tags'])}" if pk["tags"] else ""), VERIFIED,
                            "; ".join(["part of the floor's wall total; length only: a parapet's area is never made from "
-                                      "the floor-to-floor height"] + pk["doubt"]), ""))
+                                      "the floor-to-floor height"] + pk["doubt"]
+                                     + [x for x in (_left_out_words(pk.get("open", 0.0), pk.get("door", 0.0),
+                                                                    pk.get("nd", 0)),) if x]), ""))
     for (label_, track_, sheet_, level_, wt_), dg in sorted(disagree.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         lines.append(TLine(WALLS, f"Drawings disagree: wall type {wt_}",
                            f"the drawings disagree on wall type {wt_}'s material: {dg['said']}. Not framing, not concrete, "
@@ -851,7 +895,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ns["lf"]), "LF",
                            "wall paint read against the legend's samples + verified viewport scale",
                            _src(sheet_, ns["file"], ns["page"]), f"{ns['n']} wall run(s); no tag, no rule gave them a type", VERIFIED,
-                           "; ".join(x for x in (said_, ("legend: " + "; ".join(f"{t} {ns['opts'][t]}".strip() for t in tags_)) if tags_ else "no legend entry has this thickness") if x),
+                           "; ".join(x for x in (said_, ("legend: " + "; ".join(f"{t} {ns['opts'][t]}".strip() for t in tags_)) if tags_ else "no legend entry has this thickness",
+                                                 _left_out_words(ns.get("open", 0.0), ns.get("door", 0.0), ns.get("nd", 0))) if x),
                            ""))
     for (label_, track_, sheet_, level_), tn in sorted(thin.items(), key=lambda kv: (kv[0][1], kv[0][2])):
         lines.append(TLine(WALLS, "Paint pieces too thin to be a wall", f"painted pieces under {MIN_WALL_IN:g} inches thick",

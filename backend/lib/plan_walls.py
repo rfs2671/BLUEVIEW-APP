@@ -395,14 +395,19 @@ def not_in_legend(text: str, known: Iterable[str]) -> bool:
         and text[-1].isascii() and text[:-1] in known
 
 
+def _ld_key(ld: Sequence[float]) -> Tuple[float, ...]:
+    """A leader's place, rounded: the tie-break between leaders of one length (never the drawing order)."""
+    return tuple(round(float(z), 2) for z in ld)
+
+
 def read_tags_on(page, layer_ok) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] - every diamond drawn on
     a WALL TAGS layer, the words inside it (joined: "W 1" is W1) and its
     leader: the longest axis-aligned line on that layer that starts at one of
     the diamond's corners and ends outside it. `end` is the leader's far end;
-    both None when the diamond has no leader. "others": the longest leader from
-    each OTHER corner, longest first (a tag pointing two ways, read when its
-    longest leader reaches no wall)."""
+    both None when the diamond has no leader. "others": its other leaders (the
+    longest from each corner in each direction), longest first, ties by place:
+    a tag with several leaders names every wall a leader reaches."""
     diag, axial = [], []
     for d in page.drawings:
         if not layer_ok(d.get("layer") or ""):
@@ -449,16 +454,22 @@ def read_tags_on(page, layer_ok) -> List[Dict[str, Any]]:
                         key=lambda w: w[1])
         text = re.sub(r"\s+", "", "".join(w[0] for w in inside)).upper()
         corners = [(cx, box[1]), (cx, box[3]), (box[0], cy), (box[2], cy)]
-        per_corner: Dict[int, Tuple[float, Tuple[float, float, float, float]]] = {}
+        # EVERY LEADER (2026-12-23): the longest line leaving each corner in each direction (a shorter one along it is
+        # covered by it). A tag with several leaders names every wall a leader reaches (floor_walls); the order is by
+        # length, then place, never by the order they are drawn in
+        per_dir: Dict[Tuple[int, int, int], Tuple[float, Tuple[float, float, float, float]]] = {}
         for x1, y1, x2, y2 in axial:
             for (px, py), (qx, qy) in (((x1, y1), (x2, y2)), ((x2, y2), (x1, y1))):
                 outside = not (box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1)
                 k = next((n for n, (vx, vy) in enumerate(corners) if abs(px - vx) < 1.0 and abs(py - vy) < 1.0), None)
                 if outside and k is not None:
                     ln = abs(qx - px) + abs(qy - py)
-                    if ln > per_corner.get(k, (0.0, None))[0]:
-                        per_corner[k] = (ln, (px, py, qx, qy))
-        ranked = [ld for _ln, ld in sorted(per_corner.values(), key=lambda v: -v[0])]
+                    key = (k, int(math.copysign(1, qx - px)) if abs(qx - px) >= 0.1 else 0,
+                           int(math.copysign(1, qy - py)) if abs(qy - py) >= 0.1 else 0)
+                    ld = (px, py, qx, qy)
+                    if key not in per_dir or (ln, _ld_key(ld)) > (per_dir[key][0], _ld_key(per_dir[key][1])):
+                        per_dir[key] = (ln, ld)
+        ranked = [ld for _ln, ld in sorted(per_dir.values(), key=lambda v: (-round(v[0], 3), _ld_key(v[1])))]
         leader = ranked[0] if ranked else None
         end = (leader[2], leader[3]) if leader else None
         tags.append({"text": text, "x": cx, "y": cy, "box": box, "leader": leader, "end": end, "others": ranked[1:]})
@@ -495,6 +506,38 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
     if len(hits) == 1:
         return hits[0], "diamond on it"
     return None, f"no leader, and the diamond touches {len(hits)} walls"
+
+
+def attach_all(tag: Dict[str, Any], pieces: Sequence[Piece], run_of: Sequence[int]
+               ) -> Tuple[List[Tuple[int, Optional[Tuple[float, float, float, float]]]], str]:
+    """A TAG WITH SEVERAL LEADERS NAMES EVERY WALL A LEADER ENDS IN OR CROSSES (ruled 2026-12-23): each leader is
+    attached on its own (attach); the tag names each distinct wall (run) reached - two leaders into one wall are one tag,
+    on that wall's piece first along it. A leader that reaches no wall, or several, says nothing while another leader
+    names one. -> ([(piece, the leader naming it)], how), walls in place order; ([], why not) when none names one (the
+    first leader's reason). Independent of the order the leaders, pieces or walls are drawn in."""
+    lds = ([tag["leader"]] if tag.get("leader") else []) + list(tag.get("others") or [])
+    if not lds:
+        i, how = attach(tag, pieces)
+        return ([(i, None)] if i is not None else []), how
+    by_run: Dict[int, Tuple[Tuple[float, ...], int, Tuple[float, float, float, float]]] = {}
+    first_why, hows = None, []
+    for ld in lds:
+        i, how = attach(dict(tag, leader=ld, end=(ld[2], ld[3])), pieces)
+        if first_why is None:
+            first_why = how
+        if i is None:
+            continue
+        hows.append(how)
+        p = pieces[i]
+        key = (round(p.a, 2), round(p.s, 2), round(p.b, 2)) + _ld_key(ld)
+        r = run_of[i]
+        if r not in by_run or key < by_run[r][0]:
+            by_run[r] = (key, i, ld)
+    if not by_run:
+        return [], first_why or "its leader reaches no wall"
+    named = sorted(((v[1], v[2]) for v in by_run.values()),
+                   key=lambda il: (pieces[il[0]].axis, round(pieces[il[0]].c, 2), round(pieces[il[0]].a, 2)))
+    return named, hows[0] if len(named) == 1 else f"its {len(lds)} leaders reach {len(named)} walls"
 
 
 #: A TAG TYPES ONLY THE WALL ITS LEADER ENDS IN OR CROSSES (ruled 2026-12-23, replacing that day's "a tag at a corner
@@ -1521,7 +1564,9 @@ def take_corners(ws: List[Dict[str, Any]], ppi: float, space, stubs: Sequence[Pi
                     face, end_, at = (he_ if vside < 0 else hs_), vside, ye
                 clipped = clip(other, end_, at, face)
                 if clipped and _span_len(clipped) < _span_len(other["_spans"]) - EPS_PT:
-                    other["corner_trim_lf"] = round((_span_len(other["_spans"]) - _span_len(clipped)) / ppi / 12, 2)
+                    # summed over its corners: a wall trimmed at both ends says both (it said only the last)
+                    other["_trim_pt"] = other.get("_trim_pt", 0.0) + _span_len(other["_spans"]) - _span_len(clipped)
+                    other["corner_trim_lf"] = round(other["_trim_pt"] / ppi / 12, 2)
                     respan(other, clipped)
                 if inside:
                     owner["corner_pieces"] = owner.get("corner_pieces", 0) + sum(len(o["_ps"]) for o in inside)
@@ -1622,21 +1667,26 @@ def prove_layers(unlisted: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, An
             want = legend_tags.get(t["text"])
             if want is None or not t.get("end"):
                 continue
-            qx, qy = t["end"]
-            v = sheet.at(qx, qy)
-            if v is None or not v.verified or not v.pt_per_in:
-                continue
-            for r in u.get("all_pieces") or u["pieces"]:
-                x0, y0, x1, y1 = r
-                if not (x0 - 1 <= qx <= x1 + 1 and y0 - 1 <= qy <= y1 + 1):
+            # every leader's end (a tag with several leaders, read_tags_on): the tag is one place, proved by any of them
+            for qx, qy in [tuple(t["end"])] + [(ld[2], ld[3]) for ld in (t.get("others") or [])]:
+                v = sheet.at(qx, qy)
+                if v is None or not v.verified or not v.pt_per_in:
                     continue
-                w, h = x1 - x0, y1 - y0
-                if max(w, h) < 2 * min(w, h):
-                    continue                              # no clear axis: no thickness to compare
-                th = min(w, h) / v.pt_per_in
-                if abs(th - float(want)) <= PROOF_AGREE_IN:
-                    places.append({"tag": t["text"], "at": [round(t["x"], 1), round(t["y"], 1)],
-                                   "thick_in": round(th, 2), "legend_in": float(want)})
+                hit = None
+                for r in u.get("all_pieces") or u["pieces"]:
+                    x0, y0, x1, y1 = r
+                    if not (x0 - 1 <= qx <= x1 + 1 and y0 - 1 <= qy <= y1 + 1):
+                        continue
+                    w, h = x1 - x0, y1 - y0
+                    if max(w, h) < 2 * min(w, h):
+                        continue                              # no clear axis: no thickness to compare
+                    th = min(w, h) / v.pt_per_in
+                    if abs(th - float(want)) <= PROOF_AGREE_IN:
+                        hit = {"tag": t["text"], "at": [round(t["x"], 1), round(t["y"], 1)],
+                               "thick_in": round(th, 2), "legend_in": float(want)}
+                        break
+                if hit:
+                    places.append(hit)
                     break
         if len(places) >= PROOF_MIN_PLACES:
             out.append({"layer": u["layer"], "places": places,
@@ -2031,13 +2081,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             if not (x0 <= t["x"] <= x1 and y0 <= t["y"] <= y1):
                 continue
             claimed.add(ti)
-            i, how = attach(t, pieces)
-            for other in (t.get("others") or []) if i is None else ():
-                # A TAG POINTING TWO WAYS: its longest leader reaches no wall; another of its leaders may
-                j, _how = attach(dict(t, leader=other, end=(other[2], other[3])), pieces)
-                if j is not None:
-                    i, how = j, _how
-                    break
+            named, how = attach_all(t, pieces, run_of)
+            i = named[0][0] if named else None
             if i is None:
                 out["unattached"].append({"text": t["text"], "x": round(t["x"], 1),
                                           "y": round(t["y"], 1), "why": how,
@@ -2047,12 +2092,15 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                                       ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])],
                                           "box": [round(z, 1) for z in t["box"]]})
             elif t.get("not_in_legend"):
-                unknown_on[i].append((t["text"], t["not_in_legend"]))
+                for i_, _ld in named:
+                    unknown_on[i_].append((t["text"], t["not_in_legend"]))
             else:
-                tags_on[i].append(t["text"])
-                j = corner_mate(t, i, pieces, ppi)
-                if j is not None:
-                    mates.append((j, t["text"]))
+                mine = {run_of[i_] for i_, _ld in named}
+                for i_, ld in named:
+                    tags_on[i_].append(t["text"])
+                    j = corner_mate(dict(t, leader=ld, end=(ld[2], ld[3])) if ld else t, i_, pieces, ppi)
+                    if j is not None and run_of[j] not in mine:      # a leg a leader reaches is typed, not suggested
+                        mates.append((j, t["text"]))
         # A TAG TYPES ONLY THE WALL ITS LEADER ENDS IN OR CROSSES (see CORNER_TAG_IN): the other leg of its corner is
         # only SUGGESTED that type, for the question of its thickness
         suggest_on: Dict[int, set] = defaultdict(set)

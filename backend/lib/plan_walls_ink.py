@@ -1012,12 +1012,13 @@ def _leader_tag_in(run: Dict[str, Any], tags: Sequence[Dict[str, Any]], legend: 
         return None
     polys = [_poly_of(run, p, with_layers=False) for p in run["pieces"]]
     for t in tags:
-        ld = t.get("leader")
-        if not ld or norm_tag_text(t.get("text")) not in known:
+        if norm_tag_text(t.get("text")) not in known:
             continue
-        end = Point(float(ld[2]), float(ld[3]))
-        if any(pg.covers(end) for pg in polys):
-            return norm_tag_text(t.get("text"))
+        # every leader of the tag (a tag with several leaders, walls_its_leaders_reach)
+        for ld in ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or []):
+            end = Point(float(ld[2]), float(ld[3]))
+            if any(pg.covers(end) for pg in polys):
+                return norm_tag_text(t.get("text"))
     return None
 
 
@@ -1472,6 +1473,30 @@ def leader_not_on_wall(leader: Sequence[float], poly: Any) -> Optional[str]:
     return None
 
 
+def walls_its_leaders_reach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[List[int], str]:
+    """A TAG WITH SEVERAL LEADERS NAMES EVERY WALL A LEADER ENDS IN OR CROSSES (ruled 2026-12-23): each leader is attached
+    on its own (_attach, and a leader that only runs along a wall's face or ends past it is not one to that wall,
+    leader_not_on_wall); the tag names each distinct wall reached, two leaders into one wall once. A leader that reaches
+    nothing or several walls says nothing while another names one. -> (the walls, in index order; how) or ([], the first
+    leader's reason). Independent of the order the leaders are drawn in."""
+    lds = ([tag["leader"]] if tag.get("leader") else []) + list(tag.get("others") or [])
+    if not lds:
+        i, how = _attach(tag, polys)
+        return ([i] if i is not None else []), how
+    named, first = set(), None
+    for ld in lds:
+        i, how = _attach(dict(tag, leader=ld, end=(ld[2], ld[3])), polys)
+        if i is not None:
+            bad = leader_not_on_wall(ld, polys[i])
+            if bad:
+                i, how = None, bad            # it may still be "tag beside the wall", never "tagged on the wall"
+        if first is None:
+            first = how
+        if i is not None:
+            named.add(i)
+    return sorted(named), (first if not named else "leader ends in it")
+
+
 def _attach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[Optional[int], str]:
     """(index of the wall the tag names, how) or (None, why not): a leader ends in the wall's body or crosses it; no
     leader, the diamond touches it. Any direction (a skewed wall too)."""
@@ -1601,36 +1626,34 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     tagged: Dict[int, List[str]] = defaultdict(list)
     tag_thick = set()              # walls whose tag names a legend thickness that the wall measures about
     for t in tags:
-        i, how = _attach(t, allpoly)
-        if i is not None and t.get("leader"):
-            bad = leader_not_on_wall(t["leader"], allpoly[i])
-            if bad:
-                i, how = None, bad            # the tag stays unattached: it may still be "tag beside the wall", never "tagged on the wall"
-        if i is None:
+        # A TAG WITH SEVERAL LEADERS NAMES EVERY WALL A LEADER REACHES (walls_its_leaders_reach, ruled 2026-12-23)
+        named, how = walls_its_leaders_reach(t, allpoly)
+        if not named:
             unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how,
                                "box": [round(v, 1) for v in (t.get("box") or ())]})
             continue
-        want = (legend.get("by_tag") or {}).get(t["text"])
-        got = rows[i]["thick_in"]
-        if rows[i]["kind"] == "furring":
-            continue
-        tol_ = CHASE_OUTER_IN if rows[i]["kind"] == "chase" else THICK_SNAP_IN + 0.25
-        if want and not any(abs(got - w_) <= tol_ for w_ in want):
-            # (a concrete wall's legend thickness may be with its furring)
-            fur = sum(rows[k]["thick_in"] for k, rr in enumerate(rows) if rr.get("furring_of") == i)
-            if not any(abs(got + fur - w_) <= tol_ for w_ in want):
-                unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
-                                   "why": f"the legend gives {t['text']} as {'/'.join(f'{w_:g}' for w_ in want)}\" and the wall "
-                                          f"it reaches measures {got:.1f}\""})
-                if rows[i]["kind"] == "concrete":
-                    # a leader that lands on a CONCRETE wall and names another thickness: said on the wall, and nothing is chosen from it
-                    kinds = sorted({p_["kind"] for p_ in pats if p_["tag"] == t["text"]}) or ["framed"]
-                    rows[i]["tag_conflict"] = {"tag": t["text"], "legend_in": sorted(want), "legend_kind": kinds[0], "measured_in": round(got, 1)}
-                    rows[i]["tag_note"] = conflict_words(rows[i]["tag_conflict"])
+        for i in named:
+            want = (legend.get("by_tag") or {}).get(t["text"])
+            got = rows[i]["thick_in"]
+            if rows[i]["kind"] == "furring":
                 continue
-        tagged[i].append(t["text"])
-        if want:
-            tag_thick.add(i)
+            tol_ = CHASE_OUTER_IN if rows[i]["kind"] == "chase" else THICK_SNAP_IN + 0.25
+            if want and not any(abs(got - w_) <= tol_ for w_ in want):
+                # (a concrete wall's legend thickness may be with its furring)
+                fur = sum(rows[k]["thick_in"] for k, rr in enumerate(rows) if rr.get("furring_of") == i)
+                if not any(abs(got + fur - w_) <= tol_ for w_ in want):
+                    unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
+                                       "why": f"the legend gives {t['text']} as {'/'.join(f'{w_:g}' for w_ in want)}\" and the wall "
+                                              f"it reaches measures {got:.1f}\""})
+                    if rows[i]["kind"] == "concrete":
+                        # a leader that lands on a CONCRETE wall and names another thickness: said on the wall, and nothing is chosen from it
+                        kinds = sorted({p_["kind"] for p_ in pats if p_["tag"] == t["text"]}) or ["framed"]
+                        rows[i]["tag_conflict"] = {"tag": t["text"], "legend_in": sorted(want), "legend_kind": kinds[0], "measured_in": round(got, 1)}
+                        rows[i]["tag_note"] = conflict_words(rows[i]["tag_conflict"])
+                    continue
+            tagged[i].append(t["text"])
+            if want:
+                tag_thick.add(i)
     # an end meets something
     allp = []
     meta = []

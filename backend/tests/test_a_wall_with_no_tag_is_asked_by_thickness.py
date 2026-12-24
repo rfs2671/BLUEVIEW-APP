@@ -153,6 +153,15 @@ class NoLegendTypeAtTheThickness(unittest.TestCase):
         u = next(u for u in thick_units(rs) if u["thickness_in"] == 10.0)
         self.assertEqual((list(u["options"]), lq()._thick_prefill(u)), (["5"], "5"))
         self.assertEqual(ws[2]["payload"]["thickness_options"], [])            # 13": nothing tagged there, not asked
+        q = lq().person_question(u, {}, 1, 1)
+        self.assertIn('THE LEGEND DRAWS NO WALL TYPE 10" THICK', q["help"])
+        self.assertIn("not the legend's", q["help"])
+        self.assertEqual(q["answer"], None)                                   # pre-filled, never chosen by the app
+
+    def test_a_legend_type_is_said_as_the_legends(self):
+        q = lq().person_question(next(u for u in thick_units(two_floors()) if u["thickness_in"] == 6.0), {}, 1, 1)
+        self.assertIn("The legend's type of that thickness is", q["help"])
+        self.assertNotIn("DRAWS NO WALL TYPE", q["help"])
 
     def test_a_suggestion_alone_is_offered(self):
         rs, ws = self.rows(tag_tall=False, suggest="7")
