@@ -125,8 +125,10 @@ class APickTypesThatWall(unittest.TestCase):
         got, res = figures(self.rows, {self.u["id"]: a})
         self.assertAlmostEqual(got["Wall type 2A"], 22.22, places=1)
         # the walls its leader reaches stand on the floor's "type asked" line until answered (ruled 2026-12-23: a guess
-        # never beats a tag - they are not walls "no tag reaches")
-        self.assertAlmostEqual(got["Walls, type asked"], before["Walls, type asked"] - 22.22, places=1)
+        # never beats a tag - they are not walls "no tag reaches"); once answered, the wall that was not picked waits for
+        # nobody (2026-12-24: a line that says "asked" matches a question that waits)
+        self.assertNotIn("Walls, type asked", got)
+        self.assertAlmostEqual(got["Walls, type not settled"], before["Walls, type asked"] - 22.22, places=1)
         line = next(l for l in res.lines if l.item == "Wall type 2A")
         self.assertIn("Ann", line.note)
         self.assertIn("not tagged", line.note)
@@ -134,7 +136,7 @@ class APickTypesThatWall(unittest.TestCase):
     def test_none_of_these_types_nothing(self):
         before, _ = figures(self.rows, {})
         got, _ = figures(self.rows, {self.u["id"]: answer(self.u, "no")})
-        self.assertEqual(got, before)
+        self.assertEqual({"Walls, type asked": got["Walls, type not settled"]}, before)      # the same feet, waiting for nobody
 
     def test_a_choice_not_offered_is_refused(self):
         with self.assertRaises(ValueError):
