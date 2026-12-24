@@ -380,7 +380,7 @@ def indexer_patches(paid: PaidCalls, r2: FakeR2, pages_in):
     async def nothing(*a, **k):
         return None
 
-    def no_text(path):
+    def no_text(path, *_a):
         raise ValueError("no text layer in the test file")
 
     import asyncio as _a
