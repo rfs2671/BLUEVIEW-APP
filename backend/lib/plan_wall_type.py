@@ -41,7 +41,7 @@ def _track(r: Dict[str, Any]) -> str:
 
 
 #: what a wall keeps of its type's legend entry
-LEGEND_KEYS = ("sheet", "page", "title", "thick_in", "thick_from", "full_height", "rating", "materials", "boards")
+LEGEND_KEYS = ("sheet", "page", "title", "thick_in", "thick_from", "full_height", "rating", "materials", "boards", "variant_why")
 
 
 def _entries(r: Dict[str, Any]):
@@ -168,6 +168,8 @@ class Read:
                     f"the legend gives wall type {wt}'s stud no width ("
                     + ("asked" if q_ == "open" else "a person said it is not the one its entry prints elsewhere: ask the architect"
                        if q_ == "answered" else "not asked" if q_ else "ask the architect") + ")")
+            if (legend or {}).get("variant_why"):
+                note = (note + "; " if note else "") + str(legend["variant_why"])
             if p.get("legend_mismatch") and not why:
                 lg = p.get("legend") or {}
                 key = lq.mismatch_key(p)

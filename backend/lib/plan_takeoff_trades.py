@@ -425,6 +425,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     held_agg: Dict[tuple, Dict[str, Any]] = {}       # feet held back: ONE line per floor, tag and reason
     unread: Dict[tuple, Dict[str, Any]] = {}         # wall ink seen and not measured (lib.plan_walls "not_measured")
     said_no: Dict[tuple, Dict[str, Any]] = {}        # walls whose tag a person said is not their type
+    no_def: Dict[tuple, Dict[str, Any]] = {}         # walls tagged with a tag no legend of the set defines
     asked_ut: Dict[tuple, Dict[str, Any]] = {}       # ... and walls a tag reaches that it does not settle
     parapets: Dict[tuple, Dict[str, Any]] = {}       # walls their own printed PARAPET note names: a line per height
     agg_notes: Dict[tuple, set] = defaultdict(set)
@@ -753,8 +754,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 reached = bool(p.get("tag_reach") or p.get("guess_refused"))
                 q_ = typed_by.asked.of_wall(track, _lq.wall_sig(r))
                 # WHERE ITS QUESTION STANDS is read off the questions on the screen (2026-12-24)
-                ut = (said_no if said.by_answer else asked_ut if reached else untagged).setdefault(
-                    (label, track, sheet, level) + ((q_,) if reached and not said.by_answer else ()), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
+                unk = [str(t) for t in p.get("unknown_tags") or []]
+                ut = (said_no if said.by_answer else asked_ut if reached else no_def if unk else untagged).setdefault(
+                    (label, track, sheet, level) + (() if said.by_answer else (q_,) if reached else (", ".join(unk),) if unk else ()), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
                                                    "page": first.get("page_number"), "scale": p.get("scale_text"),
                                                    "open": 0.0, "door": 0.0, "nd": 0, "whys": []})
                 w_ = said.by_answer or p.get("why")
@@ -912,6 +914,15 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); " + "; ".join(ut["whys"][:4]), VERIFIED,
                            "; ".join(x for x in ("part of the floor's wall total",
                                                  _left_out_words(ut["open"], ut["door"], ut["nd"])) if x), ""))
+    for (label_, track_, sheet_, level_, tg_), ut in sorted(no_def.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
+        lines.append(TLine(WALLS, f"Walls tagged {tg_}, not in the legend", f"walls tagged {tg_}: no legend of the set defines "
+                           "that tag, so what they are is not known",
+                           "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",
+                           "wall-layer faces (plan_walls) + wall-type tag leaders; scale " + str(ut["scale"])
+                           + " verified for the drawing",
+                           _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s) tagged {tg_}", VERIFIED,
+                           "; ".join(x for x in ("part of the floor's wall total; not any type's figure: ask the architect what "
+                                                 f"{tg_} is", _left_out_words(ut["open"], ut["door"], ut["nd"])) if x), ""))
     for (label_, track_, sheet_, level_), ut in sorted(untagged.items(), key=lambda kv: (kv[0][1], kv[0][2])):
         lines.append(TLine(WALLS, "Walls, type not shown", "walls no wall-type tag reaches: never typed by their look",
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",

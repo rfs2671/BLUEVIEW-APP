@@ -4430,7 +4430,23 @@ def concrete_points(page) -> List[Tuple[float, float]]:
         if o.get("points") and any(w.upper() in CONCRETE_WORDS for w in _WORDS.findall(own_layer_name(o.get("layer")))):
             xs, ys = [p[0] for p in o["points"]], [p[1] for p in o["points"]]
             out.append(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
+    # ONE SOLID SHAPE FILLS A WALL AS ITS HATCH DOES (2026-12-24): an upright rectangle painted solid on such a layer
+    for d in page.drawings:
+        if not d.get("filled") or not any(w.upper() in CONCRETE_WORDS for w in _WORDS.findall(own_layer_name(d.get("layer")))):
+            continue
+        ls = [it for it in d["items"] if it[0] == "l"]
+        if len(ls) != len(d["items"]) or not 3 <= len(ls) <= 6 or any(
+                min(abs(it[1][0] - it[2][0]), abs(it[1][1] - it[2][1])) > 0.5 for it in ls):
+            continue
+        xs, ys = [q[0] for it in ls for q in it[1:3]], [q[1] for it in ls for q in it[1:3]]
+        nx, ny = (max(1, int((max(z) - min(z)) / 6.0)) for z in (xs, ys))
+        out += [(min(xs) + (max(xs) - min(xs)) * (i + 0.5) / nx, min(ys) + (max(ys) - min(ys)) * (j + 0.5) / ny)
+                for i in range(nx) for j in range(ny)]
     return out
+
+
+#: ... and stands clear of both faces by this share of the wall's thickness: a neighbour's hatch along its edge is not its own
+FILL_INSIDE = 0.15
 
 
 def mark_fill(walls: Sequence[Dict[str, Any]], points: Sequence[Tuple[float, float]], foot_of) -> None:
@@ -4448,10 +4464,11 @@ def mark_fill(walls: Sequence[Dict[str, Any]], points: Sequence[Tuple[float, flo
             step = max(foot_of(w), (q[3 - k] - q[1 - k]))
             m = max(1, int(round((hi - lo) / step)))
             got = set()
+            m_ = max(0.5, FILL_INSIDE * (q[3 - k] - q[1 - k]))
             for i in range(int(q[0] // cell), int(q[2] // cell) + 1):
                 for j in range(int(q[1] // cell), int(q[3] // cell) + 1):
                     for x, y in grid.get((i, j), ()):
-                        if q[0] + 0.5 < x < q[2] - 0.5 and q[1] + 0.5 < y < q[3] - 0.5:
+                        if lo + 0.5 < (x, y)[k] < hi - 0.5 and q[1 - k] + m_ < (x, y)[1 - k] < q[3 - k] - m_:
                             got.add(min(m - 1, int(((x, y)[k] - lo) / (hi - lo) * m)))
             hit, n = hit + len(got), n + m
         if n and hit >= FILL_SHARE * n:

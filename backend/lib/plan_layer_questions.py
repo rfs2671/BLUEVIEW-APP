@@ -518,7 +518,7 @@ def crop_targets(u: Dict[str, Any]) -> List[Dict[str, Any]]:
         if pg.get("rect"):
             out.append({"file_id": pg.get("file_id"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
                         "rect": pg["rect"], "pieces": pg.get("pieces") or [], "label": str(pg.get("sheet") or "")})
-    for x in (u.get("places") or [])[:2]:
+    for x in (u.get("places") or [])[:None if u.get("kind") == THICK else 2]:
         if x.get("bbox") and x.get("file_id"):
             b = x["bbox"]
             out.append({"file_id": x.get("file_id"), "file_hash": x.get("file_hash"), "page_number": x.get("page"),
@@ -847,6 +847,7 @@ def thickness_units(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = Tru
                     "options": {str(o["tag"]): str(o.get("says") or "") for o in opts},
                     "materials": {str(o["tag"]): str(o.get("material") or "") for o in opts},
                     "pages": pages, "lf": lf, "paired_lf": lf, "n": len(rs), "covers": covers, "geometry_hash": geo,
+                    "places": [o["place"] for o in opts if o.get("place")],
                     "suggested": {k: round(v, 2) for k, v in sorted(sug.items())},
                     # the legend draws no type this thick: the types offered are the ones the set's own tags put on
                     # walls drawn this thick (lib.plan_wall_legend.apply), said so in the question
@@ -1014,10 +1015,18 @@ def _plural(n: int, word: str) -> str:
 def _thick_prefill(u: Dict[str, Any]) -> Optional[str]:
     """The type the question opens on: the one a corner tag suggests when all its suggestions agree and it is offered,
     else the legend's only type of that thickness, else none: never a type the legend draws otherwise, nor a concrete one
-    on walls the plan does not fill as concrete."""
+    on walls the plan does not fill as concrete - and only when EVERYTHING the question shows agrees with it (2026-12-24):
+    no other floor's drawing tags one of these walls otherwise."""
+    got = _prefill_of(u)
+    return None if any(e["tag"] != got for e in u.get("elsewhere") or []) else got
+
+
+def _prefill_of(u: Dict[str, Any]) -> Optional[str]:
     opts, sug = u["options"], u.get("suggested") or {}
     if len(sug) == 1 and next(iter(sug)) in opts:
         return next(iter(sug))
+    if sug:
+        return None
     if u.get("not_in_legend") or u.get("no_fill_drawn"):
         return None
     return next(iter(opts)) if len(opts) == 1 else None
@@ -1055,9 +1064,10 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
                         if u.get("not_in_legend") else
                         ("The legend's " + ("type of that thickness is " if len(opts) == 1 else "types of that thickness are ")))
                      + "; ".join(f"{k}: {v}" for k, v in opts.items())
+                     + ("; the picture shows those entries of the legend" if u.get("places") else "")
                      + ". There is a picture of every plan they are on: look at each. Your answer is for all of them. "
                        "If they are not all one type, press They are different types."),
-            "finishes": (f"Your pick moves {u['lf']:,.0f} ft on {plans} from \"type not shown\" to the type you pick. "
+            "finishes": (f"Your pick counts these {u['lf']:,.0f} ft on {plans} as the type you pick. "
                          "It is counted as your answer, never as a tag."),
             "plans": [{"sheet": pg.get("sheet"), "title": pg.get("title"), "lf": pg.get("paired_lf")} for pg in u["pages"]],
             "floors": sheets, "sheets": sheets, "thickness_in": u["thickness_in"], "lf": u["lf"],

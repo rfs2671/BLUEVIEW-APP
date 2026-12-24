@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -106,13 +106,16 @@ class Entry:
     per_structural: bool = False
     side: str = ""            # where the sheet draws this entry's section: right / above / below
     unread: List[float] = field(default_factory=list)      # heights of the section's figures that could not be read whole
+    variant_why: str = ""     # one tag of an entry that defines several, whose own thickness could not be read: why
+    bound_in: Optional[float] = None       # ... and the overall the entry prints for one of them: its walls are about that
 
     def brief(self) -> Dict[str, Any]:
         return {"tag": self.tag, "sheet": self.sheet, "page": self.page, "title": self.title, "rating": self.rating,
                 "limit": self.limit, "thick_in": self.thick_in, "thick_from": self.thick_from,
                 "no_width_stud": self.no_width_stud, "width_elsewhere": self.width_elsewhere,
                 "full_height": self.full_height, "bbox": [round(v, 1) for v in self.bbox],
-                "materials": materials_of(self), "boards": boards_of(self)}
+                "materials": materials_of(self), "boards": boards_of(self),
+                **({"variant_why": self.variant_why} if self.variant_why else {}), "layers": layers_of(self)}
 
 
 #: WHAT A TYPE IS BUILT OF (2026-12-24): a closed list of words in the entry's own title, text and section. "MASONRY
@@ -132,18 +135,92 @@ BOARD_LAYERS = re.compile(r"\b(?:\d+|ONE|TWO|THREE)\s+LAYERS?\s+(?:OF\s+)?[^,;:]
 
 #: the next entry's own heading, run into this one's text ("16 INTERIOR PARTITION")
 NEXT_ENTRY = re.compile(r"^\s*[A-Z]?\d{1,2}[A-Z]?\.?\s+(?:INTERIOR|EXTERIOR|SHAFT|CHASE|PARTITION|FURRED)\b", re.I)
-#: "TAG #14A) ... FOLLOWING BY:": what is said of one variant only
-VARIANT_PART = re.compile(r"\bTAG\s*#\s*([A-Z]*\d+[A-Z]?)\)?(.*?)(?=\bTAG\s*#|\bFOLLOW(?:ING|ED)\b|$)", re.I | re.S)
+#: "TAG #14A) ...": where what is said of one tag of the entry begins; "FOLLOWING BY:": where what comes after it does
+VARIANT_TAG = re.compile(r"\bTAG\s*#\s*([A-Z]*\d+[A-Z]?)\)?", re.I)
+FOLLOWED = re.compile(r"\bFOLLOW(?:ING|ED)\s+BY\s*[:;,]?", re.I)
+_ROOT = re.compile(r"^((?:[A-Z]{1,2}-?)?\d{1,2})[A-Z]?$")
 
 
-def _own_text(e: "Entry", lines: Sequence[str]) -> str:
-    """The entry's lines up to the next entry's heading, without what is said of another variant of its tag."""
+def _until_next(lines: Sequence[str]) -> str:
     mine = []
     for t in lines:
         if mine and NEXT_ENTRY.match(t):
             break
         mine.append(t)
-    return VARIANT_PART.sub(lambda m: " " + m.group(2) if m.group(1).upper() == e.tag.upper() else " ", " ".join(mine))
+    return " ".join(mine)
+
+
+def variant_text(joined: str, tag: str) -> Optional[str]:
+    """What an entry's text says of ONE of the tags it prints (2026-12-24): what is said of all of them and, stage by
+    stage ("... FOLLOWING BY: ..."), its own part ("TAG #x) ..."). A stage that says nothing of this tag and nothing of
+    all, but one other tag, is what this one is followed by (14A: a board and furring, followed by 14's wall). None when
+    it cannot be told what follows."""
+    out, begun = [], False
+    for n, stage in enumerate(FOLLOWED.split(joined)):
+        ms = list(VARIANT_TAG.finditer(stage))
+        shared = stage[:ms[0].start()] if ms else stage
+        parts = [(m.group(1).upper(), stage[m.end():ms[i + 1].start() if i + 1 < len(ms) else len(stage)]) for i, m in enumerate(ms)]
+        own = [t for g, t in parts if g == tag.upper()]
+        out.append(shared)
+        out += own
+        if not own and parts and begun:
+            if len(parts) > 1:
+                return None
+            out.append(parts[0][1])
+        begun = begun or bool(own)
+    return " ".join("; ".join(x.strip(" ;,") for x in out if x.strip(" ;,")).split())
+
+
+def _own_text(e: "Entry", lines: Sequence[str]) -> str:
+    """The entry's lines up to the next entry's heading, without what is said of another variant of its tag."""
+    joined = _until_next(lines)
+    return joined if not VARIANT_TAG.search(joined) else (variant_text(joined, e.tag) or "")
+
+
+def layers_of(e: "Entry") -> List[str]:
+    """The entry's own layers in its words, in order: each clause that names a material or a thickness; at most eight."""
+    said = [" ".join(c.split()).strip(" ,;.") for c in re.split(r"[;,]\s+|\.\s+(?=[A-Z0-9])", ABBREV_PERIOD.sub(r"\1", _own_text(e, e.text)))]
+    return [c for c in said if c and (INCH.search(c) or any(rx.search(c) for _k, rx in MATERIAL_WORDS))
+            and not re.match(r"^(?:USE|FOR|BASED|SEE|AS PER)\b", c, re.I)][:8]
+
+
+def variants(e: "Entry", others: Sequence[str] = ()) -> List["Entry"]:
+    """AN ENTRY DEFINES EVERY TAG IT PRINTS (2026-12-24): its own symbol, a second symbol beside its text and every
+    "TAG #x)" of its text, when it is the same number with another letter (`others`: the tags entries of their own on the
+    page define). Each is a type of its own: its own layers (variant_text) and its own thickness - the printed overall for
+    the one whose layers add up to it, the sum of its layers for another, none (and why) when that cannot be read."""
+    root = _ROOT.match(e.tag)
+    joined = _until_next(e.text)
+    kin = lambda t: root and t != e.tag and t not in others and _ROOT.match(t) and _ROOT.match(t).group(1) == root.group(1)  # noqa: E731
+    in_text = [t for t in dict.fromkeys(m.group(1).upper() for m in VARIANT_TAG.finditer(joined)) if t == e.tag or kin(t)]
+    symbols = [t.strip().upper() for t in e.text if TAG_RE.match(t.strip()) and kin(t.strip().upper())]
+    body = [t for t in e.text if t.strip().upper() not in symbols]
+    if not [t for t in in_text if t != e.tag]:
+        return [replace(e, text=body)] + [replace(e, tag=t, text=body) for t in dict.fromkeys(symbols)]
+    joined = _until_next(body)
+    out, sums = [], {}
+    for t in dict.fromkeys([e.tag] + in_text + symbols):
+        own = variant_text(joined, t)
+        s, why, _nw, _w = layer_sum([own]) if own else (None, "what it is made of cannot be told apart", "", "")
+        sums[t] = s
+        out.append((t, own, s, why))
+    drawn = e.thick_in
+    got = []
+    for t, own, s, why in out:
+        v = replace(e, tag=t, text=[own] if own else [], layer_sum_in=s, layer_why=why, no_width_stud="", width_elsewhere="")
+        if e.per_structural:
+            got.append(v)
+            continue
+        if drawn is not None and s is not None and abs(s - drawn) <= 0.1:
+            v.thick_in, v.thick_from = drawn, e.thick_from
+        elif s is not None and MIN_THICK_IN <= s <= MAX_THICK_IN:
+            v.thick_in, v.thick_from = s, "the layers its text lists"
+        else:
+            v.thick_in, v.thick_from, v.bound_in = None, "", drawn
+            v.variant_why = (f"the legend on {e.sheet} gives wall type {t} no exact thickness: {why or 'its layers cannot be added up'}"
+                             + (f" (the {_fi(drawn)} it prints is not said to be {t}'s)" if drawn is not None else ""))
+        got.append(v)
+    return got
 
 
 def _all_words(e: "Entry") -> str:
@@ -352,6 +429,8 @@ def readings_of(e: "Entry") -> List[float]:
     walls may be. None for a type whose thickness is the structural engineer's."""
     if e.per_structural:
         return []
+    if e.variant_why:
+        return [e.bound_in] if e.bound_in else []
     nv = note_vs_section(e)
     if nv["readings_in"]:
         return nv["readings_in"]
@@ -463,7 +542,7 @@ def entries(lines: Sequence[Tuple[str, Sequence[float]]], sheet: str = "", page:
         if any(k in used for k in key):
             continue
         used.update(key)
-        found.append(Entry(tag=t.upper(), sheet=sheet, page=page, title=title,
+        found.append(Entry(tag=t.upper(), sheet=sheet, page=page, title=clean_title(title),
                            bbox=(b[0], min(bb[1] for _t, bb in cand), max(bb[2] for _t, bb in cand), max(bb[3] for _t, bb in cand))))
     # each entry's text: its column, under the title, down to the next entry's title in the column
     for e in found:
@@ -485,12 +564,23 @@ def entries(lines: Sequence[Tuple[str, Sequence[float]]], sheet: str = "", page:
     for e in found:
         e.limit = heading_limit(lines, e)
         _settle(e)
+    own = {e.tag for e in found}
+    found = [v for e in found for v in variants(e, own)]
     # ONE PAGE, ONE TAG, TWO ENTRIES: the tag was read beside the wrong title (a reference set's plan sheets carry a key whose
     # symbols are graphics: one text tag is the nearest to three titles). Which is the tag's is not known: none is kept.
     seen: Dict[str, set] = defaultdict(set)
     for e in found:
         seen[e.tag].add((e.title, e.thick_in, e.rating))
     return [e for e in found if len(seen[e.tag]) == 1]
+
+
+def clean_title(t: str) -> str:
+    """A title without what is no part of it (2026-12-24): the end of a sentence before it ("RCNY S.1014.01.) INTERIOR
+    PARTITION": a bracket closed that it never opened) and the commas it ends in."""
+    i = t.find(")")
+    if i >= 0 and "(" not in t[:i] and WALL_TITLE.search(t[i + 1:]):
+        t = t[i + 1:]
+    return re.sub(r"\s*,(?:\s*,)+", ",", t).strip(" ,;")
 
 
 def _whole_fractions(lines):
@@ -723,7 +813,7 @@ def index(found: Sequence[Entry]) -> Dict[str, Any]:
         # ONE ENTRY, TWO SOURCES THAT DIFFER (2026-12-23): an open entry whose note and section list different layers is
         # for the architect - both quoted, never one picked
         for e in es:
-            if e.thick_in is not None or e.per_structural:
+            if e.thick_in is not None or e.per_structural or e.variant_why:
                 continue
             nv = note_vs_section(e)
             if not nv["differ"]:
@@ -897,6 +987,15 @@ def read_set(pages: Sequence[Dict[str, Any]], open_page) -> List[Tuple[Entry, Di
     return out
 
 
+def _apart(e: Dict[str, Any], twins: Sequence[Dict[str, Any]]) -> str:
+    """The first layer of the entry that one of its `twins` (entries that read the same) does not print at that place."""
+    mine = e.get("layers") or []
+    for i, c in enumerate(mine):
+        if any(i >= len(t.get("layers") or []) or t["layers"][i].upper() != c.upper() for t in twins):
+            return c + (")" if c.count("(") > c.count(")") else "")
+    return ""
+
+
 def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[str, Any]], *, track: str) -> List[Dict[str, Any]]:
     """The wall rows with what the set's legend says about each TAGGED wall read from layers (a painted wall read
     without layers keeps its own legend reading, lib.plan_walls_ink), plus one LEGEND_ISSUE row per thing to ask.
@@ -957,6 +1056,11 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
         if p.get("kind") != "wall" or r.get("status") != "untyped" or p.get("source") == "unlayered" \
                 or p.get("thick_in") is None:
             continue
+        if p.get("unknown_tags"):
+            # A TAG THE LEGEND LACKS REACHES IT (2026-12-24): it is tagged, so it is in no question about untagged walls
+            p["thickness_options"] = []
+            p["options_why"] = f"it is tagged {', '.join(map(str, p['unknown_tags']))}, which no legend of the set defines"
+            continue
         if p.get("struct_mark"):
             p["thickness_options"] = []
             p["options_why"] = f"a structural wall mark ({p['struct_mark']}) is on it: the structural rule settles it"
@@ -991,9 +1095,18 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
         drawn, grp = group_of[id(r)]
         fill = str(p.get("fill") or "")
         near = fitting(grp, str(r.get("sheet_title") or ""))
+        if fills and not fill and any(kind_of(e["title"] or "") != "concrete" for e in near):
+            # the set fills its poured walls and these are not filled: a concrete type is not offered beside one that fits
+            near = [e for e in near if kind_of(e["title"] or "") != "concrete"]
+        says = {e["tag"]: f"{e['title']}, {_fi(e['thick_in'])}" + (f", {e['rating']} hour" if e.get("rating") else "") for e in near}
+        apart = {e["tag"]: _apart(e, [o for o in near if o is not e and says[o["tag"]] == says[e["tag"]]]) for e in near}
         p["drawn_in"] = drawn
         p["thickness_options"] = [{"tag": e["tag"], "thick_in": float(e["thick_in"]), "material": kind_of(e["title"] or ""),
-                                   "says": f"{e['title']}, {_fi(e['thick_in'])}" + (f", {e['rating']} hour" if e.get("rating") else ""),
+                                   "says": says[e["tag"]] + (f": {apart[e['tag']]}" if apart[e["tag"]] else ""),
+                                   # two entries that read the same are told apart by the legend itself: pictured
+                                   **({"place": {**{k: e.get(k) for k in ("sheet", "page", "bbox")},
+                                                 **{k: (page_of.get((e["sheet"], e["page"])) or {}).get(k)
+                                                    for k in ("file_id", "file_hash", "page_id")}}} if apart[e["tag"]] else {}),
                                    "sheet": e.get("sheet"), "legend": brief(e),
                                    **({"fill_not_drawn": True} if fills and not fill and kind_of(e["title"] or "") == "concrete" else {})}
                                   for e in near]
