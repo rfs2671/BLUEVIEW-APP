@@ -61,7 +61,7 @@ class _Coll:
     def __init__(self):
         self.docs = []
 
-    def find(self, query):
+    def find(self, query, projection=None):
         return _Cursor([d for d in self.docs if _match(d, query)])
 
     async def find_one(self, query):
@@ -95,7 +95,16 @@ def _patched_server(*, db, agg=None):
     it; otherwise the real aggregator runs (against the fake db)."""
     import server
 
-    isp = AsyncMock()
+    async def write_page(**kw):
+        # the page writer leaves a row: the job reads it back to see the page was read
+        row = {"project_id": kw.get("project_id"), "file_id": kw.get("file_id"),
+               "page_number": kw.get("page_number"), "page_complete": True}
+        if isinstance(db, _DB):
+            db.document_page_index.docs.append(row)
+        else:
+            db.document_page_index.find = MagicMock(return_value=_Cursor([row]))
+
+    isp = AsyncMock(side_effect=write_page)
     saved = {
         "QWEN_API_KEY": server.QWEN_API_KEY,
         "_r2_client": server._r2_client,
@@ -137,7 +146,8 @@ async def _drive_index(server, project_id="proj1", file_id="f1"):
 def test_autotrigger_fires_aggregate_once_with_project_id():
     agg = AsyncMock()
     db = MagicMock()
-    db.document_page_index.find_one = AsyncMock(return_value=None)  # hash-cache miss
+    db.document_page_index.find_one = AsyncMock(return_value=None)
+    db.document_page_index.find = MagicMock(return_value=_Cursor([]))  # no page read yet
     with _patched_server(db=db, agg=agg) as (server, isp):
         asyncio.run(_drive_index(server))
     agg.assert_awaited_once()
@@ -150,6 +160,7 @@ def test_aggregate_failure_does_not_break_indexing():
     agg = AsyncMock(side_effect=RuntimeError("boom"))
     db = MagicMock()
     db.document_page_index.find_one = AsyncMock(return_value=None)
+    db.document_page_index.find = MagicMock(return_value=_Cursor([]))
     with _patched_server(db=db, agg=agg) as (server, isp):
         # Must NOT raise despite the aggregator blowing up.
         asyncio.run(_drive_index(server))

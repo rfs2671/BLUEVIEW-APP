@@ -86,6 +86,56 @@ def _reads_as_a_mechanical_plan(page: dict) -> bool:
     return bool(info["plan"] and info["discipline"] == "M")
 
 
+#: The sheets whose stored schedules the pass reads, by number: the equipment's
+#: (server._plan_glyph_pass) and the doors' and windows' (server._opening_schedules).
+EQUIPMENT_SCHEDULE_SHEET = r"^M-"
+OPENING_SCHEDULE_SHEET = r"^A"
+
+
+def _by_number(page: dict) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
+    """How pair_plan_sheets reads one sheet of an A-1xx.yy / M-1xx.yy set:
+    (role, discipline letter, sequence) in the plan series, (role, None, None)
+    for a plan numbered outside it, None for a sheet it does not take."""
+    num = (page.get("sheet_number") or "").strip().upper()
+    m = PLAN_SHEET.match(num)
+    if m and m.group(1) in ("A", "M"):
+        return (ROLE_ARCHITECTURAL if m.group(1) == "A" else ROLE_MECHANICAL), m.group(1), m.group(2)
+    if looks_like_a_mechanical_plan(page):
+        return ROLE_MECHANICAL, None, None
+    if PLAN_TITLE.search(page.get("sheet_title") or "") and \
+            (not num or re.match(r"^A[.\-]", num)):
+        # ARCHITECTURAL or unnumbered only: FA-007 is a fire-alarm plan,
+        # not an apartment plan missing its partner
+        return ROLE_ARCHITECTURAL, None, None
+    return None
+
+
+def carries_or_places_symbols(page: dict) -> bool:
+    """Whether a reading may take symbols, or their places, from this sheet: the
+    reading's own tests, whichever way the set is numbered. A plan whose
+    discipline cannot be read counts as one."""
+    from lib import plan_only as _only, plan_sheet_roles as _roles
+    num = str(page.get("sheet_number") or "").strip().upper()
+    return (_by_number(page) is not None
+            or _roles.pairing_discipline(_roles.classify_sheet(page)) is not None
+            or _roles.classify_sheet(page)["discipline"] in ("A", "M")
+            or any(re.match(rx, num) for rx in (EQUIPMENT_SCHEDULE_SHEET, OPENING_SCHEDULE_SHEET))
+            or any(_only.is_family_plan(page, name) for name in _only.PLAN_ONLY))
+
+
+def a_step_opens(page: dict) -> bool:
+    """Whether a step of the reading beside the pairing (pair_plan_sheets) may open
+    this sheet: the stacks, the plumbing, the structure, the door and window
+    schedules and the plan-only families, each by the test it chooses its own
+    sheets with."""
+    from lib import (plan_only as _only, plan_openings as _openings, plan_plumbing_fixtures as _plumbing,
+                     plan_stacks as _stacks, plan_structural as _structural)
+    return (_stacks.takes_sheet(page) or _structural.takes_sheet(page)
+            or _plumbing.sheet_kind(page) is not None or _plumbing.is_arch_plan(page)
+            or bool(_openings.SCHEDULE_PAGE_TITLE.search(str(page.get("sheet_title") or "")))
+            or any(_only.is_family_plan(page, name) for name in _only.PLAN_ONLY))
+
+
 def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     """{"pairs": [(arch, mech)], "refused": [(page, reason, role)],
     "unpaired_mech": [mech]}.
@@ -132,10 +182,13 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     role = {"A": ROLE_ARCHITECTURAL, "M": ROLE_MECHANICAL}
     for p in pages:
         num = (p.get("sheet_number") or "").strip().upper()
-        m = PLAN_SHEET.match(num)
-        if m and m.group(1) in ("A", "M"):
-            by_key.setdefault((m.group(1), m.group(2)), []).append(p)
-        elif looks_like_a_mechanical_plan(p):
+        read = _by_number(p)
+        if read is None:
+            continue
+        kind, letter, seq = read
+        if letter:
+            by_key.setdefault((letter, seq), []).append(p)
+        elif kind == ROLE_MECHANICAL:
             # A MECHANICAL PLAN THE PAIRING CANNOT READ IS REFUSED, BY NAME
             # (operator ruling 2026-10-10). Numbered outside the plan series
             # - M101, M1.01, unnumbered - it was skipped: no row and no
@@ -146,10 +199,7 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                                "looks like a mechanical plan, but its number is not in the "
                                "plan series M-1xx.yy: it cannot be paired or counted",
                             ROLE_MECHANICAL))
-        elif PLAN_TITLE.search(p.get("sheet_title") or "") and \
-                (not num or re.match(r"^A[.\-]", num)):
-            # ARCHITECTURAL or unnumbered only: FA-007 is a fire-alarm plan,
-            # not an apartment plan missing its partner
+        else:
             refused.append((p, f"{num or 'unnumbered sheet'} is a plan with no "
                                "mechanical partner by sheet number",
                             ROLE_ARCHITECTURAL))

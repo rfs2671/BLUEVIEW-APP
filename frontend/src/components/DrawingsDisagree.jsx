@@ -68,7 +68,8 @@ function Finding({ projectId, f }) {
   );
 }
 
-export default function DrawingsDisagree({ projectId, allowed }) {
+// `again`: loads once more when it changes, and keeps what it shows until the answer comes.
+export default function DrawingsDisagree({ projectId, allowed, again }) {
   const { colors } = useTheme();
   const [data, setData] = useState(null);
   const [unread, setUnread] = useState('');       // the server could not compare just now: said, never shown as nothing
@@ -81,7 +82,7 @@ export default function DrawingsDisagree({ projectId, allowed }) {
     });
     return () => { live = false; };
   }, [projectId, allowed]);
-  useEffect(() => load(), [load]);
+  useEffect(() => load(), [load, again]);
   const part = (data && data.slab_unread) || '';  // only the slab comparison could not be made
   const list = unread ? [] : orderedFindings(data);
   const alone = unread || (list.length ? '' : part);
