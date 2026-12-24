@@ -37,19 +37,27 @@ export const ThemeProvider = ({ children }) => {
   }
   const themeKey = keyRef.current;
 
+  // NO SCREEN IS DRAWN BEFORE THE THEME IS KNOWN. The app is keyed on themeKey, so finding "light" after the first
+  // screen was up threw that screen away and built it again: everyone on the light theme had every list read twice
+  // on each open. The read takes a few milliseconds; a store that does not answer is waited for one second.
+  const [ready, setReady] = useState(false);
+
   useEffect(() => {
-    AsyncStorage.getItem(THEME_KEY)
+    const theme = AsyncStorage.getItem(THEME_KEY)
       .then(val => {
         if (val !== null) setUserIsDark(val === 'dark');
       })
       .catch(() => {});
     // A site device is recognised from the stored principal as well, as early as it can be read, so a tablet that
     // restarts goes light before the session has been validated rather than after.
-    AsyncStorage.getItem('blueview_user')
+    const principal = AsyncStorage.getItem('blueview_user')
       .then(raw => {
         try { if (raw && JSON.parse(raw)?.site_mode) setForced(f => f || 'light'); } catch (_) {}
       })
       .catch(() => {});
+    const cap = setTimeout(() => setReady(true), 1000);
+    Promise.all([theme, principal]).then(() => { clearTimeout(cap); setReady(true); });
+    return () => clearTimeout(cap);
   }, []);
 
   const toggleTheme = async () => {
@@ -145,7 +153,7 @@ export const ThemeProvider = ({ children }) => {
 
   return (
     <ThemeContext.Provider value={{ isDark, themeKey, colors, toggleTheme, toggleThemeAnimated, forceTheme: setForced, themeForced: !!forced }}>
-      {children}
+      {ready ? children : null}
       {flood && <ThemeFlood flood={flood} expand={expand} fade={fade} />}
     </ThemeContext.Provider>
   );

@@ -33240,6 +33240,13 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
             "is_locked": (data.status == "submitted") and is_immediate_preshift(data.log_type),
             "updated_at": now,
         }
+        # AN ORIENTATION'S SIGNATURE IS NOT TAKEN OFF BY A SAVE WITHOUT ONE.
+        # A trade typed on another phone arrives here late, with no signature,
+        # and nobody clears this mark on purpose: no screen offers it.
+        if (data.log_type == "subcontractor_orientation" and data.cp_signature is None
+                and existing.get("cp_signature")):
+            for _field in ("cp_signature", "cp_name"):
+                _set_ops.pop(_field)
         await db.logbooks.update_one({"_id": existing["_id"]}, {"$set": _set_ops})
         # SAME READ-BACK, SAME MISS, SAME FIX as the insert below — see the
         # long note there. This branch is the one a CLIENT WITH NO LOG ID takes

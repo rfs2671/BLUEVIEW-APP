@@ -444,7 +444,7 @@ section('persistPhoto NO LONGER FAILS SILENTLY');
     const posted = [];
     const uploads = [];
     let pendingCleared = 0;
-    const draft = {
+    let draft = {
       data: { activities: [{ activity_id: 'act_1', photos: [
         { id: 'cap_1', uri: 'file:///docs/1.jpg' },
       ] }] },
@@ -473,7 +473,7 @@ section('persistPhoto NO LONGER FAILS SILENTLY');
           readDraft: async () => draft,
           setDraftBackendId: async () => {},
           clearPending: async () => { pendingCleared += 1; },
-          writeDraft: async () => true,
+          writeDraft: async (_k, patch) => { draft = { ...draft, ...patch }; return true; },
           uploadPendingActivityPhotos: async (projectId, activities) => {
             uploads.push(projectId);
             return {

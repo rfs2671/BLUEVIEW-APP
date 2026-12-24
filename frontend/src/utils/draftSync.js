@@ -265,6 +265,7 @@ async function pushOne(key) {
   // when the content push succeeds. Nothing else would ever retry it.
   let data = draft.data || {};
   let photosStillPending = false;
+  let onDisk = draft;
   if (Array.isArray(data.activities)) {
     // `draft.backend_id` is NULL on an offline create — the log has not
     // reached the server yet — and that is exactly the case the capture route
@@ -274,7 +275,8 @@ async function pushOne(key) {
     const shipped = await uploadPendingActivityPhotos(parsed.projectId, data.activities, draft.backend_id);
     if (shipped.uploaded > 0) {
       data = { ...data, activities: shipped.activities };
-      await writeDraft(key, { data });
+      // Refused on a locked draft: what is on disk is then still the old one.
+      if (await writeDraft(key, { data })) onDisk = { ...draft, data };
     }
     photosStillPending = shipped.remaining > 0;
   }
@@ -451,6 +453,20 @@ async function pushOne(key) {
   // safely offline. So the drain reports rather than acts, and the remedy is
   // the Finalize button LogbookLockBar already renders — which is reachable,
   // because the id exists by then.
+  // ── HE MAY HAVE SIGNED WHILE THIS WAS ON ITS WAY ─────────────────────────
+  // The draft was read before the request. Signed or changed since, it is not
+  // what was sent, and taking its key off the queue would leave that signature
+  // on this phone for good, on a card that says it will be sent.
+  const said = (d) => JSON.stringify([d?.data, d?.cp_signature, d?.cp_name, d?.status, !!d?.finalized]);
+  const sent = said(onDisk);
+  const finished = async () => {
+    if (photosStillPending) return true;
+    if (said(await readDraft(key)) !== sent) return false;
+    await clearPending(key);
+    return true;
+  };
+  const CHANGED = { key, ok: false, reason: 'changed-while-sending' };
+
   const FREEZE_NOT_OWED = 'no-freeze-owed';
   const FREEZE_DEFERRED = 'freeze-owed-to-another-actor';
   const FREEZE_UNCLAIMED = 'signed-and-nothing-will-freeze-it';
@@ -525,7 +541,7 @@ async function pushOne(key) {
       }
       const held = await handleSkippedFreeze(frozen, draft.backend_id, 'update');
       if (held) return held;
-      if (!photosStillPending) await clearPending(key);
+      if (!(await finished())) return CHANGED;
       await clearUnsyncedBanner(key, draft.backend_id);
       return { key, ok: true, mode: 'update', photosPending: photosStillPending };
     }
@@ -572,7 +588,7 @@ async function pushOne(key) {
     }
     const held = await handleSkippedFreeze(frozen, newId, 'create');
     if (held) return held;
-    if (!photosStillPending) await clearPending(key);
+    if (!(await finished())) return CHANGED;
     await clearUnsyncedBanner(key, newId);
     return { key, ok: true, mode: 'create', photosPending: photosStillPending };
   } catch (e) {
@@ -689,7 +705,11 @@ export async function syncPendingDrafts() {
         continue;
       }
       if (owner.hold) break;
-      const r = await pushOne(key);
+      let r = await pushOne(key);
+      // Changed under the request: send what it says now. Twice, then it waits.
+      for (let again = 0; r.reason === 'changed-while-sending' && again < 2; again += 1) {
+        r = await pushOne(key);
+      }
       if (r.ok) synced += 1;
       // `freeze-unclaimed` and `no-record-returned` join this list rather than
       // getting a counter of their own: both leave a recorded refusal and a

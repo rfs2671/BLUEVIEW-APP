@@ -278,6 +278,21 @@ class ALightCopyNeverErasesASignature(unittest.TestCase):
         self.assertEqual(stored[SIGNED]["data"]["worker_signature"], MARK)
         self.assertNotIn("worker_signature_deferred", stored[SIGNED]["data"])
 
+    def test_a_late_trade_does_not_take_off_the_competent_persons_mark(self):
+        """Typed on another phone with no signal, sent later with no signature."""
+        mark = {"affirmed": True, "signerName": "Casey Smith", "data": "ink"}
+
+        def signed(rows):
+            rows[SIGNED].update(cp_signature=dict(mark), cp_name="Casey Smith")
+        late = ("POST", "/api/logbooks", {
+            "project_id": str(PROJ), "log_type": "subcontractor_orientation", "date": TODAY,
+            "data": {**self.light_row(), "worker_trade": "Carpentry"}, "cp_signature": None, "status": "draft"})
+        (r,), stored = call(late, change=signed)
+        self.assertEqual(r.status_code, 200, r.text)
+        row = stored[SIGNED]
+        self.assertEqual((row["cp_signature"], row["cp_name"], row["data"]["worker_trade"]),
+                         (mark, "Casey Smith", "Carpentry"))
+
     def test_a_new_signature_still_replaces_the_old_one(self):
         new = MARK + "NEW"
         data = {**self.light_row(), "worker_signature": new}
