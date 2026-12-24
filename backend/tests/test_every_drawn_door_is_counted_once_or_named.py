@@ -144,7 +144,8 @@ def test_a_swing_no_leaf_explains_is_a_door_named(mode, kind, tmp_path):
     got = _read(s, tmp_path)
     assert got.confirmed + got.named == n + 2 and got.confirmed >= n, (got.order, got.left)
     if got.named:
-        (line,) = [x for x in got.left if "no tag and" in x]    # one line for the sheet, with where to look
+        words = "at no wall opening" if kind == "gate" else "no tag and"
+        (line,) = [x for x in got.left if words in x]           # one line for the sheet, with where to look
         assert "sheet A-101.00" in line and "of the sheet" in line, line
 
 
@@ -184,10 +185,9 @@ def test_a_door_drawn_in_dashes_is_named_or_counted_by_its_tag(mode, tag, tmp_pa
     n = _others(s)
     got = _read(s, tmp_path, *([schedule(D1)] if tag else []))
     if tag:
-        # with door tag layers a tag is counted only with a door drawn on the door layer: this one is not, and says so
-        assert got.confirmed + got.at_least == n + (mode != "ncs"), (got.order, got.left)
-        (line,) = [x for x in got.left if x.startswith("D1 (1)")]
-        assert ("not in a sure number" in line) == (mode == "ncs"), line
+        assert got.confirmed == n + 1, (got.order, got.left)
+        (line,) = [x for x in got.check if x.startswith("D1 (1)")]          # counted by its tag, and worth a look
+        assert "could not be read; it is counted by its tag" in line and not any(x.startswith("D1") for x in got.left)
     else:
         assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
 
@@ -376,10 +376,9 @@ def test_a_mark_with_an_unread_door_and_a_mark_with_none(mode, tmp_path):
     s.cell(800, 500).line_door(36, tag="D1")
     s.cell(1300, 500).oval(0, 0, "D1")
     got = _read(s, tmp_path, schedule(D1))
-    said = [x for x in got.left if x.startswith("D1 (")]
-    assert len(said) == 2, got.left
-    assert any(x.startswith("D1 (1): the door drawn at this mark could not be read; it is counted by its tag") for x in said)
-    assert any(x.startswith("D1 (1): no door is drawn at this mark. Check the plan at the mark") for x in said)
+    (read,), (none,) = ([x for x in lines if x.startswith("D1 (")] for lines in (got.check, got.left))
+    assert read.startswith("D1 (1): the door drawn at this mark could not be read; it is counted by its tag")
+    assert none.startswith("D1 (1): no door is drawn at this mark. Check the plan at the mark")
 
 
 def test_a_width_tag_off_its_drawn_leaf_names_both(tmp_path):
@@ -388,7 +387,7 @@ def test_a_width_tag_off_its_drawn_leaf_names_both(tmp_path):
     s.cell(1100, 500).door(36, tag='36"')
     got = _read(s, tmp_path)
     assert got.order == {'Door tags by width 36" doors': 2}
-    (said,) = [x for x in got.left if x.startswith('36" (')]
+    (said,) = [x for x in got.check if x.startswith('36" (')]
     assert '36" and the door is drawn 30" wide' in said and "counted once" in said
 
 

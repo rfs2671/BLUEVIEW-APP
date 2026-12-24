@@ -81,6 +81,9 @@ class Line(NamedTuple):
     #: is stated. Never in a total and never "checked".
     stated: str = ""
     stated_sf: Optional[float] = None
+    #: a refused line about things that ARE in a number (a door counted by its tag, to be looked at): said under
+    #: "Counted, but check", never among what the totals leave out
+    counted: bool = False
 
 
 class Takeoff(NamedTuple):
@@ -309,29 +312,46 @@ def _no_tag_why(rows: Sequence[Dict[str, Any]], tag: str = "", tagged: int = 0) 
     failed to be read. `tagged`: the doors that do have the mark `tag`. None when something else is open too."""
     loose: Dict[str, int] = {}
     alone: Dict[str, int] = {}
+    gone: Dict[str, int] = {}
+    layer = ""
     for r in rows:
         why = str((r.get("payload") or {}).get("reason") or (r.get("payload") or {}).get("how") or "")
         by = loose if _NO_TAG.match(why) else alone if why.startswith("no door or window symbol beside the tag") else None
+        if m := re.match(r"its door is drawn on a layer named (.+)$", why):
+            by, layer = gone, m.group(1)
         if by is None or r.get("record_type") not in (None, "glyph"):
             return None
         by[str(r.get("sheet_number"))] = by.get(str(r.get("sheet_number")), 0) + 1
 
     def on(by):
         return ", ".join(f"{k} on {s}" for s, k in sorted(by.items())) if len(by) > 1 else f"on {next(iter(by))}"
-    n, m, said = sum(loose.values()), sum(alone.values()), []
+    n, m, k, said = sum(loose.values()), sum(alone.values()), sum(gone.values()), []
     if n:
         said.append(f"{n} door{'s' if n > 1 else ''} drawn with no tag may be of this type ({on(loose)})")
     if m:
         said.append(f"{m} tag{'s' if m > 1 else ''} of this schedule {'stand' if m > 1 else 'stands'} at no door or "
                     f"window ({on(alone)})")
+    if k:
+        said.append(f"{k} door{'s' if k > 1 else ''} with this tag {'are' if k > 1 else 'is'} drawn on a layer named "
+                    f"{layer} ({on(gone)})")
     return (f"{tag}: at least {tagged}. " if tag and tagged else "") + ", and ".join(said) if said else None
 
 
-def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+def _no_tag_sizes(wide: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]]) -> List[Dict[str, Any]]:
+    """The drawn sizes of the doors no tag names, a sheet at a time, in the form lib.plan_plan_tags gives its own."""
+    out = []
+    for (t, sheet), here in wide.items():
+        got = [re.fullmatch(r'(a pair of )?(\d+)"', v) for v in here.values()]
+        out.append({"track": t, "sheet": sheet, "sizes": [[2 if m.group(1) else 1, float(m.group(2)), 1] for m in got if m]})
+    return out
+
+
+def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> List[Dict[str, Any]]:
     """THE DOORS NO TAG NAMES, one line a sheet: how many, where, and that no number holds them. (Each is stored as an
-    unread row of every door schedule, which is why no mark of those is counted.)"""
+    unread row of every door schedule, which is why no mark of those is counted.) Returns their drawn sizes."""
     seen: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
     wide: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
+    floors: Dict[Tuple[str, str], int] = {}
     for r in records:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         m = _NO_TAG.match(str(p.get("reason") or "")) if r.get("record_type") == "glyph" else None
@@ -339,6 +359,7 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
             at = p.get("symbol_at") or p.get("symbol_bbox") or [r.get("ordinal") or 0]
             sheet, at = (str(p.get("track") or S._FILED), str(r.get("sheet_number"))), tuple(round(float(v), 1) for v in at)
             seen.setdefault(sheet, {})[at] = m.group(1) or ""
+            floors[sheet] = len(S.typical_levels(r) or [])
             if m.group(2):
                 wide.setdefault(sheet, {})[at] = m.group(2)
     for (t, sheet), here in sorted(seen.items()):
@@ -353,10 +374,13 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
             sizes[v] = sizes.get(v, 0) + 1
         drawn = "; drawn about " + (next(iter(sizes)) if n == 1 else
                                     ", ".join(f"{v} ({k})" for v, k in sorted(sizes.items()))) + " wide" if sizes else ""
+        k = floors.get((t, sheet), 0)
+        each = f", on each of {k} floors ({k * n} in all)" if k > 1 else ""
         ctx.refused.append(Line(DOORS_WINDOWS, "Doors with no tag", "type not known", FLOOR, sheet, None, "ea",
                                 ob.labels.get(t) or S._FILED_LABEL, sheet, "", "", "",
-                                f"{head} not in this count: nothing at {'them' if n > 1 else 'it'} says the type"
+                                f"{head} not in this count{each}: nothing at {'them' if n > 1 else 'it'} says the type"
                                 f"{drawn}{said} (sheet {sheet})"))
+    return _no_tag_sizes(wide)
 
 
 def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str, tag: str = "", tagged: int = 0) -> str:
@@ -1021,17 +1045,62 @@ def _unread_page_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Glyph
 #: the lines lib.plan_plan_tags writes in its own words, by class: the item each is listed under
 _DOOR_WORDS = {"tag_no_door": "Door tags with no door drawn", "tag_unread_door": "Door tags whose door could not be read",
                "width_differs": "Door tags that differ from the drawing", "unread_door": "Doors that could not be read",
-               "sliding": "Sliding doors", "not_seen": "Openings with no door drawn"}
+               "sliding": "Sliding doors", "not_seen": "Openings with no door drawn",
+               "removal": "Doors on a layer to be removed", "legend": "Samples in a legend"}
+
+#: why a counted door line is a minimum: these words, then the reason (lib.plan_takeoff_plain._at_least_why)
+SHORT = "at least this many: "
 
 
-def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> None:
+    """A NUMBER IS SURE ONLY WHEN NO DOOR LEFT OUT MAY BELONG TO IT. A counted width is a minimum while a door drawn
+    about as wide is named and not counted on the same sheet ("sizes"); a number that may hold one door twice, or doors
+    to be removed, is a minimum of what is left without them ("less"). Lib.plan_plan_tags says which."""
+    from lib import plan_plan_tags as ppt
+    wide: Dict[Tuple[int, str], int] = {}                   # the doors left out that may be as wide, a line and a sheet
+    for h in items:
+        if h.get("counted"):
+            continue
+        sheet, label, floors = str(h.get("sheet") or ""), label_of(h), max(1, len(h.get("levels") or []))
+        for i, ln in enumerate(ctx.out):
+            if ln is None or ln.trade != DOORS_WINDOWS or ln.set_label != label or sheet not in str(ln.sheets).split(", "):
+                continue
+            size, take, why = _size_of(ln), 0, ""
+            if size and (k := ppt.as_wide(h.get("sizes") or [], *size)):
+                wide[(i, sheet)] = wide.get((i, sheet), 0) + k
+            for one in h.get("less") or []:
+                if (size == (one.get("leaves"), one.get("width")) if "width" in one
+                        else ln.tag == S._type_name(str(one["mark"])) and not size):
+                    take += int(one["count"]) * (floors if ln.scope == BUILDING else 1)
+                    why = f"{one['why']} on {sheet}"
+            if not why:
+                continue
+            left = (ln.qty or 0) - take
+            ctx.out[i] = None if left <= 0 else ln._replace(
+                qty=left, minimum=True, check=_join_check(ln.check, SHORT + why.replace(";", ",")))
+    for (i, sheet), k in wide.items():
+        if ctx.out[i] is not None:
+            why = f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and {'are' if k > 1 else 'is'} not counted"
+            ctx.out[i] = ctx.out[i]._replace(minimum=True, check=_join_check(ctx.out[i].check, SHORT + why))
+    ctx.out[:] = [ln for ln in ctx.out if ln is not None]
+
+
+def _size_of(ln: Line) -> Optional[Tuple[int, float]]:
+    """(leaves, one leaf's inches) of a line that counts doors by width, else None."""
+    if ln.item not in ("Door tags by width", "Doors with no tag, by width"):
+        return None
+    m = re.fullmatch(r'(pair of )?(\d+(?:\.\d+)?)" doors', ln.tag)
+    return (2 if m.group(1) else 1, float(m.group(2))) if m else None
+
+
+def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks,
+                    left_out: Sequence[Dict[str, Any]] = ()) -> None:
     """Door and window tags counted off the plans that no schedule mark answers (set health
     `tags_counted_from_plans`, lib.plan_plan_tags): tags holding a WIDTH, and marks on a set with no readable
     schedule of their kind. A line per tag per plan sheet. No building figure: a sheet may serve several floors.
     A count that is not settled is a refused line saying how many tags and why."""
-    for h in records:
-        if h.get("record_type") != "set_health" or h.get("kind") != "tags_counted_from_plans":
-            continue
+    mine = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans"]
+    for h in mine:
         tag, sheet, n = str(h.get("subject") or ""), str(h.get("sheet") or ""), int(h.get("count") or 0)
         label = ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL
         noun = "window" if h.get("kind_of") == "window" else "door"
@@ -1075,11 +1144,12 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
                                     "", str(h.get("detail"))))
         elif h.get("class") in ("untagged", "elevator", "may_hold") or h.get("class") in _DOOR_WORDS:
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
-                                    "", f"{h.get('detail')} (sheet {sheet})"))
+                                    "", f"{h.get('detail')} (sheet {sheet})", counted=bool(h.get("in_the_count"))))
         else:
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not counted as {noun}s: "
                                         f"{h.get('detail')}"))
+    _doubt_the_counts(ctx, [*mine, *left_out], lambda h: ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL)
 
 
 def book_rows(book: S.GlyphBook) -> List[Dict[str, Any]]:
@@ -1289,8 +1359,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _opening_health_lines(ctx, records, ob)
     _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
-    _no_tag_lines(ctx, records, ob)
-    _plan_tag_lines(ctx, records, ob)
+    _plan_tag_lines(ctx, records, ob, _no_tag_lines(ctx, records, ob))
     _unread_page_lines(ctx, records, ob)
     _size_notes(ctx, records)
     _ambiguous_lines(ctx, records, ob)
@@ -1421,6 +1490,10 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="7A1818")
                 for col in range(1, 5):
                     ws.cell(row=ws.max_row, column=col).fill = red_fill
+            for n in _pl.to_check(p, k, tname):
+                ws.append([f"{_pl.TO_CHECK_TITLE}: {n.what}"])
+                for col in range(1, 5):
+                    ws.cell(row=ws.max_row, column=col).fill = amber_fill
     ws.append([])
     ws.append([_pl.FOOTNOTE])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
@@ -1563,7 +1636,7 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
     ws = wb.create_sheet(details(REFUSED_SHEET))
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
-         ln.source, ln.reason) for ln in takeoff.refused] + extra_refused)
+         ln.source, ln.reason) for ln in takeoff.refused if not ln.counted] + extra_refused)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

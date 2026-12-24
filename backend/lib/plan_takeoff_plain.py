@@ -82,6 +82,9 @@ NOT_COUNTED_CELL = "not counted"
 ALL_TAGS = "(all)"
 AT_LEAST_WHY = "At least this many - some tags on the drawing could not be read"
 AT_LEAST_NAME = " (at least)"
+TO_CHECK_TITLE = "Counted, but check"
+_SHORT = re.compile(r"at least this many: (\d+ (?:more|of them) [^;]+)")
+_MORE = re.compile(r"(\d+) more doors? on (.+?) may be this wide and (?:is|are) not counted")
 
 
 class Item(NamedTuple):
@@ -150,6 +153,7 @@ class Plain(NamedTuple):
     areas: Tuple[AreaRow, ...] = ()
     area_left: Tuple[Tuple[str, str, int], ...] = ()    # (set, "unread" | "refused", rooms): printed but NOT usable
     type_gaps: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()   # (set, trade, marks): types with no row of their own
+    to_check: Tuple[NotChecked, ...] = ()   # what IS in the numbers and a person should look at
 
     def floors_used(self) -> List[str]:
         """Every level any row has a number for OR was refused for, from the takeoff itself."""
@@ -196,10 +200,14 @@ def _named_levels(reason: str) -> List[int]:
 #: a door named with its number, the reason, and the sheet it is on (lib.plan_plan_tags)
 _DOOR_LINE = re.compile(
     r"(?s)(?:\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|no door could be read at|the doors? drawn at|a door is drawn at"
-    r"|the tag says) .*"
+    r"|the tag says|(?:this mark|these marks) stands?) .*"
+    r"|\d+ doors? (?:is|are) drawn on a layer named .*"
+    r"|\d+ door swings? (?:is|are) drawn at no wall opening and .*|\d+ drawn openings? may be .*"
+    r"|\d+ drawings? in a legend .*"
     r"|(?:\d+ doors? (?:has|have)|\d+ drawings? on the door layer (?:has|have)) no tag and (?:is|are) not in this count.*"
     r"|(?:A door symbol at this place may|\d+ door symbols on this sheet may each) hold another door\. .*"
-    r"|(?:\S+: at least \d+\. )?\d+ (?:doors? drawn with no tag may be of this type|tags? of this schedule stands? at no door) .*"
+    r"|(?:\S+: at least \d+\. )?\d+ (?:doors? drawn with no tag may be of this type|tags? of this schedule stands? at no door"
+    r"|doors? with this tag (?:is|are) drawn on a layer named) .*"
     r"|doors with no tag were not counted here: most of .*"
     r"|An opening with no tag, no door leaf and no swing drawn .*)")
 
@@ -301,7 +309,6 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"drawn as outlines cannot be read", "the schedule's lettering is drawn as lines and cannot be read"),
         (r"are doors or windows", "the schedule does not say which of its numbers are doors and which are windows"),
         (r"which floor the sheet", "which floor this plan is for is not read, so its tags are not added up"),
-        (r"stand side by side", "tags of this size stand in pairs, so how many doors they are is not settled"),
         (r"not read as a tag|drawn in different shapes", "not every place this tag is printed could be read as a tag"),
         (r"no identifier column|cannot be counted", "the schedule has no item numbers, so items cannot be counted"),
         (r"no located symbols", "no symbol was found on the drawing"),
@@ -316,6 +323,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"shear wall .* is not verified", "its shear wall is not confirmed"),
         (r"not placed|no placement|placement", "the item could not be placed on the plan"),
     )
+    pairs = re.search(r'(\d+) tags read (\S+) and (\d+) of them stand side by side', reason or "")
+    if pairs:
+        return (f"{pairs[2]} ({pairs[1]}): {pairs[3]} of these tags stand side by side, and whether two such tags are one door "
+                "or two is not shown, so they are not in the count")
     for rx, txt in rules:
         if re.search(rx, r):
             return txt
@@ -350,6 +361,9 @@ def item_name(item: str, tag: str) -> str:
     m = re.fullmatch(r"Apartment (NET|GROSS)", item, re.I)
     if m:
         return f"Apartment {tag} {m.group(1).lower()} area"
+    m = re.fullmatch(r"(Door|Window) tags with no readable schedule", item)
+    if m:
+        return f"{m.group(1)} type {tag}"
     key = re.sub(r"\s+SCHEDULE\b", "", item, flags=re.I).strip().upper()
     if key in _NOUN or item.upper().endswith("SCHEDULE"):
         noun = _NOUN.get(key, key.lower())
@@ -432,7 +446,14 @@ def _at_least_why(lns) -> str:
     checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY
-    parts = []
+    parts = [m for c in checks for m in _SHORT.findall(c)]
+    more = list(dict.fromkeys(m.groups() for p in parts if (m := _MORE.fullmatch(p.strip()))))
+    if more:                                                # one reason for all the sheets, each with its number
+        n = sum(int(k) for k, _s in more)
+        parts = [p for p in parts if not _MORE.fullmatch(p.strip())]
+        parts.append(f"{n} more door{'s' if n > 1 else ''} may be this wide and {'are' if n > 1 else 'is'} not counted ("
+                     + (more[0][1] if len(more) == 1 else ", ".join(f"{k} on {s}" for k, s in more))
+                     + "). See the Not checked list")
     for c in checks:
         for marker, text in (("only says to see the plans", "the schedule only says to see the plans, so it gives no number to check this count against"),
                              ("prints no readable number", "the schedule prints no readable number for it, so this count cannot be checked"),
@@ -613,6 +634,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         said += list(dict.fromkeys(m for ln in lns for m in _UNIT_SAYS.findall(str(getattr(ln, "check", "") or ""))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
+        said = list(dict.fromkeys(m for ln in lns for m in re.findall(
+            r"size not shown(?: in a schedule; the plan prints widths: [^;]+)?", str(getattr(ln, "check", "") or ""))))
+        if said and str(item).endswith("with no readable schedule"):
+            cav = "; ".join(x for x in [cav] + said if x)
         # A TAG THE SCHEDULE DOES NOT LIST, counted from the plans (lib.plan_takeoff_export._unlisted_counted)
         unl = list(dict.fromkeys(m.lower() for ln in lns for m in re.findall(
             r"Not in the (?:door|window) schedule: ask the architect for the type\.", str(getattr(ln, "check", "") or ""))))
@@ -701,7 +726,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     refused = [(which_set(l.set_label), l.trade, l.reason, l.level, _mark_of(l), str(l.sheets or "")) for l in takeoff.refused
                if not (l.scope == "Building" and "a building total would be short" in str(l.reason)
                        and (which_set(l.set_label), l.trade, l.item, l.tag) in floor_refused)
-               and getattr(l, "stated", "") not in AREA_PRINTED_KINDS]
+               and getattr(l, "stated", "") not in AREA_PRINTED_KINDS and not getattr(l, "counted", False)]
+    look: Dict[Tuple[str, str, str], int] = OrderedDict()
+    for l in takeoff.refused:
+        if getattr(l, "counted", False):
+            key = (which_set(l.set_label), TRADE_NAME.get(l.trade, l.trade), short_reason(l.trade, l.reason, l.level))
+            look[key] = look.get(key, 0) + 1
     if tr is not None:
         refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused]
     marks: Dict[Tuple[str, str, str], List[str]] = defaultdict(list)
@@ -749,7 +779,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
-    return Plain(rows, notc, height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows))
+    return Plain(rows, notc, height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
+                 tuple(NotChecked(sk, t, w, n) for (sk, t, w), n in look.items()))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
@@ -761,6 +792,7 @@ h1 { font-size: 18pt; margin: 0 0 1mm 0; }
 .meta { font-size: 11pt; margin: 0 0 1.5mm 0; line-height: 1.45; }
 .intro { font-size: 10pt; margin: 0 0 2mm 0; color: #333; }
 h2 { font-size: 12.5pt; margin: 2.5mm 0 1mm 0; background: #e8eef5; padding: 1.2mm 2.5mm; break-after: avoid; }
+h4 { font-size: 10.5pt; margin: 1.5mm 0 0 0; break-after: avoid; }
 h3 { font-size: 11.5pt; margin: 2.2mm 0 0.3mm 0; break-after: avoid; }
 table { width: 100%; border-collapse: collapse; }
 td.i { white-space: nowrap; }
@@ -945,6 +977,8 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
     return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": sum(n.count for n in p.not_checked),
             # one entry per Not-checked entry, in the page's own plain words (the counts add up to `not_checked`)
             "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked],
+            # in the numbers, and worth a look: never among what was left out
+            "to_check": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.to_check],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
                          for t in tallies(p, heights)],
             "room_areas": areas}
@@ -983,6 +1017,11 @@ def not_in_totals(p: Plain, k: str, trade: str):
     if not ns:
         return None
     return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{left_out_words(n.trade, n.count, n.noun)} \u2013 {n.what.rstrip('.')}" for n in ns)
+
+
+def to_check(p: Plain, k: str, trade: str) -> List[NotChecked]:
+    """What one trade's numbers hold and a person should look at."""
+    return [n for n in p.to_check if n.set_key == k and n.trade == trade]
 
 
 def _fmt(q) -> str:
@@ -1066,6 +1105,10 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             nit = not_in_totals(p, k, tname)
             if nit:
                 out.append(f"<p class='gap'>{e(nit[1])}</p>")
+            look = to_check(p, k, tname)
+            if look:
+                out.append(f"<h4>{e(TO_CHECK_TITLE)}</h4><p class='small'>These are in the numbers above.</p><ul>"
+                           + "".join(f"<li>{e(n.what)}</li>" for n in look) + "</ul>")
     out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
     for k in [k for k in sets if any(a.set_key == k for a in p.areas)]:
         cols, arows, atot, notes = area_table(p, k)

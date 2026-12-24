@@ -30,6 +30,7 @@ class Truth:
         self.counted, self.tagged, self.no_door, self.unread = Counter(), Counter(), Counter(), Counter()
         self.apart = Counter()                              # of `tagged`, those with nothing drawn near them at all
         self.named = self.no_type = 0
+        self.left_out = []                                  # (leaves, one leaf's inches) of the named doors of one width
 
 
 def _width_tag(s, t, w):
@@ -37,8 +38,15 @@ def _width_tag(s, t, w):
     t.counted[f'Door tags by width {w}" doors' if s.mode == "ncs" else f'Doors with no tag, by width {w}" doors'] += 1
 
 
-def _open(t, n=1):
+def _open(t, n=1, size=None):
     t.named += n
+    t.left_out += [size] if size else []
+
+
+def _may_be_short(t, line):
+    """A door left out may be as wide as the line's: its number is then "at least"."""
+    m = re.search(r'by width (pair of )?(\d+)" doors', line)
+    return bool(m) and any(n == (2 if m.group(1) else 1) and -1.5 <= int(m.group(2)) - w <= 3 for n, w in t.left_out)
 
 
 def _single(s, t, r):
@@ -56,7 +64,7 @@ def _single(s, t, r):
         _width_tag(s, t, w)
     else:
         s.door(w, hand=hand)
-        _open(t)
+        _open(t, size=(1, w))
         t.no_type += 1
 
 
@@ -114,8 +122,9 @@ def _line_door(s, t, r):
         t.tagged[mark] += 1
         t.unread[mark] += 1
     else:
-        s.line_door(r.choice(WIDTHS))
-        _open(t)
+        w = r.choice(WIDTHS)
+        s.line_door(w)
+        _open(t, size=(1, w))
         t.no_type += 1
 
 
@@ -185,17 +194,19 @@ def test_the_page_and_the_export_say_what_is_drawn(mode, seed, tmp_path):
     else:
         assert not least, about
         want.update({f"{m} door": n for m, n in t.tagged.items()})
-    assert got.order == want, about
+    short = {k: n for k, n in want.items() if _may_be_short(t, k)}
+    assert got.at_least_widths == short, about
+    assert got.order == {k: n for k, n in want.items() if k not in short}, about
 
     # nothing silent, nothing twice: the doors said not to be counted are the doors left
     assert got.named == t.named, (t.named, about)
-    swing = [x for x in got.left if re.match(r"\d+ (?:doors?|drawings?) .*no tag and", x)]
+    swing = [x for x in got.left if re.match(r"\d+ (?:doors?|drawings?) .*(?:no tag and|at no wall opening)", x)]
     assert all("sheet A-101.00" in x and "of the sheet" in x for x in swing), about
 
     # the tags with no door, and those whose door is not read, each said for what it is
     def tags(words):
         n = Counter()                                       # a mark may have a line for each of two reasons
-        for x in got.left:
+        for x in got.left + got.check:
             if (m := re.match(r"(\S+) \((\d+)\): (.*)", x)) and re.match(words, m.group(3)):
                 n[m.group(1)] += int(m.group(2))
         return n
@@ -207,7 +218,7 @@ def test_the_page_and_the_export_say_what_is_drawn(mode, seed, tmp_path):
     for ln in got.takeoff.lines:
         if ln.scope == "Floor":
             export[ln.item] += ln.qty
-    assert sum(export.values()) == got.confirmed, about
+    assert sum(export.values()) == got.confirmed + sum(short.values()), about
 
     # at most three questions a set
     from lib import plan_width_questions as pwq

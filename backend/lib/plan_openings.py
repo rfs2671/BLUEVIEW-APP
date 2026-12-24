@@ -79,6 +79,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_emit as emit
+from lib import plan_layer_words as plw
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
@@ -108,10 +109,10 @@ COUNT_CONFIRMED_NOTE = "count confirmed; placement not proven"
 #: a schedule of doors or windows, by its printed name
 SCHEDULE_NAME = re.compile(r"\b(DOOR|WINDOW)S?\b.*\bSCHEDULE\b", re.I)
 #: the opening-tag layers: NCS A-DOOR-IDEN / A-WINDOW-IDEN, xref-prefixed
-IDEN_LAYER = re.compile(r"(?i)(?:^|\|)A-(DOOR|WINDOW|GLAZ)-IDEN$")
+IDEN_LAYER = re.compile(r"(?i)(?:^|\||\$\d+\$)A-(DOOR|WINDOW|GLAZ)-IDEN$")
 #: the opening-symbol layers: A-Door, A-Glaz (and A-GLAZ-SILL ...), never a
 #: text/annotation layer (plan_symbols.is_text_layer)
-SYMBOL_LAYER = re.compile(r"(?i)(?:^|\|)A-(DOOR|GLAZ)(?:-[A-Z0-9]+)*$")
+SYMBOL_LAYER = re.compile(r"(?i)(?:^|\||\$\d+\$)A-(DOOR|GLAZ)(?:-[A-Z0-9]+)*$")
 #: a layer whose name says its ink is to be removed: TO REMOVE, or the CAD
 #: status suffix -DEMO; never an EXISTING layer (ruling 38). ONE predicate,
 #: lib.plan_space_layers.is_removal_layer, shared with every other reading.
@@ -291,15 +292,60 @@ def _clusters(boxes: Sequence[Sequence[float]], pad: float) -> List[List[float]]
     return out
 
 
+def _without_leaders(draws: Sequence[Dict[str, Any]], box: Sequence[float]) -> List[List[float]]:
+    """The box of the OUTLINE of one cluster of tag ink. A leader drawn on the tags' layer touches the outline and runs
+    to the door: every line with a loose end is taken off, one after another, until only closed shapes are left. A
+    cluster with no loose end, or with nothing closed in it, is `box` as it was."""
+    edges: List[List[Any]] = []
+    for d in draws:
+        for it in d.get("items") or []:
+            if it[0] == "l":
+                edges.append([it[1], it[2], (it[1], it[2])])
+            elif it[0] == "c":
+                edges.append([it[1], it[4], tuple(it[1:5])])
+            elif it[0] == "re":
+                r = it[1]
+                edges.append([(r[0], r[1]), (r[0], r[1]), ((r[0], r[1]), (r[2], r[3]))])
+            else:
+                return [list(box)]
+    if len(edges) > 200:
+        return [list(box)]
+
+    def meet(p, q) -> bool:
+        return abs(p[0] - q[0]) <= OUTLINE_LINK_PT and abs(p[1] - q[1]) <= OUTLINE_LINK_PT
+    left = list(range(len(edges)))
+    while True:
+        loose = [k for k in left if not meet(edges[k][0], edges[k][1])
+                 and any(not any(meet(p, q) for m in left if m != k for q in edges[m][:2]) for p in edges[k][:2])]
+        if not loose:
+            break
+        left = [k for k in left if k not in loose]
+    if edges and not left and len(edges) <= 3:
+        return []                                   # a leader that stops short of its tag: a line, and no outline
+    if not left or len(left) == len(edges):
+        return [list(box)]
+    parts = _clusters([(min(p[0] for p in edges[k][2]), min(p[1] for p in edges[k][2]),
+                        max(p[0] for p in edges[k][2]), max(p[1] for p in edges[k][2])) for k in left], OUTLINE_LINK_PT)
+    whole = [b for b in parts if max(b[2] - b[0], b[3] - b[1]) >= 8.0]          # an arrow's head is no outline
+    return whole or ([] if len(edges) - len(left) <= 3 else [list(box)])
+
+
+def outline_boxes(draws: Sequence[Dict[str, Any]]) -> List[List[float]]:
+    """The boxes of the tag outlines drawn by `draws`, their leaders left out."""
+    out: List[List[float]] = []
+    for c in _clusters([d["rect"] for d in draws], OUTLINE_LINK_PT):
+        out += _without_leaders([d for d in draws if _touch(d["rect"], c, 0.0)], c)
+    return out
+
+
 def read_tags(page) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "legend"}] - every outline drawn on an
     opening-tag layer, and the words inside it (joined, left to right; ""
     when none). `legend` marks a legend key: the line continues, within
     LEGEND_REACH_PT to the right, with a word TAG ("W1  WINDOW TAG")."""
-    boxes = [d["rect"] for d in page.drawings if IDEN_LAYER.search(d.get("layer") or "")]
     words = getattr(page, "words", None) or []
     out = []
-    for c in _clusters(boxes, OUTLINE_LINK_PT):
+    for c in outline_boxes([d for d in page.drawings if IDEN_LAYER.search(d.get("layer") or "")]):
         inside = sorted((w for w in words
                          if c[0] - 0.5 <= w[1] <= c[2] + 0.5 and c[1] - 0.5 <= w[2] <= c[3] + 0.5),
                         key=lambda w: w[1])
@@ -314,7 +360,7 @@ def read_tags(page) -> List[Dict[str, Any]]:
 
 def _symbol_kind(layer: str) -> Optional[str]:
     m = SYMBOL_LAYER.search(layer or "")
-    if not m or psym.is_text_layer(layer):
+    if not m or psym.is_text_layer(plw.own_name(layer)):        # the linked file's name says nothing of the ink
         return None
     return "door" if m.group(1).upper() == "DOOR" else "window"
 
@@ -565,8 +611,10 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
 
     health: List[Dict[str, Any]] = []
     layerless = []
+    from lib.plan_legend_samples import without_samples
     for pg in plans:
         try:
+            pg = without_samples(pg)
             if not any(IDEN_LAYER.search(d.get("layer") or "") or _symbol_kind(d.get("layer") or "")
                        for d in pg.drawings):
                 layerless.append(pg)
@@ -887,8 +935,10 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     shape, so plan_emit.glyph_rows writes it. `units` is the floor's
     plan_takeoff.Units, or None - then placement is refused with
     `unplaced_reason` (the floor is counted at sheet scope)."""
+    from lib.plan_legend_samples import without_samples
     from lib.plan_sheet import _pts, symbol_objects
 
+    page = without_samples(page)                # the door a legend draws to explain itself is no door
     family_of = {t: n for n, f in fams.items() for t in f["tags"]}
     objs = []
     for o in symbol_objects(page):
@@ -951,9 +1001,11 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     kinds = {t: fams[n]["kind"] for t, n in family_of.items()}
     while give_missed_symbols(named, no_tag_names(), objs, kinds, _pts(LABEL_SEARCH_IN)):
         pass                            # a tag that moves to its own opening frees the one it had picked up
+    doors_ = [t for t, n in family_of.items() if fams[n]["kind"] == "door"]
+    _doors_far_off(page, named, doors_)
     # EACH DOOR IS ONE LINE: a door lib.plan_plan_tags counts, by its tag or by the width printed at it, is not also a
     # symbol no tag names, and a symbol drawn round several doors with no tag is a line for each
-    untagged = _symbols_left(page, no_tag_names(), tags, [t for t, n in family_of.items() if fams[n]["kind"] == "door"])
+    untagged = _symbols_left(page, no_tag_names(), tags, doors_)
     recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
     for t in sorted(named, key=lambda t: (t["y"], t["x"])):
         fam = family_of[t["text"]]
@@ -965,7 +1017,8 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
             # (plan_takeoff's rule): unread, and its floor's figures refuse.
             recs[fam].append(dict(base, tag=None, unit=None, glyph_status=ptal.UNREAD,
                                   placement=None, how=f"no door or window symbol ({t['symbol_pts']} pts)",
-                                  reason="no door or window symbol beside the tag",
+                                  reason=(f"its door is drawn on a layer named {t['removal']}" if t.get("removal")
+                                          else "no door or window symbol beside the tag"),
                                   at_arch=None))
             continue
         if t["owner"] is not t:
@@ -1023,22 +1076,52 @@ def _not_widths(page, orphans: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
     return [t for t in orphans if not any(abs(u["x"] - t["x"]) <= 2 and abs(u["y"] - t["y"]) <= 2 for u in widths)]
 
 
+def _doors_of(page, marks: Sequence[str]) -> Dict[str, Any]:
+    """The doors drawn on a page with tag layers, each with its tags (lib.plan_plan_tags.read_doors)."""
+    from lib import plan_plan_tags as ppt
+
+    here = [dict(t, shape=None) for t in ppt.page_tags(page)[0]
+            if t["layer_kind"] == "door" or t["text"] in marks]
+    return ppt.read_doors(page, here, marks)
+
+
+def _doors_far_off(page, named: Sequence[Dict[str, Any]], marks: Sequence[str]) -> None:
+    """A tag with no symbol beside it may stand off at the end of its leader: the door the leader runs to is its
+    symbol. A tag whose door is drawn on a layer to be removed says so ("removal")."""
+    bare = [t for t in named if t.get("symbol_at") is None and t["text"] in marks]
+    if not bare or not _has_word_boxes(page):
+        return
+    for o in _doors_of(page, marks)["found"] or []:
+        for u in o["tags"][:1]:
+            t = next((t for t in bare if t["text"] == u["text"] and abs(t["x"] - u["x"]) <= 3
+                      and abs(t["y"] - u["y"]) <= 3), None)
+            if t is None:
+                continue
+            if o.get("removal"):
+                t["removal"] = o["removal"]
+            else:
+                b = o["box"]
+                t.update(symbol_bbox=tuple(b), symbol_at=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), owner=t)
+
+
 def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]],
                   marks: Sequence[str]) -> List[Dict[str, Any]]:
     """The symbols no tag names, less the doors that have a line elsewhere: a door a tag takes (a width, or a mark no
     schedule lists), and a door counted by the width printed at it. A symbol with several doors left is one line for
     each of them; one no door is read in stays as it is."""
+    from lib import plan_door_leaves as dl
     from lib import plan_plan_tags as ppt
 
     doors = [u for u in symbols if u["kind"] == "door"]
     if not doors or not _has_word_boxes(page):
         return list(symbols)
-    here = [dict(t, shape=None) for t in ppt.page_tags(page)[0]
-            if t["layer_kind"] == "door" or t["text"] in marks]
-    read = ppt.read_doors(page, here, marks)
+    read = _doors_of(page, marks)
     found = read["found"]
     if found is None:
         return list(symbols)
+    # a piece of a frame stands at an end of a doorway, whether or not its door is read
+    ways = [(w, ppt.WALL_IN * read["ppi"]) for o in found for w in o.get("doorways") or []]
+    ways += [((f["a"], f["b"]), 3.0) for f in getattr(dl._walls_of(page, read["ppi"]), "frames", ())]
     out, used = [], set()
     for u in symbols:
         inside = [i for i, o in enumerate(found) if _touch(o["box"], u["box"], 1.0) and i not in used] \
@@ -1047,6 +1130,8 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
             # a door-sized symbol with no door in it is another door's own ink: its threshold, its track
             size = max(u["box"][2] - u["box"][0], u["box"][3] - u["box"][1])
             if u["kind"] != "door" or size < ppt.LEFT_OVER_IN * read["ppi"] \
+                    and not any(dl._seg_dist(((u["box"][0] + u["box"][2]) / 2, (u["box"][1] + u["box"][3]) / 2), *w) <= r
+                                for w, r in ways) \
                     and not any(_touch(o["box"], u["box"], 1.0) for o in found):
                 out.append(u)
             continue
@@ -1055,7 +1140,8 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
                  and not found[i].get("elevator")]
         drawn = {i: {"drawn": f"; drawn about {'a pair of ' if found[i]['n'] == 2 else ''}"
                               f"{round(found[i]['drawn_in'])}\" wide"} for i in open_
-                 if found[i].get("unprinted") and found[i].get("drawn_in")}
+                 if found[i].get("drawn_in") and not found[i].get("kind") and not found[i].get("sliding")
+                 and (found[i].get("arcs") or not found[i].get("unread"))}
         if len(open_) == 1 and len(inside) == 1:
             out.append(dict(u, **drawn.get(open_[0], {})))
         else:

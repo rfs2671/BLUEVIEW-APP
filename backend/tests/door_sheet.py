@@ -15,12 +15,13 @@ LAYERS = {"": {}, "doors": {"door": "DOORS"},
 class Sheet:
     """Drawn in inches from a cell's origin, along its wall (x) and off it (y), turned with the cell."""
 
-    def __init__(self, mode="", width=2400, height=1700):
+    def __init__(self, mode="", width=2400, height=1700, layers=None):
         self.doc, self.mode = fitz.open(), mode
         self.page = self.doc.new_page(width=width, height=height)
-        self.layers = {k: self.doc.add_ocg(v) for k, v in LAYERS[mode].items()}
+        self.layers = {k: self.doc.add_ocg(v) for k, v in (layers or LAYERS[mode]).items()}
         self.page.insert_text((width - 300, height - 30), 'SCALE: 1/4" = 1\'-0"', fontsize=9)
         self.origin, self.turn, self.pen = (0.0, 0.0), 0, 0.6
+        self.thick = 5.0                                        # of the walls, inches
 
     def cell(self, x, y, turn=0):
         self.origin, self.turn = (x, y), turn
@@ -51,7 +52,16 @@ class Sheet:
                 c[1] + r * math.sin(math.radians(a0 + (a1 - a0) * k / 18))) for k in range(19)]
         self.poly(pts, layer, 0.35, closed=False)
 
-    def wall(self, x0, x1, y0=-5.0, y1=0.0):
+    def curve(self, c, r, a0, a1, layer="door"):
+        """A quarter circle drawn as one curve."""
+        u, v = ((math.cos(math.radians(a)), math.sin(math.radians(a))) for a in (a0, a1))
+        p, q, k = (c[0] + r * u[0], c[1] + r * u[1]), (c[0] + r * v[0], c[1] + r * v[1]), 0.5523 * r
+        self.page.draw_bezier(self.at(*p), self.at(p[0] + k * v[0], p[1] + k * v[1]),
+                              self.at(q[0] + k * u[0], q[1] + k * u[1]), self.at(*q), color=(0, 0, 0), width=0.35,
+                              oc=self.layers.get(layer, 0))
+
+    def wall(self, x0, x1, y0=None, y1=0.0):
+        y0 = -self.thick if y0 is None else y0
         self.poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], "wall", 1.4)
 
     def walls(self, gap, run=30.0):
@@ -191,6 +201,11 @@ class Read:
         return [n.what for n in self.page.not_checked]
 
     @property
+    def check(self):
+        """The sentences of "Counted, but check"."""
+        return [n.what for n in self.page.to_check]
+
+    @property
     def confirmed(self):
         return int(sum(self.order.values()))
 
@@ -200,11 +215,17 @@ class Read:
         return sum(int(m.group(1)) for s in dict.fromkeys(self.left) if (m := re.match(r"\S+: at least (\d+)\. ", s)))
 
     @property
+    def at_least_widths(self):
+        """{what: number} of the lines that say "at least": more doors as wide may be left out."""
+        return {r.what.replace(" (at least)", ""): r.qty for r in self.page.rows if r.minimum}
+
+    @property
     def named(self):
         """How many drawn doors the "Not checked" list says are not in the count."""
         n = 0
         for s in self.left:
             m = re.match(r"(\d+) (?:doors?|drawings? on the door layer) (?:has|have) no tag and", s) \
+                or re.match(r"(\d+) (?:door swings? (?:is|are) drawn at no wall|drawn openings? may be)", s) \
                 or re.search(r"were not counted here: .*\((\d+) drawn", s)
             n += int(m.group(1)) if m else 0
         return n
