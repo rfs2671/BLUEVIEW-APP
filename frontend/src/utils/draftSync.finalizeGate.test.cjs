@@ -188,6 +188,7 @@ function loadDraftSync(env) {
         readDraft: env.readDraft,
         setDraftBackendId: env.setDraftBackendId,
         clearPending: env.clearPending,
+        markPending: async () => {},
         writeDraft: async () => {
           throw new Error('writeDraft reached: this file does not exercise the photo branch');
         },
@@ -250,6 +251,7 @@ function makeEnv({
       }),
       setDraftBackendId: async (k, id) => { calls.boundIds.push(id); },
       clearPending: async (k) => { calls.cleared.push(k); },
+      markPending: async () => {},
       logbooksAPI: {
         update: async (id, body) => { calls.updated.push(id); return { id }; },
         create: async (body) => { calls.created.push(body); return createResult; },

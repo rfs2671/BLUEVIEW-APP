@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 import { logbooksAPI } from './api';
 import {
-  getPendingKeys, readDraft, setDraftBackendId, clearPending, writeDraft,
+  getPendingKeys, readDraft, setDraftBackendId, markPending, clearPending, writeDraft,
   uploadPendingActivityPhotos,
 } from './logbookDrafts';
 import { isAffirmedSignature } from './signatureAffirmed';
@@ -12,6 +12,8 @@ import { isAffirmedSignature } from './signatureAffirmed';
 // visit log nobody finalizes is finalized by nothing.
 import { isVisitLog } from './logbookTiming';
 import { openReplay } from './accountQueues';
+import { isNotNow, isRefusal } from './offlineState';
+import { inTurn } from './inTurn';
 
 /**
  * RECONNECT DRAIN for logbook drafts — the missing half of "draft + sync".
@@ -143,19 +145,6 @@ export function finalizeErrorCode(e) {
 }
 
 /**
- * Did the SERVER judge this request, or did it never arrive?
- *
- * A 4xx is a refusal: the server looked at the log and said no, and it will keep
- * saying no until the log changes. Anything else — no response at all, a 5xx —
- * is not a judgement and must never be reported to the CP as one. Mirrors the
- * three-way split daily_jobsite.jsx makes on the foreground finalize path.
- */
-function isServerRefusal(e) {
-  const status = e?.response?.status;
-  return typeof status === 'number' && status >= 400 && status < 500;
-}
-
-/**
  * WHY THIS EXISTS — the drain has no screen.
  *
  * syncPendingDrafts runs from a NetInfo transition and at startup (see
@@ -182,10 +171,12 @@ function isServerRefusal(e) {
 export async function recordFinalizeError(logId, code, key, source = 'drain') {
   if (!logId) return;
   try {
-    const raw = await AsyncStorage.getItem(FINALIZE_ERROR_KEY);
-    const map = raw ? JSON.parse(raw) : {};
-    map[String(logId)] = { code: code || null, key, at: Date.now(), source };
-    await AsyncStorage.setItem(FINALIZE_ERROR_KEY, JSON.stringify(map));
+    await inTurn(FINALIZE_ERROR_KEY, async () => {
+      const raw = await AsyncStorage.getItem(FINALIZE_ERROR_KEY);
+      const map = raw ? JSON.parse(raw) : {};
+      map[String(logId)] = { code: code || null, key, at: Date.now(), source };
+      await AsyncStorage.setItem(FINALIZE_ERROR_KEY, JSON.stringify(map));
+    });
   } catch (_e) { /* non-fatal — the draft is still pending either way */ }
 }
 
@@ -205,12 +196,14 @@ export async function readFinalizeError(logId) {
 export async function clearFinalizeError(logId) {
   if (!logId) return;
   try {
-    const raw = await AsyncStorage.getItem(FINALIZE_ERROR_KEY);
-    if (!raw) return;
-    const map = JSON.parse(raw);
-    if (!(String(logId) in map)) return;
-    delete map[String(logId)];
-    await AsyncStorage.setItem(FINALIZE_ERROR_KEY, JSON.stringify(map));
+    await inTurn(FINALIZE_ERROR_KEY, async () => {
+      const raw = await AsyncStorage.getItem(FINALIZE_ERROR_KEY);
+      if (!raw) return;
+      const map = JSON.parse(raw);
+      if (!(String(logId) in map)) return;
+      delete map[String(logId)];
+      await AsyncStorage.setItem(FINALIZE_ERROR_KEY, JSON.stringify(map));
+    });
   } catch (_e) { /* non-fatal */ }
 }
 
@@ -226,6 +219,26 @@ export async function clearFinalizeError(logId) {
 async function clearUnsyncedBanner(key, logId) {
   await clearFinalizeError(key);
   if (logId) await clearFinalizeError(logId);
+}
+
+/** Whether two readings of a draft say the same: nobody wrote to it between them. */
+export function sameDraft(a, b) {
+  const said = (d) => JSON.stringify([d?.data, d?.cp_signature, d?.cp_name, d?.status, !!d?.finalized]);
+  return said(a) === said(b);
+}
+
+/**
+ * `sent` has landed: off the queue, unless the draft says something else by
+ * now. He may have signed while it was on its way, and taking the key off then
+ * would leave that signature on this phone for good, on a card that says it
+ * will be sent. OFF FIRST, THEN LOOK: a change made after the look puts the
+ * key back itself.
+ */
+export async function takeOffQueue(key, sent) {
+  await clearPending(key);
+  if (sameDraft(await readDraft(key), sent)) return true;
+  await markPending(key);
+  return false;
 }
 
 async function pushOne(key) {
@@ -453,18 +466,8 @@ async function pushOne(key) {
   // safely offline. So the drain reports rather than acts, and the remedy is
   // the Finalize button LogbookLockBar already renders — which is reachable,
   // because the id exists by then.
-  // ── HE MAY HAVE SIGNED WHILE THIS WAS ON ITS WAY ─────────────────────────
-  // The draft was read before the request. Signed or changed since, it is not
-  // what was sent, and taking its key off the queue would leave that signature
-  // on this phone for good, on a card that says it will be sent.
-  const said = (d) => JSON.stringify([d?.data, d?.cp_signature, d?.cp_name, d?.status, !!d?.finalized]);
-  const sent = said(onDisk);
-  const finished = async () => {
-    if (photosStillPending) return true;
-    if (said(await readDraft(key)) !== sent) return false;
-    await clearPending(key);
-    return true;
-  };
+  // Signed or changed while it was on its way: see takeOffQueue.
+  const finished = async () => photosStillPending || takeOffQueue(key, onDisk);
   const CHANGED = { key, ok: false, reason: 'changed-while-sending' };
 
   const FREEZE_NOT_OWED = 'no-freeze-owed';
@@ -490,6 +493,7 @@ async function pushOne(key) {
       await clearFinalizeError(id);
       return { ok: true, skipped: false, code: null };
     } catch (e) {
+      if (isNotNow(e)) return { ok: false, notNow: e, skipped: false, code: null };
       const code = finalizeErrorCode(e);
       await recordFinalizeError(id, code, key);
       return { ok: false, skipped: false, code };
@@ -532,10 +536,12 @@ async function pushOne(key) {
     };
   };
 
+  const notNow = (why) => ({ key, ok: false, reason: 'not-now', why });
   try {
     if (draft.backend_id) {
       await logbooksAPI.update(draft.backend_id, body);
       const frozen = await applyRemoteFreeze(draft.backend_id);
+      if (frozen.notNow) return notNow(frozen.notNow);
       if (!frozen.ok) {
         return { key, ok: false, reason: 'finalize-refused', code: frozen.code, logId: draft.backend_id };
       }
@@ -583,6 +589,7 @@ async function pushOne(key) {
     }
     await setDraftBackendId(key, newId);
     const frozen = await applyRemoteFreeze(newId);
+    if (frozen.notNow) return notNow(frozen.notNow);
     if (!frozen.ok) {
       return { key, ok: false, reason: 'finalize-refused', code: frozen.code, logId: newId };
     }
@@ -606,7 +613,8 @@ async function pushOne(key) {
     // KEY when it does not — a rejected create has no logbook id to hang a
     // banner on, and the editor knows its own draft key. Same storage, same
     // record shape, same banner; only the lookup handle differs.
-    if (isServerRefusal(e)) {
+    if (isNotNow(e)) return notNow(e);
+    if (isRefusal(e)) {
       // THE RECORD IT WAS SIGNED ON IS GONE. Sent to that id it is refused for
       // ever. Without the id it is made again, as for every other signed
       // orientation that waited on a phone.
@@ -684,6 +692,24 @@ async function pushOne(key) {
  */
 let _syncing = false;
 
+/**
+ * SEND WHAT IS WAITING AGAIN IN A MINUTE. The server allows 100 requests a
+ * minute, a signature takes two, and a drain runs only when the app starts or
+ * the signal comes back: the men after the fiftieth would have waited for that.
+ */
+const AGAIN_MS = 65000;
+let _again = false;
+/** `why`: what it was answered. With no session (401) it waits for a sign-in. */
+export function sendLater(why) {
+  if (_again || why?.response?.status === 401) return;
+  _again = true;
+  const timer = setTimeout(() => {
+    _again = false;
+    return syncPendingDrafts().catch(() => {});
+  }, AGAIN_MS);
+  timer?.unref?.(); // node only: a test must be able to end
+}
+
 /** Drain every pending logbook draft. Safe to call repeatedly. */
 export async function syncPendingDrafts() {
   // FIRST STATEMENT, BEFORE ANY AWAIT. A guard after the getPendingKeys await
@@ -717,6 +743,11 @@ export async function syncPendingDrafts() {
       // Changed under the request: send what it says now. Twice, then it waits.
       for (let again = 0; r.reason === 'changed-while-sending' && again < 2; again += 1) {
         r = await pushOne(key);
+      }
+      // Too many at once, or no session: the next key would hear the same.
+      if (r.reason === 'not-now') {
+        sendLater(r.why);
+        break;
       }
       if (r.ok) synced += 1;
       // `freeze-unclaimed` and `no-record-returned` join this list rather than

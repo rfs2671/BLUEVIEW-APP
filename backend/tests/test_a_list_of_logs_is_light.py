@@ -43,6 +43,10 @@ SIGNED, UNSIGNED, DAILY, PRESHIFT = (ObjectId() for _ in range(4))
 MARK = "data:image/png;base64," + "M" * 42_000
 THUMB, FULL = "T" * 32_000, "F" * 200_000
 TODAY = server.eastern_today()
+NOW = datetime.now(timezone.utc).isoformat()
+#: What the signature pad gives: the drawing as strokes, and no `data`.
+INK = {"affirmed": True, "affirmedAt": NOW, "timestamp": NOW, "affirmedLang": "en",
+       "signerName": "Casey Smith", "paths": [[{"x": i, "y": 7} for i in range(180)]]}
 
 
 def _pick(doc, projection):
@@ -206,6 +210,19 @@ class TheListIsWholeRecordsWithoutPictures(unittest.TestCase):
         for blob in (MARK, THUMB, FULL):
             self.assertNotIn(blob, self.r.text)
 
+    def test_nor_the_competent_persons_drawing(self):
+        """Never drawn in a list, and ~9 KB for each signed man."""
+        def signed(rows):
+            rows[SIGNED].update(cp_signature=dict(INK), status="submitted")
+            rows[UNSIGNED].update(cp_signature={"affirmed": True})
+        for path in (LIST + "?view=text&log_type=subcontractor_orientation", f"/api/logbooks/{SIGNED}?view=text"):
+            body = get(path, change=signed).json()
+            rows = {i["id"]: i["cp_signature"] for i in body.get("items", [body])}
+            self.assertEqual(rows[str(SIGNED)], {**{k: v for k, v in INK.items() if k != "paths"}, "paths_deferred": True})
+            if len(rows) > 1:
+                self.assertEqual(rows[str(UNSIGNED)], {"affirmed": True})
+        self.assertEqual(get(f"/api/logbooks/{SIGNED}", change=signed).json()["cp_signature"], INK)
+
     def test_a_man_who_signed_is_told_apart_from_one_who_did_not(self):
         signed = self.items[str(SIGNED)]["data"]
         self.assertTrue(signed["worker_signature_deferred"])
@@ -278,20 +295,40 @@ class ALightCopyNeverErasesASignature(unittest.TestCase):
         self.assertEqual(stored[SIGNED]["data"]["worker_signature"], MARK)
         self.assertNotIn("worker_signature_deferred", stored[SIGNED]["data"])
 
-    def test_a_late_trade_does_not_take_off_the_competent_persons_mark(self):
+    def late(self, **data):
         """Typed on another phone with no signal, sent later with no signature."""
-        mark = {"affirmed": True, "signerName": "Casey Smith", "data": "ink"}
-
-        def signed(rows):
-            rows[SIGNED].update(cp_signature=dict(mark), cp_name="Casey Smith")
-        late = ("POST", "/api/logbooks", {
+        return ("POST", "/api/logbooks", {
             "project_id": str(PROJ), "log_type": "subcontractor_orientation", "date": TODAY,
-            "data": {**self.light_row(), "worker_trade": "Carpentry"}, "cp_signature": None, "status": "draft"})
-        (r,), stored = call(late, change=signed)
+            "data": {**self.light_row(), **data}, "cp_signature": None, "status": "draft"})
+
+    @staticmethod
+    def signed(rows):
+        rows[SIGNED].update(cp_signature=dict(INK), cp_name="Casey Smith")
+        rows[SIGNED]["data"]["worker_trade"] = "Paint"
+
+    def test_a_late_trade_keeps_the_competent_persons_mark_but_not_his_word(self):
+        """The mark was made over another trade: it stays on the record, and
+        nobody files the new one under it. The same rule as a PUT."""
+        submit = ("PUT", f"/api/logbooks/{SIGNED}", {"status": "submitted"})
+        (r, filed), stored = call(self.late(worker_trade="Carpentry"), submit, change=self.signed)
         self.assertEqual(r.status_code, 200, r.text)
         row = stored[SIGNED]
-        self.assertEqual((row["cp_signature"], row["cp_name"], row["data"]["worker_trade"]),
-                         (mark, "Casey Smith", "Carpentry"))
+        self.assertEqual((row["cp_name"], row["data"]["worker_trade"]), ("Casey Smith", "Carpentry"))
+        self.assertEqual(row["cp_signature"]["paths"], INK["paths"])
+        self.assertIs(row["cp_signature"]["affirmed"], False)
+        self.assertEqual(row["cp_signature"]["affirmation_cleared_reason"], "data_changed_after_signature")
+        self.assertEqual((filed.status_code, filed.json()["detail"]["code"]), (400, "SUBMIT_MISSING_CP_SIGNATURE"))
+        self.assertEqual(row["status"], "draft")
+
+        put = ("PUT", f"/api/logbooks/{SIGNED}", {"status": "draft", "data": {**self.light_row(), "worker_trade": "Carpentry"}})
+        _, by_put = call(put, change=self.signed)
+        strip = lambda sig: {k: v for k, v in sig.items() if k != "affirmation_cleared_at"}
+        self.assertEqual(strip(by_put[SIGNED]["cp_signature"]), strip(row["cp_signature"]))
+
+    def test_a_late_save_that_changes_nothing_leaves_the_mark_as_it_is(self):
+        (r,), stored = call(self.late(worker_trade="Paint"), change=self.signed)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(stored[SIGNED]["cp_signature"], INK)
 
     def test_a_new_signature_still_replaces_the_old_one(self):
         new = MARK + "NEW"
@@ -349,6 +386,50 @@ class ALightCopyNeverErasesASignature(unittest.TestCase):
             def elsewhere(rows):
                 rows[SIGNED].update(is_deleted=True, **{field: str(CO_B)})
             self.refused(self.signed_later(light), change=elsewhere)
+
+    def test_the_same_save_sent_twice_is_answered_twice(self):
+        """The first answer was lost on the way. The second try hears what the
+        first would have heard, and the record is not touched."""
+        data = {**self.light_row(), "worker_trade": "Carpentry"}
+        body = {"data": data, "cp_signature": INK, "cp_name": "Casey Smith", "status": "submitted"}
+        post = ("POST", "/api/logbooks", {
+            "project_id": str(PROJ), "log_type": "subcontractor_orientation", "date": TODAY, **body})
+        put = ("PUT", f"/api/logbooks/{SIGNED}", body)
+        for first in (post, put):
+            _, once = call(first)
+            replies, stored = call(first, post, put)
+            self.assertEqual([r.status_code for r in replies], [200] * 3, replies[-1].text)
+            self.assertEqual({r.json()["id"] for r in replies}, {str(SIGNED)})
+            self.assertEqual(len(stored), 4)
+            strip = lambda d: {k: v for k, v in d.items() if not k.endswith("_at") and k not in ("cp_signature", "signed_by", "finalized_by")}
+            self.assertEqual(strip(stored[SIGNED]), strip(once[SIGNED]))
+            self.assertEqual({r.json()["cp_signature"]["affirmed_received_at"] for r in replies},
+                             {stored[SIGNED]["cp_signature"]["affirmed_received_at"]})
+
+    def test_anything_else_sent_to_a_filed_record_is_still_refused(self):
+        data = {**self.light_row(), "worker_trade": "Carpentry"}
+        body = {"data": data, "cp_signature": INK, "cp_name": "Casey Smith", "status": "submitted"}
+        first = ("PUT", f"/api/logbooks/{SIGNED}", body)
+        for other in ({"data": {**data, "worker_trade": "Steel"}}, {"cp_name": "Pat Jones"}, {"status": "draft"},
+                      {"cp_signature": {**INK, "affirmedAt": "2026-01-01T00:00:00Z"}},
+                      {"cp_signature": {**INK, "affirmed": False}}, {"cp_signature": None}):
+            again = {**body, **other}
+            replies, stored = call(first, ("PUT", f"/api/logbooks/{SIGNED}", again), ("POST", "/api/logbooks", {
+                "project_id": str(PROJ), "log_type": "subcontractor_orientation", "date": TODAY, **again}))
+            self.assertNotIn(200, [r.status_code for r in replies[1:]], other)
+            self.assertEqual(stored[SIGNED]["data"]["worker_trade"], "Carpentry")
+
+    def test_a_competent_persons_drawing_left_out_is_never_lost(self):
+        """A light copy of his mark sent back: the drawing is put back, and on
+        a record that does not hold it the save is refused."""
+        r = get(LIST + "?log_type=subcontractor_orientation&view=text", change=self.signed)
+        light = next(i for i in r.json()["items"] if i["id"] == str(SIGNED))["cp_signature"]
+        self.assertNotIn("paths", light)
+        for where, status in ((SIGNED, 200), (UNSIGNED, 409)):
+            (r,), stored = call(("PUT", f"/api/logbooks/{where}", {"cp_signature": light, "status": "draft"}), change=self.signed)
+            self.assertEqual(r.status_code, status, r.text)
+            self.assertEqual((stored[SIGNED]["cp_signature"]["paths"], stored[UNSIGNED]["cp_signature"]), (INK["paths"], None))
+            self.assertNotIn("paths_deferred", stored[SIGNED]["cp_signature"])
 
     def test_a_filed_record_still_says_it_is_filed(self):
         """The app acts on these two answers; the light copy must not hide them."""

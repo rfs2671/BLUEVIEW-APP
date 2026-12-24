@@ -46,6 +46,9 @@ VALUES = ("data:image/png;base64," + BIG, BIG, "/9j/" + BIG, "x", "", " ", "   \
           " " * 40 + BIG, "\u00a0" + BIG, "é" + BIG, "a" + "é" * 5000, "=" + BIG, [], ["a"], {}, {"data": BIG},
           {"data": " "}, {"data": None}, {"affirmed": True}, light)
 ABSENT = VALUES[-1]
+STROKES = [[{"x": i, "y": i} for i in range(180)]] * 3
+MARKS = (None, {}, "ink", 5, [], [{"paths": STROKES}], {"affirmed": True}, ABSENT) + tuple(
+    {"affirmed": True, "paths": p} for p in (STROKES, [], None, "text", {}, {"a": 1}, 0, [None], [[]]))
 
 
 def record(rnd):
@@ -71,7 +74,11 @@ def record(rnd):
                 if isinstance(a, dict) and rnd.random() < .8:
                     a["photos"] = rows("thumb_base64", "base64")
         data["activities"] = acts
-    return {"_id": ObjectId(), "date": rnd.choice(("2026-01-01", "2026-01-02")), "data": data}
+    row = {"_id": ObjectId(), "date": rnd.choice(("2026-01-01", "2026-01-02")), "data": data}
+    mark = rnd.choice(MARKS)
+    if mark is not ABSENT:
+        row["cp_signature"] = copy.deepcopy(mark)
+    return row
 
 
 class _TheSameAnswer:
@@ -91,7 +98,8 @@ class _TheSameAnswer:
         doc = {"_id": ObjectId(), "date": "2026-01-01", "data": {
             "worker_signature": pic, "workers": [{"worker_signature": pic}],
             "attendees": [{"worker_signature": pic, "signature": pic}],
-            "activities": [{"photos": [{"thumb_base64": BIG, "base64": BIG}]}]}}
+            "activities": [{"photos": [{"thumb_base64": BIG, "base64": BIG}]}]},
+            "cp_signature": {"affirmed": True, "paths": STROKES}}
         self.assertLess(len(str(self.shorten([doc])[0])), 600)
 
 

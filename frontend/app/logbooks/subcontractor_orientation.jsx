@@ -36,10 +36,10 @@ import { useAuth } from '../../src/context/AuthContext';
 import { readsLogbooksOnly } from '../../src/utils/pmLogbooks';
 import { collapseChains } from '../../src/utils/amendmentChain';
 import { logbooksAPI } from '../../src/utils/api';
-import { finalizeErrorCode, recordFinalizeError, readFinalizeError, clearFinalizeError } from '../../src/utils/draftSync';
-import { draftKey, readDraft, writeDraft, setDraftBackendId, markPending, clearPending, getPendingKeys, discardFinalizedDraft } from '../../src/utils/logbookDrafts';
+import { finalizeErrorCode, recordFinalizeError, readFinalizeError, clearFinalizeError, sameDraft, takeOffQueue, sendLater } from '../../src/utils/draftSync';
+import { draftKey, readDraft, writeDraft, setDraftBackendId, markPending, clearPending, getPendingKeys, discardFinalizedDraft, discardUnsignedDraft, changeStoredList, nextStamp } from '../../src/utils/logbookDrafts';
 import { freezeIfImmediate } from '../../src/utils/logbookTiming';
-import { settleFetch, isOfflineError } from '../../src/utils/offlineState';
+import { settleFetch, isOfflineError, isNotNow, isRefusal } from '../../src/utils/offlineState';
 import { useCpProfile } from '../../src/hooks/useCpProfile';
 import { recordSignatureEvent } from '../../src/utils/signatureAudit';
 import { colors, spacing, borderRadius, typography } from '../../src/styles/theme';
@@ -169,13 +169,15 @@ async function readCachedList(projectId) {
   }
 }
 
-async function writeCachedList(projectId, list) {
+/**
+ * A CHANGE, NEVER A LIST. A save can hang for a minute and a half, and he signs
+ * the next man meanwhile. Whoever finishes later must not write back the list
+ * as it was when he started: that made a signed man look unsigned.
+ */
+async function changeCachedList(projectId, change) {
   try {
-    await AsyncStorage.setItem(LIST_CACHE_PREFIX + projectId, JSON.stringify(Array.isArray(list) ? list : []));
-    return true;
-  } catch (_e) {
-    return false;
-  }
+    await changeStoredList(LIST_CACHE_PREFIX + projectId, change);
+  } catch (_e) { /* the draft is what is sent; this list is only what is shown */ }
 }
 
 /**
@@ -216,11 +218,28 @@ const draftKeyOf = (projectId, o) => draftKey({
 const isFiled = (o) => !!o && (o.status === 'submitted' || !!o.is_locked);
 const tradeOf = (o) => String((o?.data || {}).worker_trade || '').trim();
 
-/** A save the server looked at and said no to. No signal and a 5xx are not that. */
-const wasRefused = (e) => {
-  const status = e?.response?.status;
-  return typeof status === 'number' && status >= 400 && status < 500;
+/** When a save that is waiting on this phone will go. */
+const whenSent = (e) => {
+  if (e?.response?.status === 401) return 'Sign in again, and it will be sent.';
+  return !e || isOfflineError(e)
+    ? 'It will be sent when you have a signal.'
+    : 'The office could not take it just now. It will be sent again in a minute or two.';
 };
+
+/**
+ * One signature, however it is stored: when it was made, and by whom. The
+ * office adds its own time to it, and a list leaves the drawing out.
+ */
+const sameMark = (a, b) => {
+  const act = (s) => {
+    const at = s?.affirmedAt || s?.timestamp;
+    return JSON.stringify(at ? [at, s.signerName || null] : s?.data ?? s ?? null);
+  };
+  return !!a && !!b && act(a) === act(b);
+};
+
+/** The draft holds a signature he was told is kept. No trade and no refusal may undo it. */
+const isSignedDraft = (d) => d?.status === 'submitted' && !!d.cp_signature;
 
 /** Why, in words. `t` is the finalize namespace; the server's text is not shown. */
 const whyRefused = (t, code, status) => {
@@ -241,6 +260,7 @@ const whyRefused = (t, code, status) => {
  * `queued` is the queue as it was BEFORE the server was asked. A row waits only
  * while its draft is in it; the server's copy wins otherwise. A signature never
  * leaves the phone here: a draft that carries one is kept, whatever the answer.
+ * THE DRAFT SAYS WHETHER HE SIGNED. The row is what a screen last wrote.
  *
  * Returns the rows still waiting, and `notes`: what to tell him, by record.
  */
@@ -252,9 +272,15 @@ async function settleWaiting(projectId, serverRows, cached, queued, t) {
     await clearFinalizeError(key);
     if (id) await clearFinalizeError(id);
   };
-  for (const row of cached.filter((o) => o?._pending)) {
-    const id = recordIdOf(row);
-    const key = draftKeyOf(projectId, row);
+  const asSigned = (row, draft) => ({
+    ...row, data: draft.data, cp_signature: draft.cp_signature, cp_name: draft.cp_name,
+    status: 'submitted', is_locked: draft.finalized, _pending: true,
+  });
+  for (const shown of cached.filter((o) => o?._pending)) {
+    const id = recordIdOf(shown);
+    const key = draftKeyOf(projectId, shown);
+    const draft = await readDraft(key);
+    const row = isSignedDraft(draft) && !shown.cp_signature ? asSigned(shown, draft) : shown;
     const srv = serverRows.find((o) => manOf(o) === manOf(row));
     const errors = [await readFinalizeError(key), id ? await readFinalizeError(id) : null];
     const no = errors.find((e) => e && (e.source || 'drain') === 'drain');
@@ -264,9 +290,8 @@ async function settleWaiting(projectId, serverRows, cached, queued, t) {
     if (!queued.has(key)) {
       // Sent already, or the app was closed before it was queued. In that case
       // the draft is the only copy: queue it now.
-      const draft = isFiled(srv) ? null : await readDraft(key);
-      const neverSent = !!draft && (!draft.backend_id || needsItsId(row))
-        && (signed ? !!draft.cp_signature && draft.status === 'submitted' : !id && !srv);
+      const neverSent = !!draft && !isFiled(srv) && (!draft.backend_id || needsItsId(row))
+        && (signed ? isSignedDraft(draft) : !id && !srv);
       if (neverSent && !no) {
         await markPending(key);
         waiting.push(row);
@@ -282,17 +307,29 @@ async function settleWaiting(projectId, serverRows, cached, queued, t) {
     } else if (isFiled(srv)) {
       // Filed meanwhile: nothing this phone sends can land. The draft, and the
       // signature in it, stays on the phone.
-      const same = signed && JSON.stringify(srv.cp_signature?.data ?? srv.cp_signature)
-        === JSON.stringify(row.cp_signature?.data ?? row.cp_signature);
-      if (!same) {
+      if (signed && sameMark(srv.cp_signature, row.cp_signature)) {
+        // It is this one: the save arrived and only the answer was lost. The
+        // ledger is written when the office is asked to finalize.
+        try {
+          await logbooksAPI.finalize(recordIdOf(srv));
+        } catch (_e) {
+          continue; // still on the queue, which asks again
+        }
+      } else {
         notes[manOf(srv)] = `${signed ? `The signature for ${name} was not used.` : `The trade ${tradeOf(row)} was not saved.`} ${whyRefused(t, 'FILED_LOG_DATA_IMMUTABLE')}`;
       }
       await forget(key, id);
     } else if (!signed && id) {
-      // A trade the server refused: his record is what the server has.
-      notes[manOf(srv || row)] = `The trade ${tradeOf(row)} was not saved. ${whyRefused(t, no.code)}`;
+      // A trade the server refused: his record is what the server has. He may
+      // be signing him this moment, so the draft is asked once more.
       await forget(key, id);
-      await discardFinalizedDraft(key);
+      const kept = await discardUnsignedDraft(key);
+      if (isSignedDraft(kept)) {
+        await markPending(key);
+        waiting.push(asSigned(row, kept));
+      } else {
+        notes[manOf(srv || row)] = `The trade ${tradeOf(row)} was not saved. ${whyRefused(t, no.code)}`;
+      }
     } else if (signed && no.code === 'SUBMIT_MISSING_TRADE') {
       // Signed here with no trade, which the server never takes. Open it again
       // so the trade can be added; nothing was filed.
@@ -318,7 +355,7 @@ function mergeWithPending(serverList, waiting) {
     mine.delete(manOf(srv));
     // A trade waiting here does not reopen a record that is filed.
     if (isFiled(srv) && !isFiled(local)) return srv;
-    return { ...srv, ...local, id: recordIdOf(srv), _id: srv._id, _pending: true };
+    return { ...srv, ...local, id: recordIdOf(srv), _id: srv._id };
   });
   return [...mine.values(), ...merged];
 }
@@ -489,7 +526,7 @@ export default function SubcontractorOrientation() {
       // COLLAPSED HERE TOO. The offline path set the cached list raw, so a
       // CP with no signal saw the six uncollapsed rows and a header counting
       // documents — the exact bug, reachable by losing signal.
-      if (cached.length > 0) setOrientations(collapseChains(cached));
+      if (cached.length > 0 && how?.quiet !== true) setOrientations(collapseChains(cached));
       const earlier = Object.fromEntries(cached.filter((o) => o._note).map((o) => [manOf(o), o._note]));
       setRefusals((was) => ({ ...earlier, ...was }));
 
@@ -521,19 +558,27 @@ export default function SubcontractorOrientation() {
       // Get ALL orientation docs for this project (no date filter — these are
       // ongoing). Offline-aware: a failed refresh keeps the cache on screen and
       // says so, instead of the old `.catch(() => [])` blank roster.
-      const queued = new Set(await getPendingKeys());
+      const queued = await getPendingKeys();
+      const asked = nextStamp();
+      const since = (then) => (o) => o._touched > then && o._touched <= nextStamp();
       const r = await settleFetch(() => logbooksAPI.getAllByProject(projectId, LOG_TYPE));
       setFetchState(r.status);
       if (r.status === 'ok') {
         const fromServer = collapseChains(Array.isArray(r.data) ? r.data : []);
-        const { waiting, notes } = await settleWaiting(projectId, fromServer, cached, queued, tFinalize);
-        const said = { ...earlier, ...notes };
-        const merged = mergeWithPending(fromServer, waiting).map((o) => (
+        // THE LIST AS IT IS NOW, not as it was when the server was asked: he
+        // works on while it answers. A row he changed since is newer than it.
+        const read = nextStamp();
+        const mine = await readCachedList(projectId);
+        const { waiting, notes } = await settleWaiting(
+          projectId, fromServer, mine, new Set([...queued, ...await getPendingKeys()]), tFinalize);
+        const landed = mine.filter((o) => !o._pending && since(asked)(o));
+        const said = Object.fromEntries(mine.filter((o) => o._note).map((o) => [manOf(o), o._note]));
+        Object.assign(said, notes);
+        const merged = mergeWithPending(fromServer, [...waiting, ...landed]).map((o) => (
           { ...o, _note: isFiled(o) ? null : said[manOf(o)] || null }
         ));
         setRefusals((was) => ({ ...was, ...notes }));
-        setOrientations(merged);
-        await writeCachedList(projectId, merged);
+        await changeList((now) => mergeWithPending(merged, now.filter(since(read))));
       }
     } catch (e) {
       console.error(e);
@@ -541,6 +586,18 @@ export default function SubcontractorOrientation() {
       setLoading(false);
     }
   };
+
+  /** One change to the list, on the screen and on the phone. See changeCachedList. */
+  const changeList = async (change) => {
+    setOrientations(change);
+    await changeCachedList(projectId, change);
+  };
+  /** The row of one man, changed. `_touched`: a read already on its way is older. */
+  const onRow = (orientation, patch) => {
+    const _touched = nextStamp();
+    return (list) => list.map((o) => (sameRecord(o, orientation) ? { ...o, ...patch, _touched } : o));
+  };
+  const noNote = (orientation) => setRefusals(({ [manOf(orientation)]: _gone, ...rest }) => rest);
 
   // CP signs an existing orientation document — LOCAL FIRST, then best-effort push.
   //
@@ -570,26 +627,49 @@ export default function SubcontractorOrientation() {
     const key = draftKeyOf(projectId, orientation);
     try {
       const before = await readDraft(key);
-      const kept = await writeDraft(key, { data: nextData, status: 'draft' });
-      if (kept && needsItsId(orientation)) await setDraftBackendId(key, id);
+      if (isSignedDraft(before)) {
+        // The card is older than the draft. Read the list again, which shows it.
+        toast.error('Trade not saved', `${who} is already signed.`);
+        setAssigningTrade(null);
+        await fetchData({ quiet: true });
+        return;
+      }
+      const wasQueued = (await getPendingKeys()).includes(key);
+      const saved = await writeDraft(key, { data: nextData, status: 'draft' });
+      if (saved && needsItsId(orientation)) await setDraftBackendId(key, id);
+      if (saved) {
+        // QUEUED BEFORE IT IS SENT, so a phone that is closed half way sends it
+        // on the next start. What an earlier try was told is not about this one.
+        await clearFinalizeError(key);
+        await clearFinalizeError(id);
+        await markPending(key);
+        await changeCachedList(projectId, onRow(orientation, { data: nextData, _pending: true, _note: null }));
+      }
+      const sent = await readDraft(key);
 
-      let landed = false;
+      let failed = null;
       if (id) {
         try {
           await logbooksAPI.update(id, { data: nextData, status: 'draft' });
-          landed = true;
         } catch (pushErr) {
-          if (wasRefused(pushErr)) {
+          failed = pushErr;
+          if (isRefusal(pushErr)) {
+            if (saved && !sameDraft(await readDraft(key), sent)) {
+              // He was signed meanwhile, with this trade. That goes by itself.
+              setAssigningTrade(null);
+              return;
+            }
             // Not saved, and sending it again would not change that. Put the
             // draft back, say why, and show what the office has.
-            if (kept && before) await writeDraft(key, { data: before.data, status: before.status });
-            else if (kept) await discardFinalizedDraft(key);
+            if (saved && !wasQueued) await clearPending(key);
+            if (saved && before) await writeDraft(key, { data: before.data, status: before.status });
+            else if (saved) await discardUnsignedDraft(key);
             const why = whyRefused(tFinalize, finalizeErrorCode(pushErr), pushErr.response.status);
             const note = `The trade ${trade} was not saved. ${why}`;
             setRefusals((was) => ({ ...was, [manOf(orientation)]: note }));
-            await writeCachedList(projectId, orientations.map((o) => (
-              sameRecord(o, orientation) ? { ...o, _note: note } : o
-            )));
+            await changeCachedList(projectId, onRow(orientation, {
+              data: orientation.data, _pending: !!orientation._pending, _note: note,
+            }));
             toast.error('Trade not saved', `${who}: ${why}`);
             setAssigningTrade(null);
             await fetchData({ quiet: true });
@@ -598,24 +678,25 @@ export default function SubcontractorOrientation() {
           console.warn('Trade assignment deferred (will sync on reconnect):', pushErr?.message);
         }
       }
+      const landed = !!id && !failed;
+      // A session the office ended empties the queue (clearAuth), so it is asked.
+      const kept = saved && (landed || (await getPendingKeys()).includes(key));
       if (!landed && !kept) {
-        toast.error('Trade not saved', 'There is no signal, and this phone could not keep it. Try again when you have a signal.');
+        toast.error('Trade not saved', failed && !isOfflineError(failed)
+          ? 'The office could not take it, and this phone could not keep it. Try again.'
+          : 'There is no signal, and this phone could not keep it. Try again when you have a signal.');
         setAssigningTrade(null);
         return;
       }
 
-      const next = orientations.map((o) => (
-        sameRecord(o, orientation) ? { ...o, data: nextData, _pending: !landed, _note: null } : o
-      ));
-      setOrientations(next);
-      await writeCachedList(projectId, next);
-      setRefusals(({ [manOf(orientation)]: _gone, ...rest }) => rest);
+      const waits = !landed || (saved && !(await takeOffQueue(key, sent)));
+      await changeList(onRow(orientation, { data: nextData, _pending: waits, _note: null }));
+      noNote(orientation);
       if (landed) {
-        await clearPending(key);
         toast.success('Trade assigned', `${who} — ${trade}`);
       } else {
-        await markPending(key);
-        toast.success('Saved on this phone', `${who} — ${trade}. It will be sent when you have a signal.`);
+        if (failed && !isOfflineError(failed)) sendLater(failed);
+        toast.success('Saved on this phone', `${who} — ${trade}. ${whenSent(failed)}`);
       }
     } catch (e) {
       toast.error('Could not save', 'The trade was not assigned. Try again.');
@@ -657,6 +738,8 @@ export default function SubcontractorOrientation() {
       //    and this call used to discard that, so step 4 froze the record and
       //    step 5 said "Signed & locked on this device" whether or not the
       //    device held anything.
+      const before = await readDraft(key);
+      const wasQueued = (await getPendingKeys()).includes(key);
       let localSaved = false;
       try {
         localSaved = await writeDraft(key, {
@@ -671,34 +754,44 @@ export default function SubcontractorOrientation() {
         localSaved = false;
       }
 
-      // 2. Show it as signed immediately, flagged unsynced until the push lands.
-      let next = orientations.map(o => (
-        sameRecord(o, orientation)
-          ? { ...o, cp_signature: cpSig, cp_name: cpN, status: 'submitted', _pending: true, _note: null }
-          : o
-      ));
+      // 2. QUEUED BEFORE IT IS SENT, and kept in the list on the phone as
+      //    signed and waiting, so a phone that is closed half way sends it on
+      //    the next start. All of it is taken back below if the answer is no.
+      //    What an earlier try was told (a trade refused) is not about this one.
+      const signed = { cp_signature: cpSig, cp_name: cpN, status: 'submitted', _note: null };
+      if (localSaved) {
+        await clearFinalizeError(key);
+        if (id) await clearFinalizeError(id);
+        await markPending(key);
+        await changeCachedList(projectId, onRow(orientation, { ...signed, _pending: true }));
+      }
+      const sent = await readDraft(key);
+      // HE IS TOLD "NOT SUBMITTED", SO IT IS NOT. The draft, the queue and the
+      // card go back to what they were: a trade that was waiting still waits,
+      // and no signature goes out later behind his back.
+      const takeBack = async () => {
+        if (!sameDraft(await readDraft(key), sent)) return; // written to since: that one counts
+        await writeDraft(key, before || {
+          data: orientation.data || {}, cp_signature: null, cp_name: null,
+          status: 'draft',
+        });
+        if (localSaved && !wasQueued) await clearPending(key);
+        const { cp_signature, cp_name, status, _pending } = orientation;
+        await changeCachedList(projectId, onRow(orientation, { cp_signature, cp_name, status, _pending }));
+      };
 
       // 3. Best-effort push. A record created offline has no server id yet, so
       //    there is nothing to update — it stays pending and the Phase B
       //    reconnect flush replays the draft.
       let landed = false;
-      // QUEUED BEFORE IT IS SENT, so a phone that is closed half way sends it on
-      // the next start. Taken off again below if the server says no.
-      const wasQueued = (await getPendingKeys()).includes(key);
-      const unqueue = async () => {
-        if (!wasQueued) await clearPending(key);
-        await writeCachedList(projectId, orientations);
-      };
-      if (id && localSaved) {
-        await markPending(key);
-        await writeCachedList(projectId, next);
-      }
+      let failed = null;
       if (id) {
         try {
           await logbooksAPI.update(id, {
-            // A trade still waiting on this phone goes with the signature: he
-            // signs what he sees, and that is what is filed.
-            ...(orientation._pending ? { data: orientation.data || {} } : {}),
+            // He signs what he sees, and that is what is filed: a trade still
+            // waiting on this phone goes with it, and one typed on another
+            // phone since is not put under his name.
+            data: orientation.data || {},
             cp_signature: cpSig,
             cp_name: cpN,
             status: 'submitted',
@@ -709,20 +802,17 @@ export default function SubcontractorOrientation() {
           // finalize. Treating a REFUSAL as "deferred" would freeze the record
           // below and tell the CP it was signed, while the server keeps saying
           // no and the drain has nothing queued that would ever fix it.
+          // "Not now" (isNotNow) is no refusal: it waits, as with no signal.
+          failed = pushErr;
           const offline = isOfflineError(pushErr);
           const status = pushErr?.response?.status;
-          const refused = typeof status === 'number' && status >= 400 && status < 500;
-          if (refused) {
+          if (isRefusal(pushErr)) {
             const code = finalizeErrorCode(pushErr);
             const who = pushErr?.response?.data?.detail?.worker_name
               || (orientation.data || {}).worker_name || 'this worker';
-            // Roll the optimistic state back: nothing was submitted, nothing is
-            // frozen, and the draft stays a draft so it can still be fixed.
-            await writeDraft(key, {
-              data: orientation.data || {}, cp_signature: cpSig, cp_name: cpN,
-              status: 'draft',
-            });
-            await unqueue();
+            // Nothing was submitted, nothing is frozen, and the draft stays a
+            // draft so it can still be fixed.
+            await takeBack();
             if (code === 'SUBMIT_MISSING_TRADE') {
               setAssigningTrade({ orientation, value: '' });
               toast.error('Trade required', `${who} has no trade assigned. Assign one, then sign.`);
@@ -732,10 +822,10 @@ export default function SubcontractorOrientation() {
             }
             return;   // NOT frozen, NOT announced as signed
           }
-          if (!offline) {
+          if (!offline && !isNotNow(pushErr)) {
             // 5xx — the server failed rather than judged. Retryable; nothing is
             // frozen and nothing claims success.
-            await unqueue();
+            await takeBack();
             console.warn('Orientation push FAILED server-side:', status);
             toast.error('Not submitted', 'The server could not be reached properly. Try again.');
             return;
@@ -748,9 +838,13 @@ export default function SubcontractorOrientation() {
       // the signature, so nothing is queued — the drain reads the DRAFT, not the
       // cached list, and a queued key with no draft is cleared as `no-draft`.
       // Returning here is what stops the freeze and the success toast below; the
-      // optimistic `next` was never committed, so the card stays unsigned and
-      // signable rather than showing locked over a record that does not exist.
-      if (!landed && !localSaved) {
+      // card was never shown signed, so it stays signable rather than locked over
+      // a record that does not exist.
+      //
+      // A session the office ended (a real 401) empties the queue and its drafts
+      // with it (clearAuth), so the queue is asked and not assumed.
+      const kept = localSaved && (landed || (await getPendingKeys()).includes(key));
+      if (!landed && !kept) {
         console.warn('Orientation signature push deferred but the LOCAL SAVE FAILED; not queued.');
         // A BANNER TOO. The per-worker key IS the handle here: with no server
         // id there is nothing else to record against, and LogbookLockBar
@@ -764,13 +858,12 @@ export default function SubcontractorOrientation() {
       }
 
       if (landed) {
-        await clearPending(key);
+        await takeOffQueue(key, sent);
         // The push landed: take down any banner from an earlier offline sign.
         await clearFinalizeError(key);
         if (id) await clearFinalizeError(id);
-        next = next.map(o => (sameRecord(o, orientation) ? { ...o, _pending: false } : o));
       } else {
-        await markPending(key);
+        if (failed && !isOfflineError(failed)) sendLater(failed);
         // ON THIS DEVICE ONLY — this worker's orientation is signed here and
         // queued, and the card's _pending flag says so while this screen is
         // open. The banner is what survives him leaving it.
@@ -783,13 +876,10 @@ export default function SubcontractorOrientation() {
       //    row flips to is_locked so the card re-renders read-only (its sign
       //    panel disappears) and LogbookLockBar shows the amend path.
       const froze = await freezeIfImmediate(key, LOG_TYPE);
-      if (froze) {
-        next = next.map(o => (sameRecord(o, orientation) ? { ...o, is_locked: true } : o));
-      }
-
-      setOrientations(next);
-      await writeCachedList(projectId, next);
-      setRefusals(({ [manOf(orientation)]: _gone, ...rest }) => rest);
+      await changeList(onRow(orientation, {
+        ...signed, _pending: !landed, ...(froze ? { is_locked: true } : {}),
+      }));
+      noNote(orientation);
 
       // ── "AN OFFLINE SIGN IS AUDITED WHEN IT SYNCS" — IT NOW IS ────────────
       //
@@ -841,7 +931,9 @@ export default function SubcontractorOrientation() {
       } else {
         toast.success(
           'Signed & locked on this device',
-          `Orientation for ${who} is signed and locked on this device — it syncs when you reconnect.`,
+          !failed || isOfflineError(failed)
+            ? `Orientation for ${who} is signed and locked on this device — it syncs when you reconnect.`
+            : `Orientation for ${who} is signed and locked on this device. ${whenSent(failed)}`,
         );
       }
     } catch (e) {
@@ -945,10 +1037,11 @@ export default function SubcontractorOrientation() {
         cp_name: newCpName,
         status,
         _pending: true,
+        _touched: nextStamp(),
       };
-      let next = [localRecord, ...orientations];
-      setOrientations(next);
-      await writeCachedList(projectId, next);
+      const isIt = (o) => o._local_id === ident.workerId || workerIdOf(o) === ident.workerId;
+      const without = (list) => list.filter((o) => !isIt(o));
+      await changeList((list) => [localRecord, ...without(list)]);
 
       // 2. Best-effort push; on failure the key goes in the pending-push list
       //    for the Phase B reconnect flush and the card stays flagged.
@@ -964,9 +1057,8 @@ export default function SubcontractorOrientation() {
         });
         await setDraftBackendId(key, created.id || created._id);
         await clearPending(key);
-        next = next.map(o => (o._local_id === ident.workerId ? { ...created, _pending: false } : o));
-        setOrientations(next);
-        await writeCachedList(projectId, next);
+        const _touched = nextStamp();
+        await changeList((list) => list.map((o) => (isIt(o) ? { ...created, _pending: false, _touched } : o)));
         if (status === 'submitted') {
           toast.success('Signed & locked', 'Orientation signed and locked. Corrections require an amendment.');
         } else {
@@ -975,10 +1067,9 @@ export default function SubcontractorOrientation() {
       } catch (pushErr) {
         // REFUSED, NOT DELAYED. Nothing is filed, queued or locked, and the form
         // stays open with everything he typed.
-        if (wasRefused(pushErr)) {
+        if (isRefusal(pushErr)) {
           await writeDraft(key, { status: 'draft' });
-          setOrientations(orientations);
-          await writeCachedList(projectId, orientations);
+          await changeList(without);
           toast.error('Not saved', whyRefused(tFinalize, finalizeErrorCode(pushErr), pushErr.response.status));
           return;
         }
@@ -992,8 +1083,7 @@ export default function SubcontractorOrientation() {
         if (!localSaved) {
           console.warn('Orientation push deferred but the LOCAL SAVE FAILED; not queued.');
           await recordFinalizeError(key, 'LOCAL_SAVE_FAILED', key, 'local');
-          setOrientations(orientations);
-          await writeCachedList(projectId, orientations);
+          await changeList(without);
           toast.error(
             'Not saved — nothing was filed',
             'This device could not store the orientation, and it did not reach the server either. Nothing was filed and nothing is queued to retry. Free up space on the device, then add it again.',
@@ -1001,6 +1091,7 @@ export default function SubcontractorOrientation() {
           return;
         }
         await markPending(key);
+        if (!isOfflineError(pushErr)) sendLater(pushErr);
         console.warn('Orientation push deferred (will sync on reconnect):', pushErr?.message);
         // ON THIS DEVICE ONLY, on the CREATE path as well. Both success toasts
         // below say "on this device" and then leave; this is what is still
@@ -1025,13 +1116,8 @@ export default function SubcontractorOrientation() {
       if (status === 'submitted') {
         const froze = await freezeIfImmediate(key, LOG_TYPE);
         if (froze) {
-          next = next.map(o => (
-            (o._local_id === ident.workerId || workerIdOf(o) === ident.workerId)
-              ? { ...o, is_locked: true }
-              : o
-          ));
-          setOrientations(next);
-          await writeCachedList(projectId, next);
+          const _touched = nextStamp();
+          await changeList((list) => list.map((o) => (isIt(o) ? { ...o, is_locked: true, _touched } : o)));
         }
       }
 

@@ -49,6 +49,7 @@ const RN_STUBS = {
     readDraft: async () => null,
     setDraftBackendId: async () => {},
     clearPending: async () => {},
+    markPending: async () => {},
     writeDraft: async () => {},
     uploadPendingActivityPhotos: async () => {},
   },

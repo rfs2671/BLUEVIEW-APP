@@ -126,6 +126,11 @@ def evaluate(expr, doc, names=None):
                 else "array" if isinstance(v, list) else "other")
     if op == "$isArray":
         return isinstance(evaluate(arg, doc, names), list)
+    if op == "$size":
+        v = evaluate(arg, doc, names)
+        if not isinstance(v, list):
+            raise TypeError("$size needs an array")
+        return len(v)
     if op == "$regexMatch":
         v = evaluate(arg["input"], doc, names)
         if not isinstance(v, str):

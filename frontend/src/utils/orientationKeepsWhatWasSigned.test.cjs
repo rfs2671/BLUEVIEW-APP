@@ -28,7 +28,11 @@ const ok = (c, name) => { if (c) { passed += 1; } else { failed += 1; console.lo
 const quiet = { log() {}, warn() {}, error() {} };
 const copy = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 const DAY = '2026-01-02';
-const ink = (n) => ({ affirmed: true, affirmedAt: '2026-01-02T10:00:00Z', signerName: 'Casey Smith', data: `ink-${n}` });
+// What the pad gives: strokes, and no `data`. The office stamps it when it stores it.
+const ink = (n) => ({ affirmed: true, affirmedAt: `2026-01-02T10:00:0${n}Z`, signerName: 'Casey Smith', paths: [[{ x: n, y: 1 }]] });
+const nameOf = (sig) => (sig ? `ink-${sig.affirmedAt.slice(-2, -1)}` : undefined);
+/** What axios 0.27.2 rejects with when there is no signal: the request stands in for a response. */
+const noSignal = () => Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK', request: { status: 0 }, response: { status: 0 } });
 const man = (id, name, extra = {}) => ({
   id, log_type: 'subcontractor_orientation', date: DAY, status: 'draft', cp_signature: null, ...extra,
   data: { worker_id: `w-${id}`, worker_name: name, worker_trade: 'Paint', ...(extra.data || {}) },
@@ -45,21 +49,23 @@ function office(rows) {
     const r = row || { id: `new-${O.rows.length}`, log_type: body.log_type, date: body.date };
     if (!row) O.rows.push(r);
     for (const k of ['data', 'cp_signature', 'cp_name', 'status']) if (body[k] !== undefined) r[k] = copy(body[k]);
+    if (r.cp_signature) r.cp_signature.affirmed_received_at = '2026-01-02T11:00:00Z';
     r.is_locked = r.status === 'submitted';
     return copy(r);
   };
   O.api = {
-    getAllByProject: async () => copy(O.rows),
+    getAllByProject: async () => copy(O.rows).map((r) => (r.cp_signature?.paths
+      ? { ...r, cp_signature: { ...r.cp_signature, paths: undefined, paths_deferred: true } } : r)),
     update: async (id, b) => { O.calls.push(['PUT', id, copy(b)]); const r = O.rows.find((x) => x.id === id); if (!r) no(404); return write(r, b); },
     create: async (b) => { O.calls.push(['POST', b.data.worker_id, copy(b)]); return write(O.rows.find((x) => x.data.worker_id && x.data.worker_id === b.data.worker_id), b); },
-    finalize: async () => ({}),
+    finalize: async (id) => { O.calls.push(['FINALIZE', id]); return {}; },
   };
   return O;
 }
 
 function phone(O) {
   const disk = new Map();
-  const P = { disk, net: 'on', told: [], during: null, full: false };
+  const P = { disk, net: 'on', told: [], during: null, reading: null, line: [], timers: [], full: false };
   const store = {
     getItem: async (k) => (disk.has(k) ? disk.get(k) : null),
     setItem: async (k, v) => { if (P.full && k.startsWith('logbook_draft:')) throw new Error('full'); disk.set(k, v); },
@@ -68,9 +74,12 @@ function phone(O) {
   const api = {};
   for (const k of Object.keys(O.api)) {
     api[k] = async (...a) => {
-      if (P.net === 'off') throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK', request: {} });
+      if (P.net === 'off') throw noSignal();
       if (P.net === 'closed') return new Promise(() => {});
+      if (P.net === 'slow' && k !== 'getAllByProject') await new Promise((go) => { P.line.push(go); });
       const answer = await O.api[k](...a);
+      if (P.net === 'lost' && k !== 'getAllByProject') throw noSignal();   // it arrived; the answer did not
+      if (P.reading && k === 'getAllByProject') { const f = P.reading; P.reading = null; await f(); }
       if (P.during && k !== 'getAllByProject') { const f = P.during; P.during = null; await f(); }
       return answer;
     };
@@ -83,7 +92,7 @@ function phone(O) {
       '@react-native-community/netinfo': { __esModule: true, default: { addEventListener: () => () => {} } },
       './api': { __esModule: true, default: {}, logbooksAPI: api },
     };
-    const load = (name) => loadEsm(`src/utils/${name}.js`, { stubs, globals: { console: quiet } });
+    const load = (name) => loadEsm(`src/utils/${name}.js`, { stubs, globals: { console: quiet, setTimeout: (go, ms) => { P.timers.push({ go, ms }); return 0; } } });
     const drafts = load('logbookDrafts');
     stubs['./logbookDrafts'] = drafts;
     P.sync = load('draftSync');
@@ -118,13 +127,16 @@ function phone(O) {
   P.trade = async (name, value) => { P.state.assigning = { orientation: P.row(name), value }; await P.screen().handleAssignTrade(); };
   P.sign = (name, n) => P.screen().handleSignExisting(P.row(name), ink(n), 'Casey Smith');
   P.create = async (form) => { P.state.form = form; await P.screen().handleCreateNew(); };
+  /** The signature this phone still holds for him, whatever his card says. */
+  P.held = (name) => [...disk].filter(([k]) => k.startsWith('logbook_draft:')).map(([, v]) => JSON.parse(v))
+    .filter((d) => d.data.worker_name === name && d.status === 'submitted').map((d) => nameOf(d.cp_signature)).join();
   P.pending = () => JSON.parse(disk.get('logbook_pending_push') || '[]');
   P.last = () => P.told[P.told.length - 1] || '';
   P.note = (name) => Object.entries(P.state.notes || {}).filter(([k]) => { const r = P.row(name); return r && (k === r.data.worker_id || k === r.id); }).map(([, v]) => v).join('');
   return P;
 }
 const start = async (rows) => { const O = office(rows); const P = phone(O); await P.open(); return [O, P]; };
-const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map((r) => r.cp_signature?.data).join();
+const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map((r) => nameOf(r.cp_signature)).join();
 
 (async () => {
   // ── a trade ──────────────────────────────────────────────────────────────
@@ -182,7 +194,7 @@ const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map
   P.net = 'off'; await P.trade('Ana', 'Steel'); P.net = 'on';
   Object.assign(O.rows[0], { status: 'submitted', is_locked: true, cp_signature: ink(7) });
   await P.open();
-  ok(P.row('Ana').is_locked && P.row('Ana').cp_signature.data === 'ink-7', 'a filed record is not shown open');
+  ok(P.row('Ana').is_locked && nameOf(P.row('Ana').cp_signature) === 'ink-7', 'a filed record is not shown open');
 
   // ── two men whose records name no worker id ──────────────────────────────
   const old = (id, name) => man(id, name, { data: { worker_id: undefined } });
@@ -223,7 +235,7 @@ const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map
   await new Promise((r) => { setTimeout(r, 20); });
   P.net = 'on';
   await P.open();
-  ok(P.row('Ana').cp_signature?.data === 'ink-8' && P.row('Ana')._pending, 'signed as the app closed: his card says signed');
+  ok(nameOf(P.row('Ana').cp_signature) === 'ink-8' && P.row('Ana')._pending, 'signed as the app closed: his card says signed');
   await P.sync.syncPendingDrafts();
   ok(inkOf(O, 'Ana') === 'ink-8', `signed as the app closed: it is sent: ${inkOf(O, 'Ana')}`);
   [O, P] = await start([man('a', 'Ana')]);
@@ -252,6 +264,132 @@ const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map
   P.net = 'on';
   await P.sync.syncPendingDrafts();
   ok(inkOf(O, 'Cy') === 'ink-5' && P.pending().length === 0, `deleted meanwhile: the signed record is made again: ${inkOf(O, 'Cy')}`);
+
+  // ── two men signed one after the other on a line that hangs ──────────────
+  const settle = () => new Promise((r) => { setTimeout(r, 5); });
+  const noTrade = (id, name) => man(id, name, { data: { worker_trade: '' } });
+  for (const code of [429, 400]) {
+    [O, P] = await start([noTrade('a', 'Ana'), noTrade('b', 'Bo')]);
+    P.net = 'off'; await P.trade('Ana', 'Steel'); await P.trade('Bo', 'Steel');
+    P.net = 'slow';
+    const first = P.sign('Ana', 1); await settle();
+    const second = P.sign('Bo', 2); await settle();
+    const { update } = O.api;
+    O.api.update = async () => { throw Object.assign(new Error('timeout of 90000ms exceeded'), { code: 'ECONNABORTED', request: {} }); };
+    P.line.forEach((go) => go()); await first; await second;
+    O.api.update = update;
+    ok(P.row('Ana').status === 'submitted' && P.row('Bo').status === 'submitted', `${code}: both cards say signed`);
+    ok(JSON.parse(P.disk.get('bv_orientations:p')).every((r) => r.status === 'submitted' && r._pending), `${code}: and both are kept so on the phone`);
+    P.net = 'on'; O.refuse = [code];
+    await P.sync.syncPendingDrafts();
+    await P.open();
+    ok(P.held('Ana') === 'ink-1' && P.held('Bo') === 'ink-2' && P.pending().length === 2, `${code}: both signatures are still here and still queued: ${P.held('Ana')} ${P.held('Bo')} ${P.pending().length}`);
+    O.refuse = null;
+    await P.sync.syncPendingDrafts();
+    ok(inkOf(O, 'Ana') === 'ink-1' && inkOf(O, 'Bo') === 'ink-2', `${code}: and both are filed: ${inkOf(O, 'Ana')} ${inkOf(O, 'Bo')}`);
+  }
+
+  // A phone that already has the mix-up: the card says unsigned, the draft is signed.
+  [O, P] = await start([noTrade('a', 'Ana')]);
+  P.net = 'off'; await P.trade('Ana', 'Steel');
+  const unsigned = P.disk.get('bv_orientations:p');
+  await P.sign('Ana', 3);
+  P.disk.set('bv_orientations:p', unsigned);
+  P.net = 'on'; O.refuse = [400];
+  await P.sync.syncPendingDrafts();
+  await P.open();
+  ok(P.held('Ana') === 'ink-3' && P.pending().length === 1, `the draft is asked, not the card: ${P.held('Ana')}`);
+  ok(P.row('Ana').status === 'submitted' && nameOf(P.row('Ana').cp_signature) === 'ink-3', 'and the card is put right');
+
+  // He signs while the list is being read again.
+  [O, P] = await start([man('a', 'Ana'), man('b', 'Bo')]);
+  P.reading = async () => { P.net = 'off'; await P.sign('Ana', 4); P.net = 'on'; await P.sign('Bo', 5); };
+  await P.screen().fetchData({ quiet: true });
+  ok(nameOf(P.row('Ana').cp_signature) === 'ink-4' && P.row('Ana')._pending, 'signed during a refresh, with no signal: his card says so');
+  ok(nameOf(P.row('Bo').cp_signature) === 'ink-5' && !P.row('Bo')._pending, 'signed during a refresh, and sent: so does his');
+  await P.open();
+  ok(nameOf(P.row('Ana').cp_signature) === 'ink-4' && nameOf(P.row('Bo').cp_signature) === 'ink-5', 'and after the app was closed');
+
+  // ── the save arrived, the answer did not ─────────────────────────────────
+  [O, P] = await start([man('a', 'Ana')]);
+  P.net = 'lost'; await P.sign('Ana', 1);
+  P.net = 'on';
+  await P.sync.syncPendingDrafts();
+  await P.open();
+  ok(inkOf(O, 'Ana') === 'ink-1' && P.note('Ana') === '' && !P.row('Ana')._pending, `his own signature is on file, and nothing else is said: ${P.note('Ana')}`);
+  ok(O.calls.some(([verb, id]) => verb === 'FINALIZE' && id === 'a') && P.pending().length === 0, 'the office is asked to write it in the ledger, and nothing waits');
+  // Filed under another man's signature: that is said.
+  [O, P] = await start([man('a', 'Ana')]);
+  P.net = 'off'; await P.sign('Ana', 1); P.net = 'on';
+  Object.assign(O.rows[0], { status: 'submitted', is_locked: true, cp_signature: ink(7) });
+  await P.sync.syncPendingDrafts();
+  await P.open();
+  ok(/was not used/.test(P.note('Ana')) && P.held('Ana') === 'ink-1', `another signature is on file: ${P.note('Ana')}`);
+
+  // ── not now is not no ────────────────────────────────────────────────────
+  for (const status of [401, 408, 429]) {
+    [O, P] = await start([man('a', 'Ana')]);
+    O.refuse = [status];
+    await P.trade('Ana', 'Steel');
+    ok(P.pending().length === 1 && /Saved on this phone/.test(P.last()) && P.note('Ana') === '', `${status}: the trade waits: ${P.last()}`);
+    ok(status === 401 ? /Sign in again/.test(P.last()) : /minute/.test(P.last()), `${status}: and he is told when it goes: ${P.last()}`);
+    await P.sync.syncPendingDrafts();
+    await P.open();
+    ok(P.row('Ana').data.worker_trade === 'Steel' && P.pending().length === 1 && P.note('Ana') === '', `${status}: still there, and nobody is said to have refused it: ${P.note('Ana')}`);
+    await P.sign('Ana', 2);
+    ok(P.held('Ana') === 'ink-2' && P.row('Ana')._pending && /this device/.test(P.last()), `${status}: a signature waits too: ${P.last()}`);
+    ok(status === 401 ? !P.timers.length : P.timers.length > 0, `${status}: asked again in a minute, but never without a session: ${P.timers.length}`);
+    O.refuse = null;
+    await P.sync.syncPendingDrafts();
+    await P.open();
+    ok(O.rows[0].data.worker_trade === 'Steel' && inkOf(O, 'Ana') === 'ink-2' && !P.row('Ana')._pending, `${status}: and both are filed`);
+  }
+  // Too many at once: it stops asking, and goes on by itself later.
+  [O, P] = await start(['a', 'b', 'c'].map((x) => man(x, x)));
+  P.net = 'off'; for (const x of ['a', 'b', 'c']) await P.sign(x, 1);
+  P.net = 'on'; O.refuse = [429]; O.calls = [];
+  await P.sync.syncPendingDrafts();
+  ok(O.calls.length === 1 && P.pending().length === 3, `one refusal for the rate is enough: ${O.calls.length} asked`);
+  ok(P.timers.length === 1 && P.timers[0].ms >= 60000 && P.timers[0].ms <= 120000, 'and it is sent again when the minute is over');
+  O.refuse = null; await P.timers[0].go(); await settle();
+  ok(O.rows.every((r) => r.is_locked) && P.pending().length === 0, 'all three filed');
+
+  // ── a trade is on its way, and he signs that man before it is answered ───
+  for (const answer of [400, null]) {
+    [O, P] = await start([man('a', 'Ana')]);
+    P.net = 'slow';
+    const trade = P.trade('Ana', 'Steel');
+    await settle();
+    P.net = 'on'; await P.screen().fetchData(); // the list is read again, and the trade is on the card
+    P.net = 'off'; await P.sign('Ana', 1);
+    O.refuse = answer && [answer]; P.net = 'on'; P.line[0](); await trade;
+    ok(P.row('Ana').status === 'submitted' && P.row('Ana')._pending && P.note('Ana') === '', `${answer}: his card says signed: ${P.note('Ana')}`);
+    ok(P.held('Ana') === 'ink-1' && P.pending().length === 1, `${answer}: the signature stays, and is still to be sent: ${P.held('Ana')} ${P.pending().length}`);
+    O.refuse = null; await P.sync.syncPendingDrafts(); await P.open();
+    ok(inkOf(O, 'Ana') === 'ink-1' && O.rows[0].data.worker_trade === 'Steel', `${answer}: and it is filed: ${inkOf(O, 'Ana')}`);
+  }
+  // An old card still offers him a man who is signed on this phone.
+  [O, P] = await start([man('a', 'Ana')]);
+  const card = P.state.rows;
+  P.net = 'off'; await P.sign('Ana', 1); P.state.rows = card;
+  await P.trade('Ana', 'Steel');
+  ok(P.held('Ana') === 'ink-1' && /already signed/.test(P.last()), `a trade does not undo a signature: ${P.held('Ana')} ${P.last()}`);
+
+  // ── he signs what he sees ────────────────────────────────────────────────
+  [O, P] = await start([man('a', 'Ana')]);
+  O.rows[0].data.worker_trade = 'Steel'; // on another phone, after he opened the list
+  await P.sign('Ana', 1);
+  ok(O.rows[0].data.worker_trade === 'Paint' && inkOf(O, 'Ana') === 'ink-1', `his mark is filed with the trade on his screen: ${O.rows[0].data.worker_trade}`);
+
+  // ── told "Not submitted": then it is not ─────────────────────────────────
+  [O, P] = await start([noTrade('a', 'Ana')]);
+  P.net = 'off'; await P.trade('Ana', 'Steel'); P.net = 'on';
+  O.refuse = [500];
+  await P.sign('Ana', 1);
+  ok(/^error \| Not submitted/.test(P.last()) && P.held('Ana') === '' && P.pending().length === 1, `the server failed: ${P.last()} ${P.held('Ana')}`);
+  O.refuse = null;
+  await P.sync.syncPendingDrafts();
+  ok(O.rows[0].status === 'draft' && !O.rows[0].cp_signature && O.rows[0].data.worker_trade === 'Steel', 'only his trade goes, not a signature he was told was not submitted');
 
   // Signed with no trade on the version before this one: locked, never filed.
   [O, P] = await start([]);

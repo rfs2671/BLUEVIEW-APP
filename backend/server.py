@@ -8913,11 +8913,10 @@ async def require_approved(current_user = Depends(get_current_user)):
 # wrong mechanism here.
 #
 # A CP carries UNSYNCED signed logbooks on his phone. Revoke his token and the
-# reconnect drain takes a 401 — which `isServerRefusal` correctly classes as a
-# 4xx and records as a refusal. His records are not destroyed (draftSync never
-# calls clearPending on that branch) but they are stranded forever AND
-# bannered to him as "the server refused your log": a compliance judgement the
-# server never made and could not make, because it no longer knows who he is.
+# reconnect drain takes a 401 on every try. His records are not destroyed
+# (draftSync never calls clearPending on that branch, and says nothing was
+# refused: `isNotNow`) but they are stranded forever, because the server no
+# longer knows who he is.
 #
 # The right order is DRAIN, then delete. Only a person can confirm the drain
 # finished, which is why an admin executes.
@@ -31870,8 +31869,21 @@ def _short_picture(field: str) -> dict:
         field]}
 
 
+def _short_mark(field: str) -> dict:
+    """Mongo expression: a competent person's mark with one `true` standing for
+    its drawing (a list of strokes, ~9 KB), else `field` as it is."""
+    paths = f"{field}.paths"
+    return {"$cond": [
+        {"$eq": [{"$type": field}, "object"]},
+        {"$cond": [{"$isArray": paths},
+                   {"$cond": [{"$eq": [{"$size": paths}, 0]}, field,
+                              {"$mergeObjects": [field, {"paths": [True]}]}]}, field]},
+        field]}
+
+
 def _short_pictures_stage(sites, root: str = "data.") -> dict:
-    """The `$set` stage that shortens every picture at `sites`."""
+    """The `$set` stage that shortens every picture at `sites`, and on a
+    logbook (`root` is its `data`) the competent person's drawing."""
     def each(path, var, change):
         # A list is walked; a row that is not an object is left as it is.
         return {"$cond": [{"$isArray": path}, {"$map": {"input": path, "as": var, "in": {
@@ -31893,6 +31905,8 @@ def _short_pictures_stage(sites, root: str = "data.") -> dict:
                 change[inner] = each(f"$$row.{inner}", "item",
                                      {f: _short_picture(f"$$item.{f}") for f in fields})
         out[f"{root}{listname}"] = each(f"${root}{listname}", "row", change)
+    if root:
+        out["cp_signature"] = _short_mark("$cp_signature")
     return {"$set": out}
 
 
@@ -31932,6 +31946,10 @@ def _light_logbook(row: dict) -> dict:
     flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
     if isinstance(row.get("data"), dict) and row["data"].get(flag):
         row = {**row, "data": {**row["data"], flag: str(row.get("id") or row.get("_id"))}}
+    mark = row.get("cp_signature")
+    if isinstance(mark, dict) and isinstance(mark.get("paths"), list) and mark["paths"]:
+        row = {**row, "cp_signature": {**{k: v for k, v in mark.items() if k != "paths"},
+                                       "paths" + SIGNATURE_DEFERRED_SUFFIX: True}}
     acts = (row.get("data") or {}).get("activities") if isinstance(row.get("data"), dict) else None
     if not isinstance(acts, list):
         return row
@@ -31991,6 +32009,74 @@ async def _restore_light_copy(data, stored, project_id, company_id):
                    for h in (holder, *photos) if isinstance(h, dict) for k, v in h.items()):
                 raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
     return data
+
+
+def _whole_mark(mark, stored):
+    """The competent person's mark as it may be stored: when a light read left
+    the drawing out, it is put back from the same mark on the stored record, or
+    the save is refused. No screen sends one back; none may lose the drawing."""
+    flag = "paths" + SIGNATURE_DEFERRED_SUFFIX
+    if not isinstance(mark, dict) or flag not in mark:
+        return mark
+    kept = stored if isinstance(stored, dict) else {}
+    if not kept.get("paths") or any(
+            mark.get(f) != kept.get(f) for f in _SIGNATURE_IDENTITY_FIELDS):
+        raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+    return {**{k: v for k, v in mark.items() if k != flag}, "paths": kept["paths"]}
+
+
+def _mark_over_new_content(record, data, incoming):
+    """The stored mark un-affirmed, when `data` is not what it was made over and
+    `incoming` is no fresh signature; else None. See NEW CONTENT ON A SIGNED
+    DRAFT in update_logbook: a PUT and a POST change a record by one rule."""
+    stored = record.get("cp_signature")
+    # WORK_TRADES IS DERIVED, NOT CONTENT. Stamped on every daily_jobsite
+    # write, so a log saved before the field existed differs from its own
+    # re-save by that field alone -- which must not un-affirm a signature.
+    if (data is None or not _is_affirmed_signature(stored)
+            or _without_work_trades(data) == _without_work_trades(record.get("data"))):
+        return None
+    # "Fresh" is the ledger's own identity of a signing act. A mark with no
+    # identity of its own is never fresh: nothing tells it from the old one.
+    if _is_affirmed_signature(incoming) and (
+            signature_ledger_key("logbook", "", "", incoming)
+            != signature_ledger_key("logbook", "", "", stored)):
+        return None
+    return {**stored, "affirmed": False,
+            "affirmation_cleared_at": datetime.now(timezone.utc).isoformat(),
+            "affirmation_cleared_reason": "data_changed_after_signature"}
+
+
+def _is_same_mark(a, b) -> bool:
+    """One signing act, by the ledger's own identity of one. Two marks that
+    have none are not known to be the same."""
+    key = signature_ledger_key("logbook", "", "", a)
+    return key is not None and key == signature_ledger_key("logbook", "", "", b)
+
+
+async def _is_the_filing_again(record, data, current_user) -> bool:
+    """Whether this is the save that filed `record`, sent once more.
+
+    On a bad line the save arrives and the answer does not. The phone sends it
+    again and was told the record is already filed, so it told the man his
+    signature was not used while it was the one on file. The second try is
+    answered as the first was, and NOTHING IS WRITTEN: the same signing act,
+    the same name and the same content, or it is not this and is refused."""
+    if (record.get("status") != "submitted" or data.status != "submitted"
+            or logbook_is_withdrawn(record)
+            or not _is_affirmed_signature(data.cp_signature)
+            or not _is_same_mark(data.cp_signature, record.get("cp_signature"))
+            or (data.cp_name is not None and record.get("cp_name") != _resolved_cp_name(
+                record.get("log_type") or "", data.cp_name, current_user))):
+        return False
+    if data.data is None:
+        return True
+    try:
+        sent = await _restore_light_copy(
+            data.data, record.get("data"), record.get("project_id"), record.get("company_id"))
+    except HTTPException:
+        return False
+    return _without_work_trades(sent) == _without_work_trades(record.get("data"))
 
 
 @api_router.get("/logbooks/{logbook_id}")
@@ -33180,6 +33266,8 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
 
     existing = await db.logbooks.find_one(dedupe_filter)
     if existing:
+        if await _is_the_filing_again(existing, data, current_user):
+            return serialize_id(existing)
         # Tier 1 (1): a FINALIZED (locked) log is immutable (§28-211.1). An upsert
         # onto it is a tamper attempt — reject; corrections go through /amend.
         if existing.get("is_locked"):
@@ -33226,6 +33314,7 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
     # AFTER the two refusals above, which the app acts on by name.
     data.data = await _restore_light_copy(
         data.data, (existing or {}).get("data"), data.project_id, company_id)
+    data.cp_signature = _whole_mark(data.cp_signature, (existing or {}).get("cp_signature"))
     if existing:
         # Update existing
         _set_ops = {
@@ -33242,11 +33331,16 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
         }
         # AN ORIENTATION'S SIGNATURE IS NOT TAKEN OFF BY A SAVE WITHOUT ONE.
         # A trade typed on another phone arrives here late, with no signature,
-        # and nobody clears this mark on purpose: no screen offers it.
+        # and nobody clears this mark on purpose: no screen offers it. Over a
+        # changed record it is kept un-affirmed, so he must sign again before
+        # it can be filed.
         if (data.log_type == "subcontractor_orientation" and data.cp_signature is None
                 and existing.get("cp_signature")):
             for _field in ("cp_signature", "cp_name"):
                 _set_ops.pop(_field)
+            _cleared = _mark_over_new_content(existing, data.data, None)
+            if _cleared is not None:
+                _set_ops["cp_signature"] = _cleared
         await db.logbooks.update_one({"_id": existing["_id"]}, {"$set": _set_ops})
         # SAME READ-BACK, SAME MISS, SAME FIX as the insert below — see the
         # long note there. This branch is the one a CLIENT WITH NO LOG ID takes
@@ -33497,6 +33591,8 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     # that fetch was CP-only; it has not been for some time, so the test bought
     # a redundant read for every non-CP and, worse, read like a third write-
     # scope gate next to the two real ones.
+    if await _is_the_filing_again(existing_lb, data, current_user):
+        return serialize_id(existing_lb)
     _lock_target = existing_lb
     if _lock_target and _lock_target.get("is_locked"):
         raise HTTPException(status_code=423, detail="This log is finalized and cannot be edited. Create an amendment instead.")
@@ -33580,6 +33676,7 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     data.data = await _restore_light_copy(
         data.data, existing_lb.get("data"),
         existing_lb.get("project_id"), existing_lb.get("company_id"))
+    data.cp_signature = _whole_mark(data.cp_signature, existing_lb.get("cp_signature"))
 
     # ── NEW CONTENT ON A SIGNED DRAFT NEEDS A FRESH SIGNATURE ───────────────
     #
@@ -33593,23 +33690,7 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     #
     # Production 2026-10-13: zero affirmed drafts (all 433 affirmed logs are
     # submitted), so no flow in use reaches this; it closes the shape.
-    _cleared_sig = None
-    _stored_sig = (existing_lb or {}).get("cp_signature")
-    # WORK_TRADES IS DERIVED, NOT CONTENT. Stamped below on every daily_jobsite
-    # write, so a log saved before the field existed differs from its own
-    # re-save by that field alone -- which must not un-affirm a signature.
-    if (data.data is not None
-            and _without_work_trades(data.data) != _without_work_trades((existing_lb or {}).get("data"))
-            and _is_affirmed_signature(_stored_sig)):
-        _incoming = data.cp_signature
-        _fresh = (_is_affirmed_signature(_incoming)
-                  and signature_ledger_key("logbook", logbook_id, "", _incoming)
-                  != signature_ledger_key("logbook", logbook_id, "", _stored_sig))
-        if not _fresh:
-            _cleared_sig = dict(_stored_sig)
-            _cleared_sig["affirmed"] = False
-            _cleared_sig["affirmation_cleared_at"] = datetime.now(timezone.utc).isoformat()
-            _cleared_sig["affirmation_cleared_reason"] = "data_changed_after_signature"
+    _cleared_sig = _mark_over_new_content(existing_lb or {}, data.data, data.cp_signature)
 
     # ── SUBMIT GATE ─────────────────────────────────────────────────────────
     # THE PRIMARY PATH, not a mirror of create_logbook's. The ordinary CP flow is
