@@ -6,20 +6,27 @@ drawn there (lib.plan_drawn_openings: nothing that is, or could be, an opening w
 The first is one of a closed list:
 
   legend   its own line says so ("D3  DOOR TAG"), or it stands under a LEGEND heading;
-  other    its outline differs from the shape this family's read tags are drawn in;
+  other    its outline is another KIND of thing: the legend names the shape so, it is drawn on a layer of other things, or it
+           is a room's own name. Another shape than the family's is NOT enough: offices draw one door's tag another way, and
+           a sliding door on the wall layer looks like a wall;
   table    it stands in a ruled table or a row of 3 or more aligned columns, and no outline of the family's shape is round it;
-  note     it is part of a longer line of words (or one letter of a longer word), and no outline of the family's shape is
-           round it.
+  note     it stands inside a longer line of words (or is one letter of a longer word), and no outline of the family's shape
+           is round it. A line that STARTS with the mark ("D3 EXISTING TO REMAIN") is a tag with a remark: asked; so is one
+           whose leader runs to a door.
+
+A SUM ("W1: 60 x 60 = 25 SF") is a third thing: it is a sum, and no outline is drawn round the mark where every tag of its
+family has one. Those two facts need no opening looked for, so they stand on a plan with no layers too, and at a window.
 
 One fact alone asks. What the set's legend calls a shape is only a better word for the first fact, never a second one; but
 where the symbol also stands on that very thing's own layer (the legend shows the shape as a WALL tag, and the drafter put
 it on a wall layer), the layer is the second fact, and it may stand beside a window as wall tags do. A
 family whose shape is not learned is asked (legend excepted). On a plan with no door and window layers the app cannot see
-that no opening is drawn, so nothing is excused there. An excused place is named with its picture and a person can say it
+that no opening is drawn, so nothing but a sum is excused there. An excused place is named with its picture and a person can say it
 IS a door or window (lib.plan_sheet_check)."""
 from __future__ import annotations
 
 import logging
+import math
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -205,6 +212,35 @@ def longer_line(line, x: float) -> bool:
     return len(line) >= 3 and any(re.search(r"[A-Za-z]{2}", str(w[0])) and not (w[1] - 2 <= x <= w[3] + 2) for w in line)
 
 
+def is_a_sum(line, x: float) -> bool:
+    """the line starts with the mark at x and works a figure out: figures, an equals sign, then the figure it comes to
+    ("W2 4'-0" X 5'-0" QTY. 2 = 40'")"""
+    if not line or not line[0][1] - 2 <= x <= line[0][3] + 2:
+        return False
+    before, eq, after = " ".join(str(w[0]) for w in line[1:]).partition("=")
+    return bool(eq) and bool(re.search(r"\d", before)) and bool(re.match(r"\s*[\d.,]+", after))
+
+
+def leads_to_opening(page, segs, line) -> bool:
+    """a leader runs from this line of words to a door or window: a stroke with one end at the words and the other at one"""
+    from lib import plan_drawn_openings as pdo
+    if not line or not segs:
+        return False
+    x0, y0, x1, y1 = (min(w[1] for w in line), min(w[2] for w in line), max(w[3] for w in line), max(w[4] for w in line))
+    known = [s for s in segs if s[2]]
+    for d in page.drawings:
+        its = d.get("items") or []
+        if not its or any(it[0] != "l" for it in its) or pdo.layer_says(d.get("layer")) == "opening":
+            continue
+        ends = [(tuple(it[1]), tuple(it[2])) for it in its] + [(tuple(its[0][1]), tuple(its[-1][2]))]
+        for a, b in ends:
+            for p, q in ((a, b), (b, a)):
+                if (x0 - 8 <= p[0] <= x1 + 8 and y0 - 8 <= p[1] <= y1 + 8 and math.dist(p, q) > 12.0
+                        and pdo.drawn_within(known, q[0], q[1], 10.0)):
+                    return True
+    return False
+
+
 def _a(kind: str) -> str:
     return f"a{'n' if kind[0] in 'AEIOU' else ''} {kind.lower()}"
 
@@ -222,6 +258,10 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
     if mine and not family_shaped(o, mine) and on_its_own_layer(o, kind, mine):
         return {"kind": "other_symbol", "why": f"The drawing's legend shows this shape as {_a(kind)} tag, not a {it} tag. "
                                                f"It's drawn with the {kind.lower()}s."}
+    line = _line(words, x, y)
+    if mine and o is None and is_a_sum(line, x):
+        return {"kind": "note", "why": f"It's the start of a sum (\"{' '.join(str(w[0]) for w in line)[:80]}\"), not a {it} tag. "
+                                       f"No tag is drawn round it, and every {it} tag on this set has one."}
     # THE SECOND FACT, for every other first one: no door or window is drawn within a real tag's reach
     if not no_opening(segs, x, y, reach or own_reach, (o or {}).get("rect")):
         return None
@@ -230,18 +270,19 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
     if not mine or family_shaped(o, mine):
         return None
     if o:
-        theirs = [f for f in op.shapes_of(o, shapes) if f != family]
         room = [str(w[0]) for w in words if abs((w[1] + w[3]) / 2 - x) <= 50 and abs((w[2] + w[4]) / 2 - y) <= 30
                 and ROOM_WORD.match(str(w[0]))]
-        other = noun(theirs[0]) if theirs else it
+        from lib import plan_drawn_openings as pdo
+        with_others = pdo.holds_other_things(o.get("layer")) and not any(o.get("layer") in s["layers"] for s in mine)
         if kind:
             said = f"The drawing's legend shows this shape as {_a(kind)} tag, not a {it} tag"
-        elif other != it:
-            said = f"It's drawn like a {other} tag, not a {it} tag"
-        else:
-            said = f"It's in another shape than this set's {it} tags"
-        if room and not kind:
-            said += f", and it stands on a room name ({' '.join(dict.fromkeys(room))})"
+        elif room:
+            said = (f"It's in another shape than this set's {it} tags, and it stands on a room name "
+                    f"({' '.join(dict.fromkeys(room))})")
+        elif with_others:
+            said = f"It's in another shape than this set's {it} tags, and it's drawn with other things, not with the tags"
+        else:                                          # an odd shape and nothing that says what it is: a person looks
+            return None
         return {"kind": "other_symbol", "why": f"{said}. {none_near}"}
     # words round a place prove nothing by themselves: a real tag stands beside a note or among dimension figures
     if len(t) == 1:                                # one letter of a longer word ("SLOPE DN" set one letter at a time)
@@ -251,8 +292,7 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
             return {"kind": "note", "why": f"It's one letter of a longer word, not a {it} tag. {none_near}"}
     if _in_table(page, words, x, y):
         return {"kind": "table", "why": f"It's a line in a table on the sheet, not a real {it}. {none_near}"}
-    line = _line(words, x, y)
-    if longer_line(line, x):
+    if longer_line(line, x) and not line[0][1] - 2 <= x <= line[0][3] + 2 and not leads_to_opening(page, segs, line):
         return {"kind": "note", "why": f"It's a word in a written note (\"{' '.join(str(w[0]) for w in line)[:80]}\"), "
                                        f"not a {it} tag. {none_near}"}
     return None

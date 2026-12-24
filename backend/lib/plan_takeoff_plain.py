@@ -200,6 +200,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
+    if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
+        return raw             # lib.plan_takeoff_export._no_tag_lines writes it whole, with its number and sheet
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)
@@ -398,6 +400,13 @@ def _at_least_why(lns) -> str:
     checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY
+    # the whole building's line says every sheet; a floor's says its own
+    drawn = [m.group(0) for c in checks[::-1] for m in [re.search(r"\d+ (?:is|are) drawn in this set with no tag the app can read(?: \(sheets? [^)]*\))?", c)] if m]
+    if drawn:
+        return f"At least this many - {drawn[0]}"
+    named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*)", c)] if m]
+    if named:
+        return f"At least this many - {named[0]}"
     parts = []
     for c in checks:
         for marker, text in (("only says to see the plans", "the schedule only says to see the plans, so it gives no number to check this count against"),
@@ -976,7 +985,8 @@ FOOTNOTE = ("Counts are for the whole building where a row says Yes. A row marke
             "part of it was not counted (the By floor page shows which floors). Wall lengths do not include the "
             "header over a door that could not be matched on the drawing.")
 BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whole building. \"not counted\" means the "
-                  "drawings did not let us count that floor; an empty box means there are none on that floor.")
+                  "drawings did not let us count that floor; an empty box means no tag for it was found on that floor. Doors and "
+                  "windows drawn with no tag are on the Not checked list.")
 
 
 def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:

@@ -285,10 +285,13 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
     out.sort(key=lambda s: (s["text"], s["x"], s["y"]))
     dedup: List[Dict[str, Any]] = []
     for s in out:
-        if dedup and dedup[-1]["text"] == s["text"] and \
-                math.hypot(dedup[-1]["x"] - s["x"], dedup[-1]["y"] - s["y"]) < DUP_PT:
-            continue
-        dedup.append(s)
+        again = False
+        for t in reversed(dedup):               # sorted from left to right: another tag may stand between the two prints
+            if t["text"] != s["text"] or s["x"] - t["x"] >= DUP_PT:
+                break
+            again = again or math.hypot(t["x"] - s["x"], t["y"] - s["y"]) < DUP_PT
+        if not again:
+            dedup.append(s)
     # a label in a table row is not a tag on the plan
     regions = proven_schedule_regions(page)
     # A SYMBOL IN A TABLE-LIKE STRUCTURE IS NEVER COUNTED, AND NEVER EXCUSED: `table` only says "do not count me as a tag

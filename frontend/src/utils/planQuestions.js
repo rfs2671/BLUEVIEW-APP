@@ -375,7 +375,8 @@ export function notCountedTitle(rows) {
 }
 export const notCountedHead = (r) => [r.floor, r.mark].filter(Boolean).join(', ');
 export const notCountedSheet = (r) => (r.sheet ? `Sheet ${r.sheet}` : '');
-export const notCountedReason = (r) => (r.counted ? `Counted. A person said this is a real ${nounOf(r)}.` : String(r.why || ''));
+// a person's own answer is shown as they gave it (who, what, when), so a mistaken one can be seen
+export const notCountedReason = (r) => (r.counted && r.person && r.why ? `Counted. ${r.why}` : r.counted ? `Counted. A person said this is a real ${nounOf(r)}.` : String(r.why || ''));
 export const notCountedButton = (r) => (r.counted || r.person ? 'Undo' : `Count it: this is a real ${nounOf(r)}`);
 export const notCountedVerdict = (r) => (r.counted || r.person ? 'not_sure' : 'tag');
 

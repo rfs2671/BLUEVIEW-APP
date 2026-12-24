@@ -565,8 +565,8 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
         self.assertEqual(qs[0]["question"], "Is this an F1 door?")
         self.assertEqual((qs[0]["number"], qs[0]["of"]), (1, len(qs)))
         self.assertIn("finishes", qs[0]["finishes"])
-        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) for g in _groups()) + 1,
-                         "every spot, and one 'are all tags circled' for the floors where a tag was read")
+        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) for g in _groups()),
+                         "every spot; 'are all tags circled' comes once they are answered")
         self.assertIn("quick question", out["summary"]["banner"])
 
     def test_a_not_sure_question_comes_back_later_not_never(self):
@@ -716,12 +716,15 @@ class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
         self.assertIn("Maria Lopez, Project Manager, 17 Dec 2026", self.Q.provenance(g))
 
     def test_the_list_has_one_completeness_question_last_in_each_group(self):
-        db, _ = _evidence(groups=_groups())
         from lib import plan_sheet_check as sc
-        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers), \
-                patch.object(sc, "MAX_QUESTIONS", 99):
-            out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
-        qs = out["questions"]
+
+        def listed(groups):
+            db, _ = _evidence(groups=groups)
+            with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers), \
+                    patch.object(sc, "MAX_QUESTIONS", 99):
+                return asyncio.run(server.list_spot_questions(PID, current_user=MARIA))["questions"]
+        self.assertFalse([q for q in listed(_groups()) if q["kind"] != "spot"], "never while a place on the floors is open")
+        qs = listed([_answer_all(g, ["yes"] * len(g["spots"]), complete=None) for g in _groups()])
         last = [q for q in qs if q["kind"] in ("complete", "complete_group")]
         self.assertTrue(last)
         sheet_of = {g["_id"]: g["sheet_number"] for g in _groups()}
@@ -865,7 +868,7 @@ class TheBannerPromisesOnlyWhatTheAnswersFinish(unittest.TestCase):
 
     def test_every_tag_free_says_the_whole_building(self):
         out = self._list()
-        n = out["summary"]["open"]
+        n = out["summary"]["open"] + 1                  # and the one look at the floors, which comes after them
         self.assertEqual(out["summary"]["banner"],
                          f"{n} quick questions would finish the D36, F1 and G2 counts for the whole building")
         self.assertEqual(sorted(out["summary"]["would_finish"]["building"]), ["D36", "F1", "G2"])

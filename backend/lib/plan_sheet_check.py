@@ -30,7 +30,7 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                 reconciled: Sequence[str], excused: Sequence[Dict[str, Any]] = (),
                 reach: Optional[Dict[str, float]] = None, mark_shapes: Optional[Dict[str, str]] = None,
                 doubted: Sequence[Dict[str, Any]] = (),
-                drawing: str = "", tagged: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+                drawing: str = "", tagged: Sequence[Dict[str, Any]] = (), unlisted: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     n = len(places)
     detail = (f"{sheet} ({track} set): {n} tag outline{'s' if n != 1 else ''} hold{'' if n != 1 else 's'} no readable tag; "
               f"the door and window counts on this sheet are not confirmed until a person has looked"
@@ -51,7 +51,8 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
             # that are drawn in another shape than their family's
             "mark_shapes": dict(mark_shapes or {}),
             "doubted": [{"x": float(d["label_at"][0]), "y": float(d["label_at"][1]), "mark": d["tag"]} for d in doubted],
-            "marks": dict(marks), "unlearned": sorted(unlearned), "reconciled_families": sorted(reconciled),
+            # `unlisted`: the marks no schedule lists, counted from the plans; a person may name a place one of them
+            "marks": dict(marks, **(unlisted or {})), "unlisted": sorted(unlisted or {}), "unlearned": sorted(unlearned), "reconciled_families": sorted(reconciled),
             "shapes": {f: [{"corners": list(s["shape"]["corners"]), "long": round(s["shape"]["long"], 2),
                             "short": round(s["shape"]["short"], 2), "fill": round(s["shape"]["fill"], 3),
                             "sym": s["shape"].get("sym", 1.0)} for s in ss]
@@ -101,30 +102,45 @@ def _near(a, b) -> bool:
 
 
 def build(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], old: Optional[Dict[str, Any]], *, now,
-          company_id: Any = None) -> Dict[str, Any]:
+          company_id: Any = None, typical: Sequence[str] = ()) -> Dict[str, Any]:
     """The sheet's document from the reading's item; answers and tapped places of the same page are kept."""
     track = str(item.get("track") or "filed")
     ph = psq.page_hash(page.get("file_hash"), page.get("page_number"))
     cid = check_id(project_id, track, item["sheet"], ph)
     old = old if old and old.get("_id") == cid else None
     had = list((old or {}).get("places") or [])
-    places = []
-    for p in item.get("places") or []:
-        prev = next((h for h in had if _near(h, p)), None)
-        places.append(dict(p, **_place_id(cid, p), **_answer_of(prev)))
-    for p in item.get("excused") or []:
-        if not any(_near(p, h) for h in places):
-            prev = next((h for h in had if _near(h, p)), None)
-            places.append(dict(p, **_place_id(cid, p), **_answer_of(prev)))
+    # TWO THINGS MAY STAND AT ONE PLACE (a wall tag's letter over a drain's, an outline round an excused word): each is its own
+    # place, known by where it is AND what is printed there, and none is dropped for another
+    now_ = [dict(p) for p in list(item.get("places") or []) + list(item.get("excused") or [])]
+    places, used, ids = [], [], set()
+    for p in now_:
+        prev = _was(p, [h for h in had if not any(h is u for u in used)], now_)
+        used += [prev] if prev else []
+        new = dict(p, **_place_id(cid, p), **_answer_of(prev))
+        if prev and prev.get("tapped") and not prev.get("excused"):
+            new.pop("excused", None)                    # a person tapped this excused place: it is asked, not excused again
+        if new["id"] in ids:
+            new["id"] = psq.spot_id(f"{cid}|{p.get('mark_read') or ''}|{len(ids)}", p["x"], p["y"])
+        ids.add(new["id"])
+        places.append(new)
     # a person's yes or no stays with its place and tag, whether or not this reading lists the place again
-    places += [h for h in had if (h.get("tapped") or h.get("answer") in (psq.YES, psq.NO)) and not any(_near(h, p) for p in places)]
+    places += [h for h in had if (h.get("tapped") or h.get("answer") in (psq.YES, psq.NO)) and not any(h is u for u in used)]
     return {"_id": cid, "project_id": str(project_id), "company_id": company_id, "track": track,
             "sheet_number": str(item["sheet"]), "sheet_title": page.get("sheet_title") or item.get("sheet_title"),
             "file_id": page.get("file_id"), "file_hash": page.get("file_hash"), "page_number": page.get("page_number"),
-            "page_hash": ph, "places": places, "reads": item.get("reads") or [], "marks": item.get("marks") or {},
+            "page_hash": ph, "places": places, "reads": item.get("reads") or [], "marks": item.get("marks") or {}, "unlisted": item.get("unlisted") or [],
             "unlearned": item.get("unlearned") or [], "drawing": item.get("drawing") or "", "completeness": (old or {}).get("completeness"),
-            "content": content_of(item),
+            "typical_levels": [str(x) for x in typical], "content": content_of(item),
             "updated_at": now}
+
+
+def _was(p: Dict[str, Any], had: Sequence[Dict[str, Any]], now_: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """the earlier reading's place that this one is: the same place with the same print, else one there that no other place
+    of this reading is"""
+    near = sorted((h for h in had if _near(h, p)), key=lambda h: _apart(h, p))
+    same = [h for h in near if h.get("mark_read") == p.get("mark_read")]
+    rest = [h for h in near if not any(q is not p and _near(h, q) and q.get("mark_read") == h.get("mark_read") for q in now_)]
+    return (same or rest or [None])[0]
 
 
 def _place_id(cid: str, p: Dict[str, Any]) -> Dict[str, str]:
@@ -132,28 +148,94 @@ def _place_id(cid: str, p: Dict[str, Any]) -> Dict[str, str]:
 
 
 def _answer_of(prev: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    keys = ("answer", "mark", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "tapped", "read_then", "beside")
+    keys = ("answer", "mark", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "tapped", "read_then",
+            "beside", "box", "apart", "said_before")
     return {k: prev[k] for k in keys if prev and prev.get(k) is not None}
 
 
-def tap(doc: Dict[str, Any], circled: Sequence[Tuple[float, float]], x: float, y: float) -> Tuple[str, Optional[Dict[str, Any]]]:
+def said_of(places: Sequence[Dict[str, Any]], sp: Dict[str, Any], tag: str) -> Optional[Dict[str, Any]]:
+    """what a person said of a printed `tag` when they named (or put aside) this very place on the sheet's check: it is the
+    tag, or it is not"""
+    p = next((p for p in sorted(places, key=lambda p: _apart(p, sp)) if (_in(p["box"], sp) if p.get("box") else
+              _apart(p, sp) < (SAME_PLACE_PT if p.get("tapped") else 4.0))), None)
+    if p is None:
+        return None
+    yes = p["answer"] == psq.YES and p.get("mark") == tag
+    return dict({k: p[k] for k in ("answered_by", "answered_by_name", "answered_by_role", "answered_at") if p.get(k)},
+                answer=psq.YES if yes else psq.NO, verdict=psq.V_TAG if yes else psq.V_NOT_TAG)
+
+
+def carry(doc: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """the sheet's places with the answers given on the same places of its copy in another set, or None when it adds none"""
+    given = [p for p in others if p.get("answer") in (psq.YES, psq.NO)]
+    out, n = [], 0
+    for h in doc.get("places") or []:
+        p = next((p for p in given if _apart(p, h) < 2 and p.get("mark_read") == h.get("mark_read")), None) \
+            if h.get("answer") not in (psq.YES, psq.NO) else None
+        n += p is not None
+        out.append(dict(h, **_answer_of(p)) if p else h)
+    for p in given:                                      # tapped there: a place this copy does not list
+        if p.get("tapped") and not any(_apart(p, h) < 2 for h in out):
+            out.append(dict(p, **_place_id(doc["_id"], p)))
+            n += 1
+    return out if n else None
+
+
+def tap(doc: Dict[str, Any], circled: Sequence[Sequence[Any]], x: float, y: float, box: Optional[Sequence[float]] = None,
+        others: Sequence[Dict[str, Any]] = (), fresh: Sequence[str] = ()) -> Tuple[str, Optional[Dict[str, Any]]]:
     """What a person's tap ("this tag has no circle") is: ("added", a new doubtful place), ("reopened", a place an earlier
-    answer or the app itself had put aside, to be asked again), ("already", None: that place already waits for an answer or
-    a tag is counted there; `circled`: the tags counted through the sheet's groups). Never two places for one tag."""
+    answer or the app itself had put aside, to be asked again), ("spot", a place one of the sheet's groups asks about: that
+    place is asked, never a second one for the same tag), ("already", None: that place already waits for an answer or a tag
+    is counted there).
+
+    `circled`: the tags counted through the sheet's groups (x, y, mark). `others`: the groups' places that are not counted.
+    `box`: the outline of the tag the finger landed in. WHICH TAG IS MEANT is the outline's to say: a tag is this one when it
+    stands in it. With no outline, the nearest one a finger may miss by. `fresh`: the places added by the same person's
+    other taps on this picture - two taps on two spots are two tags, however close."""
     p = {"x": round(float(x), 2), "y": round(float(y), 2)}
-    at = sorted((_apart(h, p), i) for i, h in enumerate(doc.get("places") or []))
-    if at and at[0][0] < SAME_TAP_PT:
-        h = doc["places"][at[0][1]]
-        if h.get("answer") == psq.YES or (h.get("answer") != psq.NO and not h.get("excused")):
+
+    def same(h, miss):
+        if box is not None and (h.get("box") or not h.get("tapped")):
+            return _in(box, h) or (bool(h.get("box")) and _in(h["box"], p))
+        return _apart(h, p) < (SAME_PLACE_PT if h.get("id") in fresh else miss)
+    counted = list(doc.get("reads") or []) + [{"x": c[0], "y": c[1]} for c in circled]
+    at = sorted([(_apart(h, p), 0, i, h) for i, h in enumerate(doc.get("places") or []) if same(h, SAME_TAP_PT)]
+                + [(_apart(h, p), 1, i, h) for i, h in enumerate(others) if same(h, SAME_TAP_PT)]
+                + [(_apart(r, p), 2, i, r) for i, r in enumerate(counted) if same(r, SAME_PLACE_PT)], key=lambda t: t[:3])
+    if at:
+        _d, kind, _i, h = at[0]
+        if kind == 2 or (kind == 0 and (h.get("answer") == psq.YES or (h.get("answer") != psq.NO and not h.get("excused")))):
             return "already", None
+        if kind == 1:
+            return "spot", h
         said = {k: h[k] for k in ("answer", "answered_by_name", "answered_at") if h.get(k)}
         return "reopened", dict({k: v for k, v in h.items() if k not in _ANSWER_KEYS and k != "excused"}, tapped=True,
                                 **({"said_before": said} if said else {}))
-    if any(_apart(r, p) < SAME_PLACE_PT for r in list(doc.get("reads") or []) + [{"x": cx, "y": cy} for cx, cy in circled]):
-        return "already", None
+    if box is not None:
+        p = {"x": round((box[0] + box[2]) / 2.0, 2), "y": round((box[1] + box[3]) / 2.0, 2)}
+    near = [[r["mark"], r["x"], r["y"]] for r in doc.get("reads") or []] + [[c[2], c[0], c[1]] for c in circled if len(c) > 2] \
+        + [[o.get("tag"), o["x"], o["y"]] for o in others]
     new = dict(p, families=sorted(set(doc.get("marks", {}).values())), words="", plain=False, tapped=True,
-               beside=[[r["mark"], r["x"], r["y"]] for r in doc.get("reads") or [] if _apart(r, p) < 2 * FINGER_PT])
+               beside=[b for b in near if _apart({"x": b[1], "y": b[2]}, p) < 2 * FINGER_PT],
+               **({"box": [round(float(v), 2) for v in box]} if box is not None else {}),
+               **({"apart": sorted(fresh)} if fresh else {}))
     return "added", dict(new, **_place_id(doc["_id"], new))
+
+
+def _in(box: Sequence[float], p: Dict[str, Any], over: float = 1.0) -> bool:
+    return box[0] - over <= float(p["x"]) <= box[2] + over and box[1] - over <= float(p["y"]) <= box[3] + over
+
+
+def one_tag(p: Dict[str, Any], q: Dict[str, Any]) -> bool:
+    """two places a person named with the same mark are one tag: at one spot, or two taps a finger's miss apart that are not
+    known to be two (each in its own outline, or both tapped on one picture)"""
+    if _apart(p, q) < 2.0:
+        return True
+    if not (p.get("tapped") and q.get("tapped")):
+        return False
+    if (p.get("box") and q.get("box")) or p.get("id") in (q.get("apart") or ()) or q.get("id") in (p.get("apart") or ()):
+        return False
+    return _apart(p, q) < SAME_TAP_PT
 
 
 _ANSWER_KEYS = ("answer", "mark", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "verdict", "read_then")
@@ -169,7 +251,7 @@ def reads_at(reads: Sequence[Dict[str, Any]], p: Dict[str, Any]) -> List[str]:
     got = [r["mark"] for r in reads if _near(r, p)]
     if p.get("tapped") and not got:
         had = p.get("beside") or []
-        new = sorted((_apart(r, p), r["mark"]) for r in reads if _apart(r, p) < FINGER_PT
+        new = sorted((_apart(r, p), r["mark"]) for r in reads if (_in(p["box"], r) if p.get("box") else _apart(r, p) < FINGER_PT)
                      and not any(b[0] == r["mark"] and abs(b[1] - r["x"]) < 2 and abs(b[2] - r["y"]) < 2 for b in had))
         got = [m for _d, m in new[:1]]
     return got
@@ -196,40 +278,65 @@ def place_words(p: Dict[str, Any]) -> str:
     return f"{float(p['x']) / 72:.1f} in from the left, {float(p['y']) / 72:.1f} in from the top"
 
 
-def left_out(docs: Sequence[Dict[str, Any]], items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def left_out(docs: Sequence[Dict[str, Any]], items: Sequence[Dict[str, Any]],
+             groups: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
     """not_counted, and every excused place of a sheet whose check is not built (or is out of date): nothing leaves without
     a trace, whether or not anybody has opened the questions"""
     have = {(str(d.get("track") or "filed"), str(d.get("sheet_number"))) for d in docs}
-    return not_counted(docs) + [
+    return not_counted(docs, groups) + [
         {"sheet": h["sheet"], "floor": psq.floor_name(h.get("sheet_title"), h["sheet"]), "track": str(h.get("track") or "filed"),
          "mark": p.get("mark_read"), "why": p["excused"], "counted": False, "place": place_words(p)}
         for h in items if (str(h.get("track") or "filed"), str(h["sheet"])) not in have
         for p in h.get("excused") or []]
 
 
-def not_counted(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _said(p: Dict[str, Any], what: str, read: str = "") -> str:
+    return (f"{p.get('answered_by_name') or 'A team member'} answered \"{what}\""
+            + (f" on {psq.when(p.get('answered_at'))}" if p.get("answered_at") else "")
+            + (f", where the app read {read}" if read else "") + ".")
+
+
+def not_counted(docs: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
     """NOT SILENT: every place left out of the count, with its reason and its picture (group and spot): the ones the app
     excused, with the mark a person gives by saying it is a door or window after all; and the ones a PERSON said are not a
-    tag (`person`), with who and when, so a mistaken answer can be seen and taken back."""
-    out = []
+    tag (`person`), with who and when, so a mistaken answer can be seen and taken back. The places a person's answer COUNTS
+    are listed after them (`counted` and `person`), for the same reason. `groups`: the tag questions' own places."""
+    out, yes = [], []
     for d in sorted(docs, key=lambda d: psq.floor_order_key(_where(d))):
         for p in d.get("places") or []:
-            person = p.get("answer") == psq.NO and not p.get("excused") and not disputed(d, p)
+            person = p.get("answer") in (psq.YES, psq.NO) and not p.get("excused") and not disputed(d, p)
             if not p.get("excused") and not person:
                 continue
+            named = person and p["answer"] == psq.YES
+            if named and p.get("mark") in reads_at(d.get("reads") or [], p):
+                continue                                    # the app reads the same there: its own count, not the person's
             row = {"group_id": d["_id"], "spot_id": p["id"], "sheet": d.get("sheet_number"), "floor": _where(d),
                    "track": str(d.get("track") or "filed"), "place": place_words(p),
                    "mark": p.get("mark_read"), "noun": psq.noun((p.get("families") or [None])[0]), "why": p.get("excused"),
-                   "counted": bool(p.get("excused")) and p.get("answer") == psq.YES,
+                   "counted": p.get("answer") == psq.YES,
                    "seen": stamp(d, p["id"]), "shown": psq.shown_hash("outline", [(d["_id"], p["id"])])}
-            if person:
+            if named:
+                row.update(person=True, mark=p.get("mark"), noun=psq.noun((d.get("marks") or {}).get(p.get("mark"))),
+                           why=_said(p, f"It is a tag: {p.get('mark')}"))
+            elif person:
                 read = ", ".join(p.get("read_then") or [])
-                row.update(person=True, mark=read or None, why=(
-                    f"{p.get('answered_by_name') or 'A team member'} answered \"Not a tag\""
-                    + (f" on {psq.when(p.get('answered_at'))}" if p.get("answered_at") else "")
-                    + (f", where the app read {read}" if read else "") + "."))
-            out.append(row)
-    return out
+                row.update(person=True, mark=read or None, why=_said(p, "Not a tag", read))
+            (yes if named else out).append(row)
+    for g in sorted(groups, key=lambda g: psq.floor_order_key(_where(g))):
+        if g.get("status") != psq.READY:
+            continue
+        added = psq._counted_yes(g)
+        for p in g.get("spots") or []:
+            counted = any(p is a for a in added)
+            if psq.is_disputed(g, p) or not (counted or p.get("answer") == psq.NO):
+                continue
+            (yes if counted else out).append({
+                "group_id": g["_id"], "spot_id": p["id"], "sheet": g.get("sheet_number"), "floor": _where(g),
+                "track": str(g.get("track") or "filed"), "place": place_words(p), "mark": g.get("tag"), "noun": g.get("noun"),
+                "why": _said(p, f"It is a {g.get('tag')} {g.get('noun') or 'tag'}" if counted else f"Not a {g.get('tag')} tag"),
+                "counted": counted, "person": True, "seen": psq.answer_stamp(g, p["id"]),
+                "shown": psq.shown_hash(psq.single_kind(p), [(g["_id"], p["id"])])})
+    return out + yes
 
 
 def current(doc: Dict[str, Any], page: Optional[Dict[str, Any]]) -> bool:
@@ -281,8 +388,9 @@ def _help(doc: Dict[str, Any], p: Dict[str, Any]) -> str:
     if p.get("tapped"):
         before = p.get("said_before") or {}
         return ("The yellow box marks the place you tapped." + (
-            f" {before.get('answered_by_name') or 'A team member'} answered \"Not a tag\" here before." if before else "") + do)
-    return "The yellow box marks an outline drawn like a tag with no tag the app can read in it." + do
+            f" {before.get('answered_by_name') or 'A team member'} answered \"Not a tag\" here before." if before else "") + do
+            + psq.typical_words(doc))
+    return "The yellow box marks an outline drawn like a tag with no tag the app can read in it." + do + psq.typical_words(doc)
 
 
 def questions(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -480,30 +588,57 @@ def _slot(q: Dict[str, Any]) -> List[str]:
 
 
 def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[str]]], track_of: Callable[[str], str],
-               most: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
+               most: Optional[int] = None, floor_later: Sequence[str] = (), floor_waits: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
     """(the questions to show, what is now chosen per set, the ones not asked). The three most valuable questions of a set
     are chosen once: a place in dispute first, then the answers that settle the most places. A chosen question stays (its
-    places opened one at a time are the same question); a place the person tapped follows from their own "No" and is free."""
+    places opened one at a time are the same question); a place the person tapped follows from their own "No" and is free.
+    THE FLOOR LOOK KEEPS A SLOT (`floor_later`: it comes once the places are answered): without it no answer settles a floor. It
+    is ONE look, after the last place shown is answered (`floor_waits`: the sets with a floor that has one), never one look now
+    and another for the next floor."""
     most = MAX_QUESTIONS if most is None else most
     chosen = {t: [list(s) for s in slots] for t, slots in chosen.items()}
     order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"),
                                                          -len(questions[i].get("members") or [1]), i))
     keep, dropped = set(), []
+    looks = set(floor_later) | {track_of(_first(q)) for q in questions if q.get("kind") in _FLOOR_KINDS and _unanswered(q)}
     for i in order:
         q = questions[i]
         if q.get("followup") or q.get("answer") in (psq.YES, psq.NO):      # nothing is being asked of anybody
             keep.add(i)
             continue
-        slots = chosen.setdefault(track_of((q.get("members") or [q])[0]["group_id"]), [])
+        track = track_of(_first(q))
+        slots = chosen.setdefault(track, [])
         key = _slot(q)
+        kept = int(track in looks and q.get("kind") not in _FLOOR_KINDS and most > 1 and not any("floor" in s for s in slots))
         if any(set(key) & set(s) for s in slots):
             keep.add(i)
-        elif len(slots) < most:
+        elif len(slots) < most - kept:
             slots.append(key)
             keep.add(i)
         else:
             dropped.append(q)
-    return [q for i, q in enumerate(questions) if i in keep], chosen, dropped
+    shown = [q for i, q in enumerate(questions) if i in keep]
+    first = {track_of(_first(q)) for q in shown if q.get("kind") not in _FLOOR_KINDS and q.get("answer") is None} & set(floor_waits)
+    return [q for q in shown if not (q.get("kind") in _FLOOR_KINDS and _unanswered(q) and track_of(_first(q)) in first)], chosen, dropped
+
+
+def twins(docs: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """{id of a sheet's check: the check it is a copy of}: the same page of the same file in two drawing sets, read the same
+    way (plan_spot_questions.twins). It is asked once and both hold its answers."""
+    first: Dict[Any, Dict[str, Any]] = {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for d in sorted((d for d in docs if d.get("page_hash") and d.get("content")),
+                    key=lambda d: (str(d.get("track") or "filed") != "filed", str(d.get("track")), str(d["_id"]))):
+        one = first.setdefault((d["page_hash"], d["content"]), d)
+        if one is not d and (one.get("track") or "filed") != (d.get("track") or "filed"):
+            out[str(d["_id"])] = one
+    return out
+
+
+def with_twins(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    copy_of = twins(docs)
+    return [dict(d, places=copy_of[str(d["_id"])].get("places") or [], completeness=copy_of[str(d["_id"])].get("completeness"))
+            if str(d["_id"]) in copy_of else d for d in docs]
 
 
 # ── the takeoff ────────────────────────────────────────────────────────────
@@ -514,7 +649,7 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
     answer counts by: plan_spot_questions.apply_to_records), and the sheet's item says how many places are still open."""
     recs = list(records)
     by_key = {(d.get("track") or "filed", d.get("sheet_number")): d for d in docs
-              if current(d, pages.get((d.get("file_hash"), int(d.get("page_number") or 0))))}
+              if current(d, psq.page_of(pages, d))}
     pseudo, markers = [], []
     for i, h in enumerate(recs):
         if h.get("record_type") != "set_health" or h.get("kind") != HEALTH:
@@ -529,6 +664,11 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
         old = stale(doc, h)
         at_odds = [p for p in doc.get("places") or [] if disputed(doc, p, reads)]
         recs[i] = dict(h, open=max(len(open_places(doc)), int(old), len(at_odds)), unlooked=unlooked)
+        # the tags the sheet's own questions already counted from a person's yes: one of them is never counted again here
+        asked = [{"mark": str(r.get("label")), "x": r["payload"]["label_at"][0], "y": r["payload"]["label_at"][1]} for r in recs
+                 if _opening_row(r) and r["payload"].get("count_basis") == psq.PERSON_BASIS and r["payload"].get("label_at")
+                 and str(r.get("sheet_number")) == str(doc.get("sheet_number"))
+                 and str(r["payload"].get("track") or "filed") == str(doc.get("track"))]
         named: Dict[str, List[Dict[str, Any]]] = {}
         taken: List[Tuple[str, Dict[str, Any]]] = []          # a tag read since stands for ONE place a person named
         for p in doc.get("places") or []:
@@ -541,12 +681,15 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                     recs, _n = psq.withdraw_row(recs, str(doc.get("track")), str(doc.get("sheet_number")), r["mark"], r)
             if p["answer"] != psq.YES or p.get("mark") not in (doc.get("marks") or {}):
                 continue
+            here += [r for r in asked if r["mark"] in reads_at(asked, p) and _apart(r, p) < FINGER_PT]
             same = next((r for r in sorted(here, key=lambda r: _apart(r, p)) if r["mark"] == p["mark"]
                          and not any(r is t for _m, t in taken)), None)
             if same is not None:                               # read since: counted once
                 taken.append((p["mark"], same))
-            elif not any(q.get("tapped") and p.get("tapped") and _apart(p, q) < SAME_TAP_PT for q in named.get(p["mark"], [])):
+            elif not any(one_tag(p, q) for q in named.get(p["mark"], [])):
                 named.setdefault(p["mark"], []).append(p)
+        for mark in [m for m in sorted(named) if m in (doc.get("unlisted") or [])]:
+            recs = _more_unlisted(recs, doc, mark, named.pop(mark))
         for mark, ps in sorted(named.items()):
             detail = f"{mark} on {doc['sheet_number']}: {len(ps)} added from outlines a person named"
             markers.append({"record_type": "set_health", "kind": psq.KIND, "sheet": doc["sheet_number"], "subject": mark,
@@ -569,6 +712,34 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                         and str(r.get("sheet")) == g["sheet_number"] and str(r.get("track") or "filed") == g["track"] else r
                         for r in recs]
     return settle_unread(recs, docs, groups, pages)
+
+
+def _more_unlisted(recs: List[Dict[str, Any]], doc: Dict[str, Any], mark: str, places: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The places a person named a mark that no schedule lists, added to that mark's own count from the plans (it has no rows of a
+    schedule to join). A place the app read already is that one tag; a sheet the app could not prove keeps no number at all."""
+    mine = [i for i, h in enumerate(recs) if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED
+            and str(h.get("track") or "filed") == str(doc.get("track") or "filed") and str(h.get("sheet")) == str(doc.get("sheet_number"))
+            and str(h.get("subject")) == mark]                 # the reading may write the item once a tag: they all say one count
+    at = mine[0] if mine else None
+    if at is not None and not recs[at].get("proven"):
+        return recs
+    was = (recs[at]["proven"] if at is not None else {"count": 0, "size": None, "places": [], "basis": "named by a person"})
+    new = [p for p in places if not any(one_tag(p, dict(q, mark=mark)) or _in(q["box"], p) for q in was.get("places") or [])]
+    if not new:
+        return recs
+    by = sorted({str(p.get("answered_by_name") or "a person") for p in new} | set(was.get("named_by") or []))
+    proven = dict(was, count=int(was["count"]) + len(new), named_by=by, named=int(was.get("named") or 0) + len(new),
+                  places=list(was.get("places") or []) + [
+                      {"x": p["x"], "y": p["y"], "box": p.get("box") or [p["x"] - 9, p["y"] - 9, p["x"] + 9, p["y"] + 9]} for p in new])
+    if at is not None:
+        return [dict(h, proven=proven) if i in mine else h for i, h in enumerate(recs)]
+    return recs + [{"record_type": "set_health", "kind": UNLISTED, "sheet": doc.get("sheet_number"), "subject": mark,
+                    "track": doc.get("track") or "filed", "family": (doc.get("marks") or {}).get(mark), "project_id": doc.get("project_id"),
+                    "detail": f"{mark} was named by a person on {doc.get('sheet_number')}; no door or window schedule lists it", "proven": proven}]
+
+
+#: the health item of a mark the plans print and no schedule lists
+UNLISTED = "plan_tag_not_in_schedule"
 
 
 def _opening_row(r: Dict[str, Any]) -> bool:
@@ -594,7 +765,7 @@ def settle_unread(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, An
              if h.get("record_type") == "set_health" and h.get("kind") == HEALTH}
     drop: set = set()
     for d in list(docs) + list(groups):
-        if not current(d, pages.get((d.get("file_hash"), int(d.get("page_number") or 0)))):
+        if not current(d, psq.page_of(pages, d)):
             continue
         key = (str(d.get("track") or "filed"), str(d.get("sheet_number")))
         here = [r for r in recs if _names_nothing(r) and str(r.get("sheet_number")) == key[1]
@@ -678,10 +849,25 @@ def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             track, fam = str(px.get("track") or "filed"), px.get("family")
             blank.setdefault((track, fam, str(r.get("sheet_number"))), set()).add(what)
             blank.setdefault((track, fam), set()).add((str(r.get("sheet_number")), what))
-    if not sheets and not sets and not tags and not blank:
+    with_others = {(str(h.get("track") or "filed"), str(h.get("subject"))) for h in records
+                   if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED and h.get("also_in")}
+    if not sheets and not sets and not tags and not blank and not with_others:
         return list(records)
+
+    def drawn_on(track, fam):
+        return sorted({s for s, _w in blank.get((track, fam), ())})
     out = []
     for r in records:
+        if r.get("record_type") == "set_health" and r.get("kind") == UNLISTED and r.get("proven"):
+            # A MARK NO SCHEDULE LISTS is counted from the same drawings, so the same doubts keep it "at least"
+            track, sheet = str(r.get("track") or "filed"), str(r.get("sheet"))
+            alike = [f for f in {k[1] for k in blank if k[0] == track} if psq.noun(f) == psq.noun(r.get("family"))]
+            n = len({w for f in alike for w in blank.get((track, f, sheet), ())})
+            n_any = len({w for f in alike for w in blank.get((track, f), ())})
+            here, any_ = (track, sheet) in sets or bool(r.get("also_in")), track in everywhere or (track, str(r.get("subject"))) in with_others
+            out.append(dict(r, open=here or n > 0, open_any=any_ or n_any > 0, waiting=here, waiting_any=any_, untagged=n, untagged_any=n_any,
+                            untagged_on=sorted({s for f in alike for s in drawn_on(track, f)})) if here or any_ or n_any else r)
+            continue
         if not _opening_row(r) or _names_nothing(r):
             out.append(r)
             continue
@@ -691,6 +877,7 @@ def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         here = key in sets or (*key, str(r.get("label"))) in sheets
         any_ = track in everywhere or (track, str(r.get("label"))) in tags
         n, n_any = len(blank.get((track, px.get("family"), key[1]), ())), len(blank.get((track, px.get("family")), ()))
-        more = dict(untagged=n, untagged_any=n_any, waiting=here, waiting_any=any_) if n_any else {}
+        more = dict(untagged=n, untagged_any=n_any, waiting=here, waiting_any=any_,
+                    untagged_on=drawn_on(track, px.get("family"))) if n_any else {}
         out.append(dict(r, payload=dict(px, open=here or n > 0, open_any=any_ or n_any > 0, **more)) if here or any_ or n_any else r)
     return out

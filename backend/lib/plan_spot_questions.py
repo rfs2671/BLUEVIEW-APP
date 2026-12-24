@@ -130,6 +130,14 @@ def page_hash(file_hash: Any, page_number: Any) -> str:
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
 
+def page_of(pages: Dict[Tuple, Dict[str, Any]], doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The project's current page an answer's document is about: {(drawing set, file hash, page number): page}. The same PDF
+    may be in two drawing sets, and an answer given for one set is never put on the other's page. A page whose set is not
+    known is keyed by its file and number alone."""
+    at = (doc.get("file_hash"), int(doc.get("page_number") or 0))
+    return pages.get((str(doc.get("track") or "filed"), *at)) or pages.get(at)
+
+
 def group_id(project_id: Any, track: Any, sheet: Any, tag: Any, phash: str) -> str:
     key = "|".join([str(project_id), KIND, str(track or "filed"), str(sheet or ""),
                     str(tag or ""), phash])
@@ -481,7 +489,7 @@ def posted_kind(groups: Dict[str, Dict[str, Any]], members: Sequence[Dict[str, A
 def is_set_aside(group: Dict[str, Any], sp: Dict[str, Any]) -> bool:
     """This open place is asked in a set-aside question ("these look like wall-type marks, not window tags. Right?"), where a
     group's YES means "none of them is a tag"."""
-    return bool(sp.get("aside")) and not sp.get("unaskable") \
+    return bool(sp.get("aside")) and not sp.get("unaskable") and not sp.get("tapped") \
         and sp.get("answer") is None and not any(sp.get("id") == d.get("id") for d in disputed_spots(group))
 
 
@@ -782,6 +790,81 @@ def open_spots(group: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [s for s in group.get("spots") or [] if s.get("answer") not in (YES, NO) or any(s is d for d in disputed_spots(group))]
 
 
+def tap_spot(group: Dict[str, Any], spot: str, now: Any) -> Dict[str, Any]:
+    """THE PERSON TAPPED A PLACE THIS GROUP ALREADY ASKS ABOUT (or settled as "not a tag"): that place is the one asked, by
+    itself and outside the limit, never a second place for the same tag. An earlier answer is taken back and kept on record."""
+    out = dict(group, spots=[dict(s) for s in group.get("spots") or []], rev=int(group.get("rev") or 0) + 1, updated_at=now)
+    for s in out["spots"]:
+        if s["id"] == spot:
+            if s.get("answer") in ANSWERS:
+                s["said_before"] = {k: s[k] for k in ("answer", "answered_by_name", "answered_at") if s.get(k)}
+            for k in ("answered_by", "answered_by_name", "answered_by_role", "answered_at", "verdict", "via", "group_size",
+                      "redecided", "unsure_look", "rev"):
+                s.pop(k, None)
+            s.update(answer=None, tapped=True)
+    if isinstance(out.get("completeness"), dict) and out["completeness"].get("answer") in (YES, NO):
+        out["earlier_completeness"] = out["completeness"]
+    out["completeness"] = None
+    return out
+
+
+def carry(group: Dict[str, Any], said: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The group with what a person already answered about the SAME place elsewhere (`said(spot)`: the answer's own fields, or
+    None) put on every place nobody has answered here: a place is never asked about twice."""
+    spots, n = [], 0
+    for sp in group.get("spots") or []:
+        got = said(sp) if sp.get("answer") not in (YES, NO) else None
+        n += bool(got)
+        spots.append(dict(sp, **got) if got else sp)
+    return dict(group, spots=spots) if n else group
+
+
+_SAID = ("answer", "verdict", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "via", "group_size", "redecided")
+
+
+def said_at(spots: Iterable[Dict[str, Any]], sp: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """the yes or no given at this very place in another document of the same drawing"""
+    s = next((s for s in spots if s.get("answer") in (YES, NO) and abs(s["x"] - sp["x"]) < 2 and abs(s["y"] - sp["y"]) < 2), None)
+    return {k: s[k] for k in _SAID if s.get(k) is not None} if s else None
+
+
+# ── ONE DRAWING IN TWO SETS IS ASKED ABOUT ONCE ──
+
+def _same_reading(g: Dict[str, Any]) -> Any:
+    at = lambda ps: tuple(sorted((round(float(p["x"]), 1), round(float(p["y"]), 1)) for p in ps or []))
+    return (g.get("page_hash"), str(g.get("tag")), at(g.get("read_symbols")), at(g.get("spots")))
+
+
+def twins(groups: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """{id of a group: the group it is a copy of}: the same page of the same file in two drawing sets, read the same way. The
+    city-filed set's (else the first set's) is the one that is asked and answered."""
+    first: Dict[Any, Dict[str, Any]] = {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for g in sorted((g for g in groups if g.get("status") in (READY, UNASKABLE) and g.get("page_hash")),
+                    key=lambda g: (str(g.get("track") or "filed") != "filed", str(g.get("track")), str(g["_id"]))):
+        one = first.setdefault(_same_reading(g), g)
+        if one is not g and (one.get("track") or "filed") != (g.get("track") or "filed"):
+            out[str(g["_id"])] = one
+    return out
+
+
+def with_twins(groups: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The groups, each copy holding the answers given on the one that is asked."""
+    copy_of = twins(groups)
+    out = []
+    for g in groups:
+        one = copy_of.get(str(g["_id"]))
+        if one is not None:
+            at = {(round(float(s["x"]), 1), round(float(s["y"]), 1)): s for s in one.get("spots") or []}
+            spots = []
+            for s in g.get("spots") or []:
+                o = at[(round(float(s["x"]), 1), round(float(s["y"]), 1))]
+                spots.append(dict({k: v for k, v in s.items() if k not in _SAID}, **{k: o[k] for k in _SAID if k in o}))
+            g = dict(g, spots=spots, completeness=one.get("completeness"))
+        out.append(g)
+    return out
+
+
 #: the most places or floors one group answer may cover: the answer route (answer_spot_questions_many) refuses more
 MAX_GROUP = 60
 
@@ -822,7 +905,7 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
     tables: List[Dict[str, Any]] = []
     for g in groups:
         for sp in open_spots(g):
-            if sp.get("table_box") and sp.get("table_like") and not sp.get("unaskable") and not is_set_aside(g, sp) \
+            if sp.get("table_box") and sp.get("table_like") and not sp.get("unaskable") and not sp.get("tapped") and not is_set_aside(g, sp) \
                     and not any(sp is d for d in disputed_spots(g)):
                 for c in tables:
                     if c["track"] == (g.get("track") or "filed") and same_table(c["box"], sp["table_box"]):
@@ -848,7 +931,7 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
         for sp in open_spots(g):
             if (g["_id"], sp["id"]) in taken:
                 continue
-            if sp.get("unaskable") or not sp.get("look") or any(sp is d for d in disputed_spots(g)):
+            if sp.get("unaskable") or sp.get("tapped") or not sp.get("look") or any(sp is d for d in disputed_spots(g)):
                 continue
             key = (g.get("track") or "filed", g["tag"], g.get("noun"), str(sp.get("hidden_by") or ""), bool(sp.get("table_like")))
             for c in seeds:
@@ -948,6 +1031,8 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
                       **({"table_like": True} if sp.get("table_like") else {}),
                       **({"table_box": sp["table_box"]} if sp.get("table_box") else {}),
                       **({"aside": sp["aside"]} if sp.get("aside") else {}))
+        elif prev:                              # tapped on the floor picture, or an answer taken back by it: still so
+            sp = dict(sp, **{k: prev[k] for k in ("tapped", "said_before") if prev.get(k)})
         spots.append(sp)
     out = dict(new, spots=spots, created_at=old.get("created_at") or new.get("created_at"))
     # A PERSON'S "NO" IS NEVER OVERRIDDEN AND NEVER LOST: when a place somebody said no to is now a symbol the app read, the
@@ -1166,6 +1251,12 @@ def callout_text(group: Dict[str, Any], spot: Dict[str, Any]) -> str:
     return f"The drawing's own text says \"{spaced}\" here, but it is covered by {by}."
 
 
+def typical_words(group: Dict[str, Any]) -> str:
+    lv = [str(x) for x in group.get("typical_levels") or []]
+    return (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
+            if len(lv) > 1 else "")
+
+
 def question_text(group: Dict[str, Any], spot: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """The words on the screen. One plain question; the buttons say what each
     answer does. A place where the tag's own text is covered is asked as "is there a door here?"."""
@@ -1182,9 +1273,7 @@ def question_text(group: Dict[str, Any], spot: Optional[Dict[str, Any]] = None) 
             "yes": f"Yes, it is {article(tag)} {tag} {n}", "no": "No, it is not (keep my no)", "not_sure": "Not sure",
         }
     if spot and spot.get("hidden_by"):
-        lv = [str(x) for x in group.get("typical_levels") or []]
-        typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
-               if len(lv) > 1 else "")
+        typ = typical_words(group)
         where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
         return {
             "question": f"Is there {article(n)} {n} here?",
@@ -1195,9 +1284,7 @@ def question_text(group: Dict[str, Any], spot: Optional[Dict[str, Any]] = None) 
             "yes": f"Yes, there is {article(n)} {n}", "no": f"No {n}", "not_sure": "Not sure",
         }
     where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
-    lv = [str(x) for x in group.get("typical_levels") or []]
-    typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
-           if len(lv) > 1 else "")
+    typ = typical_words(group)
     if spot and spot.get("table_like"):
         return {
             "question": f"Is this {article(tag)} {tag} {n} on the plan, or a row in a table?",
@@ -1221,9 +1308,7 @@ def complete_text(group: Dict[str, Any]) -> Dict[str, str]:
     """ONE COMPLETENESS QUESTION PER FLOOR: the picture is the plan with every counted door and window tag circled;
     the person looks for one with no circle, and taps it."""
     where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
-    lv = [str(x) for x in group.get("typical_levels") or []]
-    typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
-           if len(lv) > 1 else "")
+    typ = typical_words(group)
     return {
         "question": "Are all the door and window tags on this floor circled?",
         "where": f"{where} (sheet {group.get('sheet_number')})",
@@ -1422,7 +1507,12 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
     from lib import plan_search as S
     recs = list(records)
     applied: List[Dict[str, Any]] = []
+    # a row number no row has: answers are applied in more than one call, and each goes on where the last one stopped
     next_ordinal: Dict[str, int] = {}
+    for x in recs:
+        if x.get("record_type") == "glyph" and int(x.get("ordinal") or 0) >= ORDINAL_BASE:
+            at_ = str(x.get("page_id"))
+            next_ordinal[at_] = max(next_ordinal.get(at_, 0), int(x["ordinal"]))
     # A PERSON'S "NO" ALWAYS WINS (the only place it is enforced on the takeoff): where the app's own rows count a place a
     # person said no to - whether the refusal changed, went away, or never moved - the floor's rows are withdrawn and the
     # disagreement is shown as the floor's refusal. Never counted, never "confirmed by a person".
@@ -1432,7 +1522,7 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
         if g.get("status") not in (READY, UNASKABLE, UNMATCHED) or not any(
                 sp.get("answer") == NO for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or [])):
             continue
-        page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
+        page = page_of(pages, g)
         if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
             continue
         mine = [x for x in recs if x.get("record_type") == "glyph" and x.get("label") == g["tag"]
@@ -1489,7 +1579,7 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
         if g["_id"] in blocked:
             continue
         if g.get("status") == UNASKABLE:
-            page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
+            page = page_of(pages, g)
             if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
                 continue
             sentence = unaskable_sentence(g)
@@ -1508,7 +1598,7 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
         partial = state(g) != "complete" or (confirmed_count(g) is None and not nothing)
         if partial and not _counted_yes(g):
             continue
-        page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
+        page = page_of(pages, g)
         if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
             continue
         h = next((x for x in recs if x.get("record_type") == "set_health" and x.get("kind") == KIND
@@ -1585,14 +1675,18 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
             mech=page, arch=page, family=family, pass_key=f"{g['sheet_number']}|person|{family}",
             units={"tags": [], "method": "sheet_scope", "zero_units": False, "multi_level": {}},
             widest_door={}, mech_count=len(located))
+        # A TAG ON A SHEET DRAWN FOR SEVERAL FLOORS STANDS ON EACH OF THEM, whoever found it: the reading's own word for the
+        # sheet, as its read rows carry it
+        floors = typical_levels_of([x for x in recs if x.get("record_type") == "set_health"], g["track"], g["sheet_number"]) \
+            or [str(x) for x in g.get("typical_levels") or []]
         for r, rec in zip(rows, located):
-            # an ordinal no pass row has: one per page, counted up across groups
+            # an ordinal no other row has: one per page, counted up across groups
             r["ordinal"] = next_ordinal[str(page.get("page_id"))] = next_ordinal.get(str(page.get("page_id")), ORDINAL_BASE - 1) + 1
             r["payload"].update(kind=op.KIND, opening_version=op.OPENING_VERSION, track=g["track"])
             if id(rec) in person_of:
                 r["payload"][PERSON_KEY] = person_of[id(rec)]
-            if len(g.get("typical_levels") or []) > 1:
-                r["payload"]["typical_levels"] = [str(x) for x in g["typical_levels"]]
+            if len(floors) > 1:
+                r["payload"]["typical_levels"] = floors
             r["payload"]["person_group"] = {"id": g["_id"], "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
                                             "provenance": provenance(g)}
         match = [r for r in rows if S.glyph_in_census(r, cen)]
@@ -1759,6 +1853,8 @@ def floor_marks(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]
             counted.append((float(r["x"]), float(r["y"]), str(r.get("noun") or "item")))
     for p_ in (check or {}).get("places") or []:
         if p_.get("answer") == YES and p_.get("mark"):
+            if any(abs(p_["x"] - x) < 2 and abs(p_["y"] - y) < 2 for x, y, _n in counted):
+                continue
             counted.append((float(p_["x"]), float(p_["y"]), noun((check.get("marks") or {}).get(p_["mark"]))))
         elif p_.get("answer") != NO:
             other.append((float(p_["x"]), float(p_["y"])))
@@ -1873,7 +1969,7 @@ def _single_spot(g: Dict[str, Any], s: Dict[str, Any], info: Dict[str, Any]) -> 
         "kind": "spot", "group_id": g["_id"], "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
         "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
         "question": words["question"], "where": words["where"], "help": words["help"],
-        "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
+        "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")), "followup": bool(s.get("tapped")),
         "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
         # a place IN DISPUTE is asked again as an open question: its stored no is not shown as the answer
         "answer": None if is_disputed(g, s) else s.get("answer"), "seen": answer_stamp(g, s["id"]),
@@ -2098,10 +2194,16 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
     # ONE COMPLETENESS QUESTION PER FLOOR, after the places asked about on it. Held while a sheet has a doubtful outline
     # or a tapped place nobody has answered (`hold`: {(set, sheet)}): the picture it would show is not finished
     held = set(hold)
+    # (a floor with a place nobody has answered cannot be confirmed: its look is asked when they are, never as a question
+    # whose every Yes is refused)
+    waits = {(str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in (i["group"] for i in ordered)
+             if g.get("status") == READY and any(s.get("answer") not in ANSWERS for s in g.get("spots") or [])}
     floors_: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for g in groups:
         key = (str(g.get("track") or "filed"), str(g.get("sheet_number")))
-        if key not in held and g.get("status") == READY and not held_back(g) \
+        if key in waits or key in held:
+            continue
+        if g.get("status") == READY and not held_back(g) \
                 and (needs_completeness(g) or (g.get("completeness") or {}).get("answer") is not None):
             floors_.setdefault(key, []).append(g)
     for key, mem in sorted(floors_.items(), key=lambda kv: floor_order_key(floor_name(kv[1][0].get("sheet_title"), kv[0][1]))):

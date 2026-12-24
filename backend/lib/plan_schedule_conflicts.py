@@ -383,7 +383,11 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
     (the same condition the takeoff counts it under). The building number and its words come from
     lib.plan_unlisted_tags, the same functions the takeoff row uses, so the two can never differ. Nothing is said when
     the floors a sheet stands for are not known."""
+    from lib import plan_sheet_check as sc
     from lib import plan_unlisted_tags as pun
+    # the doubts that keep the takeoff's row "at least" keep this sentence "at least" too
+    health = [h for h in sc.mark_open([dict(h, record_type="set_health") for h in health] + [
+        dict(r, record_type=r.get("record_type") or "glyph") for r in rows]) if h.get("record_type") == "set_health"]
     rows = [r for r in rows if isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
     by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for h in health:
@@ -404,7 +408,8 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
             continue
         levels = sorted({lv for v in levels_of.values() for lv in v}, key=lambda x: (len(x), x))
         noun = (kind_of or {}).get(tag) or "door"
-        sentence = pun.sentence(tag, size, pun.building_total(per_sheet, levels_of), levels, noun)
+        sentence = pun.sentence(tag, size, pun.building_total(per_sheet, levels_of), levels, noun,
+                                any(h.get("open_any") for h in hs))
         sheets = sorted(per_sheet)
         places = []
         for h in hs[:2]:

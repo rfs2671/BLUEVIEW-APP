@@ -225,6 +225,8 @@ ok(/tappedWords\(res\)/.test(scrOnce), 'the screen says it');
 // a place a person said is not a tag is listed, with Undo
 const saidNo = { floor: '2nd floor', person: true, why: 'Maria answered "Not a tag".', counted: false };
 ok(M.notCountedButton(saidNo) === 'Undo' && M.notCountedVerdict(saidNo) === 'not_sure' && M.notCountedReason(saidNo) === saidNo.why && M.notCountedTitle([saidNo]) === 'Not counted, and why (1)', 'a mistaken "Not a tag" can be taken back');
+const saidYes = { floor: '2nd floor', person: true, mark: 'D36', noun: 'door', why: 'Maria answered "It is a tag: D36" on 3 May.', counted: true };
+ok(M.notCountedReason(saidYes) === `Counted. ${saidYes.why}` && M.notCountedButton(saidYes) === 'Undo' && M.notCountedVerdict(saidYes) === 'not_sure' && M.notCountedTitle([saidYes]) === 'Counted by a person (1)', 'a mistaken Yes is shown with who gave it, and can be taken back');
 ok(!/every tag/.test(M.NOTHING_TO_ASK.body), 'nothing to ask never claims that everything was read');
 // a whole floor is marked on a bigger picture; two places as near as two tags stay two
 ok((scrOnce.match(/<TapPicture zoom=\{follow\.floor \?/g) || []).length === 2 && /onTap\(tapFraction\(px, py, box\.w, box\.h, ratio\), near\)/.test(read('src/components/TapPicture.jsx')), 'the floor picture opens zoomed in');

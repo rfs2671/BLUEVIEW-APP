@@ -209,7 +209,10 @@ def test_a_reading_that_found_something_else_takes_the_floors_look_again():
     w.ref = {(2, "D36"): (9, 12)}
     assert w.count()[1] == "at least"
     w.prepare()
-    assert w.count()[1] == "at least" and w.open()
+    assert w.count()[1] == "at least"
+    # three questions were asked already: the new place is named with its reason, and the floor look - which cannot be confirmed
+    # while that place is open - is not asked as a question whose every Yes is refused
+    assert not w.open() and [x["tag"] for x in w.listed()["summary"]["not_asked"]] == ["D36"]
 
 
 def test_the_same_file_uploaded_again_keeps_its_pictures():
@@ -269,7 +272,7 @@ def test_a_screen_left_open_while_preparing_changes_nothing_about_what_is_asked(
         server._SPOT_RUNNING.discard(T.PID)
         coll.update_one = write
     assert states and set(states) == {"preparing"}
-    assert asked(quiet) == asked(watched) and len(asked(quiet)) == 3
+    assert asked(quiet) == asked(watched) and len(asked(quiet)) == 2          # the floor look is the third, when these are answered
 
 
 # ── a tag with no circle, tapped ─────────────────────────────────────────────────────────────────────────────────────────

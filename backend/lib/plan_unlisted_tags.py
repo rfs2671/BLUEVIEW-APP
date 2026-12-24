@@ -265,6 +265,6 @@ def size_words(size) -> str:
     return f"{n(size[0])} x {n(size[1])}"
 
 
-def sentence(tag: str, size, total: int, levels, kind: str = "door") -> str:
-    return (f"{tag} ({size_words(size)}): {total} {kind}s on {floors_phrase(levels)}, not in the {kind} schedule. "
+def sentence(tag: str, size, total: int, levels, kind: str = "door", minimum: bool = False) -> str:
+    return (f"{tag} ({size_words(size)}): {'at least ' if minimum else ''}{total} {kind}s on {floors_phrase(levels)}, not in the {kind} schedule. "
             f"Ask the architect for the type before ordering.")

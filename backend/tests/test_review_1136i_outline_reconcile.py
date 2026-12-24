@@ -138,9 +138,10 @@ def test_a_reconciled_floor_is_not_asked_whole_and_an_unreconciled_one_is():
     for flag, extra in ((True, 0), (False, 1)):
         g = dict(group_of("D3", "A-101.00", "FIRST FLOOR PLAN", [(300.0, 200.0)], [], read=[(100.0, 100.0)]), outlines_reconciled=flag)
         qs = questions([g])
-        assert len(qs) == 1 + extra, [q["question"] for q in qs]
+        assert len(qs) == 1, [q["question"] for q in qs]
         g = psq.answer_spot(g, g["spots"][0]["id"], psq.YES, **WHO)
         assert (psq.state(g) == "complete") is flag
+        assert len([q for q in questions([g]) if q["kind"] != "spot"]) == extra, "the look at the floor comes after its places"
 
 
 def test_the_schedule_sheets_outline_is_read_and_a_place_in_it_is_asked_on_its_own():

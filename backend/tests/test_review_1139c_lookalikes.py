@@ -56,7 +56,8 @@ def legend(kind, *, proof=True):
 
 
 def other_symbol(kind, *, proof=True):
-    ws, dr = tag("D3", X, Y, OTHER[kind])
+    ws, _dr = tag("D3", X, Y, OTHER[kind])
+    dr = [O.outline(OTHER[kind], X, Y, layer="A-WALL")]                # drawn with the walls, not with the tags
     return ws, dr if proof else dr + [door(X, Y)]                      # one fact gone: it stands at a door
 
 
@@ -123,6 +124,15 @@ def test_one_fact_alone_asks_and_the_read_tags_are_still_counted(kind, case):
     assert not excused["A-100"], excused
     assert open_["A-100"] == {"D3"} or counted["A-100"]["D3"] == 5, (counted, open_)
     assert counted["A-100"]["D3"] >= 4
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_odd_shape_alone_is_no_proof_that_a_mark_is_something_else(kind):
+    """on the tag layer, and nothing says what the other shape is: a sliding door on the wall layer looks like a wall"""
+    ws, dr, _at = real(kind)
+    w, d = tag("D3", X, Y, OTHER[kind])
+    counted, open_, excused, _res = run([(ws + w, dr + d)])
+    assert not excused["A-100"] and open_["A-100"] == {"D3"} and counted["A-100"]["D3"] == 4
 
 
 @pytest.mark.parametrize("case", ["other_symbol", "table", "note"])
