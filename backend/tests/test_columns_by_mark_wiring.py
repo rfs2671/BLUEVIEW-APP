@@ -100,7 +100,8 @@ def test_a_finished_floor_is_a_plain_number():
     result, plain = _takeoff(row)
     (r,) = [r for r in plain.rows if r.what.startswith("Concrete columns")]
     assert (r.what, r.qty, r.checked, r.minimum, r.floors) == ("Concrete columns 12x24", 5, True, False, (("2", 3), ("3", 2)))
-    assert not result.refused
+    # what is drawn broken is said, and does not unfinish the floor
+    assert [("not counted on this floor" in l.reason) for l in result.refused] == [True]
 
 
 def test_the_structure_step_hands_the_counts_to_the_takeoff_with_no_plan_to_pair(tmp_path):

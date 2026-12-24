@@ -50,6 +50,7 @@ AREAS = "Areas"
 #: (an empty sheet says "none found", not "not looked for").
 TRADES = (DOORS_WINDOWS, EQUIPMENT, ROOF_DRAINS, AREAS)
 REFUSED_SHEET = "Not verified - refused"
+CHECK_SHEET = "Please check"
 #: A sheet's legend symbol count (lib.plan_legend_symbols, ruling 77): listed,
 #: never a figure, until the sub-bid benchmark has measured the matcher.
 LEGEND_SYMBOLS = "Legend symbols"
@@ -1144,7 +1145,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         wf.column_dimensions[chr(66 + i)].width = 16
 
     wn = wb.create_sheet(NOT_CHECKED_SHEET)
-    nc = [n for n in p.not_checked if only in (None, n.set_key)]
+    nc = [n for n in p.left_out() if only in (None, n.set_key)]
     wn.append([f"Not checked ({sum(n.count for n in nc)})"])
     wn["A1"].font = Font(bold=True, size=16)
     wn.append(["These are NOT in the numbers on the first sheet. Please check them by hand on the drawings."])
@@ -1152,6 +1153,15 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     head(wn, ["Drawings", "Trade", "How many", "Why"])
     for n in nc:
         wn.append([_pl.SET_NAME[n.set_key], n.trade, n.count if n.kind == "gap" else None, n.what])
+    look = [n for n in p.please_check() if only in (None, n.set_key)]
+    if look:
+        wn.append([])
+        wn.append([f"{_pl.CHECK_TITLE} ({len(look)})"])
+        wn.cell(row=wn.max_row, column=1).font = Font(bold=True, size=16)
+        wn.append([_pl.CHECK_INTRO])
+        head(wn, ["Drawings", "Trade", "", "What"])
+        for n in look:
+            wn.append([_pl.SET_NAME[n.set_key], n.trade, None, n.what])
     for col, w in zip("ABCD", (24, 26, 10, 80)):
         wn.column_dimensions[col].width = w
 
@@ -1222,7 +1232,10 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             (o.sheet, o.track, o.tag, o.kind, "matched" if o.matched else "not matched", o.wall,
              o.width_ft, o.note) for o in tr.openings])
         extra_refused = [(l.trade, l.item, l.detail, l.basis, l.level, l.track, l.sheet, l.source,
-                          l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused]
+                          l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused if l.status != _tt.CHECK]
+        look = [(l.item, l.detail, l.level, l.sheet, l.track, l.reason) for l in tr.refused if l.status == _tt.CHECK]
+        if look:
+            sheet(wb.create_sheet(details(CHECK_SHEET)), ("Item", "Mark", "Level", "Sheets", "Set", "What to check (it is counted)"), look)
     ws = wb.create_sheet(details(REFUSED_SHEET))
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,

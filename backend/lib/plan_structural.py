@@ -53,6 +53,7 @@ whether the structure's walls then stand on the architect's (`wall_check`).
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from collections import defaultdict
@@ -78,6 +79,8 @@ COLLECTION = "plan_structural"
 #: sanitary plans as 2xx), sequence; the revision suffix is ignored
 # letters, an optional separator, the type digit, the sequence, an optional revision: A-101, A101, A.101, A1.01, A-101.00
 from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
+
+logger = logging.getLogger(__name__)
 
 PLAN_SERIES = _K.PLAN_NUMBER
 
@@ -1505,15 +1508,21 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             finally:
                 pg.close()
     summary = {"track": track, "offset": pairing["offset"], "pairs": [], "refused": [],
-               "schedule_rows": len(schedule)}
+               "schedule_rows": len(schedule), "borrowed_from": borrowed_from}
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
     # concrete columns by their schedule mark (None when no sheet prints a column schedule): counted per floor in the summary
     # whether or not the sheet pairs, and put among a paired sheet's elements below
     from lib import plan_columns_by_mark as CM
-    columns = CM.read_set(pages, open_page)
-    if columns:
-        summary["columns_by_mark"] = CM.report(columns)
+    try:
+        columns = CM.read_set(pages, open_page)
+        if columns:
+            summary["columns_by_mark"] = CM.report(columns)
+    except Exception as e:                                                # noqa: BLE001 - recorded, and said by the takeoff
+        # the columns alone are lost: the set's walls, beams and posts stand
+        logger.exception("columns by mark failed on the %s set", track)
+        columns = None
+        summary["columns_by_mark"] = {"failed": f"{type(e).__name__}: {e}"[:300]}
     staged: List[tuple] = []
     for pr in pairing["pairs"]:
         s, a, lv = pr["s"], pr["a"], pr["level"]
@@ -1699,6 +1708,8 @@ def track_row(track: str, result: Dict[str, Any], *, project_id: str,
                              for p in s.get("pairs") or []],
                    "refused": s.get("refused") or [], "rows": len(result.get("rows") or []),
                    "structure_notes": notes,
+                   # whose structural sheets these are, said even when none of them paired and no row carries the note
+                   **({"borrowed_from": s["borrowed_from"]} if s.get("borrowed_from") else {}),
                    # concrete columns counted per floor from the structural plans (lib.plan_columns_by_mark): a count needs
                    # no registration, so it stands whether or not a sheet paired
                    **({"columns_by_mark": s["columns_by_mark"]} if s.get("columns_by_mark") else {})})

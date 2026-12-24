@@ -706,6 +706,44 @@ def _rect_minus(r, b):
 _PROUD_PT, _PROUD_FT = 0.08, 0.005
 
 
+def _one_column_each(elements: List[dict], refused: "_Refusals") -> None:
+    """A column the structural plan and the architect's plan both draw is ONE column: the structural one is drawn, the architect's
+    sheet is its second source, and what the two say differently is said on it. The architect's row is listed as that, not lost."""
+    def box(e):
+        pts = [p for sh in e["shapes"] for p in (((sh[1], sh[2]), (sh[3], sh[4])) if sh[0] == "rect" else sh[1] if sh[0] == "prism" else ())]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) if pts else None
+
+    def is_struct(e):
+        return e["row"].get("record_type") == "structure"
+    cols = [(e, box(e)) for e in elements if e["kind"] == "column"]
+    cols = [(e, b) for e, b in cols if b]
+    drop = set()
+    for e, b in cols:
+        if is_struct(e):
+            continue
+        best, share = None, 0.0
+        for s, c in cols:
+            if not is_struct(s) or s["level"] != e["level"]:
+                continue
+            both = max(0.0, min(b[2], c[2]) - max(b[0], c[0])) * max(0.0, min(b[3], c[3]) - max(b[1], c[1]))
+            got = both / max(min((b[2] - b[0]) * (b[3] - b[1]), (c[2] - c[0]) * (c[3] - c[1])), 1e-9)
+            if got > share:
+                best, share, at = s, got, c
+        if best is None or share < 0.5:
+            continue
+        said = f"also drawn on {e['sheet']}"
+        sides = [sorted((q[2] - q[0], q[3] - q[1])) for q in (b, at)]
+        inch = 12.0 / best["ppf"] if best.get("ppf") else None
+        if inch and any(abs(p - q) * inch > 1.0 for p, q in zip(*sides)):
+            said += " at {:.0f}x{:.0f} in, not {:.0f}x{:.0f} in".format(*(v * inch for v in sides[0] + sides[1]))
+        extra = best.setdefault("extra", {})
+        extra["read_text"] = "; ".join(x for x in (extra.get("read_text"), said) if x)
+        drop.add(id(e))
+        refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
+                    "the same column as the structural plan's: drawn once, from the structural plan", "column")
+    elements[:] = [e for e in elements if id(e) not in drop]
+
+
 def _columns_proud(elements: List[dict]) -> None:
     """A column standing in a wall or another solid shares its faces (the floor and the top at least), and two faces in one
     place flicker. The column is drawn whole and nothing is cut: it is only drawn a hair proud on every side."""
@@ -1076,6 +1114,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # doors and openings: read off each plan's drawn swings (door_rows), drawn where the walls have a gap --------------
     _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h)
     _spread_typical(elements, lv)
+    _one_column_each(elements, refused)
     _columns_proud(elements)
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(

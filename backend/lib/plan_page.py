@@ -62,7 +62,7 @@ log = logging.getLogger(__name__)
 #: gave, so no stage can change what another reads. The file is keyed on the PDF's size and
 #: modification time; one that does not read back is parsed again. Bounded: past
 #: PLAN_DRAWINGS_CACHE_MB a page is simply not cached (and parsed each time, as before).
-_DRAWINGS_CACHE_VERSION = 1
+_DRAWINGS_CACHE_VERSION = 2
 _cache_lock = threading.Lock()
 _cache_bytes: dict = {}                    # cache_dir -> bytes written
 
@@ -215,6 +215,8 @@ class PlanPage:
                 d["layer"] = layer or ""
                 d["filled"] = bool(fill.value)
                 d["colour"] = self._colour(obj, stroke.value)
+                if fill.value and stroke.value:                 # "colour" is then its pen: what it is filled with is said too
+                    d["fill_colour"] = self._colour(obj, 0)
                 d["width"] = self._stroke_width(obj, stroke.value, m)
                 out.append(d)
 

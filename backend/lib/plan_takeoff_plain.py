@@ -108,7 +108,7 @@ class NotChecked(NamedTuple):
     trade: str
     what: str               # a short plain reason
     count: int
-    kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line
+    kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line; "check": counted, worth a look
     noun: Tuple[str, str] = ()   # what one counted entry IS when it is not a "line" (a sheet, a riser tag)
 
 
@@ -146,6 +146,14 @@ class Plain(NamedTuple):
     areas: Tuple[AreaRow, ...] = ()
     area_left: Tuple[Tuple[str, str, int], ...] = ()    # (set, "unread" | "refused", rooms): printed but NOT usable
     type_gaps: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()   # (set, trade, marks): types with no row of their own
+
+    def left_out(self) -> List[NotChecked]:
+        """What is NOT in the numbers."""
+        return [n for n in self.not_checked if n.kind != "check"]
+
+    def please_check(self) -> List[NotChecked]:
+        """What IS in the numbers and worth a person's look."""
+        return [n for n in self.not_checked if n.kind == "check"]
 
     def floors_used(self) -> List[str]:
         """Every level any row has a number for OR was refused for, from the takeoff itself."""
@@ -189,29 +197,46 @@ def _named_levels(reason: str) -> List[int]:
     return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
 
 
-#: lib.plan_takeoff_trades.COLUMN_ITEM
-COLUMN_ITEM = "Concrete column"
+from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM  # noqa: E402
+
+
+def _said_once(notes: Sequence[str]) -> str:
+    """Notes that say one thing of several floors, said once with the floors named."""
+    by: "OrderedDict[str, List[str]]" = OrderedDict()
+    for n in dict.fromkeys(notes):
+        m = re.match(r"([A-Z0-9][\w ]*?): (.+)", n)
+        by.setdefault(m.group(2) if m else n, []).extend([m.group(1)] if m else [])
+    return "; ".join((", ".join(f) + ": " if f else "") + n for n, f in by.items())
 
 
 def _column_row(sk: str, t, lines) -> "Item":
-    """One size of concrete column, floor by floor; "at least" when a floor has an unfinished item."""
+    """One size of concrete column, floor by floor, or all of them; "at least" when a floor has an unfinished item."""
+    every = t.item == ALL_COLUMNS
+    mine = [l for l in lines if l.trade == "Structure" and l.track == t.track
+            and (l.item == t.item or every and l.item.startswith(COLUMN_ITEM))]
     floors: Dict[str, float] = OrderedDict()
-    for l in lines:
-        if l.trade == "Structure" and l.item == t.item and l.track == t.track:
-            k = floor_key(l.level)
-            k = l.level if k == "Other" else k
-            floors[k] = floors.get(k, 0.0) + float(l.qty or 0)
-    what = "Concrete columns " + t.item[len(COLUMN_ITEM):].strip()
+    for l in sorted(mine, key=lambda l: _floor_order(floor_key(l.level))) if every else mine:
+        k = floor_key(l.level)
+        k = l.level if k == "Other" or "ulkhead" in l.level else k           # a bulkhead's columns are not the roof's
+        floors[k] = floors.get(k, 0.0) + float(l.qty or 0)
+    what = ALL_COLUMNS + " (every size together)" if every else "Concrete columns " + t.item[len(COLUMN_ITEM):].strip()
     if "structure per the filed set" in t.track:
         what += " (from the city-filed drawings)"
     least = bool(t.missing)
-    # what the count lines say beside their number: sizes not checked, and the plain outlines left out
-    notes = dict.fromkeys(x for l in lines if l.trade == "Structure" and l.item == t.item and l.track == t.track
-                          for x in str(l.note or "").split("; ") if x and not x.startswith("at least"))
-    cav = "; ".join(notes)
+    if t.qty is None:
+        return Item(sk, TRADE_NAME.get(t.trade, t.trade), what, None, _unit(t.unit), False,
+                    f"{NOT_COUNTED} - " + t.missing.replace("at least this many: ", ""))
+    # what the count lines say beside their number: sizes not checked, a typical plan
+    cav = _said_once([x for l in mine for x in str(l.note or "").split("; ")
+                      if x and not x.startswith("at least") and not (every and "not in this figure" in x)])
     why = "; ".join(x for x in (t.missing[:1].upper() + t.missing[1:], cav) if x) if least else ""
     return Item(sk, TRADE_NAME.get(t.trade, t.trade), what + (AT_LEAST_NAME if least else ""), _r(t.qty), _unit(t.unit),
                 not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least, caveat=cav, minimum_why=why)
+
+
+def is_sum_row(r: "Item") -> bool:
+    """A row that adds up the rows beside it: never one more thing counted."""
+    return r.what.startswith(ALL_COLUMNS)
 
 
 def short_reason(trade: str, reason: str, level: str = "") -> str:
@@ -219,7 +244,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     count say which floor. Every wording here is true of the line it is for; none says "a tag could not be read"
     of a sheet that holds three floors or of a mark no plan prints."""
     raw = str(reason or "")
-    if raw.startswith(("Column ", "Columns, ")):
+    if raw.startswith(("Column ", "Columns ", "Columns, ", "Concrete ", "The structure was not checked")):
         return raw          # lib.plan_takeoff_trades.column_lines writes each whole, naming the column and both sheets
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
@@ -653,7 +678,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             if t.trade == "Walls":
                 continue
             sk = which_set(t.track)
-            if t.trade == "Structure" and t.item.startswith(COLUMN_ITEM):
+            if t.trade == "Structure" and (t.item == ALL_COLUMNS or t.item.startswith(COLUMN_ITEM)):
                 rows.append(_column_row(sk, t, tr.lines))
                 continue
             if t.trade == "Plumbing stacks":
@@ -683,7 +708,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                        and (which_set(l.set_label), l.trade, l.item, l.tag) in floor_refused)
                and getattr(l, "stated", "") not in AREA_PRINTED_KINDS]
     if tr is not None:
-        refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused]
+        refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused if l.status != CHECK]
     marks: Dict[Tuple[str, str, str], List[str]] = defaultdict(list)
     sf_types: Dict[str, set] = defaultdict(set)
     sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
@@ -732,6 +757,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     for sk in sorted(sf_types, key=lambda k: rank[k]):
         n = len(sf_types[sk])
         notc.append(NotChecked(sk, TRADE_NAME["Walls"], f"Wall square feet: {WALL_HEIGHT_WHY[0].lower() + WALL_HEIGHT_WHY[1:]} ({n} wall type{'s' if n != 1 else ''})", n, "sf"))
+    # what IS in the numbers and worth a look stands apart from what is not
+    look = dict.fromkeys((which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason))
+                         for l in (tr.refused if tr is not None else []) if l.status == CHECK)
+    notc += [NotChecked(sk, t, w, 1, "check") for sk, t, w in look]
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
@@ -843,7 +872,7 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
     for k in sets:
         pre = f"{SET_NAME[k]}: " if len(sets) > 1 else ""
         for tname in trades_for(p, k):
-            rows = [r for r in p.rows if r.set_key == k and r.trade == tname]
+            rows = [r for r in p.rows if r.set_key == k and r.trade == tname and not is_sum_row(r)]
             gaps = [n for n in p.not_checked if n.set_key == k and n.trade == tname and n.kind == "gap"]
             if tname == TRADE_NAME["Areas"]:
                 # the printed areas are said once, below; what is left here is the areas the program itself checked
@@ -894,6 +923,9 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                              + (f"; {n_wait} still need an answer" if n_wait else ""))
                 else:
                     line += f"; heights picked for {heights.get('picked', 0)} of {_plural(heights['floors'], 'floor', 'floors')}"
+            look = [n for n in p.please_check() if n.set_key == k and n.trade == tname]
+            if look:
+                line += f". {_plural(len(look), 'counted item needs', 'counted items need')} a look (\"{CHECK_TITLE}\" in the PDF)"
             out.append({"trade": tname, "set": k, "text": pre + line + ".", "counted": len(exact), "of": total,
                         "unit": "types", "at_least": len(least)})
         t = area_totals(p, k)
@@ -935,9 +967,11 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
     sets = [k for k in SET_ORDER if any(a.set_key == k for a in p.areas)]
     areas = [dict(zip(("set", "rooms", "sf", "unread", "disagree"), (k, t["rooms"], t["sf"], t["unread"], t["disagree"])))
              for k in sets for t in [area_totals(p, k)]]
-    return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": sum(n.count for n in p.not_checked),
+    return {"checked": sum(1 for r in p.rows if r.checked and not is_sum_row(r)), "not_checked": sum(n.count for n in p.left_out()),
             # one entry per Not-checked entry, in the page's own plain words (the counts add up to `not_checked`)
-            "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked],
+            "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.left_out()],
+            # counted, and worth a person's look: in the numbers, so never in `not_checked`
+            "please_check": [{"trade": n.trade, "what": n.what} for n in p.please_check()],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
                          for t in tallies(p, heights)],
             "room_areas": areas}
@@ -988,6 +1022,9 @@ def _sets(p: Plain, only: Optional[str]) -> List[str]:
     return [k for k in SET_ORDER if (any(r.set_key == k for r in p.rows) or any(a.set_key == k for a in p.areas)) and only in (None, k)]
 
 
+CHECK_TITLE = "Counted, please check"
+CHECK_INTRO = ("These ARE in the numbers above. Two drawings disagree about them, or a size is not settled. Look at both sheets "
+               "before you order.")
 FOOTNOTE = ("Counts are for the whole building where a row says Yes. A row marked Not counted has no building number because "
             "part of it was not counted (the By floor page shows which floors). Wall lengths do not include the "
             "header over a door that could not be matched on the drawing.")
@@ -1098,8 +1135,12 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
         out.append("</table>")
         for note in floor_notes(p, k):
             out.append(f"<div class='hdrnote'>{e(note)}</div>")
-    nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
+    look = [n for n in p.please_check() if only in (None, n.set_key)]
+    if look:
+        out.append(f"<h2>{e(CHECK_TITLE)} ({len(look)})</h2><p class='intro'>{e(CHECK_INTRO)}</p><ul>" + "".join(
+            f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {e(n.what)}</li>" for n in look) + "</ul>")
+    nc = [n for n in p.left_out() if only in (None, n.set_key)]
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked and not is_sum_row(r)))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul></body></html>")

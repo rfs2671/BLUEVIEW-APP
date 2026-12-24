@@ -227,8 +227,7 @@ def make_set(seed, tmp_path, **force):
     plan.line((r[0] - 80, r[3]), (r[2] + 80, r[3]), width=0.8)
     plan.text(x, y, printed[0])
     x, y = spots.pop()                                                # a section tag in a box: a sheet reference, not a mark
-    plan.rect(x - 14, y - 8, x + 14, y + 8, layer=col_layer)
-    speckle(plan, x - 14, y - 8, x + 14, y + 8, rng)
+    plan.rect(x - 14, y - 8, x + 14, y + 8, layer=col_layer)           # (plain: a filled or speckled one is asked)
     plan.text(x, y, "A-300", size=7)
     x, y = spots.pop()                                                # a column whose number touches a bar label
     r = outline(plan, x, y, cells[marks[1]][0], False)
@@ -367,7 +366,7 @@ def test_a_set_without_a_column_schedule_is_left_alone(tmp_path):
     sh.rect(100, 100, 130, 115)
     path = str(tmp_path / "none.pdf")
     doc.save(path)
-    assert CM.read_set(pages()[:1], lambda p: open_page(path, 1)) is None
+    assert CM.read_set([dict(pages()[0], sheet_title="SHEAR WALL SCHEDULE")], lambda p: open_page(path, 1)) is None
     els = [{"element": "wall", "polygon": [[0, 0], [1, 0], [1, 1]]}]
     assert CM.merge(els, None, pages()[0]) is els
 
