@@ -236,8 +236,8 @@ def test_a_door_to_be_removed_is_neither_counted_nor_asked(tmp_path):
     assert [o["width_in"] for o in found] == [36]
 
 
-def test_a_plan_whose_doors_cannot_be_read_says_so(tmp_path, monkeypatch):
-    """No scale, or mostly unsettled shapes: one line saying doors with no tag were not counted here."""
+def test_plain_doors_that_print_no_width_are_named_with_their_number(tmp_path, monkeypatch):
+    """Four doors with their swings in their wall openings and nothing printed: read, named, none counted."""
     from lib import plan_takeoff_plain as plain
     s = Sheet(layered=False)
     for k in range(4):
@@ -246,10 +246,9 @@ def test_a_plan_whose_doors_cannot_be_read_says_so(tmp_path, monkeypatch):
     page = s.read(tmp_path)
     monkeypatch.setattr(importlib.import_module("lib.plan_plan_tags"), "page_tags", lambda p: ([], False))
     items = ppt.page_items(page, [], set(), [])                      # no door schedule at all
-    assert [(i["subject"], i["counted"]) for i in items] == [("(all)", False)]
-    assert plain.short_reason("Doors", items[0]["detail"]) == items[0]["detail"] \
-        and "were not counted here: most of what is drawn like a door" in items[0]["detail"] \
-        and "(4 drawn, " in items[0]["detail"]
+    assert [(i["counted"], i["count"], len(i["places"])) for i in items] == [(False, 4, 4)]
+    assert plain.short_reason("Doors", items[0]["detail"]) == items[0]["detail"]
+    assert items[0]["detail"].startswith("4 doors have no tag and are not in this count: no width is printed")
 
 
 def test_a_set_with_no_door_schedule_still_counts_its_untagged_doors(tmp_path):

@@ -8,6 +8,7 @@ import fitz
 
 MODES = ("", "doors", "ncs")
 PPI = 1.5                       # 1/4" = 1'-0"
+SCALES = {1.5: '1/4" = 1\'-0"', 2.25: '3/8" = 1\'-0"', 3.0: '1/2" = 1\'-0"'}
 LAYERS = {"": {}, "doors": {"door": "DOORS"},
           "ncs": {"door": "XR|A-Door", "iden": "XR|A-Door-Iden", "glaz": "XR|A-Glaz", "wall": "XR|A-Wall"}}
 
@@ -15,11 +16,11 @@ LAYERS = {"": {}, "doors": {"door": "DOORS"},
 class Sheet:
     """Drawn in inches from a cell's origin, along its wall (x) and off it (y), turned with the cell."""
 
-    def __init__(self, mode="", width=2400, height=1700, layers=None):
-        self.doc, self.mode = fitz.open(), mode
+    def __init__(self, mode="", width=2400, height=1700, layers=None, ppi=PPI):
+        self.doc, self.mode, self.ppi = fitz.open(), mode, ppi
         self.page = self.doc.new_page(width=width, height=height)
         self.layers = {k: self.doc.add_ocg(v) for k, v in (layers or LAYERS[mode]).items()}
-        self.page.insert_text((width - 300, height - 30), 'SCALE: 1/4" = 1\'-0"', fontsize=9)
+        self.page.insert_text((width - 300, height - 30), "SCALE: " + SCALES[ppi], fontsize=9)
         self.origin, self.turn, self.pen = (0.0, 0.0), 0, 0.6
         self.thick = 5.0                                        # of the walls, inches
 
@@ -29,7 +30,7 @@ class Sheet:
 
     def at(self, x, y):
         a = math.radians(self.turn)
-        x, y = x * PPI, y * PPI
+        x, y = x * self.ppi, y * self.ppi
         return fitz.Point(self.origin[0] + x * math.cos(a) - y * math.sin(a),
                           self.origin[1] + x * math.sin(a) + y * math.cos(a))
 
@@ -59,6 +60,28 @@ class Sheet:
         self.page.draw_bezier(self.at(*p), self.at(p[0] + k * v[0], p[1] + k * v[1]),
                               self.at(q[0] + k * u[0], q[1] + k * u[1]), self.at(*q), color=(0, 0, 0), width=0.35,
                               oc=self.layers.get(layer, 0))
+
+    def dashes(self, c, r, a0, a1, layer="door", n=11):
+        """A quarter circle drawn as `n` short lines with gaps between them."""
+        for k in range(n):
+            p, q = (math.radians(a0 + (a1 - a0) * (k + part) / n) for part in (0.0, 0.6))
+            self.line((c[0] + r * math.cos(p), c[1] + r * math.sin(p)), (c[0] + r * math.cos(q), c[1] + r * math.sin(q)),
+                      layer, 0.25)
+
+    def outline(self, pts, layer="door", pen=0.5, fill=None):
+        """One closed path."""
+        self.page.draw_polyline([self.at(*p) for p in pts], color=(0, 0, 0), fill=fill, width=pen, closePath=True,
+                                oc=self.layers.get(layer, 0))
+
+    def box(self, x, y, words, layer="iden", shape="box"):
+        """A mark in a box or in a circle."""
+        c = self.at(x, y)
+        if shape == "box":
+            self.page.draw_rect(fitz.Rect(c.x - 13, c.y - 6.25, c.x + 13, c.y + 6.25), color=(0, 0, 0), width=0.6,
+                                oc=self.layers.get(layer, 0))
+        else:
+            self.page.draw_circle(c, 10, color=(0, 0, 0), width=0.6, oc=self.layers.get(layer, 0))
+        self.page.insert_text((c.x - fitz.get_text_length(words, fontsize=7) / 2, c.y + 2.5), words, fontsize=7)
 
     def wall(self, x0, x1, y0=None, y1=0.0):
         y0 = -self.thick if y0 is None else y0

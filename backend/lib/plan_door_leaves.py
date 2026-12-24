@@ -329,7 +329,9 @@ def _overlap(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     """Two panels on two tracks pass each other along their length: one sliding door, never two doors."""
     ux, uy = (a["b"][0] - a["a"][0]) / a["len"], (a["b"][1] - a["a"][1]) / a["len"]
     lo, hi = sorted((q[0] - a["a"][0]) * ux + (q[1] - a["a"][1]) * uy for q in (b["a"], b["b"]))
-    return lo < a["len"] - 1 and hi > 1
+    off = abs(-(b["a"][0] - a["a"][0]) * uy + (b["a"][1] - a["a"][1]) * ux)
+    least = 0.2 if off >= 0.8 * a.get("thick", math.inf) else 1.0          # (beside each other, however little they lap)
+    return lo < a["len"] - least and hi > least
 
 
 def _stacked(a: Dict[str, Any], b: Dict[str, Any], run: float = 1.0) -> bool:
@@ -344,6 +346,61 @@ def _stacked(a: Dict[str, Any], b: Dict[str, Any], run: float = 1.0) -> bool:
     return abs(mx * uy - my * ux) <= 8.0 and abs(mx * ux + my * uy) <= run * a["len"]
 
 
+def _in_its_pocket(leaf: Dict[str, Any], strip: Dict[str, Any], walls: "_Walls", weight: float) -> bool:
+    """`leaf` slides into the pocket `strip`: it lies in it along part of its length and stands out of it at one end, on
+    one line with it, and the strip has the wall's two faces on its two sides."""
+    ppi, n = walls.ppi, strip["len"]
+    if not -1.0 * ppi <= n - leaf["len"] <= 8.0 * ppi:
+        return False
+    (sa, ta), (sb, tb) = _along(leaf["a"], strip["a"], strip["b"]), _along(leaf["b"], strip["a"], strip["b"])
+    if max(abs(ta), abs(tb)) > 2.0 * ppi or min(max(sa, sb), n) - max(min(sa, sb), 0.0) < 0.1 * n:
+        return False
+    if min(sa, sb) >= -1.0 * ppi and max(sa, sb) <= n + 1.0 * ppi:
+        return False                                    # it lies wholly in the strip
+    mid = ((strip["a"][0] + strip["b"][0]) / 2, (strip["a"][1] + strip["b"][1]) / 2)
+    sides = set()
+    for p, q, w, m in walls.near(mid, 10.0 * ppi):
+        (sp, tp), (sq, tq) = _along(p, strip["a"], strip["b"]), _along(q, strip["a"], strip["b"])
+        if w >= weight and abs(tp - tq) <= 0.05 * m and 0.6 * ppi <= abs(tp) <= 10.0 * ppi \
+                and min(max(sp, sq), n) - max(min(sp, sq), 0.0) >= 0.7 * n and m >= 0.9 * n:
+            sides.add(tp > 0)
+    return len(sides) == 2
+
+
+#: an elevator's two rows of panels, one behind the other: each panel's length, and how far apart the rows are (inches)
+LIFT_PANEL_IN, LIFT_ROWS_IN = (14.0, 28.0), (4.0, 16.0)
+
+
+def _two_rows(leaves: Sequence[Dict[str, Any]], ppi: float) -> List[List[int]]:
+    """AN ELEVATOR'S DOORS: two panels end to end on one line, that part in the middle, and right behind them two more as
+    long (the car's own). The panels of each such place, by their index."""
+    rows = []                                                   # (the two panels, their middle, along, one's length)
+    for i, a in enumerate(leaves):
+        if not LIFT_PANEL_IN[0] * ppi <= a["len"] <= LIFT_PANEL_IN[1] * ppi:
+            continue
+        ux, uy = (a["b"][0] - a["a"][0]) / a["len"], (a["b"][1] - a["a"][1]) / a["len"]
+        for j in range(i + 1, len(leaves)):
+            b = leaves[j]
+            if abs(a["len"] - b["len"]) > 1.0 * ppi or math.dist(a["a"], b["a"]) > 2.2 * a["len"]:
+                continue
+            on = [_along(p, a["a"], a["b"]) for p in (b["a"], b["b"])]
+            lo, hi = min(s for s, _t in on), max(s for s, _t in on)
+            if max(abs(t) for _s, t in on) <= 1.0 * ppi and min(abs(lo - a["len"]), abs(hi)) <= 1.5 * ppi:
+                mid = tuple(sum(p[k] for p in (a["a"], a["b"], b["a"], b["b"])) / 4 for k in (0, 1))
+                rows.append(((i, j), mid, (ux, uy), a["len"]))
+    out: List[set] = []
+    for m, (one, p, (ux, uy), n) in enumerate(rows):
+        for two, q, (vx, vy), k in rows[m + 1:]:
+            dx, dy = q[0] - p[0], q[1] - p[1]
+            if set(one) & set(two) or abs(n - k) > 2.0 * ppi or abs(ux * vy - uy * vx) > 0.05 \
+                    or abs(dx * ux + dy * uy) > 3.0 * ppi \
+                    or not LIFT_ROWS_IN[0] * ppi <= abs(dy * ux - dx * uy) <= LIFT_ROWS_IN[1] * ppi:
+                continue
+            here = {*one, *two}.union(*(g for g in out if g & {*one, *two}))
+            out = [g for g in out if not g & here] + [here]
+    return [sorted(g) for g in out]
+
+
 #: openings of more leaves than one that are no plain pair: (how many leaves a tag over each one may name, what is said)
 KINDS = {"folding": (1, "a folding door is drawn here: it is one door, and its width is not settled"),
          "uneven": (2, "two leaves of different widths stand in one doorway: it is one opening, and its width is "
@@ -352,6 +409,10 @@ KINDS = {"folding": (1, "a folding door is drawn here: it is one door, and its w
                          "is not settled"),
          "same": (1, "two leaves are drawn over each other in one doorway: it is one door, and its width is not "
                      "settled"),
+         "pocket": (1, "a door that slides into a pocket in the wall is drawn here: it is one door, and its width is not "
+                    "settled"),
+         "two rows": (1, "two panels that part in the middle are drawn here with two more behind them, as an elevator's doors "
+                         "are, and no shaft is labelled at them: whether it is an elevator's door is not said"),
          "end to end": (2, "two panels are drawn end to end: whether this is one sliding door or two doors is not "
                            "shown")}
 SLIDING_WHY = "two sliding panels are drawn here: whether this is a door to count is not said"
@@ -534,8 +595,9 @@ class _Walls:
         return False
 
     def jambs(self, h: Point, u: Point, lo: float, hi: float, away: Point, weight: float,
-              leaf: Optional[Dict[str, Any]] = None):
-        """[(how far along `u` from `h`, is it a cap)] of the wall ends between `lo` and `hi` points."""
+              leaf: Optional[Dict[str, Any]] = None, but: Sequence[Dict[str, Any]] = ()):
+        """[(how far along `u` from `h`, is it a cap)] of the wall ends between `lo` and `hi` points. The lines of the
+        leaves `but` are no wall's end."""
         ppi, out = self.ppi, []
         mid = (h[0] + u[0] * (lo + hi) / 2, h[1] + u[1] * (lo + hi) / 2)
         for a, b, w, n in self.near(mid, (hi - lo) / 2 + 20 * ppi):
@@ -546,6 +608,8 @@ class _Walls:
                 continue
             s = ((a[0] + b[0]) / 2 - h[0]) * u[0] + ((a[1] + b[1]) / 2 - h[1]) * u[1]
             if not lo <= s <= hi:
+                continue
+            if any(max(_seg_dist(a, x["a"], x["b"]), _seg_dist(b, x["a"], x["b"])) <= 2.2 * ppi for x in but):
                 continue
             ta = -(a[0] - h[0]) * u[1] + (a[1] - h[1]) * u[0]
             tb = -(b[0] - h[0]) * u[1] + (b[1] - h[1]) * u[0]
@@ -588,21 +652,24 @@ class _Walls:
         return out
 
 
-def _gap_from(walls: _Walls, h: Point, u: Point, lo: float, hi: float, weight: float) -> List[float]:
+def _gap_from(walls: _Walls, h: Point, u: Point, lo: float, hi: float, weight: float,
+              but: Sequence[Dict[str, Any]] = ()) -> List[float]:
     """Every clear width (points) from a wall end at the hinge to a wall end along `u`, within [lo, hi]. A frame
     draws two lines at each end, so one doorway has several."""
     ppi = walls.ppi
-    near = walls.jambs(h, u, -7.0 * ppi, 4.0 * ppi, (-u[0], -u[1]), weight)
+    near = walls.jambs(h, u, -7.0 * ppi, 4.0 * ppi, (-u[0], -u[1]), weight, but=but)
     if not near:
         return []
-    far = walls.jambs(h, u, lo - 4.0 * ppi, hi + 4.0 * ppi, u, weight)
+    far = walls.jambs(h, u, lo - 4.0 * ppi, hi + 4.0 * ppi, u, weight, but=but)
     return [s1 - s0 for s0, cap0, a0, b0 in near for s1, cap1, a1, b1 in far if (cap0 or cap1) and lo <= s1 - s0 <= hi
             and not walls.runs_across(h, u, s0, s1, (a0, b0) if cap0 else (a1, b1))]
 
 
-def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
-    """The widths, inches per leaf, of the wall gap one opening's leaves stand in; [] when no wall gap is found."""
+def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float, of_walls: bool = False) -> List[float]:
+    """The widths, inches per leaf, of the wall gap one opening's leaves stand in; [] when no wall gap is found.
+    `of_walls`: only those between two ends of a wall, none of them the leaf's own line."""
     ppi, leaves = walls.ppi, o["leaves"]
+    but = leaves if of_walls else ()
     length = sum(lf["len"] for lf in leaves) / len(leaves)
     found: List[float] = []
     if len(leaves) == 2 and not o["sliding"]:
@@ -613,7 +680,7 @@ def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
             # leaves lying along the doorway line are a window's sashes, not doors standing open
             if any(abs((lf_["b"][0] - lf_["a"][0]) * u[0] + (lf_["b"][1] - lf_["a"][1]) * u[1]) < 0.985 * lf_["len"]
                    for lf_ in leaves):
-                found = [g / 2 for g in _gap_from(walls, ha, u, d - 5.0 * ppi, d + 7.0 * ppi, weight)]
+                found = [g / 2 for g in _gap_from(walls, ha, u, d - 5.0 * ppi, d + 7.0 * ppi, weight, but)]
     else:
         lf = leaves[0]
         for h, tip in ((lf["a"], lf["b"]), (lf["b"], lf["a"])):
@@ -623,7 +690,7 @@ def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
                 if not o["sliding"] and not least <= cos <= 0.966:          # a leaf 15 to about 100 degrees open, or more
                     continue
                 hi = 2.2 * length if o["sliding"] else length + 7.0 * ppi
-                found += _gap_from(walls, h, u, 0.85 * length, hi, weight)
+                found += _gap_from(walls, h, u, 0.85 * length, hi, weight, but)
     return sorted({round(g / ppi, 1) for g in found})
 
 
@@ -721,12 +788,20 @@ def _folded(a: Dict[str, Any], b: Dict[str, Any], ppi: float) -> bool:
     if abs(a["len"] - b["len"]) > 1.5 * ppi:
         return False
     d, p, q = min(((math.dist(p, q), p, q) for p in (a["a"], a["b"]) for q in (b["a"], b["b"])), key=lambda e: e[0])
-    if d > 3.0 * ppi or a.get("hinge") == p or b.get("hinge") == q:        # two doors hung on one jamb
+    # two doors hung on one jamb: a hinge that has a doorway (the marks round a fold can lie as a swing does by chance)
+    if d > 3.0 * ppi or any(lf.get("hinge") == at and lf.get("ways") for lf, at in ((a, p), (b, q))):
         return False
     far_a, far_b = max((a["a"], a["b"]), key=lambda e: math.dist(e, p)), max((b["a"], b["b"]), key=lambda e: math.dist(e, q))
     turn = abs(math.degrees((math.atan2(far_a[1] - p[1], far_a[0] - p[0]) - math.atan2(far_b[1] - q[1], far_b[0] - q[0])
                              + math.pi) % (2 * math.pi) - math.pi))
     return 15 <= turn <= 165
+
+
+def _on_one_post(a: Dict[str, Any], b: Dict[str, Any], own: Sequence[Sequence[Tuple[Point, Point]]], ppi: float) -> bool:
+    """The end the two panels share stands at a wall's end with a doorway for each: two doors hung on one post. The
+    fold of a folding door stands off the wall."""
+    p, q = min(((p, q) for p in (a["a"], a["b"]) for q in (b["a"], b["b"])), key=lambda e: math.dist(*e))
+    return all(any(math.dist(w[0], at) <= SAME_PLACE_IN * ppi for w in ways) for at, ways in ((p, own[0]), (q, own[1])))
 
 
 def _one_opening(left: List[Dict[str, Any]], walls: _Walls, weight: float
@@ -754,11 +829,11 @@ def _one_opening(left: List[Dict[str, Any]], walls: _Walls, weight: float
         for j in sorted(k for dx in (-1, 0, 1) for dy in (-1, 0, 1) for k in grid.get((cx + dx, cy + dy), ()) if k > i):
             b = left[j]
             own = [[w for w in ways[k] if fits(k, w)] for k in (i, j)]
-            if all(own) and not all(_same_doorway(v, w, ppi) for v in own[0] for w in own[1]):
-                continue                                    # each can have a doorway of its own: two doors
-            if _folded(a, b, ppi):
+            if _folded(a, b, ppi) and not _on_one_post(a, b, own, ppi):
                 kinds[(i, j)] = "folding"
                 continue
+            if all(own) and not all(_same_doorway(v, w, ppi) for v in own[0] for w in own[1]):
+                continue                                    # each can have a doorway of its own: two doors
             for wa in ways[i]:
                 for wb in ways[j]:
                     if (i, j) in kinds or not _same_doorway(wa, wb, ppi):
@@ -892,7 +967,7 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
     long_ = sorted(_weight_of(lf, walls) for lf in leaves if lf["len"] > FRAME_PIECE_IN * ppi)
     frames = [lf for lf in leaves if long_ and _is_frame(lf, walls, 0.95 * long_[len(long_) // 2])]
     leaves = [lf for lf in leaves if not any(lf is f for f in frames)]
-    walls.frames = frames
+    walls.frames, walls.loose = frames, []
     if not leaves:                          # a shaft's panels may still be drawn with open ends
         lifts: List[Dict[str, Any]] = []
         _shaft_doors(lifts, draws, boxes, ppi, page.drawings)
@@ -900,11 +975,24 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
     weights = sorted(_weight_of(lf, walls) for lf in leaves)
     weight = 0.95 * weights[len(weights) // 2]
     walls.leaf_weight = weight
+    walls.pockets, walls.panes = [], []
     angles = _wall_angles(walls, weight)
     pairs: List[Tuple[float, int, int]] = []
+    used: set = set()
+    groups: List[Tuple[List[Dict[str, Any]], Dict[str, Any]]] = []
+    for g in _two_rows(leaves, ppi):
+        used |= set(g)
+        groups.append(([leaves[i] for i in g], {"kind": "two rows", "sliding": True}))
+    # THE GLASS OF A LEAF is a strip drawn inside the leaf: no second door
+    for i, a in enumerate(leaves):
+        if a["hinge"] and i not in used:
+            used |= (panes := {j for j, b in enumerate(leaves) if j not in used and j != i and b["len"] < a["len"] - 2.0 * ppi
+                               and max(_seg_dist(p, a["a"], a["b"]) for p in (b["a"], b["b"])) <= 1.5 * ppi})
+            walls.panes += [leaves[j] for j in panes]
     for i, a in enumerate(leaves):
         for j in range(i + 1, len(leaves)):
-            if math.dist(a["a"], leaves[j]["a"]) <= 3 * a["len"]:
+            # (two panels that lie shut on two tracks and pass each other mirror each other too: they slide)
+            if math.dist(a["a"], leaves[j]["a"]) <= 3 * a["len"] and not (_stacked(a, leaves[j]) and _overlap(a, leaves[j])):
                 hinges = _facing(a, leaves[j], ppi, angles)
                 # with no swing on each to say which end is hinged, the free ends of two doors that open away from each
                 # other are also a door's width apart: a wall runs between those, and between no pair's free ends
@@ -915,15 +1003,13 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
                     hinges = None
                 if hinges:
                     pairs.append((math.dist(a["a"], leaves[j]["a"]), i, j, hinges))
-    used: set = set()
-    groups: List[Tuple[List[Dict[str, Any]], Dict[str, Any]]] = []
     for _d, i, j, hinges in sorted(pairs):
         if i not in used and j not in used:
             used |= {i, j}
             groups.append(([leaves[i], leaves[j]], {"hinges": hinges}))
     # THE STRIP IN A DOORWAY is a threshold, not a second leaf. Where no wall gap says which of two is the strip (one
     # stands open, one lies where it shuts), they are one door all the same
-    spans = [g[1]["hinges"] for g in groups]
+    spans = [g[1]["hinges"] for g in groups if "hinges" in g[1]]
     spans += [w for lf in leaves for w in _doorways(lf, walls, weight) if _fits(lf, w, ppi)]
     strips = {i for i, lf in enumerate(leaves) if i not in used and _is_threshold(lf, spans, ppi)}
     for i, a in enumerate(leaves):
@@ -932,6 +1018,16 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
             strips |= {j for j, b in enumerate(leaves) if j != i and j not in used | strips
                        and math.dist(b["a"], a["hinge"]) <= 2 * b["len"] and _is_threshold(b, [shut], ppi)
                        and not _doorways(b, walls, weight)}
+    # A LEAF PART WAY IN ITS POCKET: the pocket is drawn in the wall, a strip as long as the leaf or a little longer that
+    # the leaf lies in along part of its length
+    for i, a in enumerate(leaves):
+        for j, b in enumerate(leaves):
+            # (two panels that slide past each other stand alike, each in the other's line: neither is a pocket)
+            if i != j and not {i, j} & (used | strips) and not a["hinge"] and not b["hinge"] \
+                    and _in_its_pocket(a, b, walls, weight) and not _in_its_pocket(b, a, walls, weight):
+                used |= {i, j}
+                groups.append(([a], {"kind": "pocket"}))
+                walls.pockets.append(b)
     slid = []
     for i, a in enumerate(leaves):
         for j in range(i + 1, len(leaves)):
@@ -953,13 +1049,17 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
     # A LEAF ALONE is a door off the door layer when a swing is drawn round it, or it stands open in a wall gap
     alone = [lf for lf in rest if layers or lf["hinge"]
              or gaps_of({"leaves": [lf], "sliding": False}, walls, weight)]
+    walls.loose = [lf for lf in rest if not any(lf is x for x in alone)]
     groups += [(g, {"kind": k}) for g, k in together] + [([lf], {}) for lf in alone]
     out = [_opening(g, ppi, **how) for g, how in groups]
     for o in out:
         o["gaps"] = gaps_of(o, walls, weight) if o["kind"] is None or o["sliding"] else []
+        o["wall_gaps"] = gaps_of(o, walls, weight, True) if o["gaps"] and not o["sliding"] else []
         o["doorways"] = [w for lf in o["leaves"] for w in _doorways(lf, walls, weight)] if not o["sliding"] else []
+        if o["kind"] == "folding" and not o["doorways"]:        # (no swing is a folding door's own: any end may be hung)
+            o["doorways"] = [w for lf in o["leaves"] for w in _doorways({k: lf[k] for k in ("a", "b", "len")}, walls, weight)]
         o["on_layer"] = bool(layers)
-        o["strips"] = [leaves[i] for i in strips] + frames
+        o["strips"] = [leaves[i] for i in strips] + frames + walls.pockets + walls.panes
     _shaft_doors(out, draws, boxes, ppi, page.drawings)
     return sorted(out, key=lambda o: (o["centre"][1], o["centre"][0]))
 
@@ -984,6 +1084,8 @@ SWING_IN = (17.0, 62.0)
 QUARTER = (55.0, 115.0)
 #: a swing of a leaf open less than square, or past it, is one only with its leaf drawn as a line
 OPEN_LESS = (28.0, 200.0)
+#: a leaf open less than that is a door's where the swing closes an opening in a wall
+JUST_OPEN = 14.0
 #: the longest piece an arc is drawn in (inches), and the widest gap between two dashes of it
 PIECE_IN, DASH_IN = 15.0, 6.5
 #: a piece that carries an arc on lies this near the circle already followed (inches)
@@ -1265,7 +1367,7 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                     chain.append((k2, e2))
                 else:
                     chain.insert(0, (k2, 1 - e2))
-        if len(chain) < 3 or abs(total) < 0.6 * OPEN_LESS[0]:
+        if len(chain) < 3 or abs(total) < 0.6 * JUST_OPEN:
             continue
         pts = points_of(chain)
         fit = _circle(pts)
@@ -1315,7 +1417,7 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
             short = math.copysign(max(gaps, default=0.0) / r, turn)
             drawn_to = next(((0.0, end) for end, on in ((ends[0], -short), (ends[1], short))
                              if dashed(c, end) or on and dashed(c, _turned(c, end, on))), None)
-        if not (QUARTER[0] <= abs(turn) <= QUARTER[1] or drawn_to and OPEN_LESS[0] <= abs(turn) <= OPEN_LESS[1]):
+        if not (QUARTER[0] <= abs(turn) <= QUARTER[1] or drawn_to and JUST_OPEN <= abs(turn) <= OPEN_LESS[1]):
             continue
         if ink < 0.9 and len(gaps) < MANY_GAPS and not drawn_to and pieces[k0][4] not in door_on:
             continue                                        # a few pieces with gaps between them and no leaf
@@ -1404,6 +1506,36 @@ def _is_round_thing(s: Dict[str, Any], arcs: Sequence[Dict[str, Any]], walls: _W
     return bool(spokes)
 
 
+def _is_a_quarter(s: Dict[str, Any], walls: _Walls, ppi: float) -> bool:
+    """A quarter-round thing in no wall opening: BOTH its straight edges are drawn and nothing else touches it (a chair,
+    a north arrow; a gate and a cabinet's door hang on something), or BOTH lie along walls that run on past it (a sink
+    or a shower in a room's corner; a door shuts across an opening)."""
+    h, r = s["hinge"], s["r"]
+    along = [False, False]
+    for k, e in enumerate(s["ends"]):
+        ux, uy = (e[0] - h[0]) / r, (e[1] - h[1]) / r
+        for a, b, _w, n in walls.near(((h[0] + e[0]) / 2, (h[1] + e[1]) / 2), 2.0 * ppi):
+            if n < 1.15 * r or abs((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) > 0.03 * n:
+                continue
+            p, q = sorted((x[0] - h[0]) * ux + (x[1] - h[1]) * uy for x in (a, b))
+            if abs((a[0] - h[0]) * -uy + (a[1] - h[1]) * ux) <= 1.5 * ppi and p <= 2.0 * ppi and q >= r + 3.0 * ppi:
+                along[k] = True
+    if all(along):
+        return True
+    edges = [False, False]
+    for at in (h, *s["ends"]):
+        for a, b, _w, n in walls.near(at, 3.0 * ppi):
+            if _seg_dist(at, a, b) > 3.0 * ppi:
+                continue
+            k = next((k for k, e in enumerate(s["ends"]) for p, q in ((a, b), (b, a))
+                      if math.dist(p, h) <= 2.0 * ppi and math.dist(q, e) <= 2.0 * ppi), None)
+            if k is not None:
+                edges[k] = True
+            elif not all(abs(math.dist(p, h) - r) <= 1.0 * ppi for p in (a, b)):
+                return False                            # (a piece of the arc aside)
+    return all(edges)
+
+
 def _along_treads(s: Dict[str, Any], walls: _Walls, ppi: float) -> bool:
     """One edge of the swing is the first of a stair's treads: three or more lines beside it, one tread apart each. The
     arc is the way round the landing, and what stands there is no leaf."""
@@ -1464,15 +1596,24 @@ def unread_doors(page, found: Sequence[Dict[str, Any]], ppi: float, boxes: Seque
     theirs = _explained_swings(kept[2], found, ppi)
     degrees_at = [((w[1] + w[3]) / 2, (w[2] + w[4]) / 2) for w in boxes if re.search(r"\d ?\u00b0", str(w[0]))]
     names = set(door_layers(page))
+
+    def closed_by(way) -> str:
+        """Lines run across the doorway from jamb to jamb: a window's are three or more, two are a window's or the two
+        edges of a door's threshold."""
+        n = _lines_across(way, walls)
+        return "window" if n >= WINDOW_LINES else "either" if n == 2 else ""
     for k, s in enumerate(kept[2]):
         if k in theirs or known(s):
             continue
         ways = ways_of(s)
         s = dict(s, ways=ways, in_wall=bool(ways) or s["layer"] in names,
-                 window=plw.is_window(s["layer"]) or bool(ways) and s["layer"] not in names and is_window_at(ways[0], walls))
+                 across="window" if plw.is_window(s["layer"]) else
+                 closed_by(ways[0]) if ways and s["layer"] not in names else "")
+        if s["sweep"] < OPEN_LESS[0] and not s["in_wall"]:
+            continue
         if s["leaf"] is None and not ways:              # a car, a basin, a turning space: an arc is no door by itself
             continue
-        if not s["in_wall"] and _is_round_thing(s, kept[2], walls, degrees_at, ppi):
+        if not s["in_wall"] and (_is_round_thing(s, kept[2], walls, degrees_at, ppi) or _is_a_quarter(s, walls, ppi)):
             continue
         if s["leaf"] is None and s["layer"] not in names and _along_treads(s, walls, ppi):
             continue
@@ -1516,10 +1657,11 @@ def unread_doors(page, found: Sequence[Dict[str, Any]], ppi: float, boxes: Seque
             lf = {"a": a["hinge"], "b": (a["hinge"][0] - (left[mate]["hinge"][1] - a["hinge"][1]) * a["r"] / whole,
                                          a["hinge"][1] + (left[mate]["hinge"][0] - a["hinge"][0]) * a["r"] / whole),
                   "len": a["r"], "hinge": a["hinge"], "sweep": None}
-            both[0] = dict(a, in_wall=a["in_wall"] or any(0.85 * whole <= math.dist(*way) <= whole + 7.0 * ppi
-                                                          for way in _doorways(lf, walls, weight)))
+            ways = [way for way in _doorways(lf, walls, weight) if 0.85 * whole <= math.dist(*way) <= whole + 7.0 * ppi]
+            both = [dict(s, in_wall=s["in_wall"] or bool(ways),
+                         across=s["across"] or (closed_by(ways[0]) if ways and s["layer"] not in names else "")) for s in both]
         o.update(unread=True, why=UNREAD_WHY, gaps=[], on_layer=False, tags=[], doorways=[],
-                 window=all(s["window"] for s in both), in_wall=any(s["in_wall"] for s in both),
+                 window=all(s["across"] == "window" for s in both), either=all(s["across"] for s in both), in_wall=any(s["in_wall"] for s in both),
                  arcs=[(s["hinge"], s["r"], s["ends"]) for s in both])
         xs = [p for s in both for p in (s["hinge"], *s["ends"])]
         o["box"] = (min(p[0] for p in xs), min(p[1] for p in xs), max(p[0] for p in xs), max(p[1] for p in xs))
@@ -1588,6 +1730,81 @@ def panels_elsewhere(page, boxes: Sequence[Any], found: Sequence[Dict[str, Any]]
     return out
 
 
+WITH_NO_SWING = "a width is printed at an opening in the wall, and what is drawn there may be its door"
+
+
+def printed_openings(page, boxes: Sequence[Any], found: Sequence[Dict[str, Any]], ppi: float,
+                     tags: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """A DOOR'S WIDTH IS PRINTED AT A WALL OPENING THAT WIDE, and no door is read there. When something hangs in the
+    opening it is named, never counted: one line as long as the opening that stands open from its end (a leaf with no
+    swing), two lines half as long in a V (a folding door), or a leaf that lies shut in it. An opening with nothing in it
+    is not called a door. For sheets with no door layer (on one, whatever is drawn on it is accounted for)."""
+    from lib import plan_door_sizes as pds
+    if door_layers(page):
+        return []
+    walls = _walls_of(page, ppi)
+    weight = getattr(walls, "leaf_weight", 0.0)
+    gone = [p for o in found for p in o.get("prints_at") or []]
+    texts = [t for t in pds.sheet_sizes(page, boxes)[0]
+             if not t.get("room") and SWING_IN[0] <= t["width"] <= LEAF_IN[1] and t["at"] not in gone
+             and not any(abs(u["x"] - t["at"][0]) <= 12 and abs(u["y"] - t["at"][1]) <= 8 for u in tags)]
+
+    def free(tip: Point, *own) -> bool:
+        return not any(_seg_dist(tip, a, b) <= 0.8 * ppi for a, b, _w, _n in walls.near(tip, 1.0 * ppi)
+                       if not any((a, b) == x or (b, a) == x for x in own))
+
+    def ways_from(h: Point, tip: Point, wide: float) -> List[Tuple[Point, Point]]:
+        lf = {"a": h, "b": tip, "len": math.dist(h, tip), "hinge": h, "sweep": None}
+        return [w for w in _doorways(lf, walls, weight) if -AGREE_IN * ppi <= math.dist(*w) - wide <= 4.0 * ppi]
+    got: List[Tuple[float, int, Tuple[Point, Point], List[Tuple[Point, Point]]]] = []
+    for k, t in enumerate(texts):
+        wide, at, near_by = t["width"] * ppi, t["at"], []
+        segs = [(a, b, n) for a, b, _w, n in walls.near(at, TEXT_REACH * wide) if n <= wide + 1.5 * ppi]
+        for a, b, n in segs:
+            if n >= wide - 3.5 * ppi:
+                for h, tip in ((a, b), (b, a)):
+                    if (ways := ways_from(h, tip, wide)) and free(tip, (a, b)):
+                        near_by.append((ways[0], [(a, b)]))
+        half = [(a, b, n) for a, b, n in segs if abs(n - wide / 2) <= 2.0 * ppi]
+        for i, (a, b, _n) in enumerate(half):
+            for c, d, _m in half[i + 1:]:
+                for h, top in ((a, b), (b, a)):
+                    foot = d if math.dist(top, c) <= 1.5 * ppi else c if math.dist(top, d) <= 1.5 * ppi else None
+                    if foot is None or math.dist(h, foot) < 4.0 * ppi:
+                        continue
+                    for h0, h1 in ((h, foot), (foot, h)):
+                        near_by += [(w, [(a, b), (c, d)]) for w in ways_from(h0, top, wide) if _seg_dist(h1, *w) <= 5.0 * ppi]
+        for lf in getattr(walls, "loose", ()):
+            if abs(lf["len"] - wide) > WIDTH_TOL_IN * ppi or _seg_dist(at, lf["a"], lf["b"]) > TEXT_REACH * wide:
+                continue
+            u = ((lf["b"][0] - lf["a"][0]) / lf["len"], (lf["b"][1] - lf["a"][1]) / lf["len"])
+            here = walls.jambs(lf["a"], u, -4.0 * ppi, 2.0 * ppi, (-u[0], -u[1]), weight, lf)
+            there = walls.jambs(lf["a"], u, lf["len"] - 2.0 * ppi, lf["len"] + 4.0 * ppi, u, weight, lf)
+            way = (lf["a"], lf["b"])
+            if any(x[1] for x in here) and any(x[1] for x in there) and not _lines_across(way, walls, [lf]):
+                near_by.append((way, [way]))
+        got += [(_seg_dist(at, *w), k, w, own) for w, own in near_by
+                if _seg_dist(at, *w) <= wide and _lines_across(w, walls, [{"a": a, "b": b} for a, b in own]) < WINDOW_LINES]
+    out: List[Dict[str, Any]] = []
+    done: set = set()
+    known = [w for o in found for w in o.get("doorways") or []]
+    for _d, k, way, own in sorted(got, key=lambda g: g[:3]):
+        mid = ((way[0][0] + way[1][0]) / 2, (way[0][1] + way[1][1]) / 2)
+        wide = texts[k]["width"]
+        if k in done or any(_same_doorway(way, w, ppi) for w in known) \
+                or any(math.dist(mid, o["centre"]) <= 0.75 * wide * ppi and not o.get("doorways") for o in found):
+            continue
+        done.add(k)
+        known.append(way)
+        o = _opening([{"a": way[0], "b": way[1], "len": math.dist(*way), "hinge": None}], ppi)
+        xs = [*way, *(p for s in own for p in s)]
+        o.update(unread=True, by_text=True, why=WITH_NO_SWING, gaps=[round(math.dist(*way) / ppi, 1)], on_layer=False,
+                 tags=[], doorways=[way], in_wall=True, prints=(1, wide), drawn_in=wide,
+                 box=(min(p[0] for p in xs), min(p[1] for p in xs), max(p[0] for p in xs), max(p[1] for p in xs)))
+        out.append(o)
+    return out
+
+
 def _agrees(width: float, o: Dict[str, Any]) -> bool:
     """The printed width and what is drawn say the same. The leaf itself within AGREE_IN; or a leaf drawn short by
     its frame's stops with the wall opening within AGREE_IN (or, with no wall opening measured, short by no more
@@ -1600,6 +1817,15 @@ def _agrees(width: float, o: Dict[str, Any]) -> bool:
     return any(abs(width - g) <= AGREE_IN for g in o["gaps"]) if o["gaps"] else short <= FRAME_IN + 0.5
 
 
+def _drawn_so(width: float, o: Dict[str, Any]) -> bool:
+    """The leaf or its wall opening is drawn this wide, near enough to tell one stock width from the next."""
+    return abs(width - o["drawn_in"]) <= DRAWN_SO_IN or _agrees(width, o) and any(abs(width - g) <= DRAWN_SO_IN for g in o["gaps"])
+
+
+#: a size that could be a room's is a door's only when the door is drawn this near it (inches)
+DRAWN_SO_IN = 0.8
+#: a length in feet and inches this near a leaf (in leaf lengths) is written at it
+SMEARED_AT = 0.7
 TEXT_NOT_READ = "a length is printed at this door and could not be read as its width"
 
 
@@ -1625,40 +1851,52 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
     def off(o, p: Point) -> float:
         return min(_seg_dist(p, lf["a"], lf["b"]) for lf in o["leaves"])
     near = []
+
+    def at_pair(o, t) -> float:
+        """A text that says TWO leaves stands at the middle of the pair's opening, as far from each leaf as it can be."""
+        return min(off(o, t["at"]), _seg_dist(t["at"], *o["hinges"]) if t["n"] == 2 == o["n"] and o.get("hinges") else math.inf)
     for i, o in enumerate(found):
         c, here = (int(o["centre"][0] // cell), int(o["centre"][1] // cell)), []
         for k in sorted(k for a in (-1, 0, 1) for b in (-1, 0, 1) for k in grid.get((c[0] + a, c[1] + b), ())):
-            if (d := off(o, texts[k]["at"])) <= TEXT_REACH * o["leaves"][0]["len"]:
+            if (d := at_pair(o, texts[k])) <= TEXT_REACH * o["leaves"][0]["len"]:
                 here.append((d, k))
         for d, k in here:
             t = texts[k]
             says = [(t["n"] or 1, t["width"], (k,))]
+            made = (lambda w: t["sure"] or w % 2 != 1 or w in pds.ODD_WIDTHS)      # 5'-10" alone is no two 35" leaves
             if o["n"] == 2 and t["n"] is None:
                 other = sorted((d2, k2) for d2, k2 in here if k2 != k and texts[k2]["n"] is None
                                and texts[k2]["width"] == t["width"])
                 if other:
                     says.append((2, t["width"], (k, other[0][1])))
                 says.append((2, t["width"] / 2, (k,)))
-            agree = [x for x in says if x[0] == o["n"] and _agrees(x[1], o)]
-            if agree:
-                near.append((0, d, i, agree[0][2], agree[0][0], agree[0][1]))
+            agree = [x for x in says if x[0] == o["n"] and made(x[1]) and (_drawn_so(x[1], o) if t.get("room") else _agrees(x[1], o))]
+            if agree:                       # (a size a room's could be comes after every plain width)
+                near.append((0.5 if t.get("room") else 0, d, i, agree[0][2], agree[0][0], agree[0][1]))
             elif t["sure"] and says[0][1] <= LEAF_IN[1]:
                 near.append((1, d, i, says[0][2], says[0][0], says[0][1]))
     got: Dict[int, Tuple[int, float]] = {}
     taken: set = set()
     for bad, d, i, keys, n, width in sorted(near):
-        if i in got or taken.intersection(keys) or (bad and d > found[i]["leaves"][0]["len"]):
+        if i in got or taken.intersection(keys) or (bad == 1 and d > found[i]["leaves"][0]["len"]):
             continue
         got[i] = (n, int(width) if width == int(width) else width)
+        found[i]["prints_at"] = [texts[k]["at"] for k in keys]
         taken.update(keys)
     smeared: set = set()                            # the doors at a length no form reads: the nearest door to each
     for p, _text in blurred:
         close = min(((off(o, p), i) for i, o in enumerate(found)), default=None)
         if close and not in_a_tag(p) and close[0] <= found[close[1]]["leaves"][0]["len"]:
             smeared.add(close[1])
+    for k, t in enumerate(texts):                   # feet and inches right at a door that is not drawn so wide
+        if k in taken or t["sure"] or t.get("room") or not SWING_IN[0] <= t["width"] <= LEAF_IN[1]:
+            continue
+        close = min(((off(o, t["at"]), i) for i, o in enumerate(found)), default=None)
+        if close and close[0] <= SMEARED_AT * found[close[1]]["leaves"][0]["len"]:
+            smeared.add(close[1])
     for i, o in enumerate(found):
+        o["prints"] = got.get(i)
         if o.get("unread"):
-            o["prints"] = got.get(i)
             continue
         o["width_in"] = None
         o.pop("unprinted", None)
@@ -1759,17 +1997,23 @@ def _add_size(o: Dict[str, Any], t: Dict[str, Any]) -> None:
 
 
 def claim(found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: float,
-          walls: Optional[_Walls] = None) -> List[Dict[str, Any]]:
+          walls: Optional[_Walls] = None, led_: Sequence[Tuple[int, int]] = ()) -> List[Dict[str, Any]]:
     """Give every door tag ({"text", "x", "y"}) its opening, one tag to one opening, nearest first; a PAIR may take a
     second tag of the same text (a mark written over each leaf of one double door), and a door with a mark may take a
     width beside it ("size_tag"). Sets each opening's "tags" and returns the tags no drawn opening is in reach of. A
     MARK never takes a door that prints its own agreeing width when a wall stands between them: that door is counted by
     its width. A tag that holds a width and stands further off (at the end of a leader) is the tag of the door drawn
     that width. A tag left over beside a door whose own tag has another door in reach moves that tag on: two doors
-    that face each other across a corridor each have one."""
+    that face each other across a corridor each have one. `led_`: the tags a leader ties to a door (`led`): they are its
+    tags whatever stands nearer, and stay there."""
+    done: set = set()
     for o in found:
         o["tags"] = []
         o.pop("size_tag", None)
+    for j, i in led_:
+        found[i]["tags"] = [tags[j]]
+        tags[j]["led"] = True
+        done.add(j)
     width = tag_width
 
     def refused(o, t) -> bool:
@@ -1781,7 +2025,6 @@ def claim(found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: 
         if behind:
             t["behind_wall"] = True                     # the door in its reach is another room's
         return behind
-    done: set = set()
     near = [(d, j, i) for i, o in enumerate(found) for j, t in enumerate(tags)
             if (d := _reach(o, (t["x"], t["y"]), ppi)) <= TAG_REACH_IN * ppi]
     others: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
@@ -1795,6 +2038,8 @@ def claim(found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: 
         """The tag already at `o` stands well apart from `t` and has another door as near, with no tag and no width:
         the two tags are two doors'."""
         u = o["tags"][0]
+        if u.get("led"):
+            return False
         if math.dist((u["x"], u["y"]), (t["x"], t["y"])) <= ONE_LABEL_IN * ppi:
             return False
         mine = next((d for d, i in others[at[id(u)]] if found[i] is o), 0.0)
@@ -1826,7 +2071,7 @@ def claim(found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: 
             if i in seen or refused(o, t) or walled(i, t) or width(t) is not None and not drawn_as(o, width(t)):
                 continue
             seen.add(i)
-            if o["tags"] and (len(o["tags"]) > 1 or o.get("size_tag") or not moves_on(at[id(o["tags"][0])], seen)):
+            if o["tags"] and (len(o["tags"]) > 1 or o.get("size_tag") or o["tags"][0].get("led") or not moves_on(at[id(o["tags"][0])], seen)):
                 continue
             o["tags"] = [t]
             done.add(j)
@@ -1893,6 +2138,106 @@ def _is_one_line(a: Point, b: Point, walls: _Walls, weight: float) -> bool:
         if 0.5 * ppi <= off <= CAP_IN[1] * ppi and min(sd, n) - max(sc, 0.0) >= 0.5 * n:
             return False
     return True
+
+
+#: a leader's first line starts this close to its tag's outline (points), and its last ends this close to its door (inches)
+STARTS_PT, POINTS_AT_IN = 3.0, 8.0
+
+
+def _leader_lines(page, ppi: float):
+    """Every line that may be a leader's, and their ends by cell: drawn lighter than a door, or on the tags' own layer,
+    or one line alone (a wall and a leaf have two faces). Read once a page."""
+    walls = _walls_of(page, ppi)
+    weight = getattr(walls, "leaf_weight", 0.0)
+    kept = getattr(page, "_door_leaders", None)
+    if kept is None or kept[0] is not page.drawings or kept[1] != (ppi, weight):
+        lines: List[Tuple[Point, Point, bool]] = []
+        grid: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+        for d in page.drawings:
+            if not _seen(d.get("colour")) or d.get("filled"):
+                continue
+            light = (d.get("width") or 0.0) < weight or plw.is_tag(d.get("layer"))
+            ways = _segments([d]) + [(_curve(it)[0], _curve(it)[-1]) for it in d.get("items") or [] if it[0] == "c"]
+            for a, b in ways:
+                if 4 * ppi <= math.dist(a, b) <= 400 * ppi:
+                    for e in (a, b):
+                        grid[(int(e[0] // 32), int(e[1] // 32))].append(len(lines))
+                    lines.append((a, b, light))
+        kept = (page.drawings, (ppi, weight), (lines, grid))
+        page._door_leaders = kept
+    return (*kept[2], walls, weight)
+
+
+def _off_box(t: Dict[str, Any], p: Point) -> float:
+    b = t.get("box") or (t["x"] - 14.0, t["y"] - 6.5, t["x"] + 14.0, t["y"] + 6.5)
+    return math.hypot(max(b[0] - p[0], 0.0, p[0] - b[2]), max(b[1] - p[1], 0.0, p[1] - b[3]))
+
+
+def _leaves_tag(page, t: Dict[str, Any], ppi: float) -> List[Tuple[int, Point]]:
+    """The lines that start at the tag's outline and run away from it: [(line, its far end)]."""
+    lines, grid, walls, weight = _leader_lines(page, ppi)
+    b = t.get("box") or (t["x"] - 14.0, t["y"] - 6.5, t["x"] + 14.0, t["y"] + 6.5)
+    out = []
+    for k in sorted({k for i in range(int((b[0] - 3) // 32), int((b[2] + 3) // 32) + 1)
+                     for j in range(int((b[1] - 3) // 32), int((b[3] + 3) // 32) + 1) for k in grid.get((i, j), ())}):
+        p, q, light = lines[k]
+        for e, f in ((p, q), (q, p)):
+            if _off_box(t, e) <= STARTS_PT and _off_box(t, f) >= 4.0 * ppi and math.dist(f, (t["x"], t["y"])) > math.dist(e, (t["x"], t["y"])) \
+                    and (light or _is_one_line(p, q, walls, weight)):
+                out.append((k, f))
+    return out
+
+
+def has_leader(page, tags: Sequence[Dict[str, Any]], ppi: float) -> bool:
+    return any(_leaves_tag(page, t, ppi) for t in tags)
+
+
+def led(page, found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: float) -> List[Tuple[int, int]]:
+    """A LEADER SAYS WHICH DOOR ITS TAG NAMES, before any distance does: [(place in `tags`, place in `found`)] of the
+    tags whose leader, one to three lines end to end, ends at one door and at no other."""
+    out: List[Tuple[int, int]] = []
+    if not found or not tags:
+        return out
+    lines, grid, walls, weight = _leader_lines(page, ppi)
+
+    def of_a_door(a: Point, b: Point) -> bool:
+        """The line is a door's own: a leaf's, or it lies along one."""
+        for o in found:
+            ways = [(lf["a"], lf["b"]) for lf in o["leaves"]] + [(h, e) for h, _r, ends in o.get("arcs") or [] for e in ends] \
+                + [e for _h, _r, e in o.get("arcs") or []] + list(o.get("doorways") or [])
+            if any(_seg_dist(a, *w) <= THICK_IN[1] * ppi and _seg_dist(b, *w) <= THICK_IN[1] * ppi for w in ways):
+                return True
+            if any(lf.get("hinge") and all(abs(math.dist(p, lf["hinge"]) - lf["len"]) <= 3 * ppi for p in (a, b))
+                   for lf in o["leaves"]):
+                return True                             # a piece of its swing
+        return False
+    ends: List[Tuple[float, int, int]] = []
+    for j, t in enumerate(tags):
+        for k, f in _leaves_tag(page, t, ppi):
+            if of_a_door(*lines[k][:2]):
+                continue
+            gone = {k}
+            for _step in range(2):
+                on = [(m, b if math.dist(a, f) <= 1.0 else a) for m in grid.get((int(f[0] // 32), int(f[1] // 32)), ())
+                      if m not in gone for a, b, light in (lines[m],) if light and min(math.dist(a, f), math.dist(b, f)) <= 1.0
+                      and not of_a_door(a, b)]
+                if len(on) != 1:
+                    break
+                gone.add(on[0][0])
+                f = on[0][1]
+            near = sorted((_at_door(o, f, ppi), i) for i, o in enumerate(found))[:2]
+            if near[0][0] <= POINTS_AT_IN * ppi and (len(near) < 2 or near[1][0] > near[0][0] + max(1.0 * ppi, 0.5 * near[0][0])):
+                ends.append((near[0][0], j, near[0][1]))
+    tied: Dict[int, set] = defaultdict(set)
+    for _d, j, i in ends:
+        tied[j].add(i)
+    had: set = set()
+    for _d, j, i in sorted(ends):
+        if len(tied[j]) == 1 and i not in had:
+            had.add(i)
+            tied[j] = set()
+            out.append((j, i))
+    return out
 
 
 def follow_leaders(page, found: Sequence[Dict[str, Any]], missed: Sequence[Dict[str, Any]], ppi: float

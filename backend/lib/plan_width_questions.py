@@ -62,6 +62,20 @@ def _shown(places: Sequence[Dict[str, Any]]) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:20]
 
 
+def _measures(got: Sequence[Dict[str, Any]], n: int, w: int) -> str:
+    """What was measured, in words: the leaf, and the wall opening when the two are not one size."""
+    seen = {(round(m["leaf"]), round(m["opening"]) if m.get("opening") else None)
+            for it in got for m in [it.get("measured") or {}] if m.get("leaf")}
+    if len(seen) != 1 or not all(it.get("measured") for it in got):
+        return f'The drawing measures about {w}"'
+    leaf, opening = seen.pop()
+    each = "each leaf" if n == 2 else "the leaf"
+    if opening is None or opening == leaf == w:
+        return f'On the drawing {each} is about {leaf}" long'
+    return f'On the drawing {each} is about {leaf}" long and the opening in the wall is about {opening}" wide' \
+        + (" for each leaf" if n == 2 else "")
+
+
 def every(project_id: Any, items: Sequence[Dict[str, Any]],
           answers: Dict[str, Dict[str, Any]] | None = None) -> List[Dict[str, Any]]:
     """The questions of the set, answered or not: MAX_PER_SET a drawing set, most doors first."""
@@ -86,7 +100,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
                     "sheet": places[0]["sheet"], "floor": ", ".join(sheets), "callout": "", "hidden": False,
                     "question": f"Is this a {one}?",
                     "where": f"No width is printed at {others}: {', '.join(sheets)}.",
-                    "help": f'The drawing measures about {w}". One answer counts {"all " + str(k) if k > 1 else "it"}.',
+                    "help": f'{_measures(got, n, w)}. One answer counts {"all " + str(k) if k > 1 else "it"}.',
                     "buttons": {"yes": f'Yes, {w}"', "no": "No", "not_sure": "Not sure"}, "verdicts": dict(VERDICTS),
                     "places": places, "count": k, "shown": shown,
                     "answer": prev.get("answer") if current else None, "seen": stamp(answers, gid),

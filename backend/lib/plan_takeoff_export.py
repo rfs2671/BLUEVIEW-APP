@@ -1057,7 +1057,10 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
     about as wide is named and not counted on the same sheet ("sizes"); a number that may hold one door twice, or doors
     to be removed, is a minimum of what is left without them ("less"). Lib.plan_plan_tags says which."""
     from lib import plan_plan_tags as ppt
-    wide: Dict[Tuple[int, str], int] = {}                   # the doors left out that may be as wide, a line and a sheet
+    wide: Dict[Tuple[int, str, bool], int] = {}             # the doors left out that may be as wide, a line and a sheet
+    # (a door marked with a schedule's number is as wide as the schedule says)
+    numbered = {(label_of(h), str(h.get("sheet") or ""), str(h.get("family")), S._type_name(str(h.get("subject")))): h["width_in"]
+                for h in items if h.get("class") == "number" and h.get("counted") and h.get("width_in")}
     for h in items:
         if h.get("counted"):
             continue
@@ -1066,8 +1069,11 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
             if ln is None or ln.trade != DOORS_WINDOWS or ln.set_label != label or sheet not in str(ln.sheets).split(", "):
                 continue
             size, take, why = _size_of(ln), 0, ""
-            if size and (k := ppt.as_wide(h.get("sizes") or [], *size)):
-                wide[(i, sheet)] = wide.get((i, sheet), 0) + k
+            of_mark = numbered.get((label, sheet, ln.item, ln.tag))
+            if size and (k := ppt.as_wide(h.get("sizes") or [], *size)) or of_mark and (
+                    k := max(ppt.as_wide(h.get("sizes") or [], 1, of_mark), ppt.as_wide(h.get("sizes") or [], 2, of_mark / 2))):
+                key = (i, sheet, bool(h.get("in_the_count")))       # (or counted by the tag of another width)
+                wide[key] = wide.get(key, 0) + k
             for one in h.get("less") or []:
                 if (size == (one.get("leaves"), one.get("width")) if "width" in one
                         else ln.tag == S._type_name(str(one["mark"])) and not size):
@@ -1078,9 +1084,11 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
             left = (ln.qty or 0) - take
             ctx.out[i] = None if left <= 0 else ln._replace(
                 qty=left, minimum=True, check=_join_check(ln.check, SHORT + why.replace(";", ",")))
-    for (i, sheet), k in wide.items():
+    for (i, sheet, by_tag), k in wide.items():
         if ctx.out[i] is not None:
             why = f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and {'are' if k > 1 else 'is'} not counted"
+            if by_tag:
+                why = f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and carr{'y' if k > 1 else 'ies'} another width"
             ctx.out[i] = ctx.out[i]._replace(minimum=True, check=_join_check(ctx.out[i].check, SHORT + why))
     ctx.out[:] = [ln for ln in ctx.out if ln is not None]
 
@@ -1100,6 +1108,14 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
     schedule of their kind. A line per tag per plan sheet. No building figure: a sheet may serve several floors.
     A count that is not settled is a refused line saying how many tags and why."""
     mine = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans"]
+    # a bare number the schedule lists is told door by door there: the pass's own word that it cannot be told is dropped
+    told = {(ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL, str(h.get("family")), S._type_name(str(h.get("subject"))))
+            for h in mine if h.get("class") == "number"}
+    # (and so is the word that a schedule of such numbers has no identifiers)
+    numbered = {(a, b) for a, b, _c in told}
+    ctx.refused[:] = [ln for ln in ctx.refused if ln.trade != DOORS_WINDOWS or not (
+        (ln.set_label, ln.item, ln.tag) in told and "a bare number is also" in str(ln.reason)
+        or ln.tag == "(all)" and str(ln.reason) == _UNRECONCILED and (ln.set_label, ln.item) in numbered)]
     for h in mine:
         tag, sheet, n = str(h.get("subject") or ""), str(h.get("sheet") or ""), int(h.get("count") or 0)
         label = ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL
@@ -1107,6 +1123,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("class") == "width":
             item, shown = "Door tags by width", tag if tag.endswith("doors") else f"{tag} doors"
             said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
+        elif h.get("class") == "number":
+            item, shown = str(h.get("family")) if h.get("counted") or not n else "Door tags with a number", S._type_name(tag)
+            said = f"counted from the plans; {h.get('detail')}"
         elif h.get("class") in _DOOR_WORDS:
             item, shown = _DOOR_WORDS[h["class"]], tag
             said = str(h.get("detail"))
@@ -1139,10 +1158,10 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         elif h.get("class") == "untagged" and str(h.get("detail")).startswith("Doors with no tag were not looked"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, "", "", "",
                                     "", str(h.get("detail"))))
-        elif h.get("class") == "not_seen":
+        elif h.get("class") == "not_seen" or h.get("class") == "number" and not n:
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sheet, "", "",
                                     "", str(h.get("detail"))))
-        elif h.get("class") in ("untagged", "elevator", "may_hold") or h.get("class") in _DOOR_WORDS:
+        elif h.get("class") in ("untagged", "elevator", "may_hold", "number") or h.get("class") in _DOOR_WORDS:
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})", counted=bool(h.get("in_the_count"))))
         else:
@@ -1161,6 +1180,8 @@ def _unreconciled_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
     already listed: one refused line each, with the recorded reason."""
     from lib import plan_set_health as _health
     done = {ln.item for ln in ctx.refused}
+    # (a schedule of bare numbers has its marks counted or named one by one: lib.plan_plan_tags)
+    done |= {str(h.get("family")) for h in records if h.get("record_type") == "set_health" and h.get("class") == "number"}
     for h in records:
         if h.get("record_type") != "set_health" or h.get("kind") != _health.FAMILY_NOT_RECONCILED:
             continue

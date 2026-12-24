@@ -985,6 +985,8 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
         tie = len(ds) > 1 and ds[1][0] - ds[0][0] < 1e-6
         t["owner"] = t if (near is t and not tie) else (near if near is not t else
                                                          every[ds[1][1]])
+    doors_ = [t for t, n in family_of.items() if fams[n]["kind"] == "door"]
+    _at_leaders_end(page, named, doors_)
     # symbols no tag names: A-Door objects grown by touch, A-Glaz by 10 pt
     def no_tag_names():
         claimed = [t["symbol_bbox"] for t in named if t.get("symbol_bbox")]
@@ -1001,7 +1003,6 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     kinds = {t: fams[n]["kind"] for t, n in family_of.items()}
     while give_missed_symbols(named, no_tag_names(), objs, kinds, _pts(LABEL_SEARCH_IN)):
         pass                            # a tag that moves to its own opening frees the one it had picked up
-    doors_ = [t for t, n in family_of.items() if fams[n]["kind"] == "door"]
     _doors_far_off(page, named, doors_)
     # EACH DOOR IS ONE LINE: a door lib.plan_plan_tags counts, by its tag or by the width printed at it, is not also a
     # symbol no tag names, and a symbol drawn round several doors with no tag is a line for each
@@ -1085,6 +1086,27 @@ def _doors_of(page, marks: Sequence[str]) -> Dict[str, Any]:
     return ppt.read_doors(page, here, marks)
 
 
+def _at_leaders_end(page, named: Sequence[Dict[str, Any]], marks: Sequence[str]) -> None:
+    """THE DOOR A TAG'S LEADER ENDS AT IS ITS DOOR, whatever symbol stands nearer (lib.plan_door_leaves.led)."""
+    from lib import plan_door_leaves as dl
+    from lib import plan_plan_tags as ppt
+
+    mine = [t for t in named if t["text"] in marks]
+    if not mine or not _has_word_boxes(page):
+        return
+    from lib import plan_tag_symbols as pts
+    ppi = dl.sheet_scale(pts.word_frame(page)[0] or [])
+    if not ppi or not dl.has_leader(page, [u for u in ppt.page_tags(page)[0] if u["text"] in marks], ppi):
+        return
+    for o in _doors_of(page, marks)["found"] or []:
+        for u in o["tags"]:
+            t = next((t for t in mine if u.get("led") and t["text"] == u["text"] and abs(t["x"] - u["x"]) <= 3
+                      and abs(t["y"] - u["y"]) <= 3), None)
+            if t is not None and not o.get("removal"):
+                b = o["box"]
+                t.update(symbol_bbox=tuple(b), symbol_at=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), owner=t)
+
+
 def _doors_far_off(page, named: Sequence[Dict[str, Any]], marks: Sequence[str]) -> None:
     """A tag with no symbol beside it may stand off at the end of its leader: the door the leader runs to is its
     symbol. A tag whose door is drawn on a layer to be removed says so ("removal")."""
@@ -1122,11 +1144,20 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
     # a piece of a frame stands at an end of a doorway, whether or not its door is read
     ways = [(w, ppt.WALL_IN * read["ppi"]) for o in found for w in o.get("doorways") or []]
     ways += [((f["a"], f["b"]), 3.0) for f in getattr(dl._walls_of(page, read["ppi"]), "frames", ())]
+    def own(u) -> bool:
+        """A PIECE OF A READ DOOR'S OWN INK, a dash of its swing or of its leaf: that door's, and no door by itself."""
+        x0, y0, x1, y1 = u["box"]
+        long = math.hypot(x1 - x0, y1 - y0) or 1.0
+        at = ((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / long, (y1 - y0) / long)
+        return max(x1 - x0, y1 - y0) < ppt.LEFT_OVER_IN * read["ppi"] and any(
+            ppt._own_ink(at, o, read["ppi"]) for o in found if not o.get("removal"))
     out, used = [], set()
     for u in symbols:
         inside = [i for i, o in enumerate(found) if _touch(o["box"], u["box"], 1.0) and i not in used] \
             if u["kind"] == "door" else []
         if not inside:
+            if u["kind"] == "door" and own(u):
+                continue
             # a door-sized symbol with no door in it is another door's own ink: its threshold, its track
             size = max(u["box"][2] - u["box"][0], u["box"][3] - u["box"][1])
             if u["kind"] != "door" or size < ppt.LEFT_OVER_IN * read["ppi"] \

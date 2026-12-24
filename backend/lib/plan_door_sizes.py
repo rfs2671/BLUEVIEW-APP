@@ -6,12 +6,15 @@
               "at": (x, y), "text": str}]
     unread  [((x, y), text)] - a length stands there and no form known here reads it
 
-36"   2'-8"   2'-8" x 6'-8"   32"x80"   2868   32" W.   32 IN.   (2)30"   2-30"   PR. 30"   30" PAIR   (2)2'-6"
+36"   2'-8"   2'-8" x 6'-8"   32"x80"   2868   2/8   32" W.   32 IN.   2 FT 8 IN   (2)30"   2-30"   PR. 30"   30" PAIR
+(2)2'-6"   32" S.C.   32" H.M.
 
 `sure` is False for a form that is also something else on a plan (a length alone in feet and inches is a dimension,
-four figures are a room or a phone): it is a door's width only where a door is drawn that wide. A length with another
-word after it (48" MIN. CLEAR SPACE) is a clearance and is left out, and so is a length with a dimension's line drawn
-at it (`sheet_sizes`). Pure: words and lines in, numbers out."""
+four figures are a room or a phone): it is a door's width only where a door is drawn that wide. Two lengths in feet and
+inches (2'-11" x 6'-0") are how a ROOM's size is written: they are a door's only when the second is a height doors are
+made in and the first a width doors are made in, and never under a room's name ("room": it could be either). A length
+with another word after it (48" MIN. CLEAR SPACE) is a clearance and is left out, and so is a length with a dimension's
+line drawn at it (`sheet_sizes`). Pure: words and lines in, numbers out."""
 from __future__ import annotations
 
 import math
@@ -22,14 +25,25 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 _SAME = str.maketrans({"\u201d": '"', "\u201c": '"', "\u2033": '"', "\u2019": "'", "\u2018": "'", "\u2032": "'", "\u00d7": "X",
                        "\u2013": "-", "\u2014": "-"})
 _IN = r'(?:"|\'\'| ?IN\b\.?| ?INCH(?:ES)?\b)'
-_LEN = r"(?:(?P<{0}ft>\d{{1,2}}) ?' ?-? ?(?P<{0}rest>\d{{1,2}})(?: ?(?P<{0}num>\d)/(?P<{0}den>\d{{1,2}}))? ?(?:\"|'')?|" \
+_LEN = r"(?:(?P<{0}ft>\d{{1,2}}) ?' ?-? ?(?P<{0}rest>\d{{1,2}})(?: ?(?P<{0}num>\d)/(?P<{0}den>\d{{1,2}}))? ?(?:\"|''|IN\b\.?)?|" \
        r"(?P<{0}in>\d{{1,3}})(?: (?P<{0}num2>\d)/(?P<{0}den2>\d{{1,2}}))? ?" + _IN + r")"
 _MANY = r"(?:\((?P<n>[1-4])\) ?|(?P<n2>2) ?- ?(?=[1-9]\d ?\")|(?P<pair>PR\.?|PAIR)(?: OF)? )?"
-_AFTER = r"(?P<after>(?: ?(?:W\.?|WIDE|DOORS?|DR\.?|LEAF|LEAVES|PR\.?|PAIR))*)"
+#: what a door is made of and its rating, written after its width
+_KIND = r"S\.?C\.?|H\.?C\.?|H\.?M\.?|F\.?R\.?|W\.?D\.?|WOOD|METAL|STEEL|ALUM\.?|GLASS|GL\.?"
+_AFTER = r"(?P<after>(?: ?(?:W\.?|WIDE|DOORS?|DR\.?|LEAF|LEAVES|PR\.?|PAIR|" + _KIND + r")(?![A-Z]))*)"
 _SIZE = re.compile("^" + _MANY + _LEN.format("w") + r"(?: ?W\.?)?(?P<by> ?X ?" + _LEN.format("h") + r" ?H?\.?)?" + _AFTER + "$")
 _BARE = re.compile(r"^(?P<w>\d{2}) ?X ?(?P<h>\d{2})$")
 #: feet and inches run together, the width and then the height: 2868 is 2'-8" by 6'-8"
 _FOUR = re.compile(r"^(?P<ft>[1-9])(?P<rest>\d|1[01])(?P<h>66|68|70|76|80|84|90)$")
+#: feet and inches with a stroke or a dash between them: 2/8 is 2'-8", 2/8 x 6/8 its height too
+_FT_IN = re.compile(r"^(?P<ft>[1-9])(?P<by>[/-])(?P<rest>\d|1[01])(?: ?X ?(?P<hft>[6-9])(?P=by)(?P<hrest>\d|1[01]))?$")
+#: a length in words before its marks, and what is said after a length that is a clear width or a cased opening's
+_FEET = re.compile(r"(?<=\d) ?(?:FT|FEET|FOOT)\b\.?")
+_CLEARANCE = re.compile(r"^(?:MIN\.?|MAX\.?)? ?(?:CLR\.?|CLEAR|C\.?O\.?)$")
+_METRIC = re.compile(r"^\d{3,4} ?MM\.?$")
+#: the heights doors are made in, and a door's width that is no even number (inches)
+DOOR_HEIGHTS = (78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 108, 120)
+ODD_WIDTHS = (15.0,)
 #: a height that makes the length before it a door's width (inches)
 HEIGHT_IN = (72.0, 120.0)
 #: a door's leaf, or a pair's two leaves together (inches)
@@ -50,19 +64,28 @@ def _inches(m, p: str) -> float:
 def read_size(text: str) -> Optional[Dict[str, Any]]:
     """{"n", "width", "sure"} of one text, or None when it is no length. A width no door has is a length all the same
     ("width" None)."""
-    t = " ".join(str(text or "").upper().translate(_SAME).split())
+    t = " ".join(_FEET.sub("'", str(text or "").upper().translate(_SAME)).split())
     m = _SIZE.match(t)
     if m:
         w = _inches(m, "w")
         n = int(m["n"]) if m["n"] else 2 if m["n2"] or m["pair"] or re.search(r"\bP(?:R|AIR)\b", m["after"] or "") else None
         if m["by"] and not HEIGHT_IN[0] <= _inches(m, "h") <= HEIGHT_IN[1]:
             return {"n": n, "width": None, "sure": False}                       # a room, a shaft, a window
+        if m["by"] and m["wft"] is not None and m["hft"] is not None:
+            # feet and inches by feet and inches is a room's size first
+            made = w if n else w / 2 if w > 48 else w
+            if _inches(m, "h") not in DOOR_HEIGHTS or made % 2 and made not in ODD_WIDTHS:
+                return {"n": n, "width": None, "sure": False}
+            if not n and not (m["after"] or "").strip():
+                return {"n": n, "width": w if WIDTH_IN[0] <= w <= WIDTH_IN[1] else None, "sure": False, "room": True}
         sure = m["wft"] is None or bool(n or m["by"] or (m["after"] or "").strip())
     elif m := _BARE.match(t):
         if not HEIGHT_IN[0] <= int(m["h"]) <= HEIGHT_IN[1]:
             return None
         w, n, sure = float(m["w"]), None, False
     elif m := _FOUR.match(t):
+        w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]), None, False
+    elif m := _FT_IN.match(t):
         w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]), None, False
     else:
         return None
@@ -101,10 +124,43 @@ def _runs(boxes: Sequence[Any]) -> List[List[Any]]:
     return [[x[4] for x in r] for r in out]
 
 
+#: a word of a name, and the words that are said of a door
+_NAME = re.compile(r"^[A-Z][A-Z./&'-]*[A-Z.]$|^(?:W/D|W\.?I\.?C\.?)$")
+_DOOR_WORD = re.compile(r"^(?:DOORS?|DR\.?|LEAF|LEAVES|PAIR|PR\.?|ENTRY|ENTRANCE|EXIT|EGRESS|TYPE|TYP\.?|SIZE|NEW|EXIST(?:ING)?\.?|WIDE|"
+                        r"SLID(?:ING|ER)|POCKET|BI-?FOLD|FOLDING|BY-?PASS|" + _KIND + r")$")
+
+
+def _under_a_name(size: Sequence[Any], names: Sequence[Any]) -> bool:
+    """A name is written right over the size, on the line above it: it is the size of what is named there, a room."""
+    x0, y0, x1, y1 = _box(size)
+    turned = str(size[0][5]) in ("ttb", "btt") if len(size[0]) > 5 else False
+    tall = max((x1 - x0) if turned else (y1 - y0), 1.0)
+    for w in names:
+        across, off = (min(w[4], y1) - max(w[2], y0), max(w[1] - x1, x0 - w[3])) if turned else \
+            (min(w[3], x1) - max(w[1], x0), y0 - w[4])
+        if across > 0 and -0.6 * tall <= off <= 1.2 * tall and (turned or (w[2] + w[4]) / 2 < y0 + 0.2 * tall):
+            return True
+    return False
+
+
+def named_there(boxes: Sequence[Any], outline: Sequence[float]) -> bool:
+    """A name is written right over or right under this outline: the number in it is that room's."""
+    x0, y0, x1, y1 = outline
+    for w in boxes:
+        t = str(w[0]).strip().upper()
+        if not _NAME.match(t) or len(t) < 3 or _DOOR_WORD.match(t):
+            continue
+        tall = max(min(w[3] - w[1], w[4] - w[2]), 1.0)
+        if min(w[3], x1) - max(w[1], x0) > 0 and -0.3 * tall <= max(y0 - w[4], w[2] - y1) <= 1.0 * tall:
+            return True
+    return False
+
+
 def door_sizes(boxes: Sequence[Any]) -> Tuple[List[Dict[str, Any]], List[Tuple[Tuple[float, float], str]]]:
     """The door widths printed on the page, and the lengths that could not be read."""
     sizes: List[Dict[str, Any]] = []
     unread: List[Tuple[Tuple[float, float], str]] = []
+    names = [w for w in boxes if _NAME.match(str(w[0]).strip().upper()) and not _DOOR_WORD.match(str(w[0]).strip().upper())]
     for run in _runs(boxes):
         words = [str(w[0]).strip() for w in run]
         if not any(re.search(r"\d", w) for w in words):
@@ -116,6 +172,10 @@ def door_sizes(boxes: Sequence[Any]) -> Tuple[List[Dict[str, Any]], List[Tuple[T
                 got = read_size(" ".join(words[i:j]))
                 if got:
                     break
+            said = " ".join(words[i:]).upper()
+            if _METRIC.match(said):
+                unread.append((_middle(run[i:]), words[i]))                    # a length no form here turns to inches
+                break
             if not got:
                 follows = i + 1 < len(run) and re.match(r"[A-Za-z]", words[i + 1])
                 if _LENGTH.search(words[i].translate(_SAME)) and not follows and not re.fullmatch(r'\d/\d+ ?"?', words[i]):
@@ -124,8 +184,13 @@ def door_sizes(boxes: Sequence[Any]) -> Tuple[List[Dict[str, Any]], List[Tuple[T
                 continue
             # a word that carries the length on makes it a clearance or a dimension
             if j < len(run) and re.match(r"[A-Za-z]", words[j]):
+                if got["sure"] and _CLEARANCE.match(" ".join(words[j:]).upper()):
+                    unread.append((_middle(run[i:j]), words[i]))               # the clear width of what is drawn there
+                    break
                 i = j + 1
                 continue
+            if got.get("room") and _under_a_name(run[i:j], names):
+                got["width"] = None
             if got["width"] is not None:
                 sizes.append(dict(got, at=_middle(run[i:j]), text=" ".join(words[i:j]), box=_box(run[i:j])))
             i = j

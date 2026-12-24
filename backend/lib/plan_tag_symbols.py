@@ -48,6 +48,9 @@ TIGHT_PT = 8.0
 #: grid bubbles: this many same-size circles in a line
 GRID_MIN = 4
 
+#: this many words (or this share of them) may lie off the page's edge
+OFF_PAGE_FEW, OFF_PAGE_SHARE = 5, 0.02
+
 WordBox = Tuple[str, float, float, float, float, str]
 
 
@@ -69,11 +72,26 @@ def word_frame(page) -> Tuple[Optional[List[WordBox]], str]:
         return [], "no words"
     if getattr(page, "frame_shift", None):
         return boxes, f"shifted by the page origin {page.frame_shift} (PlanPage, proven)"
-    if inside(0, 0) == len(boxes):
-        return boxes, "aligned"
-    if page.rotation == 0 and (l or b) and inside(-l, b) == len(boxes):
+    def shifted():
         return [(t, x0 - l, y0 + b, x1 - l, y1 + b, d) for t, x0, y0, x1, y1, d in boxes], \
             f"shifted by the page origin ({-l:g}, {b:g})"
+
+    def seen(got):
+        """The words a person sees: one off the page's edge is on no sheet."""
+        return [w for w in got if -2 <= (w[1] + w[3]) / 2 <= W + 2 and -2 <= (w[2] + w[4]) / 2 <= H + 2]
+    here, there = inside(0, 0), inside(-l, b) if getattr(page, "rotation", 0) == 0 and (l or b) else -1
+    if here == len(boxes):
+        return boxes, "aligned"
+    if there == len(boxes):
+        return shifted()
+    # A FEW WORDS OFF THE PAGE'S EDGE do not put the rest in another frame. With an origin that could be the shift, the
+    # frame is the one that keeps the words on the page when the other loses many
+    few = max(OFF_PAGE_FEW, OFF_PAGE_SHARE * len(boxes))
+    if len(boxes) - here <= min(few, 0.5 * len(boxes)) and (there < 0 or here - there > 2 * few):
+        return seen(boxes), f"aligned; {len(boxes) - here} word(s) lie off the page"
+    if there >= 0 and len(boxes) - there <= few and there - here > 2 * few:
+        got, note = shifted()
+        return seen(got), f"{note}; {len(boxes) - there} word(s) lie off the page"
     return None, (f"the words and the drawings are in different frames and no shift of the "
                   f"page origin reconciles them (page box {page._box}, rotation {page.rotation})")
 
@@ -136,6 +154,8 @@ def shape_of(items, rect) -> Optional[str]:
         return "diamond" if 0.35 <= ratio else None
     if ratio >= 0.9:
         return "rect"
+    if ratio < 0.62 and not _mirrored(pts, cx, 0.08 * max(w, h)):
+        return None                     # a thin shape lying askew (a door's leaf standing open) fills little of its box
     # 0.62 .. 0.9: a hexagon or a circle (or an ellipse). A circle's boundary
     # is at one radius from its centre; a hexagon's has flats and points.
     # Normalise by the half-axes so an elongated hexagon is judged on shape.
@@ -154,6 +174,18 @@ def shape_of(items, rect) -> Optional[str]:
     if corners == 0:
         return "rect"
     return "hexagon" if 5 <= corners <= 7 else None
+
+
+def _mirrored(pts, cx: float, near: float) -> bool:
+    """The outline is the same left and right, as a tag's is and a thing lying askew is not."""
+    def off(p):
+        got = []
+        for a, b in zip(pts, pts[1:]):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / ((dx * dx + dy * dy) or 1.0)))
+            got.append(math.dist(p, (a[0] + t * dx, a[1] + t * dy)))
+        return min(got)
+    return all(off((2 * cx - x, y)) <= near for x, y in pts)
 
 
 def _sharp_corners(pts, window: float) -> int:
@@ -218,6 +250,29 @@ def _join(ws: Sequence[WordBox]) -> str:
     return "".join(w[0] for w in order).strip().upper()
 
 
+def _holds(r, inside: Sequence[WordBox], cells) -> bool:
+    """AN OUTLINE HOLDS ITS LABEL: it is as wide as a letter is tall (a leaf's outline is a strip a label crosses), and a
+    length in it is the whole of what is written there (a basin a dimension runs over holds half of one)."""
+    tall = min(min(w[3] - w[1], w[4] - w[2]) for w in inside)
+    if min(r[2] - r[0], r[3] - r[1]) < 0.6 * tall:
+        return False
+    if not any(re.search(r"\d ?['\"\u2019\u201d\u2032\u2033]", w[0]) for w in inside):
+        return True
+    mine = {id(w) for w in inside}
+    for w in inside:
+        gap, level = 0.8 * tall, w[3] - w[1] >= w[4] - w[2]
+        for ix in range(int((w[1] - 40) // 80), int((w[3] + 40) // 80) + 1):
+            for iy in range(int((w[2] - 40) // 80), int((w[4] + 40) // 80) + 1):
+                for v in cells.get((ix, iy), ()):
+                    if id(v) in mine or v[5] != w[5]:
+                        continue
+                    off, apart = (abs(v[2] + v[4] - w[2] - w[4]) / 2, max(v[1] - w[3], w[1] - v[3])) if level else \
+                        (abs(v[1] + v[3] - w[1] - w[3]) / 2, max(v[2] - w[4], w[2] - v[4]))
+                    if off <= 0.35 * tall and -0.3 * tall <= apart <= gap:
+                        return False
+    return True
+
+
 def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str, Any]:
     """{"symbols": [{"text", "x", "y", "box", "shape", "table"}], "why": None | str}.
 
@@ -264,7 +319,7 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
                 and max(r[2] - r[0], r[3] - r[1]) >= 8.0
             continue
         text = _join(inside)
-        if not text or len(text) > MAX_TEXT:
+        if not text or len(text) > MAX_TEXT or not _holds(r, inside, cells):
             continue
         out.append({"text": text, "x": (r[0] + r[2]) / 2, "y": (r[1] + r[3]) / 2,
                     "box": tuple(r), "shape": shape, "table": False})
