@@ -777,7 +777,9 @@ export function runOutcome(body, error, job = '') {
   if (error) {
     const status = error.response && Number(error.response.status) > 0 ? error.response.status : 0;
     const detail = error.response && error.response.data && error.response.data.detail;
-    // No answer: the request may have reached the server all the same.
+    // No answer: the request may have reached the server all the same. Nor is a 502, 503 or 504 the server's answer: the
+    // gateway before it got none.
+    if ([502, 503, 504].includes(status)) return { started: false, lost: true, text: 'No answer came back. If no reading shows here in a minute, try again.' };
     if (!status) return { started: false, lost: true, text: 'No answer came back. Check the internet connection. If no reading shows here in a minute, try again.' };
     if (status === 403 || status === 401) {
       return { started: false, text: 'Your account cannot start a reading. Ask a company admin.' };

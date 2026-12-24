@@ -26,7 +26,9 @@ from lib import drawing_files, plan_only, plan_search, rate_limits  # noqa: E402
 THEN = datetime.now(timezone.utc) - timedelta(days=9)
 SHEETS = {"MH-1": [("M-001.00", "SCHEDULES"), ("M-102.00", "THIRD FLOOR HVAC PLANS")],
           "MH-2": [("M-103.00", "FOURTH FLOOR HVAC PLANS")],
-          "AR": [("A-102.00", "THIRD FLOOR PLAN"), ("A-103.00", "FOURTH FLOOR PLAN")]}
+          "AR": [("A-102.00", "THIRD FLOOR PLAN"), ("A-103.00", "FOURTH FLOOR PLAN")],
+          "PERMIT": [(None, "BUILDING PERMIT")]}
+READ = ("MH-1", "MH-2", "AR")
 md5 = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
 
 
@@ -61,11 +63,11 @@ class Job:
         H.add_user(self.db, "a@t.test", "co")
         self.client = H.Client()
 
-    def add(self, content, *, days=0, dropbox=True):
-        """One PDF, already indexed, `days` newer than the first ones."""
+    def add(self, content, *, days=0, at=None, dropbox=True):
+        """One PDF, already indexed, `days` newer than the first ones, or come `at`."""
         self.n += 1
         fid = H.add_file(self.db, self.r2, self.pid, "co", content.encode(), name=f"{content} {self.n}.pdf")
-        at = THEN + timedelta(days=days, seconds=self.n)
+        at = at or THEN + timedelta(days=days, seconds=self.n)
         self.db.project_files.docs[-1].update(
             created_at=at, content_changed_at=at, size=5, dropbox_content_hash=f"dh-{content}" if dropbox else "",
             dropbox_path=f"/job/{self.n}.pdf" if dropbox else "")
@@ -103,6 +105,18 @@ class Job:
         return [n for n in (16, 32) if plan_search.answer_is_grounded(
             f"There are {n} EF-1.", records, intent="count")[0]]
 
+    async def written_again(self, content, page, new=None):
+        """One page of a PDF indexed again: with the same content, or a `new` one."""
+        fid = self.ids[content]
+        row = next(r for r in self.db["document_page_index"].docs
+                   if r["file_id"] == fid and r["page_number"] == page)
+        row.update(file_hash=md5(new or content), indexed_at=datetime.now(timezone.utc))
+        if new:
+            self.file(fid).update(content_changed_at=row["indexed_at"], dropbox_content_hash=f"dh-{new}")
+        await server._write_page_records(
+            project_id=self.pid, company_id="co", file_id=fid, file_hash=row["file_hash"],
+            page_number=page, fields={}, boilerplate=set(), page_id=str(row["_id"]))
+
     async def box(self):
         return (await server._drawings_changed(self.pid) or {}).get("sentence") or ""
 
@@ -131,16 +145,15 @@ class ACopyNeverHalvesTheCount(unittest.TestCase):
 
     def after(self, change, accepted, *, before=None, forget=False, changed=True):
         async def body(job):
-            job.ids = {c: job.add(c) for c in SHEETS}
+            job.ids = {c: job.add(c) for c in READ}
             if before:
                 await before(job)
             await job.settles()
             await job.reads()
             self.assertEqual(await job.accepts(), [32], "the reading itself")
             self.assertEqual(await job.box(), "")
-            if forget:                      # a reading of the app before this was recorded
-                for d in job.db[server.PLAN_READ_FILES].docs:
-                    d.pop("sheets", None), d.pop("counted", None)
+            if forget:                      # the app before this kept nothing about a reading
+                job.db[server.PLAN_READ_FILES].docs.clear()
             await change(job)
             await job.settles()
             self.assertEqual(await job.accepts(), accepted)
@@ -199,19 +212,38 @@ class ACopyNeverHalvesTheCount(unittest.TestCase):
 
     def test_a_sheet_read_again_in_place(self):
         """The same content indexed again clears the symbols found on it."""
-        async def change(job):
-            await server._write_page_records(
-                project_id=job.pid, company_id="co", file_id=job.ids["MH-2"], file_hash=md5("MH-2"),
-                page_number=1, fields={}, boilerplate=set(), page_id="p")
-        self.after(change, [])
+        for forget in (False, True):
+            with self.subTest(forget=forget):
+                self.after(lambda job: job.written_again("MH-2", 1), [], forget=forget)
+
+    def test_a_sheet_replaced(self):
+        for forget in (False, True):
+            with self.subTest(forget=forget):
+                self.after(lambda job: job.written_again("MH-2", 1, "MH-2 newer"), [], forget=forget)
+
+    def test_a_copy_stands_hidden_behind_a_sheet_read_again(self):
+        async def before(job):
+            job.add("MH-2", days=-3)
+        self.after(lambda job: job.written_again("MH-2", 1), [], before=before, forget=True)
+
+    def test_after_an_old_reading_what_costs_no_symbol_refuses_nothing(self):
+        async def nothing(job):
+            pass
+
+        async def floor_plans(job):         # a copy of them, added after the reading
+            job.add("AR", at=datetime.now(timezone.utc))
+
+        async def permit(job):
+            job.add("PERMIT", at=datetime.now(timezone.utc))
+        for change, changed in ((nothing, False), (floor_plans, False), (permit, True)):
+            with self.subTest(change.__name__):
+                self.after(change, [32], forget=True, changed=changed)
 
     def test_a_floor_plan_read_again_in_place(self):
         """The fans placed from it are cleared, and their own sheet is as it was."""
-        async def change(job):
-            await server._write_page_records(
-                project_id=job.pid, company_id="co", file_id=job.ids["AR"], file_hash=md5("AR"),
-                page_number=2, fields={}, boilerplate=set(), page_id="p")
-        self.after(change, [])
+        for forget in (False, True):
+            with self.subTest(forget=forget):
+                self.after(lambda job: job.written_again("AR", 2), [], forget=forget)
 
     def test_no_order_of_copies_and_deletions_states_half(self):
         """Every order of three steps: whatever is done, while a copy of each
@@ -219,7 +251,7 @@ class ACopyNeverHalvesTheCount(unittest.TestCase):
         steps = ("newer", "older", "delete first", "delete last", "aside last")
 
         async def body(job, order):
-            for c in SHEETS:
+            for c in READ:
                 job.add(c)
             mine = [f for f in job.db.project_files.docs if f["name"].startswith("MH-2")]
             held = [str(f["_id"]) for f in mine]
@@ -246,7 +278,7 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
     """That app stored a new version over the old one and replaced the page rows
     one by one. A job that failed part way left rows the stored PDF is not of."""
 
-    def refusal(self, *, job="failed", rows=("one", "one"), stored="two", arrived=1, **rec):
+    def refusal(self, *, job="failed", rows=("one", "one"), stored="two", arrived=1, sheets=None, **rec):
         got = {}
 
         async def body(j):
@@ -258,6 +290,8 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
             j.r2.objects[f["r2_key"]] = stored.encode()
             for r, content in zip(j.db["document_page_index"].docs, rows):
                 r["file_hash"] = content and md5(content)
+            for r, (number, title, *text) in zip(j.db["document_page_index"].docs, sheets or ()):
+                r.update(sheet_number=number, sheet_title=title, raw_text="".join(text))
             if job:
                 j.db[server.PLAN_INDEX_JOBS].docs.append({"_id": fid, "project_id": j.pid, "status": job,
                                                           "file_name": f["name"]})
@@ -283,6 +317,79 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
 
     def test_a_file_set_aside(self):
         self.assertIsNone(self.refusal(drawing_track="ignored"))
+
+    # the three ways a file's pages in use can be left without their PDF
+    WAYS = ({"job": "failed"}, {"job": None, "next_pages": 2, "next_hash": md5("two")},
+            {"job": None, "unkept_hash": md5("two")})
+
+    def test_a_file_no_reading_uses(self):
+        for sheet in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
+                      ("S-501.00", "STEEL DETAILS"), ("E-101.00", "ELECTRICAL FLOOR PLAN")):
+            for way in self.WAYS:
+                with self.subTest(sheet=sheet, way=way):
+                    self.assertIsNone(self.refusal(sheets=[sheet, sheet], **way))
+
+    def test_a_file_with_one_sheet_some_step_opens(self):
+        permit = (None, "BUILDING PERMIT")
+        for sheet in (("A-101.00", "FIRST FLOOR PLAN"), (None, "FIRST FLOOR PLAN"), ("M-102.00", "THIRD FLOOR HVAC PLANS"),
+                      ("P-201.00", "1ST FLOOR PLUMBING PLAN"), ("P-501.00", "RISER DIAGRAM"),
+                      ("P-601.00", "PLUMBING SCHEDULES"), ("S-101.00", "FIRST FLOOR FRAMING PLAN"),
+                      ("S-301.00", "SHEAR WALL SCHEDULE"), ("A-601.00", "DOOR SCHEDULE"),
+                      ("A-601.00", "WALL SECTIONS", "DOOR SCHEDULE D1 3'-0\"")):
+            for way in self.WAYS:
+                with self.subTest(sheet=sheet, way=way):
+                    self.assertIn("is not fully read", self.refusal(sheets=[permit, sheet], **way) or "")
+
+    def test_only_the_page_no_reading_uses_is_the_old_one(self):
+        self.assertIsNone(self.refusal(rows=("two", "one"), sheets=[
+            ("A-101.00", "FIRST FLOOR PLAN"), ("A-601.00", "WALL SECTIONS")]))
+
+    def test_the_job_is_read_beside_a_permit_like_that(self):
+        async def body(job):
+            for c in READ:
+                job.add(c)
+            fid = job.add("PERMIT")
+            f = job.file(fid)
+            f.pop("content_changed_at")
+            f.update(updated_at=datetime.now(timezone.utc))
+            job.r2.objects[f["r2_key"]] = b"damaged"
+            job.db[server.PLAN_INDEX_JOBS].docs.append({"_id": fid, "project_id": job.pid, "status": "failed"})
+            self.assertEqual(list((await server._pages_without_their_pdf(job.pid)).values()), [f["name"]])
+            await job.settles()
+            await job.reads()
+            self.assertEqual(await job.accepts(), [32])
+        play(body)
+
+
+    def test_a_copy_that_hid_it_is_deleted_as_the_reading_starts(self):
+        """Then its pages are the ones in use: they are judged as the reading found them."""
+        async def body(job):
+            for c in READ:
+                job.add(c)
+            fid = next(str(f["_id"]) for f in job.db.project_files.docs if f["name"].startswith("AR"))
+            copy = job.add("AR", days=3)
+            f = job.file(fid)
+            f.pop("content_changed_at")
+            f.update(updated_at=datetime.now(timezone.utc))
+            job.r2.objects[f["r2_key"]] = b"newer"
+            job.db[server.PLAN_INDEX_JOBS].docs.append({"_id": fid, "project_id": job.pid, "status": "failed"})
+            await job.settles()
+            self.assertIsNone(await server._unkept_copy_refusal(job.pid), "the copy is the one read")
+            look, seen = server._glyph_pages, []
+
+            async def then_deleted(pid):
+                got = await look(pid)
+                if not seen:
+                    seen.append(1)
+                    await job.delete(copy)
+                    await job.settles()
+                return got
+            with patch.object(server, "_glyph_pages", then_deleted):
+                kind, _error = await server._run_reading(job.pid, {"requested_by": "a"})
+            self.assertTrue(seen)
+            self.assertNotEqual(kind, "done")
+            self.assertIn("is not fully read", await server._unkept_copy_refusal(job.pid) or "")
+        play(body)
 
 
 class TheSentenceNamesNoButton(unittest.TestCase):

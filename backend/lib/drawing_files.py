@@ -125,7 +125,7 @@ def newer_version_sentence(name: str, in_use_from, *, reading: bool, stated: boo
             else f"The newer version of {name} is not fully read")
     if not stated:
         return f"{what}."
-    when = _when(in_use_from)
+    when = moment(in_use_from)
     if when:
         local = when.astimezone(ZoneInfo("America/New_York"))
         return f"{what}. The numbers still use the version of {local:%b} {local.day}."
@@ -364,7 +364,7 @@ def _same_bytes(identity: str) -> bool:
     return bool(identity.split("|")[0])
 
 
-def _when(value) -> Optional[datetime]:
+def moment(value) -> Optional[datetime]:
     if isinstance(value, str):
         try:
             value = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -380,9 +380,9 @@ def arrived(rec: dict) -> Optional[datetime]:
     or a repair writes too; rows from before `content_changed_at` count it only
     once the file has been replaced."""
     replaced = int(rec.get("cache_version") or 0) > 1
-    return (_when(rec.get("content_changed_at"))
-            or (_when(rec.get("updated_at")) if replaced else None)
-            or _when(rec.get("created_at")))
+    return (moment(rec.get("content_changed_at"))
+            or (moment(rec.get("updated_at")) if replaced else None)
+            or moment(rec.get("created_at")))
 
 
 def _latest(dates: list) -> Optional[datetime]:
@@ -393,7 +393,7 @@ def _latest(dates: list) -> Optional[datetime]:
 def _came_back(rec: dict) -> Optional[datetime]:
     """When a file the reading did not have became part of the set: when it
     arrived, or later, when it was taken back from being set aside."""
-    return _latest([arrived(rec), _when(rec.get("drawing_track_set_at"))])
+    return _latest([arrived(rec), moment(rec.get("drawing_track_set_at"))])
 
 
 def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
@@ -430,10 +430,10 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
         gone = [fid for fid, was in read_files.items()
                 if fid not in live and not (_same_bytes(was) and was in held)]
         for fid in gone:
-            dates.append(_when((set_aside.get(fid) or {}).get("drawing_track_set_at"))
-                         or _when(removed.get(fid)))
+            dates.append(moment((set_aside.get(fid) or {}).get("drawing_track_set_at"))
+                         or moment(removed.get(fid)))
     else:
-        since = _when(read_at)
+        since = moment(read_at)
         if since is None:
             return False, None
         before = {file_identity(f) for f in live.values()
@@ -444,14 +444,14 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
         used = {str(x) for x in used_ids if x}
         recorded = {str(x) for x in record_file_ids if x} | used
         for fid in recorded - set(live):
-            at = (_when((set_aside.get(fid) or {}).get("drawing_track_set_at"))
-                  or _when(removed.get(fid)))
+            at = (moment((set_aside.get(fid) or {}).get("drawing_track_set_at"))
+                  or moment(removed.get(fid)))
             if at and at > since:
                 dates.append(at)
             elif not at and fid in used:
                 unknown = True
         unknown = unknown or any(
-            fid not in recorded and fid not in live and (_when(at) or since) > since
+            fid not in recorded and fid not in live and (moment(at) or since) > since
             for fid, at in removed.items())
     if dates:
         return True, _latest(dates)
@@ -477,7 +477,7 @@ def read_later_sentence(names: list) -> str:
 def changed_sentence(when: Optional[datetime]) -> str:
     on = ""
     if when:
-        local = _when(when).astimezone(ZoneInfo("America/New_York"))
+        local = moment(when).astimezone(ZoneInfo("America/New_York"))
         on = f" on {local:%b} {local.day}"
     return f"The drawings changed{on}, after these numbers were read."
 

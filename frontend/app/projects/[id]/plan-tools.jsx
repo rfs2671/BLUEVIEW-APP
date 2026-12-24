@@ -58,11 +58,12 @@ function usePart(load, online) {
   const loadRef = useRef(load);
   loadRef.current = load;
   const seq = useRef(0);
-  const run = useCallback(async () => {
+  // `quiet`: one of the looks every few seconds, which leaves on the page what is there until its answer comes.
+  const run = useCallback(async (quiet) => {
     const n = (seq.current += 1);
     // A refresh of a REAL answer already showing keeps showing it (no flicker every poll). An "ok" with nothing in it
     // is not an answer: it goes back to loading.
-    setPart(startPart);
+    if (quiet !== true) setPart(startPart);
     try {
       const data = await loadRef.current();
       // NOT_YET (the account is not known yet) is still loading, never "loaded with nothing".
@@ -82,6 +83,19 @@ function usePart(load, online) {
     was.current = online;
   }, [online, run]);
   return [part, run];
+}
+
+// Looks again every 10 seconds while something goes on, and does not stop when one look gets no answer: as far as anyone
+// knows it still goes on.
+function useFollow(part, goingOn, look) {
+  const [was, setWas] = useState(false);
+  useEffect(() => { if (part.data != null) setWas(goingOn); }, [part.data, goingOn]);
+  const on = goingOn || (was && ['failed', 'offline'].includes(part.loadState));
+  useEffect(() => {
+    if (!on) return undefined;
+    const t = setInterval(look, 10000);
+    return () => clearInterval(t);
+  }, [on, look]);
 }
 
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
@@ -511,7 +525,8 @@ export default function ProjectPlanToolsScreen() {
   const [filesPart, reloadFiles] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.drawingFiles(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   // Every part of the page: after an outage the warnings must come back with the numbers.
-  const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); };
+  const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); setLooks((n) => n + 1); };
+  const [looks, setLooks] = useState(0);      // the two parts that load by themselves load again when this changes
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
@@ -529,23 +544,17 @@ export default function ProjectPlanToolsScreen() {
   // So is a start whose answer never came: the reading may have begun.
   const [runMessage, setRunMessage] = useState('');
   const [answerLost, setAnswerLost] = useState(false);
-  useEffect(() => {
-    if (!running && !waiting && !answerLost) return undefined;
-    const t = setInterval(() => { reloadReading(); }, 10000);
-    return () => clearInterval(t);
-  }, [running, waiting, answerLost, reloadReading]);
+  useFollow(readingPart, running || waiting || answerLost, useCallback(() => { reloadReading(true); }, [reloadReading]));
   const wasRunning = useRef(running);
+  const answered = readingPart.data != null;     // no answer just now: the reading has not ended
   useEffect(() => {
+    if (!answered) return;
     if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); }
     wasRunning.current = running;
-  }, [running, reloadModel, reloadClash, reloadSummary, reloadFiles]);
+  }, [answered, running, reloadModel, reloadClash, reloadSummary, reloadFiles]);
   // A file still being read is looked at again every 10 seconds.
-  const readingFile = anyReading(filesPart.data);
-  useEffect(() => {
-    if (!readingFile) return undefined;
-    const t = setInterval(() => { reloadFiles(); reloadReading(); }, 10000);
-    return () => clearInterval(t);
-  }, [readingFile, reloadFiles, reloadReading]);
+  useFollow(filesPart, anyReading(filesPart.data),
+            useCallback(() => { reloadFiles(true); reloadReading(true); }, [reloadFiles, reloadReading]));
 
   // ── which drawings: the latest unless somebody switches; one set at a time ─
   const model = modelPart.data;
@@ -679,8 +688,9 @@ export default function ProjectPlanToolsScreen() {
   const missing = missingLine(filesPart.data);
   // not while one is running or in line: there is nothing to press
   const changed = running || reading.queued ? '' : changedSentence(filesPart.data);
-  // The files did not answer: whether the drawings changed is not known, and nothing here says all is well.
-  const unchecked = hero.kind === 'ready' && filesPart.data == null && ['failed', 'offline'].includes(filesPart.loadState);
+  // The files did not answer while numbers are on the page, the last reading's or older ones: whether the drawings
+  // changed is not known, and nothing here says all is well.
+  const unchecked = reading.hasData && filesPart.data == null && ['failed', 'offline'].includes(filesPart.loadState);
   const update = updateButton(hero);
   const drawingFiles = (filesPart.data && filesPart.data.files) || [];
   // The date is true either way; the green check is for a reading that gave something usable.
@@ -759,7 +769,7 @@ export default function ProjectPlanToolsScreen() {
             {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
 
             {/* a few questions a person can answer by looking at the drawing */}
-            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} /> : null}
+            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} again={looks} onShown={setAskingQuestions} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>
@@ -854,7 +864,7 @@ export default function ProjectPlanToolsScreen() {
             </View>
 
             {/* places where the drawings contradict themselves, each with its picture */}
-            {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} /> : null}
+            {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}
 
             {isDesktop ? <>{panel3d}{panelProblems}</> : null}
 

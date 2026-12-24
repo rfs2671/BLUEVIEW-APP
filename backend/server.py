@@ -29621,13 +29621,22 @@ async def _copy_is_of_the_pages(rec: dict, rows: List[dict]) -> bool:
     if None not in hashes and _r2_client:
         if len(hashes) != 1:
             return False
-        try:
-            obj = await asyncio.to_thread(_r2_client.get_object, Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
-            data = await asyncio.to_thread(obj["Body"].read)
-            return hashlib.md5(data).hexdigest() in hashes
-        except Exception as e:
-            logger.warning("stored copy %s could not be compared: %r", rec.get("r2_key"), e)
+        stored = await _stored_content(rec)
+        if stored:
+            return stored in hashes
     return _came_before_its_pages(rec, rows)
+
+
+async def _stored_content(rec: dict) -> Optional[str]:
+    """The content mark of the stored PDF of a file. None: it could not be read."""
+    if not _r2_client:
+        return None
+    try:
+        obj = await asyncio.to_thread(_r2_client.get_object, Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
+        return hashlib.md5(await asyncio.to_thread(obj["Body"].read)).hexdigest()
+    except Exception as e:
+        logger.warning("stored copy %s could not be compared: %r", rec.get("r2_key"), e)
+        return None
 
 
 @_one_sync_at_a_time
@@ -69401,7 +69410,7 @@ async def _glyph_inputs(pid: str, *, text: bool = True) -> Tuple[List[dict], Dic
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_title": 1, "discipline": 1,
          "company_id": 1, "superseded_by": 1, **({"raw_text": 1} if text else {}),
-         "revision_date": 1, "sheet_position": 1},
+         "revision_date": 1, "sheet_position": 1, "indexed_at": 1},
     ).to_list(5000)
     files = {str(f["_id"]): f for f in await db.project_files.find(
         {"project_id": pid, "is_deleted": {"$ne": True}},
@@ -69598,22 +69607,29 @@ def _without_lost_pages(health: List[dict], tracks, lost: Dict[str, str]) -> Lis
     return kept or [_health.clean(datetime.now(timezone.utc))]
 
 
-async def _half_replaced(rec: dict) -> bool:
-    """A file whose job failed under the app before this one, which stored a new
-    version over the old and replaced the pages one by one: its pages in use are
-    of two contents, or not of the stored PDF. ONLY A FAILED JOB: Sync reads
-    that file again, and nothing would read again one that ended otherwise."""
+async def _half_replaced(rec: dict) -> List[dict]:
+    """The pages in use that are not of the stored PDF, of a file whose job failed
+    under the app before this one, which stored a new version over the old and
+    replaced the pages one by one. ONLY A FAILED JOB: Sync reads that file
+    again, and nothing would read again one that ended otherwise."""
     if not await _index_job_failed(rec["_id"]):
-        return False
+        return []
     rows = await _rows_in_use(str(rec["_id"]))
-    if len({r["file_hash"] for r in rows if r.get("file_hash")}) > 1:
-        return True
-    return bool(rows) and not _came_before_its_pages(rec, rows) and not await _copy_is_of_the_pages(rec, rows)
+    mixed = len({r["file_hash"] for r in rows if r.get("file_hash")}) > 1
+    if not mixed and _came_before_its_pages(rec, rows):
+        return []
+    stored = await _stored_content(rec)
+    if not stored:
+        return rows
+    return [r for r in rows if (r["file_hash"] != stored if r.get("file_hash")
+                                else not _came_before_its_pages(rec, [r]))]
 
 
-async def _unkept_copy_refusal(pid: str) -> Optional[str]:
-    """No reading when the pages in use of a drawing are of another content than
-    its only stored PDF: a newer version not fully read, no copy of the old."""
+async def _pages_without_their_pdf(pid: str) -> Dict[str, str]:
+    """{page id: its file's name} for the pages in use that are of another content
+    than the only stored PDF of their file: a newer version not fully read, and
+    no copy of the old."""
+    out: Dict[str, str] = {}
     for f in await _drawing_rows(pid):
         stored = f.get("next_hash") if f.get("next_pages") else f.get("unkept_hash")
         if str(f.get("drawing_track") or "") == IGNORED_TRACK or drawing_files.old_copy_kept(f):
@@ -69621,14 +69637,66 @@ async def _unkept_copy_refusal(pid: str) -> Optional[str]:
         if f.get("next_pages") or stored:
             rows = await db.document_page_index.find(
                 {"project_id": pid, "file_id": str(f["_id"])}, {"file_hash": 1}).to_list(5000)
-            refused = any(r.get("file_hash") != stored for r in rows)
+            rows = [r for r in rows if r.get("file_hash") != stored]
         else:
-            refused = await _half_replaced(f)
-        if refused:
-            return (f"The newer version of {f.get('name') or 'a drawing'} is not fully read, and "
-                    "the app kept no copy of the earlier one, so the drawings cannot be read "
-                    "again until it is. The Files screen says what to do.")
-    return None
+            rows = await _half_replaced(f)
+        out.update({str(r["_id"]): str(f.get("name") or "a drawing") for r in rows})
+    return out
+
+
+async def _schedules_and_notes(pid: str, page_ids: List[str]):
+    """(equipment schedules, door and window schedules, plan-only families, the
+    pages they are stored for): what a reading takes from the records of its
+    pages before it opens one."""
+    from lib import plan_derive as _derive, plan_only as _plan_only
+    sched = await db[PLAN_RECORDS].find(
+        {"project_id": pid, "record_type": "schedule",
+         "page_id": {"$in": page_ids},
+         "sheet_number": {"$regex": _derive.EQUIPMENT_SCHEDULE_SHEET}},
+        {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+         "payload.rows": 1, "payload.missing_ids": 1, "page_id": 1},
+    ).to_list(2000)
+    pages: set = {str(s["page_id"]) for s in sched if s.get("page_id")}
+    # DOORS AND WINDOWS (lib.plan_openings): the door/window schedules, read
+    # on the same floors; their rows follow every equipment row, so the
+    # equipment rows and their numbering are what they were.
+    openings = await _opening_schedules(pid, page_ids, pages)
+    # PLAN-ONLY FAMILIES (lib.plan_only, ruling 2026-10-26): the roof drains
+    # no schedule counts, allowed only while a detail or note in the set names
+    # them - read from the same current pages the pass places against.
+    naming = await db[PLAN_RECORDS].find(
+        _plan_only.record_query(pid, page_ids), {"embedding": 0}).to_list(2000)
+    plan_only = _plan_only.families(naming)
+    if plan_only:
+        pages |= {str(r["page_id"]) for r in naming if r.get("page_id")}
+    return sched, openings, plan_only, pages
+
+
+def _unkept_refusal(unkept: Dict[str, str], by_track, opened: set, door_pages) -> Optional[str]:
+    """No reading when a page it would use has no PDF of its own content (`unkept`,
+    _pages_without_their_pdf). Told before it opens any, by the tests its steps
+    choose their sheets with. A file no reading uses holds none."""
+    from lib import plan_derive as _derive
+    may = opened | {str(p["page_id"]) for p in door_pages} | {
+        str(p["page_id"]) for _t, ps in by_track for p in ps if _derive.a_step_opens(p)}
+    used = _pages_used(by_track, may)
+    name = next((n for i, n in unkept.items() if i in used), None)
+    return name and (f"The newer version of {name} is not fully read, and "
+                     "the app kept no copy of the earlier one, so the drawings cannot be read "
+                     "again until it is. The Files screen says what to do.")
+
+
+async def _unkept_copy_refusal(pid: str) -> Optional[str]:
+    """_unkept_refusal of a reading started now."""
+    unkept = await _pages_without_their_pdf(pid)
+    if not unkept:
+        return None
+    tracks, _files = await _glyph_pages(pid)
+    by_track = [(t, [dict(p, page_id=str(p["_id"])) for p in ps]) for t, ps in tracks]
+    pages = {p["page_id"]: p for _t, ps in by_track for p in ps}
+    *_rest, opened = await _schedules_and_notes(pid, sorted(pages))
+    return _unkept_refusal(unkept, by_track, opened, [
+        p for p in pages.values() if _DOOR_SCHEDULE_TEXT.search(p.get("raw_text") or "")])
 
 
 async def _held_for_pages(project_id: str, jobs: List[dict], *,
@@ -69679,7 +69747,6 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
 
     `progress` (lib.plan_pass_progress.PassProgress, from the run route) is
     told each track's sheets and every step; it never changes a row."""
-    from lib import plan_derive as _derive
     from lib.plan_glyph_pass import run_pass
     from lib.plan_page import PlanPage
 
@@ -69690,9 +69757,6 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     except Exception as e:                  # no answers read: every question stays open
         logger.warning("plan set questions unreadable for %s: %r", pid, e)
         set_answers = {}
-    unkept = await _unkept_copy_refusal(pid)
-    if unkept:
-        return {"written": 0, "refused": unkept}
     tracks, files = await _glyph_pages(pid)
     # what the stored answers did to the track pages (_glyph_pages applied them):
     # kept in the result, so a replacement that could not be applied is read
@@ -69722,15 +69786,14 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 seen_doors.add(row["page_id"])
                 door_pages.append(row)
         by_track.append((track, pages))
-    sched = await db[PLAN_RECORDS].find(
-        {"project_id": pid, "record_type": "schedule",
-         "page_id": {"$in": sorted(current_ids)},
-         "sheet_number": {"$regex": _derive.EQUIPMENT_SCHEDULE_SHEET}},
-        {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-         "payload.rows": 1, "payload.missing_ids": 1, "page_id": 1},
-    ).to_list(2000)
-    # the pages this reading takes something from (_pages_used)
-    opened: set = {str(s["page_id"]) for s in sched if s.get("page_id")}
+    # `opened`: the pages this reading takes something from (_pages_used)
+    sched, opening_schedules, plan_only, opened = await _schedules_and_notes(pid, sorted(current_ids))
+    # asked after the pages were taken: what changed before is in them, and what
+    # changes from here on is seen at the end (lost_meanwhile)
+    unkept = await _pages_without_their_pdf(pid)
+    refused = _unkept_refusal(unkept, by_track, opened, door_pages)
+    if refused:
+        return {"written": 0, "refused": refused}
     unfetched: set = set()
     schedules = [{"name": (s.get("payload") or {}).get("name"),
                   "columns": (s.get("payload") or {}).get("columns"),
@@ -69739,19 +69802,6 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                   **({"missing_ids": (s.get("payload") or {})["missing_ids"]}
                      if (s.get("payload") or {}).get("missing_ids") else {})}
                  for s in sched]
-    # DOORS AND WINDOWS (lib.plan_openings): the door/window schedules, read
-    # on the same floors; their rows follow every equipment row, so the
-    # equipment rows and their numbering are what they were.
-    opening_schedules = await _opening_schedules(pid, sorted(current_ids), opened)
-    # PLAN-ONLY FAMILIES (lib.plan_only, ruling 2026-10-26): the roof drains
-    # no schedule counts, allowed only while a detail or note in the set names
-    # them - read from the same current pages the pass places against.
-    from lib import plan_only as _plan_only
-    naming = await db[PLAN_RECORDS].find(
-        _plan_only.record_query(pid, sorted(current_ids)), {"embedding": 0}).to_list(2000)
-    plan_only = _plan_only.families(naming)
-    if plan_only:
-        opened |= {str(r["page_id"]) for r in naming if r.get("page_id")}
     if progress is not None:
         progress.plan_tracks(by_track, schedules, plan_only, opening_schedules)
         from lib import plan_eta as _eta
@@ -70000,8 +70050,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         logger.warning("plan glyph pass %s aborted, nothing written: re-index during the pass %s",
                        pid, late)
         return summary
-    health = _without_lost_pages(health, tracks, await _pages_lost(
-        pid, {p["page_id"]: p for _t, ps in by_track for p in ps if p["page_id"] not in used}))
+    health = _without_lost_pages(health, tracks, {**dict.fromkeys(unkept, "newer_drawing"), **await _pages_lost(
+        pid, {p["page_id"]: p for _t, ps in by_track for p in ps if p["page_id"] not in used})})
     summary["sheets_read"] = sorted(_symbol_sheets(by_track), key=repr)
     summary["counted"] = [[*page, n] for page, n in _symbols_by_page(
         rows, {p["page_id"]: p for _t, ps in by_track for p in ps}).items()]
@@ -75320,6 +75370,27 @@ def _symbols_by_page(rows, pages: Dict[str, dict]) -> Counter:
     return Counter((p["file_hash"], p.get("page_number")) for p in of if p.get("file_hash"))
 
 
+def _symbols_written_after(raw: List[dict], tracks, files: Dict[str, dict], read_at) -> bool:
+    """Whether a sheet symbols or their places come from was written again after
+    `read_at`: writing a page clears the symbols found on it, or placed from it.
+    Not a copy added since of a sheet that was there: what that hides is seen
+    by the symbols themselves (_read_after_counts)."""
+    from lib.plan_derive import carries_or_places_symbols
+    since = drawing_files.moment(read_at)     # a run keeps its times as text
+    if since is None:
+        return False
+
+    def later(at) -> bool:
+        at = drawing_files.moment(at)
+        return bool(at) and at > since
+    there = {(r["file_hash"], r.get("page_number")) for r in raw
+             if r.get("file_hash") and not later(r.get("indexed_at"))}
+    return any(later(p.get("indexed_at")) and carries_or_places_symbols(p) and not (
+                   later((files.get(str(p.get("file_id"))) or {}).get("created_at"))
+                   and (p.get("file_hash"), p.get("page_number")) in there)
+               for _t, ps in tracks for p in ps)
+
+
 async def _read_after_counts(pid: str) -> bool:
     """The counts are no longer the building's: today's sheets (_symbol_sheets)
     hold one the reading did not use, or symbols it found on a page whose
@@ -75330,19 +75401,25 @@ async def _read_after_counts(pid: str) -> bool:
     the deletion of the copy that was read, leaves the sheet and drops its
     symbols. So does indexing it, or its floor plan, again.
 
-    A reading of the app before this kept neither list: its sheets are not
-    compared, and its symbols are the ones still stored."""
+    A reading of the app before this kept neither list: its symbols are the ones
+    still stored, and its sheets are judged by when they were written
+    (_symbols_written_after)."""
     try:
         kept = await db[PLAN_READ_FILES].find_one({"project_id": pid}) or {}
         rows = await db[PLAN_RECORDS].find(
             {"project_id": pid, "record_type": "glyph"},
             {"page_id": 1, "file_hash": 1, "page_number": 1}).to_list(50000)
-        if kept.get("sheets") is None and not rows:
-            return False
+        read_at = None
+        if kept.get("sheets") is None:
+            read_at = kept.get("read_at") or (await _old_reading(pid) or {}).get("read_at")
+            if not rows and not read_at:
+                return False
         raw, files, live = await _glyph_inputs(pid, text=False)
         tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
         if kept.get("sheets") is not None and (
                 _symbol_sheets(tracks) - {tuple(s) for s in kept["sheets"]}):
+            return True
+        if read_at and _symbols_written_after(raw, tracks, files, read_at):
             return True
         # the pages the counts are fetched from (_glyph_page_ids)
         in_use = set(await _current_record_page_ids(pid)) | {
@@ -89721,8 +89798,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
     except asyncio.CancelledError as e:     # the server shutting down, or the time limit
         if job.get("timed_out"):
             e = RunTookTooLong(
-                f"This reading ran for more than {int(_run_time_limit() // 60)} minutes and was "
-                "stopped. Try again; if it stops again, tell the LeveLog office.")
+                f"This reading ran for more than {int(_run_time_limit() // 60)} minutes and was stopped.")
         tracker.finish(FAILED, error=e, summary={"reason": str(e)} if job.get("timed_out") else None)
         raise
     except Exception as e:

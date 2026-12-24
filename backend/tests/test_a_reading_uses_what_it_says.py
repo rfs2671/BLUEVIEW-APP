@@ -181,7 +181,14 @@ class OnlyADrawingThatChangedRefusesTheCounts(unittest.TestCase):
         self.after_the_reading(change, True)
 
     def test_a_reading_that_stored_no_set(self):
-        self.after_the_reading(self.replaced, False, forget=True)
+        """Its sheets are judged by when they were written: a replaced drawing is
+        refused as after any reading, and a permit still costs nothing."""
+        self.after_the_reading(self.replaced, True, forget=True)
+
+    def test_a_permit_after_a_reading_that_stored_no_set(self):
+        async def change(w, fid, _made):
+            await arrives(w, PERMIT, "PERMIT", "DOB permit.pdf")
+        self.after_the_reading(change, False, forget=True)
 
 
 class AVersionPutInPlaceDuringAReadingStoresNothing(unittest.TestCase):

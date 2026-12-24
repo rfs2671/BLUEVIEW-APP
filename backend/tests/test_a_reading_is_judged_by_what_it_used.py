@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import itertools
+import logging
 import sys
 import threading
 import unittest
@@ -24,6 +25,7 @@ import test_beta_plan_files_followup as F  # noqa: E402
 import lib.plan_glyph_pass  # noqa: E402
 import lib.plan_page  # noqa: E402
 from lib import drawing_files, plan_derive, plan_only, plan_pass_progress, plan_sheet_roles  # noqa: E402
+from lib import plan_openings, plan_plumbing_fixtures, plan_stacks, plan_structural  # noqa: E402
 from lib import run_queue  # noqa: E402
 from lib.plan_walls import COLLECTION as WALLS  # noqa: E402
 
@@ -360,6 +362,58 @@ class TheCountsAreRefusedByTheReadingsOwnTest(unittest.TestCase):
         self.assertNotIn('{"$regex": "^A"}', src)
 
 
+class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
+
+    def opened(self, page):
+        """The steps themselves, over the sheet and possible partners of it."""
+        floors = (("1ST", 1), ("2ND", 2), ("3RD", 3), ("4TH", 4))
+        partners = ([{"sheet_number": f"A-10{k}.00", "sheet_title": f"{w} FLOOR PLAN"} for w, k in floors],
+                    [{"sheet_number": f"P-20{k}.00", "sheet_title": f"{w} FLOOR PLUMBING PLAN"} for w, k in floors]
+                    + [{"sheet_number": f"S-10{k}.00", "sheet_title": f"{w} FLOOR FRAMING PLAN"} for w, k in floors])
+        seen = set()
+
+        def open_page(p):
+            seen.add(p["page_id"])
+            return object()
+        for beside in partners:
+            pages = [dict(p, page_id=str(i), page_number=i) for i, p in enumerate([page, *beside])]
+            tracks = [("filed", pages)]
+            for step in (lambda: plan_openings.page_schedules(pages, open_page),
+                         lambda: plan_plumbing_fixtures.run_plumbing(tracks, open_page),
+                         lambda: plan_stacks.run_stacks(tracks, open_page, reader=lambda _png: []),
+                         lambda: plan_structural.run_tracks(tracks, open_page)):
+                try:
+                    step()
+                except Exception:           # the page it opened is a stand-in
+                    pass
+        return "0" in seen
+
+    def test_none_is_missed(self):
+        missed, found = [], 0
+        drawn = {"tags": [], "pipe_segments": [], "pipe_curves": []}
+        fixtures = {"drawings": [{"marks": {"WC": 1}}], "orphans": {}, "spec": {}}
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        with patch.object(plan_stacks, "locate", lambda *a, **k: dict(drawn)), \
+                patch.object(plan_plumbing_fixtures, "heater_schedule", lambda *_a: {"tags": {}, "rows": {}}), \
+                patch.object(plan_plumbing_fixtures, "read_plan", lambda *_a: dict(fixtures)):
+            for n, t in itertools.product((*NUMBERS, "P-501.00", "S-301.00", "A-101"),
+                                          (*TITLES, "RISER DIAGRAM", "SHEAR WALL SCHEDULE", "1ST FLOOR PLUMBING PLAN",
+                                           "FOURTH FLOOR", "ENLARGED PLANS")):
+                page = {"sheet_number": n, "sheet_title": t}
+                if self.opened(page):
+                    found += 1
+                    if not plan_derive.a_step_opens(page):
+                        missed.append((n, t))
+        self.assertEqual(missed, [])
+        self.assertGreater(found, 50)
+
+    def test_a_sheet_none_opens(self):
+        for n, t in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
+                     ("S-501.00", "STEEL DETAILS"), ("E-101.00", "ELECTRICAL FLOOR PLAN"), (None, None)):
+            self.assertFalse(plan_derive.a_step_opens({"sheet_number": n, "sheet_title": t}), (n, t))
+
+
 class EveryEndOfARunIsKnown(unittest.TestCase):
 
     def test_the_server_stores_no_other(self):
@@ -409,6 +463,7 @@ class AKeptCopyIsNamedOnlyWhenItIsProven(unittest.TestCase):
                 rec.pop(k, None)
             h.db["document_page_index"].docs.append(dict(
                 {"_id": "p1", "project_id": h.pid, "file_id": str(rec["_id"]), "page_number": 1,
+                 "sheet_number": "A-101.00", "sheet_title": "FIRST FLOOR PLAN",
                  "index_version": 3, "page_complete": True}, **page))
             h.store.objects[rec["r2_key"]] = stored
             rec.update(row or {})

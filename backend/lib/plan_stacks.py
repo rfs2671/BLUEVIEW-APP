@@ -1339,6 +1339,15 @@ def is_riser_diagram(page: dict) -> bool:
     return bool(re.search(r"\bRISER\s+DIAGRAM\b", str(page.get("sheet_title") or ""), re.I))
 
 
+def takes_sheet(page: dict) -> bool:
+    """A sheet run_stacks may open: a plumbing plan or riser diagram, or an
+    architectural plan it may pair one with."""
+    if _is_p(page):
+        return is_plan(page) or is_riser_diagram(page)
+    series = _series(page.get("sheet_number"))
+    return _is_a(page) and bool(series) and series[1] == "1" and is_plan(page)
+
+
 def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[str, Any]:
     """{"pairs": [(other, arch, offset)], "refused": [(other, why)],
     "series": {"P-2": {"offset", "held_by", "of"}},
@@ -1735,6 +1744,10 @@ def _is_p(page: dict) -> bool:
     return str(page.get("sheet_number") or "").strip().upper().startswith("P-")
 
 
+def _is_a(page: dict) -> bool:
+    return str(page.get("sheet_number") or "").upper().startswith("A")
+
+
 def sheet_row(track: str, p_page: dict, status: str, reason: str) -> Dict[str, Any]:
     """A row about a whole plumbing sheet: no tags on it, or it failed."""
     return {"record_type": "stack_sheet", "row_version": ROW_VERSION, "track": track,
@@ -1875,7 +1888,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
     pairing: Dict[str, Any] = {}
     for track, pages in tracks:
-        arch = [p for p in pages if str(p.get("sheet_number") or "").upper().startswith("A")]
+        arch = [p for p in pages if _is_a(p)]
         pr = pair_by_title_level(plans, arch)
         pairing[track] = {"series": pr["series"],
                           "pairs": [(p["sheet_number"], a["sheet_number"], o) for p, a, o in pr["pairs"]],

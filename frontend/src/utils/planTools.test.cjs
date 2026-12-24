@@ -225,6 +225,8 @@ ok(/cannot start/.test(M.runOutcome(null, http(403)).text) && /sorted/.test(M.ru
 const LOST = M.runOutcome(null, { request: {}, code: 'ERR_NETWORK' });
 ok(LOST.started === false && LOST.lost === true && M.runHeading(LOST, 'Tower') === 'We could not tell if the reading started' && !/offline|did not start/i.test(LOST.text),
   'run: no answer came back: it may have started, and nothing says it did not');
+ok([502, 503, 504].every((s) => { const o = M.runOutcome(null, http(s)); return o.lost === true && o.started === false && !/did not start/.test(M.runHeading(o) + o.text); }),
+  'run: a gateway that got no answer: it may have started all the same');
 ok(!M.runOutcome(null, http(500)).lost && !M.runOutcome({ started: false, reason: 'x' }, null).lost, 'run: an answer is never called lost');
 
 // ── wiring: reachable, lazy, and never in the main bundle ────────────────────
@@ -409,7 +411,7 @@ for (const m of ends.matchAll(/^([A-Z]+(?:, [A-Z]+)*) = (".*")$/gm)) m[1].split(
 const ENDS = /^ENDS = \((.*)\)$/m.exec(ends)[1].split(', ').map((k) => names[k]);
 ok(ENDS.length >= 4 && ENDS.every(Boolean) && ENDS.includes('aborted: re-index during the pass') && ENDS[0] === 'ok', 'the ends are read from the server\'s own list');
 const TOLD = [undefined, {}, { summary: {} }, { summary: { reason: 'AR.pdf was read again while the drawings were being read, so nothing was saved.' } }, { interrupted: true }, { interrupted: true, gave_up: true },
-  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 90 minutes and was stopped. Try again; if it stops again, tell the LeveLog office.' } }];
+  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 90 minutes and was stopped.' } }];
 const silent = [];
 const wrongButton = [];
 for (const end of [...ENDS.slice(1), 'unknown']) for (const more of TOLD) for (const before of [null, '2026-12-01T00:00:00Z']) for (const mayRun of [true, false]) {
@@ -442,6 +444,12 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   const all = (page.match(/const reloadAll = \(\) => \{([^}]*)\}/) || ['', ''])[1];
   ok(parts.length === 6 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
   ok(/action === 'retry'\) \{ reloadAll\(\); return; \}/.test(page), 'and it is what the button does');
+  ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
+    && /\[(projectId, allowed|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
+  ok(/const unchecked = reading\.hasData && filesPart\.data == null/.test(page), 'files that did not answer are said over older lists too, after a reading that failed');
+  ok((page.match(/useFollow\(\w+Part, /g) || []).length === 2 && (page.match(/setInterval\(/g) || []).length === 1
+    && /goingOn \|\| \(was && \['failed', 'offline'\]\.includes\(part\.loadState\)\)/.test(page) && /if \(quiet !== true\) setPart\(startPart\)/.test(page),
+    'one look without an answer does not end the looking, and nothing flickers meanwhile');
   ok(/changed \|\| unchecked \? 'warn'/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
   ok(/disabled=\{update\.disabled\}/.test(page) && /const update = updateButton\(hero\)/.test(page), 'Update from drawings follows the top box');
   ok(/runMessage && \(running \|\| waiting/.test(page), 'the line about a start goes when a reading runs or waits');
