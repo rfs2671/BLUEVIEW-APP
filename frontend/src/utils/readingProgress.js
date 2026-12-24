@@ -164,7 +164,7 @@ export function keepForward(prev, key, fraction) {
 
 /**
  * The reading stopped because the server that ran it ended (a restart or a crash). `lastResult.interrupted` is the
- * server's own word for it. { title, body, startLabel }.
+ * server's own word for it. { title, body, startLabel }; the screen names the button after the body, when it is there.
  */
 export function stoppedWords(lastResult, hasData) {
   const at = clockWords(lastResult && lastResult.stopped_at);
@@ -172,14 +172,14 @@ export function stoppedWords(lastResult, hasData) {
   if (lastResult && lastResult.gave_up) {
     return {
       title: 'The reading stopped',
-      body: `The LeveLog server restarted every time this reading ran, so it was stopped. The LeveLog office has been told. ${hasData ? 'The lists below are from the reading before. ' : ''}You can tap the button to try again.`,
+      body: `The LeveLog server restarted every time this reading ran, so it was stopped. The LeveLog office has been told.${hasData ? ' The lists below are from the reading before.' : ''}`,
       startLabel: 'Start again',
     };
   }
   return {
     title: 'The reading stopped',
-    body: `The LeveLog server was restarted${at ? `, and the last sign of the reading was at ${at}` : ''}. `
-      + `${hasData ? 'The lists below are from the reading before. ' : ''}Tap the button to read the drawings again.`,
+    body: `The LeveLog server was restarted${at ? `, and the last sign of the reading was at ${at}` : ''}.`
+      + `${hasData ? ' The lists below are from the reading before.' : ''}`,
     startLabel: 'Start again',
   };
 }

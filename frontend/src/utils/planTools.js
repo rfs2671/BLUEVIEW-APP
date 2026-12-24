@@ -687,7 +687,7 @@ export function describePlanReading(status) {
   const s = status && typeof status === 'object' ? status : null;
   if (!s) {
     return { known: false, queued: false, waitingLine: '', running: false, hasData: false, updatedAt: null, failedLast: false, stoppedLast: false, interrupted: false, stoppedWords: null,
-             busyReindex: false, heldWhy: '', progressLine: '', done: 0, total: 0, fraction: null, etaLine: '', technical: '' };
+             busyReindex: false, heldWhy: '', progressLine: '', done: 0, total: 0, fraction: null, etaLine: '', technical: '', reason: '', refused: false };
   }
   const lr = s.last_result && typeof s.last_result === 'object' ? s.last_result : {};
   const p = s.progress && typeof s.progress === 'object' ? s.progress : null;
@@ -708,7 +708,10 @@ export function describePlanReading(status) {
     : '';
   // The server that ran the reading ended (a restart or a crash): the reading STOPPED. It is said so, with a button to start again.
   const interrupted = !running && !queued && lr.interrupted === true;
-  const failedLast = !running && !queued && (lr.result === 'failed' || lr.result === 'aborted' || interrupted);
+  // 'aborted', and 'aborted: ...' with what stopped it (backend lib/plan_pass_progress.ENDS).
+  const aborted = /^aborted/.test(String(lr.result || ''));
+  const failedLast = !running && !queued && (lr.result === 'failed' || aborted || interrupted);
+  const said = lr.summary && typeof lr.summary === 'object' ? lr.summary : {};
   const err = lr.error && typeof lr.error === 'object' ? JSON.stringify(lr.error) : (lr.error || lr.why || '');
   return {
     known: true,
@@ -719,7 +722,7 @@ export function describePlanReading(status) {
     cannotRead: nothing && typeof s.refused_reason === 'string' ? s.refused_reason : '',
     updatedAt: hasData && stamp && !Number.isNaN(new Date(stamp).getTime()) ? String(stamp) : null,
     failedLast,
-    stoppedLast: failedLast && lr.result === 'aborted',
+    stoppedLast: failedLast && aborted,
     interrupted,
     stoppedWords: interrupted ? stoppedWords(lr, hasData) : null,
     busyReindex,
@@ -731,20 +734,20 @@ export function describePlanReading(status) {
     progressLine: running ? (total > 0 ? `Reading the drawings: ${done} of ${total} sheets done.` : 'Reading the drawings.') : '',
     // The engineer's text for "More detail": what the server said went wrong, if it said.
     technical: failedLast ? rawReason(err) : '',
-    // Why nothing was saved, when the server says it in words: a newer version of a drawing was put in place.
-    newerSaid: failedLast && lr.summary && typeof lr.summary.newer === 'string' ? lr.summary.newer : '',
+    // Why it ended, always: the server's own words, else what the kind of end means.
+    reason: !failedLast ? '' : [said.reason, said.newer].find((w) => typeof w === 'string' && w)
+      || (aborted ? 'A drawing was read again while the drawings were being read, so nothing was saved.'
+        : 'Something went wrong while the drawings were being read.'),
+    refused: failedLast && said.refused === true,
   };
 }
 
-/** The job as the reading box names it: its name, else its address ('' while neither is loaded). A long one is its
- *  first part before a comma, so it fits a phone; otherwise it is whole and wraps. Never cut inside a word. */
+/** The job as the reading box names it: its name, else its address ('' while neither is loaded). Whole, whatever its
+ *  length: two jobs can differ only at the end (Building A or B, Brooklyn or Queens). The box wraps and scrolls. */
 export function jobLabel(project) {
   const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
-  const text = clean(project && project.name) || clean(project && project.address);
-  if (text.length <= JOB_LABEL_FITS) return text;
-  return text.split(',')[0].trim() || text;
+  return clean(project && project.name) || clean(project && project.address);
 }
-const JOB_LABEL_FITS = 40;
 
 /** The box before a reading. It always names the job: with no job there is no box (null). */
 export function runConfirm(job) {
@@ -761,12 +764,18 @@ export function runConfirm(job) {
   };
 }
 
-/** The server's answer to POST .../plan-glyphs/run, in words. */
+/** What heads the message after a start was asked for: one that was refused never says it is reading. */
+export function runHeading(outcome, job = '') {
+  if (!outcome || !outcome.started) return 'The reading did not start';
+  return job ? `Reading the drawings for ${job}` : 'Reading the drawings';
+}
+
+/** The server's answer to POST .../plan-glyphs/run, in words (under runHeading). */
 export function runOutcome(body, error, job = '') {
   if (error) {
     const status = error.response && Number(error.response.status) > 0 ? error.response.status : 0;
     const detail = error.response && error.response.data && error.response.data.detail;
-    if (!status) return { started: false, text: 'You are offline. The reading did not start.' };
+    if (!status) return { started: false, text: 'You are offline. Connect to the internet, then try again.' };
     if (status === 403 || status === 401) {
       return { started: false, text: 'Your account cannot start a reading. Ask a company admin.' };
     }
@@ -776,7 +785,7 @@ export function runOutcome(body, error, job = '') {
       if (reason && detail.plain) return { started: false, text: String(reason) };
       return { started: false, text: reason ? plainReason(reason) : 'The drawings are still being sorted. Try again in a little while.' };
     }
-    return { started: false, text: 'The reading did not start. Tap the button to try again.' };
+    return { started: false, text: 'Tap the button to try again.' };
   }
   if (body && body.started === true && body.queued) {
     return { started: true, text: `${job ? `${job}: ` : ''}${body.message || 'Your drawings are waiting their turn.'} You can leave this screen; the reading starts by itself.` };
@@ -786,7 +795,7 @@ export function runOutcome(body, error, job = '') {
   }
   // `plain`: the server wrote the reason for this screen (which file, why, what to do).
   const why = body && body.reason ? (body.plain ? String(body.reason) : plainReason(body.reason)) : null;
-  return { started: false, text: why ? `Did not start. ${why}` : 'The reading did not start. Tap the button to try again.' };
+  return { started: false, text: why || 'Tap the button to try again.' };
 }
 
 // ── the one next step (the big box at the top of the screen) ─────────────────
@@ -798,17 +807,17 @@ export function runOutcome(body, error, job = '') {
  *   reason a button is switched off; it is always printed beside it.
  * `load` is the status part's load state; `mayRun` is the run gate; `online` the connection.
  */
+const NOT_CHECKED = 'The drawings could not be checked just now';
 export function readingHero({ load, reading, mayRun, online, starting, now, known, job, jobWhy }) {
   const offlineWhy = 'Connect to the internet first.';
   // `known` false = the real answer has not come yet: no read button may show before it does.
-  if (load === 'loading' || known === false) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
+  if (load === 'loading' || (load === 'ok' && known === false)) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
   if (load !== 'ok') {
     const words = {
-      offline: ['You are offline', 'Connect to the internet to see this job.'],
+      offline: [NOT_CHECKED, 'Connect to the internet, then tap "Try again".'],
       forbidden: ['Your account cannot open this', 'Ask a company admin.'],
       unavailable: ['This is not ready yet', 'It is coming soon.'],
-      failed: ['Could not check the drawings', 'Tap the button to try again.'],
-    }[load] || ['Could not check the drawings', 'Tap the button to try again.'];
+    }[load] || [NOT_CHECKED, 'Tap "Try again".'];
     const canRetry = load === 'offline' || load === 'failed';
     return { kind: 'problem', title: words[0], body: words[1],
              button: canRetry ? { label: 'Try again', action: 'retry', disabled: false, why: '' } : null };
@@ -843,15 +852,21 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
   if (r.cannotRead) return { kind: 'problem', title: 'The drawings cannot be read yet', body: r.cannotRead, note: noRun, button: null };
   if (r.interrupted) {
     const w = r.stoppedWords;
-    return { kind: 'failed', title: w.title, body: w.body, note: noRun, button: runButton(w.startLabel) };
+    const button = runButton(w.startLabel);
+    return { kind: 'failed', title: w.title, body: `${w.body}${button ? ` Tap "${button.label}" to read the drawings again.` : ''}`, note: noRun, button };
   }
   if (r.failedLast) {
+    const button = runButton('Try again');
+    const old = r.hasData ? ' The lists below are from the reading before.' : '';
+    // Only a button that is there is named, and only once.
+    const next = !button || /try again/i.test(r.reason) ? ''
+      : r.refused ? ` Then tap "${button.label}".`
+        : ` Tap "${button.label}".${r.stoppedLast ? '' : ' If it stops again, tell the LeveLog office.'}`;
     return {
       kind: 'failed',
       title: r.stoppedLast ? 'The last reading was stopped' : 'The last reading did not finish',
-      body: r.newerSaid || (r.hasData ? 'The lists below are from the reading before. Tap the button to read the drawings again.'
-        : 'Nothing was made yet. Tap the button to try again. If it stops again, tell the LeveLog office.'),
-      note: noRun, button: runButton('Try again'),
+      body: `${r.reason}${next}${old}`,
+      note: noRun, button,
     };
   }
   if (!r.hasData) {

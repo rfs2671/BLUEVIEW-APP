@@ -204,7 +204,10 @@ ok(/up to an hour and a half/.test(BOX.message) && !/start reading|read the plan
 ok(BOX.title === 'Read the drawings for 12 Main Street?' && BOX.confirmLabel === 'Yes, read 12 Main Street', 'the box and its yes button name the job');
 ok(/another job is being read, this one waits its turn/.test(BOX.details.join(' ')) && !/Only one reading/.test(BOX.details.join(' ')), 'the box says the truth about the line');
 ok(M.jobLabel({ name: '  12  Main Street  ' }) === '12 Main Street', 'the name is trimmed');
-ok(M.jobLabel({ name: '1234 Northern Boulevard Mixed Use Building, Queens, NY 11101' }) === '1234 Northern Boulevard Mixed Use Building', 'a long name: the part before the comma');
+const TWINS = ['100 Example Street Mixed Use Development, Building A, Queens, NY 11101', '100 Example Street Mixed Use Development, Building B, Queens, NY 11101',
+  '100 Example Street Mixed Use Development, Building A, Bronx, NY 10451', 'Lot 5, Block 9001, 100 Example Street, Queens NY', 'Lot 5, Block 9002, 100 Example Street, Queens NY'];
+ok(TWINS.every((n) => M.jobLabel({ name: n }) === n) && new Set(TWINS.map((n) => M.runConfirm(M.jobLabel({ name: n })).title)).size === TWINS.length,
+  'a long name is whole: two jobs that differ after a comma never open the same box');
 const NOCOMMA = 'The New Residential And Community Facility Building At Northern Boulevard';
 ok(M.jobLabel({ name: NOCOMMA }) === NOCOMMA && M.runConfirm(M.jobLabel({ name: NOCOMMA })).title.includes(NOCOMMA), 'a long name with no comma is whole, never cut mid-word');
 ok(M.jobLabel({ name: '5 A St, Bronx' }) === '5 A St, Bronx', 'a short name keeps its comma part');
@@ -393,8 +396,30 @@ ok(hFail.kind === 'failed' && hFail.title === 'The last reading did not finish' 
 ok(M.describePlanReading({ running: false, last_result: { result: 'failed', error: 'boom' } }).technical === 'boom', 'the engineer\'s error text is kept for More detail');
 ok(hc({ reading: rd({ running: false, last_result: { result: 'aborted' }, last_written_at: '2026-12-01T00:00:00Z' }) }).title === 'The last reading was stopped'
   && /from the reading before/.test(hc({ reading: rd({ running: false, last_result: { result: 'failed' }, last_written_at: '2026-12-01T00:00:00Z' }) }).body), 'a stopped reading with old results says the lists are the old ones');
-const hNewer = hc({ reading: rd({ running: false, last_result: { result: 'aborted', summary: { newer: 'A newer version of a drawing was put in place. Press Update from drawings again.' } }, last_written_at: '2026-12-01T00:00:00Z' }) });
-ok(hNewer.title === 'The last reading was stopped' && /newer version of a drawing was put in place/.test(hNewer.body), 'stopped by a newer version: the screen says so');
+const NEWER = 'A newer version of a drawing was put in place while the drawings were being read, so nothing was saved.';
+const hNewer = hc({ reading: rd({ running: false, last_result: { result: 'aborted', summary: { newer: NEWER } }, last_written_at: '2026-12-01T00:00:00Z' }) });
+ok(hNewer.title === 'The last reading was stopped' && hNewer.body === `${NEWER} Tap "Try again". The lists below are from the reading before.`, 'stopped by a newer version: the screen says so, and names its own button');
+// EVERY END THE SERVER CAN STORE (backend lib/plan_pass_progress.ENDS) has a title, a reason and the real button's name.
+const ends = read('../backend/lib/plan_pass_progress.py');
+const names = {};
+for (const m of ends.matchAll(/^([A-Z]+(?:, [A-Z]+)*) = (".*")$/gm)) m[1].split(', ').forEach((k, i) => { names[k] = JSON.parse(`[${m[2]}]`)[i]; });
+const ENDS = /^ENDS = \((.*)\)$/m.exec(ends)[1].split(', ').map((k) => names[k]);
+ok(ENDS.length >= 4 && ENDS.every(Boolean) && ENDS.includes('aborted: re-index during the pass') && ENDS[0] === 'ok', 'the ends are read from the server\'s own list');
+const TOLD = [undefined, {}, { summary: {} }, { summary: { reason: 'AR.pdf was read again while the drawings were being read, so nothing was saved.' } }, { interrupted: true }, { interrupted: true, gave_up: true },
+  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 90 minutes and was stopped. Try again; if it stops again, tell the LeveLog office.' } }];
+const silent = [];
+const wrongButton = [];
+for (const end of [...ENDS.slice(1), 'unknown']) for (const more of TOLD) for (const before of [null, '2026-12-01T00:00:00Z']) for (const mayRun of [true, false]) {
+  if (end === 'unknown' && !(more && more.interrupted)) continue;          // nothing was ever recorded: no reading ended
+  const h = hc({ mayRun, reading: rd({ running: false, last_written_at: before, last_result: { result: end, ...more } }) });
+  const at = `${end} ${JSON.stringify(more)} ${before} ${mayRun}`;
+  const said = (more && more.summary && more.summary.reason) || (more && more.interrupted ? 'server' : end === 'failed' ? 'Something went wrong' : 'nothing was saved.');
+  if (!(h.kind === 'failed' && h.body.includes(said))) silent.push(`${at} -> ${h.kind} ${h.body}`);
+  if (!(mayRun ? !!h.button && h.body.toLowerCase().includes(h.button.label.toLowerCase()) : h.button === null && !/\bTap\b/.test(h.body) && /company admin/.test(h.note))) wrongButton.push(`${at} -> ${h.body}`);
+  if (/Update from drawings|\bPress\b|the button/.test(h.body) || /reading before/.test(h.body) !== !!before) wrongButton.push(`${at} -> ${h.body}`);
+}
+ok(silent.length === 0, `every end the server can store has a title and its reason${silent.slice(0, 3).map((x) => `\n    ${x}`).join('')}`);
+ok(wrongButton.length === 0, `the button it names is the one that is there, or none${wrongButton.slice(0, 3).map((x) => `\n    ${x}`).join('')}`);
 const hDone = hc({ reading: rd(done), now: NOW });
 ok(hDone.kind === 'ready' && hDone.title === 'Drawings read on Dec 15' && hDone.button === null && hDone.again.label === 'Read the drawings again', 'done: the results lead; re-reading is the small secondary action');
 ok(hc({ reading: rd(none), mayRun: false }).button === null && /company admin/.test(hc({ reading: rd(none), mayRun: false }).note), 'no run permission: no button, and who to ask');
@@ -403,6 +428,15 @@ ok(hc({ reading: rd({ reindex_in_flight: [{ job_id: 1 }] }) }).button.disabled &
 ok(hc({ reading: rd(none), starting: true }).button.busy === true, 'starting shows busy');
 ok(M.readingHero({ load: 'loading' }).kind === 'checking' && M.readingHero({ load: 'offline', online: false }).button.action === 'retry'
   && M.readingHero({ load: 'failed', online: true }).button.label === 'Try again' && M.readingHero({ load: 'forbidden' }).button === null, 'the status itself loading, offline, failed, refused');
+for (const load of ['failed', 'offline']) {
+  const first = M.readingHero({ load, known: false, online: load === 'failed', reading: M.describePlanReading(null) });
+  ok(first.kind === 'problem' && first.title === 'The drawings could not be checked just now' && first.button.action === 'retry' && first.body.includes(`"${first.button.label}"`), `the first check ${load}: said, with a button that checks again`);
+}
+ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.readingHero({ load: 'ok', known: false }).kind === 'checking', 'no answer yet: checking, and no read button');
+ok(/action === 'retry'\) \{ reloadProject\(\); reloadReading\(\);/.test(read('app/projects/[id]/plan-tools.jsx')), 'Try again gets the name of the job too, or its read button would stay off');
+ok(M.runHeading({ started: false }, 'Tower') === 'The reading did not start' && M.runHeading({ started: true }, 'Tower') === 'Reading the drawings for Tower' && /runHeading\(outcome, job\)/.test(read('app/projects/[id]/plan-tools.jsx')), 'a refused start is headed so');
+const box = read('src/components/ConfirmDialog.jsx');
+ok(/maxHeight: height - 2 \* EDGE/.test(box) && box.indexOf('</ScrollView>') < box.indexOf('styles.actions,') && box.indexOf('<ScrollView') < box.indexOf('{title}') && (box.match(/\.\.\.breaks/g) || []).length === 4, 'the box scrolls above its buttons, and its words break');
 const heroWords = [hUnread, hRun, hFail, hDone, M.readingHero({ load: 'failed', online: true }), M.readingHero({ load: 'offline' })]
   .map((h) => [h.title, h.body, h.note, h.button && h.button.label, h.again && h.again.label].filter(Boolean).join('\n')).join('\n')
   + '\n' + [BOX.message, ...BOX.details, BOX.confirmLabel].join('\n')
@@ -513,7 +547,7 @@ const cd = read('src/components/ConfirmDialog.jsx');
 const btnStyle = cd.slice(cd.indexOf('  btn: {'), cd.indexOf('  btnCancel:'));
 ok(/flexBasis: 0/.test(btnStyle) && /minWidth: 0/.test(btnStyle) && !/minWidth: 100/.test(btnStyle) && /minHeight: 44/.test(btnStyle),
   'ux 2: both dialog buttons share the row (flex, minWidth 0) and are at least 44 high');
-ok(/useWindowDimensions\(\)\.width < STACK_BELOW/.test(cd) && /column-reverse/.test(cd) && /STACK_BELOW = 5\d\d/.test(cd) && /btnStacked: \{[^}]*width: '100%'/.test(cd),
+ok(/\bwidth, height \} = useWindowDimensions\(\)/.test(cd) && /stacked = width < STACK_BELOW/.test(cd) && /column-reverse/.test(cd) && /STACK_BELOW = 5\d\d/.test(cd) && /btnStacked: \{[^}]*width: '100%'/.test(cd),
   'ux 2: on a phone the dialog\'s buttons stack, full width, the main one on top');
 
 // 3. Quantities: plain words first, never "Ready" over a mostly-uncounted list, and the left-out list on screen.

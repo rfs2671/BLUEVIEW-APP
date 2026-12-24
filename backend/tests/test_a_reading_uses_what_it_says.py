@@ -272,7 +272,7 @@ class AVersionPutInPlaceDuringAReadingStoresNothing(unittest.TestCase):
                     "co-a@t.test", "GET", f"/api/projects/{pid}/plan-glyphs/status")).json()
                 last = status["last_result"]
                 self.assertEqual(last["result"], "aborted", last)
-                self.assertIn("Press Update", last["summary"]["newer"])
+                self.assertTrue(last["summary"]["newer"].endswith("nothing was saved."), last)
             finally:
                 gate[1].set()
                 for p in reversed(patches):
@@ -322,7 +322,7 @@ class AVersionPutInPlaceDuringAReadingStoresNothing(unittest.TestCase):
                 self.assertEqual(w.db[psq.COLLECTION].docs, [])
                 got = (await H.Client().request(
                     "co-a@t.test", "GET", f"/api/projects/{pid}/spot-questions")).json()
-                self.assertEqual(got["problem"], server.NEWER_WHILE_PREPARING, got)
+                self.assertEqual(got["problem"], server._lost_words("newer_drawing", questions=True), got)
         play(body)
 
 

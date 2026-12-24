@@ -284,7 +284,7 @@ class _Route(unittest.TestCase):
             return [("filed", FILED), ("post_co", OWNER)], {
                 f: {"r2_key": f"k/{f}"} for f in ("mech", "ar", "own", "plumb")}
 
-        async def opening_schedules(pid, ids):
+        async def opening_schedules(pid, ids, *_told):
             return DOORS
 
         written = {}
@@ -299,6 +299,11 @@ class _Route(unittest.TestCase):
             def get_object(self, **k):
                 return {"Body": type("B", (), {"read": lambda self: b""})()}
 
+        # the pages it reads are the project's own, there before and after
+        self.db.document_page_index.docs[:] = list(
+            {p["_id"]: dict(p, project_id=PID) for p in FILED + OWNER}.values())
+        self.db.project_files.docs[:] = [
+            {"_id": f, "project_id": PID, "r2_key": f"k/{f}"} for f in ("mech", "ar", "own", "plumb")]
         self.db[server.PLAN_RECORDS].docs.extend(
             {"_id": f"s{i}", "project_id": PID, "record_type": "schedule", "page_id": "pm101",
              "sheet_number": s["sheet_number"], "tier": s["tier"],
@@ -437,7 +442,11 @@ class TheStatusSaysHowTheLastPassEnded(_Route):
             db[server.PLAN_INDEX_JOBS].docs.append({
                 "_id": "file-ar328", "project_id": PID, "file_name": "AR - 3.28.25.pdf",
                 "status": "running", "enqueued_at": now, "started_at": now})
-            return [], {}
+            return [("filed", [page])], {}
+        page = {"_id": "page-1", "project_id": PID, "file_id": "file-ar328", "file_hash": "h",
+                "page_number": 1, "sheet_number": "A-101.00", "sheet_title": "1ST FLOOR PLAN"}
+        db.document_page_index.docs.append(page)
+        db.project_files.docs.append({"_id": "file-ar328", "project_id": PID})
 
         async def go():
             await server.run_plan_glyph_pass(PID, current_user=ADMIN)
@@ -446,7 +455,8 @@ class TheStatusSaysHowTheLastPassEnded(_Route):
                     break
                 await asyncio.sleep(0.01)
             return await server.plan_glyph_pass_status(PID, current_user=ADMIN)
-        with patch.object(server, "db", db), patch.object(server, "_glyph_pages", pages):
+        with patch.object(server, "db", db), patch.object(server, "_glyph_pages", pages), \
+                patch("lib.plan_glyph_pass.run_pass", lambda *a, **k: {"rows": [], "summary": {"door": {}}}):
             st = asyncio.run(go())
         self.assertIn("last_result", st)
         self.assertEqual(st["last_result"]["result"], "aborted: re-index during the pass")

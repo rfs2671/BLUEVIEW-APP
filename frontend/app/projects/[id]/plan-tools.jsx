@@ -34,7 +34,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  runOutcome, runConfirm, jobLabel, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  runOutcome, runHeading, runConfirm, jobLabel, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -495,7 +495,7 @@ export default function ProjectPlanToolsScreen() {
   const text = { color: colors.text.primary };
 
   // ── the parts: each loads and shows by itself ────────────────────────────
-  const [projectRes] = usePart(
+  const [projectRes, reloadProject] = usePart(
     useCallback(async () => (allowed ? projectsAPI.getById(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   const [modelPart, reloadModel] = usePart(
     useCallback(async () => (allowed ? normalizeModel(await planToolsAPI.model(projectId)) : NOT_YET),
@@ -601,16 +601,17 @@ export default function ProjectPlanToolsScreen() {
       outcome = runOutcome(null, e, job);
     }
     setStarting(false);
-    const heading = job ? `Reading the drawings for ${job}` : 'Reading the drawings';
+    const heading = runHeading(outcome, job);
     if (outcome.started) toast?.success?.(heading, outcome.text);
-    else { toast?.error?.(heading, outcome.text); setRunMessage(outcome.text); }
+    else { toast?.error?.(heading, outcome.text); setRunMessage(`${heading}. ${outcome.text}`); }
     reloadReading();
   };
   // No read button before the job's real reading state is known (readingPart.data is null until the answer comes).
   const hero = readingHero({ load: readingPart.loadState, reading, mayRun, online: isOnline, starting,
                              known: readingPart.data != null, job, jobWhy });
   const onHeroAction = (action) => {
-    if (action === 'retry') { reloadReading(); reloadModel(); reloadClash(); return; }
+    // The name too: without it the read button stays switched off after the connection is back.
+    if (action === 'retry') { reloadProject(); reloadReading(); reloadModel(); reloadClash(); return; }
     setConfirmRun(true);
   };
 
