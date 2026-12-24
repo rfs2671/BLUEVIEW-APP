@@ -407,7 +407,7 @@ def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: i
     return best, (float(seed[0] + grid[gx]), float(seed[1] + grid[gy]))
 
 
-def best_translation(A, B, coarse_pt=None, span_pt=360.0, radius_in=1.0):
+def best_translation(A, B, coarse_pt=None, span_pt=360.0, radius_in=1.0, seed=None):
     """Exhaustive (dx, dy) by match count. Coarse pass, then 1pt refine.
 
     THE COARSE STEP IS NEVER WIDER THAN THE MATCH RADIUS (ruling
@@ -424,7 +424,7 @@ def best_translation(A, B, coarse_pt=None, span_pt=360.0, radius_in=1.0):
     tree = cKDTree(B)
     r = _pts(radius_in)
     step = r if coarse_pt is None else coarse_pt
-    seed = _seed(A, B)
+    seed = _seed(A, B) if seed is None else np.asarray(seed, dtype=float)
     steps = int(span_pt / step)
     grid = np.arange(-steps, steps + 1) * step
     best, bxy = _coarse_peak(tree, A, B, seed, grid, r, step)
@@ -684,12 +684,12 @@ SECOND_PEAK_EXCL_PT = 6.0
 
 
 def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
-                chunk: int = 64) -> dict:
+                chunk: int = 64, seed=None) -> dict:
     """offset_census's exact 1pt vote grid, read for its two strongest
     SEPARATED peaks: {"best": (n, (dx, dy)), "second": (n, (dx, dy))}."""
     A, B = np.asarray(A, dtype=float), np.asarray(B, dtype=float)
     r = _pts(radius_in)
-    seed = _seed(A, B)
+    seed = _seed(A, B) if seed is None else np.asarray(seed, dtype=float)
     S = int(span_pt)
     n = 2 * S + 1
     k = np.arange(-int(math.floor(r)), int(math.floor(1 + r)) + 1)
@@ -729,6 +729,30 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
             "second": (max(int(masked[si, sj]), 0), at(si, sj))}
 
 
+#: two drawings whose lines run this far apart in direction (degrees) are not drawn the same way round: at 0.1 degree the far end of a
+#: 1000 pt plan is 1.7 pt off, more than the match radius
+TILT_MAX_DEG = 0.1
+
+
+def line_direction(segs) -> Optional[float]:
+    """The direction (degrees, 0 to 90) most of a drawing's line length runs in, or square to; None when no direction leads."""
+    s = np.asarray(segs if segs is not None else (), dtype=float).reshape(-1, 4)
+    d = s[:, 2:] - s[:, :2]
+    ln = np.hypot(d[:, 0], d[:, 1])
+    ok = ln >= 6.0                              # a short stroke's direction is its rounding
+    if int(ok.sum()) < 20:
+        return None
+    ang, w = np.degrees(np.arctan2(d[ok, 1], d[ok, 0])) % 90.0, ln[ok]
+    h = np.bincount(np.rint(ang / 0.05).astype(int) % 1800, weights=w, minlength=1800)
+    near = h + np.roll(h, 1) + np.roll(h, -1)
+    k = int(np.argmax(near))
+    if near[k] < 0.25 * w.sum():
+        return None
+    off = (ang - k * 0.05 + 45.0) % 90.0 - 45.0
+    m = np.abs(off) <= 0.1
+    return float((k * 0.05 + np.average(off[m], weights=w[m])) % 90.0)
+
+
 def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = None,
                     span_pt: float = 360.0) -> dict:
     """Translation arch -> other (other = arch + d) between two sheets
@@ -748,6 +772,12 @@ def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = Non
           and beats the second peak by MIN_MARGIN; a count or margin that
           cannot be measured FAILS CLOSED (refused). `margin` is still shown
           on every row. Residuals decide nothing.
+      R5  best and second are the best and second of EVERY place where the two
+          plans overlap (lib.plan_lineup), not of the window about their
+          middles: a legend or a title strip moves a middle by feet
+      R6  the plan as drawn fits clearly better (plan_lineup.clearly_more) than turned or
+          mirrored, and its lines run the architect's way (TILT_MAX_DEG): else
+          the sheet is refused and `turned` says how it is drawn
     No ratio threshold: `margin` (best / second) is reported, never compared.
     (superseded in part by Roy's pass-13 scope ruling (2026-11-04): R4 above.)
     Residuals are recorded and decide nothing (usable_for cannot fail: they
@@ -767,10 +797,22 @@ def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = Non
         out["refused"] = f"too few corners to register ({len(A)} / {len(B)})"
         return out
     kw = {} if coarse_pt is None else {"coarse_pt": coarse_pt}
+    from lib import plan_lineup as LU
+    from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN
+    r_pt = _pts(reg.ANCHOR_MATCH_RADIUS_IN)
+    c = peak_census(A, B, span_pt=span_pt, radius_in=reg.ANCHOR_MATCH_RADIUS_IN)
+    at = _seed(A, B)
+    out_of = LU.places(A, B, r_pt, n=1, floor=c["second"][0], skip=(at, span_pt))
+    if out_of and out_of[0][0] > c["best"][0]:              # the best place of all lies outside the window: the window goes there
+        at = np.asarray(out_of[0][1], dtype=float)
+        c = peak_census(A, B, span_pt=span_pt, radius_in=reg.ANCHOR_MATCH_RADIUS_IN, seed=at)
+        out_of = LU.places(A, B, r_pt, n=1, floor=c["second"][0], skip=(at, span_pt))
+        kw["seed"] = at
+    (bn, bxy), (sn, sxy) = c["best"], c["second"]
+    if out_of and out_of[0][0] > sn and math.dist(out_of[0][1], bxy) > SECOND_PEAK_EXCL_PT:
+        sn, sxy = out_of[0]
     (dx, dy), _m, _b, dist = best_translation(A, B, span_pt=span_pt,
                                               radius_in=reg.ANCHOR_MATCH_RADIUS_IN, **kw)
-    c = peak_census(A, B, span_pt=span_pt, radius_in=reg.ANCHOR_MATCH_RADIUS_IN)
-    (bn, bxy), (sn, sxy) = c["best"], c["second"]
     n = int(len(dist))
     res = np.array([inches(x) for x in dist]) if n else np.array([np.inf])
     off_best = float(math.hypot(dx - bxy[0], dy - bxy[1]))
@@ -795,13 +837,25 @@ def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = Non
     if not _c["confident"]:
         refused.extend("registration not confident: " + r for r in _c["reasons"])
     out["anchor_fraction"] = _c["fraction"]
+    turned = None
+    wn, how = LU.other_ways(A, B, r_pt, floor=max(int(bn / 1.5), reg.MIN_ANCHORS))
+    if how and wn >= MIN_MARGIN * bn and wn >= MIN_ANCHOR_FRACTION * min(len(A), len(B)):
+        turned = how
+    elif how and not refused and not LU.clearly_more(bn, wn):
+        refused.append(f"which way round the sheet is drawn is not proven: {bn} anchors as drawn, {wn} when it is {how}")
+    ta, tb = line_direction(arch.get("segs")), line_direction(other.get("segs"))
+    if ta is not None and tb is not None and abs((ta - tb + 45.0) % 90.0 - 45.0) > TILT_MAX_DEG:
+        turned = turned or "turned by a few degrees"
+    if turned:
+        refused.insert(0, f"the sheet is drawn {turned} against the architect's plan")
+        out["turned"] = turned
     out.update({"dx": float(dx), "dy": float(dy), "anchors": n,
                 "rms_in": float(math.sqrt((res ** 2).mean())), "max_in": float(res.max()),
                 "best_peak_anchors": bn, "best_peak": [bxy[0], bxy[1]],
                 "second_peak_anchors": sn, "second_peak": [sxy[0], sxy[1]],
                 "margin": round(bn / sn, 3) if sn else None,
                 "offset_from_best_pt": round(off_best, 2),
-                "sweep": f"exact 1pt census over +/-{span_pt:.0f}pt, radius "
+                "sweep": f"exact 1pt census of every place the plans overlap, radius "
                          f"{reg.ANCHOR_MATCH_RADIUS_IN}in",
                 "usable": not refused, "refused": "; ".join(refused) or None})
     return out

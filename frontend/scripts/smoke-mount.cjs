@@ -260,6 +260,8 @@ const ROUTES = [
   // A reading that finished and found nothing usable (the 3846 Bailey shape): every takeoff line refused, no level marks,
   // no steel walls. Every sentence on the screen must be TRUE of that: nothing says Ready, nothing blames the drawings.
   '/projects/p1/plan-tools?pt=baily',
+  // A long list of concrete places: the places of one sort are one line that opens, the rest is under "More places".
+  '/projects/p1/plan-tools?pt=problems',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
   '/projects/p1/plan-tools?pt=noslab',
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
@@ -1018,6 +1020,7 @@ function apiHandler(req, res) {
   }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
+  else if (/\/plan-clash\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
   else if (/\/spot-questions(\?|$)/.test(url)) body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
@@ -1084,7 +1087,7 @@ function apiHandler(req, res) {
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
-      : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
+      : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : current.pt === 'problems' ? PLAN_TOOLS.clash_long : PLAN_TOOLS.clash;
   }
   else if (/\/drawing-files-status(\?|$)/.test(url)) body = current.pt === 'changed' ? DRAWING_FILES : { files: [], failed_count: 0, drawings_changed: null };
   else if (current.pt === 'changed' && /\/dropbox-files(\?|$)/.test(url)) body = DRAWING_LIST;
@@ -1207,6 +1210,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       });
 
       try {
+        // The no-slab-question checks are a phone's: LOAD at phone width. Resizing a loaded desktop page across 1024 swaps
+        // the app's shell, which mounts the screen again and reads everything again, so a check made right after the
+        // resize saw the old page go and the new one not there yet.
+        if (/plan-tools\?pt=noslab/.test(route)) await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
         await page.waitForTimeout(1800);
         const boundary = await page.evaluate(() => {
@@ -1838,8 +1845,37 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
           }
         }
+        if (route === '/projects/p1/plan-tools?pt=problems') {
+          const long = PLAN_TOOLS.clash_long;
+          // the list is of the city-filed set; on the other set the card must not say that nothing was found
+          await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(1500);
+          if (/None found/.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('the long problem list: a set that was never compared says "None found"');
+          await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(700);
+          await page.getByText('See the list', { exact: true }).first().click().catch(() => null);
+          const text = () => page.evaluate(() => document.body.innerText || '');
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), long.summary.headline, { timeout: 20000 }).catch(() => null);
+          const t = await text();
+          if (!t.includes(long.summary.headline)) errors.push('the long problem list: the headline was not shown');
+          const open_ = long.items.filter((i) => !i.more);
+          if (open_.length > 12) errors.push('the long problem list: the fixture itself opens with more than 12 lines');
+          const lacking = open_.filter((i) => !t.includes(i.title)).map((i) => i.title);
+          if (lacking.length) errors.push(`the long problem list did not show: ${lacking.join(' | ')}`);
+          const many = long.items.find((i) => i.places && !i.more);
+          if (t.includes(many.places[1].title)) errors.push('the long problem list: the places of a line were open before anybody tapped it');
+          await page.getByText(`See the ${many.places.length} places`, { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const t2 = await text();
+          const gone = many.places.filter((p) => !t2.includes(p.title) || !t2.includes(p.place)).map((p) => p.title);
+          if (gone.length) errors.push(`the long problem list: opening a line did not show its places: ${gone.join(' | ')}`);
+          if (!t2.includes('Hide the places')) errors.push('the long problem list: an open line has no way to close it');
+          if (PLAN_TOOLS_NEVER.test(t2)) errors.push(`the long problem list shows jargon: ${(t2.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-problems-${PHONE ? 'phone-' : ''}${theme}.png`), fullPage: true });
+          }
+        }
         if (route === '/projects/p1/plan-tools?pt=noslab') {
-          await page.setViewportSize({ width: 390, height: 844 });   // a phone
           const want = 'Wall square feet can\'t be worked out for 2 floors';
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), want, { timeout: 20000 }).catch(() => null);
           if (!(await page.evaluate(() => document.body.innerText || '')).includes(want)) errors.push('no questions: Takeoff & Model has no way to the floors with no slab question');
@@ -1851,7 +1887,6 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-no-slab-${theme}.png`), fullPage: false });
         }
         if (route === '/projects/p1/plan-tools?pt=noslab_walls') {
-          await page.setViewportSize({ width: 390, height: 844 });
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('walls open: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Go to the questions'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
@@ -1869,7 +1904,6 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab?')) errors.push('refused floor: Answer it did not open the new question');
         }
         if (route === '/projects/p1/plan-tools?pt=noslab_retry') {
-          await page.setViewportSize({ width: 390, height: 844 });
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
           await pickThickness(page, errors, 'retry', { inches: 10, use: true });
@@ -1895,7 +1929,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools') {
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Drawings read on'), null, { timeout: 20000 }).catch(() => null);
+          // The questions line comes from its own request and can arrive after the drawings' date: wait for every
+          // line that is asserted, not for one of them.
+          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), PLAN_TOOLS_MUST_SHOW, { timeout: 20000 }).catch(() => null);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
             return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };

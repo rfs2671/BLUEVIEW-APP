@@ -119,6 +119,7 @@ scripts/clash_report.py from these flags.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 from collections import defaultdict
@@ -129,7 +130,7 @@ from lib import plan_registration as reg
 from lib.plan_sheet import PT_PER_INCH
 
 #: the stored rows' shape; bump when a row's meaning changes
-EMIT_VERSION = 1
+EMIT_VERSION = 2          # 2: every list says what it compared; a list without that record is not read as "nothing found"
 #: where a pass would write them (designed, NOT written - see rows_for_store)
 COLLECTION = "plan_clash"
 
@@ -167,8 +168,6 @@ MATCH_PT = 0.35
 
 #: lib.plan_stacks.BELOW_SLAB, the level its below-slab rows carry
 BELOW_SLAB_LEVEL = "BELOW_SLAB"
-#: ruling 117: a refusal that names the below-slab plan (rows of an older pass)
-_BELOW_SLAB = re.compile(r"underground|below[- ]slab|cellar", re.I)
 BELOW_SLAB_NOTE = ("below-slab plumbing plan (ruling 117: there is no cellar; the first underground "
                    "floor is not a storey), not checked against a storey's lateral system")
 
@@ -236,6 +235,14 @@ def seg_poly_dist(a, b, poly) -> float:
         best = min(best, point_seg_dist(a, q1, q2), point_seg_dist(b, q1, q2),
                    point_seg_dist(q1, a, b), point_seg_dist(q2, a, b))
     return best
+
+
+def poly_poly_dist(corners, poly) -> float:
+    """Polygon to polygon, in display pt: 0 when they overlap in ANY way (an edge crossing, either one wholly inside the other, a shared edge
+    or point), else the shortest gap. A test of one shape's edges against the other's body alone misses the shape that wholly encloses it."""
+    if any(point_in_poly(p, poly) for p in corners) or any(point_in_poly(p, corners) for p in poly):
+        return 0.0
+    return min(seg_poly_dist(a, b, poly) for a, b in _edges(corners))
 
 
 def path_poly_dist(points: Sequence[Sequence[float]], poly) -> float:
@@ -360,7 +367,7 @@ def _margin_view(rg: Optional[dict]) -> Optional[dict]:
     if not rg:
         return None
     return {k: rg.get(k) for k in ("dx", "dy", "anchors", "best_peak_anchors",
-                                   "second_peak_anchors", "margin", "rms_in", "max_in", "usable")}
+                                   "second_peak_anchors", "margin", "rms_in", "max_in", "usable")} | ({"scale": rg["scale"]} if rg.get("scale") else {})
 
 
 def _is_below(row: dict) -> bool:
@@ -662,8 +669,18 @@ def moves_with_stack(points: Sequence[Sequence[float]], system: Any, info: dict,
     return moved
 
 
-def _below_slab_text(*texts: Any) -> bool:
-    return any(_BELOW_SLAB.search(str(t)) for t in texts if t)
+def _below_slab_text(*texts: Any, row: Optional[dict] = None) -> bool:
+    """A below-slab row is known by its KIND: the level the stack pass stamps on it, or - for rows of an older pass that carry none - the
+    sheet's OWN printed title quoted in its refusal (`title '...UNDERGROUND...' names no level`). A word elsewhere in a refusal ("2
+    architectural plans titled at level CELLAR") is a pairing refusal on an ordinary level and stays in not_checked."""
+    if row and row.get("level") == BELOW_SLAB_LEVEL:
+        return True
+    from lib import plan_stacks as _PS
+    for t in (row.get("placement_refused"), row.get("reason")) if row else ():
+        m = re.search(r"title '([^']*)'", str(t or ""))
+        if m and _PS.below_slab_title(m.group(1)):
+            return True
+    return False
 
 
 def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
@@ -727,7 +744,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
         rt = r.get("record_type")
         if rt == "pipe_segments":
             if r.get("segments") is None and r.get("curves") is None:
-                if _below_slab_text(r.get("placement_refused")):
+                if _below_slab_text(row=r):
                     below_slab(r, "pipes")
                     continue
                 not_checked.append(_not_checked(
@@ -740,7 +757,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
         elif rt == "stack":
             fp = r.get("footprint_arch")
             if not fp:
-                if _below_slab_text(r.get("placement_refused"), r.get("reason")):
+                if _below_slab_text(row=r):
                     below_slab(r, "stacks")
                     continue
                 not_checked.append(_not_checked(
@@ -752,7 +769,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                 continue
             stacks_pages[(r.get("track"), _a_page_id(r))].append(r)
         elif rt == "stack_sheet" and r.get("status") == "failed":
-            if _below_slab_text(r.get("reason")):
+            if _below_slab_text(row=r):
                 below_slab(r, "stacks")
                 continue
             not_checked.append(_not_checked(
@@ -940,7 +957,7 @@ def _inconsistency(f: dict, prow: dict, e: dict, info: dict, mine: Sequence[dict
                 f"{', '.join(info['agree_sheets'])} agree on"
                 + (f"; also drawn at this position on {', '.join(info['repeated_on'])}"
                    if info["repeated_on"] else "")
-                + ". Not reported as a clash: the drawn position is the drafting error (ruling 116). "
+                + ". Not reported as a clash (ruling 116): whether the pipe turns there or was drawn in the wrong place is not shown. "
                 f"At the agreed position the stack is "
                 + (f"{round(inches(gap), 2)} in outside" if rel == "outside" else rel)
                 + f" {f['label']}"),
@@ -1027,11 +1044,26 @@ def _counts(pieces: Sequence[dict], tol_in: float) -> dict:
 _LEVEL_ORDER = ("FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4", "MEZZANINE", "ROOF", "BULKHEAD")
 
 
+_CONCRETE_KIND_ORDER = ("vertical_at_column", "vertical_in_concrete_wall", "vertical_through_beam",
+                        "horizontal_pipe_in_concrete", "riser_sleeve_difference", "structure_difference")
+
+
+def _level_rank(f: dict) -> int:
+    lv = f.get("level")
+    if f.get("concrete"):                      # FLOOR_5, FLOOR_6 ... in order, then the roof
+        m = re.fullmatch(r"FLOOR_(\d+)", str(lv or ""))
+        return int(m.group(1)) if m else (50 if lv == "ROOF" else 60 if lv == "BULKHEAD" else 99)
+    return _LEVEL_ORDER.index(lv) if lv in _LEVEL_ORDER else 99
+
+
 def _flag_order(f: dict):
     lv = f.get("level")
-    return (str(f.get("track")), _LEVEL_ORDER.index(lv) if lv in _LEVEL_ORDER else 99,
+    k = f.get("of_kind") or f["kind"]
+    kind_rank = ((KINDS + (KIND_INCONSISTENCY,)).index(k) if k in KINDS + (KIND_INCONSISTENCY,)
+                 else 10 + _CONCRETE_KIND_ORDER.index(k))
+    return (str(f.get("track")), _level_rank(f),
             str((f.get("frame") or {}).get("label")),
-            (KINDS + (KIND_INCONSISTENCY,)).index(f.get("of_kind") or f["kind"]),
+            kind_rank,
             str((f.get("plumbing") or {}).get("sheet_number")), str(f.get("system")))
 
 
@@ -1085,6 +1117,9 @@ def describe(flag: dict) -> Dict[str, Any]:
     """from_clash's (a, b, where, detail, sheets) for one flag. `detail`
     starts with FLAG_LABEL: the queue item says what the flag is - a thing
     for an engineer to look at - and nothing more."""
+    if flag.get("concrete"):
+        from lib import plan_clash_concrete as X
+        return X.describe_concrete(flag)
     fr = flag["frame"]
     a = fr["label"] + (" hold-down zone (end posts)" if flag["kind"] == KIND_HOLD_DOWN else "")
     where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} {flag.get('level')} ({flag.get('track')})"
@@ -1133,7 +1168,12 @@ def rows_for_store(result: Dict[str, Any], *, project_id: str,
     return [dict(r, project_id=str(project_id), company_id=company_id)
             for r in (list(result.get("flags") or []) + list(result.get("inconsistencies") or [])
                   + list(result.get("within_tolerance") or [])
-                  + list(result.get("not_checked") or []))]
+                  + list(result.get("not_checked") or [])
+                  + list(result.get("coverage") or [])
+                  + list(result.get("floors") or [])
+                  + [dict(x, record_type="clash_sleeve_sheet") for x in result.get("sleeve_sheets") or []]
+                  + [dict(x, record_type="clash_plan_difference") for x in result.get("plan_differences") or []]
+                  + list(result.get("more") or []))]
 
 
 SIGMA_K = 3.0
@@ -1235,7 +1275,9 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 # with the reason and the number of rows it held back): its rows never reach
 # `check`, so a wrong pair makes neither a flag nor a "within tolerance" item.
 
-_PLAN_SHEET = re.compile(r"^([A-Z])-(\d)(\d\d)(?:\.(\d\d))?$")
+# a plan sheet number: discipline letters, an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
+from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
+_PLAN_SHEET = _K.PLAN_NUMBER
 PAIR_BASIS_P = ("printed title level (P, A) and series offset; no independent drawing check exists "
                 "for a P->A pair: the registration only places it")
 PAIR_BASIS_S = ("printed title level (S, A) and series offset; independent wall check: the S walls "
@@ -1262,10 +1304,17 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
                 "the shared offset rule (plan_sheet.register_offset) refused it: no single confident "
                 "best peak, or under the anchor-fraction / margin floors"))
     c = conf.confidence(rg, rg.get("corners_arch") or 0, rg.get("corners_other") or 0)
-    if not c["confident"]:
+    if not c["confident"] and not (rg.get("confirmed_by") == "walls" and (c["fraction_ok"] or c["margin_ok"]) and _walls_far_ahead(rg)):
         return ("the registration does not meet the confidence floors: " + "; ".join(c["reasons"])
                 + " (a row stored before the floors carries no corner counts: run the pass again)")
     return None
+
+
+def _walls_far_ahead(rg: dict) -> bool:
+    """The walls' own proof (plan_structural.walls_prove), read again from the numbers on the row."""
+    from lib import plan_structural as S
+    best, second, m = rg.get("wall_share_best"), rg.get("wall_share_second"), rg.get("margin")
+    return None not in (best, second, m) and m >= S.NEAR_MARGIN and (rg.get("anchor_fraction") or 0.0) >= S.NEAR_FRACTION and best >= S.WALLS_PROVE_SHARE and best >= S.WALLS_PROVE_RATIO * second
 
 
 def _wall_problem(rg: Optional[dict]) -> Optional[str]:
@@ -1286,12 +1335,51 @@ def _index_by_page(pages: Iterable[dict]) -> Dict[str, dict]:
     return {str(p.get("page_id")): p for p in pages or [] if p.get("page_id")}
 
 
+def track_pages(pages: Iterable[dict], track: Any) -> List[dict]:
+    """The plan sheets of one track (every page when the pages carry no track)."""
+    got = [p for p in pages if _K.role_of(p) == "plan"]
+    mine = [p for p in got if (p.get("drawing_track") or "filed") == track]
+    return mine or got
+
+
+def settle_series(ok: Sequence[tuple], pages: Iterable[dict], sheet_of, a_title) -> Tuple[Optional[int], Dict[Any, Optional[int]], Dict[Any, bool]]:
+    """(the series' offset or None, {pair key: its offset}, {pair key: holds}) by lib.plan_sheet_kind.Series; d["off"] is set too."""
+    maj, offs, holds = _K.Series(pages).check([(sheet_of(d), dict(d["a"], sheet_title=a_title(d["a"]))) for _k, d in ok])
+    for (_k, d), o in zip(ok, offs):
+        d["off"] = o
+    keys = [k for k, _d in ok]
+    return maj, dict(zip(keys, offs)), dict(zip(keys, holds))
+
+
+def second_level(d: dict, ok: Sequence[tuple], maj: int, title_of) -> bool:
+    """One architect's plan drawn for two levels ("ROOF AND BULKHEAD") takes two sheets, and the second is one number on:
+    that one step is allowed, when the sheet one below it is paired with the same plan. No other offset is."""
+    if d.get("off") != maj + 1 or len(_K.floors_of(title_of(d["a"])) or ()) < 2:
+        return False
+    page = str((d["a"] or {}).get("page_id"))
+    return any(o.get("off") == maj and str((o["a"] or {}).get("page_id")) == page for _k, o in ok)
+
+
 def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict]) -> Dict[str, Any]:
     """{"structure", "plumbing", "refused", "basis"}: the rows whose pair is shown by printed
     level and title, the not_checked entries for the pairs that are not, and for each kept (track,
     A page id) the evidence. See the section comment."""
-    from lib.plan_structural import plan_index, title_level
     idx = _index_by_page(pages)
+
+    def gate_level(title):
+        """The levels of one printed title for a PAIR: one level, a compound plan's named levels, or the floors a typical plan names."""
+        return _K.floors_of(title) or None
+
+    def _why(title):
+        w = _K.floors_why(title)
+        return f": {w}" if w else ""
+
+    def lvtext(lv):
+        return ", ".join(lv)
+
+    def _gw(ref, title):
+        n = (ref or {}).get("sheet_number")
+        return _K.not_whole_why(n, title) or _K.other_purpose_why(n, title)
     structure, plumbing = list(structure), list(plumbing)
     refused: List[dict] = []
 
@@ -1302,10 +1390,13 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             t = (idx.get(str(ref.get("page_id"))) or {}).get("sheet_title")
         return t
 
+    def settle(ok, track, sheet_of):
+        return settle_series(ok, track_pages(idx.values(), track), lambda d: dict(sheet_of(d), sheet_title=title_of(sheet_of(d))), title_of)
+
     # ── S pairs: one decision per (track, S page, A page) ──────────────────
     spairs: Dict[Tuple, dict] = {}
     for r in structure:
-        if r.get("element") not in FRAME_ELEMENTS and r.get("element") != "hold_down":
+        if r.get("element") not in FRAME_ELEMENTS and r.get("element") not in ("hold_down", "beam", "header", "post", "bearing_wall"):
             continue
         s, a = r.get("s_sheet") or {}, r.get("a_sheet") or {}
         k = (r.get("track"), str(s.get("page_id")), str(a.get("page_id")))
@@ -1314,32 +1405,30 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         d["rows"].append(r)
     for k, d in spairs.items():
         s, a = d["s"], d["a"]
-        sl, al = title_level(title_of(s)), title_level(title_of(a))
+        sl, al = gate_level(title_of(s)), gate_level(title_of(a))
         why = None
         if sl is None:
-            why = f"{s.get('sheet_number')}'s printed title {title_of(s)!r} does not name one level"
+            why = _K.not_plain_floor(s.get('sheet_number'), title_of(s))
         elif al is None:
-            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level"
-        elif sl != al:
-            why = (f"{s.get('sheet_number')} prints {sl} ({title_of(s)!r}) and {a.get('sheet_number')} "
-                   f"prints {al} ({title_of(a)!r}): not the same floor, whatever the registration says")
-        elif d["row_level"] not in (None, sl):
-            why = f"the row says {d['row_level']} but both titles print {sl}"
-        d.update(level=sl, why=why)
+            why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
+        elif _gw(a, title_of(a)) or _gw(s, title_of(s)):
+            why = _gw(a, title_of(a)) or _gw(s, title_of(s))
+        elif not _K.same_floor(sl, al, typical=True):
+            why = (f"{s.get('sheet_number')} prints {lvtext(sl)} ({title_of(s)!r}) and {a.get('sheet_number')} "
+                   f"prints {lvtext(al)} ({title_of(a)!r}): not the same floor, whatever the registration says")
+        elif d["row_level"] not in (None, lvtext(sl), *sl):
+            why = f"the row says {d['row_level']} but both titles print {lvtext(sl)}"
+        d.update(level=lvtext(sl) if sl else None, why=why, sl=sl, al=al)
     for track in {k[0] for k in spairs}:
         ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
-        offs = {}
-        for k, d in ok:
-            i, j = plan_index(d["s"].get("sheet_number")), plan_index(d["a"].get("sheet_number"))
-            offs[k] = (i[1] - j[1]) if i and j else None
-        majority = _majority([v for v in offs.values()])
+        majority, offs, holds = settle(ok, track, lambda d: d["s"])
         for k, d in ok:
             if offs[k] is None:
                 d["why"] = (f"{d['s'].get('sheet_number')} or {d['a'].get('sheet_number')} is not a "
                             "numbered plan sheet: the series offset cannot be read")
             elif majority is None:
                 d["why"] = "the track's S/A pairs state no one series offset"
-            elif offs[k] != majority:
+            elif not holds[k] and not second_level(d, ok, majority, title_of):
                 d["why"] = (f"{d['s'].get('sheet_number')} pairs with {d['a'].get('sheet_number')} at "
                             f"{offs[k]:+d} in the series; the track's offset is {majority:+d}")
             d["offset"] = offs[k]
@@ -1352,9 +1441,10 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                 d.get("level"), _sheet(d["a"]), "the pair is not shown to be one floor: " + d["why"],
                 rows_held_back=len(d["rows"]), basis="refused"))
     bad_s = {k for k, d in spairs.items() if d["why"]}
+    off_level = _rows_off_the_plan(spairs, bad_s, refused, "structure", lambda d: f"{d['s'].get('sheet_number')} on {d['a'].get('sheet_number')}")
     keep_s = [r for r in structure
               if (r.get("track"), str((r.get("s_sheet") or {}).get("page_id")),
-                  str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s]
+                  str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s and id(r) not in off_level]
 
     # ── P pairs: one decision per (track, P page, A page) ──────────────────
     ppairs: Dict[Tuple, dict] = {}
@@ -1375,36 +1465,34 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         a = d["a"]
         pp = idx.get(k[1]) or {}
         ptitle = pp.get("sheet_title")
-        pl, al = title_level(ptitle), title_level(title_of(a))
+        pl, al = gate_level(ptitle), gate_level(title_of(a))
         why = None
         if not pp:
             why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
         elif pl is None:
-            why = f"{d['p_sheet']}'s printed title {ptitle!r} does not name one level"
+            why = _K.not_plain_floor(d['p_sheet'], ptitle)
         elif al is None:
-            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level"
-        elif pl != al:
-            why = (f"{d['p_sheet']} prints {pl} ({ptitle!r}) and {a.get('sheet_number')} prints {al} "
+            why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
+        elif _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle):
+            why = _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle)
+        elif not _K.same_floor(pl, al, typical=True):
+            why = (f"{d['p_sheet']} prints {lvtext(pl)} ({ptitle!r}) and {a.get('sheet_number')} prints {lvtext(al)} "
                    f"({title_of(a)!r}): not the same floor, whatever the registration says")
-        d.update(level=pl, why=why, p_title=ptitle)
+        d.update(level=lvtext(pl) if pl else None, why=why, p_title=ptitle, pl=pl, al=al)
     def p_series(d):
-        m = _PLAN_SHEET.match(str(d["p_sheet"] or "").strip().upper())
-        return m.group(2) if m else None
+        pn = _K.plan_number(d["p_sheet"])
+        return pn[0] if pn else None
     for track, digit in {(k[0], p_series(d)) for k, d in ppairs.items()}:
         ok = [(k, d) for k, d in ppairs.items()
               if k[0] == track and d["why"] is None and p_series(d) == digit]
-        offs = {}
-        for k, d in ok:
-            i, j = plan_index(d["p_sheet"], digit or "2"), plan_index(d["a"].get("sheet_number"))
-            offs[k] = (i[1] - j[1]) if i and j else None
-        majority = _majority(list(offs.values()))
+        majority, offs, holds = settle(ok, track, lambda d: {"sheet_number": d["p_sheet"], "sheet_title": d["p_title"]})
         for k, d in ok:
             if offs[k] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
                             "the series offset cannot be read")
             elif majority is None:
                 d["why"] = "the track's P/A pairs state no one series offset"
-            elif offs[k] != majority:
+            elif not holds[k] and not second_level(d, ok, majority, title_of):
                 d["why"] = (f"{d['p_sheet']} pairs with {d['a'].get('sheet_number')} at {offs[k]:+d} in "
                             f"the series; the track's offset is {majority:+d}")
     for k, d in ppairs.items():
@@ -1416,11 +1504,14 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                 _sheet(d["a"]), "the pair is not shown to be one floor: " + d["why"],
                 rows_held_back=len(d["rows"]), plumbing_sheet=d["p_sheet"], basis="refused"))
     bad_p = {k for k, d in ppairs.items() if d["why"]}
+    off_level_p = _rows_off_the_plan(ppairs, bad_p, refused, "plumbing", lambda d: f"{d['p_sheet']} on {d['a'].get('sheet_number')}",
+                                     rows_key=lambda r: (r.get("track"), str(r.get("plumbing_page_id")),
+                                                         str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id"))))
     keep_p = []
     for r in plumbing:
         a = r.get("a_sheet") or {}
         k = (r.get("track"), str(r.get("plumbing_page_id")), str(a.get("page_id") or r.get("arch_page_id")))
-        if k not in bad_p:
+        if k not in bad_p and id(r) not in off_level_p:
             keep_p.append(r)
     basis: Dict[Tuple, dict] = {}
     for k, d in spairs.items():
@@ -1429,20 +1520,203 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                                  f"{title_of(d['a'])!r}", "p": []})
             b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
             b["s_basis"] = PAIR_BASIS_S
+            cw = _K.compared_with(d["s"].get("sheet_number"), d["sl"], d["a"].get("sheet_number"), d["al"])
+            if cw:
+                b["compared_with"] = cw
     for k, d in ppairs.items():
         if not d["why"]:
             b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
                                  f"{title_of(d['a'])!r}", "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
             b["p_basis"] = PAIR_BASIS_P
+            cw = _K.compared_with(d["p_sheet"], d["pl"], d["a"].get("sheet_number"), d["al"])
+            if cw:
+                b["compared_with"] = cw
     return {"structure": keep_s, "plumbing": keep_p, "refused": refused, "basis": basis}
 
 
+def _norm_level(x: Any) -> str:
+    x = str(x).strip().upper()
+    return "FLOOR_" + x if x.isdigit() else x
+
+
+def _rows_off_the_plan(pairs: Dict[Tuple, dict], bad: set, refused: List[dict], what: str, label, rows_key=None) -> set:
+    """THE LEVEL OF EVERY ROW, not the first: a row labelled for a level the paired A plan does not show ("BULKHEAD" on a plan titled
+    ROOF) is not compared; each such (pair, level) is one not_checked entry with the reason and its row count. ids of the held rows."""
+    off: set = set()
+    for k, d in pairs.items():
+        if k in bad or d.get("why"):
+            continue
+        shown = {_norm_level(x) for x in (d.get("al") or ())}
+        if not shown:
+            continue
+        by_level: Dict[str, List[dict]] = defaultdict(list)
+        for r in d["rows"]:
+            lv = r.get("level")
+            if lv in (None, "", BELOW_SLAB_LEVEL) or _norm_level(lv) in shown:
+                continue
+            by_level[_norm_level(lv)].append(r)
+        for lv, rows_ in by_level.items():
+            off.update(id(r) for r in rows_)
+            a = d["a"]
+            refused.append(_not_checked(
+                f"{what} pair", label(d), k[0], lv, _sheet(a),
+                f"the pair is not shown to be one floor: its rows are labelled {lv.lower()}, which {a.get('sheet_number')} "
+                f"({a.get('sheet_title')!r}) does not show: not compared",
+                rows_held_back=len(rows_), basis="refused", **({"plumbing_sheet": d.get("p_sheet")} if what == "plumbing" else {})))
+    return off
+
+
 def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
-                tol_in: float = TOL_IN) -> Dict[str, Any]:
-    """THE ENTRY POINT THE ROUTE AND THE PASS USE: `pair_gate`, then `check` on what it kept.
-    Every refused pair is a not_checked entry; every flag and tolerance item carries the
-    evidence its pair rests on (`pair_basis`). `check` alone does not look at titles."""
+                tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
+                sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
+                facts: Optional[Dict[str, Any]] = None, pair_refusals: Iterable[dict] = (),
+                skips: Iterable[dict] = (), page_tracks: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """THE ENTRY POINT THE ROUTE AND THE PASS USE. `pair_refusals` are the structure pairing's own refusals
+    ([{"track", "sheet", "reason"}], run_track's summary "refused"): every one reaches not_checked with its reason, never dropped.
+
+    A project with no concrete structure row and no sleeve row goes through `_check_gated_steel`, which is exactly
+    what this function was before concrete: the stored rows of a steel project do not change.
+
+    Otherwise the concrete rows (`attrs.material` == "concrete") and the sleeve rows go through
+    lib.plan_clash_concrete, the rest through the steel path, and the two lists are merged. `scales` is {A page id:
+    paper points per real inch} for every plan the concrete rules measure on (a 3/16" plan is not the 1/4"
+    default); `sleeve_sheets` are plan_sleeves' sheet rows (what each sheet read, or why not); `redraw` the structure
+    redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on."""
+    structure, plumbing, pages, skips = list(structure), list(plumbing), list(pages), list(skips or ())
+    sleeves, sleeve_sheets, pair_refusals = list(sleeves or []), list(sleeve_sheets or []), list(pair_refusals or ())
+    res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
+                            redraw=redraw, facts=facts, skips=skips)
+    extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
+                          "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
+             for r in pair_refusals or ()]
+    if extra:
+        res["not_checked"] = list(res["not_checked"]) + extra
+        res["summary"]["not_checked"] = len(res["not_checked"])
+        res["summary"]["pairs_refused"] = res["summary"].get("pairs_refused", 0) + len(extra)
+    if not (structure or plumbing or sleeves or sleeve_sheets or skips):
+        return res                                  # nothing at all to check: no floor to name
+    from lib import plan_clash_floors as F
+    res["floors"] = F.floor_statuses(structure=structure, plumbing=plumbing, sleeves=sleeves, sleeve_sheets=sleeve_sheets,
+                                     pages=pages, coverage=res.get("coverage") or [], not_checked=res.get("not_checked") or [],
+                                     reads=skips, pair_refusals=pair_refusals, page_tracks=page_tracks,
+                                     inconsistencies=res.get("inconsistencies") or [])
+    return res
+
+
+def _both(a: Sequence[dict], b: Sequence[dict]) -> List[dict]:
+    have = {id(r) for r in a}
+    return list(a) + [r for r in b if id(r) not in have]
+
+
+def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
+                      tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
+                      sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
+                      facts: Optional[Dict[str, Any]] = None, skips: Sequence[dict] = ()) -> Dict[str, Any]:
+    from lib import plan_clash_concrete as X
+    structure = list(structure)
+    steel, conc = X.split_structure(structure)
+    sleeves, redraw, sleeve_sheets = list(sleeves or []), list(redraw or []), list(sleeve_sheets or [])
+    # a sleeve sheet (or its redraw of walls and columns) that shows only PART of its floor says nothing about the rest: its rows are
+    # held back, each sheet named once in not_checked (an absent hole there must never read as "no sleeve" or "no wall here")
+    held: Dict[Any, dict] = {}
+    for name, rows_ in (("sleeve", sleeves), ("redraw", redraw)):
+        keep_rows = []
+        for r in rows_:
+            ref = (r.get("sheet") if name == "sleeve" else r.get("s_sheet")) or {}
+            if _K.coverage_of(ref.get("sheet_title")) == "partial":
+                h = held.setdefault((r.get("track"), str(ref.get("page_id")), ref.get("sheet_title")), {"ref": ref, "r": r, "n": 0})
+                h["n"] += 1
+            else:
+                keep_rows.append(r)
+        if name == "sleeve":
+            sleeves = keep_rows
+        else:
+            redraw = keep_rows
+    held_nc = [_not_checked("sleeve sheet", h["ref"].get("sheet_title") or h["ref"].get("sheet_number") or "a sleeve sheet", k[0],
+                            None, _sheet(h["r"].get("a_sheet")),
+                            "the sleeve sheet shows only PART of its floor: not checked, no sleeve or redrawn wall from it is compared "
+                            "(what it does not draw is not shown absent)", material="concrete", rows_held_back=h["n"])
+               for k, h in held.items()]
+    if held_nc:
+        out = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
+                          redraw=redraw, facts=facts, skips=skips)
+        out["not_checked"] = list(out["not_checked"]) + held_nc
+        out["summary"]["not_checked"] = len(out["not_checked"])
+        return out
+    if not conc and not sleeves and not redraw and not skips:
+        return _check_gated_steel(structure, plumbing, pages, tol_in=tol_in)
+    from lib.plan_clash_versions import one_drawing_a_floor
+    sleeves, versions = one_drawing_a_floor(sleeves, scales)        # a floor's old and revised sleeve drawing: each hole once
+    pages = list(pages)
+    plumbing = list(plumbing)
+    conc_keys = ({X._a_key(r) for r in conc} | {X._a_key(r) for r in sleeves} | {X._a_key(r) for r in redraw})
+    plumb_conc = [r for r in plumbing if r.get("record_type") in ("pipe_segments", "stack")
+                  and (r.get("track"), _a_page_id(r)) in conc_keys]
+    # a pipe on a plan that ALSO has steel structure is checked against both: the plumbing inputs are not either/or, or adding a sleeve sheet
+    # (or one concrete member) would silently drop the steel clashes that plan used to report
+    steel_keys = {X._a_key(r) for r in steel}
+    plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
+    res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
+    if skips:
+        conc_keys |= {(p_.get("track"), str((p_.get("a_sheet") or {}).get("page_id"))) for p_ in skips}
+        plumb_conc = [r for r in plumbing if r.get("record_type") in ("pipe_segments", "stack")
+                      and (r.get("track"), _a_page_id(r)) in conc_keys]
+        plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
+        res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
+    marks_left = [dict(o, track=sr.get("track"), floor=str(sr.get("floor")), a_pid=str((sr.get("a_sheet") or {}).get("page_id")))
+                  for sr in sleeve_sheets if sr.get("status") == "read" for o in sr.get("left_out") or [] if o.get("at_arch")]
+    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=dict(facts or {}, holes_left_out=marks_left), skips=skips)
+    #: the rows whose sheets are shown to be one floor (never stored): what more_checks reads
+    res["gated"] = {k: _both(res["gated"][k], cx["gate"][k]) for k in ("structure", "plumbing", "sleeves")}
+    nc = list(res["not_checked"]) + list(cx["not_checked"])
+    for sr in sleeve_sheets:
+        if sr.get("status") != "read":
+            nc.append(_not_checked(
+                "sleeve sheet", (sr.get("sheet") or {}).get("sheet_title") or (sr.get("sheet") or {}).get("sheet_number")
+                or "a sleeve sheet", sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
+                _sheet(sr.get("a_sheet")), "the sleeve sheet is not read: " + str(sr.get("reason")), material="concrete"))
+        elif sr.get("left_out"):
+            nc.append(_not_checked("sleeve symbols", X.left_out_label(sr, floors_words), sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
+                                   _sheet(sr.get("a_sheet")), X.left_out_why(sr["left_out"]), material="concrete"))
+    for v in versions:
+        nc.append(_not_checked("sleeve versions", f"Which sleeve drawing of {floors_words([v['floor']])} is current", v["track"], None, _sheet(v["a_sheet"]), v["why"], material="concrete"))
+    res["flags"] = sorted(res["flags"] + cx["flags"], key=_flag_order)
+    res["within_tolerance"] = sorted(res["within_tolerance"] + cx["within_tolerance"], key=_flag_order)
+    res["inconsistencies"] = sorted(res["inconsistencies"] + cx["differences"], key=_flag_order)
+    res["not_checked"] = nc
+    res["coverage"] = cx["coverage"]
+    res["sleeve_sheets"] = sleeve_sheets
+    res["summary"] = summarize(res["flags"], nc, res["skipped"], res["inconsistencies"], res["within_tolerance"])
+    res["summary"]["reclassified_stacks"] = len(res["inconsistencies"]) - len(cx["differences"])
+    res["summary"]["pairs_refused"] = sum(1 for n in nc if "pair" in str(n.get("what")) or n.get("what") == "sleeve sheet")
+    res["summary"]["sensitivity"] = sensitivity(res)
+    trs = sorted({str(f.get("track")) for f in res["flags"] + res["within_tolerance"]})
+    if len(trs) > 1:                    # the screen shows one set at a time: its own sensitivity line, not the two sets' counts added
+        res["summary"]["sensitivity_by_track"] = {
+            t: sensitivity({"flags": [f for f in res["flags"] if str(f.get("track")) == t],
+                            "within_tolerance": [f for f in res["within_tolerance"] if str(f.get("track")) == t]}) for t in trs}
+    res["summary"]["concrete"] = {
+        "flags": sum(1 for f in res["flags"] if f.get("concrete")),
+        "within_tolerance": sum(1 for f in res["within_tolerance"] if f.get("concrete")),
+        "differences": len(cx["differences"]),
+        "floors_covered": len(cx["coverage"]),
+        "sleeves_read": sum(1 for r in sleeves),
+        "sleeve_sheets_read": sum(1 for r in sleeve_sheets if r.get("status") == "read"),
+        "sleeve_sheets_refused": sum(1 for r in sleeve_sheets if r.get("status") != "read")}
+    if cx.get("unread_sheets"):
+        res["summary"]["unread_sheets"] = cx["unread_sheets"]
+    lim = limits_for(steel) if steel else []
+    seen = {l["what"] for l in lim}
+    res["limits"] = lim + [l for l in X.CONCRETE_LIMITS if l["what"] not in seen]
+    return res
+
+
+def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
+                       tol_in: float = TOL_IN) -> Dict[str, Any]:
+    """`pair_gate`, then `check` on what it kept: the steel path, unchanged. Every refused pair is a not_checked
+    entry; every flag and tolerance item carries the evidence its pair rests on (`pair_basis`). `check` alone
+    does not look at titles."""
     g = pair_gate(structure, plumbing, pages)
     res = check(g["structure"], g["plumbing"], tol_in=tol_in)
     res["not_checked"] = g["refused"] + res["not_checked"]
@@ -1453,7 +1727,8 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
                                res["within_tolerance"])
     res["summary"]["pairs_refused"] = len(g["refused"])
     res["summary"]["sensitivity"] = sensitivity(res)
-    res["limits"] = list(STANDING_LIMITS)
+    res["limits"] = limits_for(g["structure"])
+    res["gated"] = {"structure": g["structure"], "plumbing": g["plumbing"], "sleeves": []}
     return res
 
 
@@ -1468,19 +1743,38 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
 
 #: the limits clash v1 keeps, always listed, whatever the project (Roy, 2026-12-14)
 STANDING_LIMITS = [
-    {"what": "the roof", "why": "roof stacks and pipes (P-105, P-206) are placed on no plan where the "
-     "registration to the roof plan is refused, and a roof's walls are drawn below; nothing on the roof "
+    {"what": "the roof", "why": "roof stacks and pipes are placed on no plan where the "
+     "roof plan could not be lined up, and a roof's walls are drawn below; nothing on the roof "
      "is checked, and no absence of a flag there means clear"},
-    {"what": "sleeves through concrete", "why": "only plumbing against cold-formed steel shear walls and "
-     "braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for"},
+    {"what": "sleeves through concrete", "why": "in a building of steel studs only its braced walls, "
+     "posts, beams and bearing walls are compared; a pipe sleeve through a concrete wall or slab is not looked for"},
     {"what": "ducts through shear walls", "why": "mechanical duct runs are not read: only plumbing "
-     "stacks and pipes are compared with the frames"},
+     "stacks and pipes are compared with the steel"},
     {"what": "anything with unproven height", "why": "this is a plan-view comparison: no pipe's or "
      "frame's height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or "
      "below it. Every flag is for an engineer to look at, none is a finding"},
 ]
 
+#: the same limit when the drawings do not show what the columns and walls are made of: no material is named
+MATERIAL_UNKNOWN = ("the app could not tell from the drawings what the columns and walls are made of, so pipe sleeves through concrete "
+                    "walls and floors were not looked for")
+
+
+def limits_for(rows: Iterable[dict]) -> List[dict]:
+    """STANDING_LIMITS for these structure rows. "A building of steel studs" is said only when the drawings show steel studs."""
+    from lib import plan_structural as T
+    if T.material_of(rows) == T.STEEL_STUDS:
+        return list(STANDING_LIMITS)
+    return [dict(l, why=MATERIAL_UNKNOWN) if l["what"] == "sleeves through concrete" else l for l in STANDING_LIMITS]
+
+
+def not_run_limits(why: str) -> List[dict]:
+    """What is said when there is no list: that nothing was compared, and never why a drawing that nobody tried was left out."""
+    return [{"what": "Every drawing", "why": why, "line": f"Nothing was compared: {why}."}]
+
+
 STATUS_FLAG, STATUS_WITHIN = "flag", "within_tolerance"
+STATUS_DIFF = "plan_difference"
 ROUTE_NOT_READY = ("no clash list is stored for this project: it is computed by the glyph pass, "
                    "which an administrator runs after the drawings are indexed")
 
@@ -1495,14 +1789,38 @@ def item_view(it: dict) -> Dict[str, Any]:
     shown = dict(it, kind=kind)
     d = describe(shown)
     c = it.get("counts") or {}
-    if _status_of(it) == STATUS_WITHIN:
+    if _status_of(it) == STATUS_WITHIN and it.get("concrete"):
+        why = sorted({e.get("tolerance_basis") for e in it.get("entries") or [] if e.get("tolerance_basis")})
+        note = f"{TOLERANCE_LABEL}: " + "; ".join(why) + "; " + d["detail"].split(": ", 1)[-1]
+    elif _status_of(it) == STATUS_WITHIN:
         note = (f"{TOLERANCE_LABEL}: overlap {it.get('overlap_in'):g} in is smaller than the registration "
                 f"residual {it.get('residual_in'):g} in ({RESIDUAL_RULE}); {d['detail'].split(': ', 1)[-1]}")
     else:
         note = d["detail"]
-    if c.get("runs") is not None:
+    if c.get("runs") is not None and not it.get("concrete"):
         note += f"; {c.get('runs')} horizontal run(s) and {c.get('risers')} riser(s)"
-    return {"id": it.get("flag_id"), "level": it.get("level"), "track": it.get("track"),
+    extra = {}
+    if it.get("concrete"):
+        extra = {"typical_floors": it.get("typical_floors") or [], "size_confirmed": all(
+            e.get("size_confirmed") for e in it.get("entries") or [] if e.get("what") != "pipe run"),
+            "structure_note": it.get("structure_note")}
+    if it.get("concrete"):
+        extra["same_place_key"] = repr((it.get("track"), d["b"], _status_of(it), kind, it.get("system"), tuple(sorted(
+            (e.get("what"), str(e.get("system")), str(e.get("size")), round(float(e.get("x", 0)) / 12.0), round(float(e.get("y", 0)) / 12.0))
+            for e in it.get("entries") or []))))
+        extra["floor"] = it.get("floor")
+        from lib import plan_clash_concrete as _X
+        extra["spot"] = _X.build_spot(it)
+        extra["crop"] = _X.build_crop(it)
+        extra["approval"] = it.get("approval")
+        extra["evidence"] = it.get("evidence")
+        extra["story"] = _X.story(it)
+        extra["_geo"] = _X._geo_of(it)
+        extra["a_sheet_no"] = (it.get("a_sheet") or {}).get("sheet_number")
+        extra["centre_pt"] = it.get("centre_pt")
+        extra["labels"] = it.get("labels") or []
+        extra["floors_text"] = floors_words([it.get("floor")]) if it.get("floor") else ""
+    return {**extra, "id": it.get("flag_id"), "level": it.get("level"), "track": it.get("track"),
             "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
             "label": it.get("label"), "note": note, "kind": kind, "overlap_in": it.get("overlap_in"),
             "residual_in": it.get("residual_in"), "counts": c, "sheets": d["sheets"],
@@ -1516,7 +1834,7 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
     rows = rows_for_store(result, project_id=project_id, company_id=company_id)
     rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
                  "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
-                 "limits": STANDING_LIMITS})
+                 "limits": result.get("limits") or limits_for(())})
     return rows
 
 
@@ -1527,6 +1845,14 @@ def failure_row(reason: str, *, project_id: str, company_id: Optional[str], now:
             "company_id": company_id, "failed_at": now.isoformat(), "reason": str(reason)[:400]}
 
 
+def failure_words(reason: Any) -> str:
+    """Why a pass has no list, for a reader: a sentence the app wrote stays, the name of a program error does not reach a person (the log keeps it)."""
+    t = str(reason or "").strip()
+    if not t or re.match(r"[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Pool|Timeout|Warning)?:", t) and not t.startswith("not run:") or "Traceback" in t:
+        return "the comparison stopped before it was finished"
+    return t
+
+
 def _when(v: Any) -> Optional[datetime]:
     try:
         d = datetime.fromisoformat(str(v))
@@ -1535,8 +1861,263 @@ def _when(v: Any) -> Optional[datetime]:
         return None
 
 
+def _with_plan_picks(parts: Dict[str, Any], shs: Sequence[dict]) -> Dict[str, Any]:
+    """Each floor's `checked` lines gain the plan the sleeve sheet was compared with when a plain plan was chosen over a plan made for
+    another purpose, in plain words ("Compared with A-102, the plain 2nd floor plan; the fire separation plan A-002 was set aside.")."""
+    for sh in shs:
+        if not sh.get("plan_pick"):
+            continue
+        for e in parts.get("coverage") or []:
+            if str(e.get("track")) == str(sh.get("track")) and str(e.get("floor")) == str(sh.get("floor")):
+                if sh["plan_pick"] not in e["checked"]:
+                    e["checked"] = list(e["checked"]) + [sh["plan_pick"]]
+    return parts
+
+
+def _never(line: str) -> bool:
+    from lib import plan_clash_floors as F
+    return F.is_never_line(line)
+
+
+def _coverage_parts(cov: Sequence[dict]) -> Dict[str, Any]:
+    """The per-floor coverage for the screen, each floor with ITS track, and the lines every floor shares said once PER TRACK (the screen shows
+    one set at a time, so a "checked" line of one set is never read as the other's). One track: `coverage_common` exactly as before."""
+    tracks = sorted({str(r.get("track")) for r in cov})
+    common = {t: [x for x in _common_not_checked([r for r in cov if str(r.get("track")) == t]) if not _never(x)] for t in tracks}
+    out: Dict[str, Any] = {"coverage": [
+        {"track": r.get("track"), "level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
+         "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
+         **({"area": _K.plan_area((r.get("a_sheet") or {}).get("sheet_title"))} if _K.plan_area((r.get("a_sheet") or {}).get("sheet_title")) else {}),
+         "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or [])
+                                                            if x not in common[str(r.get("track"))] and not _never(x)],
+         "counts": r.get("counts") or {}}
+        for r in sorted(cov, key=lambda r: (str(r.get('track')), _level_rank(dict(r, concrete=True)), str(r.get('a_sheet'))))]}
+    if len(tracks) > 1:
+        out["coverage_common"] = []
+        out["coverage_common_by_track"] = common
+    else:
+        out["coverage_common"] = common[tracks[0]] if tracks else []
+    return out
+
+
+def _common_not_checked(cov: Sequence[dict]) -> List[str]:
+    """The not-checked lines every floor shares (said once, not once per floor); only with two or more floors."""
+    if len(cov) < 2:
+        return []
+    first = list(cov[0].get("not_checked") or [])
+    return [x for x in first if all(x in (r.get("not_checked") or []) for r in cov[1:])]
+
+
+def floors_words(floors: Sequence[str]) -> str:
+    """['2','3','4','5','6','7'] -> 'floors 2 to 7'; ['2','4'] -> 'floors 2 and 4'; ['roof'] -> 'the roof'."""
+    nums = sorted({int(f) for f in floors if str(f).isdigit()})
+    rest = sorted({str(f) for f in floors if not str(f).isdigit()})
+    parts = []
+    if nums:
+        if len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1)):
+            parts.append(f"floors {nums[0]} to {nums[-1]}")
+        else:
+            parts.append(("floor " if len(nums) == 1 else "floors ") + (", ".join(map(str, nums[:-1])) + " and " + str(nums[-1]) if len(nums) > 1 else str(nums[0])))
+    parts += ["the " + r for r in rest]
+    return " and ".join(parts)
+
+
+def group_same_place(items: List[dict]) -> List[dict]:
+    """CONCRETE items only: the same things in the same place on several floors are ONE line for the reader,
+    with `floors` naming them ("floors 2 to 7"). The per-floor rows stay in the stored data (each is still its own
+    document); only this payload is merged. Steel items, and any concrete item alone in its place, pass through."""
+    if any(i.get("_geo") for i in items):
+        from lib import plan_clash_concrete as _X
+        return _X.merge_places(items, floors_words)
+    out: List[dict] = []
+    groups: Dict[str, List[dict]] = {}
+    for it in items:
+        k = it.get("same_place_key")
+        if not k:
+            out.append(it)
+        elif k in groups:
+            groups[k].append(it)
+        else:
+            groups[k] = [it]
+            out.append(it)
+    for lst in groups.values():
+        if len(lst) == 1:
+            lst[0].pop("same_place_key", None)
+            continue
+        first = lst[0]
+        fl = [str(x.get("floor")) for x in lst]
+        first["floors"] = fl
+        first["floors_text"] = floors_words(fl)
+        wh = []
+        for x in lst:
+            w_ = re.sub(r",\s*typical floor: drawn once.*$", "", re.sub(r"\s*(?:FLOOR_\d+|ROOF)", "", x["where"])).strip()
+            if w_ not in wh:
+                wh.append(w_)
+        first["where"] = "; ".join(wh)
+        first["level"] = re.sub(r"[^A-Z0-9]+", "_", first["floors_text"].upper()).strip("_")   # FLOORS_2_TO_7: its own heading
+        first["note"] = first["note"] + f"; the same on {first['floors_text']}"
+        first["ids"] = [x["id"] for x in lst]
+        for x in lst:
+            x.pop("same_place_key", None)
+        out = [o for o in out if o is first or o not in lst[1:]]
+    for it in out:
+        it.pop("same_place_key", None)
+        if it.get("story"):
+            ft = it.get("floors_text") or "this floor"
+            it["story"] = [x.replace("{floors}", ft) for x in it["story"]]
+            it["story"] = [x[:1].upper() + x[1:] for x in it["story"]]
+    return out
+
+
+#: the list a person sees first holds at most this many lines; the rest is under "more"
+SHOWN_FIRST = 12
+
+
+def _item_order(i: dict) -> Tuple:
+    fl = i.get("floors") or [str(i.get("floor"))]
+    return ({STATUS_WITHIN: 1, STATUS_DIFF: 2}.get(i.get("status"), 0), i.get("rank", 1), min((int(f) if str(f).isdigit() else 99) for f in fl),
+            -len(fl), str(i.get("title") or ""))
+
+
+def _order_items(items: List[dict]) -> List[dict]:
+    """Engineer items first, then check on site, then where the plans differ; inside each by consequence (a way out, the structure, a
+    fixture, the rest), then the lower floors first. Two items of one place are one; of a long list the places of one sort are one line that
+    holds them (lib.plan_clash_list). The lines past SHOWN_FIRST of a set, by consequence before all else, are marked `more`: they are in the
+    list and the workbook, under "more" on the screen. A line for the engineer is never one of them."""
+    if any(i.get("floors") for i in items):
+        from lib import plan_clash_list as L
+        items = L.fold(L.tell_apart(sorted(L.join_same_place(items), key=_item_order)), floors_words, SHOWN_FIRST)
+        first: List[dict] = []
+        for t in dict.fromkeys(i.get("track") for i in items):
+            mine = [i for i in items if i.get("track") == t]
+            need = [i for i in mine if _item_order(i)[0] == 0]
+            first += need + sorted((i for i in mine if _item_order(i)[0] != 0), key=lambda i: (i.get("rank", 1),) + _item_order(i))[:max(SHOWN_FIRST - len(need), 0)]
+        items = [i if any(i is f for f in first) else dict(i, more=True) for i in items]
+    return sorted(items, key=_item_order)
+
+
+def _places(items: List[dict]) -> List[dict]:
+    """Every place, the ones a folded line holds in its stead: what is counted."""
+    from lib import plan_clash_list as L
+    return [dict(p, more=True) if i.get("more") else p for i in items for p in L.every_place([i])]
+
+
+def _headline(items: List[dict]) -> Optional[str]:
+    if not any(i.get("floors") for i in items):
+        return None
+    items = _places(items)
+    e = sum(1 for i in items if i["status"] == STATUS_FLAG)
+    t = sum(1 for i in items if i["status"] == STATUS_WITHIN)
+    dif = sum(1 for i in items if i["status"] == STATUS_DIFF)
+    pl = lambda n: f"{n} place{'s' if n != 1 else ''}"
+    parts = []
+    if e:
+        parts.append(f"{pl(e)} need{'s' if e == 1 else ''} an engineer")
+    if t:
+        parts.append(f"{t} to check on site")
+    if dif:
+        parts.append(f"{dif} where the two plans differ")
+    more = sum(1 for i in items if i.get("more"))
+    if more:
+        parts.append(f"{more} of them under \u201cmore\u201d")
+    return ", ".join(parts) or "nothing to check"
+
+
+def _inconsistency_lines(inc: List[dict]) -> List[dict]:
+    if any(r.get("concrete") for r in inc):
+        from lib import plan_clash_concrete as _X
+        return _X.merge_inconsistencies(sorted(inc, key=_flag_order), floors_words)
+    moved: Dict[Tuple, List[dict]] = {}
+    for r in sorted(inc, key=_flag_order):
+        g = r.get("agreed") or {}
+        if r.get("kind") == KIND_INCONSISTENCY and r.get("stack") and g.get("sheets"):
+            moved.setdefault((r.get("track"), r["stack"].get("tag_id"), tuple(g["sheets"])), []).append(r)
+    done = {id(r) for v in moved.values() for r in v}
+    out = [_moved_pipe_line(v) for v in moved.values()]
+    return out + [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
+             "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} ({r.get('track')})",
+             "note": r.get("message") + ": " + r.get("detail", "")} for r in sorted(inc, key=_flag_order) if id(r) not in done]
+
+
+def _moved_pipe_line(rows: List[dict]) -> Dict[str, Any]:
+    """One pipe that some floors' plans draw away from where the other floors draw it, over all its sheets, in plain words. Which of the two is right
+    the drawings do not say: the pipe may turn there."""
+    from lib.plan_clash_concrete import _list_words, floor_of_level
+    r = rows[0]
+    no = lambda xs: _list_words(list(dict.fromkeys(re.sub(r"\.00$", "", str(x)) for x in xs)))
+    tag, off = r["stack"].get("tag_id"), max(float(x.get("offset_in") or 0) for x in rows)
+    kinds = [str(k) for k in r["stack"].get("pipe_systems") or []]
+    far = f"about {round(off / 12)} ft" if off >= 18 else f"about {round(off)} in"
+    here = sorted({str(x["stack"].get("plumbing_sheet")) for x in rows} | {str(s) for x in rows for s in x.get("same_position_on") or []})
+    floors = floors_words(sorted({floor_of_level(x.get("level")) for x in rows}, key=lambda f: (not f.isdigit(), int(f) if f.isdigit() else 0, f)))
+    name = f"{kinds[0].capitalize() if len(kinds) == 1 else 'Pipe'} {tag}" if len(kinds) != 1 else f"{kinds[0].capitalize()} pipe {tag}"
+    wall = str((r.get("frame") or {}).get("tag") or "")
+    inside = (r.get("agreed") or {}).get("relation") == "inside"
+    plain = (f"{name} is drawn {far} away from where {no(r['agreed']['sheets'])} draw it, on {'both ' if len(here) == 2 else ''}{no(here)} ({floors}). "
+             + (f"Where the other floors draw it, it stands in {'braced wall ' + wall if wall else 'a braced wall'}. " if inside else "")
+             + "Ask the plumber whether the pipe turns there or which place is right.")
+    return {"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"), "where": f"{no(here)}, {floors}", "plain": plain,
+            "note": plain + f" Distance: {off:g} in." + (" The pieces drawn at that place are not listed as a clash of their own.")}
+
+
+def _unread_view(n: dict) -> Dict[str, Any]:
+    """One place of concrete the app could not read, as the list shows it: its floors, its place, what crosses it and the
+    picture's box."""
+    where = ", ".join(x for x in (n.get("floors_text"), n.get("place")) if x)
+    crosses = ", ".join(n.get("crosses") or [])
+    # a hatched or filled area keeps its own name: nothing says it is concrete
+    name = str(n.get("what")) if n.get("fill_style") else "Concrete the app could not read"
+    return {"what": name + (f": {where}" if where else ""),
+            "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
+            "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop"),
+            "crosses": bool(n.get("crosses"))}
+
+
+def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
+    """(lines for the "not checked" list, every plan page with its state, the kinds of comparison made and not made): from what
+    more_checks stored. All empty for a list stored before it. A page is left out of these lines only when a refusal ABOUT that sheet is on the
+    list already (plan_clash_pages.sheets_named), of its own set."""
+    from lib import plan_clash_pages as P
+    out = [{"what": g["what"], "why": g["why"], "line": g["line"], "track": g.get("track"), "level": None} for g in gaps]
+    more = [r for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "not_compared"]
+    for r in more:
+        w = str(r.get("what") or "").strip().rstrip(".")
+        out.append({"what": w, "why": r.get("why"), "line": f"{w[:1].upper() + w[1:]}: {str(r.get('why') or '').strip().rstrip('.')}.", "track": r.get("track"), "level": None})
+    pages = [r for r in rows if r.get("record_type") == "clash_page"]
+    out += P.lines(pages, P.sheets_named([r for r in rows if r.get("record_type") == "clash_not_checked"]))
+    kinds = [{k: r.get(k) for k in ("track", "done", "not_done")} for r in rows if r.get("record_type") == "clash_comparisons"]
+    for k in kinds:
+        if k["not_done"]:
+            out.append({"what": "Comparisons this check does not make", "why": "; ".join(k["not_done"]), "track": k["track"], "level": None,
+                        "line": "This check did not compare: " + "; ".join(k["not_done"]) + "."})
+    # a list of one set: its lines need no set's name; kept as they are for two (the screen filters by set)
+    return out, [{k: r.get(k) for k in ("track", "sheet", "title", "role", "state", "why", "checks", "missing") if k in r} for r in pages if r.get("role") != "other"], kinds
+
+
+def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:
+    """Not again as rows of the list: what the top line says once, and "the roof" when every set has the roof's own floor line."""
+    said = {"Reinforcing steel", "Ducts", "Heights"} if out.get("never_checked") else set()
+    floors = out.get("floors") or []
+    if floors and {f.get("track") for f in floors} == {f.get("track") for f in floors if str(f.get("floor")) == "roof"}:
+        said.add("The roof")
+    out["not_checked"] = [n for n in out.get("not_checked") or [] if n.get("what") not in said]
+    out["summary"]["not_checked"] = len(out["not_checked"])
+    return out
+
+
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
+    out = _route_payload(rows)
+    h = _headline(out.get("items") or []) if out.get("status") == "ready" else None
+    if h:
+        out["summary"]["headline"] = h
+        from lib import plan_clash_concrete as _X
+        out["not_checked"] = _X.plain_not_checked(out.get("not_checked") or [])
+        out = _drop_said_twice(out)
+    return out
+
+
+def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     rows = list(rows)
     summ = next((r for r in rows if r.get("record_type") == "clash_summary"), None)
     fail = next((r for r in rows if r.get("record_type") == "clash_failed"), None)
@@ -1546,39 +2127,140 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
             day = str(fail.get("failed_at") or "")[:10]
             tail = "; the earlier list is out of date" if summ is not None else ""
             return {"status": "not_ready", "reason": f"the last pass on {day} could not compare plumbing "
-                    f"with structure: {fail.get('reason')}{tail}", "failed_at": fail.get("failed_at"),
+                    f"with structure: {failure_words(fail.get('reason'))}{tail}", "failed_at": fail.get("failed_at"),
                     "computed_at": (summ or {}).get("computed_at"),
                     "summary": {"flags": 0, "within_tolerance": 0}, "items": [],
-                    "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+                    "not_checked": not_run_limits("the check did not finish"), "inconsistencies": []}
     if summ is None:
         return {"status": "not_ready", "reason": ROUTE_NOT_READY, "summary": {"flags": 0, "within_tolerance": 0},
-                "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+                "items": [], "not_checked": not_run_limits("the check has not run yet"), "inconsistencies": []}
     if summ.get("emit_version") != EMIT_VERSION:
         return {"status": "not_ready", "reason": "the stored clash list is from an older version of the "
                 "check: the glyph pass must be run again", "summary": {"flags": 0, "within_tolerance": 0},
-                "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+                "items": [], "not_checked": not_run_limits("the check has changed since this list was made and has to run again"), "inconsistencies": []}
     flags = [r for r in rows if r.get("record_type") == "clash_flag"]
     tol = [r for r in rows if r.get("record_type") == "clash_within_tolerance"]
     inc = [r for r in rows if r.get("record_type") == "clash_inconsistency"]
     nc = [r for r in rows if r.get("record_type") == "clash_not_checked"]
-    items = [item_view(r) for r in sorted(flags + tol, key=_flag_order)]
+    cov = [r for r in rows if r.get("record_type") == "clash_coverage"]
+    shs = [r for r in rows if r.get("record_type") == "clash_sleeve_sheet"]
+    floor_rows = [r for r in rows if r.get("record_type") == "clash_floor"]
+    floors_ = [{k: r.get(k) for k in ("track", "floor", "level", "status", "count", "reasons", "text")} for r in floor_rows]
+    # a flag that an item says in its place (a braced wall over all its floors) is not a line of its own; it stays stored and in the review queue
+    said_ = {str(v) for r in rows if r.get("record_type") == "clash_more_item" for v in r.get("replaces") or []}
+    items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order) if str(r.get("flag_id")) not in said_])
+    if inc:
+        from lib import plan_clash_concrete as _Xh
+        items += _Xh.no_hole_places(inc, floors_words)
+    drop_ = ("record_type", "project_id", "company_id", "_id")
+    items += [{k: v for k, v in r.items() if k not in drop_} for r in rows if r.get("record_type") == "clash_more_item"]
+    pd = [{k: v for k, v in r.items() if k not in ("record_type", "project_id", "company_id", "_id")}
+          for r in rows if r.get("record_type") == "clash_plan_difference"]
+    notes_ = [i for i in pd if i["status"] == "plan_note"]      # under the drawing's own size limit: a summary line, not an item
+    gaps_ = [i for i in pd if i["status"] == "plan_not_checked"]
+    pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared")]
+    items = _order_items(items + pd)
+    from lib.plan_clash_concrete import picture_words
+    for it in items:
+        said = picture_words(it.get("crop"))
+        if said and not any(d.get("label") == "Picture" for d in it.get("detail") or []):
+            it["detail"] = list(it.get("detail") or []) + [{"label": "Picture", "value": said}]
     sm = summ.get("summary") or {}
-    out_nc = [{"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
-               "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
-    return {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
-            "summary": {"flags": len(flags), "within_tolerance": len(tol),
-                        "drawing_inconsistencies": len(inc), "not_checked": len(out_nc),
-                        "sensitivity": (sm.get("sensitivity") or {}).get("text")},
+    from lib import plan_clash_pages as _P
+    pipe_nc, rest_nc = _P.pipe_lines(nc)
+    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") else
+              {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
+               "track": n.get("track"), "level": n.get("level"), **({"line": line} if line else {})}
+              for n in rest_nc for line in [_P.refusal_line(n)]] + pipe_nc + list(summ.get("limits") or limits_for(()))
+    more_nc, sheets_, kinds_ = _coverage_lines(rows, gaps_)
+    out_nc += more_nc
+    payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
+            "summary": {"flags": sum(1 for i in _places(items) if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
+                        "within_tolerance": sum(1 for i in _places(items) if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
+                        "drawing_inconsistencies": len(_inconsistency_lines(inc)) + len(notes_), "not_checked": len(out_nc),
+                        "sensitivity": _close_places(sm.get("sensitivity"))},
             "items": items,
-            "inconsistencies": [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
-                                 "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} "
-                                          f"({r.get('track')})", "note": r.get("message") + ": " + r.get("detail", "")}
-                                for r in sorted(inc, key=_flag_order)],
-            "not_checked": out_nc}
+            "inconsistencies": _inconsistency_lines(inc) + [
+                {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
+                 "plain": " ".join(n_["story"][:1]), "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: the architect's column cannot be separated from the wall, so no size was compared."
+                                                                      if n_.get("joined") else
+                                                                      " This is within the drawings' own size limit, so it is counted here and not listed above.")}
+                for n_ in notes_],
+            "not_checked": out_nc,
+            **({**_with_plan_picks(_coverage_parts(cov), shs),
+                "sleeve_sheets": [{"floor": r.get("floor"), "status": r.get("status"), "reason": r.get("reason"),
+                                   "sleeves": r.get("sleeve_count"), "by_system": r.get("by_system"),
+                                   "sheet": (r.get("sheet") or {}).get("sheet_title"),
+                                   "revision_dates": r.get("revision_dates") or [],
+                                   "plan_pick": r.get("plan_pick"),
+                                   "scale_note_matches_drawing": r.get("scale_note_matches_drawing")}
+                                  for r in shs]} if (cov or shs) else {})}
+    if floors_:
+        from lib import plan_clash_floors as _F
+        payload["floors"] = floors_
+        kw = {"concrete": bool(cov), "sleeves": any((r.get("counts") or {}).get("openings", (r.get("counts") or {}).get("sleeves")) for r in cov)}
+        payload["never_checked"] = _F.never_checked(**kw)
+        if all("gaps" in r for r in floor_rows):
+            said = {t: _F.summarise([r for r in floor_rows if r.get("track") == t], _F.never_words(**kw))
+                    for t in dict.fromkeys(r.get("track") for r in floor_rows)}
+            payload["floor_summary"] = [{"track": t, "line": v["line"]} for t, v in said.items()]
+            payload["floor_groups"] = [dict(g, track=t) for t, v in said.items() for g in v["groups"]]
+    if sm.get("unread_sheets"):
+        from lib import plan_clash_concrete as _X
+        payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]
+    if sheets_:
+        payload["sheets_compared"] = sheets_
+    if kinds_:
+        payload["comparisons"] = kinds_
+    if pd:
+        payload["summary"]["plan_differences"] = sum(1 for i in _places(items) if i["status"] == STATUS_DIFF)
+    tr_ = sorted({str(i.get("track")) for i in items if i.get("track") is not None})
+    if len(tr_) > 1 and any(i.get("floors") for i in items):       # concrete lists only: a steel list's payload is unchanged
+        payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t]) for t in tr_}
+        sbt = sm.get("sensitivity_by_track") or {}
+        payload["summary"]["sensitivity_by_track"] = {t: _close_places(v) or 0 for t, v in sbt.items()}
+    return payload
 
 
+def _close_places(s: Optional[dict]) -> Optional[int]:
+    """How many places are a flag or a site check only by a distance smaller than the error of lining the drawings up: a number, never the
+    program's own sentence. None when there is none."""
+    s = s or {}
+    now, at, up = (int(s.get(k) or 0) for k in ("flag_items_worst_case", "flag_items_at_k_sigma", "tolerance_items_that_would_flip_to_flags"))
+    return (now - (at - up)) + up or None
+
+
+def close_line(n: Optional[int]) -> str:
+    """The same words as the screen's (planTools.js marginLine)."""
+    return "" if not n else (f"{n} of these places {'are' if n != 1 else 'is'} closer than the error of lining the drawings up. "
+                             f"Measure {'them' if n != 1 else 'it'} on site.")
+
+
+#: the words of the two statuses and of the whole list, the same on the screen (planTools.js) and in the workbook. No place is ever judged fine.
 ACTION_ENGINEER = "Ask the engineer"
-ACTION_SITE = "Probably fine, check on site"
+ACTION_SITE = "Check on site"
+PROBLEMS_MEANING = "Places where the drawings do not fit together, to check before the work is built."
+
+
+def _site_action(it: dict) -> str:
+    """What to do at a place to check on site: the item's own instruction when it has one."""
+    said = [s for t in it.get("story") or [] for s in re.split(r"(?<=\.)\s+", str(t))]
+    own = (s.rstrip(".") for s in reversed(said) if re.match(r"(?:Check|Measure|Look|Ask|Find out|Confirm)\b", s))
+    return next(own, ACTION_SITE)
+
+
+def was_compared(payload: Dict[str, Any], track: Any = None) -> bool:
+    """Whether the list itself records one finished comparison (of that set). A list without the record is not known to have compared."""
+    return any(c.get("done") for c in payload.get("comparisons") or [] if track is None or c.get("track") in (None, track))
+
+
+def nothing_line(payload: Dict[str, Any]) -> str:
+    """What an empty list says: "nothing found" only of what was compared."""
+    if payload.get("status") != "ready":
+        return ""
+    if not was_compared(payload):
+        return "Nothing is known: this list does not show that any drawings were compared. Read the drawings again."
+    return "No place to check was found in what was compared. See the sheet \u201cDetails - Not checked\u201d for what was not."
 
 
 def plain_label(label: Any) -> str:
@@ -1606,17 +2288,18 @@ def plain_items(payload: Dict[str, Any]) -> List[tuple]:
     only; the numbers stay on the detail sheets."""
     from lib.plan_takeoff_plain import which_set
     out = []
-    for it in payload.get("items") or []:
+    for it in _places(payload.get("items") or []):
         where = re.sub(r"\s*\((?:filed|post_co|[^)]*set[^)]*)\)\s*$", "", str(it.get("where") or ""))
-        out.append((which_set(it.get("track")), str(it.get("level") or ""),
-                    f"{plain_label(it.get('a'))} meets {plain_label(it.get('b'))}", where,
-                    ACTION_SITE if it.get("status") == STATUS_WITHIN else ACTION_ENGINEER))
+        out.append((which_set(it.get("track")), str(it.get("floors_text") or it.get("level") or "") if it.get("title") else str(it.get("level") or it.get("floors_text") or ""),
+                    str(it["title"]) if it.get("title") else f"{plain_label(it.get('a'))} meets {plain_label(it.get('b'))}", where,
+                    _site_action(it) if it.get("status") == STATUS_WITHIN else
+                    ("Ask the engineer and the architect" if it.get("status") == STATUS_DIFF else ACTION_ENGINEER)))
     return out
 
 
 def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str) -> None:
     from openpyxl.styles import Font, PatternFill
-    from lib.plan_takeoff_plain import SET_NAME, SET_ORDER
+    from lib.plan_takeoff_plain import SET_NAME, SET_ORDER, which_set
     ws.title = "Problems to check"
     items = plain_items(payload)
     sets = [k for k in SET_ORDER if any(i[0] == k for i in items)]
@@ -1625,12 +2308,26 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
-    ws.append(["Note", "Pipes that run through walls that hold the building up. An engineer decides; this list only points."])
+    ws.append(["Note", PROBLEMS_MEANING + " An engineer decides; this list only points."])
     for r in range(2, 6):
         ws.cell(row=r, column=1).font = Font(bold=True)
+    for u in (payload.get("summary") or {}).get("unread_lines") or []:
+        ws.append(["Not all read", f"{u['text']} ({SET_NAME[which_set(u.get('track'))]}). This list is not complete."])
+        for col in (1, 2):
+            ws.cell(row=ws.max_row, column=col).font = Font(bold=True, color="8A1C1C")
+    for f in payload.get("floors") or []:
+        ws.append(["Floor checked", f"{f['text']} ({SET_NAME[which_set(f.get('track'))]})"])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        if f.get("status") != "full":
+            ws.cell(row=ws.max_row, column=2).font = Font(bold=True, color="8A1C1C")
+    if payload.get("never_checked"):
+        ws.append(["Every floor", payload["never_checked"]])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     ws.append([])
     if payload.get("status") != "ready":
         ws.append([payload.get("reason") or "Nothing has been checked yet."])
+    elif not items:
+        ws.append([nothing_line(payload)])
     for k in sets:
         ws.append([SET_NAME[k]])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
@@ -1644,6 +2341,12 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
             if act == ACTION_ENGINEER:
                 ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
         ws.append([])
+    places = [n for n in payload.get("not_checked") or [] if n.get("crop")]
+    if places:
+        ws.append(["Check on site: areas the app could not read"])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
+        for n in places:
+            ws.append([SET_NAME[which_set(n.get("track"))], n["what"].split(": ", 1)[-1], n["why"]])
     for col, w in zip("ABCD", (26, 46, 46, 32)):
         ws.column_dimensions[col].width = w
 
@@ -1661,24 +2364,46 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     ca = payload.get("computed_at")
     ws.append([(payload.get("reason") or "") if payload.get("status") != "ready" else
                f"List computed by the pass of {str(ca)[:16].replace('T', ' ')} UTC. "
-               + ((payload.get("summary") or {}).get("sensitivity") or "")])
+               + close_line((payload.get("summary") or {}).get("sensitivity"))])
     ws.append([])
     head = ["Status", "Track", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
     ws.append(head)
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
-    for it in payload.get("items") or []:
-        ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else FLAG_LABEL, it["track"], it["level"],
+    for it in _places(payload.get("items") or []):
+        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), it["track"], it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")
     w2.append(["Track", "Level", "Where", "Note"])
     for it in payload.get("inconsistencies") or []:
         w2.append([it["track"], it["level"], it["where"], it["note"]])
+    from lib import plan_clash_pages as _P
     w3 = wb.create_sheet("Details - Not checked")
     w3.append(["What", "Why", "Track", "Level"])
     for n in payload.get("not_checked") or []:
-        w3.append([n["what"], n["why"], n.get("track"), n.get("level")])
-    for w in (ws, w2, w3):
+        # a line that says the same in plain words stands for a reason written for the program
+        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], n.get("track"), n.get("level")])
+    sheets = [ws, w2, w3]
+    if payload.get("sheets_compared"):
+        w5 = wb.create_sheet("Details - Drawings")
+        w5.append(["Drawing", "Title", "Compared?", "With what, or for what", "What was not compared", "Track"])
+        for r in payload["sheets_compared"]:
+            word = "Not compared" if r["state"] != "compared" else "Compared in part" if r.get("missing") else "Compared"
+            w5.append([r.get("sheet"), r.get("title"), word, "; ".join(r.get("checks") or []) or None, r.get("why") or r.get("missing"), r.get("track")])
+        for k in payload.get("comparisons") or []:
+            for word, key in (("Compared", "done"), ("Not compared", "not_done")):
+                for x in k.get(key) or []:
+                    w5.append([x, None, word, None, None, k.get("track")])
+        sheets.append(w5)
+    if payload.get("coverage"):
+        w4 = wb.create_sheet("Details - What was checked")
+        w4.append(["Floor", "Where", "Checked", "Not checked"])
+        for c in payload["coverage"]:
+            w4.append([c["level"] + (" (typical: counted for floors " + ", ".join(c["typical_floors"]) + ")"
+                                     if c.get("typical_floors") else ""), c["where"],
+                       "; ".join(c.get("checked") or []), "; ".join(c.get("not_checked") or [])])
+        sheets.append(w4)
+    for w in sheets:
         for col, width in zip("ABCDEFGHI", (28, 30, 40, 40, 36, 36, 14, 14, 110)):
             w.column_dimensions[col].width = width
     buf = io.BytesIO()
@@ -1701,8 +2426,199 @@ def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable
         rows += S.rows_for_store(res.get("rows") or [], project_id=project_id, company_id=company_id)
         rows.append(S.track_row(t, res, project_id=project_id, company_id=company_id))
         clash_in += with_s_residuals(res.get("rows") or [], (res.get("summary") or {}).get("pairs") or [])
-    return {"rows": rows, "clash_input": clash_in,
+    return {"rows": rows, "clash_input": clash_in, "results": out, "skips": skipped_shapes(out),
             "by_track": {t: len((out.get(t) or {}).get("rows") or []) for t, _ in tracks}}
+
+
+def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
+    """One entry per plan pair with concrete the structural reader could not read (areas of texture in no member, in the
+    structural sheet's points): what check_gated tests the plumbing and sleeves against."""
+    from lib import plan_clash_concrete as X
+    out: List[dict] = []
+    for t, res in (results or {}).items():
+        for p in ((res or {}).get("summary") or {}).get("pairs") or []:
+            if not p.get("unread_areas") and p.get("reader") != "concrete":
+                continue
+            out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
+                        "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
+                        "areas": p.get("unread_areas") or [], "elements": p.get("elements"), "unreadable": p.get("unreadable"),
+                        "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or [],
+                        "marks_checked": p.get("marks_checked"), "ppi": p.get("ppi"), "viewport": p.get("viewport"),
+                        "members": p.get("members")})
+    return out
+
+
+def structural_note_pages(pages: Sequence[dict]) -> List[dict]:
+    """The structural sheets that may print the engineer's notes: notes, details, typical details, sections, schedules, legends
+    (any numbering scheme; one page per sheet number; an untitled structural sheet too)."""
+    from lib import plan_sheet_kind as K
+    return K.structural_notes_pages(pages)
+
+
+def takes_sheet(page: dict) -> bool:
+    """A sheet the clash list reads beside the ones it was handed rows of: the engineer's notes, details and wall sections, and what the
+    sleeve reader takes (lib.plan_sleeves.takes_sheet)."""
+    from lib import plan_sleeves as SL
+    return bool(structural_note_pages([page])) or SL.takes_sheet(page)
+
+
+def wall_section_pages(pages: Sequence[dict]) -> List[dict]:
+    """The structural sheets that may draw shear-wall sections: the same pages (a section, a schedule or a detail sheet)."""
+    return structural_note_pages(pages)
+
+
+def opening_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any]) -> Dict[str, Any]:
+    """The engineer's printed notes about openings, from the structural sheets' own text (lib.plan_structure_vs_arch.find_opening_notes),
+    and what they allow: {"notes", "approval_note" (no opening in any structural member without written approval), "small_opening"
+    (the size the engineer says is generally not shown on the structural plan)}. Never raises; nothing found = nothing said."""
+    from lib import plan_structure_vs_arch as V
+    from lib import plan_clash_concrete as X
+    out: Dict[str, Any] = {"by_track": {}}
+    for t, ps in tracks:
+        one: Dict[str, Any] = {"notes": [], "approval_note": None, "small_opening": None}
+        try:
+            pages = structural_note_pages(ps)              # one sheet number once WITHIN a track; the two tracks are read apart
+            one["notes"] = V.find_opening_notes(pages, open_page, list(ps))
+            one["approval_note"] = X.member_approval_note(one["notes"])
+            one["small_opening"] = X.small_opening_limit(list(ps))
+        except Exception:
+            pass
+        out["by_track"][t] = one
+    return out
+
+
+def plan_differences(results: Dict[str, Any], tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],
+                     facts: Optional[Dict[str, Any]] = None) -> List[dict]:
+    """The structure-against-architect items (lib.plan_structure_vs_arch) for every track that has a structural run, as the reader's
+    list items. [] for a set that is not cast-in-place concrete (the 588's steel studs) and for a track that fails (logged by the
+    caller; nothing sinks)."""
+    from lib import plan_structure_vs_arch as V
+    from lib import plan_clash_concrete as X
+    facts = facts or {}
+    views: List[dict] = []
+    for t, pages in tracks:
+        res = (results or {}).get(t) or {}
+        if not res.get("rows"):
+            continue
+        if not V.applicable(res.get("rows") or []):
+            from lib import plan_structural as T
+            views += X.plan_difference_gaps({"not_checked": [{"why": (
+                "the structure of this set is framed in steel studs, not poured concrete, so there are no concrete columns or walls to compare with the architect's"
+                if T.material_of(res.get("rows") or []) == T.STEEL_STUDS else
+                "the app could not tell what the columns and walls are made of, so they were not compared with the architect's")}]}, t)
+            continue
+        by_no = {str(p.get("sheet_number") or ""): p for p in pages}
+        secs = wall_section_pages(pages)
+        npg = structural_note_pages(pages)
+        mine = X.opening_for(facts, t)
+        try:                                                       # one set that fails is said, and never takes the other set with it
+            out = V.check(res, open_page, sections_pages=secs, notes_pages=npg, notes=mine.get("notes"), index_rows=pages)
+            views += (X.plan_difference_views(out, t, mine.get("small_opening")) + X.plan_difference_gaps(out, t)
+                      + X.plan_compared(out, res.get("rows") or [], t))
+        except Exception as e:
+            logging.getLogger(__name__).exception("structure against the architect failed on track %s: %r", t, e)
+            views += X.plan_difference_gaps({"not_checked": [{"why": "the step that compares them failed, so nothing is said about columns, walls and doors"}]}, t)
+    return views
+
+
+def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumbing: Iterable[dict] = (), sleeves: Iterable[dict] = (),
+                redraw: Iterable[dict] = (), sleeve_sheets: Iterable[dict] = (), pages: Iterable[dict] = (),
+                page_tracks: Optional[Dict[str, Any]] = None, scales: Optional[Dict[str, float]] = None, facts: Optional[Dict[str, Any]] = None,
+                skips: Iterable[dict] = (), walls: Iterable[dict] = (), areas: Iterable[dict] = (), doors: Iterable[dict] = (),
+                structure_results: Optional[Dict[str, Any]] = None, by_track: Sequence[Tuple[str, List[dict]]] = (),
+                open_page: Optional[Callable[[dict], Any]] = None) -> List[dict]:
+    """The rows for result["more"]: what every other check adds (lib.plan_clash_more), then what was compared and what was not, page by
+    page (lib.plan_clash_pages) and kind by kind. Run after check_gated and plan_differences; opens a page only when a check does."""
+    from lib import plan_clash_more as M
+    from lib import plan_clash_pages as P
+    pages, plumbing, sleeve_sheets = list(pages), list(plumbing), list(sleeve_sheets)
+    page_tracks = dict(page_tracks or {})
+    ctx = M.Ctx(structure=list(structure), plumbing=plumbing, sleeves=list(sleeves), redraw=list(redraw), sleeve_sheets=sleeve_sheets, pages=pages,
+                page_tracks=page_tracks, scales=dict(scales or {}), facts=dict(facts or {}), skips=list(skips), walls=list(walls), areas=list(areas),
+                doors=list(doors), gated=dict(result.get("gated") or {}), result=result, structure_results=dict(structure_results or {}),
+                by_track=by_track, open_page=open_page)
+    rows = M.gather(ctx)
+    from lib import plan_clash_floors as F
+    for r in rows:
+        if r.get("crop"):
+            r["crop"] = M.own_scale(r["crop"], ctx.page_scale)
+    rows += unplaced_marks(ctx.structure_results)
+    F.steel_done(result.get("floors") or [], rows)
+    pd = result.get("plan_differences") or []
+    used = P.used_pages(result)
+    used |= {(r.get("track"), str(p)) for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "compared" for p in r.get("page_ids") or []}
+    used |= {(r.get("track"), str(p)) for r in pd if r.get("status") == "plan_compared" for p in r.get("page_ids") or []}
+    rows += P.page_rows(pages=pages, page_tracks=page_tracks, used=used, plumbing=plumbing, sleeve_sheets=sleeve_sheets,
+                        lines=rows, groups=P.floor_groups(result), against=[r for r in pd if r.get("status") == "plan_compared"],
+                        structure=ctx.structure + ctx.redraw, sleeves=ctx.sleeves, not_checked=result.get("not_checked") or [], gaps=[r for r in pd if r.get("status") == "plan_not_checked"])
+    tracks = list(dict.fromkeys([page_tracks.get(str(p.get("page_id")), p.get("track")) for p in pages]))
+    for t in tracks:
+        rows.append({"record_type": "clash_comparisons", "track": t, "done": _kinds_done(result, rows, t), "not_done": M.missing_kinds(rows, t)})
+    return rows
+
+
+def unplaced_marks(results: Dict[str, Any]) -> List[dict]:
+    """A shear wall's mark whose wall could not be told on its sheet: the wall is not compared, and the list says so."""
+    from lib import plan_clash_more as M
+    out = []
+    for t, res in (results or {}).items():
+        by: Dict[str, List[str]] = {}
+        for p in ((res or {}).get("summary") or {}).get("pairs") or []:
+            for u in p.get("unassigned_tags") or []:
+                tags = by.setdefault(re.sub(r"\.00$", "", str(p.get("s") or "the structural plan")), [])
+                if u.get("tag") and str(u["tag"]) not in tags:
+                    tags.append(str(u["tag"]))
+        for no, tags in by.items():
+            tags = sorted(tags)
+            one = len(tags) == 1
+            out.append(M.not_compared("marks_not_placed", track=t, what=f"The wall mark{'' if one else 's'} {', '.join(tags)} on {no}",
+                                      why=f"it could not be told which wall {'it belongs' if one else 'each belongs'} to, so {'that wall was' if one else 'those walls were'} not compared on this sheet"))
+    return out
+
+
+def more_failed(tracks: Iterable[Any]) -> List[dict]:
+    """What is stored when more_checks itself failed: the reader is told, instead of a list that looks complete."""
+    from lib import plan_clash_more as M
+    return [M.not_compared("coverage", track=t, what="Which drawings were compared", why="this could not be worked out this time, so a drawing "
+                           "that is not named here is not shown to have been compared") for t in tracks]
+
+
+def _kinds_done(result: Dict[str, Any], more: Sequence[dict], track: Any) -> List[str]:
+    """The kinds of comparison that were really made on this set, in words: only what the counts show."""
+    n: Dict[str, int] = defaultdict(int)
+    sideways: List[str] = []
+    solid: Dict[str, List[str]] = defaultdict(list)            # what stood on the floors where each thing was compared
+    for c in result.get("coverage") or []:
+        if c.get("track") != track:
+            continue
+        k = c.get("counts") or {}
+        if k.get("columns", 0) + k.get("shear_walls", 0) + k.get("beams", 0):
+            for x in ("risers", "sleeves", "openings"):
+                n[x] += k.get(x, 0) or 0
+                solid[x] += [w for w, e in (("columns", "columns"), ("walls", "shear_walls"), ("beams", "beams")) if k.get(x) and k.get(e) and w not in solid[x]]
+            sideways += [w for w in k.get("sideways_against") or [] if w not in sideways]
+    out = []
+
+    def words(have):
+        ws = [w for w in ("columns", "walls", "beams") if w in have]
+        return "concrete " + (ws[0] if len(ws) == 1 else ", ".join(ws[:-1]) + " and " + ws[-1])
+    if n["risers"]:
+        out.append("pipes that go up through the floors against " + words(solid["risers"]))
+    if n["sleeves"]:
+        out.append(("pipe holes and duct openings" if n["openings"] else "pipe holes") + " on the sleeve drawings against "
+                   + ("the same concrete" if n["risers"] and set(solid["sleeves"]) == set(solid["risers"]) else words(solid["sleeves"])))
+    if sideways:
+        out.append("pipes hung sideways against " + words(sideways))
+    if any(r.get("difference") == "summary" and r.get("track") == track for r in result.get("inconsistencies") or []):
+        out.append("pipes against the holes drawn for them")
+    if any(r.get("status") == "plan_compared" and r.get("track") == track for r in result.get("plan_differences") or []):
+        out.append("columns and concrete walls on the structural plans against the architect's plans")
+    g = result.get("gated") or {}
+    steel = {_a_page_id(r) for r in g.get("structure") or [] if r.get("track") == track and (r.get("attrs") or {}).get("material") != "concrete"
+             and r.get("polygon_a")}
+    if any(r.get("track") == track and _a_page_id(r) in steel and (r.get("footprint_arch") or r.get("segments") or r.get("curves")) for r in g.get("plumbing") or []):
+        out.append("pipes against the steel braced frames and shear walls")
+    return out + [str(r["text"]) for r in more if r.get("record_type") == "clash_line" and r.get("state") == "compared" and r.get("track") == track]
 
 
 async def enqueue_flags(flags: Iterable[dict], company_id: Any, project_id: Any, add) -> Dict[str, int]:
@@ -1722,6 +2638,6 @@ __all__ = [
     "KIND_INCONSISTENCY", "KIND_TOLERANCE", "TOLERANCE_LABEL", "RESIDUAL_RULE", "residual_for",
     "within_tolerance", "with_s_residuals", "penetration_depth", "circle_penetration", "AGREE_IN", "TOUCH_IN", "MATCH_PT", "moves_with_stack", "stack_inconsistencies", "inconsistency_message",
     "KINDS", "FRAME_ELEMENTS", "TOL_IN", "check", "check_gated", "pair_gate", "sensitivity", "sigma_bound", "components", "run_riser_counts", "pass_rows", "failure_row", "route_payload", "xlsx_bytes", "enqueue_flags", "structure_pass", "item_view", "STANDING_LIMITS", "frames_by_page", "summarize", "describe", "margins_text",
-    "review_items", "rows_for_store", "point_in_poly", "seg_poly_dist", "path_poly_dist",
+    "review_items", "rows_for_store", "point_in_poly", "seg_poly_dist", "poly_poly_dist", "path_poly_dist",
     "circle_relation", "segs_intersect", "bbox", "inches", "pts",
 ]

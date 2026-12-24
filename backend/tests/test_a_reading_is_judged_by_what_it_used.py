@@ -25,7 +25,7 @@ import test_beta_plan_files_followup as F  # noqa: E402
 import lib.plan_glyph_pass  # noqa: E402
 import lib.plan_page  # noqa: E402
 from lib import drawing_files, plan_derive, plan_only, plan_pass_progress, plan_sheet_roles  # noqa: E402
-from lib import plan_openings, plan_plumbing_fixtures, plan_stacks, plan_structural  # noqa: E402
+from lib import plan_clash, plan_openings, plan_plumbing_fixtures, plan_sleeves, plan_stacks, plan_structural  # noqa: E402
 from lib import run_queue  # noqa: E402
 from lib.plan_walls import COLLECTION as WALLS  # noqa: E402
 
@@ -381,7 +381,10 @@ class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
             for step in (lambda: plan_openings.page_schedules(pages, open_page),
                          lambda: plan_plumbing_fixtures.run_plumbing(tracks, open_page),
                          lambda: plan_stacks.run_stacks(tracks, open_page, reader=lambda _png: []),
-                         lambda: plan_structural.run_tracks(tracks, open_page)):
+                         lambda: plan_structural.run_tracks(tracks, open_page),
+                         lambda: plan_sleeves.read_sleeve_sheets(tracks, open_page, look=lambda _p: object()),
+                         lambda: plan_sleeves.sheet_facts(tracks, open_page, ()),
+                         lambda: plan_clash.opening_facts(tracks, open_page)):
                 try:
                     step()
                 except Exception:           # the page it opened is a stand-in
@@ -399,7 +402,8 @@ class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
                 patch.object(plan_plumbing_fixtures, "read_plan", lambda *_a: dict(fixtures)):
             for n, t in itertools.product((*NUMBERS, "P-501.00", "S-301.00", "A-101"),
                                           (*TITLES, "RISER DIAGRAM", "SHEAR WALL SCHEDULE", "1ST FLOOR PLUMBING PLAN",
-                                           "FOURTH FLOOR", "ENLARGED PLANS")):
+                                           "FOURTH FLOOR", "ENLARGED PLANS", "4TH FLOOR SLEEVES", "STEEL DETAILS",
+                                           "5TH-7TH FLOOR PLAN", "ROOF AND BULKHEAD PLAN")):
                 page = {"sheet_number": n, "sheet_title": t}
                 if self.opened(page):
                     found += 1
@@ -410,7 +414,7 @@ class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
 
     def test_a_sheet_none_opens(self):
         for n, t in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
-                     ("S-501.00", "STEEL DETAILS"), ("E-101.00", "ELECTRICAL FLOOR PLAN"), (None, None)):
+                     ("S-501.00", "BRACED FRAME ISOMETRIC"), ("E-101.00", "ELECTRICAL FLOOR PLAN"), (None, None)):
             self.assertFalse(plan_derive.a_step_opens({"sheet_number": n, "sheet_title": t}), (n, t))
 
 

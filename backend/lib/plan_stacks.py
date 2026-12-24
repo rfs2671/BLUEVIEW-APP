@@ -154,6 +154,10 @@ def is_own_layer(name: Optional[str]) -> bool:
 
 
 def layer_system(name: Optional[str]) -> Optional[str]:
+    # a run read from the INK of a layerless sheet (lib.plan_stacks_runs) names its system
+    # in its own tag: "run:<system>#<k>", empty system = none proven
+    if isinstance(name, str) and name.startswith("run:"):
+        return name[4:].split("#", 1)[0] or None
     for rx, sysname in _LAYER_SYSTEM:
         if rx.search(str(name or "")):
             return sysname
@@ -225,6 +229,40 @@ def circle_of(d: dict) -> Optional[Tuple[float, float, float]]:
         return None
     pts = [items[0][1]] + [it[4] for it in items]
     return fit_circle(pts)
+
+
+def ink_key(d: dict) -> str:
+    """The pass a stroke of a LAYERLESS sheet is drawn in: its colour, as
+    "~rrggbb" ("~" cannot start a layer name, and PIPE_LAYER never matches it).
+    A sheet with no layer names still draws its architectural underlay in
+    another ink than its own annotation (Baily's PL set: the underlay is grey
+    153, every tag, leader, arrowhead and pipe symbol is black)."""
+    col = d.get("colour")
+    return "~" + ("".join(f"{int(v):02x}" for v in col) if col else "none")
+
+
+#: a pipe symbol no smaller than this across (a stray dot is not a pipe)
+MIN_SYMBOL_DIAMETER_PT = 1.0
+#: a polygon is drawn round when it has at least this many sides
+RING_MIN_SIDES = 8
+
+
+def ring_of(d: dict) -> Optional[Tuple[float, float, float]]:
+    """(cx, cy, r) when the path is ONE CLOSED ROUND SHAPE: a circle of four or
+    more curves (circle_of) or a closed run of at least RING_MIN_SIDES straight
+    pieces whose corners all sit on one circle (a regular 20-gon: how some of
+    Baily's plumbing symbols are drawn). Else None."""
+    c = circle_of(d)
+    if c is not None:
+        return c
+    items = d.get("items") or ()
+    if len(items) < RING_MIN_SIDES or any(it[0] != "l" for it in items):
+        return None
+    if any(math.dist(a[2], b[1]) > JOIN_PT for a, b in zip(items, items[1:])):
+        return None
+    if math.dist(items[-1][2], items[0][1]) > JOIN_PT:
+        return None
+    return fit_circle([items[0][1]] + [it[2] for it in items])
 
 
 #: an arc is at least this much of a turn - less is a bend in a pipe run
@@ -336,9 +374,19 @@ def pipe_rounds(arcs: Sequence[dict]) -> List[Dict[str, Any]]:
     return out
 
 
-def triangle_of(d: dict) -> Optional[List[Tuple[float, float]]]:
+#: LAYERLESS SHEETS: a SOLID (filled) slender triangle is an arrowhead up to this
+#: long. Baily's plumbing plans draw 23 filled heads 20.5pt long and 6.8pt wide
+#: (the 588 set's stroked heads are ~6pt); a head is told by its slenderness,
+#: and by the leader that ends on its side, never by a size alone.
+FILLED_ARROW_MAX_PT = 30.0
+#: a solid triangle is slender when its shortest side is at most this fraction of its longest
+FILLED_ARROW_SLENDER = 0.5
+
+
+def triangle_of(d: dict, layerless: bool = False) -> Optional[List[Tuple[float, float]]]:
     """The three corners when the path is one closed triangle of straight
-    pieces no longer than ARROW_MAX_PT: an arrowhead. Else None."""
+    pieces no longer than ARROW_MAX_PT: an arrowhead. Else None. On a
+    `layerless` sheet a filled slender triangle may be up to FILLED_ARROW_MAX_PT."""
     items = d.get("items") or ()
     if len(items) != 3 or any(it[0] != "l" for it in items):
         return None
@@ -346,7 +394,10 @@ def triangle_of(d: dict) -> Optional[List[Tuple[float, float]]]:
     if not (_near(items[0][2], b) and _near(items[1][2], c) and _near(items[2][2], a)):
         return None
     sides = (math.dist(a, b), math.dist(b, c), math.dist(c, a))
-    if max(sides) > ARROW_MAX_PT or min(sides) <= 0:
+    limit = ARROW_MAX_PT
+    if layerless and d.get("filled") and min(sides) <= FILLED_ARROW_SLENDER * max(sides):
+        limit = FILLED_ARROW_MAX_PT
+    if max(sides) > limit or min(sides) <= 0:
         return None
     area = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2
     if area <= 0.05:
@@ -377,34 +428,63 @@ class Sheet:
         self.pipe_segs: List[Tuple[Tuple[float, float], Tuple[float, float], str]] = []
         #: and every curved piece (fittings, the stacks' own circles), flattened
         self.pipe_curves: List[Tuple[List[Tuple[float, float]], str]] = []
+        #: LAYERLESS SHEETS ONLY: a sheet whose strokes carry no layer name at
+        #: all is told apart by INK instead (ink_key: the stroke's colour), so
+        #: the grey architectural underlay is not the leader's drawing
+        self.layerless = not any(d.get("layer") for d in page.drawings)
+        #: every small closed round shape in a non-underlay ink, as drawn
+        #: (bezier circle or a closed regular polygon): the candidates for a
+        #: pipe seen end-on on a sheet that has no pipe layer
+        self.symbols: List[Dict[str, Any]] = []
         allsegs = [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in page.drawings
                    for it in d["items"] if it[0] == "l"]
         self.edge = title_block_edge(allsegs, page.width, page.height)
         arcs = []
         for pid, d in enumerate(page.drawings):
             layer = d.get("layer") or ""
+            if self.layerless:
+                layer = ink_key(d)
             if not is_own_layer(layer) or d["rect"][0] >= self.edge:
                 continue
+            if self.layerless:
+                ring = ring_of(d)
+                if ring is not None and MIN_SYMBOL_DIAMETER_PT <= 2 * ring[2] <= PIPE_MAX_DIAMETER_PT:
+                    self.symbols.append({"x": ring[0], "y": ring[1], "r": ring[2], "layer": layer,
+                                         "width": d.get("width"), "pid": pid})
             c = circle_of(d)
             if c is not None:
                 self.circles.append({"x": c[0], "y": c[1], "r": c[2], "layer": layer, "pid": pid})
             if PIPE_LAYER.search(layer):
                 arcs += [dict(a, layer=layer) for a in arcs_of(d)]
-            tri = triangle_of(d)
+            tri = triangle_of(d, self.layerless)
             if tri is not None:
                 self.arrows.append({"corners": tri, "layer": layer})
             for it in d["items"]:
                 pl = polyline(it)
-                self.strokes.append((pl, layer, pid))
+                if not (self.layerless and d.get("filled")):
+                    # (a FILLED shape's outline is not a stroked line: on a layerless
+                    # sheet a tag's ring is a 360-sided fill, and its lower half
+                    # was read as the tag's number)
+                    self.strokes.append((pl, layer, pid))
                 if it[0] == "c" and PIPE_LAYER.search(layer):
                     self.pipe_curves.append((pl, layer))
                 if it[0] == "l":
+                    if self.layerless and d.get("filled") and tri is None:
+                        # the edges of a FILLED shape (a tag's ring is 360 of
+                        # them, a letter's outline) are not stroked lines: a
+                        # leader walk that followed them went round the ring
+                        continue
                     if tri is not None:
                         self.arrow_segs.add(len(self.segs))
                     self.segs.append((tuple(it[1]), tuple(it[2]), layer))
                     if PIPE_LAYER.search(layer):
                         self.pipe_segs.append((tuple(it[1]), tuple(it[2]), layer))
         self.pipes = [dict(c, system=layer_system(c["layer"])) for c in pipe_rounds(arcs)]
+        #: layerless sheets: the pipe symbols are the round shapes drawn in the
+        #: leader's own ink; their system is not on the sheet (the note beside the tag
+        #: lists them), and they carry the pen width the row of them shares
+        self.pipes += [dict(c, system=None, closed=True, symbol=True, cover_deg=360)
+                       for c in self.symbols]
 
     # ── numpy prefilters ────────────────────────────────────────────────────
     # Every scan below asks, of EVERY segment or stroke of the sheet, a yes/no
@@ -722,7 +802,7 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
         tag["leader_refused"] = _LEADER_TOO_BUSY + (
             " (the strokes on this sheet carry no layer names, so a leader "
             "cannot be told from the other linework)"
-            if not any(sg[2] for sg in sheet.segs) else "")
+            if sheet.layerless else "")
         return []
     tag["unterminated"] = dead
     uniq: List[Dict[str, Any]] = []
@@ -797,6 +877,282 @@ def stack_at(lead: dict, pipes: Sequence[dict]
             "systems": sorted({c["system"] for c in group if c["system"]}),
             "drawn": "closed" if any(c["closed"] for c in group) else "open",
             "entry_pt": round(t0, 2), "aim_off_pt": round(off0, 2)}, "the arrow points at it"
+
+
+# ── a ROW of pipe symbols, on a sheet with no pipe layer ───────────────────
+
+#: two symbols are one row when their inks touch: centres no farther apart than
+#: one outer diameter (2r + the pen) plus this
+SYMBOL_TOUCH_SLOP_PT = 0.5
+#: a row longer than this is not one riser group's row: refused
+ROW_MAX_CIRCLES = 8
+
+
+def symbol_rows(sheet: Sheet) -> List[List[Dict[str, Any]]]:
+    """The sheet's pipe symbols grouped into ROWS: symbols of one ink, one size
+    and one pen whose strokes touch (a tight row of small circles, one per pipe
+    of a riser group), each row ordered along its longer axis. A circle drawn
+    twice on one centre is one circle. Cached on the sheet."""
+    got = getattr(sheet, "_symbol_rows", None)
+    if got is not None:
+        return got
+    syms: List[Dict[str, Any]] = []
+    for c in sorted(sheet.symbols, key=lambda c: (c["layer"], c["x"], c["y"])):
+        if not any(o["layer"] == c["layer"] and math.dist((o["x"], o["y"]), (c["x"], c["y"])) <= SAME_CENTRE_PT
+                   for o in syms):
+            syms.append(c)
+    n = len(syms)
+    par = list(range(n))
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = syms[i], syms[j]
+            if a["layer"] != b["layer"] or abs(a["r"] - b["r"]) > 0.1 * max(a["r"], b["r"]) \
+                    or abs((a["width"] or 0) - (b["width"] or 0)) > 0.05:
+                continue
+            reach = 2 * max(a["r"], b["r"]) + (a["width"] or 0) + SYMBOL_TOUCH_SLOP_PT
+            if math.dist((a["x"], a["y"]), (b["x"], b["y"])) <= reach:
+                par[find(i)] = find(j)
+    groups: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(syms[i])
+    out = []
+    for g in groups.values():
+        wide = (max(c["x"] for c in g) - min(c["x"] for c in g)
+                >= max(c["y"] for c in g) - min(c["y"] for c in g))
+        out.append(sorted(g, key=(lambda c: (c["x"], c["y"])) if wide else (lambda c: (c["y"], c["x"]))))
+    out.sort(key=lambda g: (g[0]["x"], g[0]["y"]))
+    try:
+        sheet._symbol_rows = out
+    except AttributeError:
+        pass
+    return out
+
+
+#: an arrow that STOPS SHORT of its row is read as pointing at it only when the nearest
+#: circle's centre is within this many of its own outer diameters (2r + pen) of the tip
+#: (Baily P-301: 7.8 to 9.4pt for a 6.4pt circle) and no other row is within twice that
+NEAR_TIP_DIAMETERS = 1.5
+#: a circle standing APART from a row: on its axis within this lateral offset, and no more
+#: than this many pitches (centre to centre) from the row's last circle
+APART_AXIS_PT = 0.6
+APART_MAX_PITCHES = 2.0
+
+
+def _outer_d(c) -> float:
+    return 2 * c["r"] + (c.get("width") or 0)
+
+
+def _apart_of(g, rows) -> List[Dict[str, Any]]:
+    """Circles of one ink, size and pen that stand just BEYOND the row's end on its own axis
+    (one slot's gap: a drawing of 3 touching circles and a 4th one pitch further on). Only
+    candidates: whether they belong is for the note's count to say."""
+    if len(g) < 2:
+        return []
+    a, b = g[0], g[-1]
+    L = math.dist((a["x"], a["y"]), (b["x"], b["y"]))
+    if L <= 0:
+        return []
+    ux, uy = (b["x"] - a["x"]) / L, (b["y"] - a["y"]) / L
+    pitch = L / (len(g) - 1)
+    out = []
+    for h in rows:
+        if len(h) != 1:
+            continue
+        c = h[0]
+        if c["layer"] != a["layer"] or abs(c["r"] - a["r"]) > 0.1 * a["r"] \
+                or abs((c.get("width") or 0) - (a.get("width") or 0)) > 0.05:
+            continue
+        for end, sign in ((b, 1), (a, -1)):
+            dx, dy = c["x"] - end["x"], c["y"] - end["y"]
+            along = (dx * ux + dy * uy) * sign
+            lat = abs(dx * uy - dy * ux)
+            gap_ok = pitch + SYMBOL_TOUCH_SLOP_PT < along <= APART_MAX_PITCHES * pitch + SYMBOL_TOUCH_SLOP_PT
+            if lat <= APART_AXIS_PT and gap_ok:
+                out.append(c)
+    return out
+
+
+def _fallback_row(lead: dict, mine: Sequence[Sequence[dict]]
+                  ) -> Tuple[Optional[Sequence[dict]], str, Dict[str, Any]]:
+    """(row, via, numbers) for an arrow whose line enters no row. Two readings, each only
+    when it names ONE row and no other row lies within twice its reach of the tip:
+      "arrowhead over the row": the row lies under the head (behind the tip, within the
+          head's length, on the arrow's line);
+      "tip beside the row": the nearest circle lies ahead of the tip within
+          NEAR_TIP_DIAMETERS of its own outer diameter.
+    Whether the row is the tag's is then for the note's circle count (_layerless_reads)."""
+    tip, u, reach = lead["tip"], lead["dir"], lead.get("arrow_len") or 0.0
+    cand = []
+    for g in mine:
+        best = None
+        for c in g:
+            fx, fy = c["x"] - tip[0], c["y"] - tip[1]
+            along = fx * u[0] + fy * u[1]
+            off = abs(fx * u[1] - fy * u[0])
+            dist = math.hypot(fx, fy)
+            if -reach <= along <= 0 and off <= c["r"] + AIM_SLOP_PT:
+                k = ("arrowhead over the row", off)
+            elif along > 0 and dist <= NEAR_TIP_DIAMETERS * _outer_d(c):
+                k = ("tip beside the row", dist)
+            else:
+                continue
+            if best is None or k[1] < best[1]:
+                best = k
+        if best:
+            cand.append((g, best))
+    if not cand:
+        return None, "", {}
+    if len(cand) > 1:
+        return None, "", {"rows": len(cand)}
+    g, (via, score) = cand[0]
+    wide = NEAR_TIP_DIAMETERS * 2 * _outer_d(g[0])
+    for h in mine:
+        if h is not g and any(math.dist(tip, (c["x"], c["y"])) <= wide for c in h):
+            return None, "", {"rows": 2}
+    return g, via, {"score_pt": round(score, 2)}
+
+
+def stack_row_at(lead: dict, rows: Sequence[Sequence[dict]]
+                 ) -> Tuple[Optional[Dict[str, Any]], str]:
+    """(stack, why) for a LAYERLESS sheet: the ROW of pipe symbols the arrow
+    points at - the row of the leader's own ink that its line enters first
+    (within one arrowhead's length past the tip, the rim widened as in
+    stack_at). A leader that ends square on the side of a row reaches two of
+    its circles equally early: that is one row, not two stacks. An arrow that
+    enters no row may still lie over one, or stop beside one (_fallback_row): the
+    stack then carries `via` and the note's count decides. None, with why,
+    when it enters no row, or two different rows equally early, or the row is
+    longer than ROW_MAX_CIRCLES."""
+    tip, u, reach = lead["tip"], lead["dir"], lead.get("arrow_len") or 0.0
+    mine = [g for g in rows if g and g[0]["layer"] == lead["layer"]]
+    hits = []
+    for g in mine:
+        best = None
+        for c in g:
+            t = _ray_entry(tip, u, c)
+            if t is not None and t <= reach:
+                fx, fy = c["x"] - tip[0], c["y"] - tip[1]
+                along = fx * u[0] + fy * u[1]
+                off = math.sqrt(max(fx * fx + fy * fy - along * along, 0.0)) if along > 0 \
+                    else math.hypot(fx, fy)
+                if best is None or (t, off) < best:
+                    best = (t, off)
+        if best is not None:
+            hits.append((best[0], best[1], g))
+    via, numbers = None, {}
+    if not hits:
+        fb, via, numbers = _fallback_row(lead, mine)
+        if fb is None:
+            near = min((c for g in mine for c in g),
+                       key=lambda c: math.dist(tip, (c["x"], c["y"])), default=None)
+            d = (f"; nearest pipe circle's rim "
+                 f"{abs(math.dist(tip, (near['x'], near['y'])) - near['r']):.1f}pt from the tip"
+                 if near else "; the sheet draws no pipe circle in the leader's ink")
+            if numbers.get("rows"):
+                d += "; more than one row lies as near"
+            return None, f"the arrow points at no pipe circle{d}"
+        hits = [(0.0, numbers["score_pt"], fb)]
+    t0 = min(h[0] for h in hits)
+    first = [h for h in hits if h[0] - t0 <= JOIN_PT]
+    if len(first) > 1:
+        return None, f"the arrow reaches {len(first)} rows of pipe circles at once, not one row"
+    _t, off, g = first[0]
+    if len(g) > ROW_MAX_CIRCLES:
+        return None, f"the row the arrow points at holds {len(g)} circles (more than {ROW_MAX_CIRCLES})"
+    cx = sum(c["x"] for c in g) / len(g)
+    cy = sum(c["y"] for c in g) / len(g)
+    out = {"x": cx, "y": cy, "r": max(c["r"] for c in g),
+           "layers": sorted({c["layer"] for c in g}), "systems": [],
+           "drawn": "closed", "entry_pt": round(t0, 2), "aim_off_pt": round(off, 2),
+           "circles": [{"x": c["x"], "y": c["y"], "r": c["r"], "width": c.get("width")} for c in g],
+           "apart": [{"x": c["x"], "y": c["y"], "r": c["r"], "width": c.get("width")}
+                     for c in _apart_of(g, rows)]}
+    if via:
+        out["via"] = via
+        return out, f"the arrow points at the row ({via}; the note's count decides)"
+    return out, "the arrow points at the row"
+
+
+# ── the note printed beside a tag, as real text ────────────────────────────
+
+#: what a note line's leading word says the pipe is (the set's own legend on
+#: each tag: "CW UP & DN", "V RISE & DN", "HWR UP & DN")
+NOTE_SYSTEM = {"CW": "cold water", "HW": "hot water", "HWR": "hot water return",
+               "S": "sanitary", "V": "vent", "ST": "storm", "G": "gas",
+               "GAS": "gas", "SD": "storm"}
+_NOTE_FLOW = {"UP", "DN", "DOWN", "RISE", "&", "AND", "TO", "RISER"}
+#: the longest a note's line gap is, as a multiple of the median gap, before it is another note
+NOTE_LINE_GAP = 1.6
+#: a note line starts within this of the tag's rim, sideways
+NOTE_NEAR_PT = 12.0
+
+
+def tag_text_from_words(tag: dict, words: Sequence[Tuple[str, float, float]]
+                        ) -> Optional[Dict[str, Any]]:
+    """{"id", "letter", "number"} when the tag's two halves are REAL TEXT: one
+    run of letters above the diameter and one number below, words whose centres
+    lie inside the circle. Else None (the tag's text is strokes: read_tags)."""
+    cx, cy, r = tag["x"], tag["y"], tag["r"]
+    inside = [w for w in words if math.dist((w[1], w[2]), (cx, cy)) <= r]
+    top = [w[0] for w in sorted(inside, key=lambda w: w[1]) if w[2] < cy]
+    bot = [w[0] for w in sorted(inside, key=lambda w: w[1]) if w[2] >= cy]
+    letter, number = "".join(top).strip(), "".join(bot).strip()
+    if not (_TOP.fullmatch(letter) and _BOTTOM.fullmatch(number)):
+        return None
+    return {"id": f"{letter}-{number}", "letter": letter, "number": number}
+
+
+def note_lines_from_words(tag: dict, words: Sequence[Tuple[str, float, float]]
+                          ) -> List[Dict[str, Any]]:
+    """[{"text", "system"|None, "size"|None}] top to bottom: the lines of REAL
+    TEXT beside a tag. Each side of the tag is read alone; a line counts when
+    its word nearest the tag has its centre within NOTE_NEAR_PT + 14 of the rim;
+    lines no more than NOTE_LINE_GAP median gaps apart are one block; the note
+    is the block that holds a line within the tag's own height. Notes on both
+    sides, or none, give []. Words are (text, x, y) at the word's centre."""
+    cx, cy, r = tag["x"], tag["y"], tag.get("r_outer") or tag["r"]
+    found = []
+    for side in (-1, 1):
+        pool = [w for w in words if side * (w[1] - cx) > r and side * (w[1] - cx) <= r + NOTE_REACH_PT
+                and abs(w[2] - cy) <= r + 60]
+        rows: Dict[float, List[Tuple[str, float]]] = {}
+        for t, x, y in sorted(pool, key=lambda w: (w[2], w[1])):
+            k = next((k for k in rows if abs(k - y) <= 2.0), y)
+            rows.setdefault(k, []).append((t, x))
+        rows = {k: v for k, v in rows.items()
+                if min(side * (x - cx) for _t, x in v) - r <= NOTE_NEAR_PT + 14.0}
+        ys = sorted(rows)
+        if not ys:
+            continue
+        gaps = sorted(b - a for a, b in zip(ys, ys[1:]) if b - a > 2.0)
+        gap = gaps[len(gaps) // 2] if gaps else 12.0
+        blocks, cur = [], [ys[0]]
+        for a, b in zip(ys, ys[1:]):
+            if b - a <= NOTE_LINE_GAP * gap:
+                cur.append(b)
+            else:
+                blocks.append(cur)
+                cur = [b]
+        blocks.append(cur)
+        for b in blocks:
+            if any(abs(y - cy) <= r for y in b):
+                found.append([sorted(rows[y], key=lambda t: t[1]) for y in b])
+    if len(found) != 1:
+        return []
+    out = []
+    for ws in found[0]:
+        text = " ".join(t for t, _x in ws)
+        toks = re.findall(r"[A-Za-z]+", text.upper())
+        lead = toks[0] if toks else ""
+        system = NOTE_SYSTEM.get(lead) if all(t in _NOTE_FLOW for t in toks[1:]) else None
+        out.append({"text": text, "system": system, "size": printed_size(text), "lead": lead})
+    return out
 
 
 # ── reading the tags ───────────────────────────────────────────────────────
@@ -1069,8 +1425,33 @@ def tag_renderings(t: dict) -> List[Tuple[Any, Tuple[bytes, list]]]:
             for scale, width in RENDERINGS]
 
 
+def _strict(decided: Dict[Any, Tuple[Optional[str], str]], group: Dict[Any, Any],
+            pooled: Dict[Any, List[Optional[str]]], ptries: Counter
+            ) -> Dict[Any, Tuple[Optional[str], str]]:
+    """read_tags(strict=True): drop a decided label that fewer than half of all
+    the glyph group's renderings read, then drop every label that two different
+    glyph groups both decided (the two are not both that character)."""
+    out = dict(decided)
+    for k, (lab, why) in decided.items():
+        g = group.get(k, k)
+        if lab and 2 * sum(1 for r in pooled[g] if r == lab) <= ptries[g]:
+            out[k] = (None, f"not proven: {lab!r} is read in only "
+                            f"{sum(1 for r in pooled[g] if r == lab)} of {ptries[g]} renderings ({why})")
+    by_label: Dict[str, set] = defaultdict(set)
+    # digits only: the letter half is keyed by its own strokes, and the same
+    # letter drawn at two fractional positions is two keys and one letter
+    for k, (lab, _why) in out.items():
+        if lab and k[0] == "char":
+            by_label[lab].add(group.get(k, k))
+    for k, (lab, why) in list(out.items()):
+        if lab and k[0] == "char" and len(by_label[lab]) > 1:
+            out[k] = (None, f"two different glyph shapes both read {lab!r} "
+                            f"({len(by_label[lab])} groups): neither is proven ({why})")
+    return out
+
+
 def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = None,
-              composed: Optional[Dict[int, list]] = None) -> None:
+              composed: Optional[Dict[int, list]] = None, strict: bool = False) -> None:
     """Fill each tag's "id", "letter", "number", "read_why" in place.
 
     THE LETTER is voted per top half, THE NUMBER per CHARACTER: each digit
@@ -1078,6 +1459,14 @@ def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = 
     (pass every tag of the set at once). A dash is read from its stroke
     (is_dash), never from OCR. A tag is read only when its letter and every
     one of its digits is decided.
+
+    `strict` (the LAYERLESS sheets' reading): a label stands only when MORE THAN
+    HALF of ALL the renderings tried read it (a glyph the engine sees in half its
+    renderings and names the same way in all of those, as Baily's SHX 8 read "0"
+    in 4 of 8, is not read), and when no OTHER glyph group of the set was decided
+    as the same label (two different shapes cannot both be one digit: Baily's SHX
+    2 read "7" in 15 of 24 beside the real 7 read "7" in 8 of 8, and both are
+    refused). A tag that two readings disagree on stays unread, never the likelier.
 
     `reader(png) -> [(cx, cy, text, score)]` is lib.plan_ocr._boxes by
     default; a test hands in its own."""
@@ -1123,6 +1512,8 @@ def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = 
         pooled[g] += v
         ptries[g] += tries[k]
     decided = {k: vote(pooled[group.get(k, k)], ptries[group.get(k, k)]) for k in votes}
+    if strict:
+        decided = _strict(decided, group, pooled, ptries)
     for t in tags:
         letter, why_l = decided[t["_keys"]["top"]]
         parts, whys, ok = [], [], True
@@ -1248,15 +1639,112 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
     pipes = pipe_circles(sheet)
     for t in tags:
         t["leaders"] = []
+        if sheet.layerless:
+            t["layerless"] = True
         if tags_only:
             continue
         for ld in trace_leaders(sheet, t, tags):
-            st, why = stack_at(ld, pipes)
+            if sheet.layerless:
+                st, why = stack_row_at(ld, symbol_rows(sheet))
+            else:
+                st, why = stack_at(ld, pipes)
             t["leaders"].append({"path": ld["path"], "tip": ld["tip"], "layer": ld["layer"],
                                  "stack": st, "why": why})
         t["note_polys"] = note_strokes(sheet, t, [{"path": l["path"]} for l in t["leaders"]], tags)
-    return {"tags": tags, "pipes": len(pipes), "sheet": sheet, "pipe_segments": sheet.pipe_segs,
-            "pipe_curves": sheet.pipe_curves}
+    if sheet.layerless and not tags_only and tags:
+        _layerless_reads(page, sheet, tags)
+    out = {"tags": tags, "pipes": len(pipes), "sheet": sheet, "pipe_segments": sheet.pipe_segs,
+           "pipe_curves": sheet.pipe_curves}
+    if sheet.layerless and not tags_only and sheet.symbols:
+        # no layer says which line is a pipe: read the runs from the ink (plan_stacks_runs)
+        from lib.plan_stacks_runs import pipe_runs
+        try:
+            words = list(page.words)
+        except Exception:
+            words = []
+        got = pipe_runs(page.drawings, words, sheet.symbols, sheet.edge)
+        out.update(pipe_segments=got["segs"], pipe_curves=got["curves"], pipe_runs=got)
+    if not tags_only:
+        # the vents, drains and pipes no round tag points at (plan_stacks_symbols): named once the whole set is read
+        from lib import plan_stacks_symbols as symbols
+        try:
+            out["symbol_candidates"] = symbols.candidates(page, sheet, tags)
+        except Exception as e:                      # never the stacks' problem: the row says it was not read
+            logger.exception("pipe symbols of a sheet could not be read")
+            out["symbols_failed"] = f"{type(e).__name__}: {e}"
+    return out
+
+
+def pipe_symbols_row(track: str, p_page: dict, a_page: Optional[dict], got: dict, reg: Optional[dict], usable: bool,
+                     why_not: Sequence[str], refused: Optional[str] = None, level: Optional[str] = None,
+                     typical: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+    """The one "pipe_symbols" row of a plumbing plan on a track (plan_stacks_symbols.row): every vent, drain and pipe symbol no round tag
+    points at, and what of them has no name. Beside the "stack" rows, never among them."""
+    from lib import plan_stacks_symbols as symbols
+    base = {k: v for k, v in pipe_segment_row(track, p_page, a_page, (), reg, usable, why_not, refused=refused, level=level).items()
+            if k not in ("segments", "segments_p", "curves", "curves_p", "systems")}
+    base.update(sheet_title=p_page.get("sheet_title"))
+    if typical:
+        base.update(typical=True, typical_floors=list(typical))
+    if got.get("symbols_named") is None:
+        return [dict(base, record_type=symbols.RECORD_TYPE, row_version=symbols.ROW_VERSION, status="failed", symbols=[], unread=[],
+                     reason=got.get("symbols_failed") or "the sheet's pipe symbols were not read")]
+    placed = refused is None and usable and reg is not None
+    return [dict(symbols.row(base, got["symbols_named"], (lambda x, y: to_arch(x, y, reg)) if placed else None,
+                              float((reg or {}).get("scale") or 1.0)), status="read")]
+
+
+def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
+    """What a layerless sheet's REAL TEXT adds: the note lines beside each tag
+    (`note_lines`) and the tag's own text when it is printed as text
+    (`text_id`, tag_text_from_words); and two arrows that reach one row of
+    circles (`shared_row`). The page's words are its own 30 s parse, read only here."""
+    try:
+        words = list(page.words)
+    except Exception:                                  # no text layer: strokes alone
+        words = []
+    for t in tags:
+        t["note_lines"] = note_lines_from_words(t, words) if words else []
+        t["text_id"] = tag_text_from_words(t, words) if words else None
+    claimed: Counter = Counter()
+    for t in tags:
+        for ld in t["leaders"]:
+            for c in ((ld.get("stack") or {}).get("apart") or []):
+                claimed[(round(c["x"], 1), round(c["y"], 1))] += 1
+    for t in tags:
+        n_notes = len(t["note_lines"])
+        for ld in t["leaders"]:
+            st = ld.get("stack")
+            if not st or not st.get("circles"):
+                continue
+            n = len(st["circles"])
+            apart = [c for c in st.get("apart") or [] if claimed[(round(c["x"], 1), round(c["y"], 1))] == 1]
+            if st.get("via") and n_notes != n and not (apart and n_notes == n + len(apart)):
+                # the arrow did not enter the row: only the note's own count can say the row is
+                # this tag's
+                ld["stack"], ld["why"] = None, (
+                    f"the arrow stops short of a row of {n} pipe circles ({st['via']}) and the "
+                    f"note beside the tag lists {n_notes}: the row is not proven to be the tag's")
+                continue
+            if apart and n_notes == n + len(apart):
+                # 3 touching + 1 apart = 4 notes: the circle that stands a slot away is this
+                # tag's, and the count is the proof
+                st["circles"] = st["circles"] + apart
+                st["x"] = sum(c["x"] for c in st["circles"]) / len(st["circles"])
+                st["y"] = sum(c["y"] for c in st["circles"]) / len(st["circles"])
+                st["apart_added"] = len(apart)
+            st.pop("apart", None) if not st.get("apart_added") else None
+    seen: Dict[Tuple, List[dict]] = defaultdict(list)
+    for t in tags:
+        for ld in t["leaders"]:
+            st = ld.get("stack")
+            if st and st.get("circles"):
+                seen[tuple((round(c["x"], 1), round(c["y"], 1)) for c in st["circles"])].append(ld)
+    for lds in seen.values():
+        if len(lds) > 1:
+            for ld in lds:
+                ld["stack"], ld["why"] = None, (
+                    f"{len(lds)} arrows reach the same row of pipe circles: which tag owns it is not proven")
 
 
 def tag_system_check(tag: dict) -> List[str]:
@@ -1279,7 +1767,6 @@ def tag_system_check(tag: dict) -> List[str]:
 
 #: an NCS sheet number: discipline letter(s), series digit, two-digit
 #: sequence, revision suffix
-_SHEET = re.compile(r"^([A-Z]{1,2})-(\d)(\d\d)(?:\.(\d\d))?$")
 
 
 #: the level of a below-slab plan (ruling 117): not a storey, not a FLOOR_n
@@ -1301,38 +1788,88 @@ def below_slab_title(title: Optional[str]) -> Optional[str]:
     return re.sub(r"[\s-]+", " ", m.group(1).lower()) if m else None
 
 
-def title_level(title: Optional[str]) -> Tuple[Optional[str], str]:
-    """(level token, why) - ONE level the title names, or None with why.
+def _K_off(lvl: str, arch_levels: Iterable[str]) -> Optional[str]:
+    from lib import plan_sheet_kind as K
+    return K.offset_why([lvl], [[a] for a in arch_levels])
 
-    Read by the set's level table (lib.plans.level_suggestion.tokens_in),
-    and a numbered floor must ALSO be the one ordinal plan_derive.
-    title_ordinal reads: tokens_in reads "FIRST & SECOND FLOOR" as the
-    second floor alone, and a title naming two floors is no one level."""
-    from lib.plans.level_suggestion import floor_number, tokens_in
-    from lib.plan_derive import title_ordinal
-    toks, _ = tokens_in(title or "")
-    if not toks:
-        return None, f"title {title!r} names no level"
-    if len(toks) > 1:
-        return None, f"title {title!r} names {len(toks)} levels ({', '.join(sorted(toks))})"
-    tok = toks[0]
-    n = floor_number(tok)
-    if n is not None and title_ordinal(title) != n:
-        from lib.plan_sheet_roles import title_levels
-        nums = [l for l in title_levels(title) if l.isdigit()]
-        more = (f": it is one plan drawn for floors {', '.join(nums)} (a typical floor), and riser "
-                "stacks are not placed from a typical-floor plan yet") if len(nums) > 1 else ""
-        return None, f"title {title!r} does not name one floor{more}"
-    return tok, "parsed"
+
+def title_level(title: Optional[str]) -> Tuple[Optional[str], str]:
+    """(level token, why) - ONE level the title names, or None with why. A thin reader of lib.plan_sheet_kind (the ONE title adapter over
+    plan_title_floors): no grammar of its own."""
+    from lib import plan_sheet_kind as K
+    st, lv, why = K.floors_status(title)
+    if st == "named" and len(lv) == 1:
+        return lv[0], "parsed"
+    if st == "named" and K.is_typical_levels(lv):
+        nums = [l[6:] for l in lv if l.startswith("FLOOR_")]
+        return None, (f"title {title!r} does not name one floor: it is one plan drawn for floors {', '.join(nums)} (a typical floor), and "
+                      "riser stacks are not placed from a typical-floor plan yet")
+    if st == "named":
+        return None, f"title {title!r} names {len(lv)} levels ({', '.join(sorted(lv))})"
+    if st in ("other", "unparsed"):
+        return None, K.not_plain_floor(None, title)
+    return None, f"title {title!r} names no level"
+
+
+def typical_floors_of(title: Optional[str]) -> Optional[List[str]]:
+    """The numbered floors a title names when it names TWO OR MORE and nothing else ("5TH, 6TH, & 7TH FLOOR PLAN" -> ["5", "6", "7"]),
+    else None. Read through lib.plan_sheet_kind."""
+    from lib import plan_sheet_kind as K
+    st, lv, _why = K.floors_status(title)
+    return [l[6:] for l in lv] if st == "named" and len(lv) >= 2 and all(l.startswith("FLOOR_") for l in lv) else None
 
 
 def _series(num: str) -> Optional[Tuple[str, str, int]]:
-    m = _SHEET.match(str(num or "").strip().upper())
-    return (m.group(1), m.group(2), int(m.group(3))) if m else None
+    """(letters, series digit, sequence) of a plan sheet number, read by lib.plan_sheet_kind.plan_number for every discipline."""
+    from lib import plan_sheet_kind as K
+    pn = K.plan_number(num)
+    m = re.match(r"^\s*([A-Za-z]{1,3})", str(num or ""))
+    return (m.group(1).upper(), pn[0], pn[1]) if pn and m else None
 
 
 def is_plan(page: dict) -> bool:
-    return bool(re.search(r"\bPLANS?\b", str(page.get("sheet_title") or ""), re.I))
+    """A plan sheet by the ONE sheet-role rule (plan_title_floors.sheet_role). An architectural plan must also be a whole-floor plan made
+    for the floor (plan_sheet_kind.not_whole_why / other_purpose_why): pair_by_title_level asks that of every A sheet."""
+    from lib import plan_title_floors as TF
+    return TF.sheet_role(str(page.get("sheet_title") or "")) == "plan"
+
+
+def _K_is_arch(page: dict) -> bool:
+    from lib import plan_sheet_kind as K
+    return K.is_discipline(page, "A")
+
+
+def _K_whole(page: dict) -> Optional[str]:
+    """Why an architectural sheet is not a whole-floor plan to compare against (partial, not a plan, made for another purpose), else None."""
+    from lib import plan_sheet_kind as K
+    return (K.not_whole_why(page.get("sheet_number"), page.get("sheet_title"))
+            or K.other_purpose_why(page.get("sheet_number"), page.get("sheet_title")))
+
+
+def _K_named(page: dict) -> Tuple[str, ...]:
+    from lib import plan_sheet_kind as K
+    st, lv, _why = K.floors_status(page.get("sheet_title"))
+    return tuple(lv) if st == "named" else ()
+
+
+def _K_same(level: str, levels: Sequence[str]) -> bool:
+    from lib import plan_sheet_kind as K
+    return K.same_floor([level], levels)
+
+
+def _K_compound(level: str, page: dict, drawings_of) -> Optional[str]:
+    from lib import plan_sheet_kind as K
+    return K.compound_refusal(level, page, drawings_of)
+
+
+def K_level_words(levels: Sequence[str]) -> str:
+    from lib import plan_sheet_kind as K
+    return K.level_words(levels)
+
+
+def _K_view(level: str, page: dict, drawings_of):
+    from lib import plan_sheet_kind as K
+    return K.compound_view(level, page, drawings_of)
 
 
 def is_riser_diagram(page: dict) -> bool:
@@ -1344,11 +1881,11 @@ def takes_sheet(page: dict) -> bool:
     architectural plan it may pair one with."""
     if _is_p(page):
         return is_plan(page) or is_riser_diagram(page)
-    series = _series(page.get("sheet_number"))
-    return _is_a(page) and bool(series) and series[1] == "1" and is_plan(page)
+    return bool(_series(page.get("sheet_number"))) and _K_is_arch(page) and is_plan(page) and not _K_whole(page)
 
 
-def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[str, Any]:
+def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
+                        drawings_of: Optional[Callable[[dict], Any]] = None) -> Dict[str, Any]:
     """{"pairs": [(other, arch, offset)], "refused": [(other, why)],
     "series": {"P-2": {"offset", "held_by", "of"}},
     "below_slab": [(other, first-floor arch)]}.
@@ -1369,13 +1906,37 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     ONE architectural plan titled at the first floor (FLOOR_1), or is refused
     when there is not exactly one. It never enters a series' majority."""
     arch_by_level: Dict[str, List[dict]] = defaultdict(list)
+    arch_excluded: List[str] = []
+    #: a plan titled for SEVERAL numbered floors ("5TH, 6TH, 7TH FLOOR PLAN"), by those floors
+    arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
+    #: a plan titled for two or more named levels ("ROOF AND BULKHEAD PLAN"): it covers each of them (plan_sheet_kind.same_floor)
+    arch_compound: List[Tuple[Tuple[str, ...], dict]] = []
+    compound_served: set = set()
+    typical_served: set = set()
+    views: Dict[int, tuple] = {}
+    others, arch = list(others), list(arch)
+    from lib import plan_sheet_kind as _K
+    numbers = _K.Series([p for p in others if is_plan(p)] + [a for a in arch if _K_is_arch(a) and is_plan(a) and not _K_whole(a)])
     for a in arch:
         s = _series(a.get("sheet_number"))
-        if not s or s[1] != "1" or not is_plan(a):
+        if not s or not _K_is_arch(a) or not is_plan(a):
+            continue
+        bad = _K_whole(a)
+        if bad:
+            arch_excluded.append(bad)
             continue
         lvl, _w = title_level(a.get("sheet_title"))
         if lvl:
             arch_by_level[lvl].append(a)
+        elif typical_floors_of(a.get("sheet_title")):
+            arch_typical[tuple(typical_floors_of(a.get("sheet_title")))].append(a)
+        else:
+            levels = _K_named(a)
+            if len(levels) > 1:
+                arch_compound.append((levels, a))
+            else:
+                arch_excluded.append(f"{a.get('sheet_number')} ({_w})")
+    typical: List[Tuple[dict, dict, List[str]]] = []
     refused: List[Tuple[dict, str]] = []
     below: List[Tuple[dict, dict]] = []
     cand: Dict[str, List[Tuple[dict, dict, int]]] = defaultdict(list)
@@ -1397,23 +1958,69 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
                 below.append((p, first[0]))
             continue
         lvl, why = title_level(p.get("sheet_title"))
+        floors = None
         if not lvl:
-            refused.append((p, f"{num}: {why}"))
+            # THE TYPICAL FLOOR (operator ruling 2026-12-17, "count once per floor"): one plan
+            # titled for floors 5, 6 and 7 counts once per floor its title names, labelled
+            # typical - placed on the ONE architectural plan whose own title names the SAME floors
+            floors = typical_floors_of(p.get("sheet_title"))
+            if not floors:
+                refused.append((p, f"{num}: {why}"))
+                continue
+            match = arch_typical.get(tuple(floors)) or [a for fl, plans_ in arch_typical.items() if set(floors) < set(fl) for a in plans_]
+            if len(match) != 1:
+                refused.append((p, f"{num}: its title does not name one floor but {', '.join(floors)}, and {len(match) or 'no'} architectural plans are titled for "
+                                   f"the same floors"
+                                   + (f" ({', '.join(a['sheet_number'] for a in match)})" if match else "")))
+                continue
+            a = match[0]
+            cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))
+            typical.append((p, a, floors))
             continue
+        # the level's own plan first; else the compound plan that names it, under lib.plan_sheet_kind.compound_refusal
         match = arch_by_level.get(lvl) or []
+        if not match:                 # a plan titled for several floors is the plan of each of them
+            match = [a for fl, plans_ in arch_typical.items() if lvl in {f"FLOOR_{f}" for f in fl} for a in plans_]
+            if len(match) == 1:
+                typical_served.add(id(p))
+        if not match:
+            named = [a for levels, a in arch_compound if _K_same(lvl, levels)]
+            whys = [(a, _K_compound(lvl, a, drawings_of)) for a in named]
+            match = [a for a, w in whys if not w]
+            if named and not match:
+                refused.append((p, f"{num}: " + "; ".join(w for _a, w in whys)))
+                continue
+            if len(match) == 1:
+                compound_served.add(id(p))
+                view = _K_view(lvl, match[0], drawings_of)
+                if view:
+                    views[id(p)] = view
+        if not match and _K_off(lvl, arch_by_level):
+            refused.append((p, f"{num}: the level {lvl} is compared with plans named by the other numbering: {_K_off(lvl, arch_by_level)}"))
+            continue
         if len(match) != 1:
-            refused.append((p, f"{num}: {len(match)} architectural plans titled at level "
-                               f"{lvl}" + (f" ({', '.join(a['sheet_number'] for a in match)})"
-                                           if match else "")))
+            word = K_level_words([lvl])
+            if match:
+                refused.append((p, f"{num}: {len(match)} architectural plans are titled for {word} "
+                                   f"({', '.join(a['sheet_number'] for a in match)}), and nothing says which one to use"))
+            else:
+                # the count of plans that ANSWERED is not the count of plans there are: say what there is, and why each was not used
+                there = sorted({w for w in arch_by_level} | {l for lv, _a in arch_compound for l in lv} | {f"FLOOR_{f}" for t in arch_typical for f in t})
+                refused.append((p, f"{num}: no architectural plan that could be used is titled for {word}"
+                                   + (f" (the ones that could are titled for {K_level_words(there)})" if there else "")
+                                   + (f"; {len(arch_excluded)} architectural plan{'s' if len(arch_excluded) != 1 else ''} could not be used: "
+                                      + "; ".join(arch_excluded) if arch_excluded else "")))
             continue
         a = match[0]
         cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))
     pairs: List[Tuple[dict, dict, int]] = []
     series: Dict[str, Dict[str, Any]] = {}
     for key, rows in sorted(cand.items()):
+        off, offs, holds = numbers.check([(p, a) for p, a, _o in rows])
+        rows = [(p, a, o) for (p, a, _o), o in zip(rows, offs)]
         c = Counter(off for _p, _a, off in rows)
-        off, n = c.most_common(1)[0]
-        if 2 * n <= len(rows):
+        n = c[off] if off is not None else max(c.values())
+        if off is None:
             series[key] = {"offset": None, "held_by": n, "of": len(rows),
                            "offsets": dict(c)}
             for p, a, o in rows:
@@ -1421,14 +2028,18 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
                                    f"offset ({dict(c)}); not paired"))
             continue
         series[key] = {"offset": off, "held_by": n, "of": len(rows)}
-        for p, a, o in rows:
-            if o == off:
+        held = {id(a) for _p, a, o in rows if o == off}
+        for (p, a, o), ok in zip(rows, holds):
+            # the second level of a compound plan stands one off by its nature: its sheet's other level holds the offset
+            if ok or (id(p) in compound_served and id(a) in held):
                 pairs.append((p, a, o))
             else:
                 refused.append((p, f"{p['sheet_number']}: titled at the level of "
                                    f"{a['sheet_number']}, but that is offset {o:+d} and "
                                    f"series {key}xx runs {off:+d}; not paired"))
-    return {"pairs": pairs, "refused": refused, "series": series, "below_slab": below}
+    paired = {id(p) for p, _a, _o in pairs}
+    return {"pairs": pairs, "refused": refused, "series": series, "below_slab": below, "views": views,
+            "typical": [(p, a, fl) for p, a, fl in typical if id(p) in paired]}
 
 
 # ── registration used only for the offset ─────────────────────────────────
@@ -1457,7 +2068,7 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             "second_peak_anchors": reg.get("second_peak_anchors"), "margin": reg.get("margin"),
             "offset_from_best_pt": reg.get("offset_from_best_pt"),
             "corners_arch": reg.get("corners_arch"), "corners_other": reg.get("corners_other"),
-            "anchor_fraction": reg.get("anchor_fraction"),
+            "anchor_fraction": reg.get("anchor_fraction"), **{k: reg[k] for k in ("scale", "turned") if reg.get(k)},
             "rms_in": r3(reg.get("rms_in")), "max_in": r3(reg.get("max_in")),
             "usable": usable, "why_not": list(why_not) or None}
 
@@ -1465,7 +2076,8 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
 def to_arch(x: float, y: float, reg: dict) -> Tuple[float, float]:
     """A point on the other sheet in the architectural sheet's frame
     (register returns other = arch + (dx, dy))."""
-    return x - reg["dx"], y - reg["dy"]
+    k = float(reg.get("scale") or 1.0)           # a sheet drawn at another scale: its points times `scale` (lib.plan_lineup)
+    return x * k - reg["dx"], y * k - reg["dy"]
 
 
 # ── which space a stack is in ──────────────────────────────────────────────
@@ -1586,8 +2198,8 @@ def _id_key(i: str):
 def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[dict],
                reg: Optional[dict], usable: bool, why_not: Sequence[str],
                placed: Optional[Callable[[float, float], Tuple[Optional[str], str]]] = None,
-               refused: Optional[str] = None, level: Optional[str] = None
-               ) -> List[Dict[str, Any]]:
+               refused: Optional[str] = None, level: Optional[str] = None,
+               typical: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
     """One row per stack (a leader end at a pipe circle), plus one per tag
     or leader that found none - never a silent miss.
 
@@ -1617,6 +2229,11 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
             "registration": _reg_view(reg, usable, why_not)}
     if level:
         base["level"] = level
+    if typical:
+        # ONE DRAWING, MANY FLOORS: read once, stored once, and it says so; a reader counts it for
+        # each floor named (plan_sheet_roles.typical_label)
+        from lib.plan_sheet_roles import typical_label
+        base.update(typical=True, typical_floors=list(typical), typical_label=typical_label(typical))
     for t in tags:
         tbase = dict(base, tag_id=t.get("id"), tag_letter=t.get("letter"),
                      tag_number=t.get("number"), tag_read=t.get("read_why"),
@@ -1640,6 +2257,9 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                                  leader_tip=(round(ld["tip"][0], 2), round(ld["tip"][1], 2)),
                                  status="no_stack", reason=ld.get("why")))
                 continue
+            if st.get("circles"):
+                rows += _circle_rows(tbase, t, ld, st, reg, usable, why_not, placed, refused, level)
+                continue
             row = dict(tbase, stack_at=(round(st["x"], 2), round(st["y"], 2)),
                        stack_radius_pt=round(st["r"], 2), pipe_layers=st["layers"],
                        pipe_systems=st["systems"], pipe_drawn=st.get("drawn"),
@@ -1654,7 +2274,7 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                 ax, ay = to_arch(st["x"], st["y"], reg)
                 row.update(at_arch=(round(ax, 2), round(ay, 2)),
                            footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
-                                           "r": round(st["r"], 2), "frame": "arch_page_pt"},
+                                           "r": round(st["r"] * float(reg.get("scale") or 1.0), 2), "frame": "arch_page_pt"},
                            placement_refused=None)
                 if placed is not None and not level:
                     where, how = placed(ax, ay)
@@ -1663,10 +2283,85 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
     return rows
 
 
+#: the circle of a layerless row is a drawn SYMBOL when it is as large as the
+#: others although the row carries different systems
+def _circle_rows(tbase: dict, t: dict, ld: dict, st: dict, reg, usable, why_not, placed,
+                 refused, level) -> List[Dict[str, Any]]:
+    """One row per pipe circle of the ROW a layerless leader points at.
+
+    SYSTEMS: the note beside the tag lists the row's systems top to bottom (real
+    text). When the circles and the notes agree in number the GROUP's systems are
+    stored (`group_systems`) and each circle's own `system` stays None: nothing on
+    the drawing says which circle of the row is which, and the order of the notes
+    is the drafter's habit, not a proof. A row of one circle with one note is the
+    one case that names its system. SIZE: `radius_kind` says whether `stack_radius_pt`
+    is a drawn symbol (every circle one size though the systems differ) or a pipe
+    size the sheet prints (`printed_size`)."""
+    circles = st["circles"]
+    notes = t.get("note_lines") or []
+    listed = [n["system"] for n in notes]
+    n_c, n_n = len(circles), len(notes)
+    if not notes:
+        group, count_note = None, "the sheet prints no note beside the tag"
+    elif any(x is None for x in listed):
+        bad = [n["text"] for n in notes if n["system"] is None]
+        group, count_note = None, f"the note names a system this reader does not know: {bad}"
+    elif n_c == n_n:
+        group, count_note = listed, f"{n_c} circles, {n_n} notes: the same number"
+    else:
+        group, count_note = listed, f"{n_c} circles but {n_n} notes: the numbers differ"
+    sizes = sorted({n["size"] for n in notes if n.get("size")})
+    if n_c == 1 and n_n == 1 and listed[0]:
+        system, system_why = listed[0], "one circle, one note"
+    elif group and n_c == n_n:
+        system, system_why = None, ("the note lists the group's systems and the circles match them "
+                                    "in number, but nothing on the drawing says which circle is which")
+    else:
+        system, system_why = None, count_note
+    radii = {round(c["r"], 1) for c in circles}
+    distinct = len(set(listed)) if group else 0
+    if sizes:
+        kind = "printed_size"
+        kind_why = f"the note prints a size: {', '.join(sizes)}"
+    elif len(radii) == 1 and (distinct > 1 or not group):
+        kind = "drawn_symbol"
+        kind_why = (f"every one of the {n_c} circles is the same size (r {circles[0]['r']:.2f} pt)"
+                    + (f" although the row carries {distinct} different systems" if distinct > 1 else "")
+                    + "; the sheet prints no pipe size")
+    else:
+        kind, kind_why = "unproven", "the sheet prints no pipe size and the circles do not prove they are a symbol"
+    out = []
+    for i, c in enumerate(circles):
+        row = dict(tbase, stack_at=(round(c["x"], 2), round(c["y"], 2)),
+                   stack_radius_pt=round(c["r"], 2), pipe_layers=st["layers"], pipe_systems=[],
+                   pipe_drawn="closed", leader_tip=(round(ld["tip"][0], 2), round(ld["tip"][1], 2)),
+                   aim_off_pt=st.get("aim_off_pt"), status="located",
+                   row_index=i, row_size=n_c, row_complete=(n_c == n_n) if notes else None,
+                   group_systems=group, system=system,
+                   system_why=system_why, note_lines=[n["text"] for n in notes] or None,
+                   radius_kind=kind, radius_kind_why=kind_why, printed_size=(sizes[0] if len(sizes) == 1 else None))
+        if refused:
+            row.update(at_arch=None, footprint_arch=None, placement_refused=refused)
+        elif not usable:
+            row.update(at_arch=None, footprint_arch=None,
+                       placement_refused="registration not usable: " + "; ".join(why_not))
+        else:
+            ax, ay = to_arch(c["x"], c["y"], reg)
+            row.update(at_arch=(round(ax, 2), round(ay, 2)),
+                       footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
+                                       "r": round(c["r"] * float(reg.get("scale") or 1.0), 2), "frame": "arch_page_pt"},
+                       placement_refused=None)
+            if placed is not None and not level:
+                where_, how = placed(ax, ay)
+                row.update(space=where_, space_how=how)
+        out.append(row)
+    return out
+
+
 def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Sequence,
                      reg: Optional[dict], usable: bool, why_not: Sequence[str],
                      refused: Optional[str] = None, curves: Sequence = (),
-                     level: Optional[str] = None) -> Dict[str, Any]:
+                     level: Optional[str] = None, runs: Optional[dict] = None) -> Dict[str, Any]:
     """ONE row per plumbing sheet and track: every straight pipe piece the
     sheet draws, with its system, in architectural page points when the pair
     is decided and the registration usable - C1's input for a pipe passing
@@ -1679,15 +2374,20 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
     P-204.00, 34 straight and 36 curved sanitary/vent pieces fall in SW 1,
     the 70 T3 counts."""
 
-    def fmtc(dx, dy):
-        return [[[[round(x - dx, 2), round(y - dy, 2)] for x, y in pl], layer_system(layer)]
+    def fmtc(dx, dy, k=1.0):
+        return [[[[round(x * k - dx, 2), round(y * k - dy, 2)] for x, y in pl], layer_system(layer)]
                 for pl, layer in curves]
-    def fmt(dx, dy):
-        return [[round(a[0] - dx, 2), round(a[1] - dy, 2), round(b[0] - dx, 2),
-                 round(b[1] - dy, 2), layer_system(layer)] for a, b, layer in segs]
+    def fmt(dx, dy, k=1.0):
+        return [[round(a[0] * k - dx, 2), round(a[1] * k - dy, 2), round(b[0] * k - dx, 2),
+                 round(b[1] * k - dy, 2), layer_system(layer)] for a, b, layer in segs]
+    k_ = float((reg or {}).get("scale") or 1.0)
     placed = refused is None and usable and reg is not None
     lvl = {"level": level} if level else {}
-    return {**lvl, "record_type": "pipe_segments", "row_version": ROW_VERSION, "track": track,
+    extra = {} if runs is None else {"runs": runs.get("runs"), "runs_why": runs.get("why"),
+                                     "run_labels": runs.get("labels"),
+                                     "run_labels_unattached": runs.get("labels_unattached"),
+                                     "runs_read_from": "ink (the sheet has no layer names)"}
+    return {**lvl, **extra, "record_type": "pipe_segments", "row_version": ROW_VERSION, "track": track,
             "plumbing_sheet": p_page.get("sheet_number"), "plumbing_page_id": p_page.get("page_id"),
             "arch_sheet": (a_page or {}).get("sheet_number"),
             "arch_page_id": (a_page or {}).get("page_id"),
@@ -1696,9 +2396,9 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
                 "sheet_title", "file_hash")},
             "frame": "arch_page_pt",
             "systems": dict(Counter(layer_system(l) or "unknown" for _a, _b, l in segs)),
-            "segments": fmt(reg["dx"], reg["dy"]) if placed else None,
+            "segments": fmt(reg["dx"], reg["dy"], k_) if placed else None,
             "segments_p": fmt(0.0, 0.0),
-            "curves": fmtc(reg["dx"], reg["dy"]) if placed else None,
+            "curves": fmtc(reg["dx"], reg["dy"], k_) if placed else None,
             "curves_p": fmtc(0.0, 0.0),
             "registration": _reg_view(reg, usable, why_not),
             "placement_refused": None if placed else (
@@ -1741,11 +2441,8 @@ __all__ = [
 # ── the pass ───────────────────────────────────────────────────────────────
 
 def _is_p(page: dict) -> bool:
-    return str(page.get("sheet_number") or "").strip().upper().startswith("P-")
-
-
-def _is_a(page: dict) -> bool:
-    return str(page.get("sheet_number") or "").upper().startswith("A")
+    from lib import plan_sheet_kind as K
+    return K.is_discipline(page, "P")
 
 
 def sheet_row(track: str, p_page: dict, status: str, reason: str) -> Dict[str, Any]:
@@ -1868,6 +2565,14 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         got.pop("sheet", None)
         located[key] = got
     every = [t for g in located.values() for t in g["tags"]]
+    # A tag printed as REAL TEXT is read from the text, before any stroke reading
+    # (OCR of strokes is a vote; the characters of the file are the file's own)
+    for t in every:
+        ti = t.get("text_id")
+        if ti:
+            t["letter"], t["number"], t["id"] = ti["letter"], ti["number"], ti["id"]
+            t["read_why"] = "printed as text in the file (not read from strokes)"
+    by_strokes = [t for t in every if not t.get("text_id")]
     workers = 1
     if reader is None:
         reader, workers = ocr_boxes, OCR_WORKERS
@@ -1875,21 +2580,37 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     if every:
         composed = None
         if workers > 1:                    # every distinct image, read OCR_WORKERS at a time
-            composed = {id(t): tag_renderings(t) for t in every}
+            composed = {id(t): tag_renderings(t) for t in by_strokes}
             reader.prefill([png for c in composed.values() for _r, (png, _g) in c]
                            + [note_image(pl)[0] for t in every
                               for pl in (t.get("note_polys") or {}).values() if pl], workers, tick)
-        read_tags(every, reader, composed)
+        layered = [t for t in by_strokes if not t.get("layerless")]
+        layerless = [t for t in by_strokes if t.get("layerless")]
+        if layered:
+            read_tags(layered, reader, composed)
+        if layerless:
+            read_tags(layerless, reader, composed, strict=True)
     for t in every:
         polys = t.pop("note_polys", None) or {}
         note = {side: read_note(pl, reader) for side, pl in polys.items() if pl}
         t["note"] = note or None
     plans = [p for p in p_pages if is_plan(p) and str(p.get("page_id")) in located]
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
+    from lib import plan_stacks_symbols as symbols
+    cands = {str(p["page_id"]): located[str(p["page_id"])]["symbol_candidates"] for p in plans
+             if located[str(p["page_id"])].get("symbol_candidates")}
+    try:
+        for key, named in symbols.name_symbols(cands).items():
+            located[key]["symbols_named"] = named
+    except Exception as e:                          # said on each sheet's row, never sinks the stacks
+        logger.exception("pipe symbols of the set could not be named")
+        for key in cands:
+            located[key]["symbols_failed"] = f"{type(e).__name__}: {e}"
     pairing: Dict[str, Any] = {}
     for track, pages in tracks:
-        arch = [p for p in pages if _is_a(p)]
-        pr = pair_by_title_level(plans, arch)
+        arch = [p for p in pages if _K_is_arch(p)]
+        from lib import plan_sheet_kind as _SK
+        pr = pair_by_title_level(plans, arch, drawings_of=_SK.drawings_reader(open_page))
         pairing[track] = {"series": pr["series"],
                           "pairs": [(p["sheet_number"], a["sheet_number"], o) for p, a, o in pr["pairs"]],
                           "below_slab": [(p["sheet_number"], a["sheet_number"])
@@ -1903,7 +2624,10 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                      else [sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag")])
             rows.append(pipe_segment_row(track, p, None, got_p.get("pipe_segments") or [], None,
                                          False, [], refused=why,
-                                         curves=got_p.get("pipe_curves") or [], level=lv))
+                                         curves=got_p.get("pipe_curves") or [], level=lv,
+                                         runs=got_p.get("pipe_runs")))
+            rows += pipe_symbols_row(track, p, None, got_p, None, False, [], refused=why, level=lv)
+        typ = {id(p): fl for p, _a, fl in pr.get("typical", [])}
         for p, a, off in list(pr["pairs"]) + [(p, a, None) for p, a in pr["below_slab"]]:
             got_p = located[str(p["page_id"])]
             tags, segs = got_p["tags"], got_p.get("pipe_segments") or []
@@ -1913,12 +2637,19 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 rows.append(sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag"))
             try:
                 arch_pg = open_page(a)
+                if id(p) in pr["views"]:           # several drawings on the sheet: the one captioned for this level
+                    from lib.plan_sheet_roles import MaskedPage
+                    arch_pg = MaskedPage(arch_pg, *pr["views"][id(p)])
                 # register_offset reads the two sheets' corners and nothing
                 # else: the text of a page is its own 30 s parse, so it is
                 # read only for the sheet that is placed on (below)
                 A = load_sheet(_DrawingOnly(arch_pg))
                 O = load_sheet(_DrawingOnly(open_page(p)))
                 reg, ok, why = register_pair(A, O)
+                if not ok:
+                    from lib.plan_lineup import at_one_scale
+                    reg = at_one_scale(reg, arch_pg, open_page(p), lambda q: register_pair(A, load_sheet(_DrawingOnly(q)))[0])
+                    ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
                 # WHY A LEGEND FIX SURFACES REGISTRATIONS (Baily, PR #1101): `reg` above
                 # reads only the two sheets' CORNERS - it never touched the wall legend and
                 # was always computable. `_membership` below does (build_space ->
@@ -1934,15 +2665,28 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 # a below-slab plan is in no apartment: no membership map
                 if ok and place and tags and not lv:
                     A["words"] = list(arch_pg.words)
-                    placed = _membership(arch_pg, A, door_inches)
-                rows += stack_rows(track, p, a, tags, reg, ok, why, placed, level=lv)
+                    try:
+                        placed = _membership(arch_pg, A, door_inches)
+                    except Exception as e_m:
+                        # NAMING THE SPACE IS NOT PLACING THE STACK: a plan whose legend gives
+                        # no wall type (Baily's roof plan) cannot build its room map, but the
+                        # registration is usable and the circles are where they are. Place them,
+                        # say why no space is named.
+                        why_m = f"no space named: {type(e_m).__name__}: {e_m}"
+                        placed = lambda x, y, _w=why_m: (None, _w)
+                rows += stack_rows(track, p, a, tags, reg, ok, why, placed, level=lv,
+                                   typical=typ.get(id(p)))
                 rows.append(pipe_segment_row(track, p, a, segs, reg, ok, why, curves=curves,
-                                             level=lv))
+                                             level=lv, runs=got_p.get("pipe_runs")))
+                symbols_at = (reg, ok, why, None)
             except Exception as e:
                 why_f = f"placement failed: {type(e).__name__}: {e}"
-                rows += stack_rows(track, p, a, tags, None, False, [], refused=why_f, level=lv)
+                rows += stack_rows(track, p, a, tags, None, False, [], refused=why_f, level=lv,
+                                   typical=typ.get(id(p)))
                 rows.append(pipe_segment_row(track, p, a, segs, None, False, [], refused=why_f,
-                                             curves=curves, level=lv))
+                                             curves=curves, level=lv, runs=got_p.get("pipe_runs")))
+                symbols_at = (None, False, [], why_f)
+            rows += pipe_symbols_row(track, p, a, got_p, *symbols_at, level=lv, typical=typ.get(id(p)))
     cc = crosscheck({p["sheet_number"]: [t.get("id") for t in located[str(p["page_id"])]["tags"]]
                      for p in plans},
                     {p["sheet_number"]: [t.get("id") for t in located[str(p["page_id"])]["tags"]]

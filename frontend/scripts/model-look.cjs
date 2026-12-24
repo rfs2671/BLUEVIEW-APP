@@ -43,6 +43,10 @@ const STEPS = arg('do', 'open,wait:1500,shot:first,metrics').split(',').map((s) 
 const TRACK_EXTRA = arg('track-json', null);
 
 const { chromium } = require(process.env.PW_CORE || 'playwright-core');
+if (!fs.existsSync(path.join(DIST, 'index.html'))) {
+  console.error(`no web build in ${DIST}`);
+  process.exit(2);
+}
 fs.mkdirSync(OUT, { recursive: true });
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff': 'font/woff', '.woff2': 'font/woff2', '.map': 'application/json' };
@@ -53,7 +57,10 @@ const server = http.createServer((req, res) => {
     const h = path.join(DIST, `${p}.html`);
     fp = fs.existsSync(h) ? h : path.join(DIST, 'index.html');
   }
-  try { res.writeHead(200, { 'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream' }); res.end(fs.readFileSync(fp)); } catch { res.writeHead(404); res.end('nf'); }
+  let body;
+  try { body = fs.readFileSync(fp); } catch { res.writeHead(404); res.end('nf'); return; }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream' });
+  res.end(body);
 });
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');

@@ -1,0 +1,1902 @@
+"""WHERE THE STRUCTURAL PLAN AND THE ARCHITECT'S PLAN DRAW THE CONCRETE DIFFERENTLY.
+
+A structural column or shear wall that this app placed on an architectural (A) sheet is compared with the
+concrete BODY the architect draws at the same place. Every difference is reported as a question for people:
+"the two plans differ - ask the engineer and the architect". This module never says which plan is right.
+
+  THE ARCHITECT'S CONCRETE PAINT IS LEARNED FROM THE SHEET'S OWN LEGEND, not taken from a constant. The wall
+  legend is a stack of swatch cells with a description beside each. A paint is "concrete" when it is in the
+  swatch of EVERY legend row whose description says CONCRETE and in NO row that does not (a stud wall's
+  yellow is in rows that are not concrete; the grey is in all of the concrete rows and in no other). A sheet
+  with no such legend is not compared, and says so.
+
+  A BODY is one filled outline in that paint, kept as the outline the architect drew (its fill path, never the
+  rendered picture): a white label box drawn over it (a parking stall number) hides nothing here.
+
+  THE DIFFERENCES (a member can have several):
+    same            sizes and place agree within the limits below
+    different size  both sizes, from the drawn outlines, rounded to the inch (larger / smaller on the structural plan)
+    turned          the long sides run the other way (not said of a near-square member)
+    shifted         the structural outline is not inside the architect's body, by this many inches
+    not drawn       the architect draws no concrete body at that place
+    architect only  a concrete body the architect draws with no structural member
+
+  THE LIMITS. A difference smaller than the measurement can resolve is "same":
+    size   = the structural outline's pen width + the architect's edge width (both outlines are thick lines)
+    shift  = the registration's worst anchor residual on that floor (true inches at the sheet's scale) + half
+             the size limit
+  Both are printed with the result, with their inputs.
+
+  WHAT A DIFFERENCE HITS. The part of the structural outline that lies OUTSIDE the architect's body is where
+  the structural plan puts concrete the architect's plan does not. When that part overlaps a door (its clear
+  opening, its frame, its swing), a window, a parking stall line or an apartment box, the item says how much.
+  Doors and windows are read by lib.plan_doors, read-only, from the A sheet's own drawn wall paints (the
+  legend's, again).
+
+Items are shaped to be added to a list a person reads: kind, floors, sheets, a plain sentence, and polygons
+in both frames for a picture. Pure of the database; nothing here writes.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from lib import plan_structural_concrete as SC
+
+KIND = "structure_vs_architect"
+NOTE = "the two plans differ: ask the engineer and the architect"
+#: the shared registration rule assumes 1/4" = 1'-0" (1.5 pt per inch); its residuals are in that unit
+REG_PT_PER_IN = 1.5
+#: the architect's body edge is a hairline fill edge: its width (pt) when the page gives none
+ARCH_EDGE_PT = 0.24
+#: a body must be at least this thick (inches) to count as something the structure could be compared with
+BODY_MIN_IN = 8.0
+#: how far (inches) from a structural member's centre the architect's body is still looked for
+SEARCH_IN = 36.0
+#: raster step (points) for areas and overlaps
+STEP = 0.5
+#: legend swatch cells
+SWATCH_W = (30.0, 130.0)
+SWATCH_H = (8.0, 70.0)
+#: the legend's rows are this close (points) down the sheet; a table elsewhere is another stack
+LEGEND_GAP_PT = 160.0
+#: a door's frame zone: past each jamb and each side of the wall (inches)
+JAMB_IN, FRAME_SIDE_IN = 3.0, 2.0
+#: a parking stall line is a bar this thin (inches) and this long (feet), at least this many alike
+STALL_THICK_IN, STALL_LEN_FT, STALL_MIN = 6.0, 6.0, 6
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# the legend: which paint is concrete
+# ══════════════════════════════════════════════════════════════════════════
+
+def _subpaths(d: dict) -> List[List[Tuple[float, float]]]:
+    subs: List[List[Tuple[float, float]]] = []
+    cur: List[Tuple[float, float]] = []
+    for it in d["items"]:
+        if it[0] == "l":
+            a, b = tuple(it[1]), tuple(it[2])
+            if cur and math.dist(cur[-1], a) > 0.5:
+                subs.append(cur)
+                cur = []
+            if not cur:
+                cur = [a]
+            cur.append(b)
+        else:
+            if cur:
+                subs.append(cur)
+                cur = []
+    if cur:
+        subs.append(cur)
+    return [s for s in subs if len(s) >= 4]
+
+
+def _fill(d: dict) -> Optional[Tuple[int, int, int]]:
+    c = d.get("colour")
+    return tuple(int(v) for v in c) if d.get("filled") and c else None
+
+
+def learn_paint(page) -> Dict[str, Any]:
+    """{"concrete": [fill, ...], "rows": n, "evidence": str} from the legend, or {"concrete": [], "why": ...}."""
+    cells = []
+    for d in page.drawings:
+        f = _fill(d)
+        r = d["rect"]
+        if f and f != (255, 255, 255) and SWATCH_W[0] < r[2] - r[0] < SWATCH_W[1] and SWATCH_H[0] < r[3] - r[1] < SWATCH_H[1]:
+            cells.append((r, f))
+    if len(cells) < 4:
+        return {"concrete": [], "why": "no wall legend (a stack of paint swatches) is drawn on the sheet"}
+    # the swatch column: the most cells sharing a left edge (within 8 pt)
+    cols = defaultdict(list)
+    for r, f in cells:
+        cols[round(r[0] / 8.0)].append((r, f))
+    col = max(cols.values(), key=len)
+    for k, v in cols.items():                                  # a swatch drawn a little inside its cell
+        if v is not col and abs(k - round(col[0][0][0] / 8.0)) <= 1:
+            col = col + v
+    if len({f for _r, f in col}) < 2 or len(col) < 4:
+        return {"concrete": [], "why": "the wall legend has too few swatches to tell a paint apart"}
+    # rows: swatches whose vertical centres agree within 6 pt
+    col.sort(key=lambda rf: (rf[0][1] + rf[0][3]) / 2)
+    rows: List[dict] = []
+    for r, f in col:
+        yc = (r[1] + r[3]) / 2
+        if rows and abs(rows[-1]["yc"] - yc) <= 6.0:
+            rows[-1]["fills"].add(f)
+            rows[-1]["x1"] = max(rows[-1]["x1"], r[2])
+        else:
+            rows.append({"yc": yc, "fills": {f}, "x1": r[2], "words": []})
+    try:
+        boxes = page.directed_word_boxes
+    except Exception:
+        boxes = []
+    for t, x0, y0, x1, y1, _dr in boxes:
+        yc = (y0 + y1) / 2
+        best = min(rows, key=lambda row: abs(row["yc"] - yc))
+        if abs(best["yc"] - yc) <= 26.0 and best["x1"] + 2 <= x0 <= best["x1"] + 260:
+            best["words"].append(str(t).upper())
+    rows = [row for row in rows if row["words"]]              # a swatch with no description beside it is not a legend row
+    # the legend is the vertically contiguous stack (no gap over LEGEND_GAP_PT) that holds the CONCRETE rows
+    stacks: List[List[dict]] = []
+    for row in rows:
+        if stacks and row["yc"] - stacks[-1][-1]["yc"] <= LEGEND_GAP_PT:
+            stacks[-1].append(row)
+        else:
+            stacks.append([row])
+    if stacks:
+        rows = max(stacks, key=lambda st: sum(any(w.startswith("CONCRETE") for w in r["words"]) for r in st))
+    conc = [row for row in rows if any(w.startswith("CONCRETE") for w in row["words"])]
+    rest = [row for row in rows if row not in conc]
+    if not conc:
+        return {"concrete": [], "why": "no legend row describes a concrete wall"}
+    fills = set.intersection(*[row["fills"] for row in conc])
+    for row in rest:
+        fills -= row["fills"]
+    if not fills:
+        return {"concrete": [], "why": "no paint is in every concrete legend row and in no other row"}
+    allfills = sorted(set().union(*[row["fills"] for row in rows]))
+    return {"concrete": sorted(fills), "wall_paints": allfills, "legend_cells": [list(r) for r, _f in col], "rows": len(conc), "legend_rows": len(rows),
+            "evidence": f"paint {sorted(fills)} is in all {len(conc)} legend rows that say CONCRETE and in none of the "
+                        f"other {len(rest)}"}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# outlines
+# ══════════════════════════════════════════════════════════════════════════
+
+def min_rect(poly: Sequence[Sequence[float]]) -> Dict[str, Any]:
+    """The smallest rectangle round an outline: sides (short, long) in points, the long side's angle (0-180),
+    its centre, its corners, and the outline's area share of it (1.0 = an exact rectangle)."""
+    P = np.array(poly, dtype=float)
+    best = None
+    for th in np.arange(0.0, 90.0, 0.25):
+        c, s = math.cos(math.radians(th)), math.sin(math.radians(th))
+        x = P[:, 0] * c + P[:, 1] * s
+        y = -P[:, 0] * s + P[:, 1] * c
+        a = (x.max() - x.min()) * (y.max() - y.min())
+        if best is None or a < best[0] - 1e-9:
+            best = (a, th, x.min(), y.min(), x.max(), y.max())
+    a, th, x0, y0, x1, y1 = best
+    w, h = x1 - x0, y1 - y0
+    corners = SC._rot([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], th, inv=True)
+    long_ang = th if w >= h else th + 90.0
+    cx, cy = SC._rot([((x0 + x1) / 2, (y0 + y1) / 2)], th, inv=True)[0]
+    return {"short": min(w, h), "long": max(w, h), "angle": long_ang % 180.0, "centre": (cx, cy),
+            "corners": [(float(a_), float(b_)) for a_, b_ in corners],
+            "fill_share": float(SC.area([tuple(p) for p in P])) / max(w * h, 1e-9)}
+
+
+def _angle_gap(a: float, b: float) -> float:
+    d = abs(a - b) % 180.0
+    return min(d, 180.0 - d)
+
+
+def _mask(poly, X: np.ndarray, Y: np.ndarray) -> np.ndarray:
+    pts = np.stack([X.ravel(), Y.ravel()], 1)
+    return SC.inside([tuple(p) for p in poly], pts).reshape(X.shape)
+
+
+def _grid(polys: Sequence[Sequence[Sequence[float]]], pad: float = 0.0):
+    allp = np.vstack([np.array(p, dtype=float) for p in polys])
+    lo, hi = allp.min(0) - pad, allp.max(0) + pad
+    xs = np.arange(lo[0], hi[0] + STEP, STEP)
+    ys = np.arange(lo[1], hi[1] + STEP, STEP)
+    return np.meshgrid(xs, ys)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# the architect's sheet
+# ══════════════════════════════════════════════════════════════════════════
+
+def shared_paint(archs: Sequence[dict]) -> Optional[Dict[str, Any]]:
+    """The concrete paint of a set, from the sheets whose OWN legend proves it: the fills every one of them calls concrete. None when
+    no sheet proves one, or when two sheets disagree (one plan's concrete is another's stud wall: no paint can be lent)."""
+    own = [a["paint"] for a in archs if a.get("paint", {}).get("concrete") and not a["paint"].get("lent")]
+    if not own:
+        return None
+    fills = set.intersection(*[set(map(tuple, p["concrete"])) for p in own])
+    other = set().union(*[set(map(tuple, p.get("wall_paints", []))) - set(map(tuple, p["concrete"])) for p in own])
+    fills -= other
+    if not fills:
+        return None
+    return {"concrete": sorted(fills), "wall_paints": sorted(other | fills), "legend_cells": [], "lent": True, "sheets": len(own),
+            "evidence": f"paint {sorted(fills)} is concrete in the legend of {len(own)} other plan{'s' if len(own) != 1 else ''} of this set"}
+
+
+def paint_covers(arch: dict, members: Sequence[dict]) -> Tuple[int, int]:
+    """(members the sheet's concrete bodies cover for the greater part, members there are): whether a paint lent by another sheet is
+    really what THIS sheet paints the structural walls and columns with."""
+    n = 0
+    for m in members:
+        X, Y = _grid([m["polygon_a"]])
+        inM = _mask(m["polygon_a"], X, Y)
+        got = np.zeros(X.shape, dtype=bool)
+        for b in arch["bodies"]:
+            if _bbox_hit(m["polygon_a"], b["polygon"]):
+                got |= _mask(b["polygon"], X, Y)
+        n += float((inM & got).sum()) > 0.5 * max(float(inM.sum()), 1.0)
+    return n, len(members)
+
+
+def read_doors_only(page, ppi: float) -> Dict[str, Any]:
+    """The swung doors of a sheet whose concrete paint nothing proves: its door leaves, each standing on a filled wall piece of any paint
+    and closing on another. No concrete body, window or plain gap is told from this, so nothing else is compared there."""
+    from lib import plan_doors as PD
+    rects = []
+    for d in page.drawings:
+        f = _fill(d)
+        if f and f != (255, 255, 255):
+            for s in _subpaths(d):
+                a = np.array(s)
+                x0, y0, x1, y1 = float(a[:, 0].min()), float(a[:, 1].min()), float(a[:, 0].max()), float(a[:, 1].max())
+                if WALL_THICK_IN[0] * ppi <= min(x1 - x0, y1 - y0) <= WALL_THICK_IN[1] * ppi and SC.area(s) >= 0.9 * (x1 - x0) * (y1 - y0):
+                    rects.append((x0, y0, x1, y1))
+    try:
+        boxes = page.directed_word_boxes
+    except Exception:
+        boxes = []
+    got = PD.find_doors(page.drawings, rects, ppi, PD.opening_size_labels(boxes))
+    return {"ppi": ppi, "paint": {"concrete": []}, "bodies": [], "doors": [dict(d, _tag=_door_tag(d, boxes, PD)) for d in got.get("doors", []) if d.get("arc")],
+            "windows": [], "stalls": [], "apartments": [], "refused": None, "doors_only": True, "lines": _text_lines(boxes), "rooms": room_labels(boxes)}
+
+
+def doors_in_walls(core: Sequence[dict], arch: dict, ppi: float) -> Dict[str, Any]:
+    """A core against the architect's doors alone: a difference only where a door's whole opening lies in ONE structural wall, along it."""
+    polys = [[tuple(p) for p in w["polygon_a"]] for w in core]
+    X, Y = _grid(polys, pad=2.0)
+    ex = np.zeros(X.shape, dtype=bool)
+    for d in arch["doors"]:
+        op, _fr, _sw = _door_geometry(d, ppi)
+        c = np.mean(np.array(op), axis=0)
+        way = math.degrees(math.atan2(op[1][1] - op[0][1], op[1][0] - op[0][0])) % 180.0
+        for p in polys:
+            mr = min_rect(p)
+            if not _in_poly(mr["corners"], tuple(c)) or _angle_gap(way, mr["angle"]) > 10.0:
+                continue
+            inD = _mask(op, X, Y)
+            inP = _mask(p, X, Y)
+            along = np.array([math.cos(math.radians(way)), math.sin(math.radians(way))])
+            t = (X[inD & inP] - c[0]) * along[0] + (Y[inD & inP] - c[1]) * along[1]
+            if len(t) and (t.max() - t.min() + STEP) >= 0.95 * abs(float(d["a1"]) - float(d["a0"])):
+                ex |= inD & inP
+    out: Dict[str, Any] = {"thickness_in": round(max(min_rect(p)["short"] for p in polys) / ppi, 1), "struct_in": [_in(min_rect(polys[0])["short"], ppi)],
+                           "stretches": [], "near_polygons": [], "hits": [], "covered": None, "differences": ["absent_in_architect"] if ex.any() else ["same"]}
+    if ex.any():
+        out["_excess_mask"] = (X, Y, ex)
+    return out
+
+
+def read_arch(page, ppi: Optional[float] = None, *, doors: bool = True, paint: Optional[dict] = None) -> Dict[str, Any]:
+    """What the A sheet draws that a structural outline can run into: its concrete bodies (learned paint),
+    doors and windows (plan_doors, from the wall paints), parking stall lines, apartment boxes. `paint` is one proven on another
+    plan of the set (shared_paint), for a sheet with no legend of its own."""
+    ppi = ppi or SC.sheet_pt_per_in(page)
+    paint = paint or learn_paint(page)
+    out: Dict[str, Any] = {"ppi": ppi, "paint": paint, "bodies": [], "doors": [], "windows": [], "stalls": [],
+                           "apartments": [], "refused": None}
+    if ppi is None:
+        out["refused"] = "the sheet prints no single scale: sizes unknown"
+        return out
+    if not paint["concrete"]:
+        out["refused"] = paint.get("why")
+        return out
+    want = set(paint["concrete"])
+    seen = set()
+    for d in page.drawings:
+        if _fill(d) in want:
+            for s in _subpaths(d):
+                poly = SC.simplify(s[:-1] if math.dist(s[0], s[-1]) < 0.5 else s)
+                if len(poly) < 3:
+                    continue
+                mr = min_rect(poly)
+                key = (round(mr["centre"][0]), round(mr["centre"][1]), round(mr["short"]), round(mr["long"]))
+                if key in seen:
+                    continue
+                seen.add(key)
+                out["bodies"].append({"polygon": [[round(x, 2), round(y, 2)] for x, y in poly], "rect": mr,
+                                      "short_in": mr["short"] / ppi, "long_in": mr["long"] / ppi})
+    try:
+        boxes = page.directed_word_boxes
+    except Exception:
+        boxes = []
+    out["bodies"] = _drop_chart_cells(out["bodies"], paint.get("legend_cells", []), boxes)
+    # stall lines: thin long bars of one paint (not a wall paint), several alike
+    walls = set(paint.get("wall_paints", []))
+    bars = defaultdict(list)
+    for d in page.drawings:
+        f = _fill(d)
+        if f and f not in walls and f != (255, 255, 255) and max(f) - min(f) >= 80:
+            r = d["rect"]
+            w, h = r[2] - r[0], r[3] - r[1]
+            if min(w, h) / ppi <= STALL_THICK_IN and max(w, h) / ppi >= STALL_LEN_FT * 12:
+                bars[f].append([[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]])
+    for f, v in bars.items():
+        if len(v) >= STALL_MIN:
+            out["stalls"] += [{"polygon": p, "paint": list(f)} for p in v]
+    out["stall_numbers"] = []
+    out["stall_cells"] = _stall_cells(page, out["stalls"], boxes, ppi, out["stall_numbers"])
+    out["lines"] = _text_lines(boxes)
+    out["rooms"] = room_labels(boxes)
+    if doors:
+        from lib import plan_doors as PD
+        rects = []
+        for d in page.drawings:
+            if _fill(d) in walls:
+                for s in _subpaths(d):
+                    a = np.array(s)
+                    rects.append((float(a[:, 0].min()), float(a[:, 1].min()), float(a[:, 0].max()), float(a[:, 1].max())))
+        got = PD.find_doors(page.drawings, rects, ppi, PD.opening_size_labels(boxes))
+        out["doors"] = [dict(d, _tag=_door_tag(d, boxes, PD)) for d in got.get("doors", [])] \
+            + [dict(d, kind="opening") for d in got.get("openings", [])]
+        out["windows"] = got.get("windows", [])
+        tags = [b for b in boxes if re.fullmatch(r"[A-Z]{1,3}\d{1,2}[A-Z]?", str(b[0])) and len(b) >= 6]
+        out["door_labels"] = []
+        for cx, cy, w_, h_ in PD.opening_size_labels(boxes):
+            t = [b for b in tags if math.hypot((b[1] + b[3]) / 2 - cx, (b[2] + b[4]) / 2 - cy) <= 30.0]
+            t.sort(key=lambda b: math.hypot((b[1] + b[3]) / 2 - cx, (b[2] + b[4]) / 2 - cy))
+            out["door_labels"].append({"cx": cx, "cy": cy, "w_in": w_, "h_in": h_, "tag": str(t[0][0]) if t else None})
+        out["apartments"] = PD.apartment_boxes(boxes)
+    return out
+
+
+def room_labels(boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
+    """Room labels the plan prints as a name over an area figure ("CORRIDOR" over "122SF"): the SF word, and the
+    words in the line just above it. [{"name", "sf", "cx", "cy"}]. A name with no area figure under it is not a
+    room label, so notes are never taken for names."""
+    ws = [b for b in boxes if len(b) >= 6 and b[5] == "ltr"]
+    out = []
+    for sf in ws:
+        m = re.fullmatch(r"(\d{1,5})\s?SF", str(sf[0]))
+        if not m:
+            continue
+        cx = (sf[1] + sf[3]) / 2
+        above = [w for w in ws if re.fullmatch(r"[A-Z][A-Z/&'.-]{2,}", str(w[0])) and 0 < sf[2] - w[4] + 6 < 24 and sf[2] - w[2] > 4
+                 and abs((w[1] + w[3]) / 2 - cx) < 90]
+        if not above:
+            continue
+        top = max(w[4] for w in above)
+        line = sorted([w for w in above if top - w[4] < 3], key=lambda w: w[1])
+        out.append({"name": " ".join(str(w[0]) for w in line), "sf": int(m.group(1)), "cx": cx, "cy": (sf[2] + sf[4]) / 2})
+    return out
+
+
+def _text_lines(boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
+    """Short printed text lines (one to three words, letters only) with their centres: what a place can be
+    called by. Long notes are not names."""
+    ws = sorted([b for b in boxes if len(b) >= 6 and b[5] == "ltr" and re.fullmatch(r"[A-Za-z][A-Za-z/&'.-]{2,}", str(b[0]))],
+                key=lambda b: (round(b[2] / 3), b[1]))
+    lines, cur = [], []
+    for b in ws:
+        if cur and abs(cur[-1][2] - b[2]) < 3 and b[1] - cur[-1][3] < 8:
+            cur.append(b)
+        else:
+            if cur:
+                lines.append(cur)
+            cur = [b]
+    if cur:
+        lines.append(cur)
+    out = []
+    geo = [(min(w[1] for w in ln), sum(w[2] for w in ln) / len(ln)) for ln in lines]
+    for k, ln in enumerate(lines):
+        if len(ln) > 3:
+            continue
+        x0, y0 = geo[k]
+        if any(j != k and abs(geo[j][0] - x0) < 6 and 6.0 <= abs(geo[j][1] - y0) <= 16.0 for j in range(len(lines))):
+            continue                              # a line of a stack of notes, not a name
+        out.append({"text": " ".join(str(w[0]) for w in ln), "cx": sum((w[1] + w[3]) / 2 for w in ln) / len(ln),
+                    "cy": sum((w[2] + w[4]) / 2 for w in ln) / len(ln)})
+    return out
+
+
+def _stall_cells(page, bars: Sequence[dict], boxes: Sequence[tuple], ppi: float, sink: Optional[list] = None) -> List[Dict[str, Any]]:
+    """A parking stall is the space between two neighbouring stall lines of one run. Lines of one run share
+    their rows (they overlap in length, whatever their lengths), a bar drawn twice or in two pieces counts once,
+    and the number is the digit word printed inside the cell (a small coloured box round it, or print taller than
+    a dimension figure). The width is centre to centre of the two lines."""
+    vert = []
+    for b in bars:
+        a = np.array(b["polygon"], dtype=float)
+        x0, y0, x1, y1 = a[:, 0].min(), a[:, 1].min(), a[:, 0].max(), a[:, 1].max()
+        if y1 - y0 > 3 * (x1 - x0):
+            vert.append([x0, y0, x1, y1])
+    boxes_small = []
+    for d in page.drawings:
+        r = d["rect"]
+        c = d.get("colour")
+        if (not d.get("filled")) and c and max(c) - min(c) >= 60 and 4 <= r[2] - r[0] <= 16 and 10 <= r[3] - r[1] <= 30:
+            boxes_small.append(r)
+
+    def in_box(w):
+        cx, cy = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+        return any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in boxes_small)
+    nums = [(str(w[0]), (w[1] + w[3]) / 2, (w[2] + w[4]) / 2) for w in boxes
+            if re.fullmatch(r"\d{1,2}", str(w[0])) and len(w) >= 6 and w[5] == "ltr" and (in_box(w) or 12.0 <= w[4] - w[2] <= 20.0)]
+    if sink is not None:
+        sink.extend(nums)
+    runs: List[List[list]] = []
+    for v in sorted(vert, key=lambda v: v[1]):
+        for run in runs:
+            lo, hi = min(b[1] for b in run), max(b[3] for b in run)
+            ov = min(hi, v[3]) - max(lo, v[1])
+            if ov >= 0.5 * min(hi - lo, v[3] - v[1]):
+                run.append(v)
+                break
+        else:
+            runs.append([v])
+    cells = []
+    for run in runs:
+        run.sort(key=lambda v: (v[0] + v[2]) / 2)
+        merged: List[list] = []
+        for v in run:
+            if merged and (v[0] + v[2]) / 2 - (merged[-1][0] + merged[-1][2]) / 2 < 8.0:
+                m = merged[-1]
+                m[0], m[1], m[2], m[3] = min(m[0], v[0]), min(m[1], v[1]), max(m[2], v[2]), max(m[3], v[3])
+            else:
+                merged.append(list(v))
+        for a, b in zip(merged, merged[1:]):
+            ca, cb = (a[0] + a[2]) / 2, (b[0] + b[2]) / 2
+            if 6 * 12 * ppi <= cb - ca <= 12 * 12 * ppi:
+                y0, y1 = min(a[1], b[1]), max(a[3], b[3])
+                rect = [[a[2], y0], [b[0], y0], [b[0], y1], [a[2], y1]]
+                num = [n for n in nums if a[2] <= n[1] <= b[0] and y0 <= n[2] <= y1]
+                cells.append({"polygon": rect, "number": num[0][0] if len(num) == 1 else None, "width_in": (cb - ca) / ppi,
+                              "line_x": [ca, cb], "y": [y0, y1]})
+    return cells
+
+
+COLUMN_MAX_LONG_IN = 48.0
+ROUND_IN_PARKING = "A round column is counted here with its diameter as both sides."
+
+
+def parking_outline(polygon, attrs: Optional[dict]) -> List[List[float]]:
+    """A column's outline as the parking check measures it: its own, and for a round column the square with its diameter
+    as both sides (its full width stands across the space)."""
+    if (attrs or {}).get("shape") != "round":
+        return [list(p) for p in polygon]
+    a = np.array(polygon, dtype=float)
+    x, y = (a[:, 0].min() + a[:, 0].max()) / 2, (a[:, 1].min() + a[:, 1].max()) / 2
+    r = max(a[:, 0].max() - a[:, 0].min(), a[:, 1].max() - a[:, 1].min()) / 2
+    return [[round(float(x - r), 2), round(float(y - r), 2)], [round(float(x + r), 2), round(float(y - r), 2)],
+            [round(float(x + r), 2), round(float(y + r), 2)], [round(float(x - r), 2), round(float(y + r), 2)]]
+
+
+def parking_spaces(arch: dict, struct_polys: Sequence[Sequence[Sequence[float]]], ppi: float, min_loss_in: float = 2.0) -> List[Dict[str, Any]]:
+    """For each parking space (between two stall lines) how much room the columns leave, the architect's against
+    the structural plan's.
+      on a line   the CLEAR WIDTH between the columns that stand on the space's two lines: the width (line centre
+                  to line centre) less what the column on each line takes into it, at the row where the two take
+                  the most. A column already on the line takes room on the architect's plan too: what matters is
+                  the extra the structural plan takes and the clear width that is left.
+      inside      a column standing inside the space (not on a line): its width across the space, architect's
+                  against structural.
+    Only columns count (a concrete body longer than 4 ft is a wall or a slab edge, not a column).
+    [{"number", "width_in", "arch_clear_in", "struct_clear_in", "loss_in", "where": "line"|"inside", "polygon"}]
+    for the spaces where the structure takes at least `min_loss_in` more."""
+    cols_a = [b["polygon"] for b in arch.get("bodies", []) if b["long_in"] <= COLUMN_MAX_LONG_IN]
+    out = []
+    reach = 40.0 * ppi
+    for c in arch.get("stall_cells", []):
+        xa, xb = c["line_x"]
+        y0, y1 = c["y"]
+        ys = np.arange(y0, y1 + 1.0, 1.0)
+
+        def measure(polys):
+            left, right = np.zeros(len(ys)), np.zeros(len(ys))
+            inner = np.zeros(len(ys))
+            for poly in polys:
+                a = np.array(poly, dtype=float)
+                if a[:, 1].max() < y0 or a[:, 1].min() > y1 or a[:, 0].max() < xa - reach or a[:, 0].min() > xb + reach:
+                    continue
+                cx = (a[:, 0].min() + a[:, 0].max()) / 2
+                for k, y in enumerate(ys):
+                    ex = _row_cross(a, y)
+                    if not ex:
+                        continue
+                    if abs(cx - xa) <= reach:
+                        left[k] = max(left[k], max(ex[1], xa) - xa)
+                    elif abs(cx - xb) <= reach:
+                        right[k] = max(right[k], xb - min(ex[0], xb))
+                    elif xa < cx < xb:
+                        inner[k] = max(inner[k], ex[1] - ex[0])
+            return float(xb - xa) / ppi - float((left + right).max()) / ppi, float(inner.max()) / ppi
+        ac, ai = measure(cols_a)
+        sc, si = measure(struct_polys)
+        w = float(xb - xa) / ppi
+        line_loss, in_loss = ac - sc, si - ai
+        if max(line_loss, in_loss) < min_loss_in:
+            continue
+        where = "line" if line_loss >= in_loss else "inside"
+        out.append({"number": c["number"], "width_in": round(c["width_in"], 1),
+                    "arch_clear_in": round(ac if where == "line" else w - ai, 1),
+                    "struct_clear_in": round(sc if where == "line" else w - si, 1),
+                    "loss_in": round(max(line_loss, in_loss), 1), "where": where, "polygon": c["polygon"]})
+    return out
+
+
+def _row_cross(a: np.ndarray, y: float) -> Optional[Tuple[float, float]]:
+    """The x extent of a convex-ish polygon `a` on the row y (min and max edge crossing), or None."""
+    xs = []
+    n = len(a)
+    for i in range(n):
+        p, q = a[i], a[(i + 1) % n]
+        if (p[1] - y) * (q[1] - y) <= 0 and p[1] != q[1]:
+            xs.append(p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]))
+        elif p[1] == q[1] == y:
+            xs += [p[0], q[0]]
+    return (min(xs), max(xs)) if xs else None
+
+
+_TAG = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
+
+
+def _drop_chart_cells(bodies: List[dict], legend_cells: Sequence[Sequence[float]], boxes: Sequence[tuple] = ()) -> List[dict]:
+    """A legend swatch and a chart's filled cells are not drawn concrete: a body that IS a legend swatch, and a
+    body with a word of three or more letters printed inside it (a table cell; a stall number is digits)."""
+    words = [b for b in boxes if len(b) >= 5 and re.search(r"[A-Za-z]{3}", str(b[0]))]
+    keep = []
+    for b in bodies:
+        a = np.array(b["polygon"], dtype=float)
+        x0, y0, x1, y1 = a[:, 0].min(), a[:, 1].min(), a[:, 0].max(), a[:, 1].max()
+        if any(abs(x0 - c[0]) < 3 and abs(y0 - c[1]) < 3 and abs(x1 - c[2]) < 3 and abs(y1 - c[3]) < 3 for c in legend_cells):
+            continue
+        if any(x0 <= (w[1] + w[3]) / 2 <= x1 and y0 <= (w[2] + w[4]) / 2 <= y1 for w in words):
+            continue
+        keep.append(b)
+    return keep
+
+
+def _door_tag(d: dict, boxes, PD) -> Dict[str, Any]:
+    fr, back = PD._frame_fns(d.get("frame_deg", 0.0))
+    ax = d["axis"]
+    a_mid = (d["a0"] + d["a1"]) / 2
+    cx, cy = back((a_mid, d["c"]) if ax == "h" else (d["c"], a_mid))
+    tag, exit_ = None, False
+    for t, x0, y0, x1, y1, _dr in boxes:
+        m = math.hypot((x0 + x1) / 2 - cx, (y0 + y1) / 2 - cy)
+        s = str(t).upper()
+        if m <= 60.0 and _TAG.match(s) and not re.match(r"^\d", s) and tag is None:
+            tag = s
+        if m <= 90.0 and s == "EXIT":
+            exit_ = True
+    return {"tag": tag, "exit": exit_}
+
+
+def _door_geometry(d: dict, ppi: float):
+    """(opening rect, frame zone rect, swing sector) of one door or window, as polygons in page points."""
+    from lib import plan_doors as PD
+    _fr, back = PD._frame_fns(d.get("frame_deg", 0.0))
+    ax = d["axis"]
+    a0, a1, c = float(d["a0"]), float(d["a1"]), float(d["c"])
+    t = max(float(d.get("t") or 0.0), 4.0 * ppi)
+
+    def box(x0, x1, y0, y1):
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        if ax == "v":
+            pts = [(q[1], q[0]) for q in pts]
+        return [tuple(map(float, back(q))) for q in pts]
+    opening = box(a0, a1, c - t / 2, c + t / 2)
+    frame = box(a0 - JAMB_IN * ppi, a1 + JAMB_IN * ppi, c - t / 2 - FRAME_SIDE_IN * ppi, c + t / 2 + FRAME_SIDE_IN * ppi)
+    swing = None
+    if d.get("hinge") in ("a0", "a1") and d.get("swing_side") in (-1, 1) and d.get("kind") != "opening":
+        rad = float(d.get("leaf_in") or d.get("width_in") or 0.0) * ppi
+        h0 = a0 if d["hinge"] == "a0" else a1
+        away = 1.0 if d["hinge"] == "a0" else -1.0
+        pts = []
+        for k in range(0, 19):
+            th = math.radians(90.0 * k / 18.0)
+            along = h0 + away * rad * math.cos(th)
+            off = c + d["swing_side"] * rad * math.sin(th)
+            pts.append((along, off) if ax == "h" else (off, along))
+        pts = [(h0, c) if ax == "h" else (c, h0)] + pts
+        swing = [tuple(map(float, back(q))) for q in pts]
+    return opening, frame, swing
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# limits
+# ══════════════════════════════════════════════════════════════════════════
+
+def limits(reg: Optional[dict], ppi: float, struct_pen_pt: float = 1.02) -> Dict[str, Any]:
+    """The smallest difference reported, in inches, and what it is made of."""
+    pen_s = struct_pen_pt / ppi
+    pen_a = ARCH_EDGE_PT / ppi
+    size_tol = pen_s + pen_a
+    reg_max = None
+    if reg and reg.get("max_in") is not None:
+        reg_max = float(reg["max_in"]) * REG_PT_PER_IN / ppi
+    elif reg and reg.get("rms_in") is not None:
+        reg_max = 2.0 * float(reg["rms_in"]) * REG_PT_PER_IN / ppi
+    shift_tol = (reg_max if reg_max is not None else 0.0) + size_tol / 2.0
+    return {"size_in": round(size_tol, 2), "shift_in": round(shift_tol, 2), "registration_worst_in": None if reg_max is None else round(reg_max, 2),
+            "structural_pen_in": round(pen_s, 2), "architect_edge_in": round(pen_a, 2),
+            "basis": "size = structural pen width + architect edge width; shift = the floor's worst registration "
+                     "residual (true inches at the sheet's scale) + half the size limit"}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# one member against the bodies
+# ══════════════════════════════════════════════════════════════════════════
+
+def _in(v: float, ppi: float) -> int:
+    return int(round(v / ppi))
+
+
+def _centre(poly) -> Tuple[float, float]:
+    a = np.array(poly, dtype=float)
+    return float(a[:, 0].mean()), float(a[:, 1].mean())
+
+
+def _overlap_area(p, q) -> float:
+    X, Y = _grid([p, q])
+    return float((_mask(p, X, Y) & _mask(q, X, Y)).sum()) * STEP * STEP
+
+
+def _expanded(mr: dict, pad: float) -> List[Tuple[float, float]]:
+    """A member's smallest rectangle grown by `pad` points on every side."""
+    c, sn = math.cos(math.radians(mr["angle"])), math.sin(math.radians(mr["angle"]))
+    hl, hs = mr["long"] / 2 + pad, mr["short"] / 2 + pad
+    cx, cy = mr["centre"]
+    return [(cx + a * c - b * sn, cy + a * sn + b * c) for a, b in ((-hl, -hs), (hl, -hs), (hl, hs), (-hl, hs))]
+
+
+def _bbox_hit(p, q) -> bool:
+    a, b = np.array(p, dtype=float), np.array(q, dtype=float)
+    return not (a[:, 0].max() < b[:, 0].min() or a[:, 0].min() > b[:, 0].max()
+                or a[:, 1].max() < b[:, 1].min() or a[:, 1].min() > b[:, 1].max())
+
+
+def _near_bodies(P, bodies: Sequence[dict], ppi: float, pad_in: float) -> List[dict]:
+    a = np.array(P, dtype=float)
+    lo, hi = a.min(0) - pad_in * ppi, a.max(0) + pad_in * ppi
+    out = []
+    for b in bodies:
+        bp = np.array(b["polygon"], dtype=float)
+        if bp[:, 0].max() < lo[0] or bp[:, 0].min() > hi[0] or bp[:, 1].max() < lo[1] or bp[:, 1].min() > hi[1]:
+            continue
+        out.append(b)
+    return out
+
+
+def _union_mask(bodies: Sequence[dict], X, Y) -> np.ndarray:
+    m = np.zeros(X.shape, dtype=bool)
+    for b in bodies:
+        m |= _mask(b["polygon"], X, Y)
+    return m
+
+
+def _runs(flags: np.ndarray) -> List[Tuple[int, int]]:
+    out, st = [], None
+    for i, f in enumerate(flags):
+        if f and st is None:
+            st = i
+        if not f and st is not None:
+            out.append((st, i))
+            st = None
+    if st is not None:
+        out.append((st, len(flags)))
+    return out
+
+
+def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float) -> Dict[str, Any]:
+    """The difference between one structural member and the architect's concrete around it.
+
+    The structural outline is laid over the UNION of the architect's concrete bodies (a column is often drawn
+    as a stub under a wall strip, a wall in pieces round its doors); what of the outline the union does not
+    cover is where the structural plan puts concrete the architect's plan does not. A column the architect draws
+    as its own rectangle is also compared rectangle to rectangle (size, turn, shift)."""
+    P = [tuple(p) for p in member["polygon_a"]]
+    ms = min_rect(P)
+    wall = False
+    out: Dict[str, Any] = {"differences": [], "struct_in": [_in(ms["short"], ppi), _in(ms["long"], ppi)], "arch_in": None,
+                           "shift_in": None, "hits": []}
+    near = _near_bodies(P, bodies, ppi, SEARCH_IN if not wall else 12.0)
+    near = [b for b in near if b["short_in"] >= BODY_MIN_IN or b["long_in"] >= 3 * BODY_MIN_IN]
+    out["near_polygons"] = [b["polygon"] for b in near]
+    X, Y = _grid([P] + [b["polygon"] for b in near], pad=1.0)
+    inS = _mask(P, X, Y)
+    U = _union_mask(near, X, Y) if near else np.zeros(X.shape, dtype=bool)
+    unit = STEP * STEP / ppi / ppi
+    s_area = float(inS.sum()) * unit
+    cover = float((inS & U).sum()) * unit / max(s_area, 1e-9)
+    out["covered"] = round(cover, 2)
+    rect_near = [b for b in near if b["rect"]["fill_share"] >= 0.9 and b["short_in"] >= BODY_MIN_IN
+                 and math.hypot(ms["centre"][0] - b["rect"]["centre"][0], ms["centre"][1] - b["rect"]["centre"][1]) / ppi <= SEARCH_IN]
+    if cover < 0.2 and not (rect_near and not wall):
+        out["differences"] = ["not_drawn"]
+        out["_excess_mask"] = (X, Y, inS)
+        out["struct_outside_sqin"] = round(s_area, 1)
+        return out
+    tol = lim["size_in"]
+    ex = inS & ~U
+    out["struct_outside_sqin"] = round(float(ex.sum()) * unit, 1)
+    band = (2 * (ms["short"] + ms["long"]) / ppi) * tol / 2.0
+    diffs: List[str] = []
+    body = None
+    best = 1e9
+    for b in rect_near:
+        d = math.hypot(ms["centre"][0] - b["rect"]["centre"][0], ms["centre"][1] - b["rect"]["centre"][1])
+        if d < best:
+            best, body = d, b
+    arch_extra = 0.0
+    if body is not None:
+        mb = body["rect"]
+        out["arch_in"] = [_in(mb["short"], ppi), _in(mb["long"], ppi)]
+        inB = _mask(body["polygon"], X, Y)
+        arch_extra = float((inB & ~inS).sum()) * unit
+        dc = math.hypot(ms["centre"][0] - mb["centre"][0], ms["centre"][1] - mb["centre"][1]) / ppi
+        out["shift_in"] = round(dc, 1)
+        ds, dl = (ms["short"] - mb["short"]) / ppi, (ms["long"] - mb["long"]) / ppi
+        real = float(ex.sum()) * unit > band or arch_extra > band
+        if real:
+            if abs(ds) > tol or abs(dl) > tol:
+                # both sides at least as big = larger; both at most as big = smaller; one each = a different size
+                diffs.append("larger" if ds >= -tol and dl >= -tol else "smaller" if ds <= tol and dl <= tol
+                             else "different_size")
+            square = ms["long"] / ms["short"] < 1.2 and mb["long"] / mb["short"] < 1.2
+            if (not square and 60.0 <= _angle_gap(ms["angle"], mb["angle"]) <= 120.0
+                    and mb["long"] / mb["short"] > 1.2):
+                diffs.append("turned")
+            if dc > lim["shift_in"] + max(abs(ds), abs(dl)) / 2.0:
+                diffs.append("shifted")
+    elif float(ex.sum()) * unit > max(band, 0.08 * s_area):
+        # drawn joined into a wall strip: the architect's column cannot be told from the wall it touches, so NO size is measured and none
+        # is claimed (coverage alone cannot say "bigger": the same drawing covers 86 percent whether the column is bigger or the strip ends short)
+        diffs.append("joined")
+        out["arch_joined"] = True
+        out["uncovered_pct"] = round(100.0 * float(ex.sum()) * unit / max(s_area, 1e-9))
+    out["differences"] = diffs or ["same"]
+    if float(ex.sum()) * unit > band or "gap" in diffs:
+        out["_excess_mask"] = (X, Y, ex)
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# what a difference reaches
+# ══════════════════════════════════════════════════════════════════════════
+
+def hits_of(cmp_: dict, arch: dict, ppi: float) -> List[Dict[str, Any]]:
+    """Doors, windows, parking stalls, stall lines and apartment boxes the structural excess overlaps."""
+    mask = cmp_.get("_excess_mask")
+    if mask is None:
+        return []
+    X, Y, ex = mask
+    if not ex.any():
+        return []
+    unit = STEP * STEP / ppi / ppi
+    res: List[Dict[str, Any]] = []
+    for kind, items in (("door", arch["doors"]), ("window", arch["windows"])):
+        for d in items:
+            op, fr, sw = _door_geometry(d, ppi)
+            m_open = _mask(op, X, Y) & ex
+            m_frame = _mask(fr, X, Y) & ex
+            m_swing = (_mask(sw, X, Y) & ex) if sw else None
+            if not (m_open.any() or m_frame.any() or (m_swing is not None and m_swing.any())):
+                continue
+            width_in = abs(float(d["a1"]) - float(d["a0"])) / ppi
+            coords = (Y if d["axis"] == "v" else X)[m_open] if m_open.any() else np.array([])
+            blocked_in = (float(coords.max() - coords.min()) + STEP) / ppi if len(coords) else 0.0
+            tag = d.get("_tag") or {}
+            label = tag.get("tag") or ("opening" if d.get("kind") == "opening" else kind)
+            res.append({"what": "exit door" if tag.get("exit") else ("opening" if d.get("kind") == "opening" else kind),
+                        "label": label, "width_in": round(width_in, 1),
+                        "clear_opening_overlap_in": round(min(blocked_in, width_in), 1),
+                        "frame_overlap_sqin": round(float(m_frame.sum()) * unit, 1),
+                        "swing_overlap_sqin": None if m_swing is None else round(float(m_swing.sum()) * unit, 1),
+                        "polygon": [list(map(float, q)) for q in fr]})
+    stalled = False
+    for c in arch.get("stall_cells", []):
+        mk = _mask(c["polygon"], X, Y) & ex
+        if mk.sum() * unit < 4.0:
+            continue
+        stalled = True
+        xs, ys = X[mk], Y[mk]
+        res.append({"what": "parking stall", "label": c["number"], "stall_width_in": round(c["width_in"], 1),
+                    "takes_width_in": round((float(xs.max() - xs.min()) + STEP) / ppi, 1),
+                    "takes_depth_in": round((float(ys.max() - ys.min()) + STEP) / ppi, 1),
+                    "overlap_sqin": round(float(mk.sum()) * unit, 1), "polygon": c["polygon"]})
+    if not stalled:
+        for s in arch["stalls"]:
+            mk = _mask(s["polygon"], X, Y) & ex
+            if mk.any():
+                res.append({"what": "parking stall line", "label": None, "overlap_sqin": round(float(mk.sum()) * unit, 1),
+                            "polygon": s["polygon"]})
+    for a in arch["apartments"]:
+        box = [(a["x0"], a["y0"]), (a["x1"], a["y0"]), (a["x1"], a["y1"]), (a["x0"], a["y1"])]
+        mk = _mask(box, X, Y) & ex
+        if mk.any():
+            res.append({"what": "room", "label": a.get("name"), "overlap_sqin": round(float(mk.sum()) * unit, 1),
+                        "polygon": [list(map(float, q)) for q in box]})
+    return res
+
+
+_RANK = {"exit door": 0, "door": 1, "opening": 1, "window": 2, "room": 3, "parking stall": 4, "parking stall line": 4}
+
+
+def _rank(hits: Sequence[dict]) -> int:
+    return min([_RANK.get(h["what"], 5) for h in hits] or [5])
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# a core: the union of its walls against the union of the architect's concrete
+# ══════════════════════════════════════════════════════════════════════════
+
+def _clusters_of_walls(members: Sequence[dict], pad_pt: float) -> List[List[dict]]:
+    groups: List[List[dict]] = []
+    for m in members:
+        mine = [g for g in groups if any(_bbox_hit(_pad(m["polygon_a"], pad_pt), o["polygon_a"]) for o in g)]
+        merged = [m]
+        for g in mine:
+            merged += g
+            groups.remove(g)
+        groups.append(merged)
+    return groups
+
+
+def _pad(poly, pad):
+    a = np.array(poly, dtype=float)
+    lo, hi = a.min(0) - pad, a.max(0) + pad
+    return [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
+
+
+def _in_poly(poly, pt) -> bool:
+    return bool(SC.inside([tuple(p) for p in poly], np.array([pt], dtype=float))[0])
+
+
+def _components(mask: np.ndarray) -> List[np.ndarray]:
+    from scipy import ndimage
+    lab, n = ndimage.label(mask)
+    return [lab == i for i in range(1, n + 1)]
+
+
+#: a gap may be this much shorter than the door printed beside it (the frame laps the concrete)
+LABEL_SHORT_IN = 4.0
+
+
+def _give_labels(stretches: List[dict], near: List[List[dict]]) -> None:
+    """Each printed size goes to the ONE gap it fits best: a 20 in gap beside a 36 in door is not that door. A gap holds several sizes
+    only while they fit in it side by side. A size tagged W... is a window."""
+    left = [s["long_in"] + LABEL_SHORT_IN for s in stretches]
+    pairs = sorted(((abs(stretches[i]["long_in"] - min(l["w_in"], l["h_in"])), i, k) for i, ls in enumerate(near) for k, l in enumerate(ls)))
+    used = set()
+    for _d, i, k in pairs:
+        l = near[i][k]
+        if id(l) in used or min(l["w_in"], l["h_in"]) > left[i]:
+            continue
+        used.add(id(l))
+        left[i] -= min(l["w_in"], l["h_in"])
+        stretches[i]["window_labels" if str(l["tag"] or "").upper().startswith("W") else "door_labels"].append(
+            {"tag": l["tag"], "size_in": [int(l["w_in"]), int(l["h_in"])]})
+
+
+def compare_core(walls: Sequence[dict], bodies: Sequence[dict], lim: dict, ppi: float, labels: Sequence[dict] = ()) -> Dict[str, Any]:
+    """One connected set of structural walls (a stair or elevator core) against the architect's concrete there.
+    A difference is reported only where real concrete on one plan is absent from the other over more than the
+    thickness of a wall (and more than the registration sliver): the union of the limbs against the union of
+    the bodies, so a corner owned by a different piece on each plan is not a difference."""
+    from scipy import ndimage
+    polys = [[tuple(p) for p in w["polygon_a"]] for w in walls]
+    thick = max(min_rect(p)["short"] for p in polys) / ppi
+    near: List[dict] = []
+    for b in bodies:
+        if any(_bbox_hit(_pad(p, 6.0 * ppi), b["polygon"]) for p in polys):
+            near.append(b)
+    X, Y = _grid(polys + [b["polygon"] for b in near], pad=2.0)
+    S = np.zeros(X.shape, dtype=bool)
+    for p in polys:
+        S |= _mask(p, X, Y)
+    U = _union_mask(near, X, Y) if near else np.zeros(X.shape, dtype=bool)
+    unit = STEP * STEP / ppi / ppi
+    r = max(1, int(round(0.25 * thick * ppi / STEP)))      # an absent stretch must be half a wall thick to count
+    st = np.ones((2 * r + 1, 2 * r + 1), dtype=bool)
+    out: Dict[str, Any] = {"thickness_in": round(thick, 1), "struct_in": [_in(min_rect(p)["short"], ppi) for p in polys[:1]] + [], "stretches": [],
+                           "near_polygons": [b["polygon"] for b in near], "hits": []}
+    union_ex = np.zeros(X.shape, dtype=bool)
+    near_labels: List[List[dict]] = []
+    for side, a_, b_ in (("structural_only", S, U), ("architect_only", U & ndimage.binary_dilation(S, structure=np.ones((3, 3), bool), iterations=int(6 * ppi / STEP)), S)):
+        diff = ndimage.binary_opening(a_ & ~b_, structure=st)
+        for comp in _components(diff):
+            pts = np.stack([X[comp], Y[comp]], 1)
+            mr = min_rect(pts)
+            long_in, short_in = mr["long"] / ppi, mr["short"] / ppi
+            if long_in <= thick or short_in <= lim["shift_in"]:
+                continue
+            doors_in = [l for l in labels if _in_poly(_expanded(mr, 30.0), (l["cx"], l["cy"]))]
+            near_labels.append(doors_in)
+            out["stretches"].append({"side": side, "long_in": round(long_in, 1), "short_in": round(short_in, 1),
+                                     "door_labels": [], "window_labels": [],
+                                     "centre": [round(float(pts[:, 0].mean()), 1), round(float(pts[:, 1].mean()), 1)],
+                                     "area_sqin": round(float(comp.sum()) * unit, 1)})
+            if side == "structural_only":
+                union_ex |= comp
+    _give_labels(out["stretches"], near_labels)
+    out["covered"] = round(float((S & U).sum() / max(S.sum(), 1)), 2)
+    out["differences"] = (["absent_in_architect"] if any(s["side"] == "structural_only" for s in out["stretches"]) else []) \
+        + (["absent_in_structure"] if any(s["side"] == "architect_only" for s in out["stretches"]) else [])
+    if not out["differences"]:
+        out["differences"] = ["same"]
+    if union_ex.any():
+        out["_excess_mask"] = (X, Y, union_ex)
+    out["struct_outside_sqin"] = round(float((S & ~U).sum()) * unit, 1)
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# wall marks and the engineer's own notes (the structural set's printed words)
+# ══════════════════════════════════════════════════════════════════════════
+
+_MARK = re.compile(r"^(SW-?\d{1,2}[A-Z])[,.;]?$")
+_SECTION_PT_PER_IN = None
+
+
+def read_wall_sections(page, pt_per_in: Optional[float] = None) -> List[Dict[str, Any]]:
+    """The shear-wall sections a structural sheet draws (S-402): each stroked rectilinear outline split into
+    its limbs, [{"limbs": [(length_in, thickness_in), ...], "marks": [...], "box"}]. The marks are the real-text
+    marks printed in the section's own heading (inside or just under its box); lengths come from the drawn
+    outline at the section's printed scale (`pt_per_in`, from the page's "1/2\" = 1'-0\"" when not given). A sheet
+    with no section outline gives []."""
+    ppi = pt_per_in or SC.sheet_pt_per_in(page)
+    if not ppi:
+        return []
+    boxes = [b for b in page.directed_word_boxes if len(b) >= 6]
+    marks = [(m.group(1).replace("SW", "SW-") if "-" not in m.group(1) else m.group(1), (b[1] + b[3]) / 2, (b[2] + b[4]) / 2)
+             for b in boxes for m in [_MARK.match(str(b[0]))] if m]
+    out = []
+    for d in page.drawings:
+        if d.get("filled") or not d.get("colour") or max(d["colour"]) > 60:
+            continue
+        for sub in _subpaths(d):
+            pts = SC.simplify(sub[:-1] if math.dist(sub[0], sub[-1]) < 0.5 else sub)
+            if len(pts) < 4:
+                continue
+            th = SC.rect_angle(pts)
+            if th is None:
+                continue
+            try:
+                limbs = SC.split_rectilinear(pts, th)
+            except Exception:
+                continue
+            if not limbs:
+                continue
+            sized = sorted([(max(l[2] - l[0], l[3] - l[1]) / ppi, min(l[2] - l[0], l[3] - l[1]) / ppi) for l in limbs], reverse=True)
+            if not sized or sized[0][0] < 48 or sized[-1][1] > 30 or sized[-1][1] < 6:
+                continue
+            a = np.array(pts)
+            x0, y0, x1, y1 = a[:, 0].min(), a[:, 1].min(), a[:, 0].max(), a[:, 1].max()
+            mk = sorted({m[0] for m in marks if x0 - 10 <= m[1] <= x1 + 10 and y0 - 10 <= m[2] <= y1 + 60})
+            if mk:
+                out.append({"limbs": [(round(l, 1), round(t, 1)) for l, t in sized], "marks": mk, "box": [x0, y0, x1, y1]})
+    return out
+
+
+def core_marks(walls: Sequence[dict], sections: Sequence[dict], ppi: float, tol_in: float = 3.5) -> Optional[Dict[str, Any]]:
+    """The section marks of a core, when proven: the core's walls (length, thickness) are the limbs of ONE drawn
+    section, limb for limb within `tol_in`. The marks are then the marks printed for that section. Which limb
+    carries which mark is not read (the marks beside the limbs are stroke lettering), so the answer is the set."""
+    mine = sorted([(max(min_rect(w["polygon_a"])["long"], 0) / ppi, min_rect(w["polygon_a"])["short"] / ppi) for w in walls], reverse=True)
+    hit = []
+    for sec in sections:
+        lm = sec["limbs"]
+        # a section outline's limbs can include the corner a limb shares: compare by the walls' lengths
+        # allowing a limb to be one thickness longer
+        if len(lm) != len(mine):
+            continue
+        if all(abs(a[1] - b[1]) <= tol_in and (abs(a[0] - b[0]) <= tol_in or abs(a[0] - b[0] - b[1]) <= tol_in)
+               for a, b in zip(mine, lm)):
+            hit.append(sec)
+    if len(hit) == 1:
+        sh = hit[0].get("sheet")
+        return {"marks": hit[0]["marks"], "limbs": hit[0]["limbs"], "sheet": sh,
+                "basis": f"the core's walls match the limbs of one {sh or 'structural'} section"}
+    return None
+
+
+_NOTE_WORDS = [re.compile(r"OPENINGS?", re.I), re.compile(r"(APPROV|SHOP DRAWING|VERIFY|ENGINEER)", re.I)]
+
+
+def find_opening_notes(pages: Sequence[dict], open_page: Callable[[dict], Any], index_rows: Sequence[dict] = ()) -> List[Dict[str, Any]]:
+    """Notes the engineer prints about openings in shear walls, found by their WORDS in each page's text layer:
+    a printed line (with its continuation lines) that names openings and an approval, shop drawing or
+    verification. [{"sheet", "note", "text"}]. Notes drawn as stroke lettering have no words to find and are not
+    found: nothing is read from the picture and nothing is guessed."""
+    out = []
+    for ref in pages:
+        pg = open_page(ref)
+        try:
+            ws = [b for b in pg.directed_word_boxes if len(b) >= 6 and b[5] == "ltr"]
+        finally:
+            try:
+                pg.close()
+            except Exception:
+                pass
+        ws.sort(key=lambda b: (round(b[2] / 4), b[1]))
+        lines, cur = [], []
+        for b in ws:
+            if cur and abs(cur[-1][2] - b[2]) < 3:
+                cur.append(b)
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = [b]
+        if cur:
+            lines.append(cur)
+        txt = [(" ".join(str(w[0]) for w in ln), min(w[1] for w in ln), ln[0][2]) for ln in lines]
+        for k, (t, x0, y0) in enumerate(txt):
+            m = re.match(r"^(\d{1,2})[.)]\s+(.*)", t)
+            if not m:
+                continue
+            body = m.group(2)
+            j = k + 1
+            while j < len(txt) and abs(txt[j][1] - x0) < 40 and 0 < txt[j][2] - txt[j - 1][2] < 16 and not re.match(r"^\d{1,2}[.)]\s", txt[j][0]):
+                body += " " + txt[j][0]
+                j += 1
+            if all(rx.search(body) for rx in _NOTE_WORDS):
+                out.append({"sheet": ref.get("sheet_number"), "note": m.group(1), "text": body.strip(), "source": "printed text of the sheet"})
+    # second source, after the text layer: the notes the app stored when it read the sheet's picture at indexing
+    # ("N. text" lines in the page-index row's notes). Only where the same sheet and number gave nothing above.
+    have = {(str(o["sheet"]), o["note"]) for o in out}
+    for row in index_rows:
+        raw = row.get("notes")
+        if not raw or not isinstance(raw, str):
+            continue
+        for part in re.split(r"\n(?=\d{1,2}\.)", raw):
+            m = re.match(r"^(\d{1,2})\.+\s*(.*)$", part.strip(), re.S)
+            if not m:
+                continue
+            body = " ".join(m.group(2).split())
+            key = (str(row.get("sheet_number")), m.group(1))
+            if key in have or not all(rx.search(body) for rx in _NOTE_WORDS):
+                continue
+            have.add(key)
+            out.append({"sheet": row.get("sheet_number"), "note": m.group(1), "text": body, "source": "read from the picture of the sheet"})
+    return out
+
+
+def approval_note(notes: Sequence[dict]) -> Optional[dict]:
+    """The note that says an opening needs the engineer's approval: number and text both present, and the text names
+    the engineer and an approval. S-402 note 2 (verify with the shop drawings) does not qualify. Callable by any lane
+    (S-401 note 3 also bears on sleeves through beams)."""
+    ok = [n for n in notes if n.get("note") and n.get("text") and all(w in str(n["text"]).upper() for w in ("ENGINEER", "APPROV", "OPENING"))]
+    ok.sort(key=lambda n: "SHOP DRAWING" not in str(n["text"]).upper())
+    return ok[0] if ok else None
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# words
+# ══════════════════════════════════════════════════════════════════════════
+
+def _ordinal(level: str) -> str:
+    return _floor_name(level)
+
+
+def member_ppi(rows: Sequence[dict]) -> Optional[float]:
+    """Points per real inch on the A sheet, from the members themselves: each outline's drawn sides over the
+    inches the structural plan gave them (a sheet prints several scales; the plan's own is the members')."""
+    vals = []
+    for r in rows:
+        a = r.get("attrs") or {}
+        if r.get("polygon_a") and a.get("thickness_in") and a.get("length_in"):
+            mr = min_rect(r["polygon_a"])
+            vals.append(mr["short"] / float(a["thickness_in"]))
+            vals.append(mr["long"] / float(a["length_in"]))
+    if len(vals) < 4:
+        return None
+    v = float(np.median(vals))
+    return v if sum(abs(x - v) / v < 0.03 for x in vals) >= 0.8 * len(vals) else None
+
+
+def applicable(rows: Sequence[dict]) -> bool:
+    return any((r.get("attrs") or {}).get("material") == "concrete" for r in rows)
+
+
+def _pair_regs(summary: dict) -> Dict[str, dict]:
+    out = {}
+    for p in (summary or {}).get("pairs", []):
+        for lv in (p.get("levels") or [p.get("level")]):
+            out[lv] = p.get("registration") or {}
+    return out
+
+
+
+def _floor_name(level: str) -> str:
+    m = re.match(r"^FLOOR_(\d+)$", level)
+    if m:
+        n = int(m.group(1))
+        return {1: "1st", 2: "2nd", 3: "3rd"}.get(n, f"{n}th") + " floor"
+    return "roof" if level == "ROOF" else level.lower()
+
+
+def _floors_text(levels: Sequence[str]) -> str:
+    ls = sorted(levels, key=lambda v: (0, int(v.split("_")[1])) if v.startswith("FLOOR_") else (1, 0))
+    nums = [int(v.split("_")[1]) for v in ls if v.startswith("FLOOR_")]
+    rest = [v for v in ls if not v.startswith("FLOOR_")]
+    parts = []
+    if nums:
+        if len(nums) == 1:
+            parts.append(_floor_name(f"FLOOR_{nums[0]}"))
+        elif nums == list(range(nums[0], nums[-1] + 1)):
+            parts.append(f"floors {nums[0]} to {nums[-1]}")
+        else:
+            parts.append("floors " + ", ".join(str(n) for n in nums))
+    parts += [_floor_name(v) for v in rest]
+    return " and ".join(parts)
+
+
+PLACE_NONE = "marked on the picture"
+
+
+def _between_numbers(arch: dict, poly) -> Optional[Tuple[str, str]]:
+    """The two printed stall numbers either side of a stall line: the nearest number to its left and to its right
+    on rows the line spans."""
+    a = np.array(poly, dtype=float)
+    lx, y0, y1 = float(a[:, 0].mean()), float(a[:, 1].min()), float(a[:, 1].max())
+    left = [n for n in arch.get("stall_numbers", []) if n[1] < lx and y0 <= n[2] <= y1 and lx - n[1] < 300]
+    right = [n for n in arch.get("stall_numbers", []) if n[1] > lx and y0 <= n[2] <= y1 and n[1] - lx < 300]
+    if not left or not right:
+        return None
+    return max(left, key=lambda n: n[1])[0], min(right, key=lambda n: n[1])[0]
+
+
+def place_of(arch: dict, centre: Tuple[float, float], hits: Sequence[dict]) -> str:
+    """Where it is, in words the sheet itself prints: a door tag, a stall number, an apartment, or a room label
+    (a name over its area figure). Nothing else; when none is proven, "marked on the picture"."""
+    d = next((h for h in hits if h["what"] in ("exit door", "door", "opening")), None)
+    if d:
+        return f"by {d['what']} {d['label']}".replace("opening opening", "opening")
+    ln = next((h for h in hits if h["what"] == "parking stall line"), None)
+    if ln and not any(h["what"] == "parking stall" for h in hits):
+        between = _between_numbers(arch, ln["polygon"])
+        if between:
+            return f"on the parking line between spaces {between[0]} and {between[1]}"
+    st = [h["label"] for h in hits if h["what"] == "parking stall" and h["label"]]
+    if st:
+        return "at parking space" + ("s " if len(st) > 1 else " ") + " and ".join(st)
+    best, bd = None, 130.0
+    for a in arch.get("apartments", []):
+        dd = math.hypot((a["x0"] + a["x1"]) / 2 - centre[0], (a["y0"] + a["y1"]) / 2 - centre[1])
+        if dd < bd:
+            best, bd = f"near apartment {a['name']}", dd
+    rd = min(((math.hypot(r["cx"] - centre[0], r["cy"] - centre[1]), r) for r in arch.get("rooms", [])), default=None, key=lambda x: x[0])
+    if rd and rd[0] < bd and rd[0] <= 110.0:
+        r = rd[1]
+        return f"by {r['name']} ({r['sf']} SF)"
+    return best or PLACE_NONE
+
+
+def _place_on_every_sheet(found: Sequence[dict], top: dict) -> str:
+    """The place of a member that differs on SEVERAL architect's plans. A door tag or a room name of one sheet may be another door or
+    another room on the next (the door tagged FE2 on the roof is not the FE2 of floor 1), so a name is used for all floors only when
+    every sheet has it at this spot; otherwise the place says on which floor it is read."""
+    one = place_of(top["arch"], top["centre"], top["cmp"].get("hits", []))
+    if len({f["sheet"] for f in found}) < 2:
+        return one
+    rooms = [place_of(f["arch"], f["centre"], []) for f in found]
+    names = {re.sub(r" \([\d.,]+ SF\)$", "", r) for r in rooms}
+    if len(names) == 1 and PLACE_NONE not in names:
+        return rooms[0] if len(set(rooms)) == 1 else names.pop()
+    full = [place_of(f["arch"], f["centre"], f["cmp"].get("hits", [])) for f in found]
+    if len(set(full)) == 1 and not any(h["what"] in ("exit door", "door", "opening") for f in found for h in f["cmp"].get("hits", [])) or one == PLACE_NONE:
+        return one
+    return f"{one} on the {_floor_name(sorted(top['floors'], key=_lv_key)[0])}"
+
+
+def _by_floor(found: Sequence[dict]) -> Optional[str]:
+    """"1st floor: 2 doors F2 (A-101); roof: 2 doors FE2 and 2 windows W0 (A-106)" when a core differs on several architect's plans."""
+    if len({f["sheet"] for f in found}) < 2:
+        return None
+    out = []
+    for f in sorted(found, key=lambda f: _lv_key(sorted(f["floors"], key=_lv_key)[0])):
+        n: Dict[Tuple[str, str], int] = defaultdict(int)
+        for x in f["cmp"].get("stretches") or []:
+            if x["side"] == "structural_only":
+                for what in ("door", "window"):
+                    for d in x.get(what + "_labels", []):
+                        n[(what, str(d["tag"] or ""))] += 1
+        if not n:
+            for h in f["cmp"].get("hits") or []:
+                if h["what"] in ("exit door", "door", "opening"):
+                    n[("opening" if h["what"] == "opening" else "door", "" if h["label"] in (None, "door", "opening") else str(h["label"]))] += 1
+        said = " and ".join(f"{k} {what}{'s' if k > 1 else ''}{' ' + tag if tag else ''}" for (what, tag), k in sorted(n.items())) or "walls that differ"
+        out.append(f"{_floors_text(f['floors'])}: {said} ({re.sub(r'[.]00$', '', str(f['sheet']))})")
+    return "; ".join(out)
+
+
+def _where(floors_text: str, place: str) -> str:
+    return f"{floors_text} ({place})" if place == PLACE_NONE else f"{floors_text}, {place}"
+
+
+def _fmt(sz) -> str:
+    return f"{sz[0]}x{sz[1]}" if sz else "no concrete"
+
+
+def _reach_text(h: dict) -> str:
+    if h["what"] in ("exit door", "door", "opening", "window"):
+        nm = h["what"] if h["label"] in (None, h["what"]) else f"{h['what']} {h['label']}"
+        if h.get("clear_opening_overlap_in"):
+            return (f"The structural outline would stand about {h['clear_opening_overlap_in']:g} in into the clear opening of "
+                    f"the {nm} ({h['width_in']:g} in wide)"
+                    + (f" and {h['frame_overlap_sqin']:g} sq in into its frame zone" if h.get("frame_overlap_sqin") else "")
+                    + (f", {h['swing_overlap_sqin']:g} sq in into its swing" if h.get("swing_overlap_sqin") else ""))
+        return f"The structural outline reaches the {nm}'s frame zone ({h.get('frame_overlap_sqin') or 0:g} sq in)"
+    if h["what"] == "room":
+        return f"It reaches into apartment {h['label']}"
+    if h["what"] == "parking stall":
+        return (f"It takes about {h['takes_width_in']:g} in of the width of stall {h['label'] or ''} ({h['stall_width_in']:g} in wide), "
+                f"{h['takes_depth_in']:g} in deep").replace("stall  (", "a stall (")
+    return "It reaches a parking stall line"
+
+
+_PRIMARY = ["not_drawn", "turned", "different_size", "larger", "smaller", "shifted", "joined"]
+
+
+def _primary(diffs: Sequence[str]) -> str:
+    for p in _PRIMARY:
+        if p in diffs:
+            return p
+    return diffs[0]
+
+
+ASK = "The two plans differ: ask the engineer and the architect."
+
+
+def _inches(v) -> str:
+    return f"{round(v):g}"
+
+
+def _size_phrase(it: dict) -> str:
+    return f"{_fmt(it['struct_in'])} against {_fmt(it['arch_in']) if it['arch_in'] else 'a body joined into a wall strip'}"
+
+
+def _see(s_, a_) -> str:
+    """What a person sees going from the structural column to the architect's: "14 inches thinner and 2 inches
+    longer". Sizes are short x long in inches."""
+    ds, dl = a_[0] - s_[0], a_[1] - s_[1]
+    parts = []
+    if abs(ds) >= 1:
+        parts.append(f"{_inches(abs(ds))} inch{'es' if round(abs(ds)) != 1 else ''} {'thicker' if ds > 0 else 'thinner'}")
+    if abs(dl) >= 1:
+        parts.append(f"{_inches(abs(dl))} inch{'es' if round(abs(dl)) != 1 else ''} {'longer' if dl > 0 else 'shorter'}")
+    return " and ".join(parts) or "the same size"
+
+
+def _col_first(it: dict) -> str:
+    """The first-level sentence of one column item."""
+    d = it["differences"]
+    where = _where(_floors_text(it["floors"]).capitalize(), it["place"])
+    s_, a_ = it["struct_in"], it["arch_in"]
+    if "not_drawn" in d:
+        return f"{where}: the structural plan draws a {_fmt(s_)} column; the architect draws no concrete there. {ASK}"
+    if d == ["joined"]:
+        door_ = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
+        nm_ = "" if not door_ else " near the " + (door_["what"] if door_["label"] in (None, door_["what"]) else f"{door_['what']} {door_['label']}")
+        return (f"{where}: a {_fmt(s_)} column{nm_} that the architect draws joined into a wall strip: its size cannot be told from the wall, "
+                f"so it is not compared. Check on site if its size matters.")
+    if "turned" in d:
+        return (f"{where}: drawn {_fmt(s_)}, turned a quarter turn, and about {_inches(it['shift_in'] or 0)} inches away from where "
+                f"the architect draws it ({_fmt(a_)}). {ASK}")
+    if d == ["shifted"]:
+        return (f"{where}: a {_fmt(s_)} column that stands about {_inches(it['shift_in'] or 0)} inches from where the architect "
+                f"draws it ({_fmt(a_)}). {ASK}")
+    door = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
+    extra = ""
+    if door and door.get("clear_opening_overlap_in"):
+        nm = door["what"] if door["label"] in (None, door["what"]) else f"{door['what']} {door['label']}"
+        extra = f" The bigger column would stand about {_inches(door['clear_opening_overlap_in'])} inches into the {nm} opening."
+    return f"{where}: the structural plan draws a {_fmt(s_)} column; the architect draws it {_see(s_, a_)}.{extra} {ASK}" if a_ else f"{where}: {_size_phrase(it)}.{extra} {ASK}"
+
+
+def _col_detail(it: dict) -> List[str]:
+    out = [f"{_floors_text(pf['floors']).capitalize()}: structural {_fmt(pf['struct_in'])}, architect {_fmt(pf['arch_in'])}"
+           + (f", {pf['shift_in']:g} in apart" if pf.get("shift_in") else "") + f", {', '.join(pf['differences'])}"
+           for pf in it.get("per_floor", [])]
+    for h in it["hits"]:
+        if h["what"] in ("exit door", "door", "opening", "window"):
+            out.append(f"{h['what']} {h['label']}: {h['width_in']:g} in wide; the structural outline overlaps "
+                       f"{h.get('clear_opening_overlap_in') or 0:g} in of the clear opening, {h.get('frame_overlap_sqin') or 0:g} sq in of the "
+                       f"frame zone, {h.get('swing_overlap_sqin') or 0:g} sq in of the swing")
+        elif h["what"] == "room":
+            out.append(f"reaches into apartment {h['label']} ({h['overlap_sqin']:g} sq in)")
+        elif h["what"] == "parking stall":
+            out.append(f"parking space {h['label'] or '(number not read)'}: takes {h['takes_width_in']:g} in of its {h['stall_width_in']:g} in "
+                       f"width, {h['takes_depth_in']:g} in deep")
+        else:
+            out.append("reaches a parking stall line")
+    out.append(f"limits: size {it['limits']['size_in']:g} in, shift {it['limits']['shift_in']:g} in")
+    return out
+
+
+def _core_first(it: dict) -> str:
+    where = _where(_floors_text(it["floors"]).capitalize(), it["place"])
+    st = [x for x in it["stretches"] if x["side"] == "structural_only"]
+    doors = [d for x in st for d in x.get("door_labels", [])]
+    marks = it.get("marks")
+    msh = (marks or {}).get("sheet") or "the structural section sheet"
+    walls = (f"the concrete walls of the core marked {', '.join(marks['marks'][:-1])} and {marks['marks'][-1]} on {msh}"
+             if marks and len(marks["marks"]) > 1 else (f"the concrete wall {marks['marks'][0]} ({msh})" if marks else "concrete shear walls"))
+    if doors:
+        sizes = {(d["size_in"][0], d["size_in"][1]) for d in doors}
+        tags = sorted({d["tag"] for d in doors if d["tag"]})
+        n = len(doors)
+        num = {1: "a", 2: "two", 3: "three"}.get(n, str(n))
+        sz = f"{list(sizes)[0][0]} x {list(sizes)[0][1]}" if len(sizes) == 1 else "different-size"
+        tg = f" ({', '.join(tags)})" if tags else ""
+        wins = [w for x in st for w in x.get("window_labels", [])]
+        wt = sorted({w["tag"] for w in wins if w["tag"]})
+        wd = f" and {'a window' if len(wins) == 1 else str(len(wins)) + ' windows'}{' (' + ', '.join(wt) + ')' if wt else ''}" if wins else ""
+        s1 = (f"{where}: the architect draws {num} {sz} door{'s' if n > 1 else ''}{tg}{wd} through {walls}"
+              f"{' (' + it['by_floor'].replace('(', '').replace(')', '') + ')' if it.get('by_floor') else ''}. The structural plan draws {'both walls' if n == 2 and not wins else 'them'} solid.")
+    elif [h for h in it.get("hits") or [] if h["what"] in ("exit door", "door", "opening")]:
+        dh = [h for h in it["hits"] if h["what"] in ("exit door", "door", "opening")]
+        tags = sorted({str(h["label"]) for h in dh if h.get("label") and h["label"] not in ("door", "opening")})
+        kind_ = "opening" if all(h["what"] == "opening" for h in dh) else "door"
+        s1 = (f"{where}: the architect draws {'a' if len(dh) == 1 else len(dh)} {kind_}{'s' if len(dh) > 1 else ''}"
+              f"{' (' + ', '.join(tags) + ')' if tags else ''} through {walls}. The structural plan draws {'them' if len(dh) > 1 else 'it'} solid.")
+    else:
+        s1 = (f"{where}: the structural plan draws {walls} where the architect's concrete stops, over "
+              + " and ".join(f"{_inches(x['long_in'])} in" for x in st) + " of their length.")
+    note = it.get("note_text")
+    s2 = (f" The engineer must approve these openings before the walls are poured ({note['sheet']} note {note['note']})."
+          if note and (doors or [h for h in it.get("hits") or [] if h["what"] in ("exit door", "door", "opening")]) else "")
+    return f"{s1}{s2} {ASK}"
+
+
+def _core_detail(it: dict) -> List[str]:
+    out = [it["by_floor"]] if it.get("by_floor") else []
+    for x in it["stretches"]:
+        dl = "; ".join(f"door {d['tag'] or '(no tag)'} {d['size_in'][0]}\"x{d['size_in'][1]}\"" for d in x.get("door_labels", []))
+        dl = "; ".join(([dl] if dl else []) + [f"window {d['tag']} {d['size_in'][0]}\"x{d['size_in'][1]}\"" for d in x.get("window_labels", [])])
+        out.append(("structural concrete with none on the architect's plan: " if x["side"] == "structural_only"
+                    else "architect's concrete with none on the structural plan: ") + f"{x['long_in']:g} x {x['short_in']:g} in"
+                   + (f" ({dl})" if dl else ""))
+    out.append(f"wall thickness {it['thickness_in']:g} in")
+    if it.get("marks"):
+        out.append(f"marks {', '.join(it['marks']['marks'])}: {it['marks']['basis']}; limbs {it['marks']['limbs']}; which limb carries which "
+                   f"mark is not read")
+    for n in it.get("notes", []):
+        out.append(f"{n['sheet']} note {n['note']}: {n['text']} ({n.get('source', 'printed text of the sheet')})")
+    if not it.get("notes"):
+        out.append("no engineer's note about openings in shear walls was found as printed words in the set")
+    return out
+
+
+def _group_first(it: dict) -> str:
+    n = len(it["members"])
+    if it["place"] == "parking":
+        stalls = [h for m in it["members"] for h in m["hits"] if h["what"] == "parking stall"]
+        nums = sorted({h["label"] for h in stalls if h["label"]}, key=lambda v: int(v))
+        takes = [h["takes_width_in"] for h in stalls if h["label"]]
+        spaces = ", ".join(nums[:-1]) + f" and {nums[-1]}" if len(nums) > 1 else (nums[0] if nums else "")
+        tail = (f" They take {_inches(min(takes))} to {_inches(max(takes))} inches from parking space{'s' if len(nums) > 1 else ''} {spaces}."
+                if nums else " They stand on stall lines.")
+        return f"{_floors_text(it['floors']).capitalize()}: {n} parking columns are bigger on the structural plan.{tail} {ASK}"
+    if it["kind_text"] == "larger":
+        per = defaultdict(int)
+        for m in it["members"]:
+            for f in m["floors"][:1]:
+                per[f] += 1
+        fl = ", ".join(f"{c} on the {_floor_name(f)}" for f, c in sorted(per.items(), key=lambda kv: _lv_key(kv[0])))
+        return f"{n} more columns are bigger on the structural plan ({fl}). {ASK}"
+    shifts = sorted({round(m["shift_in"]) for m in it["members"] if m.get("shift_in")})
+    sh = " and ".join(str(x) for x in shifts)
+    return f"{n} columns stand {sh} inches from where the architect draws them ({_floors_text(it['floors'])}). {ASK}"
+
+
+def _group_detail(it: dict) -> List[str]:
+    out = []
+    for m in it["members"]:
+        t = f"{_floors_text(m['floors']).capitalize()}, {m['place']}: structural {_fmt(m['struct_in'])}, architect {_fmt(m['arch_in']) if m['arch_in'] else 'joined into a wall strip'}"
+        if m.get("shift_in"):
+            t += f", {m['shift_in']:g} in apart"
+        for h in m["hits"]:
+            if h["what"] == "parking stall":
+                t += f"; parking space {h['label'] or '(number not read: the sheet prints none in that space)'}: takes {h['takes_width_in']:g} in of its {h['stall_width_in']:g} in width, {h['takes_depth_in']:g} in deep"
+        out.append(t)
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# the check
+# ══════════════════════════════════════════════════════════════════════════
+
+CLUSTER_PT = 8.0
+#: a filled bar this thick can be a wall a door stands in (inches)
+WALL_THICK_IN = (3.0, 20.0)
+#: a paint lent by another plan is this sheet's concrete only when it covers at least this many, and this share, of the placed members
+LENT_MIN, LENT_SHARE = 3, 0.6
+
+
+def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optional[dict] = None,
+          sections_page: Optional[dict] = None, sections_pages: Sequence[dict] = (), notes_pages: Sequence[dict] = (), notes: Optional[List[dict]] = None,
+          index_rows: Sequence[dict] = ()) -> Dict[str, Any]:
+    """Every structural column and shear wall of `result` (plan_structural.run_track's output) against the
+    architect's concrete. `open_page(page_ref)` is a PlanPage for an A sheet's page ref."""
+    rows = [r for r in result.get("rows", []) if r.get("element") in ("column", "shear_wall")
+            and r.get("polygon_a") and r.get("placement") == "placed"
+            and (r.get("attrs") or {}).get("drawn_as") == "at_level"]
+    # the track-wide switch (applicable) says some sheet is concrete; each ROW decides for itself: a cold-formed steel wall of the same
+    # track is not a concrete member and is never compared with the architect's concrete paint
+    not_concrete = [r for r in rows if (r.get("attrs") or {}).get("material") != "concrete"]
+    rows = [r for r in rows if (r.get("attrs") or {}).get("material") == "concrete"]
+    out: Dict[str, Any] = {"applicable": applicable(result.get("rows", [])), "items": [], "summary": [], "not_checked": [],
+                           "limits": {}, "members": [], "not_on_framing": []}
+    if not out["applicable"]:
+        from lib import plan_structural as T
+        studs = T.material_of(result.get("rows", [])) == T.STEEL_STUDS
+        out["not_checked"].append({"why": (("the structure of this set is not cast-in-place concrete (steel studs): there are no concrete "
+                                            "columns or shear walls to compare with the architect's concrete") if studs else
+                                           "what the columns and walls are made of could not be told, so they were not compared with the architect's concrete") if not_concrete else
+                                          ("no cast-in-place concrete column or shear wall was read from the structural plans, so nothing was "
+                                           "compared with the architect's concrete")})
+        return out
+    if not_concrete:
+        from lib import plan_structural as T
+        out["not_checked"].append({"why": ("these framing members are not cast-in-place concrete (steel studs), so there is no concrete to compare with the "
+                                           "architect's concrete") if T.material_of(not_concrete) == T.STEEL_STUDS else
+                                          "what these framing members are made of could not be told, so they were not compared with the architect's concrete", "count": len(not_concrete),
+                                   "levels": sorted({r["level"] for r in not_concrete}, key=_lv_key)})
+    # a ROUND column is not compared: the comparison reads and measures rectangles only, and an architect's circle it does
+    # not read would be reported as concrete the architect does not draw
+    round_ = [r for r in rows if (r.get("attrs") or {}).get("shape") == "round"]
+    if round_:
+        rows = [r for r in rows if (r.get("attrs") or {}).get("shape") != "round"]
+        out["not_checked"].append({"why": "a round column is not compared with the architect's concrete (the comparison measures "
+                                          "rectangles only); in the parking check it counts with its diameter as both sides", "count": len(round_), "levels": sorted({r["level"] for r in round_}, key=_lv_key)})
+    regs = _pair_regs(result.get("summary"))
+    by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for r in rows:
+        by_page[(r["a_sheet"]["page_id"], r["a_sheet"].get("sheet_number"))].append(r)
+    round_by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for r in round_:
+        if r.get("element") == "column":
+            key_ = (r["a_sheet"]["page_id"], r["a_sheet"].get("sheet_number"))
+            round_by_page[key_].append(r)
+            by_page.setdefault(key_, [])
+    arch_cache = arch_cache if arch_cache is not None else {}
+    findings: List[dict] = []
+    titles = {str(p.get("page_id")): p.get("sheet_title") for p in index_rows}
+
+    def _title(ref):
+        return (ref or {}).get("sheet_title") or titles.get(str((ref or {}).get("page_id")))
+    # a sheet with no wall legend of its own waits until the others are read: their legends may prove the paint it uses
+    work = [(k, v, False) for k, v in sorted(by_page.items(), key=lambda kv: str(kv[0][1]))]
+    for (pid, sheet), rs, again in work:
+        # THE ONE PLAN RULE (plan_sheet_kind): only a whole-floor plan made for the floor is compared; a partial, demolition or
+        # other-purpose sheet says nothing about the places it does not show, so no "the architect draws no concrete body here" item
+        from lib import plan_sheet_kind as _K
+        bad = None
+        rounds = round_by_page.get((pid, sheet), [])
+        every = rs + rounds
+        for ref in (every[0]["a_sheet"], every[0].get("s_sheet")):
+            n, t = (ref or {}).get("sheet_number"), _title(ref)
+            bad = bad or _K.not_whole_why(n, t) or _K.other_purpose_why(n, t)
+        if bad:
+            out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in every}), "why": bad})
+            continue
+        ck = (pid, member_ppi(rs or rounds))        # the read depends on the page AND the scale its members fix: two sheets on one page may differ
+        if ck not in arch_cache:
+            pg = open_page(every[0]["a_sheet"])
+            try:
+                arch_cache[ck] = read_arch(pg, ck[1])
+            finally:
+                try:
+                    pg.close()
+                except Exception:
+                    pass
+        arch = arch_cache[ck]
+        if arch.get("refused") and not again and arch.get("ppi") is not None:
+            work.append(((pid, sheet), rs, True))
+            continue
+        if arch.get("refused") and again:
+            lent = shared_paint(list(arch_cache.values()))
+            if lent is not None:
+                pg = open_page(every[0]["a_sheet"])
+                try:
+                    got = read_arch(pg, ck[1], paint=lent)
+                finally:
+                    try:
+                        pg.close()
+                    except Exception:
+                        pass
+                n, of = paint_covers(got, rs)
+                if n >= LENT_MIN and n >= LENT_SHARE * of:
+                    got["paint"]["evidence"] += f", and covers {n} of the {of} structural walls and columns on {sheet}"
+                    arch = arch_cache[ck] = got
+                    out.setdefault("paint_lent", []).append({"sheet": sheet, "levels": sorted({r["level"] for r in every}), "why": got["paint"]["evidence"]})
+        if arch.get("refused"):
+            why = arch["refused"]
+            walls_ = [r for r in rs if r["element"] == "shear_wall"]
+            if again and walls_:
+                pg = open_page(every[0]["a_sheet"])
+                try:
+                    arch = read_doors_only(pg, ck[1] or arch.get("ppi"))
+                finally:
+                    try:
+                        pg.close()
+                    except Exception:
+                        pass
+                if arch["doors"]:
+                    why += "; only the doors the app could read there were compared with the concrete walls, not the walls and columns"
+                    lim = limits(regs.get(walls_[0]["level"]), arch["ppi"])
+                    uniq_: Dict[str, dict] = {}
+                    for r in walls_:
+                        uniq_.setdefault(repr(r["polygon_a"]), {"row": r, "levels": []})["levels"].append(r["level"])
+                    for core in _clusters_of_walls([dict(u["row"], levels=u["levels"]) for u in uniq_.values()], 6.0 * arch["ppi"]):
+                        c = doors_in_walls(core, arch, arch["ppi"])
+                        if c["differences"] == ["same"]:
+                            continue                      # no door in it proves nothing about the wall
+                        c["hits"] = [h for h in hits_of(c, arch, arch["ppi"]) if h["what"] in ("exit door", "door") and h["clear_opening_overlap_in"] >= 0.9 * h["width_in"]]
+                        findings.append({"kind": "core", "members": core, "cmp": c, "sheet": sheet, "ppi": arch["ppi"], "lim": lim, "arch": arch,
+                                         "floors": sorted({lv for w in core for lv in w["levels"]}, key=_lv_key),
+                                         "centre": tuple(np.mean([_centre(w["polygon_a"]) for w in core], axis=0))})
+            out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in every}), "why": why})
+            continue
+        ppi = arch["ppi"]
+        uniq: Dict[str, dict] = {}
+        round_uniq: Dict[str, dict] = {}
+        for r in rounds:
+            round_uniq.setdefault(repr(r["polygon_a"]), {"row": r, "levels": []})["levels"].append(r["level"])
+        for r in rs:
+            uniq.setdefault(repr(r["polygon_a"]) + r["element"], {"row": r, "levels": []})["levels"].append(r["level"])
+        members = [dict(u["row"], levels=u["levels"]) for u in uniq.values()]
+        first = members or [dict(u["row"], levels=u["levels"]) for u in round_uniq.values()]
+        lim = limits(regs.get(first[0]["levels"][0]), ppi)
+        out["limits"][sheet] = lim
+        if arch.get("stall_cells"):
+            squares = [parking_outline(u["row"]["polygon_a"], u["row"].get("attrs")) for u in round_uniq.values()]
+            sp = parking_spaces(arch, [m["polygon_a"] for m in members if m["element"] == "column"] + squares, ppi)
+            out.setdefault("parking", []).append({"sheet": sheet, "a_sheet": every[0]["a_sheet"], "floors": sorted({r["level"] for r in every}, key=_lv_key),
+                                                  "round_columns": len(squares),
+                                                  "spaces": sp, "cells": [{"number": c["number"], "polygon": c["polygon"]} for c in arch["stall_cells"]],
+                                                  "arch_polygons": [b["polygon"] for b in arch["bodies"] if b["long_in"] <= COLUMN_MAX_LONG_IN],
+                                                  "struct_polygons": [m["polygon_a"] for m in members if m["element"] == "column"] + squares})
+        zones = []
+        for m in [m for m in members if m["element"] == "column"]:
+            c = compare_member(m, arch["bodies"], lim, ppi)
+            c["hits"] = hits_of(c, arch, ppi) if "same" not in c["differences"] else []
+            findings.append({"kind": "column", "member": m, "cmp": c, "sheet": sheet, "ppi": ppi, "lim": lim, "arch": arch,
+                             "floors": list(m["levels"]), "centre": _centre(m["polygon_a"])})
+            zones.append(_expanded(min_rect(m["polygon_a"]), SEARCH_IN * ppi))
+        walls = [m for m in members if m["element"] == "shear_wall"]
+        by_levels: Dict[tuple, List[dict]] = defaultdict(list)
+        for w in walls:
+            by_levels[tuple(sorted(w["levels"]))].append(w)
+        for lv, ws in by_levels.items():
+            for core in _clusters_of_walls(ws, 6.0 * ppi):
+                c = compare_core(core, arch["bodies"], lim, ppi, arch.get("door_labels", []))
+                c["hits"] = hits_of(c, arch, ppi) if "same" not in c["differences"] else []
+                cen = tuple(np.mean([_centre(w["polygon_a"]) for w in core], axis=0))
+                findings.append({"kind": "core", "members": core, "cmp": c, "sheet": sheet, "ppi": ppi, "lim": lim, "arch": arch,
+                                 "floors": list(lv), "centre": cen})
+                for w in core:
+                    zones.append(_expanded(min_rect(w["polygon_a"]), 12.0 * ppi))
+        # concrete the architect draws that no structural member is near: not a disagreement (the framing plan
+        # does not carry it); counted, never listed
+        n_other, thick = 0, []
+        for b in arch["bodies"]:
+            if b["short_in"] < 4.0 or b["long_in"] > 700.0:
+                continue
+            X, Y = _grid([b["polygon"]])
+            inB = _mask(b["polygon"], X, Y)
+            near_z = np.zeros(X.shape, dtype=bool)
+            for z in zones:
+                if _bbox_hit(z, b["polygon"]):
+                    near_z |= _mask(z, X, Y)
+            if float((inB & near_z).sum()) / max(float(inB.sum()), 1.0) >= 0.3:
+                continue
+            n_other += 1
+            thick.append(b["short_in"])
+        if n_other:
+            out["not_on_framing"].append({"sheet": sheet, "floors": sorted({lv for r in rs for lv in [r["level"]]}), "count": n_other,
+                                          "thickness_in": [round(min(thick)), round(max(thick))]})
+    sections: List[dict] = []
+    seen_pages = set()
+    for sp in ([sections_page] if sections_page is not None else []) + list(sections_pages or []):
+        pkey = (str(sp.get("page_id")), str(sp.get("file_id") or sp.get("file_name")), str(sp.get("page_number")))
+        if pkey in seen_pages:                 # a page once (an index row may carry no page id: the file and page tell it apart)
+            continue
+        seen_pages.add(pkey)
+        pg = open_page(sp)
+        try:
+            sheet_ = re.sub(r"\.00$", "", str(sp.get("sheet_number") or "")) or None
+            sections += [dict(x, sheet=sheet_) for x in read_wall_sections(pg)]
+        finally:
+            try:
+                pg.close()
+            except Exception:
+                pass
+    found = list(notes) if notes is not None else find_opening_notes(notes_pages, open_page, index_rows)
+    out["engineer_notes"] = found
+    out["wall_sections"] = [{"marks": x["marks"], "limbs": x["limbs"]} for x in sections]
+    return _items(out, findings, sections, found)
+
+
+def _cluster(findings: List[dict]) -> List[List[dict]]:
+    groups: List[List[dict]] = []
+    for f in findings:
+        for g in groups:
+            g0 = g[0]
+            if g0["kind"] == f["kind"] and math.hypot(g0["centre"][0] - f["centre"][0], g0["centre"][1] - f["centre"][1]) <= (
+                    CLUSTER_PT if f["kind"] == "column" else 2 * CLUSTER_PT):
+                g.append(f)
+                break
+        else:
+            groups.append([f])
+    return groups
+
+
+def _lv_key(v):
+    return (0, int(v.split("_")[1])) if v.startswith("FLOOR_") else (1, 0)
+
+
+def _box_of(polys, pad: float = 40.0, cap: float = 900.0) -> List[float]:
+    pts = np.vstack([np.array(p, dtype=float).reshape(-1, 2) for p in polys])
+    lo, hi = pts.min(0) - pad, pts.max(0) + pad
+    return [round(float(lo[0]), 1), round(float(lo[1]), 1), round(float(hi[0]), 1), round(float(hi[1]), 1)]
+
+
+def _picture(sheet_ref: dict, floors: Sequence[str], structural_a, architect_a, hits_a) -> Dict[str, Any]:
+    """What a picture needs to draw this item on the A sheet: the page, the box (A-sheet points) and the
+    polygons (structural outline in red, the architect's concrete, what it reaches). No image is made here."""
+    sp = [structural_a] if structural_a and not isinstance(structural_a[0][0], (list, tuple)) else list(structural_a or [])
+    allp = sp + [p for p in (architect_a or [])][:12]
+    return {"a_sheet": {k: sheet_ref.get(k) for k in ("page_id", "file_id", "page_number", "sheet_number")},
+            "floors": list(floors), "box": _box_of(sp or allp), "polygons": {"structural_a": sp, "architect_a": list(architect_a or []),
+                                                                             "hits_a": list(hits_a or [])}}
+
+
+MINOR_IN = 4.0
+
+
+def _band(spaces: List[dict]) -> str:
+    big = [q for q in spaces if q["loss_in"] >= 6.0]
+    small = [q for q in spaces if q["loss_in"] < 6.0]
+    def nums(v):
+        n = sorted({q["number"] for q in v if q["number"]}, key=lambda x: int(x))
+        return (", ".join(n[:-1]) + f" and {n[-1]}") if len(n) > 1 else (n[0] if n else "")
+    parts = []
+    if big and nums(big):
+        parts.append(f"space{'s' if len({q['number'] for q in big if q['number']}) > 1 else ''} {nums(big)} lose{'' if len({q['number'] for q in big if q['number']}) > 1 else 's'} "
+                     f"about {_inches(sum(q['loss_in'] for q in big) / len(big))} inches of width between columns")
+    if small and nums(small):
+        lo, hi = min(q["loss_in"] for q in small), max(q["loss_in"] for q in small)
+        rng = _inches(lo) if round(lo) == round(hi) else f"{_inches(lo)} to {_inches(hi)}"
+        parts.append(f"space{'s' if len({q['number'] for q in small if q['number']}) > 1 else ''} {nums(small)} lose{'' if len({q['number'] for q in small if q['number']}) > 1 else 's'} "
+                     f"{'about ' if round(lo) == round(hi) else ''}{rng} inches")
+    return ", and ".join(parts)
+
+
+def _parking_item(pk: dict, cols: List[dict]) -> dict:
+    sp = pk["spaces"]
+    unread = [q for q in sp if not q["number"]]
+    line = [q for q in sp if q["where"] == "line"]
+    inside = [q for q in sp if q["where"] == "inside"]
+    first = f"{_floors_text(pk['floors']).capitalize()} parking: " + (_band(line) or "")
+    ins = sorted({q["number"] for q in inside if q["number"]}, key=lambda x: int(x))
+    if ins:
+        lo, hi = min(q["loss_in"] for q in inside), max(q["loss_in"] for q in inside)
+        ph = (f"the column standing inside space{'s' if len(ins) > 1 else ''} {' and '.join(ins) if len(ins) < 3 else ', '.join(ins[:-1]) + ' and ' + ins[-1]} "
+              f"is about {_inches(lo) if round(lo) == round(hi) else _inches(lo) + ' to ' + _inches(hi)} inches wider")
+        first += (", and " if line else "") + ph
+    on_line = [c for c in cols if not any(h["what"] == "parking stall" for h in c["hits"])]
+    if on_line:
+        pl = sorted({c["place"].replace("on the parking line ", "") for c in on_line})
+        first += (", and " if (line or ins) else "") + ("a bigger column stands " if len(on_line) == 1 else "bigger columns stand ") + \
+            " and ".join("on the parking line " + x if not x.startswith("between") else "on the parking line " + x for x in pl) + \
+            " (the width left there is not measured: that space is not a standard one)"
+    first += ", because the structural columns are bigger."
+    if unread:
+        first += f" {len(unread)} more space{'s' if len(unread) > 1 else ''} lose{'' if len(unread) > 1 else 's'} width but the number printed there could not be read."
+    first += f" {ASK}"
+    first = first.replace("  ", " ")
+    rows = sorted(sp, key=lambda q: (q["polygon"][0][1], q["polygon"][0][0]))
+    detail = [f"space {q['number'] or '(number not read)'}: architect {'clear width between columns' if q['where'] == 'line' else 'width left beside the column'} "
+              f"{q['arch_clear_in']:g} in, structural {q['struct_clear_in']:g} in, {q['loss_in']:g} in less "
+              f"({'columns on the lines of the space' if q['where'] == 'line' else 'a column inside the space'}; the space is {q['width_in']:g} in between its lines)"
+              for q in rows]
+    for c in cols:
+        detail.append(f"column {_where(_floors_text(c['floors']).capitalize(), c['place'])}: structural {_fmt(c['struct_in'])}, architect "
+                      f"{_fmt(c['arch_in']) if c['arch_in'] else 'joined into a wall strip'}")
+    if pk.get("round_columns"):
+        detail.append(ROUND_IN_PARKING)
+    allp = [list(map(list, q["polygon"])) for q in sp]
+    polys = pk["struct_polygons"]
+    box = _box_of(allp, pad=30.0) if allp else _box_of(polys[:1])
+    pic = {"a_sheet": {k: pk["a_sheet"].get(k) for k in ("page_id", "file_id", "page_number", "sheet_number")}, "floors": pk["floors"], "box": box,
+           "polygons": {"structural_a": polys, "architect_a": pk["arch_polygons"], "hits_a": allp}}
+    return {"kind": KIND, "element": "parking", "floors": pk["floors"], "differences": ["larger"], "sheets": {"architectural": pk["sheet"]},
+            "place": "parking", "spaces": rows, "rank": 4, "note": NOTE, "sentence": first, "detail": detail, "picture": pic, "pictures": [pic],
+            "polygons": pic["polygons"], "limits": {}, "hits": []}
+
+
+def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] = (), notes: Sequence[dict] = ()) -> Dict[str, Any]:
+    items: List[dict] = []
+    members: List[dict] = []
+    for g in _cluster(findings):
+        per_floor = []
+        for f in g:
+            c = f["cmp"]
+            per_floor.append({"floors": sorted(f["floors"], key=_lv_key), "sheet": f["sheet"], "differences": c["differences"],
+                              "struct_in": c.get("struct_in"), "arch_in": c.get("arch_in"), "shift_in": c.get("shift_in"),
+                              "covered": c.get("covered"), "stretches": c.get("stretches")})
+            members.append({"element": "column" if f["kind"] == "column" else "shear_wall", "floors": sorted(f["floors"], key=_lv_key),
+                            "differences": c["differences"], "struct_in": c.get("struct_in"), "arch_in": c.get("arch_in"),
+                            "shift_in": c.get("shift_in"), "covered": c.get("covered"), "centre": f["centre"],
+                            "hits": c.get("hits", []), "sheet": f["sheet"],
+                            "polygon_a": f["member"]["polygon_a"] if f["kind"] == "column" else None})
+        bad = [f for f in g if "same" not in f["cmp"]["differences"]]
+        if not bad:
+            continue
+
+        def weight(f):
+            c = f["cmp"]
+            return (-_rank(c.get("hits", [])), c.get("shift_in") or 0.0, -(c.get("covered") or 1.0))
+        top = max(bad, key=weight)
+        c = top["cmp"]
+        floors = sorted({lv for f in bad for lv in f["floors"]}, key=_lv_key)
+        diffs = list(dict.fromkeys(x for f in bad for x in f["cmp"]["differences"]))
+        hits = []
+        for f in sorted(bad, key=lambda f: _rank(f["cmp"].get("hits", []))):
+            for h in f["cmp"].get("hits", []):
+                if not any(h["what"] == o["what"] and h["label"] == o["label"] for o in hits):
+                    hits.append(h)
+        hits.sort(key=lambda h: _RANK.get(h["what"], 5))
+        differ = [f for f in bad if f["cmp"]["differences"] != ["same"]]
+        place = _place_on_every_sheet(differ, top)
+        sheets = {"architectural": top["sheet"]}
+        if top["kind"] == "column":
+            m0 = top["member"]
+            sheets["structural"] = m0["s_sheet"].get("sheet_number")
+            item = {"kind": KIND, "element": "column", "floors": floors, "differences": diffs, "sheets": sheets,
+                    "struct_in": c.get("struct_in"), "arch_in": c.get("arch_in"),
+                    "shift_in": max((f["cmp"].get("shift_in") or 0.0) for f in bad) or None, "place": place,
+                    "hits": hits, "rank": _rank(hits) + 1, "per_floor": per_floor, "limits": top["lim"], "note": NOTE,
+                    "polygons": {"structural_a": m0["polygon_a"], "structural_s": m0["polygon_s"], "architect_a": c.get("near_polygons"),
+                                 "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
+            item["pictures"] = [_picture(m0["a_sheet"], floors, m0["polygon_a"], c.get("near_polygons"), item["polygons"]["hits_a"])]
+            item["sentence"] = _col_first(item)
+            item["detail"] = _col_detail(item)
+            item["_a_sheet"] = m0["a_sheet"]
+        else:
+            st = [s_ for f in bad for s_ in f["cmp"].get("stretches", [])]
+            core = top["members"]
+            mk = core_marks(core, sections, top["ppi"]) if sections else None
+            doors_found = any(x.get("door_labels") for x in st if x["side"] == "structural_only")
+            item = {"kind": KIND, "element": "shear_wall_core", "floors": floors, "differences": diffs, "sheets": sheets,
+                    "thickness_in": c.get("thickness_in"), "stretches": st, "place": place, "marks": mk, "notes": list(notes),
+                    "note_text": approval_note(notes),
+                    "hits": hits, "rank": -1 if (doors_found or any(h["what"] in ("exit door", "door", "opening") for h in hits)) else 3, "per_floor": per_floor, "limits": top["lim"], "note": NOTE,
+                    "polygons": {"structural_a": [w["polygon_a"] for w in core], "structural_s": [w["polygon_s"] for w in core],
+                                 "architect_a": c.get("near_polygons"), "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
+            item["pictures"] = [_picture(core[0]["a_sheet"], floors, [w["polygon_a"] for w in core], c.get("near_polygons"), [])]
+            item["by_floor"] = _by_floor(differ)
+            item["sheets_all"] = list(dict.fromkeys(f["sheet"] for f in sorted(differ, key=lambda f: _lv_key(sorted(f["floors"], key=_lv_key)[0]))))
+            item["sentence"] = _core_first(item)
+            item["detail"] = _core_detail(item)
+            item["_a_sheet"] = core[0]["a_sheet"]
+        items.append(item)
+
+    def make_group(grp, place, kind_text):
+        gi = {"kind": KIND, "element": "column_group", "floors": sorted({f for p in grp for f in p["floors"]}, key=_lv_key),
+              "differences": list(dict.fromkeys(d for p in grp for d in p["differences"])),
+              "sheets": grp[0]["sheets"], "place": place, "kind_text": kind_text, "rank": min(p["rank"] for p in grp), "note": NOTE,
+              "members": sorted([{"struct_in": p["struct_in"], "arch_in": p["arch_in"], "floors": p["floors"],
+                                  "differences": p["differences"], "shift_in": p.get("shift_in"), "place": p["place"],
+                                  "hits": [h for h in p["hits"] if h["what"] == "parking stall"] or p["hits"],
+                                  "per_floor": p["per_floor"], "picture": p["pictures"][0]} for p in grp],
+                                key=lambda m: (m["picture"]["box"][1], m["picture"]["box"][0])),
+              "limits": grp[0]["limits"]}
+        gi["pictures"] = [m["picture"] for m in gi["members"]]
+        allp = [q for m in gi["members"] for q in m["picture"]["polygons"]["structural_a"]]
+        gi["picture"] = {"a_sheet": gi["pictures"][0]["a_sheet"], "floors": gi["floors"], "box": _box_of(allp, pad=30.0),
+                         "polygons": {"structural_a": allp, "architect_a": [], "hits_a": []}}
+        gi["polygons"] = {"structural_a": allp}
+        gi["sentence"] = _group_first(gi)
+        gi["detail"] = _group_detail(gi)
+        return gi
+    def size_gap(i):
+        s_, a_ = i["struct_in"], i["arch_in"]
+        g = max(abs(s_[0] - a_[0]), abs(s_[1] - a_[1])) if s_ and a_ else 99.0
+        return max(g, i.get("shift_in") or 0.0)
+    minor = [i for i in items if i["element"] == "column" and (size_gap(i) < MINOR_IN or i["differences"] == ["joined"])
+             and not any(h["what"] in ("exit door", "door", "opening", "window", "parking stall", "parking stall line") for h in i["hits"])]
+    items = [i for i in items if i not in minor]
+    out["minor"] = [{"sentence": _col_first(i), "floors": i["floors"], "picture": i["pictures"][0], "detail": _col_detail(i)} for i in minor]
+    cols = [i for i in items if i["element"] == "column"]
+    # only a column whose WORST hit is a parking stall or stall line becomes part of the parking item (always rank 4, no door evidence):
+    # a column that also reaches an exit door, a door, an opening, a window or a room keeps its own item and its rank, never downgraded
+    park_cols = [i for i in cols if i["hits"] and any(h["what"] in ("parking stall", "parking stall line") for h in i["hits"])
+                 and _rank(i["hits"]) >= _RANK["parking stall"]]
+    claimed: List[dict] = []
+    for pk in out.get("parking", []):
+        # only the columns of THIS parking entry's sheet and floors: a column on another sheet's parking line (or on a floor this entry
+        # does not cover) is described by its own sheet's entry, or keeps its own item when no entry covers its floors
+        mine = [c for c in park_cols if c not in claimed and c["pictures"][0]["a_sheet"].get("page_id") == pk["a_sheet"].get("page_id")
+                and set(c["floors"]) <= set(pk["floors"])]
+        if not pk["spaces"] and not [c for c in mine if not any(h["what"] == "parking stall" for h in c["hits"])]:
+            continue
+        claimed.extend(mine)
+        items = [i for i in items if i not in mine]
+        it = _parking_item(pk, mine)
+        items.append(it)
+    rest = defaultdict(list)
+    for i in items:
+        if i["element"] == "column" and i["rank"] >= 6:
+            k = _primary(i["differences"])
+            if k in ("larger", "shifted"):
+                # a group is drawn on ONE page: columns of different architectural pages never share a group (and so never a picture)
+                rest[(k, str((i["pictures"][0]["a_sheet"] or {}).get("page_id")))].append(i)
+    for (k, _pid), grp in rest.items():
+        if len(grp) >= 2:
+            items = [i for i in items if i not in grp]
+            gk = make_group(grp, "", k)
+            gk["rank"] = 6
+            items.append(gk)
+    for i in items:
+        if "picture" not in i:
+            i["picture"] = i["pictures"][0]
+    items.sort(key=lambda it: (it["rank"], _lv_key(it["floors"][0]), it["picture"]["box"][1], it["picture"]["box"][0]))
+    out["items"] = items
+    out["members"] = members
+    out["summary"] = summarize(members, out.get("not_on_framing", []), out.get("minor", []))
+    return out
+
+
+def summarize(members: Sequence[dict], not_on_framing: Sequence[dict] = (), minor: Sequence[dict] = ()) -> List[str]:
+    """One sentence per floor and kind of difference. Each column counts once, under its main difference, so the
+    counts add up to the columns that differ."""
+    cnt: Dict[Tuple[str, str, str], int] = defaultdict(int)
+    for m in members:
+        if m["differences"] == ["same"]:
+            continue
+        key = _primary(m["differences"]) if m["element"] == "column" else "core"
+        for lv in m["floors"]:
+            cnt[(lv, m["element"], key)] += 1
+    word = {"larger": "larger on the structural plan", "smaller": "smaller on the structural plan",
+            "turned": "turned (the long side runs the other way)", "shifted": "shifted",
+            "different_size": "a different size on the two plans", "not_drawn": "not drawn by the architect",
+            "joined": "drawn by the architect joined into a wall strip (size not compared)",
+            "core": "differ from the architect's concrete"}
+    out = []
+    for (lv, el, d), n in sorted(cnt.items(), key=lambda kv: (_lv_key(kv[0][0]), kv[0][1], kv[0][2])):
+        noun = "column" if el == "column" else "shear-wall core"
+        verb = ("is " if n == 1 else "are ") + word[d] if d != "core" else ("differs" if n == 1 else "differ") + " from the architect's concrete"
+        out.append(f"{n} {noun}{'' if n == 1 else 's'} on the {_floor_name(lv)} {verb}. {NOTE[0].upper() + NOTE[1:]}.")
+    for nf in not_on_framing:
+        for lv in nf["floors"]:
+            lo, hi = nf["thickness_in"]
+            n = nf["count"]
+            out.append(f"Behind the detail: {n} concrete bod{'y' if n == 1 else 'ies'} "
+                       f"({lo if lo == hi else f'{lo} to {hi}'} in thick) {'is' if n == 1 else 'are'} drawn on the architect's "
+                       f"{_floor_name(lv)} plan and {'is' if n == 1 else 'are'} not on the framing plan as columns or shear walls; "
+                       f"this is not counted as a disagreement.")
+    for m in minor:
+        out.append(("Behind the detail, not compared: " if "not compared" in m["sentence"] else
+                    "Behind the detail, under 4 inches and away from doors, wall openings and parking: ") + m["sentence"])
+    return out
+
+
+__all__ = ["KIND", "learn_paint", "read_arch", "limits", "compare_member", "compare_core", "hits_of", "check", "summarize",
+           "applicable", "min_rect", "place_of", "read_wall_sections", "core_marks", "find_opening_notes", "approval_note", "parking_spaces", "room_labels"]

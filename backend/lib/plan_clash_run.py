@@ -1,0 +1,142 @@
+"""The clash comparison of one plan reading, start to end, and where it runs.
+
+On a real set it is minutes of pure Python, so the server runs it in one process of its own at a lower priority: the screens other people have
+open are not slowed by it. The job is plain data; that process opens the same files the reading already fetched, with the words already read.
+
+A small set, a computer without the memory for a second reader, or a job that cannot be handed over is compared in a thread, as before. A
+process that died or never came back is a FAILURE that is said (the list is called out of date): the same work is not started again inside the
+web server, which would then be the one to run out of memory."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import pickle
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
+
+#: rows to compare from which a process of its own is worth its start (a few seconds)
+WORTH_A_PROCESS = 300
+#: no comparison measured has taken a quarter of this
+CEILING_S = 3600.0
+#: PLAN_CLASH_WORKER=0 keeps the comparison in the web server's process
+SWITCH = "PLAN_CLASH_WORKER"
+
+
+def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
+    """The pipes, holes and openings against the frame; `skips`: the shapes of the frame that could not be read."""
+    from lib import plan_clash as C
+    return C.check_gated(job["structure"], job["plumbing"], job["pages"], sleeves=job["sleeves"], scales=job["scales"], sleeve_sheets=job["sleeve_sheets"],
+                         redraw=job["redraw"], facts=job["facts"], skips=skips, page_tracks=job["floor_tracks"], pair_refusals=job["pair_refusals"])
+
+
+def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, Any]:
+    """{"result", "trouble"}: check_gated, then the structure against the architect's plans, then every other check. The first may raise; a
+    failure of the others is said in the list and in `trouble` [(what, error)] and never sinks it."""
+    from lib import plan_clash as C
+    trouble: List[Tuple[str, str]] = []
+    res = gated(job, job["skips"])
+    # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list
+    try:
+        res["plan_differences"] = C.plan_differences(job["structure_results"], job["by_track"], open_page, job["facts"])
+    except Exception as e:
+        logger.exception("plan structure-vs-architect failed: %r", e)
+        trouble.append(("structure-vs-architect", repr(e)))
+    # what the other checks add, and every page and kind of comparison that was or was not made (lib.plan_clash_more)
+    try:
+        res["more"] = C.more_checks(
+            res, structure=job["structure"], plumbing=job["plumbing"], sleeves=job["sleeves"], redraw=job["redraw"], sleeve_sheets=job["sleeve_sheets"],
+            pages=job["pages"], page_tracks=job["page_tracks"], scales=job["scales"], facts=job["facts"], skips=job["skips"], walls=job["walls"],
+            areas=job["areas"], doors=job["doors"], structure_results=job["structure_results"], by_track=job["by_track"], open_page=open_page)
+    except Exception as e:
+        logger.exception("plan clash coverage failed: %r", e)
+        trouble.append(("coverage", repr(e)))
+        res["more"] = C.more_failed([t for t, _ps in job["by_track"]])
+    return {"result": res, "trouble": trouble}
+
+
+def _in_process(job_file: str) -> Dict[str, Any]:
+    """IN THE PROCESS: the job read back, its pages opened from the files on this disk."""
+    from lib import plan_page as pp
+    with open(job_file, "rb") as fh:
+        held = pickle.load(fh)
+    for key, words in held["words"]:
+        pp._WORDS.put(key, words)
+    paths, cache_dir = held["paths"], held["cache_dir"]
+    opened, unfetched = set(), set()
+
+    def open_page(page):
+        path = paths.get(str(page.get("file_id")))
+        opened.add(str(page.get("page_id")))
+        if not path:
+            unfetched.add(str(page.get("file_id")))
+            raise FileNotFoundError(f"no file for {page.get('file_name')}")
+        return pp.PlanPage(path, int(page["page_number"]), cache_dir=cache_dir)
+    out = compare(held["job"], open_page)
+    out["result"].pop("gated", None)                 # the rows it was given, which the caller has
+    out["opened"], out["unfetched"] = sorted(opened), sorted(unfetched)
+    return out
+
+
+def _hand_over(job: Dict[str, Any], fetch, folder: str) -> str:
+    """The job in one file of the reading's own folder; `fetch(page)` opens a page of each file. Raises when it cannot be written."""
+    from lib import plan_page as pp
+    paths, words = {}, []
+    for page in job["pages"]:
+        fid = str(page.get("file_id"))
+        if fid not in paths:
+            try:
+                pg = fetch(page)                     # fetches the file
+                paths[fid] = pg.path
+                pg.close()
+            except Exception as e:                   # the checks say which drawing could not be opened
+                logger.warning("plan clash: %s not fetched: %r", page.get("file_name"), e)
+                paths[fid] = None
+        key = pp._words_key(paths[fid], page["page_number"]) if paths[fid] else None
+        got = pp._WORDS.get(key)
+        if got is not None:
+            words.append((key, got))
+    out = os.path.join(folder, "clash_job.pkl")
+    with open(out, "wb") as fh:
+        pickle.dump({"job": job, "paths": paths, "cache_dir": folder, "words": words}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    return out
+
+
+def own_process(job: Dict[str, Any]) -> bool:
+    """Whether this job gets a process of its own: big enough, not switched off, and memory for one more reader of drawings."""
+    if os.environ.get(SWITCH, "").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    if len(job["structure"]) + len(job["plumbing"]) + len(job["sleeves"]) < WORTH_A_PROCESS:
+        return False
+    from lib import plan_set_health as H
+    return H._workers_for_headroom(H._memory_headroom_bytes()) >= 1
+
+
+async def run(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, make_pool: Optional[Callable] = None,
+              ceiling_s: Optional[float] = None, look: Optional[Callable[[dict], Any]] = None) -> Dict[str, Any]:
+    """`compare`, off the web server's own work. An error of the comparison itself is raised as it is.
+
+    WHICH PAGES IT USED: a reading is judged only by those, so the process says which it opened ("opened", and "unfetched": the files it
+    wanted and did not get). Handing over the files is no use of a page: `look` opens one without counting it. In a thread `open_page`
+    counts them itself."""
+    job_file = None
+    if own_process(job):
+        try:
+            job_file = await asyncio.to_thread(_hand_over, job, look or open_page, folder)
+        except Exception as e:
+            logger.warning("plan clash: compared in the web process, the job could not be handed over: %r", e)
+    if job_file is None:
+        return await asyncio.to_thread(compare, job, open_page)
+    from lib import plan_set_health as H
+    pool, fine = None, False
+    try:
+        pool = (make_pool or H._make_pool)(1)
+        out = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(pool, _in_process, job_file), ceiling_s or CEILING_S)
+        fine = True
+        return out
+    except asyncio.TimeoutError:
+        raise RuntimeError("the comparison did not finish in the time it is given")
+    finally:
+        if pool is not None:
+            await asyncio.to_thread(H._stop_pool, pool, fine)
