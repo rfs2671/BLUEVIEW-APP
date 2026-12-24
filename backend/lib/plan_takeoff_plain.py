@@ -109,7 +109,8 @@ class NotChecked(NamedTuple):
     trade: str
     what: str               # a short plain reason
     count: int
-    kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line; "check": counted, worth a look
+    kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line; "check": counted, worth a look;
+                           # "settled": shown to be something else, in no number and no question
     noun: Tuple[str, str] = ()   # what one counted entry IS when it is not a "line" (a sheet, a riser tag)
 
 
@@ -150,11 +151,15 @@ class Plain(NamedTuple):
 
     def left_out(self) -> List[NotChecked]:
         """What is NOT in the numbers."""
-        return [n for n in self.not_checked if n.kind != "check"]
+        return [n for n in self.not_checked if n.kind not in ("check", "settled")]
 
     def please_check(self) -> List[NotChecked]:
         """What IS in the numbers and worth a person's look."""
         return [n for n in self.not_checked if n.kind == "check"]
+
+    def settled(self) -> List[NotChecked]:
+        """What was looked at and is something else: shown at the very end, never among what is open."""
+        return [n for n in self.not_checked if n.kind == "settled"]
 
     def floors_used(self) -> List[str]:
         """Every level any row has a number for OR was refused for, from the takeoff itself."""
@@ -198,7 +203,7 @@ def _named_levels(reason: str) -> List[int]:
     return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
 
 
-from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, NO_NUMBER, NOT_IN_FIGURE  # noqa: E402
+from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, NO_NUMBER, NOT_IN_FIGURE, SETTLED  # noqa: E402
 
 
 def _said_once(notes: Sequence[str]) -> str:
@@ -236,7 +241,7 @@ def _column_row(sk: str, t, lines, refused=()) -> "Item":
     # what the count lines say beside their number: sizes not checked, a typical plan
     cav = _said_once([x for l in mine for x in str(l.note or "").split("; ")
                       if x and not x.startswith("at least") and NOT_IN_FIGURE not in x])
-    why = "; ".join(x for x in (t.missing[:1].upper() + t.missing[1:], cav) if x) if least else ""
+    why = ". Also: ".join(x for x in (t.missing[:1].upper() + t.missing[1:], cav) if x) if least else ""    # a remark is no reason of it
     return Item(sk, TRADE_NAME.get(t.trade, t.trade), what + (AT_LEAST_NAME if least else ""), _r(t.qty), _unit(t.unit),
                 not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least, caveat=cav, minimum_why=why,
                 not_counted=none, least_floors=short)
@@ -716,7 +721,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                        and (which_set(l.set_label), l.trade, l.item, l.tag) in floor_refused)
                and getattr(l, "stated", "") not in AREA_PRINTED_KINDS]
     if tr is not None:
-        refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused if l.status != CHECK]
+        refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused
+                    if l.status not in (CHECK, SETTLED)]
     marks: Dict[Tuple[str, str, str], List[str]] = defaultdict(list)
     sf_types: Dict[str, set] = defaultdict(set)
     sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
@@ -769,6 +775,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     look = dict.fromkeys((which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason))
                          for l in (tr.refused if tr is not None else []) if l.status == CHECK)
     notc += [NotChecked(sk, t, w, 1, "check") for sk, t, w in look]
+    notc += [NotChecked(sk, t, w, 1, "settled") for sk, t, w in dict.fromkeys(
+        (which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason)) for l in (tr.refused if tr is not None else []) if l.status == SETTLED)]
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
@@ -991,7 +999,7 @@ def floor_label(f: str) -> str:
 
 def trades_for(p: Plain, k: str) -> List[str]:
     """Every trade that has a row or a not-checked item in set k, in page order."""
-    have = {r.trade for r in p.rows if r.set_key == k} | {n.trade for n in p.not_checked if n.set_key == k}
+    have = {r.trade for r in p.rows if r.set_key == k} | {n.trade for n in p.not_checked if n.set_key == k and n.kind != "settled"}
     order = list(TRADE_NAME.values())
     return sorted(have, key=lambda t: order.index(t) if t in order else 99)
 
@@ -1020,6 +1028,22 @@ def not_in_totals(p: Plain, k: str, trade: str):
     return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{left_out_words(n.trade, n.count, n.noun)} \u2013 {n.what.rstrip('.')}" for n in ns)
 
 
+#: a longer list is no paragraph: each of its entries stands on a line of its own
+ONE_PARAGRAPH = 600
+
+
+def not_in_totals_lines(p: Plain, k: str, trade: str) -> List[str]:
+    """What `not_in_totals` says, as the lines it is printed in: one, or a heading and a line for every entry."""
+    got = not_in_totals(p, k, trade)
+    if not got:
+        return []
+    if len(got[1]) <= ONE_PARAGRAPH:
+        return [got[1]]
+    ns = [n for n in p.not_checked if n.set_key == k and n.trade == trade and n.kind == "gap"]
+    return [f"Not in these totals: {_plural(len(ns), 'entry', 'entries')}, one on each line."] + [
+        f"{left_out_words(n.trade, n.count, n.noun)} \u2013 {n.what}" for n in ns]
+
+
 def _fmt(q) -> str:
     if q is None:
         return ""
@@ -1033,6 +1057,9 @@ def _sets(p: Plain, only: Optional[str]) -> List[str]:
 CHECK_TITLE = "Counted, please check"
 CHECK_INTRO = ("These ARE in the numbers above. Two drawings disagree about them, or a size is not settled. Look at both sheets "
                "before you order.")
+SETTLED_TITLE = "Appendix: looked at and left out"
+SETTLED_INTRO = ("Each of these was read as something else, for the reasons given. They are in no number above and nothing here is waiting "
+                 "for an answer; the list is for whoever wants to see what was passed over.")
 FOOTNOTE = ("Counts are for the whole building where a row says Yes. A row marked Not counted has no building number because "
             "part of it was not counted (the By floor page shows which floors). Wall lengths do not include the "
             "header over a door that could not be matched on the drawing.")
@@ -1101,9 +1128,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                         out.append(f"<tr><td colspan='4'><div class='hdrnote'><b>{CAVEAT_TITLE}:</b> {e(r.what)} - {e(r.caveat)}.</div></td></tr>")
             if trs:
                 out.append("</table>")
-            nit = not_in_totals(p, k, tname)
-            if nit:
-                out.append(f"<p class='gap'>{e(nit[1])}</p>")
+            for line in not_in_totals_lines(p, k, tname):
+                out.append(f"<p class='gap'>{e(line)}</p>")
     out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
     for k in [k for k in sets if any(a.set_key == k for a in p.areas)]:
         cols, arows, atot, notes = area_table(p, k)
@@ -1151,5 +1177,10 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked and not is_sum_row(r)))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
-    out.append("</ul></body></html>")
+    out.append("</ul>")
+    done = [n for n in p.settled() if only in (None, n.set_key)]
+    if done:
+        out.append(f"<h1 class='pb'>{e(SETTLED_TITLE)} ({len(done)})</h1><p class='intro'>{e(SETTLED_INTRO)}</p><ul class='small'>" + "".join(
+            f"<li>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.what)}</li>" for n in done) + "</ul>")
+    out.append("</body></html>")
     return "".join(out)

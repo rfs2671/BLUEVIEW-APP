@@ -42,11 +42,11 @@ class Sheet:
             self.ocg[name] = self.doc.add_ocg(name)
         return self.ocg[name]
 
-    def text(self, x, y, s, size=9.0, upright=True):
+    def text(self, x, y, s, size=9.0, upright=True, colour=(0, 0, 0)):
         """Centred on (x, y) as read on screen."""
         w = fitz.get_text_length(s, fontsize=size)
         if upright:
-            self.page.insert_text(self._p(x - w / 2, y + size * 0.35), s, fontsize=size, rotate=self.rotation)
+            self.page.insert_text(self._p(x - w / 2, y + size * 0.35), s, fontsize=size, rotate=self.rotation, color=colour)
         else:                                 # reads bottom to top
             self.page.insert_text(self._p(x + size * 0.35, y + w / 2), s, fontsize=size, rotate=(self.rotation + 90) % 360)
 
@@ -260,7 +260,7 @@ def make_set(seed, tmp_path, **force):
     r = outline(plan, x, y, cells[marks[1]][0], False)
     plan.rect(*r, layer=col_layer, fill=(0, 0, 0) if dark and beside else None)
     speckle(plan, *r, rng)
-    plan.text(x, y, printed[1])
+    plan.text(x, y, printed[1], colour=(1, 1, 1) if dark and beside else (0, 0, 0))    # it can be read
     w = fitz.get_text_length(printed[1], fontsize=9)
     plan.text(x - w / 2 - 4 - fitz.get_text_length("4-#5 T", fontsize=9) / 2, y, "4-#5 T")
     truth[marks[1]] += 1
@@ -471,7 +471,7 @@ def _mutants():
         mp.setattr(CM, "_segment_box", lambda *a: (lambda b: b and dict(b, dashed=False))(real(*a)))
 
     def bars_are_marks(mp):
-        mp.setattr(CM, "phrases", _without_hash(CM.phrases))
+        mp.setitem(globals(), "open_page", _without_hash(open_page))
 
     def bubbles_are_columns(mp):
         real = CM.resolve
@@ -511,7 +511,12 @@ def _mutants():
 
 
 def _without_hash(real):
-    return lambda page: [dict(p, text=p["text"].replace("#", "").replace("@", "")) for p in real(page)]
+    """Pages whose words have lost the "#" and "@" that tell a number of bars from a mark: every rule that rests on them is broken."""
+    def f(*a, **k):
+        page = real(*a, **k)
+        page._word_boxes = [(w[0].replace("#", "").replace("@", "") or "-", *w[1:]) for w in page.directed_word_boxes]
+        return page
+    return f
 
 
 @pytest.mark.parametrize("name", sorted(_mutants()))

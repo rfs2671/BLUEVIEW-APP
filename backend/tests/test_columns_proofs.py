@@ -417,7 +417,9 @@ def test_a_proof_holds_only_where_it_is_shown(tmp_path, name, seed):
 
 def test_a_plain_outline_of_an_odd_size_is_one_weak_fact():
     assert not CERT.excluded(["unfilled", "size"]) and not CERT.excluded(["unfilled", "shape"]) and not CERT.excluded(["size", "shape"])
-    assert CERT.excluded(["unfilled", "crossed"]) and CERT.excluded(["size", "outside"])
+    # a cross and a place say it may be no column; none says what else it is
+    assert not CERT.excluded(["unfilled", "crossed"]) and not CERT.excluded(["size", "outside"])
+    assert CERT.excluded(["unfilled", "opening"]) and CERT.excluded(["size", "title_block"])
     assert "rising_only" not in CERT.FACTS
 
 

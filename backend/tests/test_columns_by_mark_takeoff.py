@@ -114,8 +114,8 @@ def test_a_counted_column_in_question_is_never_listed_as_left_out():
 
 @pytest.mark.parametrize("kind", ["bubble", "dashed", "mark_in_words", "scheduled_one_side_not_found", "number_not_taken_as_mark"])
 def test_everything_named_reaches_the_person(kind):
-    p, _rows, _page = read(track({"FLOOR_2": floor(3, named=[{"kind": kind, "mark": "C7", "at": [720, 360], "open": False, "why": "w"}])}))
-    assert the_number(p).checked and any("C7" in n.what and "S-102" in n.what for n in p.left_out())
+    p, _rows, _page = read(track({"FLOOR_2": floor(3, named=[{"kind": kind, "mark": "C7", "at": [720, 360], "open": False, "why": "the word 'C7'"}])}))
+    assert the_number(p).checked and any("C7" in n.what and "S-102" in n.what for n in p.settled()), "settled, so not among what is open"
 
 
 @pytest.mark.parametrize("kind", ["shear_wall", "odd_outline", "bubble_or_column", "no_scale", "apart", "in_schedule_box"])
@@ -138,15 +138,15 @@ def test_a_typical_plan_is_labelled_and_said_once():
     f = dict(left_out=[{"why": "seen twice", "size": "24x40 in", "n": 2, "at": [[72, 144], [144, 72]], "solid": False}], typical=["FLOOR_5", "FLOOR_6"])
     p, _rows, _page = read(track({"FLOOR_5": floor(7, "S-104", **f), "FLOOR_6": floor(7, "S-104", **f)}))
     assert the_number(p).qty == 14 and "one plan drawn for the 5th floor and 6th floor" in the_number(p).checked_text
-    (line,) = p.left_out()
-    assert "5th floor and 6th floor" in line.what
+    (line,) = p.settled()
+    assert not p.left_out() and "5th floor and 6th floor" in line.what
 
 
 def test_what_is_left_out_for_two_reasons_is_said_with_both_its_size_and_its_places():
     why = CERT.words(["size", "unfilled"])
     p, _rows, page = read(track({"FLOOR_2": floor(3, left_out=[{"why": why, "size": "24x40 in", "n": 2, "at": [[72, 144], [144, 72]], "solid": False}])}))
     assert the_number(p).checked
-    for want in ("2 other outlines", "24x40 in", why, "1.0 in from the left, 2.0 in from the top"):
+    for want in ("Columns, 2nd floor: 2 outlines", "24x40 in", why, "1.0 in from the left, 2.0 in from the top"):
         assert want in page, want
 
 

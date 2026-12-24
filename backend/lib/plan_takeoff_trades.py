@@ -61,6 +61,8 @@ TRADE_SHEETS = (WALLS, STACKS, STRUCTURE)
 VERIFIED, REFUSED = "Verified", "Refused"
 #: a line about something that IS in the numbers and worth a person's look: never among what was left out
 CHECK = "Counted - please check"
+#: looked at, and shown to be something else than what is counted: in no number, and no question for a person
+SETTLED = "Left out - settled"
 #: no takeoff line carries this status any more: square feet from a floor-to-floor were removed
 #: (Roy, 2026-12-15). Kept only so old imports do not break.
 CONFIRMED = "Operator-confirmed height"
@@ -908,8 +910,9 @@ _SAID = {"bubble": ("in a plain circle on {sheet}, and the schedule gives no rou
          "mark_in_words": ("printed on {sheet} in a line of words, with no column outline at it: not taken as a column", True),
          "scheduled_one_side_not_found": ("starts or ends at this floor in the schedule and {sheet} shows no column with that mark: not "
                                           "counted on this floor", False),
-         "number_not_taken_as_mark": ("a bare number on {sheet} with no column outline at it: not taken as a column",
-                                      False)}
+         "number_not_taken_as_mark": ("", False)}
+#: so many places in one line at most: a longer list goes on in the next line, and a settled kind says how many more there are
+PLACES_A_LINE, PLACES_SETTLED = 100, 12
 
 
 def floor_words(level: str) -> str:
@@ -943,6 +946,12 @@ def _spots(named: Sequence[dict]) -> str:
     (x, y), more = got[0], got[1:]
     return f" (on the sheet {x:.1f} in from the left, {y:.1f} in from the top" + \
         ("; then " + "; ".join(f"{x:.1f}, {y:.1f}" for x, y in more) if more else "") + ")"
+
+
+def _some_spots(named: Sequence[dict], n: int) -> str:
+    """The first places of a settled kind, and how many more there are."""
+    got = _spots(named[:PLACES_SETTLED])
+    return got[:-1] + (f"; and {n - PLACES_SETTLED} more" if n > PLACES_SETTLED else "") + ")" if got else ""
 
 
 def _mark_order(m: str):
@@ -1050,6 +1059,12 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
     def left(what: str, why: str, where: str = both, status: str = REFUSED, note: str = ""):
         refused.append(TLine(STRUCTURE, COLUMN_ITEM, what, "Count", words, where, label, None, "ea", _COLUMN_METHOD, where or sched,
                              "", status, note, why))
+    def settled(why: str):
+        left("", why, note="", status=SETTLED)
+
+    def parts(ns: Sequence[dict]):
+        """A list with more places than one line holds, in as many lines as it takes: nothing open is cut short."""
+        return [ns[i:i + PLACES_A_LINE] for i in range(0, len(ns), PLACES_A_LINE)]
     exact = CERT.floor_exact(f)
     no_number = f.get("count") is None
     why_not = [] if exact else CERT.not_proven(f)
@@ -1083,7 +1098,7 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
     for n in open_:
         if kind(n) in _ALIKE and not n.get("mark"):
             alike[(kind(n), str(n.get("size") or ""))].append(n)
-    for (k, size), ns in alike.items():
+    for k, size, ns in [(k, size, part) for (k, size), all_ in alike.items() for part in parts(all_)]:
         said = _ALIKE[k][0 if len(ns) == 1 else 1].format(sheet=sheet, size=size or "size not read")
         left("", f"Columns, {words}: {len(ns)} {said}{_spots(ns)}.")
     # marks the schedule runs through this floor and the plan does not show: one line, with every mark
@@ -1097,7 +1112,7 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
     for n in open_:
         if kind(n) in ("apart", "not_placed"):
             away[(kind(n), str(n.get("why")))].append(n)
-    for (_k, why), ns in away.items():
+    for why, ns in [(why, part) for (_k, why), all_ in away.items() for part in parts(all_)]:
         many = Counter((str(n.get("mark") or "no mark"), str(n.get("size") or "size not read")) for n in ns)
         what = ", ".join(f"{m}, {z}" + (f" ({c} times)" if c > 1 else "") for (m, z), c in sorted(many.items(), key=lambda t: _mark_order(t[0][0])))
         left("", f"Columns, {words}: {len(ns)} outline{'s drawn like columns' if len(ns) > 1 else ' drawn like a column'} on {sheet} not counted ({what}) - "
@@ -1107,9 +1122,9 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
         if not (kind(n).startswith("scheduled_") and n.get("mark")) and not (kind(n) in _ALIKE and not n.get("mark")) \
                 and kind(n) not in ("apart", "not_placed", "unsplit_sheet"):
             same.setdefault((kind(n), n.get("mark"), n.get("why"), n.get("size")), []).append(n)
-    for (k, *_), ns in same.items():
+    for k, ns in [(k, part) for (k, *_), all_ in same.items() for part in parts(all_)]:
         n = ns[0]
-        mark = f"Column {n['mark']}" if n.get("mark") else "Columns"
+        mark = f"Column {n['mark']}" if n.get("mark") and k != "number_not_taken_as_mark" else "Columns"
         why = str(n.get("why") or "something on this sheet could not be read")
         if k == "contradiction":
             why = why.replace("contradiction: ", "").replace(" in, scheduled", f" in on {sheet}, scheduled") + f" on {sched}"
@@ -1124,24 +1139,22 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
         ns = [n for n in named if kind(n) == k and not n.get("open")
               and not (k == "scheduled_one_side_not_found" and n.get("mark") in broken)]
         ns.sort(key=lambda n: _mark_order(str(n.get("mark") or "")))
-        if ns:
+        if k == "number_not_taken_as_mark":             # what is printed is quoted, never turned into a mark
+            for n in ns:
+                settled(f"Columns, {words}: on {sheet} {n.get('why')}{_spots([n])}.")
+        elif ns:
             many = Counter(str(n.get("mark") or "an outline with no mark") for n in ns)
             marks = _and([m + (f" ({c} times)" if c > 1 else "") for m, c in many.items()])
-            left("", f"Columns, {words}: {marks} - {said.format(sheet=sheet)}{_spots(ns) if placed else ''}.")
-    # everything else drawn at a column's size and left out for two reasons: said with both, its size and its places
-    rest = [g for g in f.get("left_out") or [] if isinstance(g, dict)]
-    walls, spaces = [g for g in rest if g.get("walls")], [g for g in rest if g.get("space") and not g.get("walls")]
-    for out, one, many_, are in (
-            ([g for g in rest if g not in walls and g not in spaces], "other outline of a column's size", "other outlines of a column's size",
-             "no column of this floor, for two reasons each"),
-            (walls, "piece of concrete", "pieces of concrete", "too long for a column and not counted"),
-            (spaces, "space of a column's size between other lines", "spaces of a column's size between other lines",
-             "no outline of a column, for two reasons each")):
-        if out:
-            total = sum(int(g.get("n") or 0) for g in out)
-            said = "; ".join(f"{g.get('n')} {g.get('size') or 'size not read'}, {g.get('why')}{_spots([{'at': p} for p in g.get('at') or []][:12])}"
-                             for g in sorted(out, key=lambda g: not g.get("solid")))
-            left("", f"Columns, {words}: {total} {many_ if total > 1 else one} on {sheet} {'are' if total > 1 else 'is'} {are} - {said}.")
+            settled(f"Columns, {words}: {marks} - {said.format(sheet=sheet)}{_some_spots(ns, len(ns)) if placed else ''}.")
+    # everything else drawn at a column's size and left out for two reasons: one short line for each reason and size, with its places
+    for g in sorted((g for g in f.get("left_out") or [] if isinstance(g, dict)), key=lambda g: (bool(g.get("space")), not g.get("solid"))):
+        n = int(g.get("n") or 0)
+        one, many_, are = (("piece of concrete", "pieces of concrete", "too long for a column and not counted") if g.get("walls") else
+                           ("patch of ink", "patches of ink", "larger than any column and not counted") if g.get("ink") else
+                           ("space of a column's size between other lines", "spaces of a column's size between other lines", "no outline of a column")
+                           if g.get("space") else ("outline of a column's size", "outlines of a column's size", "no column of this floor"))
+        settled(f"Columns, {words}: {n} {many_ if n != 1 else one} on {sheet}, {g.get('size') or 'size not read'}: {are} - {g.get('why')}"
+                f"{_some_spots([{'at': p} for p in g.get('at') or []], n)}.")
     # ── counted, and worth a look ──
     if unsized:
         split = "; ".join(f"{n} at {z.lower()}" if not z.startswith("size ") else f"{n} with a {z}"

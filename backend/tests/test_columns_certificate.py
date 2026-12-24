@@ -263,9 +263,11 @@ def boxed_tags_beside_marked_columns(s):
 
 @case
 def a_column_at_the_corner_of_a_small_bay(s):
+    """the squares at the crossings of the beams are too small for a bay and of no scheduled size: each of their sides runs on past them"""
     s.ppi, s.style, s.size = 1.125, "plain", {m: (12, 30) for m in s.marks}
     s.schedule()
     grid(s, s.plan(slab=False), 250, 250, 5, 2, where="beside")
+    return {"floor": 10, "exact": True}
 
 
 # ══════════════════════════════════════════════════════════════════════════

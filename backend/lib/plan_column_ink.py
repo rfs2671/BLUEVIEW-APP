@@ -38,6 +38,8 @@ THICK_PT = 3.0                    # a stroke this wide is a filled bar, not a li
 SHADE_PT = 75.0                   # a fill thicker than this (twice its area over its perimeter) shades an area; it fills no column
 HATCH_MIN = 3
 JOIN_PT = 1.2                     # ends of strokes nearer than this meet
+CORNER_PT, CORNER_SHARE = 4.4, 0.35  # sides that stop short of a corner, or run past it, by no more than this and this part of a side
+CORNER_MIN_PT = 2.5               # the shortest stroke that is still looked at as the side of one
 CELL_PX = 2.0                     # picture elements per point in the picture of the lines
 STROKE_GAP_PT = 10.0              # strokes of one hatch stand no farther apart
 
@@ -175,7 +177,7 @@ class Ink:
                         self.triangles.append(b)
                 self.outlines.append({"vertices": vertices, "samples": samples, "curved": curved, "box": b, "area": a,
                                       "body": body, "dark": body and tone <= SC.DARK_MAX, "drawn": 1 if closed else 0,
-                                      "tone": tone if body else None, "hint": hint})
+                                      "tone": tone if body else None, "hint": hint, "layer": str(d.get("layer") or "")})
             self._paint(pen, fills)
         self.bits = np.array(bits, dtype=float).reshape(-1, 4)
         self.bits = self.bits[np.argsort(self.bits[:, 0])] if len(self.bits) else self.bits
@@ -202,6 +204,10 @@ class Ink:
         # a hatch or a line of another pen may end at a corner: the strokes of one pen close their own loops
         for own in lines.values():
             self._join(own, 0.9, False)
+        # sides that nearly meet at a corner, or run on a little past it, are an outline all the same
+        short = [p for own in lines.values() for p in own if CORNER_MIN_PT <= math.dist(*p[0]) and
+                 max(abs(p[0][0][0] - p[0][1][0]), abs(p[0][0][1] - p[0][1][1])) <= SPECKLE_PT]
+        self._corners([p for p in pieces if len(p[0]) == 2 and not p[2]] + short)
 
     def _pale_lines(self, d: dict, faint: list, hatch: list, pieces: list, hint: bool) -> None:
         """One path stroked in a light tone: its closed runs are outlines like any other, and are marked as pale."""
@@ -322,6 +328,66 @@ class Ink:
                     keep([mid(end(last, p), end(i, p)), mid(end(i, q), end(j, q)), mid(end(j, r), end(k, r)), mid(end(k, s), end(last, s))],
                          False, sorted(ids))
 
+    def _corners(self, pieces: Sequence[tuple]) -> None:
+        """The outlines of four or more straight strokes, each meeting the next one at a right angle within CORNER_PT of both their ends."""
+        from scipy.spatial import cKDTree
+        got = [(p[0][0], p[0][1], p[3]) for p in pieces if CORNER_MIN_PT <= math.dist(*p[0][:2]) <= INKED_MAX_PT]
+        if len(got) < 4:
+            return
+        ends = np.array([q for p in got for q in p[:2]], dtype=float)
+        n = np.array([math.dist(p[0], p[1]) for p in got])
+        way = np.degrees(np.arctan2(ends[1::2, 1] - ends[0::2, 1], ends[1::2, 0] - ends[0::2, 0])) % 180.0
+        near = cKDTree(ends).query_pairs(CORNER_PT * 1.42, output_type="ndarray")
+        if not len(near):
+            return
+        i, j = near[:, 0] // 2, near[:, 1] // 2
+        square = np.abs(np.abs((way[i] - way[j] + 90.0) % 180.0 - 90.0) - 90.0) <= 3.0
+        # beside the longer of the two; a short side that is little more than its gaps counts only in a figure of four with equal sides across
+        most = np.minimum(CORNER_PT, CORNER_SHARE * np.maximum(n[i], n[j]))
+        stub = (np.minimum(n[i], n[j]) < PLAIN_MIN_PT) | (np.abs(ends[near[:, 0]] - ends[near[:, 1]]).max(axis=1) > CORNER_SHARE * np.minimum(n[i], n[j]) + 0.3)
+        stubs = {tuple(sorted(p)) for p in near[stub].tolist()}
+        near = near[(i != j) & square & (np.abs(ends[near[:, 0]] - ends[near[:, 1]]).max(axis=1) <= most + 0.3)]
+        at: Dict[int, List[int]] = {}
+        for a, b in near.tolist():
+            at.setdefault(a, []).append(b)
+            at.setdefault(b, []).append(a)
+        have = {tuple(round(v / 2.0) for v in o["box"]) for o in self.outlines if o["drawn"]}
+        seen = set()
+        for start in range(0, len(ends), 2):
+            if start // 2 in seen or len(at.get(start, ())) != 1 or len(at.get(start + 1, ())) != 1:
+                continue
+            path, here = [], start + 1                                 # out over one end of a stroke, on to the next stroke
+            while len(path) <= 12:
+                path.append(here // 2)
+                go = at.get(here, ())
+                if len(go) != 1:
+                    path = []
+                    break
+                here = go[0] ^ 1
+                if go[0] == start:
+                    break
+                if here // 2 in path:
+                    path = []
+                    break
+            seen |= set(path)
+            if not 4 <= len(path) <= 12:
+                continue
+            if any(tuple(sorted((a, b))) in stubs for p in path for a in (2 * p, 2 * p + 1) for b in at.get(a, ())) and \
+                    (len(path) != 4 or max(abs(n[path[0]] - n[path[2]]), abs(n[path[1]] - n[path[3]])) > 0.6):
+                continue
+            corners = [_meet(got[a][:2], got[b][:2]) for a, b in zip(path, path[1:] + path[:1])]
+            if None in corners:
+                continue
+            xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+            box = (min(xs), min(ys), max(xs), max(ys))
+            key, area = tuple(round(v / 2.0) for v in box), SC.area(corners)
+            if key in have or min(_size(box)) < PLAIN_MIN_PT or area <= 1.0:
+                continue
+            have.add(key)
+            samples = [s for p, q in zip(corners, corners[1:] + corners[:1]) for s in (p, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2))]
+            self.outlines.append({"vertices": corners, "samples": samples, "curved": False, "box": box, "area": area, "body": False, "dark": False,
+                                  "drawn": 1, "hint": any(got[a][2] for a in path), "pale": None})
+
     def strokes(self) -> List[tuple]:
         """Every stroke of the sheet as points; the sides of a straight outline one by one."""
         out: List[tuple] = []
@@ -354,40 +420,164 @@ class Ink:
                 pen.line([(x * CELL_PX, y * CELL_PX) for x, y in list(pts) + [pts[0]]], fill=1)
         return np.asarray(img, dtype=bool)
 
-    def cells(self, least: float, most: float, known: Sequence[tuple]) -> List[dict]:
-        """Every closed cell of a column's size between the sheet's lines that is no outline of `known` boxes: {"polygon", "box",
-        "sides", "runs_on" (no two of its corners are ones where both sides stop: it is a space between lines, and an outline that lies
-        against a wall or in a corner of the slab still has two), "row" (how many alike stand side by side)}."""
+    def cells(self, least: float, most: float, known: Sequence[tuple], words: Sequence[Tuple[float, float]] = ()) -> List[dict]:
+        """Every closed cell of a column's size between the sheet's lines that is no outline of `known` boxes, and every such cell that a line
+        running on past it cuts in pieces: {"polygon", "box", "sides", "runs_on" (every side of it lies on a line that runs on past it: it is
+        what other things leave between them), "ends" (the sides that do not), "row" (how many alike stand side by side), "table" (two of its neighbours of the same height
+        or width hold words, as it does itself: `words`)}."""
         from scipy import ndimage
         ink = self.lines_picture()
         lab, _n = ndimage.label(~ink)
-        found = []
+        found, small = [], {}
         taken = {tuple(round(v / 2.0) for v in b) for b in known}
         areas = np.bincount(lab.ravel())
-        for i, s in enumerate(ndimage.find_objects(lab), 1):
-            w, h = (s[1].stop - s[1].start) / CELL_PX + 0.5, (s[0].stop - s[0].start) / CELL_PX + 0.5
-            if min(w, h) < 0.7 * least or max(w, h) > 1.45 * most or areas[i] / CELL_PX ** 2 < 0.8 * least * least:
-                continue
-            b = (s[1].start / CELL_PX - 0.25, s[0].start / CELL_PX - 0.25, s[1].stop / CELL_PX + 0.25, s[0].stop / CELL_PX + 0.25)
-            if areas[i] / CELL_PX ** 2 >= 0.88 * w * h - 1.0 * (w + h):
+        objs = ndimage.find_objects(lab)
+        held: Dict[int, int] = {}
+        for x, y in words:
+            i, j = int(y * CELL_PX), int(x * CELL_PX)
+            if 0 <= i < lab.shape[0] and 0 <= j < lab.shape[1]:
+                near = lab[max(i - 6, 0):i + 7, max(j - 6, 0):j + 7]
+                near = near[near > 0]
+                k = int(np.bincount(near).argmax()) if len(near) else 0
+                held[k] = held.get(k, 0) + 1
+
+        def box_of(s):
+            return (s[1].start / CELL_PX - 0.25, s[0].start / CELL_PX - 0.25, s[1].stop / CELL_PX + 0.25, s[0].stop / CELL_PX + 0.25)
+
+        def looked(mask, b, area) -> Optional[dict]:
+            w, h = _size(b)
+            if min(w, h) < 0.7 * least or max(w, h) > 1.45 * most or area < 0.8 * least * least:
+                return None
+            if area >= 0.88 * w * h - 1.0 * (w + h):
                 poly, sides = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])], (min(w, h), max(w, h))
-            elif areas[i] / CELL_PX ** 2 < 0.3 * w * h:
-                continue
+            elif area < 0.3 * w * h:
+                return None
             else:
-                poly, sides, full = _turned_cell(lab[s] == i, b)
+                poly, sides, full = _turned_cell(mask, b)
                 if full < 0.88:
-                    continue
+                    return None
             if sides[0] < least * 0.96 or sides[1] > most or sides[1] > BLADE_ASPECT * sides[0]:
+                return None
+            if tuple(round(v / 2.0) for v in b) in taken or _near(b, known):
+                return None
+            return {"polygon": poly, "box": b, "sides": sides}
+        for i, s in enumerate(objs, 1):
+            b = box_of(s)
+            w, h = _size(b)
+            if max(w, h) > 1.45 * most or areas[i] < 9:
                 continue
-            if any(tuple(round(v / 2.0) + k for v in b) in taken for k in (0,)) or _near(b, known):
-                continue
-            found.append({"polygon": poly, "box": b, "sides": sides})
+            area = areas[i] / CELL_PX ** 2
+            if area >= 0.88 * w * h - 1.0 * (w + h) and max(w, h) >= 0.5 * least:
+                small[i] = b
+            c = looked(lab[s] == i, b, area)
+            if c:
+                c["face"] = i
+                found.append(c)
         for c in found:
             p = c["polygon"]
             c["hatch"] = self._between_hatch(c)
-            c["runs_on"] = sum(not self._carries_on(ink, p[k - 1], p[k]) and not self._carries_on(ink, p[(k + 1) % 4], p[k]) for k in range(4)) < 2
+            c["ends"] = [(p[k - 1], p[k]) for k in range(4) if not (self._carries_on(ink, p[k - 1], p[k]) or self._carries_on(ink, p[k], p[k - 1]))]
+            c["runs_on"] = not c["ends"]
+            c["table"] = self._in_table(c, lab, objs, held, box_of)
         _rows(found)
+        found += self._cut_cells(ink, lab, objs, areas, small, box_of, looked, least, most, [c["box"] for c in found])
         return found
+
+    def _in_table(self, c: dict, lab, objs, held: Dict[int, int], box_of) -> bool:
+        """Among the cells right beside it that are as high, and over and under it that are as wide, two or more have words of their own."""
+        b, n = c["box"], 0
+        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            for t in (2.0, 3.0, 4.0):
+                p, q = (b[0] - t if dx < 0 else b[2] + t if dx else x), (b[1] - t if dy < 0 else b[3] + t if dy else y)
+                i, j = int(q * CELL_PX), int(p * CELL_PX)
+                k = int(lab[i, j]) if 0 <= i < lab.shape[0] and 0 <= j < lab.shape[1] else 0
+                if k:
+                    o = box_of(objs[k - 1])
+                    same = abs(o[1] - b[1]) <= 1.5 and abs(o[3] - b[3]) <= 1.5 if dx else abs(o[0] - b[0]) <= 1.5 and abs(o[2] - b[2]) <= 1.5
+                    n += bool(same and held.get(k))
+                    break
+        return n >= 2
+
+    def _cut_cells(self, ink, lab, objs, areas, small: Dict[int, tuple], box_of, looked, least: float, most: float, done: Sequence[tuple]) -> List[dict]:
+        """The outlines of a column's size that one or more lines running on past them cut in pieces: the pieces together have two or more corners
+        of their own, where both sides stop."""
+        out: List[dict] = []
+        gap = 3.0
+
+        def corners(b) -> int:
+            p = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
+            return sum(not self._carries_on(ink, p[k - 1], p[k]) and not self._carries_on(ink, p[(k + 1) % 4], p[k]) for k in range(4))
+
+        def closed(b) -> bool:
+            """Each of the four sides is drawn, nearly all of its length."""
+            for i, j in ((0, 1), (1, 2), (3, 2), (0, 3)):
+                p = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
+                (x1, y1), (x2, y2) = p[i], p[j]
+                n = max(int(math.dist(p[i], p[j]) * CELL_PX), 4)
+                xs = np.clip(np.linspace(x1, x2, n + 1) * CELL_PX, 2, ink.shape[1] - 3).astype(int)
+                ys = np.clip(np.linspace(y1, y2, n + 1) * CELL_PX, 2, ink.shape[0] - 3).astype(int)
+                near = np.zeros(n + 1, dtype=bool)
+                for dx in range(-2, 3):
+                    for dy in range(-2, 3):
+                        near |= ink[ys + dy, xs + dx]
+                if near.mean() < 0.85:
+                    return False
+            return True
+
+        def keep(b, mask=None):
+            area = _size(b)[0] * _size(b)[1]
+            c = looked(None, b, area)
+            if c and not _near(b, done) and not any(_near(b, [q["box"]]) for q in out) and corners(b) >= 2:
+                out.append(dict(c, hatch=False, runs_on=False, ends=[((b[0], b[1]), (b[2], b[3]))], table=False, row=1, cut=True))
+        boxes = list(small.values())
+        by: Dict[tuple, List[int]] = {}
+        for k, b in enumerate(boxes):
+            for ax in (0, 1):
+                by.setdefault((ax, round(b[ax] / 2.0)), []).append(k)
+        seen = {tuple(round(v) for v in b) for b in boxes}
+        i = 0
+        while i < len(boxes) and len(boxes) < 40000:
+            b = boxes[i]
+            i += 1
+            for ax in (0, 1):                                          # the next piece to the right, and under it, of the same height or width
+                o = 1 - ax
+                for step in (-1, 0, 1, 2):
+                    for k in list(by.get((ax, round(b[ax + 2] / 2.0) + step), ())):
+                        c = boxes[k]
+                        if not (-0.6 <= c[ax] - b[ax + 2] <= gap and abs(c[o] - b[o]) <= 1.0 and abs(c[o + 2] - b[o + 2]) <= 1.0):
+                            continue
+                        u = (min(b[0], c[0]), min(b[1], c[1]), max(b[2], c[2]), max(b[3], c[3]))
+                        key = tuple(round(v) for v in u)
+                        if key in seen or max(_size(u)) > most:
+                            continue
+                        cut = (b[ax + 2] + c[ax]) / 2                  # the line between the two runs on past both ends of it
+                        p, q = ((cut, u[1]), (cut, u[3])) if ax == 0 else ((u[0], cut), (u[2], cut))
+                        if not (self._carries_on(ink, p, q) and self._carries_on(ink, q, p)):
+                            continue
+                        seen.add(key)
+                        boxes.append(u)
+                        for a2 in (0, 1):
+                            by.setdefault((a2, round(u[a2] / 2.0)), []).append(len(boxes) - 1)
+                        keep(u)
+        # a slanted line: two pieces that together are a rectangle
+        def slanted(k) -> bool:
+            s = objs[k - 1]
+            return areas[k] <= 0.93 * (s[0].stop - s[0].start) * (s[1].stop - s[1].start)
+        odd = [k for k in range(1, len(objs) + 1) if areas[k] / CELL_PX ** 2 >= 0.1 * least * least and max(_size(box_of(objs[k - 1]))) <= most and slanted(k)]
+        odds = set(odd)
+        for k in odd:
+            s = objs[k - 1]
+            y0, y1, x0, x1 = max(s[0].start - 5, 0), s[0].stop + 5, max(s[1].start - 5, 0), s[1].stop + 5
+            for j in np.unique(lab[y0:y1, x0:x1]).tolist():
+                if not j or j <= k or j not in odds:
+                    continue
+                b, c = box_of(s), box_of(objs[j - 1])
+                u = (min(b[0], c[0]), min(b[1], c[1]), max(b[2], c[2]), max(b[3], c[3]))
+                w, h = _size(u)
+                if min(w, h) >= 0.96 * least and max(w, h) <= most and (areas[k] + areas[j]) / CELL_PX ** 2 >= 0.8 * w * h - 2.0 * (w + h) and closed(u):
+                    keep(u)
+        return out
 
     def _between_hatch(self, c: dict) -> bool:
         """The space between two lines of a slanted hatch: at its own width from its sides stand more lines of the same slant."""
@@ -413,7 +603,7 @@ class Ink:
         n = max(math.dist(p, q), 1e-6)
         ux, uy = (q[0] - p[0]) / n, (q[1] - p[1]) / n
         hit = 0
-        for t in (2.5, 3.5, 4.5, 5.5):
+        for t in (2.5, 4.0, 5.5, 7.0):
             x, y = int((q[0] + ux * t) * CELL_PX), int((q[1] + uy * t) * CELL_PX)
             hit += bool(ink[max(y - 1, 0):y + 2, max(x - 1, 0):x + 2].any())
         return hit == 4
@@ -457,9 +647,19 @@ class Ink:
                 cut = np.minimum.reduce([x - b[0], b[2] - x, y - b[1], b[3] - y])
                 even = even or not straight and len(ids) == len(vs) and bool((cut <= 0.6).all())
                 full = float((u[ids, 1] - u[ids, 0]).sum()) * gap / max(w * h, 1e-6)
-                if not 0.55 <= full <= 1.6 + (0.8 if straight else 0.0):
+                # the strokes of a fill lie one over the other at one step, whatever the shape they fill
+                steady = not straight and len(vs) >= HATCH_MIN + 2 and gaps.std() <= 0.12 * gaps.mean() and gap <= 0.3 * min(w, h) \
+                    and len(ids) <= 2.2 * len(vs)
+                # level or upright strokes of different lengths are the fill of something turned only when their ends lie on its four sides
+                turned = None
+                if straight and not even and len(ids) == len(vs) >= HATCH_MIN + 2 and gaps.std() <= 0.12 * gaps.mean() and gap <= 0.3 * min(w, h):
+                    poly, sides = _round_points(np.concatenate([pts[:, :2], pts[:, 2:4]]))
+                    if 0.75 <= full * w * h / max(sides[0] * sides[1], 1e-6) <= 1.35 and max(sides) <= most * 1.05 and min(sides) >= 0.75 * least:
+                        turned = steady = {"polygon": poly, "sides": sides, "shape": "rect"}
+                if full > 1.6 + (0.8 if straight else 0.0) or full < (0.3 if steady else 0.55):
                     continue
-                if straight:                                              # the first and the last line stand a gap from the sides
+                even = even or bool(steady)
+                if straight and not turned:                                              # the first and the last line stand a gap from the sides
                     b = (b[0], b[1] - gap, b[2], b[3] + gap) if w >= 0 and th % 180 in (0, 1, 179) else (b[0] - gap, b[1], b[2] + gap, b[3])
                 b = tuple(float(x) for x in b)
                 own = self._edges(b, 1.2 + (gap if straight else 0.4 * gap))
@@ -467,7 +667,16 @@ class Ink:
                     continue
                 if _near(own or b, known, inside=True):
                     continue
-                out.append({"box": own or b, "n": len(ids), "angle": float(th), "gap": gap, "edge": bool(own)})
+                got = {"box": own or b, "n": len(ids), "angle": float(th), "gap": gap, "edge": bool(own)}
+                if turned and not own:
+                    got.update(turned)
+                elif not own and full < 0.8 and not straight:
+                    ends = np.concatenate([pts[:, :2], pts[:, 2:4]])
+                    poly, sides = _round_points(ends)
+                    if max(sides) > most * 1.05 or min(sides) < 0.75 * least:
+                        continue
+                    got.update(polygon=poly, sides=sides, shape="rect" if full * w * h >= 0.8 * sides[0] * sides[1] else "odd")
+                out.append(got)
         keep: List[dict] = []
         for o in sorted(out, key=lambda o: (not o["edge"], -o["n"])):
             if not _near(o["box"], [q["box"] for q in keep], inside=True):
@@ -649,6 +858,33 @@ class Ink:
         return len(g) < 2
 
 
+def _meet(a, b) -> Optional[Tuple[float, float]]:
+    """Where the lines of two strokes cross."""
+    (x1, y1), (x2, y2) = a
+    (x3, y3), (x4, y4) = b
+    d = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+    if abs(d) < 1e-9:
+        return None
+    p, q = x1 * y2 - y1 * x2, x3 * y4 - y3 * x4
+    return (p * (x3 - x4) - (x1 - x2) * q) / d, (p * (y3 - y4) - (y1 - y2) * q) / d
+
+
+def _round_points(p: np.ndarray) -> Tuple[list, Tuple[float, float]]:
+    """The smallest rectangle, however turned, round some points: (its corners, its sides)."""
+    m, best = p.mean(axis=0), None
+    for th in range(0, 90, 3):
+        c, k = math.cos(math.radians(th)), math.sin(math.radians(th))
+        q = (p - m) @ np.array([[c, -k], [k, c]])
+        lo, hi = q.min(axis=0), q.max(axis=0)
+        a = float(np.prod(hi - lo))
+        if best is None or a < best[0] - 1e-6:
+            best = (a, c, k, lo, hi)
+    _a, c, k, lo, hi = best
+    pts = np.array([(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]) @ np.array([[c, k], [-k, c]]) + m
+    w, h = (hi - lo).tolist()
+    return [[float(x), float(y)] for x, y in pts], (min(w, h), max(w, h))
+
+
 def _points(run: list) -> List[Tuple[float, float]]:
     """A run of strokes as points: a curve by eight of them."""
     pts = [(float(run[0][1][0]), float(run[0][1][1]))]
@@ -820,8 +1056,10 @@ def raw_shapes(ink: Ink) -> List[dict]:
         s = out.get(key)
         if s is None:
             s = out[key] = {"polygon": [list(p) for p in poly], "box": box, "shape": shape, "sides": sides, "dark": False,
-                            "filled": False, "hint": False, "dashed": False, "draws": 0, "pale": o.get("pale"), "tone": None}
+                            "filled": False, "hint": False, "dashed": False, "draws": 0, "pale": o.get("pale"), "tone": None, "layers": set()}
         s["draws"] += o["drawn"]
+        if o.get("layer"):
+            s["layers"].add(o["layer"])
         s["pale"] = "fill" if "fill" in (s["pale"], o.get("pale")) and not o["body"] else s["pale"] and o.get("pale")
         if o.get("tone") is not None:
             s["tone"] = o["tone"]
@@ -899,7 +1137,9 @@ def lettering(shapes: Sequence[dict]) -> set:
 
 def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[List[dict], List[tuple]]:
     """(patches, walls): the filled and the speckled regions of a column's size that no outline in `shapes` accounts for, with
-    "triangle" or "letter" on those of that form; and the boxes of the concrete that is longer than any column."""
+    "triangle" or "letter" on those of that form; and the boxes of the ink that is longer than any column. `ink.ways` says of each of those
+    what it is: "body" the ink fills its own area, "hollow" it leaves open spaces, "area" speckle strewn over it."""
+    ink.ways = {}
     from scipy import ndimage
     unit = ppi or 1.0
     least = SIDE_MIN_IN * ppi if ppi else PLAIN_MIN_PT + 2.0
@@ -924,6 +1164,8 @@ def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[Lis
             if max(w, h) > most * 1.05:
                 if a / max(w, h) >= 0.5 * least:
                     walls.append(b)
+                    side = _extent(lab[_cells_of(b, lab.shape)] == i)
+                    ink.ways[tuple(b)] = "body" if a >= 0.75 * side[0] * side[1] else "hollow"
                 continue
             sides = _extent(lab[_cells_of(b, lab.shape)] == i)
             if sides[0] < least * 0.93 or a < 0.35 * least * least:
@@ -954,6 +1196,7 @@ def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[Lis
                     taken[sel[keep]] = True
                     if max(_size(b)) > most:
                         walls.append(b)
+                        ink.ways[tuple(b)] = "body" if o["area"] >= 0.75 * _size(b)[0] * _size(b)[1] else "area"
         free = free[~taken]
         near = 8.0 * unit if ppi else 9.0
         # speckle strewn over an area far larger than any column is that area's shading

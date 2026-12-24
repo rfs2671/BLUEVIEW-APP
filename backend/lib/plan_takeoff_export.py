@@ -51,6 +51,7 @@ AREAS = "Areas"
 TRADES = (DOORS_WINDOWS, EQUIPMENT, ROOF_DRAINS, AREAS)
 REFUSED_SHEET = "Not verified - refused"
 CHECK_SHEET = "Please check"
+SETTLED_SHEET = "Left out, settled"
 #: A sheet's legend symbol count (lib.plan_legend_symbols, ruling 77): listed,
 #: never a figure, until the sub-bid benchmark has measured the matcher.
 LEGEND_SYMBOLS = "Legend symbols"
@@ -1079,9 +1080,8 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                     for col in range(1, 5):
                         ws.cell(row=ws.max_row, column=col).fill = amber_fill
                     ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="5C3900")
-            nit = _pl.not_in_totals(p, k, tname)
-            if nit:
-                ws.append([nit[1]])
+            for line in _pl.not_in_totals_lines(p, k, tname):
+                ws.append([line])
                 ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="7A1818")
                 for col in range(1, 5):
                     ws.cell(row=ws.max_row, column=col).fill = red_fill
@@ -1232,10 +1232,14 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             (o.sheet, o.track, o.tag, o.kind, "matched" if o.matched else "not matched", o.wall,
              o.width_ft, o.note) for o in tr.openings])
         extra_refused = [(l.trade, l.item, l.detail, l.basis, l.level, l.track, l.sheet, l.source,
-                          l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused if l.status != _tt.CHECK]
+                          l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused
+                         if l.status not in (_tt.CHECK, _tt.SETTLED)]
         look = [(l.item, l.detail, l.level, l.sheet, l.track, l.reason) for l in tr.refused if l.status == _tt.CHECK]
         if look:
             sheet(wb.create_sheet(details(CHECK_SHEET)), ("Item", "Mark", "Level", "Sheets", "Set", "What to check (it is counted)"), look)
+        done = [(l.item, l.level, l.sheet, l.track, l.reason) for l in tr.refused if l.status == _tt.SETTLED]
+        if done:
+            sheet(wb.create_sheet(details(SETTLED_SHEET)), ("Item", "Level", "Sheets", "Set", "What it is, and where"), done)
     ws = wb.create_sheet(details(REFUSED_SHEET))
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,

@@ -23,8 +23,11 @@ LINK_PT = 12.0                    # ink nearer than this is one drawing
 PX = 0.5                          # picture elements per point
 LONG = 0.7                        # a line this much of the sheet is a border, a match line or a grid line: it links nothing by itself
 DRAWING_PT = 40.0                 # a drawing is at least this wide and high (a bubble, an underline and an arrow are none)
+TITLE_FAR_PT = 220.0              # a title is never farther than this from its drawing
 OVER_PT, UNDER_PT = 110.0, 60.0   # how far under, or over, its drawing a title is printed
 SAME_PT = 3.0                     # one arrangement printed twice: the marks fall on each other within this
+FRAME_SHARE = 0.045               # the border of a sheet lies within this much of its edge
+WALL_PX = 15                      # two lines nearer than this are the two faces of a wall
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -39,7 +42,9 @@ _GENERIC = frozenset(("PLAN PLANS FLOOR FLOORS FLR FL LEVEL LEVELS FRAMING FRMG 
                       "NINTH TENTH ELEVENTH TWELFTH").split())
 #: words for HOW a floor is drawn, not which floor: two of these on one sheet are one floor drawn twice
 _WAYS = frozenset(("TOP BOTTOM BOT UPPER LOWER BARS BAR REINFORCING REINFORCEMENT REINF REBAR REBARS MAT FORMWORK SLAB OUTLINE DIMENSION "
-                   "DIMENSIONS DIMENSIONAL ADDED ADDITIONAL LAYOUT LAYOUTS COLUMN COLUMNS CONC STEEL OVERALL GENERAL AT OF PART").split())
+                   "DIMENSIONS DIMENSIONAL ADDED ADDITIONAL LAYOUT LAYOUTS COLUMN COLUMNS COL COLS CONC STEEL OVERALL GENERAL AT OF ARRANGEMENT").split())
+#: words that say one floor is drawn in one of several ways
+_ONE_WAY = re.compile(r"\b(TOP|BOTTOM|BOT|UPPER|LOWER)\b")
 _CONTINUES = re.compile(r"\bMATCH ?LINES?\b|\b(CONTINUED|CONTINUATION|CONT'?D|CONT\.)[^A-Z0-9]*(ON|SEE|FOR|AT)?\b.*\b[A-Z]{1,3}-?\d{2,4}|"
                         r"\b[A-Z]{1,3}-\d{2,4}[A-Z]?(\.\d+)?\b.*\bCONTINUATION\b")
 
@@ -57,6 +62,17 @@ def _own_words(text: str) -> frozenset:
     """The words of a title that a plain floor plan's title does not have."""
     got = re.sub(r"[^A-Z0-9 ]", " ", re.sub(r"\b[A-Z]{1,3}-\d{1,4}(\.\d+)?\b", " ", text.upper())).split()
     return frozenset(w for w in got if w not in _GENERIC and not re.fullmatch(r"\d+(ST|ND|RD|TH)?", w))
+
+
+def other_words(text: Any, levels: Sequence[str] = ()) -> List[str]:
+    """The words of a title that say more than which floor it is and how it is drawn, as printed. One of them may mean a part of the floor
+    (EAST WING, PART A, PHASE 1): the plan is then not shown to be all of it. A letter or a number left alone is one as well. The words of the names of `levels` are the
+    floor's own."""
+    names = {w for lv in levels for w in str(lv).split("_")}
+    said = re.sub(r"\b[A-Z]{1,3}-\d{1,4}(\.\d+)?\b", " ", re.sub(r"\bSCALE\b.*$", " ", str(text or "").upper()))
+    out = [w for w in _tokens(said) if w not in _GENERIC and w not in _WAYS and w not in names and not re.fullmatch(r"\d+(ST|ND|RD|TH)|\d+F", w)]
+    level = {w for w in _tokens(said) if re.fullmatch(r"\d+", w)} if re.search(r"\b(FLOORS?|FLRS?|FL|LEVELS?)\W+\d|\d/F|\d\W+\d+(ST|ND|RD|TH)\b", said) else set()
+    return list(dict.fromkeys(w for w in out if w not in level))
 
 
 def _stacks(flat: Sequence[dict]) -> List[List[int]]:
@@ -133,6 +149,8 @@ def headings(phrases: Sequence[dict], scale_boxes: Sequence[tuple], levels_of: C
                                    for j in np.nonzero(ruled)[0] for y, a, b in (lines[j],))
         plan = bool(_PLAN.search(t))
         if _POINTS_AWAY.search(t) and not (scaled and not re.search(r"\bNOTES?\b", t)):
+            continue
+        if not scaled and re.search(r"(?<!^)\b[A-Z]{1,3}-\d{3}\b", t):         # words that name another sheet point to it: they title nothing here
             continue
         strong = bool(scaled or ruled or h >= 1.15 * usual)
         named = tuple(levels_of(t) or levels_of(re.split(r"\s-\s", t)[0])) if plan or strong and len(t.split()) <= 5 and not re.search(r"['\"+]", p["text"]) else ()
@@ -242,100 +260,192 @@ class Drawings:
 # ══════════════════════════════════════════════════════════════════════════
 
 class Slabs:
-    """The solid parts of a sheet: what is enclosed by lines, once the grid lines, the sheet's border and the frames round whole
-    drawings are taken off and everything as thin as a line is gone. A line, a leader, a dimension or a ring never joins two parts."""
+    """The solid parts of a sheet. White paper is the default: a space the lines enclose is a slab only when it is SHOWN to be one, by columns
+    that stand in it or on its edge. The space round whole drawings, inside a frame or a dividing line or in an open court, is paper; a
+    space with no column at it joins nothing. A line, a leader, a dimension or a ring never joins two parts."""
 
-    def __init__(self, pieces: Sequence[Sequence[tuple]], width: float, height: float, columns: Sequence[tuple], titles: Sequence[tuple] = ()):
+    def __init__(self, pieces: Sequence[Sequence[tuple]], width: float, height: float, columns: Sequence[tuple], titles: Sequence[tuple] = (),
+                 heads: Sequence[tuple] = ()):
         """`pieces`: the sheet's strokes as points. `columns`: their boxes. `titles`: the boxes of printed titles; a space with one in it
-        is the paper round a drawing, not a slab."""
+        is the paper round a drawing, not a slab. `heads`: the boxes of any other words printed large."""
         from PIL import Image, ImageDraw
         from scipy import ndimage
         self.w, self.h = width, height
         at = np.array([((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in columns], dtype=float).reshape(-1, 2)
         img = Image.new("1", (int(width) + 2, int(height) + 2), 0)
         pen = ImageDraw.Draw(img)
-        straight, self.grid = [], []
+        straight, self.grid, self.edges = [], [], []
         for pts in pieces:
             if len(pts) == 2:
                 straight.append((*pts[0], *pts[1]))
             else:
                 pen.line([(x, y) for x, y in pts], fill=1, width=1)
+                self.edges += [(*p, *q) for p, q in zip(pts, pts[1:])]
         straight = np.array(straight, dtype=float).reshape(-1, 4)
         loose = _passes(straight, [p for p in pieces if len(p) > 2])
-        for (s, through), over in zip(_through(straight, at), loose):
-            if through:
+        for (s, through), over, side in zip(_through(straight, at), loose, _sides(straight)):
+            if through and not side:                                   # the edge of a slab may run through the middles of its columns
                 self.grid.append(tuple(s))
             elif not over:
                 pen.line([(s[0], s[1]), (s[2], s[3])], fill=1, width=1)
+                self.edges.append(tuple(s))
         for b in columns:
             pen.rectangle(b, fill=1)
         ink = ndimage.binary_dilation(np.asarray(img, dtype=bool), np.ones((3, 3), dtype=bool))
         self.lab, self.box = np.zeros(ink.shape, dtype=np.int32), {}
-        paper = ~ink
-        faces, n = ndimage.label(paper)
+        self.lone: List[Set[int]] = []                                 # the columns that stand free in one slab, slab by slab
+        self.touch: List[Set[int]] = []                                # the columns in or at the edge of one slab
+        self.held: List[Tuple[Set[int], Set[int]]] = []                # both, for each slab
+        faces, n = ndimage.label(~ink)
         if n:
-            self._parts(ink, faces, n, at, titles, ndimage)
+            self._parts(ink, faces, n, columns, titles, heads, ndimage)
 
-    def _parts(self, ink, faces, n, at, titles, ndimage) -> None:
+    def _bays(self, faces, out) -> Set[int]:
+        """The spaces shown to be bays of one slab: two of its outer edges, paper on their other side, run along them as one line each, from
+        the first bay to the last. Lines drawn from one plan's edge to the next one's, a dimension's, stop at both."""
+        H, W = faces.shape
+        runs = []
+        for x0, y0, x1, y1 in _carried(self.edges):
+            n = math.hypot(x1 - x0, y1 - y0)
+            if n < 2 * DRAWING_PT:
+                continue
+            at = np.arange(4.0, n - 4.0, 4.0)
+            ux, uy = (x1 - x0) / n, (y1 - y0) / n
+            beside = []
+            for off in (4.0, -4.0):
+                xs, ys = np.rint(x0 + at * ux - off * uy).astype(int), np.rint(y0 + at * uy + off * ux).astype(int)
+                ok = (xs >= 0) & (ys >= 0) & (xs < W) & (ys < H)
+                got = faces[ys[ok], xs[ok]]
+                beside.append(got[got > 0])
+            for a, b in (beside, beside[::-1]):
+                own = set(np.unique(a[~out[a]]).tolist())
+                if len(own) >= 3 and len(b) and out[b].mean() >= 0.8 and out[a].mean() <= 0.2:
+                    runs.append((own, (x0 + x1) / 2, (y0 + y1) / 2, ux, uy))
+        bays: Set[int] = set()
+        for k, (own, x, y, ux, uy) in enumerate(runs):
+            for own2, x2, y2, _u, _v in runs[k + 1:]:
+                if len(own & own2) >= 3 and abs((x2 - x) * uy - (y2 - y) * ux) >= DRAWING_PT:
+                    bays |= own & own2
+        return bays
+
+    def _parts(self, ink, faces, n, columns, titles, heads, ndimage) -> None:
+        H, W = ink.shape
+        at = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in columns]
         slices = ndimage.find_objects(faces)
         out = np.zeros(n + 1, dtype=bool)                              # the faces that are paper, not slab
         for edge in (faces[0], faces[-1], faces[:, 0], faces[:, -1]):
             out[np.unique(edge)] = True
-        page = ink.shape[0] * ink.shape[1]
-        for i, s in enumerate(slices, 1):
-            if (s[0].stop - s[0].start) * (s[1].stop - s[1].start) >= 0.7 * page:
+        near = FRAME_SHARE * min(H, W)
+        for i, (y, x) in enumerate(slices, 1):
+            # a space as high or as wide as the sheet is bounded by the sheet's own border and the lines that divide it
+            if (y.stop - y.start) * (x.stop - x.start) >= 0.7 * H * W or y.start <= near and y.stop >= H - near or x.start <= near and x.stop >= W - near:
                 out[i] = True
-        for x0, y0, x1, y1 in titles:
-            got = faces[max(int(y0), 0):int(y1) + 1, max(int(x0), 0):int(x1) + 1]
+
+        def under(b) -> int:
+            got = faces[max(int(b[1]), 0):int(b[3]) + 1, max(int(b[0]), 0):int(b[2]) + 1]
             got = got[got > 0]
-            if len(got):
-                k = int(np.bincount(got).argmax())
-                out[k] = True
+            return int(np.bincount(got).argmax()) if len(got) else 0
+        for b in titles:
+            out[under(b)] = True
         out[0] = False
-        for _ in range(4):                                             # frames in frames
-            solid = ink | (faces > 0) & ~out[faces]
-            solid = _opened(solid)
-            lab, m = ndimage.label(solid)
-            # a face that goes right round one or more whole drawings is the paper between them and their frame
-            again = False
-            here = np.array([lab[min(max(int(y), 0), lab.shape[0] - 1), min(max(int(x), 0), lab.shape[1] - 1)] for x, y in at], dtype=int)
-            for k in np.unique(here[here > 0]):
-                if (here == k).sum() < 2:
+        # what each space holds: columns on their own in it, columns at its edge, and whole drawings with columns of their own
+        ring = [(max(int(b[0]) - 4, 0), max(int(b[1]) - 4, 0), int(b[2]) + 6, int(b[3]) + 6) for b in columns]
+        at_face = [set(np.unique(faces[y0:y1, x0:x1]).tolist()) - {0} for x0, y0, x1, y1 in ring]
+        mid = [(min(max(int((b[1] + b[3]) / 2), 0), H - 1), min(max(int((b[0] + b[2]) / 2), 0), W - 1)) for b in columns]
+        lone: Dict[int, Set[int]] = {}
+        touch: Dict[int, Set[int]] = {}
+        own_of: Dict[int, Set[int]] = {}                               # a space -> its own columns, not those of whole drawings in it
+        court: Dict[int, tuple] = {}                                   # a space with columns in it -> (those of whole drawings in it, those at its rim)
+        inner: Dict[int, int] = {}                                     # a space closed in on all sides -> the space it lies in
+        size = lambda i: (slices[i - 1][0].stop - slices[i - 1][0].start) * (slices[i - 1][1].stop - slices[i - 1][1].start)       # noqa: E731
+        for i, (y, x) in enumerate(slices, 1):
+            here = {c for c, f in enumerate(at_face) if i in f}
+            inside = [c for c, (p, q) in enumerate(mid) if y.start < p < y.stop and x.start < q < x.stop]
+            if not here and not inside:
+                continue
+            if min(y.stop - y.start, x.stop - x.start) < DRAWING_PT or not inside:
+                touch[i] = here
+                continue
+            comp, _m = ndimage.label(faces[y, x] != i, np.ones((3, 3)))
+            rim = set(np.unique(np.concatenate([comp[0], comp[-1], comp[:, 0], comp[:, -1]])).tolist())
+            by: Dict[int, List[int]] = {}
+            for c in inside:
+                by.setdefault(int(comp[mid[c][0] - y.start, mid[c][1] - x.start]), []).append(c)
+            free: Set[int] = set()
+            whole = []
+            objs = ndimage.find_objects(comp)
+            for k, cs in by.items():
+                if not k or k in rim:
                     continue
-                s = ndimage.find_objects(lab)[k - 1]
-                own = np.bincount(faces[s][(lab[s] == k)].ravel(), minlength=n + 1)
-                own[0] = 0
-                big = int(own.argmax())
-                if out[big] or own[big] == 0:
+                v, u = objs[k - 1]
+                part = faces[y, x][v, u][comp[v, u] == k]
+                held = set(np.unique(part).tolist()) - {0, i}
+                for f in held:
+                    if f not in inner or size(i) < size(inner[f]):     # the nearest space round it
+                        inner[f] = i
+                own = held & {f for c in cs for f in at_face[c]}
+                if own and len(cs) >= 2 and min(v.stop - v.start, u.stop - u.start) >= DRAWING_PT:
+                    whole.append(cs)
+                else:
+                    free |= set(cs)
+            edge = here - {c for cs in whole for c in cs} - free
+            if whole and not free and not edge and (len(whole) > 1 or len(whole[0]) < len(columns)):
+                out[i] = True                                          # it goes round whole drawings and holds no column itself
+                continue
+            # round one group that is every column of the sheet, slab or paper alike, nothing is added across it
+            lone[i], touch[i], own_of[i] = free, free | edge | {c for cs in whole for c in cs}, free | edge
+            if free or whole and (len(whole) > 1 or len(whole[0]) < len(columns)):
+                court[i] = ([c for cs in whole for c in cs], edge)
+        # a space closed in by a slab that has columns of its own is a court of it, not a part of it, unless what stands in it is SHOWN to be of the
+        # same plan: half of its columns and more stand on the crossings of lines that columns outside it stand on. The columns on its rim are the slab's
+        for i, (drawn, edge) in court.items():
+            g, inside = inner.get(i, 0), lone[i] | set(drawn)
+            rest = [c for c in range(len(columns)) if c not in inside]
+            if not g or not own_of.get(g, set()) - inside or not rest or any(g not in at_face[c] for c in edge):
+                continue
+            here = lambda c, k: any(abs(at[c][k] - at[q][k]) <= 3.0 for q in rest)                  # noqa: E731
+            if 2 * sum(here(c, 0) and here(c, 1) for c in inside) < len(inside):
+                out[i] = True
+                del lone[i], touch[i]
+        # a space right inside a slab, with words printed large in it, is a court or a frame with another drawing in it
+        for b in heads:
+            f = under(b)
+            if lone.get(inner.get(f, 0)) and not out[f]:
+                out[f] = True
+        wide = np.unique(faces[_opened(faces > 0, WALL_PX)])
+        thin = np.ones(n + 1, dtype=bool)                              # what lies between the two lines of a wall holds like the lines do
+        thin[wide] = thin[0] = False
+        slab = np.zeros(n + 1, dtype=bool)
+        for i in range(1, n + 1):
+            slab[i] = not out[i] and (thin[i] or bool(touch.get(i)))
+        for i in self._bays(faces, out):                               # an empty bay of one slab
+            slab[i] = True
+        lab, _m = ndimage.label(_opened(ink | slab[faces]))
+        # a space with no column at it that lies against one part only is that part's: no column is added by it
+        for _ in range(3):
+            more = False
+            for i, (y, x) in enumerate(slices, 1):
+                if slab[i] or out[i]:
                     continue
-                inner = ink[s] | (faces[s] > 0) & ~out[faces[s]] & (faces[s] != big)
-                inner &= lab[s] == k
-                got, _q = ndimage.label(_opened(inner))
-                on = [int(got[int(y) - s[0].start, int(x) - s[1].start]) for (x, y), h in zip(at, here) if h == k]
-                parts = {q: on.count(q) for q in set(on) if q}
-                # every column in parts of two or more, and paper on all sides of them
-                if 0 not in on and parts and min(parts.values()) >= 2 and (len(parts) == 1 or self._wide(got, parts)) \
-                        and self._round(slices[big - 1], s, ndimage.find_objects(got), parts):
-                    out[big] = again = True
-            if not again:
+                y0, y1, x0, x1 = max(y.start - 6, 0), y.stop + 6, max(x.start - 6, 0), x.stop + 6
+                own = faces[y0:y1, x0:x1] == i
+                by_it = np.unique(lab[y0:y1, x0:x1][ndimage.binary_dilation(own, np.ones((3, 3)), iterations=5)])
+                by_it = by_it[by_it > 0]
+                if len(by_it) == 1:
+                    lab[y0:y1, x0:x1][own] = by_it[0]
+                    slab[i] = more = True
+            if not more:
                 break
         self.lab = lab
         self.box = {i: (s[1].start, s[0].start, s[1].stop, s[0].stop) for i, s in enumerate(ndimage.find_objects(lab), 1) if s}
+        self.lone = [v for i, v in lone.items() if slab[i] and v]
+        self.touch = [v for i, v in touch.items() if slab[i] and v]
+        self.held = [(lone[i], v) for i, v in touch.items() if slab[i] and lone.get(i)]
 
-    @staticmethod
-    def _round(face, at, boxes, parts) -> bool:
-        """The face goes round every part: a bay of a slab lies between the rest of it, not round it."""
-        for q in parts:
-            y, x = boxes[q - 1]
-            if not (face[0].start < y.start + at[0].start and y.stop + at[0].start < face[0].stop
-                    and face[1].start < x.start + at[1].start and x.stop + at[1].start < face[1].stop):
-                return False
-        return True
-
-    @staticmethod
-    def _wide(got, parts) -> bool:
-        """Each part is a drawing of its own size, not a strip or a spot of one: most of the frame's face is not between them."""
-        return all((got == q).sum() >= 0.1 * got.size for q in parts)
+    def shown_one(self, a: Sequence[int], b: Sequence[int]) -> bool:
+        """One slab has columns of both groups, those of one standing free in it and those of the other too, or on its edge: it is under both."""
+        a, b = set(a), set(b)
+        return any(free & a and v & b or free & b and v & a for free, v in self.held)
 
     def large(self, k: int, boxes: Sequence[tuple]) -> bool:
         """More than a column and what touches it."""
@@ -394,8 +504,61 @@ def _passes(seg: np.ndarray, bent: Sequence[Sequence[tuple]], least: float = 60.
     return out
 
 
+def _sides(seg: np.ndarray, tol: float = 1.0) -> List[bool]:
+    """Each straight stroke, and whether another stroke of another direction ends where it ends, at both its ends: the side of a closed
+    figure. A grid line runs on past the drawing and a beam line stops in the middle of an edge."""
+    out = [False] * len(seg)
+    if not len(seg):
+        return out
+    d = seg[:, 2:] - seg[:, :2]
+    n = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)
+    ends = np.concatenate([seg[:, :2], seg[:, 2:]])
+    who = np.tile(np.arange(len(seg)), 2)
+    for i in np.nonzero(n >= DRAWING_PT)[0]:
+        across = np.abs(d[who, 0] * d[i, 1] - d[who, 1] * d[i, 0]) / (n[who] * n[i]) > 0.2
+        long_ = n[who] >= DRAWING_PT
+        out[i] = all(((np.hypot(ends[:, 0] - x, ends[:, 1] - y) <= tol) & across & long_).any() for x, y in (seg[i, :2], seg[i, 2:]))
+    return out
+
+
+def _carried(edges: Sequence[tuple], tol: float = 1.0) -> List[tuple]:
+    """The lines, each drawn in one stroke or in pieces laid end to end. Two pieces are one line where they meet in one direction and no
+    other line ends at the same place: at the corner of a figure a line that goes on is another line."""
+    ends: Dict[tuple, List[Tuple[int, int]]] = {}
+    cell = lambda p: (int(round(p[0] / (2 * tol))), int(round(p[1] / (2 * tol))))                   # noqa: E731
+    pts = [((e[0], e[1]), (e[2], e[3])) for e in edges]
+    for i, pq in enumerate(pts):
+        if math.dist(*pq) > 2 * tol:
+            for j in (0, 1):
+                ends.setdefault(cell(pq[j]), []).append((i, j))
+    away = lambda i, j: math.atan2(pts[i][1 - j][1] - pts[i][j][1], pts[i][1 - j][0] - pts[i][j][0])     # noqa: E731
+    on: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    for i, pq in enumerate(pts):
+        for j in (0, 1):
+            cx, cy = cell(pq[j])
+            at = {(k, m) for u in (-1, 0, 1) for v in (-1, 0, 1) for k, m in ends.get((cx + u, cy + v), ()) if math.dist(pts[k][m], pq[j]) <= tol}
+            other = [q for q in at if q != (i, j)]
+            if (i, j) in at and len(other) == 1 and other[0][0] != i and abs(abs((away(i, j) - away(*other[0])) % (2 * math.pi)) - math.pi) <= 0.01:
+                on[(i, j)] = other[0]
+    out, seen = [], set()
+    for i, pq in enumerate(pts):
+        if i in seen:
+            continue
+        seen.add(i)
+        far = []
+        for j in (0, 1):
+            k = (i, j)
+            while k in on and on[k][0] not in seen:
+                k = (on[k][0], 1 - on[k][1])
+                seen.add(k[0])
+            far.append(pts[k[0]][k[1]])
+        out.append((*far[0], *far[1]))
+    return out
+
+
 def _through(seg: np.ndarray, at: np.ndarray, tol: float = 2.5) -> List[Tuple[tuple, bool]]:
-    """Each straight stroke, and whether the line it is a piece of runs through the middles of two or more columns."""
+    """Each straight stroke, and whether it is a line of the grid: the line it is a piece of runs through the middles of two or more
+    columns, or it runs from the same line to the same line as one that does, beside it: a line of the same set, whatever stands on it."""
     if not len(seg):
         return []
     d = seg[:, 2:] - seg[:, :2]
@@ -421,6 +584,11 @@ def _through(seg: np.ndarray, at: np.ndarray, tol: float = 2.5) -> List[Tuple[tu
             m = seg[i, :2] / 2 + seg[i, 2:] / 2
             if (np.abs((m[0] - seg[q, 0]) * d[q, 1] - (m[1] - seg[q, 1]) * d[q, 0]) / n[q] <= 1.5).any():
                 hit[i] = True
+    found = np.nonzero(hit & (n >= DRAWING_PT))[0]
+    for i in np.nonzero(~hit & (n >= DRAWING_PT))[0] if len(found) else ():
+        q = found[(np.abs((ang[found] - ang[i] + 90.0) % 180.0 - 90.0) <= 0.3) & (np.abs(n[found] - n[i]) <= 1.5)]
+        m = (seg[q, :2] + seg[q, 2:] - seg[i, :2] - seg[i, 2:]) / 2
+        hit[i] = bool((np.abs((m * d[i]).sum(1)) / n[i] <= 1.5).any())
     return [(tuple(s), bool(h)) for s, h in zip(seg, hit)]
 
 
@@ -456,8 +624,9 @@ def grid_labels(rounds: Sequence[Tuple[float, float, float]], words: Sequence[Tu
 # ══════════════════════════════════════════════════════════════════════════
 
 def copy_of(points: Sequence[Tuple[float, float]], marks: Sequence[str]) -> List[int]:
-    """The points that are the second print of an arrangement of marked columns drawn twice, or []: the same marks at the same places
-    from each other, moved by one step, with more white between the two than inside either, or with every mark of the sheet once in each."""
+    """The points that may be the second print of an arrangement of marked columns drawn twice, or []: the same marks at the same places
+    from each other, moved by one step. A building with rows alike looks the same: only what the columns stand in tells the two apart
+    (Slabs.shown_one, the grid labels), never the width of the gap."""
     n = len(points)
     if n < 6:
         return []
@@ -493,16 +662,7 @@ def copy_of(points: Sequence[Tuple[float, float]], marks: Sequence[str]) -> List
         pairs = {i: j for i, j in got.items() if i in first and j not in first}
         if len(pairs) < 3 or 2 * len(pairs) < 0.6 * n:
             continue
-        a, b = p[sorted(pairs)], p[sorted(set(pairs.values()))]
-        apart = float(min(np.linalg.norm(a[:, None] - b[None], axis=2).min(axis=1).min(), 1e9))
-        inside = _reach(a)
-        lines = min(len({round(v / 12.0) for v in a[:, 0]}), len({round(v / 12.0) for v in a[:, 1]}))
-        # every mark of the sheet just twice, in one arrangement of more than a line
-        once = all(len(by[marks[i]]) == 2 for i in pairs) and 2 * len(pairs) >= 0.9 * n
-        # no walk from one to the other over the columns of the sheet in steps as short as those inside it
-        if apart > 1.15 * inside and not _linked(p, sorted(pairs)[0], sorted(set(pairs.values())), 1.15 * inside) \
-                or once and lines >= 2 and len(pairs) >= 4 and abs(apart / max(inside, 1e-6) - 1.0) > 0.1:
-            return sorted(set(pairs.values()))
+        return sorted(set(pairs.values()))
     return []
 
 
@@ -522,29 +682,6 @@ def same_arrangement(a: Sequence[tuple], b: Sequence[tuple]) -> bool:
         if sum(any(m == k and math.dist((x + dx, y + dy), (p, q)) <= 1.5 * SAME_PT for p, q, k in large) for x, y, m in small) >= need:
             return True
     return False
-
-
-def _linked(pts: np.ndarray, start: int, goal: Sequence[int], step: float) -> bool:
-    d = np.linalg.norm(pts[:, None] - pts[None], axis=2) <= step
-    got = np.zeros(len(pts), dtype=bool)
-    got[start] = True
-    while True:
-        more = d[got].any(axis=0)
-        if (more == got).all():
-            return bool(got[list(goal)].any())
-        got = more
-
-
-def _reach(pts: np.ndarray) -> float:
-    """The widest gap that has to be crossed to walk through all the points."""
-    left, done, most = set(range(1, len(pts))), [0], 0.0
-    d = np.linalg.norm(pts[:, None] - pts[None], axis=2)
-    while left:
-        j = min(left, key=lambda k: d[k, done].min())
-        most = max(most, float(d[j, done].min()))
-        left.discard(j)
-        done.append(j)
-    return most
 
 
 def tags_of(items: Sequence[dict]) -> List[int]:
@@ -576,6 +713,7 @@ class Reading:
         self.why: List[str] = []
         self.titles: Dict[int, str] = {}
         self.copies: List[int] = []
+        self.past: List[int] = []                           # columns beyond the labelled grid lines, on a sheet with no slab edge
         self.again: List[int] = []                          # columns whose mark stands twice where every mark names one place
         self.at: List[int] = []
         self.under: List[Tuple[str, tuple]] = []           # titles of other plans: a column right over one may be that plan's
@@ -583,13 +721,17 @@ class Reading:
 
 
 def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[dict], levels: Sequence[str], words: Callable[[str], str],
-         pieces: Sequence[Sequence[tuple]] = (), grid: Optional[Dict[tuple, List[float]]] = None) -> Reading:
+         pieces: Sequence[Sequence[tuple]] = (), grid: Optional[Dict[tuple, List[float]]] = None, title: Any = "") -> Reading:
     """Which drawing is each floor's. `columns` {"mark", "at", "box"} are what would be counted, `others` what is drawn like a column and
     is not. `pieces`: the sheet's strokes; `grid`: its grid labels (grid_labels)."""
     r = Reading()
     boxes = [c["box"] for c in columns]
     grid = grid or {}
+    if other_words(title, levels):                                     # the sheet's own name goes through the same check as a plan's
+        r.why.append(f"the sheet is titled {str(title)!r}: {' '.join(other_words(title, levels))} may mean a part of the floor")
     twice = sorted({k[1] for k, at in grid.items() if len(at) > 1})
+    ruled, past = _labelled(grid, columns)
+    one_set = not twice and ruled and not past
     slabs, at, whole = _slabs_of(page, pieces, boxes, heads)
     draw = Drawings(page)
     if whole:
@@ -597,9 +739,10 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
     else:                                                              # no slab edge: the ink that hangs together, and that proves nothing
         r.drawings, at = draw, _linked_parts(page, draw, boxes, columns)
         r.drawings = at.pop()
-        directions = Counter(k[0] for k in grid)
-        if columns and (len([d for d, n in directions.items() if n >= 2]) < 2 or twice):
-            r.why.append("no slab edge and no one set of grid labels shows its columns to be one plan")
+        if columns and not one_set:
+            r.why.append("columns stand beyond the last labelled grid line, with no slab edge round them: they may be another drawing's" if past else
+                         "no slab edge and no one set of grid labels shows its columns to be one plan")
+            r.past = past if len(past) < len(columns) else []
     r.at = at
     count = Counter(at)
     n_of = lambda k: count.get(k, 0)                                                                # noqa: E731
@@ -627,12 +770,32 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
             out += got
             left = [i for i in left if i not in got]
         return out
-    r.copies = [i for k in parts for i in copies([i for i, q in enumerate(at) if q == k])]
+    # ── the floor drawn in two ways: the titles are counted before the drawings are parted ──
+    ways = list(dict.fromkeys(h["text"] for h in heads if (h["strong"] or h["sure"]) and h["role"] in ("again", "name", "floor") and _ONE_WAY.search(h["text"])))
+    if len(ways) >= 2:
+        r.why.append("the floor is drawn in more than one way on this sheet: " + " and ".join(ways[:3]))
+    # rows alike in one slab, or on one set of grid labels, are one building; anywhere else they may be a second print
+    other = [h["text"] for h in heads if h["role"] == "other" and h["sure"]]
+    for k in parts:
+        ids = [i for i, q in enumerate(at) if q == k]
+        # its columns all within one set of labels, and no other title that is this drawing's or nobody's
+        sure_one = ruled and not twice and not set(past) & set(ids) and len(ways) < 2 and not any(
+            h["role"] == "other" and h["sure"] and o in (0, k) for h, o in zip(heads, owner))
+        second = [] if sure_one else copies(ids)
+        if second and not (whole and len(ways) < 2 and not twice and slabs.shown_one(second, [i for i in ids if i not in second])):
+            r.copies += second
     if r.copies:
         r.why.append("the same marks stand twice on this sheet in one arrangement: the floor may be drawn twice")
-    floors = [(h, k) for h, k in zip(heads, owner) if h["role"] == "floor" and k in parts]
-    if floors:
-        return _several(r, floors, levels, whole, twice, parts)
+        if not whole:
+            r.no_count = "the same marks stand twice on the sheet in one arrangement with no slab edge round either, so one plan cannot be told from two"
+            return r
+    floors: List[dict] = []
+    for h in sorted((h for h in heads if h["role"] == "floor" and (h["strong"] or h["sure"])), key=lambda h: (not h["scaled"], h["box"][3] - h["box"][1])):
+        x, y = (h["box"][0] + h["box"][2]) / 2, (h["box"][1] + h["box"][3]) / 2
+        if not (whole and slabs.lab[min(int(y), slabs.lab.shape[0] - 1), min(int(x), slabs.lab.shape[1] - 1)] in parts):          # not words in a slab
+            floors.append(h)
+    if floors and columns:
+        return _several(r, floors, levels, parts, whole, at)
     # ── one plan, by the sheet's name ──
     named = {k for h, k in zip(heads, owner) if h["role"] in ("name", "again") and k in parts}
     foreign = {k for h, k in zip(heads, owner) if h["role"] == "other" and h["strong"] and k in parts} - named
@@ -640,6 +803,8 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
         big = sorted((k for k in draw.box if draw.is_drawing(k)), key=lambda k: -(draw.box[k][2] - draw.box[k][0]) * (draw.box[k][3] - draw.box[k][1]))
         if not big:
             r.why.append("no drawing was found on the sheet")
+        if {k for o in others if o.get("outline") for k in (draw.of(o["box"]),) if draw.is_drawing(k)} - set(big[:1]):
+            r.why.append("outlines of a column's size stand in more than one drawing on this sheet")
         r.drawings, r.views = draw, {None: big[0] if big else 0}
         return r
     # the title of another plan with no drawing of its own near it: some of what is counted may be that plan's
@@ -654,6 +819,9 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
     alike = {frozenset((a, b)) for i, a in enumerate(parts) for b in parts[i + 1:] if same_arrangement(pts(a), pts(b))}
     if len(parts) == 1 and foreign and any(h["sure"] for h, k in zip(heads, owner) if h["role"] == "other" and k in foreign):
         r.no_count = f"the columns stand in a drawing titled {r.titles.get(parts[0])}, not in the plan of this floor"
+        return r
+    if not whole and other and (len(parts) > 1 or len(columns) > len({c["mark"] for c in columns})):
+        r.no_count = f"the sheet also draws {other[0]}, and with no slab edge the two drawings could not be told apart"
         return r
     if len(parts) == 1:
         foreign = set()                                                # large words near the only drawing: a street, a note
@@ -671,6 +839,8 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
     elif one_floor and fit and all_alike(fit) or one_floor and not fit and all_alike(parts):
         main = max(fit or parts, key=lambda k: (n_of(k), -k))
         r.why.append("the same marks stand twice on this sheet in one arrangement: the floor may be drawn twice")
+    elif one_floor and fit and _holds_all(r.drawings, fit):            # the others are drawn inside it, in a court of it
+        main = _holds_all(r.drawings, fit)
     else:
         titled = [r.titles[k] for k in parts if k in r.titles]
         r.no_count = ("its columns stand in more than one drawing, and which is the plan of " + " and ".join(words(lv) for lv in levels) +
@@ -685,6 +855,16 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
         return r
     r.views = {None: main}
     _once(r, columns, main)
+    # ── the title the plan is printed with, and the sheet's own, name the floor and nothing more ──
+    for h, k in zip(heads, owner):
+        if k == main and h["role"] != "other" and (h["strong"] or h["sure"]) and other_words(h["text"], levels):
+            r.why.append(f"the plan is titled {h['text']!r}: {' '.join(other_words(h['text'], levels))} may mean a part of the floor")
+    # ── a slab edge of its own, with outlines of a column's size in it and none of them counted ──
+    if whole:
+        for k in sorted({slabs.of(o["box"]) for o in others if o.get("outline")} - {0, main} - set(at)):
+            if slabs.large(k, boxes):
+                r.why.append("outlines of a column's size stand in a second slab edge on this sheet")
+                break
     # ── another drawing's title at the floor's own ──
     for h, k in zip(heads, owner):
         if h["role"] != "other" or not h["sure"] or k != main:
@@ -704,9 +884,10 @@ def _slabs_of(page, pieces, boxes, heads) -> Tuple[Optional["Slabs"], List[int],
     if not boxes:
         return None, [], False
     sure = [h["box"] for h in heads if h["strong"] and (h["sure"] or h["role"] != "other")]
+    large = [h["box"] for h in heads if h["strong"] and h["role"] == "other"]
     best = None
     for titles in ([sure, []] if sure else [[]]):
-        got = Slabs(pieces, page.width, page.height, boxes, titles)
+        got = Slabs(pieces, page.width, page.height, boxes, titles, large)
         at = [got.of(b) for b in boxes]
         n = Counter(at)
         held = sum(v for k, v in n.items() if k and (v >= 2 or got.large(k, boxes)))
@@ -763,22 +944,67 @@ def _owner(h: dict, draw: Drawings, parts_of, whole: bool, parts: Sequence[int],
     return best[2]
 
 
-def _several(r: Reading, floors: Sequence[tuple], levels: Sequence[str], whole: bool, twice: Sequence[str], parts: Sequence[int]) -> Reading:
-    """A sheet with titled plans of single floors."""
-    drawings = {k for _h, k in floors}
-    r.why.append("this sheet draws more than one plan" if len(drawings) > 1 or len({h["levels"] for h, _k in floors}) > 1 else
-                 f"the sheet is named for more floors than its plan, {floors[0][0]['text']}")
-    views: Dict[str, int] = {}
-    by_drawing: Dict[int, set] = {}
-    for h, k in sorted(floors, key=lambda t: (not t[0]["scaled"], not t[0]["strong"])):
-        by_drawing.setdefault(k, set()).add(frozenset(h["levels"]))
-        for lv in h["levels"]:
-            views.setdefault(lv, k)
-    if any(len(v) > 1 for v in by_drawing.values()):
-        r.no_count = "the sheet draws " + " and ".join(dict.fromkeys(h["text"] for h, _k in floors)) \
-                     + ", and their columns could not be told apart"
+def _holds_all(drawings, ks: Sequence[int]) -> int:
+    """The one of these parts that all the others lie inside of, or 0."""
+    def holds(a, b):
+        p, q = drawings.box[a], drawings.box[b]
+        return p[0] < q[0] and p[1] < q[1] and p[2] > q[2] and p[3] > q[3]
+    return next((a for a in ks if all(b == a or holds(a, b) for b in ks)), 0)
+
+
+def _labelled(grid: Dict[tuple, List[float]], columns: Sequence[dict]) -> Tuple[bool, List[int]]:
+    """(whether the grid lines are labelled in two directions, the columns that stand beyond the outermost labelled line of one of them).
+    Lines that run on under a second drawing carry its columns past the labels of the first."""
+    lines: Dict[int, List[float]] = {}
+    for (d, _label), at in grid.items():
+        lines.setdefault(d, []).extend(at)
+    lines = {d: at for d, at in lines.items() if len(at) >= 2}
+    out = set()
+    for d, at in lines.items():
+        th = math.radians(d * 10.0)
+        for i, c in enumerate(columns):
+            v = c["at"][1] * math.cos(th) - c["at"][0] * math.sin(th)
+            reach = max(c["box"][2] - c["box"][0], c["box"][3] - c["box"][1]) + LINK_PT
+            if not min(at) - reach <= v <= max(at) + reach:
+                out.add(i)
+    return len(lines) >= 2, sorted(out)
+
+
+def _by_side(floors: Sequence[dict], parts: Sequence[int], drawings) -> List[Dict[int, int]]:
+    """Every way to give each title one drawing and each drawing one title with all the titles on one side of theirs, under or over:
+    [{title: drawing}]."""
+    out = []
+    for over in (False, True):
+        got: Dict[int, int] = {}
+        for i, h in enumerate(floors):
+            x0, y0, x1, y1 = h["box"]
+            m, best = (y0 + y1) / 2, None
+            for k in parts:
+                b = drawings.box[k]
+                if min(x1, b[2]) - max(x0, b[0]) <= 0:
+                    continue
+                gap = b[1] - m if over else m - b[3]
+                if gap >= -0.5 * (y1 - y0) and gap <= TITLE_FAR_PT and (best is None or gap < best[0]):
+                    best = (gap, k)
+            if best:
+                got[i] = best[1]
+        if len(got) == len(floors) and len(set(got.values())) == len(got) and set(got.values()) == set(parts):
+            out.append(got)
+    return out
+
+
+def _several(r: Reading, floors: Sequence[dict], levels: Sequence[str], parts: Sequence[int], whole: bool, at: Sequence[int]) -> Reading:
+    """A sheet with titled plans of single floors. A floor has a number only when the titles fit the drawings as a whole: every title one
+    drawing, every drawing with columns one title, all of them on the same side."""
+    texts = " and ".join(dict.fromkeys(h["text"] for h in floors))
+    named = [lv for h in floors for lv in h["levels"]]
+    ways = _by_side(floors, parts, r.drawings) if len(set(named)) == len(named) and all(k > 0 for k in at) else []
+    r.why.append("this sheet draws more than one plan" if len(floors) > 1 else f"the sheet is named for more floors than its plan, {floors[0]['text']}")
+    if len(ways) != 1:
+        r.no_count = f"the sheet draws {texts}, and which drawing each title belongs to could not be told"
         return r
-    r.views = dict(views)
+    r.titles = {k: floors[i]["text"] for i, k in ways[0].items()}
+    r.views = {lv: k for i, k in ways[0].items() for lv in floors[i]["levels"]}
     for lv in levels:
         r.views.setdefault(lv, 0)
     return r

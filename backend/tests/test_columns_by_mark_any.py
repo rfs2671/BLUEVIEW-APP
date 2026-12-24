@@ -997,8 +997,9 @@ def name_number(n):
     return sum((i + 1) * ord(c) for i, c in enumerate(n))
 
 
-# ordinary drawings, whose floor is proven whole: here "at least" would be a false alarm
-EXACT = ["control", "all_plain_in", "two_sched_sheets", "grid_positions", "full_height_line", "dim_arrows_round_marked", "ABA",
+# ordinary drawings, whose floor is proven whole: here "at least" would be a false alarm. Not "grid_positions": a second A1, in a plain
+# circle with a line out of it, looks like a grid label and like a round column with a beam, and nothing on the sheet tells which
+EXACT = ["control", "all_plain_in", "two_sched_sheets", "full_height_line", "dim_arrows_round_marked", "ABA",
          "whole_building", "whole_building_but_one", "layered_nothing_text_notes"]
 MORE = [("all_plain_two_marks_word", 1), ("batched_fill", 1), ("in_wall_open_side", 1), ("full_height_line", 1), ("untitled_no_scale", 3)]
 
