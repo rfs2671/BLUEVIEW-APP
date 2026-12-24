@@ -1725,10 +1725,10 @@ STANDING_LIMITS = [
     {"what": "the roof", "why": "roof stacks and pipes are placed on no plan where the "
      "roof plan could not be lined up, and a roof's walls are drawn below; nothing on the roof "
      "is checked, and no absence of a flag there means clear"},
-    {"what": "sleeves through concrete", "why": "only plumbing against cold-formed steel shear walls and "
-     "braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for"},
+    {"what": "sleeves through concrete", "why": "in a building of steel studs only its braced walls, "
+     "posts, beams and bearing walls are compared; a pipe sleeve through a concrete wall or slab is not looked for"},
     {"what": "ducts through shear walls", "why": "mechanical duct runs are not read: only plumbing "
-     "stacks and pipes are compared with the frames"},
+     "stacks and pipes are compared with the steel"},
     {"what": "anything with unproven height", "why": "this is a plan-view comparison: no pipe's or "
      "frame's height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or "
      "below it. Every flag is for an engineer to look at, none is a finding"},

@@ -142,3 +142,80 @@ def test_a_part_that_failed_is_named_and_does_not_sink_the_rest(monkeypatch):
     out = run.compare(job, _no_file)
     assert [w for w, _e in out["trouble"]] == ["coverage"] and out["result"]["flags"]
     assert any("could not be worked out" in str(n) for n in _said(out)["not_checked"])
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_what_is_passed_over_for_its_distance_would_have_given_nothing(seed):
+    """The quick test of a pipe or a hole against a member's box never drops a pair the measuring would have found."""
+    import random
+    from lib import plan_clash_concrete as X
+    rnd, near, far = random.Random(seed), 0, 0
+    for _ in range(400):
+        ppi = rnd.choice([0.75, 1.125, 1.5, 3.0])
+        w, h, a = rnd.uniform(2, 60), rnd.uniform(2, 60), rnd.choice([0, 0, 0.3, 1.1])
+        turn = lambda x, y: [x * X.math.cos(a) - y * X.math.sin(a), x * X.math.sin(a) + y * X.math.cos(a)]
+        poly = [turn(*q) for q in ((0, 0), (w, 0), (w, h), (0, h))]
+        x, y = rnd.uniform(-90, 120), rnd.uniform(-90, 120)
+        if rnd.random() < 0.5:
+            fp = {"type": "circle", "x": x, "y": y, "r": rnd.uniform(1, 12)}
+        else:
+            p, q = rnd.uniform(2, 40), rnd.uniform(2, 40)
+            fp = {"type": "polygon", "x": x, "y": y, "w": p, "h": q, "polygon": [[x + i * p / 2, y + j * q / 2] for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]}
+        t = {"footprint_arch": dict(fp, size_confirmed=rnd.random() < 0.3), "source": rnd.choice(["riser", "sleeve"]), "printed_size_in": rnd.choice([None, 6, [12, 30], 48])}
+        if X.out_of_reach(t, X.reach_of(t, ppi), [min(q[0] for q in poly), min(q[1] for q in poly), max(q[0] for q in poly), max(q[1] for q in poly)]):
+            far += 1
+            assert X.vertical_entry(t, poly, ppi, {"residual_in": 1.0}) is None, (t, poly, ppi)
+        else:
+            near += 1
+    assert far > 40 and near > 40
+
+
+def _rows_plainly(S, x, y, ppi, base, half):
+    """The rows of lines, every line looked at for every row: what the quick way has to give."""
+    import math
+    import numpy as np
+    from lib.plan_clash_rooms import _angles
+    c, s = math.cos(math.radians(base)), math.sin(math.radians(base))
+    q = S[np.abs((_angles(S) - base + 90.0) % 180.0 - 90.0) <= 2.0]
+    left = []
+    for a, b, e, f in q.tolist():
+        u0, u1 = ((a - x) * c + (b - y) * s) / ppi, ((e - x) * c + (f - y) * s) / ppi
+        v = (-(a + e - 2 * x) * s + (b + f - 2 * y) * c) / 2.0 / ppi
+        if abs(v) <= half:
+            left.append((v, min(u0, u1), max(u0, u1)))
+    left.sort(key=lambda t: t[1] - t[2])
+    out = []
+    while left:
+        v0 = left[0][0]
+        mine, left = [t for t in left if abs(t[0] - v0) <= 0.45], [t for t in left if abs(t[0] - v0) > 0.45]
+        runs = []
+        for _v, lo, hi in sorted(mine, key=lambda t: t[1]):
+            if runs and lo <= runs[-1][1] + 3.0:
+                runs[-1][1] = max(runs[-1][1], hi)
+            else:
+                runs.append([lo, hi])
+        out.append((v0, [tuple(r) for r in runs]))
+    return sorted(out)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_the_rows_of_lines_are_what_a_plain_reading_gives(seed):
+    import random
+    import numpy as np
+    from lib.plan_clash_rooms import _rows
+    rnd = random.Random(seed)
+    base, ppi = rnd.choice([0, 0, 30, 90]), rnd.choice([1.125, 1.5])
+    S = []
+    for _ in range(rnd.randint(1, 160)):
+        v, u, long = rnd.choice([rnd.uniform(-60, 60), round(rnd.uniform(-60, 60)) * 1.0]), rnd.uniform(-90, 90), rnd.uniform(0.3, 60)
+        a = X_turn(base if rnd.random() < 0.8 else base + rnd.uniform(5, 85))
+        S.append([*a(u, v), *a(u + long, v)])
+    S = np.array(S)
+    got, want = _rows(S, 3.0, -2.0, ppi, base, 40.0), _rows_plainly(S, 3.0, -2.0, ppi, base, 40.0)
+    assert [(round(v, 6), [(round(a, 6), round(b, 6)) for a, b in r]) for v, r in got] == [(round(v, 6), [(round(a, 6), round(b, 6)) for a, b in r]) for v, r in want]
+
+
+def X_turn(deg):
+    import math
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return lambda u, v: (u * c - v * s, u * s + v * c)

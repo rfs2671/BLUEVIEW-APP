@@ -235,7 +235,7 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     p_sheets = list(dict.fromkeys(str(n) for f in g for n in str((f.get("plumbing") or {}).get("sheet_number") or "").split(", ") if n))
     s_sheets = list(dict.fromkeys(str((f["frame"].get("s_sheet") or {}).get("sheet_number") or "") for f in g))
     said = _pipes_said(tags, kinds)
-    how = "in" if upright else "across"
+    how = "in" if upright else "into" if sure else "at"            # a line drawn there may end in the wall: never "across"
     what = f"The plumbing plans draw {said} {how} this wall" if wall else f"The plumbing plans draw {said} {how} this frame"
     why = " The wall keeps the building from swaying, and a hole can cut its steel straps, studs or end posts." if wall else \
         " The frame keeps the building from swaying, and a hole can cut its steel."
@@ -252,9 +252,9 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
         t = _natural(str(s["tag_id"]) for s in stacks[fl] if s.get("tag_id"))
         k = [v for v in dict.fromkeys(_kind_of(f.get("system")) for f in fs) if v]
         n = _no_list([str((f.get("plumbing") or {}).get("sheet_number") or "") for f in fs])
-        bits = [f"{_list(t)} stand{'s' if len(t) == 1 else ''} in it" if t else "", f"{_list(k)} lines are drawn in it" if k else "",
+        deep = round(max((f.get("overlap_in") or 0.0) for f in fs) * REG_PT_PER_IN / ppi, 1)
+        bits = [f"{_list(t)} stand{'s' if len(t) == 1 else ''} in it" if t else "", f"{_list(k)} lines are drawn {'in' if deep else 'at the face of'} it" if k else "",
                 "some at an end post" if fl in ends else ""]
-        deep = max((f.get("overlap_in") or 0.0) for f in fs) * REG_PT_PER_IN / ppi
         detail.append((_cap(_said([fl])), f"{n}: " + "; ".join(v for v in bits if v) + (f"; up to {deep:.1f} in into it" if deep else "")))
     if ends:
         detail.append(("End posts", "The end posts of this wall hold it down: a pipe drawn at one of them is within 2 in of the post"))

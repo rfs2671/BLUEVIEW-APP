@@ -27,6 +27,7 @@ place in its details; a pipe outside a wall but close beside it is one of those 
 Limits are inches on the building. Pure of the database; nothing here writes."""
 from __future__ import annotations
 
+import bisect
 import logging
 import math
 import re
@@ -437,19 +438,23 @@ def _rows(S: np.ndarray, x: float, y: float, ppi: float, base: float, half: floa
     if not len(v):
         return []
     o = np.argsort(lo - hi, kind="stable")
-    v, lo, hi = v[o], lo[o], hi[o]
-    out, left = [], np.arange(len(v))
-    while len(left):
-        v0 = float(v[left[0]])
-        mine = np.abs(v[left] - v0) <= 0.45
-        idx, left = left[mine], left[~mine]
-        idx = idx[np.argsort(lo[idx], kind="stable")]
-        runs = [[float(lo[idx[0]]), float(hi[idx[0]])]]
+    v, lo, hi = v[o].tolist(), lo[o].tolist(), hi[o].tolist()
+    by_v = sorted(range(len(v)), key=v.__getitem__)                # a hatch has hundreds of rows: each looks only at the offsets beside its own
+    vs = [v[k] for k in by_v]
+    out, used = [], [False] * len(v)
+    for first, v0 in enumerate(v):
+        if used[first]:
+            continue
+        idx = [k for k in by_v[bisect.bisect_left(vs, v0 - 0.46):bisect.bisect_right(vs, v0 + 0.46)] if not used[k] and abs(v[k] - v0) <= 0.45]
+        for k in idx:
+            used[k] = True
+        idx.sort(key=lambda k: (lo[k], k))
+        runs = [[lo[idx[0]], hi[idx[0]]]]
         for k in idx[1:]:
             if lo[k] <= runs[-1][1] + 3.0:
-                runs[-1][1] = max(runs[-1][1], float(hi[k]))
+                runs[-1][1] = max(runs[-1][1], hi[k])
             else:
-                runs.append([float(lo[k]), float(hi[k])])
+                runs.append([lo[k], hi[k]])
         out.append((v0, [(a, b) for a, b in runs]))
     return sorted(out)
 
@@ -1451,6 +1456,8 @@ def _tags(rows: Sequence[dict]) -> str:
 
 #: a pipe line that meets a circle shows a turn only when it goes on for this much (in)
 TURN_LONG_IN = 12.0
+#: the room a pipe line leaves for its own letters ("- CW -"), at most (in)
+LETTERS_IN = 18.0
 
 
 def _quote(notes: Sequence[str]) -> str:
@@ -1866,13 +1873,31 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
 
 
 def met_sideways(runs: np.ndarray, at: Tuple[float, float], r: float, ppi: float) -> bool:
-    """A pipe line of the plan ends at the circle and goes on for TURN_LONG_IN: the pipe turns here."""
+    """A pipe line of the plan ends at the circle and goes on for TURN_LONG_IN: the pipe turns here. The line may be broken by its own letters."""
     if not len(runs):
         return False
-    d = np.stack([np.hypot(runs[:, i] - at[0], runs[:, i + 1] - at[1]) for i in (0, 2)])
-    touch = np.abs(d.min(0) - r) <= 1.5
-    touch |= d.min(0) < r
-    return bool((touch & (d.max(0) >= r + TURN_LONG_IN * ppi)).any())
+    ends = np.stack([np.hypot(runs[:, i] - at[0], runs[:, i + 1] - at[1]) for i in (0, 2)])
+    near, far = ends.min(0), ends.max(0)
+    want = r + TURN_LONG_IN * ppi
+    for k in np.flatnonzero((np.abs(near - r) <= 1.5) | (near < r)):
+        if far[k] >= want:
+            return True
+        i = 0 if ends[0, k] >= ends[1, k] else 2                   # the end away from the circle: the pieces after it on the same line
+        u = np.array([runs[k, i] - at[0], runs[k, i + 1] - at[1]])
+        if far[k] <= near[k] or not np.hypot(*u):
+            continue
+        u = u / np.hypot(*u)
+        rel = runs - np.array([*at, *at])
+        along = np.sort(np.stack([rel[:, 0] * u[0] + rel[:, 1] * u[1], rel[:, 2] * u[0] + rel[:, 3] * u[1]]), axis=0)
+        side = np.maximum(np.abs(rel[:, 0] * u[1] - rel[:, 1] * u[0]), np.abs(rel[:, 2] * u[1] - rel[:, 3] * u[0]))
+        reached = far[k]
+        for n in sorted(np.flatnonzero((side <= 0.75) & (along[0] >= near[k] - 0.5)), key=lambda q: along[0, q]):
+            if along[0, n] - reached > LETTERS_IN * ppi:
+                break
+            reached = max(reached, along[1, n])
+        if reached >= want:
+            return True
+    return False
 
 
 def _one_frame(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[Tuple[float, float]]:

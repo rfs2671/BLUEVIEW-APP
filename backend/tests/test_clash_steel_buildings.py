@@ -162,6 +162,15 @@ def test_an_overlap_smaller_than_the_line_up_error_is_for_the_site():
     assert i["status"] == "within_tolerance" and "heck on site" in " ".join(i["story"])
 
 
+def test_a_line_that_ends_in_the_wall_is_not_said_to_cross_it():
+    st, pl = base()
+    st += [member("shear_wall", "2", (100, 100, 106, 220), "SW 1"), member("shear_wall", "2", (400, 100, 406, 220), "SW 2")]
+    pl += [line_run("2", ((80, 150), (104, 150)), ((393, 150), (400.4, 150)))]
+    got = {i["title"]: i for i in titled(payload(st, pl)[0], "braced wall")}
+    assert set(got) == {"Drain pipes drawn into steel braced wall SW 1", "Drain pipes drawn at steel braced wall SW 2"}
+    assert "across" not in json.dumps(got)
+
+
 # ── pipes that go up, against every kind of steel ──────────────────────────
 
 def test_a_pipe_down_through_a_beam_is_for_the_engineer():

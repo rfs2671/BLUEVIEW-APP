@@ -354,6 +354,8 @@ const CENSUS = [
   'roof stacks and pipes (P-105, P-206) are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
   'only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for',
   'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the frames',
+  'in a building of steel studs only its braced walls, posts, beams and bearing walls are compared; a pipe sleeve through a concrete wall or slab is not looked for',
+  'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the steel',
   'this is a plan-view comparison: no pipe\'s or frame\'s height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
   // CONCRETE (lib/plan_clash_concrete.py CONCRETE_LIMITS, plan_sleeves refusals, not-checked reasons)
   'the roof is checked only where the list shows it under what was checked, floor by floor; where it is not shown, no flag does not mean it is clear',

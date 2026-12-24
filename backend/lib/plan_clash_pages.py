@@ -66,6 +66,8 @@ def plain_reason(reason: Any) -> str:
         return "its sheet number and its title do not agree on which architect's plan it belongs to"
     if "arrow points at no pipe" in low:
         return "the arrow of its tag does not end at a pipe that could be read on the drawing"
+    if re.search(r"\bleaders?\b", low):
+        return "the line from the tag could not be followed to a pipe"
     if "no shear wall or braced frame is placed" in low:
         return "no wall or frame of the structural drawings could be placed on the same floor plan"
     if re.search(r"scale (?:of the plan )?(?:could not be|is not) read", low):
@@ -106,6 +108,8 @@ def refusal_line(n: dict) -> Optional[str]:
         label = f"{m.group(2)} on plumbing plan {m.group(1)}" if m else label
     if not label:
         return None
+    if n.get("round_tags"):
+        label += f" ({n['round_tags']} of them with a round tag)"
     with_ = " with the structural plans and the sleeve drawings" if what == "pipes" else ""
     return f"{_SUBJECT[what].format(label)} {'were' if what == 'pipes' else 'was'} not compared{with_}: {re.sub(r'^it could', 'the drawing could', plain_reason(why)).rstrip('.')}."
 
@@ -128,10 +132,18 @@ def pipe_lines(not_checked: Sequence[dict]) -> Tuple[List[dict], List[dict]]:
         groups.setdefault((n.get("track"), sheet, plain_reason(n.get("reason") or n.get("why"))), []).append(n)
     out = []
     for (track, sheet, why), rows in groups.items():
+        # the whole sheet is already refused for that very reason: one line, with the number
+        whole = next((n for n in rest if n.get("what") == "pipes" and n.get("track") == track and (_no(n.get("plumbing_sheet")) or _first_no(n.get("label"))) == sheet
+                      and plain_reason(n.get("reason") or n.get("why")) == why and refusal_line(n)), None)
+        if whole:
+            rest[rest.index(whole)] = dict(whole, round_tags=len(rows))
+            continue
         tags = [re.sub(r"^\S+\s+", "", str(r.get("label") or "")).strip() if len(str(r.get("label") or "").split()) > 1 else "" for r in rows]
-        tags = list(dict.fromkeys(t for t in tags if t and t != "None"))
+        blank = any(t in ("", "None", "tag unread") for t in tags)
+        tags = list(dict.fromkeys(t for t in tags if t not in ("", "None", "tag unread")))
         k = len(rows)
         said = ", ".join(tags[:TAGS_SAID]) + (f" and {len(tags) - TAGS_SAID} more" if len(tags) > TAGS_SAID else "")
+        said += ("; " if said else "") + ("some tags" if tags else "tag" if k == 1 else "tags") + " could not be read" if blank else ""
         why = re.sub(r"^the arrow of its tag does not end at a pipe", "the arrow of the tag does not end at a pipe", why) or "they could not be placed on the architect's plan"
         why = re.sub(r"^it could", "the drawing could", why)
         what = f"{k} pipe{'' if k == 1 else 's'} with a round tag on plumbing plan {sheet}"

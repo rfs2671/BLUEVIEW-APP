@@ -542,6 +542,22 @@ def _measure(fp: dict, poly, ppi: float, drawn: bool, confirmed: bool) -> Option
             "touch_only": touch_only, "out_gap": out_gap, "symbol_overlap_in": sym_overlap, "centre_gap_in": centre_gap}
 
 
+def reach_of(thing: dict, ppi: float) -> float:
+    """How far (display pt) from its centre `vertical_entry` can find this thing in a member, whichever of its shapes it measures: a little too
+    far, never too near."""
+    fp = thing["footprint_arch"]
+    far = [float(fp.get("r") or 0.0)] + [math.dist((fp["x"], fp["y"]), (q[0], q[1])) for q in fp.get("polygon") or []]
+    far += [math.hypot(float(v or 0), float(w or 0)) / 2 * ppi for v in (fp.get("w"),) for w in (fp.get("h"),)] if fp["type"] != "circle" else []
+    far += [sum(d) * ppi for d in (_printed_dims(thing.get("printed_size_in"), circle) for circle in (True, False)) if d] if thing.get("printed_size_in") else []
+    return max(far) + DRAWN_LINE_PT + 1.0
+
+
+def out_of_reach(thing: dict, reach: float, box: Sequence[float]) -> bool:
+    """The member's box (x0, y0, x1, y1) is further away than the thing reaches: `vertical_entry` gives None, without its measuring."""
+    fp = thing["footprint_arch"]
+    return fp["x"] < box[0] - reach or fp["x"] > box[2] + reach or fp["y"] < box[1] - reach or fp["y"] > box[3] + reach
+
+
 def _severity(m: Optional[dict]) -> float:
     """How far a measure reaches into the member: its overlap when it has one, else how deep its centre stands; -1 for none."""
     if m is None:
@@ -1371,6 +1387,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             nc.append("ducts and sprinklers are not checked: they are on their own drawings, which are not read here")
             nc.append("rebar is not read")
             # ── the structure, drawn at or below ────────────────────────
+            reach: Dict[int, float] = {}                       # of the risers and holes of this floor
             if elements:
                 for e in sorted(elements, key=lambda r: (str(r.get("element")), _centre(r["polygon_a"])[1], _centre(r["polygon_a"])[0])):
                     elem = e["element"]
@@ -1382,10 +1399,15 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     kind = _KIND_FOR[elem]
                     note = e.get("structure_note") or (REDRAW_NOTE if using_redraw else None)
                     s_view = e.get("registration")
+                    e_box = [f_(q[a_] for q in e["polygon_a"]) for f_ in (min, max) for a_ in (0, 1)]
                     # vertical: risers, then sleeves
                     for source, things in (("riser", risers), ("sleeve", my_sleeves)):
                         keep, within = [], []
                         for t in things:
+                            if id(t) not in reach:
+                                reach[id(t)] = reach_of(t, ppi)
+                            if out_of_reach(t, reach[id(t)], e_box):
+                                continue
                             res = _pair_residual(t, e, s_view, ppi)
                             ent = vertical_entry(t, e["polygon_a"], ppi, res)
                             if ent is None:

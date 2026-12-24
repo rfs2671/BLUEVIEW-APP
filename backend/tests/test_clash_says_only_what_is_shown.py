@@ -40,15 +40,17 @@ def test_a_pipe_that_only_goes_up_is_not_said_to_need_a_hole_or_to_come_up_there
 
 
 def test_a_line_that_meets_the_pipe_is_said_as_a_turn_and_a_short_piece_is_not():
-    for long, turned in ((60, True), (3, False)):
+    # a long line, a line broken by its letters, a short piece, a short piece and one far beyond it, and a line that only passes by
+    for pieces, turned in (([(0, 60)], True), ([(0, 5), (13, 18), (28, 60)], True), ([(0, 3)], False), ([(0, 3), (40, 60)], False), ([(6, 60)], False)):
         p = O.plan()
         rows = O.rows_for(p, [(240, 30)], pipe_layers=["P-COLD"])
         for d in p.drawings[-4:]:
             d["layer"] = "P-COLD"
-        p.line((241.4, 30), (241.4 + long, 30), colour=O.BLACK)
-        p.drawings[-1]["layer"] = "P-COLD"
+        for a, b in pieces:
+            p.line((241.4 + a, 30), (241.4 + b, 30), colour=O.BLACK)
+            p.drawings[-1]["layer"] = "P-COLD"
         (i,), _l = O.run(p, rows, [O.CORR(p)])
-        assert ("drawn sideways" in _words(i)) is turned, (long, _words(i))
+        assert ("drawn sideways" in _words(i)) is turned, (pieces, _words(i))
 
 
 @pytest.mark.parametrize("note,want", [({"left": "CW UP", "right": ""}, "up"), ({"left": "S DN"}, "down"), ({"left": "S UP & DN"}, "down"), ({"left": "UP", "right": "DN"}, ""),
@@ -167,3 +169,15 @@ def test_pits_against_meters_and_boilers_is_named_as_not_made():
     st, pl = S.base()
     p, _ = S.payload(st, pl)
     assert any("pits" in str(n.get("line") or n.get("what")).lower() for n in p["not_checked"])
+
+
+def test_a_sheet_refused_whole_takes_its_pipes_of_the_same_reason_into_its_line():
+    why = "0 architectural plans titled FLOOR_4"
+    rows = [{"what": "pipes", "plumbing_sheet": "P-104.00", "label": "P-104.00 pipes", "reason": f"the plumbing sheet's pipes are not placed on an architectural plan: {why}", "track": "filed"}]
+    rows += [{"what": "stack", "plumbing_sheet": "P-104.00", "label": f"P-104.00 {t}", "reason": f"the stack has no footprint on an architectural plan: {why}", "track": "filed"} for t in ("S-1", "S-2", "tag unread")]
+    rows += [{"what": "stack", "plumbing_sheet": "P-104.00", "label": "P-104.00 V-9", "reason": "the tag has no leader leaving its rim", "track": "filed"}]
+    lines, rest = P.pipe_lines(rows)
+    said = [P.refusal_line(r) for r in rest]
+    assert len(said) == 1 and "The pipes of plumbing plan P-104 (3 of them with a round tag) were not compared" in said[0] and "floor 4" in said[0]
+    assert [l["line"] for l in lines] == ["1 pipe with a round tag on plumbing plan P-104 (V-9) was not compared with the structural plans and the sleeve drawings: "
+                                         "the line from the tag could not be followed to a pipe."]
