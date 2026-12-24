@@ -567,7 +567,8 @@ export default function PlanQuestionsScreen() {
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (picCaption(q) ? 0.05 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
-  const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
+  // (a slab picture on a laptop leaves room for the first answer under it)
+  const picHeight = phone ? phoneH : wall ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ ? Math.round(win.height * 0.4) : undefined;
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 

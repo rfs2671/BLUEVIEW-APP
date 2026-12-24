@@ -186,18 +186,16 @@ def test_whose_no_it_was_is_kept_through_another_persons_not_sure():
 TWO = [read("S-202", 8, 3, 4), read("S-302", 10, 3, 4)]
 
 
-def test_two_sheets_that_print_two_figures_for_the_same_floors_are_one_question():
-    ivs = [iv(2, 3), iv(3, 4)]
-    j = job(TWO, ivs)
-    s, = j.screen()
-    assert s["question"] == "Floors 2 and 3: how thick is the slab?" and s["where"] == 'S-202 prints 8". S-302 prints 10".'
-    assert groups(one_by_one(job(TWO, ivs), [8, 8])) == [["2", "3"]] and groups(one_by_one(job(TWO, ivs), [8, 10])) == [["2"], ["3"]]
+@pytest.mark.parametrize("recs", (TWO, [rec("S-203", "3RD & 4TH FLOOR FRAMING PLANS", f'SLAB THICKNESS AT FLOOR, U.O.N.: {t}"', "S-203", bbox=[x, 100, x + 200, 112])
+                                        for t, x in ((8, 100), (10, 900))]))
+def test_floors_with_two_printed_figures_are_asked_one_by_one(recs):
+    """nothing says which figure is for which floor (one sheet may hold a plan of each): a tap for one floor counts on that floor alone"""
+    j = job(recs + [arch("8.5")], [iv(2, 3), iv(3, 4)])
+    assert groups(j) == [["2"], ["3"]] == groups(one_by_one(job(recs, [iv(2, 3), iv(3, 4)]), [8, 8]))
     q = j.plan()["asks"][0]
-    Screen(j, q).tap(j, next(o["id"] for o in s["options"] if o["label"] == '10" slab'))
-    assert [a["height_in"] for a in j.applied()] == [114.0] * 2
-    j = job(TWO, ivs)
-    Screen(j, j.plan()["asks"][0]).tap(j, "split")
-    assert groups(j) == [["2"], ["3"]]
+    s = Screen(j, q)
+    s.tap(j, next(o["id"] for o in s.shown["options"] if o["label"] == '8" slab'))
+    assert [a and a["picked_slab_in"] for a in j.applied()] == [8.0, None] and groups(j) == [["3"]]
 
 
 def test_the_same_two_figures_on_other_sheets_are_two_questions():
@@ -876,7 +874,8 @@ def test_property_no_look_is_asked_twice_whatever_was_said_before():
                 s = dh.person_question(a, j.a)
                 look = (s["question"].split(":", 1)[1], s["where"], s["changed"], s["read_note"], tuple((o["label"], o["detail"]) for o in s["options"]),
                         tuple((p["sheet"], p["part"]) for p in s["pictures"]))
-                if not set(s["floor_keys"]) & split:
+                two = {dh.floor_key(q) for q in j.qs if len({x["slab_in"] for x in q["struct"]}) > 1}       # two printed figures: floor by floor
+                if not set(s["floor_keys"]) & (split | two):
                     assert look not in looks, (seed, step, looks[look], s["floor_keys"], look)
                     looks[look] = s["floor_keys"]
                 words += "The drawings changed since." in s["changed"]
@@ -1264,6 +1263,13 @@ def test_what_changed_for_some_of_the_floors_is_said_for_them():
     assert "For floors 1 and 2: " in s["changed"] or len(s["floor_keys"]) == 2, s["changed"]
 
 
+def test_after_a_no_a_long_list_of_sheets_is_a_count():
+    j = job([r for n in (200, 230) for r in own_plans(n, 8)] + [arch("8")], NINE)
+    Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE, who="Ann")
+    s, = j.screen()
+    assert s["slab_ask"] and '18 sheets print 8".' in s["where"] and "S-20" not in s["where"], s["where"]
+
+
 TYPICAL_8 = rec("S-210", "TYPICAL FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-210")
 
 
@@ -1273,6 +1279,24 @@ def test_a_typical_plan_that_was_read_is_not_called_unread():
     for s in j.screen():
         assert "could not be read" not in repr(s) and "S-210 prints a slab note" not in repr(s), s
         assert s["pictures"][0]["label"] == '8" slab', s["pictures"]
+
+
+@pytest.mark.parametrize("was,sheet,title", (
+    ([TYPICAL_8], "S-215", "TYPICAL FLOOR FRAMING PLAN"),
+    ([rec("A-102", "2ND FLOOR PLAN", "SEE NOTES", "A-102", disc="AR"),
+      rec("A-103", "TYPICAL FLOOR PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 9"', "A-103", disc="AR")], "S-210", "TYPICAL FLOOR PLAN")))
+def test_an_unread_typical_plan_is_shown_though_a_plan_of_the_same_title_was_read(was, sheet, title):
+    """the structural plan decides: one the app cannot read is never passed over because another sheet has its title"""
+    ivs, late = [iv(n - 1, n) for n in range(2, 6)], rec(sheet, title, "SEE GENERAL NOTES", sheet)
+    was = was + [read("S-202", 8, 2)]
+    j = job(was, ivs)
+    for q in list(j.plan()["asks"]):
+        Screen(j, q).tap(j, "o1", who="Ann")
+    assert all(j.applied())
+    revise(j, was + [late], ivs)
+    assert not any(j.applied()[1:]) and any(sheet in s["changed"] for s in j.screen())
+    for s in job(was + [late], ivs).screen():
+        assert s["floor_keys"] == [dh.floor_key(j.qs[0])] or sheet in [p["sheet"] for p in s["pictures"]], s["pictures"]
 
 
 def test_taking_out_one_floors_plan_keeps_the_other_floors_answers():
@@ -1328,36 +1352,35 @@ def test_a_no_or_a_split_puts_no_tick_on_not_sure():
     assert [(s["answer"], s["tapped"]) for s in j.screen()] == [(None, None)] * 2
 
 
-def test_a_wrong_answer_is_corrected_for_all_its_floors_at_once():
-    """the finished screen leads back to the saved answers: the floors of one tap are one question there too"""
-    j = job(own_plans(200, 8), NINE)
-    Screen(j, j.plan()["asks"][0]).tap(j, "slab:12", who="Ann")
-    q, = dh.shown_questions(j.plan())
-    s = Screen(j, q)
-    assert s.shown["question"].startswith("Floors 1 to 9") and s.shown["answer"] == "yes" and s.shown["where"].startswith('Saved: 12" slab'), s.shown
-    s.tap(j, "o1", who="Ann", n=61)
-    assert [a["picked_slab_in"] for a in j.applied()] == [8.0] * 9
-    # taken apart there, the floors are asked one at a time; a floor another person changed is a question of its own
-    q, = dh.shown_questions(j.plan())
-    one = next(x for x, _r in j.plan()["answered"] if x["level_token"] == "FLOOR_4")
-    Screen(j, one).tap(j, "slab:9", who="Cy", n=62)
-    assert sorted(len(x.get("floor_keys") or [1]) for x in dh.shown_questions(j.plan())) == [1, 8]
+def test_one_saved_floor_is_corrected_and_the_others_stay_saved():
+    """floors saved with one tap are listed one by one: correcting the 4th withdraws nobody else's answer"""
+    j = job(own_plans(200, 8, 6), NINE[:6])
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann")
+    shown = [Screen(j, q) for q in dh.shown_questions(j.plan())]
+    assert [s.shown["answer"] for s in shown] == ["yes"] * 6 and not any(s.shown["split"] for s in shown)
+    four = next(s for s in shown if s.shown["floor_keys"] == [dh.floor_key(j.qs[3])])
+    four.tap(j, "slab:10", who="Ann", n=61)
+    assert [a["picked_slab_in"] for a in j.applied()] == [8.0, 8.0, 8.0, 10.0, 8.0, 8.0] and not j.plan()["asks"]
 
 
-def test_the_question_numbers_do_not_jump_when_the_list_is_read_again():
-    """six floors in two questions: after the first is answered the second is still number 2 of 2"""
+def test_what_is_saved_is_listed_first_the_newest_last():
     recs, ivs = own_plans(200, 8, 3) + [read(f"S-20{n}", 10, n) for n in range(5, 8)] + [arch("8")], [iv(n - 1, n) for n in range(2, 8)]
     j = job(recs, ivs)
-    before = [dh.person_question(q, j.a)["question"] for q in dh.shown_questions(j.plan())]
-    assert len(before) == 2
-    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann")
-    after = [dh.person_question(q, j.a) for q in dh.shown_questions(j.plan())]
-    assert [x["answer"] for x in after] == ["yes", None] and after[1]["question"] == before[1]
+    listed = lambda: [dh.person_question(q, j.a) for q in dh.shown_questions(j.plan())]
+    assert len(listed()) == 2
+    Screen(j, j.plan()["asks"][1]).tap(j, "o1", who="Ann")
+    assert [x["answer"] for x in listed()] == ["yes"] * 3 + [None]
     Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann", n=61)
-    after = [dh.person_question(q, j.a) for q in dh.shown_questions(j.plan())]
-    assert after[0]["question"] == before[0] == 'Floors 1 to 3: 8" slab, read from S-202, S-203 and S-204. Correct?'      # not the architect's sheet too
-    assert all(len(x["provenance"]) < 300 for x in after), [x["provenance"] for x in after]
-    assert [x["answer"] for x in after] == ["yes", "yes"] and after[1]["floor_keys"] == [dh.floor_key(q) for q in j.qs[3:]]      # the newest is last
+    assert [x["floor_keys"][0] for x in listed()] == [dh.floor_key(q) for q in j.qs[3:] + j.qs[:3]]
+    assert listed()[-1]["question"] == 'The 3rd floor: 8" slab, read from S-204. Correct?'      # not the architect's sheet too
+
+
+def test_the_thickness_that_is_saved_is_not_called_an_earlier_answer():
+    j = job(own_plans(200, 8, 1), NINE[:1])
+    Screen(j, j.plan()["asks"][0]).tap(j, "slab:9", who="Ann")
+    s = Screen(j, dh.shown_questions(j.plan())[0]).shown
+    nine = next(o for o in s["options"] if o["label"].endswith('9" slab'))
+    assert s["where"].startswith('Saved: 9" slab') and nine["detail"].startswith("Walls would be "), nine
 
 
 def test_the_list_of_disagreements_names_every_floors_sheet():

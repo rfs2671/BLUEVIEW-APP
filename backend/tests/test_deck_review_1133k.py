@@ -184,11 +184,10 @@ def test_k4_an_answer_is_never_replaced_by_someone_who_did_not_see_it():
     g = next(q for q in _list(R, h) if len(q["floor_keys"]) > 1)
     first = _post(R, h, "admin", g, "o1")
     assert first.status_code == 200, first.text
-    # what was saved for both floors is one question in the list too: it is corrected for both
-    saved, = [q for q in _list(R, h, "pm_full") if set(q["floor_keys"]) == set(g["floor_keys"])]
-    assert saved["answer"] == "yes" and _post(R, h, "pm_full", saved, "o2").status_code == 200
+    floor = next(q for q in _list(R, h, "pm_full") if q["floor"] == "1st floor")
+    assert _post(R, h, "pm_full", floor, "o2").status_code == 200
     theirs = _heights(R, h)["1st floor"]
-    # Ann goes Back on the group: its floors were saved since, so nothing is written, on either floor
+    # Ann goes Back on the group: the 1st floor was saved since, so nothing is written, on either floor
     before = _heights(R, h)
     stale = _post(R, h, "admin", _after(g, first), "o1")
     assert stale.status_code == 409 and stale.json().get("code") == "answered_by_other" and "Pm_Full" in stale.json()["detail"], stale.text
