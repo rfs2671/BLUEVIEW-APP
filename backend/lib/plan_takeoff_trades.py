@@ -886,6 +886,8 @@ COLUMN_ITEM = "Concrete column"
 ALL_COLUMNS = "All concrete columns"
 #: the note of a refused line that stands for a floor with no number at all (the By floor page then says "not counted")
 NO_NUMBER = "no number for this floor"
+#: in the note of a size's line on a floor where some counted column has no settled size
+NOT_IN_FIGURE = "are not in this figure"
 #: columns the outline reader placed where no count by mark exists: always "at least"
 OUTLINE_ITEM = COLUMN_ITEM + " counted from outlines"
 _COLUMN_METHOD = "columns counted by their schedule mark on the structural plan; size from the column schedule"
@@ -1040,7 +1042,7 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
                           typical) if x]
     for z, n in sorted(by_size.items()):
         apart = "" if z.startswith("size ") or not unsized else \
-            f"{words}: {unsized} column(s) with a size to settle are not in this figure"
+            f"{words}: {unsized} column(s) with a size to settle {NOT_IN_FIGURE}"
         lines.append(TLine(STRUCTURE, f"{COLUMN_ITEM} {z.lower()}", z, "Count", words, sheet, label, float(n), "ea", _COLUMN_METHOD,
                            f"{sheet}; column schedule {sched}", "", VERIFIED,
                            "; ".join(([] if exact else ["at least this many on this floor"]) + beside + ([apart] if apart else []))))
@@ -1232,7 +1234,10 @@ def column_lines(rows_in: Sequence[dict]) -> Result:
         missing = f"at least this many: {'; '.join(unfinished)}" if unfinished else ""
         for item, ls in sorted(by_item.items()):
             if item != ALL_COLUMNS:
-                totals.append(Total(STRUCTURE, item, "Count", label, float(sum(l.qty or 0 for l in ls)), "ea", len(ls), missing))
+                # a column whose size is still a question may be one more of this size
+                asked = list(dict.fromkeys(x for l in ls for x in l.note.split("; ") if NOT_IN_FIGURE in x))
+                totals.append(Total(STRUCTURE, item, "Count", label, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
+                                    f"at least this many: {'; '.join(unfinished + asked)}" if asked else missing))
         every = [l for ls in by_item.values() for l in ls]
         if (every or floors) and set(by_item) != {OUTLINE_ITEM}:
             totals.append(Total(STRUCTURE, ALL_COLUMNS, "Count", label, float(sum(l.qty or 0 for l in every)) if every else None, "ea",

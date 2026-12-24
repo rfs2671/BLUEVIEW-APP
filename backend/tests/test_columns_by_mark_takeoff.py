@@ -107,7 +107,9 @@ def test_a_counted_column_in_question_is_never_listed_as_left_out():
     assert PL.CHECK_TITLE in page and the_number(p).qty == 5 and the_number(p).checked
     s = PL.summary(p)
     assert s["not_checked"] == 0 and not s["left_out"] and len(s["please_check"]) == len(p.please_check()) > 0
-    assert s["checked"] == 3, "the sum of the rows is not one more thing counted"
+    assert s["checked"] == 2, "the size two columns may still belong to is at least; the sum of the rows is not one more thing counted"
+    size = next(r for r in p.rows if r.what.startswith("Concrete columns 12x24"))
+    assert size.minimum and "2 column(s) with a size to settle" in size.minimum_why and PL.floor_cells(size, ["2"])[0] == "at least 3"
 
 
 @pytest.mark.parametrize("kind", ["bubble", "dashed", "mark_in_words", "scheduled_one_side_not_found", "number_not_taken_as_mark"])

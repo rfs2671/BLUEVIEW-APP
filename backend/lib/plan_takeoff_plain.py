@@ -198,7 +198,7 @@ def _named_levels(reason: str) -> List[int]:
     return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
 
 
-from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, NO_NUMBER  # noqa: E402
+from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, NO_NUMBER, NOT_IN_FIGURE  # noqa: E402
 
 
 def _said_once(notes: Sequence[str]) -> str:
@@ -223,7 +223,7 @@ def _column_row(sk: str, t, lines, refused=()) -> "Item":
     for l in sorted(mine, key=lambda l: _floor_order(floor_key(l.level))) if every else mine:
         k = column(l.level)
         floors[k] = floors.get(k, 0.0) + float(l.qty or 0)
-    short = tuple(dict.fromkeys(column(l.level) for l in mine if str(l.note or "").startswith("at least")))
+    short = tuple(dict.fromkeys(column(l.level) for l in mine if str(l.note or "").startswith("at least") or not every and NOT_IN_FIGURE in str(l.note)))
     none = tuple(dict.fromkeys(k for l in refused if l.trade == "Structure" and l.track == t.track and l.note == NO_NUMBER
                                for k in (column(l.level),) if k not in floors))
     what = ALL_COLUMNS + " (every size together)" if every else "Concrete columns " + t.item[len(COLUMN_ITEM):].strip()
@@ -235,7 +235,7 @@ def _column_row(sk: str, t, lines, refused=()) -> "Item":
                     f"{NOT_COUNTED} - " + t.missing.replace("at least this many: ", ""), not_counted=none)
     # what the count lines say beside their number: sizes not checked, a typical plan
     cav = _said_once([x for l in mine for x in str(l.note or "").split("; ")
-                      if x and not x.startswith("at least") and not (every and "not in this figure" in x)])
+                      if x and not x.startswith("at least") and NOT_IN_FIGURE not in x])
     why = "; ".join(x for x in (t.missing[:1].upper() + t.missing[1:], cav) if x) if least else ""
     return Item(sk, TRADE_NAME.get(t.trade, t.trade), what + (AT_LEAST_NAME if least else ""), _r(t.qty), _unit(t.unit),
                 not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least, caveat=cav, minimum_why=why,
