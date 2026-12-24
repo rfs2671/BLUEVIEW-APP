@@ -353,6 +353,157 @@ def test_a_floor_changed_from_the_list_still_opens_when_its_answer_becomes_a_not
     assert j.a[DOC]["floors"][0]["picked_slab_in"] == 9.0
 
 
+# ── Keep, and a Not sure beside an earlier thickness ───────────────────────
+
+def two_architects(first, sheet=None):
+    """floors 4 and 5 under one framing plan that was not read; the architect's two assemblies print `first` and 9"."""
+    return [sheet or unread("S-204", 4, 5), dict(arch(first), page_id="a1"), dict(arch("9"), page_id="a2", sheet_number="A-602")]
+
+
+I45 = [iv(3, 4), iv(4, 5)]
+
+
+def typed_and_tapped(first="8"):
+    """both floors answered 8" with the button by Bo, then the 3rd floor typed as 8" by Ann"""
+    j = job(two_architects(first), I45)
+    q = j.plan()["asks"][0]
+    Screen(j, q).tap(j, next(o["id"] for o in q["options"] if o["slab_in"] == 8), who="Bo")
+    Screen(j, j.plan()["answered"][0][0]).tap(j, "slab:8", who="Ann", n=61)
+    return j
+
+
+def keep_of(s):
+    return next((o for o in s.shown["options"] if o["keep"]), None)
+
+
+def test_a_figure_kept_for_two_floors_counts_on_both():
+    """one floor's figure was typed, the other's tapped on a button; the drawings no longer print it"""
+    j = revise(typed_and_tapped(), two_architects("8.5"), I45)
+    s = Screen(j, j.plan()["asks"][0])
+    assert len(s.shown["floor_keys"]) == 2 and keep_of(s)["label"] == 'Keep 8"'
+    s.tap(j, keep_of(s)["id"], who="Cy", n=62)
+    assert [a and a["height_in"] for a in j.applied()] == [116.0] * 2 and not j.plan()["asks"]
+    was_typed, was_tapped = (dh.provenance(a) for a in j.applied())
+    assert was_typed.startswith('Cy kept the 8" Ann entered (') and was_tapped.startswith('Cy kept the 8" Bo chose ('), was_tapped
+    assert "drawings' options" not in was_tapped and "entered" not in was_tapped + j.applied()[1]["cite"]
+    # it is listed as answered, its button is the one picked, and a retry changes nothing
+    one = dh.person_question(j.plan()["answered"][1][0], j.a)
+    assert one["answer"] == "yes" and one["picked_option"] == "kept:8"
+    # the drawings change again: asked again, with Keep, and whose figure it was is still known
+    revise(j, two_architects("10"), I45)
+    assert j.applied() == [None] * 2
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, keep_of(s)["id"], who="Dee", n=63)
+    assert dh.provenance(j.applied()[1]).startswith('Dee kept the 8" Bo chose (')
+    # Back, to another figure and to the kept one again
+    s.tap(j, "slab:12", who="Dee", n=64)
+    s.tap(j, "kept:8", who="Dee", n=65)
+    assert [a["height_in"] for a in j.applied()] == [116.0] * 2 and dh.provenance(j.applied()[1]).startswith('Dee kept the 8" Bo chose (')
+
+
+def test_a_kept_figure_stands_when_the_sheet_it_was_read_on_is_gone():
+    ivs = [iv(2, 3)]
+    j = job([read("S-203", 8, 3)], ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann")
+    revise(j, [unread("S-299", 3), arch("9")], ivs)
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, keep_of(s)["id"], n=61)
+    assert [a["height_in"] for a in j.applied()] == [116.0] and not j.plan()["asks"]
+
+
+def test_a_kept_figure_the_architect_does_not_print_is_listed_for_every_floor():
+    from lib import plan_disagree as D
+    j = revise(typed_and_tapped(), two_architects("8.5"), I45)
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, keep_of(s)["id"], who="Cy", n=62)
+    levels = {"sheet": "A-301", "title": "S", "levels": [], "intervals": I45, "proof": True}
+    found, = [x for x in D.slab_findings(levels, dh.slab_facts(two_architects("8.5")), j.qs, j.a) if "Cy kept" in str(x)]
+    assert "FLOOR_4" in found["subject"] and "FLOOR_5" in found["subject"] and 'The architect prints 8.5"' in str(found), found
+
+
+def conflict_not_sure(j, n, who="Cy"):
+    """an earlier version's Not sure on a structural figure that differed from the pick: its own row, which withdraws nothing"""
+    q = j.qs[n]
+    j.a[f"cns-{n}"] = {"_id": f"cns-{n}", "answer": dh.NOT_SURE, "against_structural_in": q["floor_to_floor_in"] - 10,
+                       "floor_to_floor_in": q["floor_to_floor_in"], "level_token": q["level_token"], "floor": q["floor"],
+                       "answered_by_name": who, "answered_at": T0 + timedelta(days=2), "updated_at": T0 + timedelta(days=2)}
+
+
+def test_an_earlier_thickness_is_said_beside_a_not_sure_that_did_not_withdraw_it():
+    j = one_by_one(job(two_architects("8.5"), I45), [8, None])
+    conflict_not_sure(j, 0), conflict_not_sure(j, 1)
+    a, b = sorted(j.screen(), key=lambda s: s["floor_keys"])
+    assert a["changed"] == 'Ann said 8" on Dec 21. Cy was not sure on Dec 23. Please check it again.'
+    assert b["changed"] == "Cy was not sure on Dec 23. Please check it again."
+    j = one_by_one(job(two_architects("8.5"), I45), [8, 8], names=("Ann", "Bo"))
+    conflict_not_sure(j, 1)
+    s, = j.screen()
+    assert s["changed"] == ('For the 3rd floor: Ann said 8". Please check it again. '
+                            'For the 4th floor: Bo said 8" on Dec 21. Cy was not sure on Dec 23. Please check it again.')
+    # on the screen that still holds the pick against the structural figure, that screen says the pick itself
+    j = one_by_one(job(SAME, I2), [8.5, 8.5])
+    conflict_not_sure(j, 0)
+    two = next(s for s in j.screen() if "FLOOR 2#1" in s["floor_keys"])
+    assert two["conflict"] and 'Ann answered 8.5"' in two["where"]
+
+
+def test_an_earlier_answer_that_gives_no_thickness_is_not_hidden_by_a_not_sure():
+    j = one_by_one(job(two_architects("8.5"), I45), [8, None])
+    j.a["old-0"].update(floor_to_floor_in=None)
+    conflict_not_sure(j, 0), conflict_not_sure(j, 1)
+    assert sorted(s["changed"] for s in j.screen()) == [
+        "Ann answered on Dec 21, but that answer could not be read. Cy was not sure on Dec 23. Please check it again.",
+        "Cy was not sure on Dec 23. Please check it again."]
+
+
+def test_property_a_thickness_tapped_counts_on_every_floor_and_an_earlier_one_is_always_said():
+    """Random answers of every stored kind, the architect's and the structural figures revised in between. Whatever thickness a
+    person taps, Keep included, stands on every floor of that screen; and each floor's earlier thickness is on the screen, with
+    the name, until somebody replaces it."""
+    kept = mixed = said = 0
+    for seed in range(120):
+        R = random.Random(seed)
+
+        def drawn():
+            t = R.random()
+            sheet = unread("S-204", 4, 6) if t < .6 else read("S-204", R.choice((8, 10)), 4, 6) if t < .85 else unread("S-299", 4, 6)
+            return two_architects(R.choice(("8", "8.5", "10")), sheet)
+        ivs = I45 + [iv(5, 6)]
+        j = one_by_one(job(drawn(), ivs), [R.choice((8, 8, 9, None)) for _ in range(3)], names=("Ann", "Bo"))
+        for n in range(3):
+            if R.random() < .4:
+                conflict_not_sure(j, n)
+        for step in range(8):
+            if R.random() < .5:
+                job(drawn(), ivs, j)
+            floors = {dh.floor_key(q): q for q in j.qs}
+            for a in j.plan()["asks"]:
+                s = dh.person_question(a, j.a)
+                shown = s["changed"] + s["where"]
+                for k in s["floor_keys"]:
+                    p = dh.prior_pick(floors[k], j.a)
+                    if p:
+                        t = dh._in(p["picked_slab_in"])
+                        who = p["answered_by_name"]
+                        assert (any(f"{who} {verb} {t}" in shown for verb in ("said", "answered", "entered", "chose"))
+                                or f"It printed {t} when {who} answered" in shown), (seed, step, k, t, shown)
+                        said += 1
+            open_ = j.plan()["asks"] + [q for q, _r in j.plan()["answered"]]
+            s = Screen(j, R.choice(open_))
+            keep = keep_of(s)
+            typed = [bool((dh.prior_pick(floors[k], j.a) or {}).get("entered")) for k in s.shown["floor_keys"]]
+            choice = keep["id"] if keep and R.random() < .7 else R.choice(["unsure", "slab:8", "slab:12"] + [o["id"] for o in s.shown["options"]])
+            s.tap(j, choice, who=R.choice(("Cy", "Dee")), n=60 + step)
+            if choice != "unsure":
+                # an architect's button that differs from the structural figure is asked next, on the screen that shows both
+                differs = choice.startswith("o") and not s.shown["conflict"]
+                assert all(dh.applied(floors[k], j.a) or (differs and dh.resolve(floors[k], j.a)["state"] == "conflict")
+                           for k in s.shown["floor_keys"]), (seed, step, choice, s.shown["floor_keys"])
+            kept += choice.startswith("kept:")
+            mixed += choice.startswith("kept:") and any(typed) and not all(typed)
+    assert kept > 60 and mixed > 3 and said > 500, (kept, mixed, said)
+
+
 # ── split ──────────────────────────────────────────────────────────────────
 
 def test_split_asks_each_floor_apart_and_is_remembered():

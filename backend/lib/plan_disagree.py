@@ -788,7 +788,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
     groups: Dict[tuple, dict] = {}
     names: Dict[str, str] = {}
     kept: Dict[tuple, dict] = {}          # floors counted with a person's figure that no structural plan prints
-    typed: Dict[tuple, dict] = {}         # floors counted with an ENTERED figure the architect does not print
+    typed: Dict[tuple, dict] = {}         # floors counted with an ENTERED or KEPT figure the architect does not print
     for iv, key in dh.keyed_storeys(levels):     # the same storeys build_questions asks about (a BASE PLANE is the first)
         tok = str(iv.get("to_token") or iv.get("to") or "")
         names[tok] = "bulkhead roof" if dh._above_kind(iv) == "bulkhead" else ("roof" if dh._above_kind(iv) == "roof" else str(iv.get("to") or tok))
@@ -805,10 +805,10 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 kept.setdefault(k_, {"tokens": [], "sv": sv})["tokens"].append(tok)
         if arch and own_q is not None and answers is not None:
             ap = dh.resolve(own_q, answers)["answer"]
-            off = [a for a in arch if ap and ap.get("entered") and abs(float(ap["picked_slab_in"]) - a["slab_in"]) >= 0.001]
+            off = [a for a in arch if ap and dh.by_hand(ap) and abs(float(ap["picked_slab_in"]) - a["slab_in"]) >= 0.001]
             if off:
                 who = ap.get("answered_by_name") or "Someone"
-                did = "entered" if ap.get("entered_by") in (None, who) else "kept"
+                did = "entered" if ap.get("entered") and ap.get("entered_by") in (None, who) else "kept"
                 k_ = (kind, float(ap["picked_slab_in"]), tuple(a["slab_in"] for a in off), who, dh.when(ap.get("answered_at")),
                       str(ap["height_text"]), did)
                 typed.setdefault(k_, {"tokens": [], "off": off})["tokens"].append(tok)
