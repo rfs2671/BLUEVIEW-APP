@@ -86,6 +86,20 @@ def test_a_drain_is_compared_only_with_a_drain_of_its_sort_that_is_not_another_o
     assert any("1 drain" in l["what"] and "another drain" in l["why"] for l in lines if l["state"] == "not_compared"), lines
 
 
+@pytest.mark.parametrize("word", ("R.D.", "A.D.", "F.D."))
+def test_a_drain_whose_sort_is_not_printed_is_not_held_against_a_named_sort_far_away(word):
+    """A drain in a machine room under the roof and the architect's roof drains 35 ft off: which sort it is, no drawing says."""
+    s = [V._symbol("drain", 1000, 800, "drain", None)]
+    items, lines = V._run(V._row(s), arch=[WORD(word, 1000 + 420 * V.PPI)])
+    assert items == []
+    gap = [l for l in lines if l["state"] == "not_compared" and "1 drain" in l["what"] and "architect's drains" in l["what"]]
+    assert len(gap) == 1 and "does not say which sort" in gap[0]["why"] and f'"{word}"' in gap[0]["why"], lines
+    # a drain of that very sort, or a word that names no sort, is still held against it
+    named = {"R.D.": "roof drain", "A.D.": "area drain", "F.D.": "floor drain"}[word]
+    assert len(V._run(V._row([V._symbol(named, 1000, 800)]), arch=[WORD(word, 1000 + 420 * V.PPI)])[0]) == 1
+    assert len(V._run(V._row(s), arch=[WORD("DRAIN", 1000 + 420 * V.PPI)])[0]) == 1
+
+
 @pytest.mark.parametrize("seed", range(25))
 def test_the_number_of_drains_is_told_where_it_differs_and_nowhere_else(seed):
     rnd = random.Random(seed)

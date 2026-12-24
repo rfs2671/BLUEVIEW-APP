@@ -628,9 +628,11 @@ def _fewer_drains(sh: _Sheet, floor: str, places: Sequence[Sequence[dict]], own:
         detail=[("In the picture", "circles are the drains of the plumbing plan")] + sh.why_site())}]
 
 
-def _architect_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], told: Sequence[dict], unknown: Optional[List[dict]] = None) -> List[dict]:
+def _architect_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], told: Sequence[dict], unknown: Optional[List[dict]] = None,
+                     nosort: Optional[List[Tuple[dict, str]]] = None) -> List[dict]:
     """Drains that stand far from every drain the architect prints, where the sleeve plan did not already make the place an item. A printed drain that is
-    another plumbing drain's own is no answer: a drain with no sort, where every printed drain is another's, goes to `unknown`."""
+    another plumbing drain's own is no answer: a drain with no sort, where every printed drain is another's, goes to `unknown`;
+    a drain with no sort, where the nearest free one far away is of a named sort, goes to `nosort` with that word: they may be two different things."""
     if not arch:
         return []
     every = _clusters([s for s in sh.through if s["kind"] in DRAINS], ONE_PLACE_IN * sh.ppi)
@@ -650,6 +652,12 @@ def _architect_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], told: S
         a = _nearest_drain(sh, g, free)
         if a is not None and a["d"] <= ARCH_WORD_IN:
             continue
+        if a is not None and a["kind"] != Y.DRAIN and all(s["kind"] == Y.DRAIN for s in g):
+            a = _nearest_drain(sh, g, [v for v in free if v["kind"] == Y.DRAIN])
+            if a is None:
+                if nosort is not None:
+                    nosort += [(s, _nearest_drain(sh, g, free)["text"]) for s in g]
+                continue
         what = _what(sorted(g, key=lambda s: s["kind"] == Y.OVERFLOW))
         if a is None:
             if all(s["kind"] == Y.DRAIN for s in g):
@@ -856,12 +864,13 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
         arch, arch_why = architect_drains(ctx, sh.a_pid) if any(s["kind"] in DRAINS for s in through) else ([], None)
         against = []
         lone: List[dict] = []
+        nosort: List[Tuple[dict, str]] = []
         concrete = [f for f in floors if _elements(ctx, track, sh.a_pid, f)]
         sleeved = [f for f in floors if _holes(ctx, track, sh.a_pid, f)]
         for f in floors:
             in_concrete = _concrete_items(sh, f)
             got, told, off = _sleeve_items(sh, f, arch, in_concrete)
-            found += in_concrete + got + _architect_items(sh, f, arch, told, lone)
+            found += in_concrete + got + _architect_items(sh, f, arch, told, lone, nosort)
             loose.append((sh, f, off))
         if concrete:
             against.append("the concrete")
@@ -871,6 +880,12 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
         lone = [s for n, s in enumerate(lone) if not any(s is q for q in lone[:n])]
         if lone:
             not_done(f"{_names(lone)} ({_places(ctx, row, lone, sh)}) against the architect's drains", f"every drain {sh.a_no} prints stands at another drain of the plumbing plans, so it shows none here")
+        plain = [s for n, (s, _t) in enumerate(nosort) if not any(s is q for q, _t2 in nosort[:n])]
+        if plain:
+            words = " and ".join(dict.fromkeys(f'"{t}"' for _s, t in nosort))
+            not_done(f"{_names(plain)} ({_places(ctx, row, plain, sh)}) against the architect's drains", f"the plumbing plan does not say which sort of drain {'it is' if len(plain) == 1 else 'they are'}, "
+                     f"and {sh.a_no} prints only {words}, away from {'it' if len(plain) == 1 else 'them'}")
+            lone = lone + plain
         met = [s for s in drains if not any(s is q for q in lone) and any(a["kind"] in SAME_DRAIN[s["kind"]] for a in arch or ())]
         measured = list(against)
         if met:
