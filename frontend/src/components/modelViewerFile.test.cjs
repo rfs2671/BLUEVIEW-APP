@@ -49,15 +49,32 @@ ok(t && t.parts.length === 2 && t.parts[0].extras.id === 'a' && t.parts[0].matNa
 ok(t.parts[1].extras.level === 'FLOOR_1' && t.parts[1].color === null, 'a part that says nothing takes its floor from the group it is in');
 const b1 = F.boundsOf(t.parts[1].pos);
 ok(b1.min.x === 5 && b1.max.x === 6 && b1.min.y === 1 && b1.max.y === 3 && b1.min.z === 5, 'the box round a part');
+// A SHAPE THAT REPEATS IS IN THE FILE ONCE, and each part says where it stands and how big it is.
+const placed = (j) => {
+  j.nodes[0].translation = [0, 10, 0]; j.nodes[0].children = [1, 2, 3];
+  j.nodes[1].translation = [3, 0, -4]; j.nodes[1].scale = [2, 5, 1];
+  j.nodes[3] = { mesh: 0, translation: [100, 0, 0], scale: [4, 1, 2], extras: { kind: 'wall', level: 'FLOOR_1', id: 'c' } };
+  j.meshes[1].primitives[0].attributes = { ...j.meshes[0].primitives[0].attributes };      // another part over the very same numbers
+};
+{
+  const m = F.readModelFile(tiny(placed));
+  const box = (i) => { const b = F.boundsOf(m.parts[i].pos); return [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].join(); };
+  ok(m && m.parts.length === 3, 'a file whose parts share a shape is read');
+  if (m) {
+    ok(box(0) === '3,10,-4,5,20,-4' && box(2) === '100,10,0,104,12,0' && box(1) === '0,10,0,1,12,0', `each part stands in its own place, at its own size: ${[0, 1, 2].map(box).join(' | ')}`);
+    ok(m.parts[0].pos !== m.parts[2].pos && m.parts[0].nrm[2] === 1, 'no part moves another');
+  }
+}
 const odd = {
-  'a moved part': (j) => { j.nodes[1].translation = [1, 0, 0]; }, 'a turned group': (j) => { j.nodes[0].rotation = [0, 1, 0, 0]; },
+  'a turned part': (j) => { j.nodes[1].rotation = [0, 1, 0, 0]; }, 'a part turned inside out': (j) => { j.nodes[1].scale = [-1, 1, 1]; }, 'a part of no size': (j) => { j.nodes[1].scale = [1, 0, 1]; },
+  'a place that is no number': (j) => { j.nodes[1].translation = [1, null, 0]; }, 'a place written the other way': (j) => { j.nodes[1].matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1]; }, 'a turned group': (j) => { j.nodes[0].rotation = [0, 1, 0, 0]; },
   'squeezed shapes': (j) => { j.extensionsRequired = ['KHR_draco_mesh_compression']; }, 'a part in two pieces': (j) => { j.meshes[0].primitives.push(j.meshes[0].primitives[0]); },
   'no facing directions': (j) => { delete j.meshes[0].primitives[0].attributes.NORMAL; }, 'numbers in another file': (j) => { j.buffers[0].uri = 'x.bin'; },
   'numbers past the end': (j) => { j.accessors[1].count = 9999; }, 'interleaved numbers': (j) => { j.bufferViews[0].byteStride = 24; }, 'lines, not faces': (j) => { j.meshes[0].primitives[0].mode = 1; },
 };
 for (const [what, change] of Object.entries(odd)) ok(F.readModelFile(tiny(change)) === null, `not ours to read (${what}): nothing, never half a building`);
 ok(F.readModelFile(new ArrayBuffer(0)) === null && F.readModelFile(new TextEncoder().encode('{"detail":"not found, sorry about that"}').buffer) === null, 'an empty or a wrong file is nothing');
-ok(/read = readModelFile\(bytes\);[\s\S]{0,80}if \(!read\) \{[\s\S]{0,60}readWithLoader\(lib/.test(VIEWER) && /new GLTFLoader\(\)\.parse/.test(VIEWER), 'whatever it cannot read goes to the general loader');
+ok(/read = readModelFile\(bytes\);[\s\S]{0,80}if \(!read\) \{[\s\S]{0,60}readWithLoader\(lib/.test(VIEWER), 'whatever it cannot read goes to the general loader');
 
 // the floor plans
 const box = { x0: 0, z0: -10, x1: 20, z1: 0 };
@@ -113,6 +130,12 @@ const L = loadEsm('src/components/modelViewerLook.js');
   const THREE = await import('three');
   const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
   const files = [path.join(ROOT, 'scripts/fixtures/plan_tools_model.glb'), path.join(ROOT, 'scripts/fixtures/plan_tools_model_v3.glb'), ...process.argv.slice(2)];
+  // a file with places and sizes, read all three ways: ours, the viewer's own way through the general loader, and the loader's own numbers
+  const near = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 1e-5 * Math.max(1, Math.abs(v)));
+  const general = await F.readWithLoader({ GLTFLoader }, tiny(placed));
+  const own = F.readModelFile(tiny(placed)) || { parts: [] };
+  ok(general.parts.length === 3 && own.parts.length === 3 && general.parts.every((p, i) => near([...p.pos], [...own.parts[i].pos]) && near([...p.nrm], [...own.parts[i].nrm]) && p.extras.id === own.parts[i].extras.id && p.extras.level === 'FLOOR_1'),
+    'the general loader, when it is used, puts parts that share a shape in the same places');
   for (const f of files) {
     const mine = F.readModelFile(bytes(f));
     if (f.endsWith('plan_tools_model.glb')) { ok(mine === null, 'plan_tools_model.glb: an old file with no facing directions is left to the general loader'); continue; }
@@ -126,8 +149,10 @@ const L = loadEsm('src/components/modelViewerLook.js');
       const o = theirs[i];
       const c = o.material.color;
       const own = o.userData && ['level', 'class', 'kind', 'sheet', 'id'].some((k) => o.userData[k] != null);
-      if (!same(p.pos, o.geometry.attributes.position.array) || !same(p.nrm, o.geometry.attributes.normal.array) || !same(p.idx, o.geometry.index.array) || p.matName !== o.material.name
-        || (p.color && (Math.abs(p.color[0] - c.r) + Math.abs(p.color[1] - c.g) + Math.abs(p.color[2] - c.b) > 1e-6)) || !o.matrixWorld.equals(new THREE.Matrix4())
+      const g1 = o.geometry.clone().applyMatrix4(o.matrixWorld);
+      const alike = o.matrixWorld.equals(new THREE.Matrix4()) ? same : (a, b) => near([...a], [...b]);
+      if (!alike(p.pos, g1.attributes.position.array) || !alike(p.nrm, g1.attributes.normal.array) || !same(p.idx, o.geometry.index.array) || p.matName !== o.material.name
+        || (p.color && (Math.abs(p.color[0] - c.r) + Math.abs(p.color[1] - c.g) + Math.abs(p.color[2] - c.b) > 1e-6))
         || (own && Object.keys(p.extras).some((k) => JSON.stringify(p.extras[k]) !== JSON.stringify(o.userData[k])))) bad++;
     });
     ok(!bad, `${path.basename(f)}: ${theirs.length} parts, the same as the general loader's, point for point`);

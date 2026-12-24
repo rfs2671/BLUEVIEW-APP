@@ -24,7 +24,7 @@ import { buildTour, lengthWords, nextFloorStart, stairsSay, stepAt, tickMs, time
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, guideLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { SIGHT_MS, besideOf, inSight, moveFor, sideWidth, sizeChanged, standingAt } from './modelViewerSight';
-import { readModelFile } from './modelViewerFile';
+import { readModelFile, readWithLoader } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
 import { SCROLL_UP_DOWN, makeScene } from './modelViewerScene';
 import { makeStage } from './modelViewerStage';
@@ -83,38 +83,6 @@ const reducedMotion = () => {
 // A phone or tablet (a finger, not a mouse).
 function touchScreen() {
   try { return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; }
-}
-
-const IDENTITY_KEYS = ['level', 'class', 'kind', 'sheet', 'id'];
-function extrasOf(obj) {
-  for (let o = obj; o; o = o.parent) {
-    const x = o.userData || {};
-    if (IDENTITY_KEYS.some((k) => x[k] != null)) return x;
-  }
-  return {};
-}
-
-/** A file our own reader does not know is opened by the general loader and handed on as the same plain list of parts. */
-async function readWithLoader({ THREE, GLTFLoader }, bytes) {
-  const gltf = await new Promise((resolve, reject) => { new GLTFLoader().parse(bytes, '', resolve, reject); });
-  const out = [];
-  gltf.scene.updateMatrixWorld(true);
-  gltf.scene.traverse((o) => {
-    if (!o.isMesh) return;
-    const lit = !!o.geometry.attributes.normal;             // no facing directions in the file: each face gets its own
-    const g = lit || !o.geometry.index ? o.geometry : o.geometry.toNonIndexed();
-    g.applyMatrix4(o.matrixWorld);
-    if (!lit) g.computeVertexNormals();
-    const n = g.attributes.position.count;
-    const mm = Array.isArray(o.material) ? o.material[0] : o.material;
-    out.push({
-      extras: { ...extrasOf(o) }, matName: (mm && mm.name) || '', color: mm && mm.color ? [mm.color.r, mm.color.g, mm.color.b] : null,
-      pos: new Float32Array(g.attributes.position.array), nrm: new Float32Array(g.attributes.normal.array),
-      idx: g.index ? g.index.array : Uint32Array.from({ length: n }, (_, i) => i),
-    });
-    if (mm && mm.dispose) mm.dispose();
-  });
-  return { parts: out };
 }
 
 const wait = (ms) => new Promise((r) => { setTimeout(() => r(null), ms); });

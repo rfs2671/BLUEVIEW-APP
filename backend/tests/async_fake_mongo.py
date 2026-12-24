@@ -62,6 +62,10 @@ def _cmp(val, op, arg):
         return val is not _MISSING and isinstance(val, str) and re.search(arg, val) is not None
     if op == "$options":
         return True
+    if op == "$elemMatch":          # one element of the list that meets every condition of `arg`
+        return isinstance(val, list) and any(
+            matches({"x": x}, {"x": arg}) if all(str(k).startswith("$") for k in arg)
+            else isinstance(x, dict) and matches(x, arg) for x in val)
     raise NotImplementedError(f"async_fake_mongo: operator {op!r}")
 
 

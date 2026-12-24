@@ -482,14 +482,18 @@ class Route(unittest.TestCase):
         async def inputs(pid):
             return {"pid": pid, "walls": self.STANDS}
 
-        async def build(inp):
+        async def same(_pid):
+            return "nothing changed"
+
+        async def build(pid):
+            inp = await server._model3d_inputs(pid)
             m = dict(model([reg("A-1", self.PID)]), status="ready", glb=b"glb", label="City-filed", refused=[], counts={"wall": 1}, heights_basis="",
                      solids={"FLOOR_1": inp["walls"]})
             return {"filed": m}
         server.app.dependency_overrides[server.get_current_user] = user
         self.addCleanup(server.app.dependency_overrides.clear)
         for name, v in (("db", Db()), ("_assert_project_access", yes), ("_r2_client", R2()), ("R2_BUCKET_NAME", "b"), ("_fetch_page_jpeg", fetch), ("_model3d_inputs", inputs), ("_model3d_build", build),
-                        ("_spawn_model3d_warm", lambda pid: self.warmed.append(pid)), ("_MODEL3D_KEPT", OrderedDict()), ("_MODEL3D_WARMED", {}),
+                        ("_spawn_model3d_warm", lambda pid: self.warmed.append(pid)), ("_model3d_fingerprint", same), ("_MODEL3D_SERVED", {}), ("_MODEL3D_PLANS", {}), ("_MODEL3D_WARMED", {}),
                         ("_upload_to_r2", lambda data, key, ct: kept.__setitem__(key, data))):
             p = patch.object(server, name, v)
             p.start()
@@ -508,6 +512,7 @@ class Route(unittest.TestCase):
         self.assertEqual(a.headers["content-type"], "image/webp")
         self.assertIn("immutable", a.headers["cache-control"])
         self.assertIn("private", a.headers["cache-control"])
+        self.assertEqual(a.headers["vary"], "Authorization")              # the next account on this computer asks anew
         b = c.get(u)
         self.assertEqual(b.content, a.content)
         self.assertEqual((len(kept), len(fetched)), (1, 1))
@@ -620,6 +625,24 @@ class Route(unittest.TestCase):
         self.assertEqual((self.warmed, len(fetched)), (["p1"], 1))
         self.assertEqual(c.get(self._named(c)).status_code, 200)
         self.assertEqual(len(fetched), 1)                                 # the first person to look waits for nothing
+
+    def test_a_building_made_while_a_read_failed_is_not_made_again_for_its_pictures(self):
+        """Such a building is sent and not kept: the next opening makes it again, the pictures it names do not."""
+        import asyncio
+        import server
+        c, kept, fetched = self._client()
+        built, build = [], server._model3d_build
+
+        async def short(pid):
+            built.append(1)
+            server._could_not_read("something", ConnectionError())
+            return await build(pid)
+        with patch.object(server, "_model3d_build", short):
+            u = self._named(c)
+            self.assertEqual(c.get(u).status_code, 200)
+            self.assertEqual((len(built), self.warmed, server._MODEL3D_SERVED), (1, [], {}))      # nor are they made ahead of it
+            asyncio.run(server._model3d_warm("p1"))
+        self.assertEqual(server._MODEL3D_WARMED, {})
 
 
 if __name__ == "__main__":

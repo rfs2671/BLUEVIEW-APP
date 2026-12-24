@@ -1,8 +1,8 @@
 /**
  * THE MODEL FILE, READ DIRECTLY. No 3D library, no React.
  *
- * The file is written by our own server (backend/lib/plan_model3d.py): one node per part, no transforms, no compression, two
- * shared blocks of numbers. The general loader builds an object, a material and a shape for every one of a building's
+ * The file is written by our own server (backend/lib/plan_model3d.py): one node per part with its place and its size, a shape
+ * that repeats written once, no turning, no compression, two shared blocks of numbers. The general loader builds an object, a material and a shape for every one of a building's
  * thousands of parts, only for the viewer to merge them again. This reads the same bytes straight into lists: a big building
  * opens in a fraction of the time, and the general loader is not even downloaded.
  *
@@ -21,6 +21,29 @@ function jsonAndBin(buffer) {
   const at = 20 + n;
   if (at + 8 > v.byteLength || v.getUint32(at + 4, true) !== 0x004E4942) return null;
   return { js, bin: at + 8, end: at + 8 + v.getUint32(at, true) };
+}
+
+const HERE = [0, 0, 0]; const AS_IS = [1, 1, 1];
+const THREE_NUMBERS = (v) => Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(n));
+
+/** The numbers of a shape, put where the part stands. Always a new list: the same numbers may be another part's shape too. */
+function put(from, at, by) {
+  const out = new Float32Array(from.length);
+  for (let i = 0; i < from.length; i += 3) {
+    out[i] = from[i] * by[0] + at[0]; out[i + 1] = from[i + 1] * by[1] + at[1]; out[i + 2] = from[i + 2] * by[2] + at[2];
+  }
+  return out;
+}
+
+/** The facing directions of a shape that is drawn `by` times as big: divided by it, and one long again. */
+function facing(from, by) {
+  const out = new Float32Array(from.length);
+  for (let i = 0; i < from.length; i += 3) {
+    const x = from[i] / by[0]; const y = from[i + 1] / by[1]; const z = from[i + 2] / by[2];
+    const n = Math.sqrt(x * x + y * y + z * z) || 1;
+    out[i] = x / n; out[i + 1] = y / n; out[i + 2] = z / n;
+  }
+  return out;
 }
 
 /**
@@ -49,10 +72,16 @@ export function readModelFile(buffer) {
     const parts = [];
     let odd = false;
     const seen = new Set();
-    const walk = (i, extras) => {
+    const walk = (i, extras, at0, by0) => {
       const nd = nodes[i];
-      if (odd || !nd || seen.has(i) || nd.matrix || nd.translation || nd.rotation || nd.scale || nd.skin != null || nd.extensions) { odd = true; return; }
+      if (odd || !nd || seen.has(i) || nd.matrix || nd.rotation || nd.skin != null || nd.extensions) { odd = true; return; }
       seen.add(i);
+      let at = at0; let by = by0;
+      if (nd.translation || nd.scale) {
+        const t = nd.translation || [0, 0, 0]; const s = nd.scale || [1, 1, 1];
+        if (!THREE_NUMBERS(t) || !THREE_NUMBERS(s) || !s.every((n) => n > 0)) { odd = true; return; }      // inside out, or flat to nothing
+        at = t.map((n, k) => at0[k] + by0[k] * n); by = s.map((n, k) => by0[k] * n);
+      }
       const x = names(nd.extras) ? nd.extras : extras;
       if (nd.mesh != null) {
         const pr = js.meshes[nd.mesh].primitives;
@@ -62,17 +91,46 @@ export function readModelFile(buffer) {
         const nrm = p.attributes.NORMAL == null ? null : take(p.attributes.NORMAL, 'VEC3', F);
         const idx = take(p.indices, 'SCALAR', I);
         if (!pos || !nrm || !idx || !pos.length) { odd = true; return; }
+        const moved = at !== HERE || by !== AS_IS;
         const m = p.material == null ? null : js.materials[p.material];
         const c = m && m.pbrMetallicRoughness && m.pbrMetallicRoughness.baseColorFactor;
-        parts.push({ extras: { ...(x || {}) }, matName: (m && m.name) || '', color: c ? [c[0], c[1], c[2]] : null, pos, nrm, idx });
+        parts.push({ extras: { ...(x || {}) }, matName: (m && m.name) || '', color: c ? [c[0], c[1], c[2]] : null, pos: moved ? put(pos, at, by) : pos, nrm: moved ? facing(nrm, by) : nrm, idx });
       }
-      for (const k of nd.children || []) walk(k, x);
+      for (const k of nd.children || []) walk(k, x, at, by);
     };
-    for (const r of js.scenes[js.scene || 0].nodes) walk(r, null);
+    for (const r of js.scenes[js.scene || 0].nodes) walk(r, null, HERE, AS_IS);
     return odd || !parts.length ? null : { parts };
   } catch (_e) {
     return null;
   }
+}
+
+/**
+ * A file our own reader does not know is opened by the general loader and handed on as the same plain list of parts.
+ * A shape is copied before it is moved: the loader hands the same numbers to every part that shares them.
+ */
+export async function readWithLoader({ GLTFLoader }, bytes) {
+  const gltf = await new Promise((resolve, reject) => { new GLTFLoader().parse(bytes, '', resolve, reject); });
+  const parts = [];
+  gltf.scene.updateMatrixWorld(true);
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const lit = !!o.geometry.attributes.normal;             // no facing directions in the file: each face gets its own
+    const g = lit || !o.geometry.index ? o.geometry.clone() : o.geometry.toNonIndexed();
+    g.applyMatrix4(o.matrixWorld);
+    if (!lit) g.computeVertexNormals();
+    const n = g.attributes.position.count;
+    const mm = Array.isArray(o.material) ? o.material[0] : o.material;
+    let x = {};
+    for (let q = o; q; q = q.parent) if (names(q.userData)) { x = q.userData; break; }
+    parts.push({
+      extras: { ...x }, matName: (mm && mm.name) || '', color: mm && mm.color ? [mm.color.r, mm.color.g, mm.color.b] : null,
+      pos: new Float32Array(g.attributes.position.array), nrm: new Float32Array(g.attributes.normal.array),
+      idx: g.index ? g.index.array : Uint32Array.from({ length: n }, (_, i) => i),
+    });
+    if (mm && mm.dispose) mm.dispose();
+  });
+  return { parts };
 }
 
 /** The box round a part's points: { min: {x,y,z}, max: {x,y,z} }. */

@@ -22,6 +22,7 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lib import plan_model3d as M  # noqa: E402
 
@@ -678,6 +679,13 @@ class Route(unittest.TestCase):
         q = patch.object(server, "_assert_project_access", lambda pid, user: _ok())
         q.start()
         self.addCleanup(q.stop)
+        # the routes keep the built file against its stored inputs (test_plan_model3d_served_from_store.py): none here
+        from async_fake_mongo import AsyncFakeDB
+        d = patch.object(server, "db", AsyncFakeDB())
+        d.start()
+        self.addCleanup(d.stop)
+        server._MODEL3D_SERVED.clear()
+        self.addCleanup(server._MODEL3D_SERVED.clear)
         return TestClient(server.app)
 
     def _inputs(self, levels=LEVELS):
@@ -710,16 +718,18 @@ class Route(unittest.TestCase):
 
     def test_opening_builds_the_model_once_and_the_file_may_be_kept(self):
         import server
-        from collections import OrderedDict
         built = []
         real = server._model3d_build
 
-        async def counted(inp):
+        async def counted(pid):
             built.append(1)
-            return await real(inp)
+            return await real(pid)
+
+        async def of_these(_pid):
+            return repr(inputs)
         inputs = self._inputs()
         c = self._client(inputs)
-        with patch.object(server, "_model3d_build", counted), patch.object(server, "_MODEL3D_KEPT", OrderedDict()):
+        with patch.object(server, "_model3d_build", counted), patch.object(server, "_model3d_fingerprint", of_these):
             t = c.get("/api/projects/p1/plan-model3d").json()["tracks"][0]
             g = c.get(t["url"])
             self.assertEqual(g.headers["cache-control"], "private, max-age=31536000, immutable")
@@ -729,7 +739,7 @@ class Route(unittest.TestCase):
             # without its name, or with an old one, the newest file comes and is not kept by the browser
             for u in ("/api/projects/p1/plan-model3d/filed.glb", "/api/projects/p1/plan-model3d/filed.glb?v=" + "0" * 16):
                 r = c.get(u)
-                self.assertEqual((r.headers["cache-control"], r.content), ("private, no-store", g.content))
+                self.assertEqual((r.headers["cache-control"], r.content), ("private, no-cache", g.content))
             # the drawings are read again and one wall is gone: the very next look builds again, and the file has another name
             inputs["walls"] = inputs["walls"][1:]
             t2 = c.get("/api/projects/p1/plan-model3d").json()["tracks"][0]
