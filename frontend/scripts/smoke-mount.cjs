@@ -1091,6 +1091,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.stored = false;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
+      // A FIRST VISIT. The routes share one browser, and this screen opens on the question the last visit left open: one that
+      // a plan-tools route above had looked at came up instead of question 1, when the machine was slow enough to keep it.
+      if (route === '/projects/p1/plan-questions') {
+        await page.addInitScript(() => Object.keys(localStorage).filter((k) => k.startsWith('bv_last:')).forEach((k) => localStorage.removeItem(k)));
+      }
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
