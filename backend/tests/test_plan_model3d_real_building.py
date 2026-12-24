@@ -209,7 +209,7 @@ class DoorsWhereSwingsAreDrawn(unittest.TestCase):
 
 class VersionAndReading(unittest.TestCase):
     def test_the_model_version_moved(self):
-        self.assertEqual(M.MODEL_VERSION, 4)
+        self.assertEqual(M.MODEL_VERSION, 5)
 
     def test_the_door_step_only_reads_wall_rows(self):
         src = open(M.__file__, encoding="utf8").read()

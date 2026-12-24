@@ -126,10 +126,12 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_registration as reg
+from lib.plan_align import position_basis
 from lib.plan_sheet import PT_PER_INCH
 
 #: the stored rows' shape; bump when a row's meaning changes
-EMIT_VERSION = 1
+#: 2: only pairs whose position a second reading proves are compared, and the list says which reading
+EMIT_VERSION = 2
 #: where a pass would write them (designed, NOT written - see rows_for_store)
 COLLECTION = "plan_clash"
 
@@ -1260,8 +1262,9 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 #     (a pass from before the floors: "run the pass again")
 #   * an S pair must also pass its own independent check, the wall check
 #     (plan_structural.wall_check: the walls stand on the architect's walls and
-#     the runner-up peak does not do as well). No such check exists for a P
-#     pair: it rests on its printed title level and offset, and says so
+#     the runner-up peak does not do as well), or be placed by the floor next
+#     to it; a P pair's position must be proven by a second reading of the two
+#     drawings (plan_align.confirm). Each result says which (position_basis)
 #
 # GRID-LINE LABELS were considered as a second independent check and are NOT
 # used: a stacked building prints the same grid on every floor, so matching
@@ -1275,12 +1278,6 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 # a plan sheet number: discipline letters, an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
 from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
 _PLAN_SHEET = _K.PLAN_NUMBER
-PAIR_BASIS_P = ("printed title level (P, A) and series offset; no independent drawing check exists "
-                "for a P->A pair: the registration only places it")
-PAIR_BASIS_S = ("printed title level (S, A) and series offset; independent wall check: the S walls "
-                "stand on the A walls and the runner-up peak does not")
-
-
 def _majority(values: Sequence[Any]) -> Any:
     n = len(values)
     counts: Dict[Any, int] = defaultdict(int)
@@ -1495,7 +1492,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
                                  f"{title_of(d['a'])!r}", "p": []})
             b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
-            b["s_basis"] = PAIR_BASIS_S
+            b["s_basis"] = position_basis(d["reg"])
             cw = _K.compared_with(d["s"].get("sheet_number"), d["sl"], d["a"].get("sheet_number"), d["al"])
             if cw:
                 b["compared_with"] = cw
@@ -1504,7 +1501,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
                                  f"{title_of(d['a'])!r}", "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
-            b["p_basis"] = PAIR_BASIS_P
+            b["p_basis"] = position_basis(d["reg"])
             cw = _K.compared_with(d["p_sheet"], d["pl"], d["a"].get("sheet_number"), d["al"])
             if cw:
                 b["compared_with"] = cw

@@ -341,10 +341,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     try:
         from lib import plan_wall_legend as _wl
         tell(progress, "stage", stage="wall_legend")
-        found = _wl.read_set(pages, open_page)
-        # a type whose thickness is the structural engineer's ("AS PER STRUCTURAL") takes the structural plan's
-        if any(e.per_structural for e, _p in found):
-            _wl.settle_structural(found, _wl.structural_thickness(pages, open_page))
+        found = _wl.read_settled(pages, open_page)
     except Exception as e:                       # noqa: BLE001 - never sinks the pass
         summary["wall_legend"] = {"error": repr(e)[:200]}
     tell(progress, "stage", stage="walls")

@@ -80,7 +80,10 @@ RECORD_DOORS = "model3d_doors"
 #: "door") are drawn at a gap in the walls only where the plan draws a swing there; a gap with no swing and no
 #: wall drawn across it is an "opening". Both come from the page's own drawing (`door_rows`), stored in this
 #: collection; a project whose pass ran before this has walls drawn the new way and no doors until it runs again.
-MODEL_VERSION = 4
+#: 5 (2026-12-24): a storey row records whether its position is proven, and so does every row drawn on it.
+MODEL_VERSION = 5
+#: a storey row from before this version says nothing of whether its position is proven
+PROOF_VERSION = 5
 
 TRACK_LABELS = {"filed": "Filed set", "post_co": "Owner's set after the CO"}
 
@@ -1320,10 +1323,19 @@ def typical_sentences(drawn: Sequence[dict]) -> List[str]:
 
 
 def position_sentences(regs: Iterable[dict]) -> List[str]:
-    """One plain sentence per storey whose plan was set over the base plan with no second reading to prove where it goes."""
-    return [f"{r.get('sheet_number')} is set over {r.get('base_sheet')} by its own linework only: nothing else on the two "
-            "sheets proves that position, so do not measure between these floors in this model."
-            for r in regs if r.get("usable") and r.get("position_not_proven")]
+    """One plain sentence per storey whose plan was set over the base plan with no second reading to prove where it goes,
+    and per storey stored before that was asked."""
+    out = []
+    for r in regs:
+        if not r.get("usable") or r.get("is_base"):
+            continue
+        if r.get("position_not_proven"):
+            out.append(f"{r.get('sheet_number')} is set over {r.get('base_sheet')} by its own linework only: nothing else on the two "
+                       "sheets proves that position, so do not measure between these floors in this model.")
+        elif int(r.get("model_version") or 0) < PROOF_VERSION:
+            out.append(f"{r.get('sheet_number')} was set over {r.get('base_sheet')} before that position was proven by a second "
+                       "reading: read the plans again before measuring between these floors in this model.")
+    return out
 
 
 def scale_sentence(scale: Optional[dict]) -> str:
@@ -1794,7 +1806,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
-            r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset)
+            r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset, keep_arch=True)     # the base is read once
             out.append(_reg_row(t, p, base, False, usable=bool(r.get("usable")), dx=r.get("dx"), dy=r.get("dy"),
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
     return out
@@ -2067,7 +2079,7 @@ def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=
             "anchors": reg.get("anchors"), "best_peak_anchors": reg.get("best_peak_anchors"),
             "second_peak_anchors": reg.get("second_peak_anchors"), "margin": reg.get("margin"),
             "anchor_fraction": reg.get("anchor_fraction"), "rms_in": reg.get("rms_in"),
-            **({"position_not_proven": not_proven(reg)} if usable and not_proven(reg) else {}),
+            **({"position_not_proven": not_proven(reg)} if usable and not is_base and not_proven(reg) else {}),
             "refused": refused}
 
 

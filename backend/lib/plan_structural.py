@@ -68,7 +68,8 @@ from lib.plan_once import Once, page_key
 from lib.plans.level_suggestion import tokens_in
 
 #: the stored rows' shape; bump when a row's meaning changes
-EMIT_VERSION = 2
+#: 3: a joined wall is its legs; the proof of the pair's position is on every row
+EMIT_VERSION = 3
 #: where a pass would write them (designed, not written - see `rows_for_store`)
 COLLECTION = "plan_structural"
 
@@ -271,6 +272,10 @@ RIVAL_SHIFTS_IN = tuple(range(4, 15))
 BODY_STEP_IN = 2.0
 #: the least length the placement must hold that a rival does not (a shift loses the walls that run across it)
 MIN_WON_IN = 48.0
+#: THE WALLS ARE JUDGED BY THEMSELVES on a sheet with WALLS_ALONE_IN of them: columns stand on one grid on every floor and
+#: on the building next door, so they cannot speak for walls that stand nowhere. This share of the walls must stand
+WALLS_ALONE_IN = 2 * MIN_WON_IN
+MIN_WALLS_HELD = 0.10
 #: A DOUBT COSTS CERTAINTY, NOT THE FLOOR (ruling 2026-12-23). When the walls cannot choose between offsets that all lie
 #: within half the thinnest member compared on the sheet (and never more than MAX_DOUBT_IN), the pair stays usable and the
 #: farthest of them is added to its residual, so a smaller overlap says "check on site". Further apart is refused.
@@ -442,7 +447,8 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
         doubt = wc["doubt_in"]
         rg.update(doubt_in=doubt, lined_up=f"lined up to within about {math.ceil(doubt - 0.05)} in")
         if rg.get("max_in") is not None:
-            rg["max_in"] = round(float(rg["max_in"]) + doubt, 3)
+            # the residual is counted in inches of a 1/4" sheet, the doubt in real ones
+            rg["max_in"] = round(float(rg["max_in"]) + float(wc.get("doubt_paper_in") or doubt), 3)
     if not wc["ok"]:
         rg["refused"] = "; ".join(x for x in (rg.get("refused"), f"wall check: {wc['why']}") if x)
         rg["usable"] = False
@@ -453,7 +459,7 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     """THE S-ONLY INDEPENDENT CHECK (operator 2026-10-28, rebuilt 2026-12-23): do the STRUCTURE's walls and columns stand
     in the ARCHITECT's wall and column bodies at this offset, and clearly better than at any rival - the runner-up peak and
     every shift of 4 to 14 inches? Rivals it cannot beat that all lie within the doubt bound pass, with `doubt_in` the
-    farthest of them.
+    farthest of them. Shear and bearing walls are also judged without the columns (WALLS_ALONE_IN).
 
     It reads a kind of evidence the placement was not fitted on: the S walls when the fit holds without wall linework,
     the S columns when it holds without columns. With neither left it refuses and says so.
@@ -478,6 +484,10 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
         out["why"] = (f"nothing independent is left to check with: the fit used {', '.join(fit) or 'nothing'}, and the S "
                       f"sheet's structure ({' and '.join(n for n, _e, _u in have)}) is what that was read from")
         return out
+    if all(n == "column bodies" for n, _e in free) and set(fit) <= {"corners"} and registration.get("independently_confirmed") is not True:
+        out["why"] = ("only columns are left to check with: the same columns stand on every floor and on a building with the same "
+                      "grid, and the offset was read from corners, the columns' own among them")
+        return out
     bodies = arch_sheet.get("bodies")
     bodies = bodies() if callable(bodies) else bodies
     if not bodies or bodies.get("why") or not bodies.get("ppi"):
@@ -488,6 +498,7 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     rot = int(registration.get("rotation") or 0)
     d0 = np.array([registration["dx"], registration["dy"]], dtype=float) / ppi
     pts, thick, along, whole, weight, used_kinds, total = [], [], [], [], [], [], 0.0
+    n_wall, wall_in = 0, 0.0             # the walls' samples come first (groups), and their length
     for name, els in free:
         n0 = len(pts)
         for e in els:
@@ -505,6 +516,8 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
             total += length
         if len(pts) > n0:
             used_kinds.append(name)
+        if name == "wall bodies":
+            n_wall, wall_in = len(pts), total
     out["wall_check_kind"] = " and ".join(used_kinds) or None
     out["wall_length_pt"] = round(total * ppi, 1)
     if not pts:
@@ -523,11 +536,22 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     cov = _covered(np.asarray(pts), np.asarray(thick), np.asarray(along), np.asarray(whole), boxes, shifts)
     w = np.asarray(weight)
     mine = cov[:, 0]
-    won = w @ (mine[:, None] & ~cov[:, 1:])
-    lost = w @ (~mine[:, None] & cov[:, 1:])
+    alone = np.where(np.arange(len(w)) < n_wall, w, 0.0)
+
+    def against(v):
+        """(inches that stand only here, only there) at every rival, by the weights `v`"""
+        return v @ (mine[:, None] & ~cov[:, 1:]), v @ (~mine[:, None] & cov[:, 1:])
+    won, lost = against(w)
     share = (w @ cov[:, 1:]) / w.sum()
     out.update(wall_share_best=round(float(w @ mine / w.sum()), 4), wall_share_second=round(float(share.max()), 4))
-    bad = np.nonzero((won < MIN_WON_IN) | (won < AL.MIN_MARGIN * lost))[0]
+    unsure = (won < MIN_WON_IN) | (won < AL.MIN_MARGIN * lost)
+    by_walls = wall_in >= WALLS_ALONE_IN and len(used_kinds) > 1
+    if by_walls:
+        won_w, lost_w = against(alone)
+        weak = ((won_w < MIN_WON_IN) | (won_w < AL.MIN_MARGIN * lost_w)) & ~unsure
+        won, lost, unsure = np.where(weak, won_w, won), np.where(weak, lost_w, lost), unsure | weak
+    held = float(alone @ mine) if wall_in >= WALLS_ALONE_IN else None
+    bad = np.nonzero(unsure)[0]
     # the thinnest member the clash compares on this sheet, in real inches
     sizes = [got[3] * k / ppi for got in (_oriented(e["polygon"]) for e in elements
                                           if e["element"] not in AREA_ELEMENTS) if got is not None]
@@ -536,15 +560,20 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     at = arch_sheet.get("neighbour")
     if len(bad) and at is not None:
         off = np.asarray(at["at"], dtype=float) / ppi - d0
-        if np.linalg.norm(off) <= BODY_TOL_IN:
+        # ... and only between places the walls leave open: one they hold clearly better than this is not overruled
+        clear = (lost[bad] >= MIN_WON_IN) & (lost[bad] >= AL.MIN_MARGIN * won[bad])
+        if np.linalg.norm(off) <= BODY_TOL_IN and not clear.any():
             bad = bad[np.linalg.norm(shifts[bad + 1] - off, axis=1) <= BODY_TOL_IN]
             out.update(witness=AL.NEIGHBOUR, witness_text=f"{at['text']}, {np.linalg.norm(off):.1f} in from this offset")
     far = np.linalg.norm(shifts[1:], axis=1)
     # the rivals the walls cannot rule out: [x in, y in, ft that stand only at the chosen offset, ft only at the rival]
     out["unresolved"] = [[round(float(shifts[j + 1][0]), 1), round(float(shifts[j + 1][1]), 1), round(float(won[j]) / 12, 1),
                           round(float(lost[j]) / 12, 1)] for j in bad.tolist()]
-    if len(bad) and far[bad].max() <= bound + 0.05 and w @ mine >= MIN_WON_IN:
-        out.update(ok=True, doubt_in=round(float(far[bad].max()), 3))
+    if held is not None and held < max(MIN_WON_IN, MIN_WALLS_HELD * wall_in):
+        out["why"] = (f"{held / 12:.0f} of {wall_in / 12:.0f} ft of the structure's walls stand in the architect's walls at this "
+                      "offset" + ("; its columns do, but every floor and a building on the same grid has those" if len(used_kinds) > 1 else ""))
+    elif len(bad) and far[bad].max() <= bound + 0.05 and w @ mine >= MIN_WON_IN:
+        out.update(ok=True, doubt_in=round(float(far[bad].max()), 3), doubt_paper_in=round(float(far[bad].max()) * ppi / PS.PT_PER_INCH, 3))
     elif len(bad):
         j = int(bad[np.argmax(lost[bad] - won[bad])])
         sx, sy = shifts[j + 1]
@@ -727,6 +756,61 @@ def _closed_rects(drawings, keep, ext):
         if all(it[0] == "l" and (abs(it[1][0] - it[2][0]) <= AXIS_TOL_PT
                                  or abs(it[1][1] - it[2][1]) <= AXIS_TOL_PT) for it in d["items"]):
             out.append((x0, y0, x1, y1, d["layer"]))
+    return out
+
+
+def legs_of(points) -> List[Tuple[float, float, float, float]]:
+    """The straight legs of a closed right-angled outline [(x, y)], as rectangles that cover it once: a U around a shaft is
+    three walls, never the box around them. The longest leg first; where two meet, the corner is the longer one's."""
+    def ends(v):
+        out: List[float] = []
+        for q in sorted(v):
+            if not out or q - out[-1] > 0.5:
+                out.append(float(q))
+        return out
+    P = [(float(x), float(y)) for x, y in points]
+    xs, ys = ends(p[0] for p in P), ends(p[1] for p in P)
+    if len(xs) < 2 or len(ys) < 2:
+        return []
+    sides = [(a, b) for a, b in zip(P, P[1:] + P[:1])]
+    left = set()
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            cx, cy = (xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2
+            if sum(1 for (x0, y0), (x1, y1) in sides if (y0 > cy) != (y1 > cy) and (x0 + x1) / 2 > cx) % 2:
+                left.add((i, j))
+    out = []
+    while left:
+        best = None
+        for (i, j) in left:                     # the longest rectangle of free cells that starts here
+            top = len(ys)
+            for i1 in range(i, len(xs) - 1):
+                if (i1, j) not in left:
+                    break
+                j1 = j
+                while j1 < top - 1 and (i1, j1) in left:
+                    j1 += 1
+                top = min(top, j1 + 1)
+                w, h = xs[i1 + 1] - xs[i], ys[top - 1] - ys[j]
+                key = (max(w, h), min(w, h), -i, -j)
+                if best is None or key > best[0]:
+                    best = (key, i, j, i1, top - 1)
+        _k, i, j, i1, j1 = best
+        out.append((xs[i], ys[j], xs[i1 + 1], ys[j1]))
+        left -= {(u, v) for u in range(i, i1 + 1) for v in range(j, j1)}
+    return out
+
+
+def _closed_walls(drawings, keep, ext):
+    """_closed_rects' outlines with their straight legs: [(box, [leg], layer)]; a plain rectangle is its own one leg."""
+    out = []
+    for d in drawings:
+        got = _closed_rects([d], keep, ext)
+        if not got:
+            continue
+        box = got[0][:4]
+        legs = legs_of([it[1] for it in d["items"]]) if len(d["items"]) > 4 else []
+        out.append((box, legs if len(legs) > 1 else [box], got[0][4]))
     return out
 
 
@@ -1176,28 +1260,30 @@ def _ray_bay(mid, supports, ext):
     return (max(left), max(up), min(right), min(down))
 
 
-def read_elements(page) -> Dict[str, Any]:
+def read_elements(page, ppi: Optional[float] = None) -> Dict[str, Any]:
     """Every structural element on one framing plan, in ITS display space.
-    `page` is a lib.plan_page.PlanPage. Returns {"elements": [...],
+    `page` is a lib.plan_page.PlanPage; `ppi` the sheet's proven pt per real
+    inch, for the sizes said (a 1/4" sheet is assumed without one). Returns {"elements": [...],
     "unassigned_tags": [...], "evidence": {...}} - an element is
     {"element", "polygon", "tag", "attrs", "evidence"}."""
     ext = plan_extent(page)
+    inches = lambda pt: pt / ppi if ppi else PS.inches(pt)          # noqa: E731
     words = list(page.directed_words)
     els: List[dict] = []
     hatch = [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in page.drawings
              if _is_hatch_layer(d["layer"]) for it in d["items"] if it[0] == "l"]
     # ── walls: closed outlines; else dashed (drawn below) bands ─────────
     walls = []
-    for x0, y0, x1, y1, L in _closed_rects(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext):
+    for (x0, y0, x1, y1), legs, L in _closed_walls(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext):
         kind, n = _hatch_kind((x0, y0, x1, y1), hatch)
-        walls.append({"rect": (x0, y0, x1, y1), "layer": L, "kind": kind, "hatch": n,
+        walls.append({"rect": (x0, y0, x1, y1), "legs": legs, "layer": L, "kind": kind, "hatch": n,
                       "drawn_as": "below" if "BELOW" in _bare(L) else "at_level"})
     dashed = [s for s in _axis_segments(page.drawings, lambda d: _is_wall_layer(d["layer"])
                                         and "BELOW" in _bare(d["layer"]))
               if not ext or _inside(ext, (s[2] + s[3]) / 2 if s[0] == "h" else s[1],
                                     s[1] if s[0] == "h" else (s[2] + s[3]) / 2, 30)]
     for x0, y0, x1, y1, o in bands(dashed, DASH_GAP_PT, 3.0, 15.0):
-        if any(_inside(w["rect"], (x0 + x1) / 2, (y0 + y1) / 2) for w in walls):
+        if any(_inside(q, (x0 + x1) / 2, (y0 + y1) / 2) for w in walls for q in w.get("legs") or [w["rect"]]):
             continue
         walls.append({"rect": (x0, y0, x1, y1), "layer": dashed[0][4], "kind": None, "hatch": 0,
                       "drawn_as": "below"})
@@ -1227,7 +1313,7 @@ def read_elements(page) -> Dict[str, Any]:
         t, x, y = got[0]
         walls[k]["tag"], walls[k]["tag_xy"] = t, (x, y)
     for w in walls:
-        r = w["rect"]
+        legs = w.get("legs") or [w["rect"]]
         if w.get("tag"):
             element = "shear_wall"
         elif w["kind"] == "braced_frame":
@@ -1236,13 +1322,15 @@ def read_elements(page) -> Dict[str, Any]:
             element = "bearing_wall"
         else:
             element = "wall"
-        els.append({"element": element, "polygon": _rect_poly(*r), "tag": w.get("tag"),
-                    "attrs": {"system": "cfs_braced_frame" if w["kind"] == "braced_frame" else w["kind"],
-                              "drawn_as": w["drawn_as"],
-                              "length_in": round(PS.inches(max(r[2] - r[0], r[3] - r[1])), 1),
-                              "thickness_in": round(PS.inches(min(r[2] - r[0], r[3] - r[1])), 1)},
-                    "evidence": {"layer": w["layer"], "hatch_strokes": w["hatch"],
-                                 "label_xy": list(w["tag_xy"]) if w.get("tag") else None}})
+        for k, r in enumerate(legs):
+            els.append({"element": element, "polygon": _rect_poly(*r), "tag": w.get("tag"),
+                        "attrs": {"system": "cfs_braced_frame" if w["kind"] == "braced_frame" else w["kind"],
+                                  "drawn_as": w["drawn_as"],
+                                  "length_in": round(inches(max(r[2] - r[0], r[3] - r[1])), 1),
+                                  "thickness_in": round(inches(min(r[2] - r[0], r[3] - r[1])), 1),
+                                  **({"leg": k + 1, "legs": len(legs)} if len(legs) > 1 else {})},
+                        "evidence": {"layer": w["layer"], "hatch_strokes": w["hatch"],
+                                     "label_xy": list(w["tag_xy"]) if w.get("tag") else None}})
     # ── posts, sized by leader ──────────────────────────────────────────
     hatch_or_wall = lambda L: _is_hatch_layer(L) or _is_wall_layer(L) or "GRID" in _bare(L) \
         or "DIMENSION" in _bare(L) or "STAIR" in _bare(L)          # noqa: E731
@@ -1266,18 +1354,18 @@ def read_elements(page) -> Dict[str, Any]:
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         # a HEADER lies along a wall, inside it end to end; a beam that only
         # ends in a wall bears on it
-        host = next((w for w in walls if _inside(w["rect"], x0, y0, 0.5)
-                     and _inside(w["rect"], x1, y1, 0.5)), None)
+        host = next((w for w in walls if any(_inside(q, x0, y0, 0.5) and _inside(q, x1, y1, 0.5)
+                                             for q in w.get("legs") or [w["rect"]])), None)
         near = [t for t, *_ in _words_near_line(words, r, o, 14.0) if _BEAM_SIZE.match(t)]
         size = near[0] if near else None
         els.append({"element": "header" if host else "beam", "polygon": _rect_poly(*r), "tag": None,
                     "attrs": {"size": size, "size_from": "label" if size else
                               ("legend U.O.N." if beam_default else None),
                               "default": beam_default, "orient": o,
-                              "length_in": round(PS.inches(max(x1 - x0, y1 - y0)), 1)},
+                              "length_in": round(inches(max(x1 - x0, y1 - y0)), 1)},
                     "evidence": {"layer": bsegs[0][4] if bsegs else None}})
     # ── joists: span symbols, the legend's mark, the bay they span ──────
-    supports = [w["rect"] for w in walls] + [b[:4] for b in beams]
+    supports = [q for w in walls for q in w.get("legs") or [w["rect"]]] + [b[:4] for b in beams]
     for s in _joist_symbols(page, ext):
         (ax, ay), (bx, by) = s["a"], s["b"]
         mid = ((ax + bx) / 2, (ay + by) / 2)
@@ -1306,13 +1394,13 @@ def read_elements(page) -> Dict[str, Any]:
             "evidence": {"plan_extent": ext, "legend": legend}}
 
 
-def read_structure(page) -> Dict[str, Any]:
+def read_structure(page, ppi: Optional[float] = None) -> Dict[str, Any]:
     """The elements of one framing plan: the layered reader (`read_elements`, cold-formed
     framing) when the drawing names layers, else the geometry reader for a concrete frame
     (lib.plan_structural_concrete) - a sheet with no layer names offers `read_elements` nothing
     to select by."""
     if any(d.get("layer") for d in page.drawings):
-        return read_elements(page)
+        return read_elements(page, ppi)
     from lib import plan_structural_concrete as SC
     return SC.read_concrete(page)
 
@@ -1327,6 +1415,8 @@ def hold_down_zones(elements: List[dict], spec: Optional[List[dict]] = None) -> 
     for w in elements:
         if w["element"] != "shear_wall" or (w.get("attrs") or {}).get("material") == "concrete":
             continue              # a concrete wall has no CFS hold-down: none is made up for it
+        if (w.get("attrs") or {}).get("legs"):
+            continue              # walls joined round a shaft in one outline: which ends hold an end member is not drawn
         x0, y0, x1, y1 = _bbox(w["polygon"])
         vertical = (y1 - y0) > (x1 - x0)
         t = min(x1 - x0, y1 - y0)
@@ -1700,7 +1790,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     def set_legend():
         if not _legend:
             from lib import plan_wall_legend as WL
-            _legend.append(WL.read_set([p for p in pages if _K.is_discipline(p, "A")], open_page))
+            _legend.append(WL.read_settled(pages, open_page))       # as the walls step reads it, or its walls are not these
         return _legend[0]
 
     for pr in pairing["pairs"]:
@@ -1724,7 +1814,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             rg = dict(register_pair(asheet, reg_sheet, evidence_struct=ssheet))
             if basis:
                 rg["basis"] = basis
-            got = read_structure(spg)
+            got = read_structure(spg, AL._lazy(ssheet.get("pt_per_in")))
             # the independent check reads the A plan's wall bodies: the wall reader is slow, so only for a placed pair
             asheet["bodies"] = (arch_bodies(apg, set_legend(), str(a.get("sheet_title") or "")) if rg.get("usable")
                                 else {"why": "the registration was refused, so the walls were not read"})

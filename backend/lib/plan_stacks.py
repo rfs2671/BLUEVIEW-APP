@@ -1824,6 +1824,17 @@ def is_riser_diagram(page: dict) -> bool:
     return bool(re.search(r"\bRISER\s+DIAGRAM\b", str(page.get("sheet_title") or ""), re.I))
 
 
+def _no_partner(level: str, typical: Dict[Tuple[str, ...], List[dict]], excluded: Sequence[Tuple[dict, str]]) -> str:
+    """What the architect does draw of a level no plan of its own is titled for: the plan that shows it among several
+    floors, and a sheet of this very level that is not a whole-floor plan. Nothing about sheets of other levels."""
+    number = level.removeprefix("FLOOR_")
+    out = [f"; {', '.join(str(a.get('sheet_number')) for a in plans)} shows it together with other floors ({', '.join(floors)}), "
+           "and a plan of one floor is not laid on a plan of several" for floors, plans in typical.items() if number in floors]
+    named = [bad for a, bad in excluded
+             if title_level(a.get("sheet_title"))[0] == level or number in (typical_floors_of(a.get("sheet_title")) or ())]
+    return "".join(out) + ("; not compared: " + "; ".join(named) if named else "")
+
+
 def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[str, Any]:
     """{"pairs": [(other, arch, offset)], "refused": [(other, why)],
     "series": {"P-2": {"offset", "held_by", "of"}},
@@ -1845,7 +1856,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     ONE architectural plan titled at the first floor (FLOOR_1), or is refused
     when there is not exactly one. It never enters a series' majority."""
     arch_by_level: Dict[str, List[dict]] = defaultdict(list)
-    arch_excluded: List[str] = []
+    arch_excluded: List[Tuple[dict, str]] = []
     #: a plan titled for SEVERAL numbered floors ("5TH, 6TH, 7TH FLOOR PLAN"), by those floors
     arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
     for a in arch:
@@ -1854,7 +1865,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             continue
         bad = _K_whole(a)
         if bad:
-            arch_excluded.append(bad)
+            arch_excluded.append((a, bad))
             continue
         lvl, _w = title_level(a.get("sheet_title"))
         if lvl:
@@ -1910,7 +1921,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             refused.append((p, f"{num}: {len(match)} architectural plans titled at level "
                                f"{lvl}" + (f" ({', '.join(a['sheet_number'] for a in match)})"
                                            if match else "")
-                               + (("; not compared: " + "; ".join(arch_excluded)) if not match and arch_excluded else "")))
+                               + ("" if match else _no_partner(lvl, arch_typical, arch_excluded))))
             continue
         a = match[0]
         cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))

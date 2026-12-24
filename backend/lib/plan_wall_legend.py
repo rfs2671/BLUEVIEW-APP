@@ -710,6 +710,8 @@ def full_height_types(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
 #: a page's legend entries as printed, kept by the file's content: the pass reads the set's legend for its walls and again
 #: for every track's structure, and rebuilding a sheet's text lines is most of a minute each time
 _ENTRIES = Once(200)
+#: the structural plans' one wall thickness, per set of structural sheets
+_THICKNESS = Once(8)
 
 
 def read_set(pages: Sequence[Dict[str, Any]], open_page) -> List[Tuple[Entry, Dict[str, Any]]]:
@@ -729,6 +731,30 @@ def read_set(pages: Sequence[Dict[str, Any]], open_page) -> List[Tuple[Entry, Di
         except Exception:
             continue
     return out
+
+
+def read_settled(pages: Sequence[Dict[str, Any]], open_page) -> List[Tuple[Entry, Dict[str, Any]]]:
+    """The set's legend as the walls are read with it: read_set, and a type whose thickness is the structural engineer's
+    ("AS PER STRUCTURAL") given the structural plan's. THE one reading for every step that opens a plan's walls."""
+    found = read_set(pages, open_page)
+    if any(e.per_structural for e, _p in found):
+        settle_structural(found, _THICKNESS.get(_structural_key(pages, open_page), lambda: structural_thickness(pages, open_page)))
+    return found
+
+
+def _structural_key(pages: Sequence[Dict[str, Any]], open_page) -> Optional[tuple]:
+    """What the structural sheets hold and are called; None when one of them is not a whole page of a file on disk."""
+    out = []
+    for p in pages:
+        if str(p.get("sheet_number") or "").strip().upper().startswith("S"):
+            try:
+                key = page_key(open_page(p))
+            except Exception:
+                key = None
+            if key is None:
+                return None
+            out.append((key, p.get("sheet_number"), p.get("page_number")))
+    return tuple(out) or None
 
 
 def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[str, Any]], *, track: str) -> List[Dict[str, Any]]:

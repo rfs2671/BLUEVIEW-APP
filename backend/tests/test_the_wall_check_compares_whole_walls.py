@@ -218,7 +218,7 @@ def test_a_neighbour_that_puts_the_sheet_elsewhere_vouches_for_nothing(dx, dy):
 def test_the_neighbour_does_not_replace_the_walls():
     far = [[[x + 900.0, y] for x, y in p] for p in WALLS]            # this sheet's walls stand on none of the plan's
     got = check(elements(WALLS), {"bodies": bodies(far), **put(0, 0)}, fit())
-    assert not got["ok"] and "almost none" in got["why"]
+    assert not got["ok"] and "0 of 168 ft of the structure's walls stand" in got["why"]
 
 
 def test_the_clash_takes_an_even_wall_check_only_with_the_neighbours_proof():

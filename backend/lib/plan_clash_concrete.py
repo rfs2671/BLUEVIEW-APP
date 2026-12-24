@@ -61,6 +61,7 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_clash as C
+from lib.plan_align import position_basis
 from lib.plan_sheet import PT_PER_INCH
 
 CONCRETE = "concrete"
@@ -314,7 +315,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         if not d["why"]:
             b = basis.setdefault((k[0], k[2]), {"floors": d["floors"], "p": []})
             b["s"] = f"{d['s'].get('sheet_number')} {_title(d['s'], idx)!r}"
-            b["s_basis"] = C.PAIR_BASIS_S
+            b["s_basis"] = position_basis(d["reg"])
 
     # ── P pairs ───────────────────────────────────────────────────────────
     ppairs: Dict[Tuple, dict] = {}
@@ -382,7 +383,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         if not d["why"]:
             b = basis.setdefault((k[0], k[2]), {"floors": d["floors"], "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
-            b["p_basis"] = C.PAIR_BASIS_P
+            b["p_basis"] = position_basis(d["reg"])
 
     # ── sleeves: the registration re-read (the pair itself is title-decided in plan_sleeves) ──
     keep_sl: List[dict] = []

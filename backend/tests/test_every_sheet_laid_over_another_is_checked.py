@@ -159,7 +159,7 @@ def test_what_counts_as_proof():
     assert AL.not_proven(dict(UNPROVEN, independently_confirmed=True)) is None
     assert AL.not_proven(dict(UNPROVEN, wall_check=True)) is None       # the structure stands in the architect's walls
     assert AL.not_proven(dict(UNPROVEN, wall_check=False, wall_share_best=0.1))
-    assert AL.not_proven({"usable": True, "dx": 1.0}) is None           # a row stored before the proof was recorded
+    assert AL.not_proven({"usable": True, "dx": 1.0}) == AL.PROOF_NOT_RECORDED      # a row stored before the proof was recorded
 
 
 @pytest.mark.parametrize("proven", [True, False])

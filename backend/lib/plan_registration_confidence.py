@@ -96,12 +96,12 @@ def confidence(reg: Dict[str, Any], corners_a: int, corners_b: int, *,
 def _evidence_confidence(reg: Dict[str, Any]) -> Dict[str, Any]:
     """A placement lib.plan_align decided carries no census peaks: what it
     stands on is re-read here instead, and anything missing fails closed."""
-    from lib.plan_align import MAX_HOLDOUT_IN, MAX_SCALE_DEV
+    from lib.plan_align import MAX_HOLDOUT_IN, MAX_SCALE_DEV, enough_kinds
     kinds = set((reg.get("evidence") or {}).get("kinds") or ())
     holdout, scale = reg.get("holdout_in"), reg.get("scale_check")
     reasons = []
-    if len(kinds) < 2 or not kinds - {"corners"}:
-        reasons.append("two kinds of evidence are not recorded on the placement")
+    if not enough_kinds(kinds):
+        reasons.append("two kinds of evidence, one of them the inner walls or the grid names, are not recorded on the placement")
     if holdout is None or holdout > MAX_HOLDOUT_IN:
         reasons.append("the hold-out error is missing or over its limit")
     if scale is None or abs(scale) > MAX_SCALE_DEV:
