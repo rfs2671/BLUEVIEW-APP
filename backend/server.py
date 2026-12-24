@@ -17960,6 +17960,14 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
             detail="legal_hold_reason needs an active legal hold to describe",
         )
 
+    # Before the roster, which is saved in a write of its own: a refused
+    # request must leave nothing changed.
+    if update_data.get("report_email_list") is not None:
+        _stored = await db.projects.find_one(
+            {"_id": to_query_id(project_id)}, {"report_email_list": 1}) or {}
+        update_data["report_email_list"] = _checked_report_emails(
+            update_data["report_email_list"], _stored.get("report_email_list"))
+
     # Roster rows carry a STABLE, SERVER-MINTED id. The $set below replaces
     # the whole array, so the ids cannot come from the client — they are
     # re-derived here by matching each submitted row against the stored
@@ -17972,12 +17980,6 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
         # merge read; another admin's save in between -> read again and merge
         # onto theirs (never their rows dropped by this request's old copy).
         await _save_roster(project_id, update_data.pop("trade_assignments"))
-
-    if update_data.get("report_email_list") is not None:
-        _stored = await db.projects.find_one(
-            {"_id": to_query_id(project_id)}, {"report_email_list": 1}) or {}
-        update_data["report_email_list"] = _checked_report_emails(
-            update_data["report_email_list"], _stored.get("report_email_list"))
 
     # Re-classify when classification-relevant fields change
     classification_fields = {"building_stories", "building_height", "footprint_sqft", "has_full_demolition", "demolition_stories", "project_class"}

@@ -217,6 +217,20 @@ def test_an_old_list_can_still_be_trimmed(db):
     assert save_list([*many(39), "new@example.com"]).status_code == 422
 
 
+@pytest.mark.parametrize("emails", [["not an address"], [f"p{i}@example.com" for i in range(26)]])
+def test_a_refused_project_edit_leaves_the_trade_list_alone(db, emails):
+    """The trades are saved in a write of their own, so the addresses have to
+    be judged before it: a 422 means nothing changed."""
+    before = [{"id": "t1", "trade": "Concrete", "company": "Ames", "status": "active"}]
+    db.projects.docs[0]["trade_assignments"] = [dict(r) for r in before]
+    r = call("owner", "PUT", f"/api/projects/{PROJ}", json={
+        "trade_assignments": [{"trade": "Steel", "company": "Beta"}],
+        "report_email_list": emails})
+    assert r.status_code == 422, r.text
+    assert db.projects.docs[0]["trade_assignments"] == before
+    assert not db.projects.docs[0].get("report_email_list")
+
+
 def test_the_project_edit_applies_the_same_check(db):
     r = call("owner", "PUT", f"/api/projects/{PROJ}", json={"report_email_list": ["not an address"]})
     assert r.status_code == 422, r.text[:200]
