@@ -200,7 +200,7 @@ ok(/spotAnswerMany\(projectId, q\.members, verdict, q\.shown\)/.test(scrOnce) &&
 ok(/isGroupQuestion\(q\) && verdict === 'open_one_by_one'/.test(scrOnce), 'only a button that says open_one_by_one opens the places one at a time, and saves nothing');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
 ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
-ok(/const heading = changing \? CHANGING : leftWords\(questions\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
+ok(/const heading = unknown \? UNCONFIRMED : changing \? CHANGING : leftWords\(questions\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
 ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
 ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
 

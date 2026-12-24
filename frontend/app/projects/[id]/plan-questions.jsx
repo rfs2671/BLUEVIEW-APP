@@ -34,6 +34,7 @@ import { feetInches } from '../../../src/utils/slabPicker';
 import {
   isSizeQuestion, sizeRows, sizeWords, savedNote, withPicked, isWaiting, waitingOf, answeredSizes, sizeUnsureWords, sizeDoneWords, reopened,
   isAnsweredSize, SIZE_NOT_SURE, CHANGING, sizeFailWords, sameQuestion,
+  isLostReply, storedSize, afterLost, lostWords, UNCONFIRMED,
 } from '../../../src/utils/planSizeQuestion';
 import { AnsweredSizes, ArchitectLine, AskedArchitect, WaitingWords } from '../../../src/components/SizeAnswers';
 import { shownSince, tooSoon } from '../../../src/utils/newQuestionWait';
@@ -493,6 +494,36 @@ export default function PlanQuestionsScreen() {
   // Help is read at the top of the page, over the question: on every screen and at every letter size it is the first thing seen.
   const toggleHelp = useCallback(() => { setHelpOpen(!helpOpen); toTop(); }, [helpOpen, toTop]);
 
+  // What the server has for one size question, read without touching the screen. null: it could not be read, or is gone.
+  const readSize = useCallback(async (id) => {
+    try { return storedSize(await planToolsAPI.spotQuestions(projectId), id); } catch (e) { return null; }
+  }, [projectId]);
+
+  // A size answer whose reply is lost may be saved all the same: what is saved is read before anything is said about it.
+  const sendSize = useCallback(async (x, verdict) => {
+    try {
+      return await planToolsAPI.spotAnswer(projectId, x.group_id, x.spot_id, verdict, x.shown, x.seen, undefined);
+    } catch (e) {
+      if (!isLostReply(e)) throw e;
+      const now = await readSize(x.group_id);
+      if (now && now.mine && now.picked === verdict && now.shown === x.shown) return { answer: now.answer, picked: now.picked, seen: now.seen };
+      throw Object.assign(new Error('lost'), { lost: true, stored: now });
+    }
+  }, [projectId, readSize]);
+
+  // "See what is saved": after a lost reply nothing is marked as saved until the server has said what is.
+  const checkSaved = useCallback(async () => {
+    if (!q || saving || tooSoon(shown.current, Date.now())) return;
+    setSaving(true);
+    try {
+      const now = await readSize(q.group_id);
+      setData((d) => ({ ...d, questions: afterLost(d.questions, q.group_id, now) }));
+      setNoteFor(!now ? lostWords(q, null) : now.picked ? '' : `${now.name || q.name}: nothing is saved yet. Tap your answer.`, q.group_id);
+    } finally {
+      setSaving(false);
+    }
+  }, [q, saving, readSize]);
+
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving || tooSoon(shown.current, Date.now())) return;
     // what this button SAYS, as the server wrote it for this question (wall and deck questions carry none)
@@ -528,7 +559,8 @@ export default function PlanQuestionsScreen() {
       }
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
-          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, verdict, q.shown, q.seen, mark);
+          : isSizeQuestion(q) ? await sendSize(q, verdict)
+            : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, verdict, q.shown, q.seen, mark);
       if (isDeckQuestion(q) || isSizeQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       if (isDeckQuestion(q) && q.one_figure && choice === 'not_sure') {   // the No button; "Not sure" sends 'unsure'
         // A No to the app's reading: those floors are now ASKED (with what the app read shown), so the list is read again.
@@ -587,7 +619,11 @@ export default function PlanQuestionsScreen() {
       }
     } catch (e) {
       const status = e && e.response && e.response.status;
-      if (isSizeQuestion(q)) {
+      if (e && e.lost) {
+        setData((d) => ({ ...d, questions: afterLost(d.questions, q.group_id, e.stored) }));
+        setNoteFor(lostWords(q, e.stored), q.group_id);
+        toTop();
+      } else if (isSizeQuestion(q)) {
         // A refused or failed answer stays on its own question, which says so at the top. Refused: the list is read again and the
         // question is put back as it now stands, with the answer that is saved marked and ready to be changed.
         const words = sizeFailWords(q, e, failWords);
@@ -614,7 +650,7 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
       setSavingKey('');
     }
-  }, [q, saving, questions, index, projectId, load, data, finishSizes, toTop]);
+  }, [q, saving, questions, index, projectId, load, data, finishSizes, toTop, sendSize]);
 
   // After a No: send the places tapped (optional), then go on to the next question.
   const finishFollow = useCallback(async (send) => {
@@ -829,8 +865,9 @@ export default function PlanQuestionsScreen() {
   const following = !!follow && image.state === 'ok' && (follow.floor ? follow.id === q.group_id : wall && follow.id === q.id);
   // ONE number for every question of the flow (tags, floors, heights and walls): how many are still to be shown. Never also
   // "Question 1 of 6" or "12 of 64 answered".
+  const unknown = !!q.unknown;               // a reply was lost, and what is saved could not be read
   const changing = isAnsweredSize(q);
-  const heading = changing ? CHANGING : leftWords(questions);
+  const heading = unknown ? UNCONFIRMED : changing ? CHANGING : leftWords(questions);
   const answeredWords = unreadWords(data.summary);
   const share = progressShare(questions);
   const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
@@ -1018,8 +1055,9 @@ export default function PlanQuestionsScreen() {
 
   const extras = (
     <View style={styles.extras}>
-      {changing ? <PlanButton title="Keep this answer" disabled={saving} onPress={finishSizes} /> : null}
-      {isWaiting(q) ? <ArchitectLine line={q.architect_line} /> : null}
+      {unknown ? <PlanButton title="See what is saved" disabled={saving} onPress={checkSaved} />
+        : changing ? <PlanButton title="Keep this answer" disabled={saving} onPress={finishSizes} /> : null}
+      {isWaiting(q) ? <ArchitectLine line={q.architect_line} asked={!q.mine} /> : null}
       {sizeOnPhone ? notesBlock : null}
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}

@@ -259,6 +259,18 @@ def _stacked(a: Dict[str, Any], b: Dict[str, Any], run: float = 1.0) -> bool:
     return abs(mx * uy - my * ux) <= 8.0 and abs(mx * ux + my * uy) <= run * a["len"]
 
 
+def _on_two_tracks(a: Dict[str, Any], b: Dict[str, Any], ppi: float) -> bool:
+    """Two leaves with no swing that pass each other a leaf's thickness apart: panels on two tracks. Doors that swing
+    into a corridor from its two sides stand clear of each other, or they would hit; the walls at the two ends of a
+    closet cross the line of its panels just as a corridor's do."""
+    if a["hinge"] or b["hinge"]:
+        return False
+    ux, uy = (a["b"][0] - a["a"][0]) / a["len"], (a["b"][1] - a["a"][1]) / a["len"]
+    at = sorted((p[0] - a["a"][0]) * ux + (p[1] - a["a"][1]) * uy for p in (b["a"], b["b"]))
+    mx, my = (b["a"][0] + b["b"][0]) / 2 - a["a"][0], (b["a"][1] + b["b"][1]) / 2 - a["a"][1]
+    return min(at[1], a["len"]) - max(at[0], 0.0) >= 1.0 * ppi and THICK_IN[0] * ppi <= abs(mx * uy - my * ux) <= 2 * THICK_IN[1] * ppi
+
+
 #: words that make "ELEVATOR" the name of something beside the shaft
 _BY_A_SHAFT = re.compile(r"(?i)LOBBY|HALL|VEST(IBULE|\.)?|MACHINE|M/?C|ROOM|RM|PIT|CONTROL|FOYER")
 
@@ -595,9 +607,9 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     for i, a in enumerate(leaves):
         for j in range(i + 1, len(leaves)):
             if i not in used and j not in used and not (a["hinge"] and leaves[j]["hinge"]) \
-                    and _stacked(a, leaves[j]) and not _face_each_other(
+                    and _stacked(a, leaves[j]) and (_on_two_tracks(a, leaves[j], ppi) or not _face_each_other(
                         a, leaves[j], max(((p, q) for p in (a["a"], a["b"]) for q in (leaves[j]["a"], leaves[j]["b"])),
-                                          key=lambda e: math.dist(*e)), walls, weight):
+                                          key=lambda e: math.dist(*e)), walls, weight)):
                 used |= {i, j}
                 slid.add(len(groups))
                 groups.append([a, leaves[j]])

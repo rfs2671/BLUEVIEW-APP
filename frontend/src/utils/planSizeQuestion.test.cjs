@@ -87,5 +87,25 @@ const { keepSheets } = loadEsm('src/utils/sheetText.js');
 ok(keepSheets('Door type D-4. The door schedule says 3\'-2" wide.') === 'Door type D\u20114. The door schedule says 3\'\u20112" wide.' && keepSheets('floor-to-floor, 2019-2020') === 'floor-to-floor, 2019-2020', 'a type name and a size never break at the line\'s end');
 const doubtful = { ...q, suggested: null, choices: q.choices.map((c) => ({ ...c, suggested: false })) };
 ok(M.sizeRows(doubtful)[0].every((c) => !/Suggested/.test(c.note)) && M.sizeRows(doubtful)[0][0].note === "the schedule's size", 'with a note that cannot be placed no size is called suggested');
+
+// ── a reply that was lost: nothing is called saved until the server has said what is ──
+const FAILS = [{}, { response: { status: 500 } }, { response: { status: 502 } }, { response: { status: 409 } }, { response: { status: 403 } }, { response: { status: 422 } }];
+ok(JSON.stringify(FAILS.map((e) => !!(M.isLostReply && M.isLostReply(e)))) === '[true,true,true,false,false,false]', 'no reply, or a server that failed, says nothing about what was saved; a refusal does');
+const before = { ...q, name: 'Door type D-2', answer: 'yes', picked: 'plan:1x36', chosen_by: 'Ann A, admin, Dec 24' };
+const list = [other, before];
+const lost = M.afterLost ? M.afterLost(list, q.group_id, null)[1] : before;
+ok(lost.unknown && M.savedNote(lost) === '' && M.sizeWords(lost, lost.picked) === '' && (M.afterLost ? M.afterLost(list, q.group_id, null)[0] === other : false), 'when it could not be read, no button is marked and no "Saved" stands there');
+const read2 = M.storedSize ? M.storedSize({ questions: [other], answered_sizes: [{ ...before, picked: 'schedule', seen: 's2' }] }, q.group_id) : null;
+ok(!!read2 && M.afterLost(list, q.group_id, read2)[1].picked === 'schedule' && M.afterLost(list, q.group_id, read2)[1].seen === 's2' && M.storedSize({ questions: [other] }, q.group_id) === null, 'when it was read, what is really saved is marked');
+ok(!!M.lostWords && M.lostWords(before, before) === 'Door type D-2: your answer was not saved. What is saved now: 36", by Ann A, admin, Dec 24. Tap your answer again.'
+  && /Nothing is saved yet\./.test(M.lostWords(before, { ...before, picked: null })) && /could not confirm/.test(M.lostWords(before, null)), 'and the words say which of the three it is');
+ok(/unknown \? <PlanButton title="See what is saved"[^>]*onPress=\{checkSaved\}[\s\S]{0,80}changing \? <PlanButton title="Keep this answer"/.test(screen) && /now\.mine && now\.picked === verdict/.test(screen), '"Keep this answer" is never offered over an answer that may have changed; an own answer that did arrive is taken as saved');
+
+// ── who asked the architect ──
+const byAnn = { ...asked[0], mine: false, waiting_words: 'Ann A, admin, asked the architect on Dec 24. What did the architect say?' };
+ok(!!M.waitingTitle && M.waitingTitle(asked[0]) === M.WAITING_TITLE && M.waitingTitle(byAnn) === byAnn.waiting_words && !/You/.test(M.waitingTitle({ ...byAnn, waiting_words: '' })), '"You asked" is said only to the person who asked');
+const parts = read('src/components/SizeAnswers.jsx');
+ok(/asked=\{!q\.mine\}/.test(parts) && /asked=\{!q\.mine\}/.test(screen) && /What the architect was asked/.test(parts), 'and nobody is told to send again what was sent');
+ok(M.sizeFailWords({ ...q, name: "Door type D-2 in the owner's set" }, {}, P.failWords).startsWith("Door type D-2 in the owner's set:"), 'a job with two sets: the message names the set');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

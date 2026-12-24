@@ -29,13 +29,38 @@ export function savedNote(q) {
   return said ? `Saved: ${said}${q.chosen_by ? `, by ${q.chosen_by}` : ''}.` : '';
 }
 
+/** The reply was lost on the way: a server that failed, or none at all. The answer may be saved, or not. */
+export const isLostReply = (error) => {
+  const status = error && error.response && error.response.status;
+  return !status || status >= 500 || status === 408;
+};
+
+/** One size question as the server has it now, among those to answer and those that were chosen. null: it is not there. */
+export const storedSize = (data, groupId) => [...((data && data.questions) || []), ...((data && data.answered_sizes) || [])]
+  .find((x) => isSizeQuestion(x) && x.group_id === groupId) || null;
+
+/** After a lost reply: the question with what is really saved for it; when that could not be read either, with nothing marked
+ * as saved, because the screen does not know. */
+export const afterLost = (questions, groupId, stored) => (questions || []).map((x) => (x.group_id !== groupId ? x
+  : stored ? { ...x, ...stored, unknown: false } : { ...x, picked: null, chosen_by: '', unknown: true }));
+
+/** What is said after a lost reply. `stored` is the question as read again, null when that failed too. */
+export function lostWords(q, stored) {
+  const type = q.name || `${/^window/i.test(q.kind_of || '') ? 'Window' : 'Door'} type ${q.tag}`;
+  if (!stored) return `${type}: the app could not confirm that your answer was saved. Check the internet and tap the size again.`;
+  const said = sizeWords(stored, stored.picked);
+  return `${type}: your answer was not saved. ${said ? `What is saved now: ${said}${stored.chosen_by ? `, by ${stored.chosen_by}` : ''}.` : 'Nothing is saved yet.'} Tap your answer again.`;
+}
+
 /** The list with the tapped button kept on its question, so it is marked when the person goes back to it. */
 export const withPicked = (questions, index, value) => questions.map((x, i) => (i === index
-  ? { ...x, picked: value, ...(isSizeQuestion(x) ? { waiting: value === 'architect', chosen_by: '' } : {}) } : x));
+  ? { ...x, picked: value, ...(isSizeQuestion(x) ? { waiting: value === 'architect', chosen_by: '', mine: true, waiting_words: '', unknown: false } : {}) } : x));
 
 /** A question put to the architect stays on the list, and says so, until somebody gives what the architect said. */
 export const isWaiting = (q) => isSizeQuestion(q) && q.picked === 'architect';
-export const WAITING_TITLE = 'You asked the architect. What did they say?';
+export const WAITING_TITLE = 'You asked the architect. What did the architect say?';
+/** Over a question that waits: who asked, as the server says it. After the reader's own tap there are no such words yet. */
+export const waitingTitle = (q) => q.waiting_words || (q.mine ? WAITING_TITLE : 'The architect was asked. What did the architect say?');
 export const waitingOf = (questions) => (questions || []).filter(isWaiting);
 
 export const SIZE_NOT_SURE = 'The doors are counted. The size stays "to settle" on the order list.';
@@ -69,6 +94,9 @@ export const reopened = (data, q) => ({ ...data, state: 'ready',
 /** The question is on screen to be looked at again: it already has an answer that settles it. */
 export const isAnsweredSize = (q) => isSizeQuestion(q) && q.answer === 'yes';
 
+/** Above a question whose last answer may be saved or not (short: Back and Help stand beside it on a phone). */
+export const UNCONFIRMED = 'Not confirmed';
+
 /** Above a question whose saved answer is being looked at again (short: Back and Help stand beside it on a phone): never "No questions left" over a question. */
 export const CHANGING = 'Saved answer';
 
@@ -76,7 +104,7 @@ export const CHANGING = 'Saved answer';
  * A 409 of the server says in its own words who already saved which size. */
 export function sizeFailWords(q, error, others) {
   const r = error && error.response;
-  const type = q && q.tag ? `${/^window/i.test(q.kind_of || q.question || '') ? 'Window' : 'Door'} type ${q.tag}` : 'This question';
+  const type = q && q.name ? q.name : q && q.tag ? `${/^window/i.test(q.kind_of || q.question || '') ? 'Window' : 'Door'} type ${q.tag}` : 'This question';
   const detail = r && r.data && typeof r.data.detail === 'string' ? r.data.detail : '';
   // a reply that is lost on the way may be of an answer that was saved: the screen does not say that it was not
   if (!r || (r.status !== 409 && r.status !== 403)) return `${type}: the app could not confirm that your answer was saved. Check the internet and tap the button again.`;

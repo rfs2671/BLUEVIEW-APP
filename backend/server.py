@@ -88826,8 +88826,9 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     # and the types the schedule and the plan give two widths (lib.plan_size_questions): three a set of both kinds together
     from lib import plan_size_questions as sq
     from lib import plan_width_questions as wq
-    doors_asked = sq.limit(wq.every(pid, wq.items_of(health_now), await _width_answers(pid))
-                           + sq.every(pid, sq.items_of(health_now), await _size_answers(pid)))
+    doors_asked = sq.limit(wq.every(pid, wq.items_of(health_now), await _width_answers(pid), sets=sq.set_names(sq.items_of(health_now)))
+                           + sq.every(pid, sq.items_of(health_now), await _size_answers(pid),
+                                      me=str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")))
     questions = questions + [q for q in doors_asked if q["answer"] not in ("yes", "no")]
     answered_sizes = [q for q in doors_asked if q["kind"] == sq.KIND and q["answer"] == "yes"]     # to see again, and change
     # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one

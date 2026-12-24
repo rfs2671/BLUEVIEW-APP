@@ -2,6 +2,7 @@
 question, or named on the order line with its sheet and why it is not used. None disappears, and the widths of an order line add
 up to its own drawing set's count. A note the code cannot place is quoted, and then no size is suggested. Every drawing here is
 generated. Run alone: python -m pytest tests/test_every_printed_width_is_accounted_for.py"""
+import math
 import random
 import re
 import sys
@@ -409,64 +410,136 @@ def test_an_answer_has_the_day_it_was_at_the_job(tmp_path, at, day):
 
 # ── plans drawn at random: no printed width disappears, and the widths add up ─────────────────────────────────────
 
+NOTES = {"": 4, "SELF CLOSING": 1, "FINISH VARIES": 1, "HEIGHT V.I.F.": 1, "WIDTH V.I.F.": 4, "V.I.F.": 1, "HOLLOW CORE V.I.F.": 1, "MATCH EXISTING": 1}
+AT_WIDTH, NOT_PLACED = {"WIDTH V.I.F.", "V.I.F."}, {"HOLLOW CORE V.I.F.", "MATCH EXISTING"}
+
+
 def _spell(rnd, width):
     f = sq.feet(width)
-    return rnd.choice([f'{width}"', f, f.replace("-", ""), f.replace("-", " "), f"{f} x 8'-0\"", f'{width}" x 96"', f"{round(width * 25.4)} mm", f'MIN {width}"'])
+    return rnd.choice([f'{width}"', f, f.replace("-", ""), f.replace("-", " "), f"{f} x 8'-0\"", f'{width}" x 96"', f"{round(width * 25.4)} mm", f'MIN {width}"', f"{f} H.M.", f'{width}" WD DR'])
 
 
 def _spell_pair(rnd, leaf):
     f = sq.feet(leaf)
-    return rnd.choice([sq.feet(2 * leaf), f'{2 * leaf}"', f'(2){leaf}"', f"(2) {f}", f"PR {f}", f"{f} PR", f"2-{f}", f"PAIR OF {f}", f'{leaf}"', f])
+    return rnd.choice([sq.feet(2 * leaf), f'{2 * leaf}"', f'(2){leaf}"', f"(2) {f}", f"PR {f}", f"{f} PR", f"2-{f}", f"PAIR OF {f}", f'{leaf}"', f, f"2/{f}", f"(2){leaf // 12}{leaf % 12}68" if leaf % 12 < 10 else f"PR {f}"])
 
 
 def _inches_in(text):
     """Every length a sentence holds, in inches, and twice each (a pair's leaf)."""
-    got = {psa.inches(m.group(0)) for m in re.finditer(psa._DIM, text)} | {round(int(m) / 25.4) for m in re.findall(r"(\d{3,4}) mm", text)}
+    got = {psa.inches(m.group(0)) for m in re.finditer(psa._DIM, text)} | {round(int(m) / 25.4) for m in re.findall(r"(\d{3,4}) mm", text)} \
+        | {12 * int(a) + int(b) for a, b in re.findall(r"\(2\)(\d)(\d)68\b", text)}
     return {round(v, 1) for v in got if v} | {round(2 * v, 1) for v in got if v}
 
 
-@pytest.mark.parametrize("seed", [*range(60), 532, 567])
+class Drawn(Sheet):
+    """Doors any way round, in walls 4 to 8 inches deep, their widths printed at the leaf or on a dimension line across the doorway."""
+    thick = 6.0
+
+    def walls(self, at, deg, gap):
+        a = math.radians(deg)
+        u, v, h = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a)), self.thick * PPI / 2
+        for start, away in ((0.0, -1), (gap, 1)):
+            end = [(at[0] + u[0] * start + v[0] * s, at[1] + u[1] * start + v[1] * s) for s in (-h, h)]
+            far = [(p[0] + away * u[0] * 40, p[1] + away * u[1] * 40) for p in end]
+            for p, q in ((end[0], end[1]), (end[0], far[0]), (end[1], far[1])):
+                self.page.draw_line(p, q, color=(0, 0, 0), width=1.4)
+
+    def dimension(self, x0, x1, y, text):
+        self.line((x0 - 4, y), (x1 + 4, y), door=False)
+        for x in (x0, x1):
+            self.line((x - 3, y + 3), (x + 3, y - 3), door=False)
+            self.line((x, y - 10), (x, y + 10), door=False)
+        self.text(((x0 + x1) / 2, y - 5), text)
+
+    def stand(self, rnd, mark, drawn, texts, pair, across):
+        at = (230 + 300 * (self.n % 6), 530 + 300 * (self.n // 6))
+        self.n += 1
+        if pair:
+            wide = 2 * drawn * PPI
+            self.bifold(at, drawn, text="")
+            self.walls(at, 0, wide)
+            if across:
+                self.dimension(at[0], at[0] + wide, at[1] - 14, texts[0])
+            for i, t in enumerate([] if across else texts):
+                self.text((at[0] + wide / 2, at[1] + 8 + 13 * i), t)
+            self.oval((at[0] + wide / 2, at[1] - 42), mark)
+            return
+        turn = -90 if across else rnd.choice((0, 0, 90, 180, -90))
+        a, w = math.radians(turn), drawn * PPI
+        ux, uy = math.cos(a), math.sin(a)
+        self.door(at, drawn, turn=turn, text="")
+        if across:
+            self.walls(at, 0, w)
+            self.dimension(at[0], at[0] + w, at[1] + rnd.choice((16, 24, 34)), texts[0])
+            self.oval((at[0] + 30, at[1] - 72), mark)
+            return
+        self.walls(at, turn + 90, w)
+        for i, t in enumerate(texts):
+            self.text((at[0] + ux * w / 2 - uy * 11, at[1] + uy * w / 2 + ux * 11 + 12 * i), t)
+        self.oval((at[0] + ux * w / 2 + uy * 24, at[1] + uy * w / 2 - ux * 24), mark)
+
+
+def _at_random(rnd, tmp_path, types, rows, track):
+    """The plans of one set, and what was printed at each of their doors: [(mark, sheet, inches of the opening, text)]."""
+    sheets, printed, count = {FIRST: Drawn(), SECOND: Drawn()}, [], {m: 0 for m in types}
+    for where, plan in sheets.items():
+        plan.thick = rnd.choice((4.0, 4.875, 6.0, 8.0))
+        for m, t in types.items():
+            for _ in range(rnd.randint(0, 3)):
+                drawn, texts, across = rnd.choice((t["w"], t["w"], 30, 36)), [], rnd.random() < 0.2
+                if across or rnd.random() < 0.65:
+                    says = drawn if across else rnd.choice((drawn, drawn, 28, 32, 36))
+                    full = 2 * says if t["pair"] else says
+                    texts.append(rnd.choice((sq.feet(full), f'{full}"')) if across else (_spell_pair if t["pair"] else _spell)(rnd, says))
+                    printed.append((m, where[0], full, texts[0]))
+                    if not across and rnd.random() < 0.2:
+                        more = rnd.choice((24, 28, 40))
+                        texts.append(f'{more}"')
+                        printed.append((m, where[0], more, texts[1]))
+                plan.stand(rnd, m, drawn, texts, t["pair"], across)
+                count[m] += 1
+    items = _job(tmp_path, [(ONE, "A-900", COLS, rows)], {w: p for w, p in sheets.items() if p.n}, track)
+    return items, printed, count
+
+
+@pytest.mark.parametrize("seed", [*range(48), 532, 567])
 def test_no_printed_width_disappears_and_the_widths_of_a_line_add_up(tmp_path, seed):
     rnd = random.Random(seed)
-    notes = {"": 3, "WIDTH V.I.F.": 4, "HEIGHT V.I.F.": 1, "FRAME V.I.F.": 1}
     types, rows = {}, []
     for i in range(1, 5):
         pair, w = rnd.random() < 0.35, rnd.choice((30, 32, 34, 36))
-        note = rnd.choice([n for n, k in notes.items() for _ in range(k)])
+        note = rnd.choice([n for n, k in NOTES.items() for _ in range(k) if not (pair and n == "V.I.F.")])
         full = 2 * w if pair else w
         cell = rnd.choice([f"{sq.feet(full)} x 8'-0\""] * 4 + ["V.I.F. x 8'-0\""] * (note == "WIDTH V.I.F."))
         types[f"D-{i}"] = {"pair": pair, "w": w, "full": full if cell[0] != "V" else None, "note": note}
         rows.append([f"D-{i}", cell, "HM", " ".join(x for x in ("PAIR." if pair else "", note) if x)])
-    sheets, printed, count = {FIRST: Sheet(), SECOND: Sheet()}, [], {m: 0 for m in types}
-    for where, plan in sheets.items():
-        for m, t in types.items():
-            for _ in range(rnd.randint(0, 3)):
-                drawn = rnd.choice((t["w"], t["w"], 30, 36))
-                texts = []
-                if rnd.random() < 0.7:
-                    says = rnd.choice((drawn, drawn, 28, 32, 36))
-                    text = _spell_pair(rnd, says) if t["pair"] else _spell(rnd, says)
-                    texts.append((text, 0, 0))
-                    printed.append((m, where[0], 2 * says if t["pair"] else says, text))
-                    if rnd.random() < 0.25:
-                        more = rnd.choice((24, 28, 40))
-                        texts.append((f'{more}"', 0, 13))
-                        printed.append((m, where[0], more, f'{more}"'))
-                plan.put(m, drawn, texts, PAIR if t["pair"] else "single")
-                count[m] += 1
-    items = _job(tmp_path, [(ONE, "A-900", COLS, rows)], {w: p for w, p in sheets.items() if p.n})
-    asked = {q["tag"]: q for q in sq.every("p", items)}
-    for m, sheet, inches, text in printed:
-        if types[m]["full"] == inches:
-            continue                                # the schedule's own width, printed at the door
-        said = _words(items, m) + " ".join(f"{q['question']} {q['help']}" for q in [asked.get(m)] if q)
-        assert _inches_in(said) & {float(inches), 2.0 * inches}, (rows, m, sheet, text, said)
-        assert sheet in said or sheet in str(asked.get(m)), (m, sheet, text, said)
-    for m, t in types.items():
-        for ln in [x for x in _order(items, m) if x.scope == export.BUILDING and x.qty is not None]:
-            assert ln.qty == count[m]
-            split = re.search(r"Sizes by door: (.*?)(?:\. |;|$)", ln.check)
-            assert bool(split) is (t["note"] == "WIDTH V.I.F."), ln.check
-            if split:
-                ns = [int(n) for n in re.findall(r"(?:doors|not given) (\d+)", split.group(1))]
-                assert sum(ns) == count[m], (ln.qty, ln.check)
+    sets = {}
+    for track in ("filed", "post_co") if seed % 4 == 0 else ("filed",):
+        (tmp_path / track).mkdir()
+        sets[track] = _at_random(rnd, tmp_path / track, types, rows, track)
+    items = [i for got, _p, _c in sets.values() for i in got]
+    questions = sq.every("p", items)
+    assert all(len([q for q in sq.limit(questions) if q["track"] == t]) <= 3 for t in sets)
+    some = {q["group_id"]: dict(sq.answer_doc(q, rnd.choice([c["value"] for c in q["choices"]])), answered_by="u", answered_by_name="Ann A", answered_at="2026-12-24T15:00:00+00:00")
+            for q in questions if rnd.random() < 0.7}
+    for stage in (items, sq.apply("p", items, some)):               # before any answer, and after some
+        for track, (_got, printed_, count) in sets.items():
+            lines = {m: [x for x in _order(stage, m) if len(sets) == 1 or ("filed" in x.set_label) == (track == "filed")] for m in types}
+            asked = {q["tag"]: q for q in questions if q["track"] == track}
+            for m, sheet, inches, text in printed_:
+                if types[m]["full"] == inches:
+                    continue                        # the schedule's own width, printed at the door
+                q = asked.get(m) if stage is items else None
+                said = " ".join(f"{ln.check} {ln.reason}" for ln in lines[m]) + (f" {q['question']} {q['help']} {q['floor']}" if q else "")
+                assert _inches_in(said) & {float(inches), 2.0 * inches}, (rows, m, sheet, text, said)
+                assert sheet in said, (m, sheet, text, said)
+            for m, t in types.items():
+                assert m not in asked or t["note"] not in AT_WIDTH, (m, t)
+                assert m not in asked or asked[m]["suggested"] == (None if t["note"] in NOT_PLACED else "schedule"), (m, t)
+                for ln in [x for x in lines[m] if x.scope == export.BUILDING and x.qty is not None]:
+                    assert ln.qty == count[m]
+                    split = re.search(r"Sizes by door: (.*?)(?:\. |;|$)", ln.check)
+                    assert split or t["note"] not in AT_WIDTH, ln.check
+                    if split:
+                        ns = [int(n) for n in re.findall(r"(?:doors|not given) (\d+)", split.group(1))]
+                        assert sum(ns) == count[m], (ln.qty, ln.check)

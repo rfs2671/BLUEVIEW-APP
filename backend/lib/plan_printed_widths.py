@@ -5,8 +5,9 @@
                                                   are not taken, each with its reason
 
 A width printed within reach of a door is that door's, or another door's, or it is kept with the reason it was not used. It is
-never dropped. Two things are no door's width and stay out: a length whose own dimension line is drawn to that length somewhere
-else than at the door, and a figure whose words say it is a height, a depth or a diameter. Pure: no database, no network."""
+never dropped. Two things are no door's width and stay out: a length whose own dimension line is PROVEN to be drawn, to that
+length, somewhere else than across a doorway (a tick, an arrow or an extension line at both of its ends, and never the ink of the
+door itself), and a figure whose words say it is a height, a depth or a diameter. Pure: no database, no network."""
 from __future__ import annotations
 
 import math
@@ -29,6 +30,11 @@ REACH, REACH_OFF = 1.6, 1.0
 REACH_BARE = 0.8
 #: a figure with no inch mark that no leaf is drawn at is named only where it can be a door's width: even inches, and
 LEAF_IN = (20.0, 48.0)
+#: the dimension of a doorway ends this near the doorway's own two ends (inches): a frame stands between; and the opening left in
+#: the wall for a frame, or the way that is clear, differs from its leaf by this much at most
+JAMB_IN, ROUGH_IN = 4.5, 7.0
+#: a door width printed in millimetres with no unit
+BARE_MM = (500, 2500)
 #: an unclaimed door tag this near a printed width (inches) may be the width's own door
 TAG_IN = 60.0
 
@@ -89,15 +95,23 @@ _INCH = rf"\d{{1,3}}{_FRACTION}\s*(?:\"|IN\.|INCHES\b|INCH\b|IN(?=\s*$))"
 _METRIC = r"\d{3,4}\s*MM\b"
 _LONG = rf"(?:{_FEET}|{_INCH}|{_METRIC})"
 _DASH = r"[1-9]-(?:1[01]|\d)"
-_TWO = r"(?:\(\s*2\s*\)\s*-?\s*|2\s*[@X\u00d7]\s*(?=\d)|2-(?=\d{1,2}\s*['\"]))"
+_TWO = r"(?:\(\s*2\s*\)\s*-?\s*|2\s*[@X\u00d7]\s*(?=\d)|2\s*/\s*(?=\d{1,2}\s*')|2-(?=\d{1,2}\s*['\"]|\d{4}\b))"
 _PAIR = r"(?:\(?\b(?:PAIR|PR)\b\.?\)?\s*(?:OF\s+)?)"
-_MARK = re.compile(rf"(?<![\d'\"/.])(?:(?P<two>{_TWO})|(?P<pair>{_PAIR}))?(?<![\d'\"/.])(?P<a>{_LONG})(?:\s*[X\u00d7]\s*(?P<b>{_LONG}))?"
+_MARK = re.compile(rf"(?<![\d'\"/.])(?:(?P<two>{_TWO})|(?P<pair>{_PAIR}))?(?P<a>{_LONG})(?:\s*[X\u00d7]\s*(?P<b>{_LONG}))?"
                    rf"(?:\s*(?P<after>\(?\b(?:PAIR|PR|DBL|DOUBLE)\b\.?\)?|\bEA\b\.?|\bEACH\b))?")
 #: the same with no unit: 30, 2-6, 30x96, 2-6 x 8-0, 3068, 762
 _BARE = re.compile(rf"^(?P<two>{_TWO})?(?:(?P<a>\d{{2}}|{_DASH})(?:\s*[X\u00d7]\s*(?P<b>\d{{2}}|{_DASH}))?|(?P<code>[1-9](?:1[01]|\d)[6-9](?:1[01]|\d))|(?P<mm>\d{{3,4}}))$")
 #: words that say the figure is no width at all, before it and after it
-_NOT_BEFORE = re.compile(r"(?:\b(?:CLG|CEILING|HT|HGT|HEIGHT|AFF|EL|ELEV|RAD|RADIUS|DIA|DEPTH|SILL|HEAD|STAIR|RISERS?|TREADS?)\b[.:]?\s*|[+\u00b1=\u00d8@]\s*|\bR\s*=?\s*)$")
-_NOT_AFTER = re.compile(r"^\s*(?:A\.?F\.?F|HIGH\b|H\b|HT\b|HGT\b|TALL\b|CLG\b|CEILING\b|DIA|\u00d8|RAD|R\b|DEEP\b|DP\b|D\b|O\.?C\b|LONG\b|THICK|WALL\b|RISER|TREAD|SILL\b|STUD)")
+_NOT_BEFORE = re.compile(r"(?:\b(?:CLG|CEILING|HT|HGT|HEIGHT|AFF|EL|ELEV|RAD|RADIUS|DIA|DEPTH|SILL|HEAD|STAIR|RISERS?|TREADS?)\b[.:]?\s*|[+\u00d8]\s*|\bR\s*=?\s*)$")
+#: "= 30\"" and "@ 30\"" say a width only after a word for one, or after a door's mark: never a bar's spacing, #4 @ 12"
+_SIGN_BEFORE = re.compile(r"(\S*?)\s*[=@]\s*$")
+_WIDTH_WORD = re.compile(r"\(?(?:W|WD|WIDTH|WIDE|DOORS?|DR|[A-Z]{1,3}-?\d{1,3}[A-Z]?)[).:]?")
+#: one letter after a figure is its side (8'-0" H, 24" D.) only where it is no initial of a door's own words (H.M., R.H., D.A.) and
+#: no door's mark (D-3)
+_ALONE = r"\.?(?=$|[\s,;)])(?!\s*[&/.-]?\s*(?:[A-Z]\b|\d))"
+_NOT_AFTER = re.compile(rf"^\s*(?:A\.?F\.?F|HIGH\b|H{_ALONE}|HT\b|HGT\b|TALL\b|CLG\b|CEILING\b|DIA|\u00d8|RAD|R{_ALONE}|DEEP\b|DP\b|D{_ALONE}|O\.?C\b|LONG\b|THICK|WALL\b|RISER|TREAD|SILL\b|STUD)")
+#: 1'-6" + 4'-6": two leaves of two widths, one figure for each
+_UNEVEN = re.compile(rf"^\s*\+\s*({_LONG})")
 _CLEAR_BEFORE = re.compile(r"\b(?:MIN|MAX|CLR|CLEAR|CL)\b[.:]?\s*$")
 _CLEAR_AFTER = re.compile(r"^\s*(?:MIN|MAX|CLR|CLEAR)\b")
 
@@ -132,7 +146,8 @@ def _wide_first(a: float, b: Optional[float]) -> Optional[float]:
 
 def marks(words: Sequence[Word], metric: bool = False) -> List[Dict[str, Any]]:
     """[{"text" as printed, "v" inches, "said" ("each": one leaf of two, "pair": a pair, None), "box", "at", "h", "way", "bare",
-    "clear"}] of every width the sheet prints. "bare": it has no unit, so it is only taken where it is drawn so."""
+    "form", "clear" (True: MIN 30"; "uneven": 1'-6" + 4'-6")}] of every width the sheet prints. "bare": it has no unit ("form": "code"
+    3068, "dash" 3-0, "mm" 915, "in" 36), so it is only taken where it is drawn so."""
     out: List[Dict[str, Any]] = []
     for ws in _lines(words):
         texts = [flat(w[0]) for w in ws]
@@ -147,15 +162,16 @@ def marks(words: Sequence[Word], metric: bool = False) -> List[Dict[str, Any]]:
         def of(a: int, b: int) -> List[Word]:
             return [w for w, s, t in zip(ws, starts, texts) if s < b and s + len(t) > a] or list(ws)
 
-        def add(text: str, v: Optional[float], said: Optional[str], own: Sequence[Word], bare: bool, clear: bool) -> None:
+        def add(text: str, v: Optional[float], said: Optional[str], own: Sequence[Word], bare: bool, clear: Any, form: Optional[str] = None) -> None:
             if v is None or not WIDTH_IN[0] - 0.01 <= v <= WIDTH_IN[1]:
                 return
             b = _box(own)
             out.append({"text": text, "v": v, "said": said, "box": b, "at": ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), "h": _along(own[0])[3],
-                        "way": "up" if own[0][5] in ("btt", "ttb") else "level", "bare": bare, "clear": clear, "word": own[0]})
+                        "way": "up" if own[0][5] in ("btt", "ttb") else "level", "bare": bare, "clear": clear, "form": form, "word": own[0]})
         for m in _MARK.finditer(line):
             before, after = line[:m.start()], line[m.end():]
-            if _NOT_BEFORE.search(before) or _NOT_AFTER.search(after):
+            sign = _SIGN_BEFORE.search(before)
+            if _NOT_BEFORE.search(before) or _NOT_AFTER.search(after) or sign and not _WIDTH_WORD.fullmatch(sign.group(1)):
                 continue
             a, b = value_of(m.group("a")), value_of(m.group("b")) if m.group("b") else None
             v = _wide_first(a, b) if a else None
@@ -163,25 +179,36 @@ def marks(words: Sequence[Word], metric: bool = False) -> List[Dict[str, Any]]:
             said = "each" if m.group("two") or told.startswith("EA") else "pair" if m.group("pair") or told else None
             clear = bool(_CLEAR_BEFORE.search(before) or _CLEAR_AFTER.search(after))
             text = m.group(0).strip()
+            uneven = _UNEVEN.match(after)
+            if uneven and v and value_of(uneven.group(1)):
+                add(text + uneven.group(0), v + value_of(uneven.group(1)), None, of(m.start("a"), m.end() + uneven.end()), False, "uneven")
+                continue
             if clear:
                 text = (re.search(r"\S+\s*$", before).group(0) if _CLEAR_BEFORE.search(before) else "") + text \
                     + (_CLEAR_AFTER.match(after).group(0) if _CLEAR_AFTER.search(after) else "")
             add(text, v, said, of(m.start("a"), m.end("a")), False, clear)
+            if b and out and out[-1]["text"] == text:
+                out[-1]["by"] = True
         parts = [(t, [w]) for t, w in zip(texts, ws)]
         if len(ws) > 1 and re.search(r"\s[X\u00d7]\s", line):
             parts.append((line, list(ws)))
+        for i in range(len(ws) - 1):                # PR 3068; (2) 3068
+            if re.fullmatch(rf"{_PAIR}|\(\s*2\s*\)", texts[i]) and _BARE.match(texts[i + 1]):
+                parts = [p for p in parts if p[1] != [ws[i + 1]]] + [(f"{texts[i]} {texts[i + 1]}", [ws[i], ws[i + 1]])]
         for text, own in parts:
-            m = _BARE.match(text)
-            if not m or m.group("mm") and not metric or len(ws) > 1 and own != list(ws) and re.search(r"[X\u00d7'\"/]|\bMM\b", line):
+            pair = re.match(rf"{_PAIR}(?=\S)", text)
+            m = _BARE.match(text[pair.end():] if pair else text)
+            if not m or m.group("mm") and not metric or len(ws) > 1 and own != list(ws) and len(own) == 1 and re.search(r"[X\u00d7'\"/]|\bMM\b", line):
                 continue
             if m.group("code"):
-                g = re.fullmatch(r"([1-9])(1[01]|\d)([6-9])(1[01]|\d)", text)
+                g = re.fullmatch(r"([1-9])(1[01]|\d)([6-9])(1[01]|\d)", m.group("code"))
                 v = int(g.group(1)) * 12.0 + int(g.group(2)) if g else None
             elif m.group("mm"):
                 v = int(m.group("mm")) / 25.4
             else:
                 v = _wide_first(value_of(m.group("a")) or 0.0, value_of(m.group("b")) if m.group("b") else None)
-            add(text, v or None, "each" if m.group("two") else None, own, True, False)
+            add(text, v or None, "each" if m.group("two") else "pair" if pair else None, own, True, False,
+                "code" if m.group("code") else "mm" if m.group("mm") else "dash" if "-" in (m.group("a") or "") else "in")
     # "PR" or "(2)" on a line of its own over or under the width it belongs to
     for w in words:
         t = flat(w[0])
@@ -234,9 +261,49 @@ def _near_lines(got: Sequence[Dict[str, Any]], drawings: Any, ppi: float) -> Dic
     return out
 
 
+def _off_the_doors(lines: Sequence[Tuple[float, float, float, float]], way: str, doors: Sequence[Dict[str, Any]], ppi: float
+                   ) -> List[Tuple[float, float, float, float]]:
+    """The lines without the doors' own ink: the edges of a leaf, which run beside the width that is printed at it, are no dimension
+    line, whatever wall or frame crosses them, and the pieces of its swing are no tick."""
+    from lib import plan_door_leaves as dl
+    ends = [((y0, x0), (y1, x1)) if way == "up" else ((x0, y0), (x1, y1)) for x0, y0, x1, y1 in lines]
+    gone: set = set()
+    # a leaf nobody tagged may be no leaf at all, but the dimension line itself
+    for lf in (lf for o in doors if o.get("tags") or o.get("width_in") is not None for lf in o.get("leaves") or []):
+        gone |= {n for n, e in enumerate(ends) if all(dl._seg_dist(p, lf["a"], lf["b"]) <= dl.THICK_IN[1] * ppi for p in e)}
+        for hinge in [lf["hinge"]] if lf.get("hinge") else [lf["a"], lf["b"]]:
+            arc = []                                # pieces that stand square to their hinge, a leaf's length from it
+            for n, (a, b) in enumerate(ends):
+                r0, r1, long = math.dist(a, hinge), math.dist(b, hinge), math.dist(a, b)
+                if long and abs(r0 - r1) <= 0.2 * long and abs(r0 - lf["len"]) <= 4 * ppi and long <= 0.5 * lf["len"]:
+                    arc.append((r0, math.degrees(math.atan2(a[1] - hinge[1], a[0] - hinge[0])), n))
+            mid = sorted(r for r, _t, _n in arc)[len(arc) // 2] if arc else 0.0
+            arc = [x for x in arc if abs(x[0] - mid) <= 0.8]
+            if len({round(t / 5) for _r, t, _n in arc}) >= 4:       # a swing is many of them, one after another; a tick is one
+                gone |= {n for _r, _t, n in arc}
+    return [line for n, line in enumerate(lines) if n not in gone]
+
+
+def _ends(p: float, yy: float, lines: Sequence[Tuple[float, float, float, float]], h: float) -> bool:
+    """A dimension line ends here: a tick, an arrow, or an extension line that crosses it. A line that only starts here (a wall's
+    corner, a cabinet's) is none."""
+    from lib import plan_door_leaves as dl
+    for x0, y0, x1, y1 in lines:
+        n = math.hypot(x1 - x0, y1 - y0)
+        if n < 0.4 or dl._seg_dist((p, yy), (x0, y0), (x1, y1)) > 1.2:
+            continue
+        turn = math.degrees(math.atan2(y1 - y0, x1 - x0)) % 180
+        turn = min(turn, 180 - turn)
+        if 3 <= turn <= 78 or turn > 78 and min(y0, y1) < yy - 0.35 * h and max(y0, y1) > yy + 0.35 * h:
+            return True
+    return False
+
+
 def measured(mark: Dict[str, Any], lines: Sequence[Tuple[float, float, float, float]], ppi: float) -> Optional[Tuple[float, float, float]]:
-    """(from, to, across) of the dimension line a length is written on: a line beside the text, as the text runs, with two
-    marks across it that stand as far apart as the length says, the text between them. None: it is written on no such line."""
+    """(from, to, across) of the dimension line a length is written on: a line beside the text, as the text runs, with a dimension's
+    end (_ends) on either side of the text, as far apart as the length says. None: it is not proven to be written on one."""
+    if mark.get("by"):
+        return None                                 # 36" x 84" is a size, and no dimension
     x, y = (mark["at"][1], mark["at"][0]) if mark["way"] == "up" else mark["at"]
     want, h = mark["v"] * ppi, mark["h"]
     tol = max(0.6, 0.02 * want)
@@ -263,7 +330,7 @@ def measured(mark: Dict[str, Any], lines: Sequence[Tuple[float, float, float, fl
                 if q < x or abs(q - p - want) > tol:
                     continue
                 on = sum(max(0.0, min(q, r[1]) - max(p, r[0])) for r in _joined(runs))
-                if on >= 0.55 * (q - p):
+                if on >= 0.55 * (q - p) and _ends(p, yy, lines, h) and _ends(q, yy, lines, h):
                     return p, q, yy
     return None
 
@@ -312,7 +379,7 @@ def _reach_of(k: Dict[str, Any], o: Dict[str, Any]) -> float:
 
 def _own(k: Dict[str, Any], o: Dict[str, Any], fits: bool) -> Dict[str, Any]:
     n, w, whole = _sized(k, o)
-    return {"leaves": n, "width_in": w, "whole": whole, "text": k["text"], "said": k["said"], "box": k["box"], "fits": fits, "bare": k["bare"], "v": k["v"]}
+    return {"leaves": n, "width_in": w, "whole": whole, "text": k["text"], "said": k["said"], "box": k["box"], "fits": fits, "bare": k["bare"], "form": k["form"], "v": k["v"]}
 
 
 def _no_tags(got: List[Dict[str, Any]], words: Sequence[Word], wanted: Sequence[str]) -> List[Dict[str, Any]]:
@@ -345,13 +412,22 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
     near = [j for j, here in enumerate(reach) if here]
     lines = _near_lines([got[j] for j in near], drawings, ppi)
     other: set = set()                              # the dimension of something else
-    dims: set = set()                               # a dimension that is drawn across a door
+    dims: Dict[int, set] = {}                       # a dimension that is drawn across a door: the doors it is drawn across
+    opening: set = set()                            # the opening left in the wall for a door, wider than the door
+    swing = _swings(found, drawings, ppi)
     for at, j in enumerate(near):
-        run = measured(got[j], lines.get(at) or [], ppi)
-        if run and not any(_measures(run, got[j], found[i], ppi) for _d, i in reach[j]):
+        run = measured(got[j], _off_the_doors(lines.get(at) or [], got[j]["way"], [found[i] for _d, i in reach[j]], ppi), ppi)
+        if not run:
+            continue
+        says = {i: _measures(run, got[j], found[i], ppi, swing) for _d, i in reach[j]}
+        its = {i for i, what in says.items() if what == "door"}
+        if its:
+            dims[j] = its
+        elif "opening" in says.values():
+            opening.add(j)
+            reach[j] = [(d, i) for d, i in reach[j] if says[i] == "opening"]
+        else:
             other.add(j)
-        elif run:
-            dims.add(j)
     taken: Dict[int, int] = {}
 
     def twin(j: int, i: int) -> Optional[int]:
@@ -383,8 +459,8 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
         return found[i].get("n") == 2 and got[j]["said"] is None and got[j]["v"] <= WIDEST_LEAF_IN and not got[j]["bare"] and twin(j, i) is not None
     # 2. the ones that are drawn so, nearest first; 3. the others, at the nearest door that has none
     listed = [any(t["text"] in wanted for t in o.get("tags") or []) for o in found]
-    rows = sorted((-1 if over_each(j, i) else 0 if _drawn_so(got[j], found[i]) else 1 if listed[i] else 2, got[j]["bare"], d, j, i) for j in near
-                  if j not in other and not got[j]["clear"] for d, i in reach[j])
+    rows = sorted((-2 if over_each(j, i) else -1 if i in dims.get(j, ()) else 0 if _drawn_so(got[j], found[i]) else 1 if listed[i] else 2, got[j]["bare"], d, j, i)
+                  for j in near if j not in other and j not in opening and not got[j]["clear"] for d, i in reach[j])
     for tier, bare, d, j, i in rows:
         off = not _drawn_so(got[j], found[i])
         if j in taken or out[i]["own"] or off and (d > REACH_OFF or bare or _sized(got[j], found[i])[0] == 1 and got[j]["v"] > WIDEST_LEAF_IN):
@@ -395,27 +471,39 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
         if not own["fits"]:
             own["neighbour"] = any(i2 != i and d <= REACH_OFF and out[i2]["own"] is None for d, i2 in reach[j]) \
                 or any(math.dist(t, got[j]["at"]) <= TAG_IN * ppi and math.dist(t, got[j]["at"]) < _gap(found[i], got[j]["at"]) for t in tags)
+    def could_be(j: int, i: int) -> bool:
+        """No single leaf is wider than WIDEST_LEAF_IN: a figure over it that another door has is not said at a single one."""
+        return got[j]["v"] <= WIDEST_LEAF_IN or found[i].get("n") == 2 or bool(got[j]["said"])
     # a width taken for a door the schedule does not list, which the count did not read there, is said at the listed door beside it
     for j, i in taken.items():
-        here = [(d, i2) for d, i2 in reach[j] if listed[i2] and d <= REACH_OFF]
-        if not listed[i] and found[i].get("width_in") is None and here:
+        here = [(d, i2) for d, i2 in reach[j] if listed[i2] and d <= REACH_OFF and could_be(j, i2)]
+        if not listed[i] and found[i].get("width_in") is None and here and i not in dims.get(j, ()):    # its dimension line says whose it is
             n, w, _whole = _sized(got[j], found[min(here)[1]])
             out[min(here)[1]]["spare"].append({"text": got[j]["text"], "width_in": w, "leaves": n, "v": got[j]["v"], "why": "untagged",
                                               "said": got[j]["said"], "box": got[j]["box"], "sure": out[i]["own"]["fits"]})
+    # a width the drawing gives to one door and that is printed nearer to another, which has none: it may be that one's
+    for j, i in taken.items():
+        mine = next((d for d, i2 in reach[j] if i2 == i), math.inf)
+        for d, i2 in reach[j]:
+            if d < mine - 0.05 and listed[i2] and out[i2]["own"] is None and i not in dims.get(j, ()) and not got[j]["bare"] and could_be(j, i2):
+                n, w, _whole = _sized(got[j], found[i2])
+                if not any(x["box"] == got[j]["box"] for x in out[i2]["spare"]):
+                    out[i2]["spare"].append({"text": got[j]["text"], "width_in": w, "leaves": n, "v": got[j]["v"], "why": "next", "said": got[j]["said"], "box": got[j]["box"]})
+                break
     # 4. what is left is named, once, at the nearest door that has a mark of the schedule, else at the nearest
     for j in near:
         here = [(d, i) for d, i in reach[j] if d <= REACH_OFF]
         if j in taken or j in other or not here:
             continue
         k = got[j]
-        if k["bare"] and not (LEAF_IN[0] <= k["v"] <= LEAF_IN[1] and k["v"] % 2 == 0):
+        if k["bare"] and not any(_may_be_a_width(k, found[i]) for _d, i in here):
             continue                                # a bare 15 or 101 is a room's number, not a door's width
         n = [(not listed[i], d, i) for d, i in here]
         i = min(n)[2]
         own, size = out[i]["own"], _sized(k, found[i])
         if own and (abs(own["v"] - k["v"]) < 0.01 or abs(own["leaves"] * own["width_in"] - size[0] * size[1]) < 0.01):
             continue                                # the same width, printed twice, or once for a leaf and once for the pair
-        why = ("clear" if k["clear"] else "bare" if k["bare"] else "wide" if not own and size[0] == 1 and k["v"] > WIDEST_LEAF_IN else
+        why = ("opening" if j in opening else k["clear"] if k["clear"] == "uneven" else "clear" if k["clear"] else "bare" if k["bare"] else "wide" if not own and size[0] == 1 and k["v"] > WIDEST_LEAF_IN else
                "second" if own else "near")
         out[i]["spare"].append({"text": k["text"], "width_in": size[1], "leaves": size[0], "v": k["v"], "why": why, "said": k["said"], "box": k["box"]})
     return out
@@ -426,13 +514,75 @@ def _gap(o: Dict[str, Any], p: Tuple[float, float]) -> float:
     return math.hypot(max(b[0] - p[0], 0, p[0] - b[2]), max(b[1] - p[1], 0, p[1] - b[3]))
 
 
-def _measures(run: Tuple[float, float, float], k: Dict[str, Any], o: Dict[str, Any], ppi: float) -> bool:
-    """The dimension line is the door's own: it is as long as the door is wide, and it stands across the door, not beside it."""
-    if not _drawn_so(k, o):
-        return False
-    b = o["box"]
-    x, y = (run[0] + run[1]) / 2, run[2]
-    if k["way"] == "up":
-        x, y = y, x
-    pad = 0.35 * k["v"] * ppi
-    return b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad
+def _may_be_a_width(k: Dict[str, Any], o: Dict[str, Any]) -> bool:
+    """A figure with no unit that can be the width of this door: 3068 and 3-0 always, 900 on a metric job, 36 at a leaf, 72 at a pair."""
+    most = 2 * LEAF_IN[1] if int(o.get("n") or 1) == 2 or k["said"] else LEAF_IN[1]
+    if k["form"] == "mm":
+        return BARE_MM[0] <= round(k["v"] * 25.4) <= BARE_MM[1]
+    return LEAF_IN[0] <= k["v"] <= most and (k["form"] in ("code", "dash") or k["v"] % 2 == 0)
+
+
+def _swings(found: Sequence[Dict[str, Any]], drawings: Any, ppi: float):
+    """swing(opening, axis): the side (+1, -1) of its hinge on which the door closes, along x (0) or y (1), told by the swing that is
+    drawn round the hinge; 0 when none is found. The curves are gathered once, when they are first needed."""
+    from lib import plan_door_leaves as dl
+    held: List[Any] = []
+
+    def side(o: Dict[str, Any], hinge: Tuple[float, float], axis: int) -> int:
+        lf = o["leaves"][0]
+        if not held:
+            held.append(dl._Ink([d for d in drawings or []]))
+        total = 0.0
+        for x, y, ux, uy in held[0].near(hinge[0], hinge[1], lf["len"] + 4 * ppi):
+            vx, vy = x - hinge[0], y - hinge[1]
+            r = math.hypot(vx, vy)
+            if lf["len"] - 1.2 <= r <= lf["len"] + 4 * ppi and abs(vx * ux + vy * uy) <= 0.3 * r and 3 <= abs(_turn(lf, hinge, (x, y))) <= 100:
+                total += (vx, vy)[axis] / r
+        return 1 if total > 1.0 else -1 if total < -1.0 else 0
+    return side
+
+
+def _turn(lf: Dict[str, Any], hinge: Tuple[float, float], p: Tuple[float, float]) -> float:
+    tip = max((lf["a"], lf["b"]), key=lambda e: math.dist(e, hinge))
+    turn = math.degrees(math.atan2(p[1] - hinge[1], p[0] - hinge[0]) - math.atan2(tip[1] - hinge[1], tip[0] - hinge[0]))
+    return (turn + 180) % 360 - 180
+
+
+def _doorways(o: Dict[str, Any], axis: int, swing: Any) -> List[Tuple[float, float]]:
+    """Where the door's own doorway may lie along x (0) or y (1): from its hinge as far as the leaf is long, to the side the leaf
+    closes to; a leaf that stands square to it closes to the side of its swing, or to either when none is drawn. For a pair, from
+    hinge to hinge, and each half of it. A leaf's own length counts too: it may lie in its doorway, or be shown closed."""
+    leaves, out = o["leaves"], []
+    if len(leaves) == 2:
+        ends = o.get("hinges") if o.get("hinges") else [p for lf in leaves for p in (lf["a"], lf["b"])]
+        lo, hi = min(p[axis] for p in ends), max(p[axis] for p in ends)
+        return [(lo, hi), (lo, (lo + hi) / 2), ((lo + hi) / 2, hi)]
+    lf = leaves[0]
+    for h, tip in ((lf["a"], lf["b"]), (lf["b"], lf["a"])):
+        if lf.get("hinge") and math.dist(lf["hinge"], h) > 0.01:
+            continue
+        off = tip[axis] - h[axis]
+        sides = [1 if off > 0 else -1] if abs(off) > 0.25 * lf["len"] else [swing(o, h, axis)] if swing else [0]
+        for s in (1, -1) if sides == [0] else sides:
+            out.append(tuple(sorted((h[axis], h[axis] + s * lf["len"]))))
+    return out
+
+
+def _measures(run: Tuple[float, float, float], k: Dict[str, Any], o: Dict[str, Any], ppi: float, swing: Any = None) -> str:
+    """What a dimension line is to a door: "door", it is drawn across the door's own doorway and is as long as the door is wide (or it
+    stands across the leaf itself); "opening", it is drawn across the doorway and is wider or narrower than the leaf, the hole left for
+    a frame or the way that is clear; or ""."""
+    axis = 1 if k["way"] == "up" else 0
+    p, q, jamb = run[0], run[1], JAMB_IN * ppi
+    ways = _doorways(o, axis, swing)
+    if _drawn_so(k, o):
+        if any(abs(p - lo) <= jamb and abs(q - hi) <= jamb for lo, hi in ways):
+            return "door"
+        b = o["box"]
+        x, y = (run[0] + run[1]) / 2, run[2]
+        if axis:
+            x, y = y, x
+        pad = 0.35 * k["v"] * ppi
+        return "door" if b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad else ""
+    return "opening" if any(abs(p - lo) <= ROUGH_IN * ppi and abs(q - hi) <= ROUGH_IN * ppi and abs((q - p) - (hi - lo)) <= ROUGH_IN * ppi
+                            for lo, hi in ways) else ""

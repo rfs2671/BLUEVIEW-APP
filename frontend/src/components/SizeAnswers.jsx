@@ -4,12 +4,12 @@ import Text from './PlanText';
 import { PlanButton } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
-import { answeredSizes, isWaiting, WAITING_TITLE } from '../utils/planSizeQuestion';
+import { answeredSizes, isWaiting, waitingTitle } from '../utils/planSizeQuestion';
 
 // The parts of "Which size will you order?" that are not the question itself (backend lib/plan_size_questions.py).
 
 /** The words to send the architect, whole: they can be selected, and copied with one tap where the browser lets us. */
-export function ArchitectLine({ line }) {
+export function ArchitectLine({ line, asked = false }) {
   const { colors } = useTheme();
   const [said, setSaid] = useState('');
   if (!line) return null;
@@ -17,7 +17,7 @@ export function ArchitectLine({ line }) {
   const copy = () => clip.writeText(line).then(() => setSaid('Copied'), () => setSaid('Not copied: press on the words and copy them'));
   return (
     <View style={[styles.line, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }]}>
-      <Text style={[styles.head, { color: colors.text.primary }]}>Send this to the architect</Text>
+      <Text style={[styles.head, { color: colors.text.primary }]}>{asked ? 'What the architect was asked' : 'Send this to the architect'}</Text>
       <Text selectable style={[styles.words, { color: colors.text.primary }]}>{line}</Text>
       {clip ? <PlanButton title={said || 'Copy the words'} onPress={copy} /> : null}
     </View>);
@@ -26,7 +26,7 @@ export function ArchitectLine({ line }) {
 /** Above a question that was put to the architect. */
 export function WaitingWords({ q }) {
   const { colors } = useTheme();
-  return isWaiting(q) ? <Text style={[styles.waiting, { color: colors.text.primary }]}>{WAITING_TITLE}</Text> : null;
+  return isWaiting(q) ? <Text style={[styles.waiting, { color: colors.text.primary }]}>{waitingTitle(q)}</Text> : null;
 }
 
 /** After "Ask the architect": the line to send, and on. */
@@ -53,7 +53,8 @@ export function AnsweredSizes({ data, waiting, onOpen, disabled }) {
     <View style={styles.gap}>
       {(waiting || []).map((q) => (
         <View key={q.group_id} style={styles.row}>
-          <ArchitectLine line={q.architect_line} />
+          {q.mine ? null : <Text style={[styles.words, styles.strong, strong]}>{waitingTitle(q)}</Text>}
+          <ArchitectLine line={q.architect_line} asked={!q.mine} />
           <PlanButton title="Say what the architect said" disabled={disabled} onPress={() => onOpen(q)} />
         </View>))}
       {rows.length ? <Text style={[styles.head, strong]} accessibilityRole="header">Sizes that were chosen</Text> : null}
