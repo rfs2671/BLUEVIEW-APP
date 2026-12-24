@@ -411,7 +411,7 @@ def _mismatch_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], nu
             "question": (f"Are these walls type {tag}? {u['lf']:,.0f} ft on {plans} carry tag {tag} and are drawn {drawn} "
                          f"thick; the legend gives {_inches(lg.get('thick_in') or 0)}."),
             "where": ", ".join(sheets),
-            "help": (f"The walls in red carry tag {tag}. They are drawn {drawn} thick; the legend on {lg.get('sheet')} gives type "
+            "help": (f"The walls in red carry tag {tag}. They are drawn {drawn} thick, measured between the wall's two face lines; the legend on {lg.get('sheet')} gives type "
                      f"{tag} as {_inches(lg.get('thick_in') or 0)} ({lg.get('thick_from')}). There is a picture of every plan they "
                      f"are on: look at each. Yes counts all of them as type {tag}; No counts them with the walls whose type "
                      f"is not shown."),

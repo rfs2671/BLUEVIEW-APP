@@ -987,6 +987,23 @@ def read_set(pages: Sequence[Dict[str, Any]], open_page) -> List[Tuple[Entry, Di
     return out
 
 
+def build_up(drawn: float, beside: Sequence[Dict[str, Any]], ent: Dict[str, Any]) -> Optional[Dict[str, float]]:
+    """{"drawn_in", "with_in", "total_in"}: THE WHOLE BUILD-UP AGREES (2026-12-24) - a line drawn along the wall's face (one on
+    each side at most) stands off it by a layer the entry prints, and with it the wall is as thick as the entry; else None."""
+    printed = []
+    for c in ent.get("layers") or []:
+        m = INCH.match(c)
+        if m and not SPACING_AFTER.match(c[m.end():]) and not UNSURE.match(c[m.end():]):
+            printed.append(_num(m.group(1)))
+    near = [b for b in beside if any(abs(float(b["in"]) - t) <= 0.25 for t in printed)]
+    sums = [float(b["in"]) for b in near] + [float(a["in"]) + float(b["in"]) for a in near for b in near
+                                            if (a.get("side") or 0) < (b.get("side") or 0)]
+    for t in sorted(sums):
+        if abs(drawn + t - float(ent["thick_in"])) <= AGREE_IN:
+            return {"drawn_in": drawn, "with_in": t, "total_in": round(drawn + t, 3)}
+    return None
+
+
 def _apart(e: Dict[str, Any], twins: Sequence[Dict[str, Any]]) -> str:
     """The first layer of the entry that one of its `twins` (entries that read the same) does not print at that place."""
     mine = e.get("layers") or []
@@ -1023,7 +1040,11 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
         p["legend"] = brief(ent)
         if ent["thick_in"] is not None and p.get("thick_in") is not None \
                 and abs(float(p["thick_in"]) - float(ent["thick_in"])) > AGREE_IN:
-            p["legend_mismatch"] = True
+            whole = build_up(float(p["thick_in"]), p.get("beside") or [], ent)
+            if whole:
+                p["built_up"] = whole
+            else:
+                p["legend_mismatch"] = True
     # one question per type and look (alike): its key and the thickness it states are on every wall it is about
     off: Dict[Tuple[str, float], List[Dict[str, Any]]] = defaultdict(list)
     for r in wall_rows:

@@ -170,6 +170,11 @@ class Read:
                        if q_ == "answered" else "not asked" if q_ else "ask the architect") + ")")
             if (legend or {}).get("variant_why"):
                 note = (note + "; " if note else "") + str(legend["variant_why"])
+            if p.get("built_up") and not why:
+                b_ = p["built_up"]
+                note = (note + "; " if note else "") + (
+                    f"drawn {_fi(b_['drawn_in'])} between its two face lines and {_fi(b_['with_in'])} more to the line outside them: "
+                    f"{_fi(b_['total_in'])}, as the legend")
             if p.get("legend_mismatch") and not why:
                 lg = p.get("legend") or {}
                 key = lq.mismatch_key(p)
@@ -181,7 +186,7 @@ class Read:
                                              f"{_fi(float(lg.get('thick_in') or 0))})")
                 elif a != "yes":
                     not_asked = lq.question_id(track, key) in self.left_out
-                    why = (f"tagged {wt}, drawn {_fi(float(p.get('thick_in') or 0))} thick; the legend on {lg.get('sheet')} "
+                    why = (f"tagged {wt}, drawn {_fi(float(p.get('thick_in') or 0))} thick between its two face lines; the legend on {lg.get('sheet')} "
                            f"gives {wt} as {_fi(float(lg.get('thick_in') or 0))}: "
                            + (f"type not known (not asked: the set's {lq.MAX_PER_SET} questions with the most feet "
                               f"are asked)" if not_asked else f"not counted as {wt} until a person answers"))

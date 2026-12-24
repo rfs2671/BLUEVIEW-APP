@@ -4402,6 +4402,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     # A PARAPET IS NAMED BY ITS OWN PRINTED NOTE, never by its look (ruled 2026-12-23)
     ppi_of = {v_.title: v_.pt_per_in for v_ in sheet.viewports if v_.pt_per_in}
     mark_fill(out["walls"], concrete_points(page), lambda w: 12.0 * (ppi_of.get(w.get("viewport")) or 1.5))
+    lines_beside(page, out["walls"], ppi_of)
     notes = name_parapets(page, out["walls"]) if out["walls"] else []
     spread_parapets(out["walls"])
     by_type: Counter = Counter()
@@ -4669,14 +4670,67 @@ def concrete_points(page) -> List[Tuple[float, float]]:
         if not d.get("filled") or not any(w.upper() in CONCRETE_WORDS for w in _WORDS.findall(own_layer_name(d.get("layer")))):
             continue
         ls = [it for it in d["items"] if it[0] == "l"]
-        if len(ls) != len(d["items"]) or not 3 <= len(ls) <= 6 or any(
-                min(abs(it[1][0] - it[2][0]), abs(it[1][1] - it[2][1])) > 0.5 for it in ls):
+        if len(ls) != len(d["items"]) or not 3 <= len(ls) <= 6:
             continue
         xs, ys = [q[0] for it in ls for q in it[1:3]], [q[1] for it in ls for q in it[1:3]]
+        # (drawn as its outline or as two triangles: every line runs from a corner of its box to another, all four are met)
+        at = {(min((min(xs), max(xs)), key=lambda z: abs(z - x)), min((min(ys), max(ys)), key=lambda z: abs(z - y)))
+              if min(abs(x - min(xs)), abs(x - max(xs))) <= 0.5 and min(abs(y - min(ys)), abs(y - max(ys))) <= 0.5 else None
+              for it in ls for x, y in it[1:3]}
+        if None in at or len(at) != 4:
+            continue
         nx, ny = (max(1, int((max(z) - min(z)) / 6.0)) for z in (xs, ys))
         out += [(min(xs) + (max(xs) - min(xs)) * (i + 0.5) / nx, min(ys) + (max(ys) - min(ys)) * (j + 0.5) / ny)
                 for i in range(nx) for j in range(ny)]
     return out
+
+
+#: a line drawn along a wall's face is a layer of it no farther off than this, and over this share of its length
+BESIDE_IN, BESIDE_SHARE = 8.0, 0.8
+
+
+def lines_beside(page, walls: Sequence[Dict[str, Any]], ppi_of: Dict[Any, float]) -> None:
+    """w["beside"] = [{"in", "layer"}] for a TYPED wall: the lines drawn along one of its faces, outside its two face lines and
+    over its length, on a layer whose name says neither wall nor what else it draws ("LIGHT-LINE" is a lineweight): what the
+    legend's thickness is compared with besides the faces (lib.plan_wall_legend.apply). It moves no figure."""
+    from lib.plan_space_layers import is_known_not_wall
+    want = [w for w in walls if w["status"] == TYPED and w.get("axis") in ("h", "v") and w.get("pieces")]
+    if not want:
+        return
+    ok: Dict[Any, bool] = {}
+
+    def plain(layer):
+        if layer not in ok:
+            ok[layer] = bool(own_layer_name(layer)) and not (is_wall_layer(layer) or is_known_not_wall(layer) or is_glass_layer(layer)
+                                                             or is_removal_layer(layer) or role_of(layer) or is_opening_layer(layer))
+        return ok[layer]
+
+    class _P:
+        drawings = [d for d in page.drawings if plain(d.get("layer"))]
+    ls = along_segments(_P)
+    name = {}
+    for d in _P.drawings:
+        for it in d["items"]:
+            if it[0] == "l":
+                for z in (0, 1):
+                    if abs(it[1][1 - z] - it[2][1 - z]) <= 0.1:
+                        name.setdefault(("hv"[z], round(it[1][1 - z], 1)), own_layer_name(d.get("layer")))
+    for w in want:
+        ppi, k = ppi_of.get(w.get("viewport")) or 1.5, 0 if w["axis"] == "h" else 1
+        total = sum(q[k + 2] - q[k] for q in w["pieces"])
+        by: Dict[Tuple[int, float], List[Tuple[float, float]]] = defaultdict(list)
+        for q in w["pieces"]:
+            for c, a, b in ls[w["axis"]]:
+                x, y = max(a, q[k]), min(b, q[k + 2])
+                off = q[1 - k] - c if c < q[1 - k] else c - q[3 - k]
+                if y > x and 0.5 * ppi < off <= BESIDE_IN * ppi:
+                    by[(-1 if c < q[1 - k] else 1, round(c, 1))].append((x, y, off))
+        got = []
+        for (side, c), sp in sorted(by.items()):
+            if _span_len(_union([(x, y) for x, y, _o in sp])) >= BESIDE_SHARE * total:
+                got.append({"in": round(sp[0][2] / ppi, 2), "layer": name.get((w["axis"], c), ""), "side": side})
+        if got:
+            w["beside"] = got
 
 
 #: ... and stands clear of both faces by this share of the wall's thickness: a neighbour's hatch along its edge is not its own
@@ -5224,6 +5278,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"struct_mark": w["struct_mark"]} if w.get("struct_mark") else {}),
                        # filled with concrete / block (fill_of): never offered a framed type
                        **({"fill": w["fill"]} if w.get("fill") else {}),
+                       # the lines drawn along its faces on other layers (lines_beside): the legend is compared with them too
+                       **({"beside": w["beside"]} if w.get("beside") else {}),
                        # an untagged wall between two tags of different types (split_types): asked which it is
                        **({"between_types": w["between_types"]} if w.get("between_types") else {}),
                        # ... with drawn doors or windows between it and them: said only where they were found
