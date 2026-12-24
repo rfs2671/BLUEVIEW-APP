@@ -1819,7 +1819,11 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
         debug.update(marks=marks, text_pt=text_pt, found=found + [("maybe", g) for g in maybe], pitch=pitch, lines=ls)
     known_u = [Polygon(k).buffer(0) if not hasattr(k, "geom_type") else k for k in known if hasattr(k, "geom_type") or len(k) >= 3]
     sure = _together(_beside_known(found, known_u, ppi, least), ppi, least)
-    rest = _beside_known([("maybe", g) for g in maybe], known_u + [a["shape"] for a in sure], ppi, least)
+    rest = _beside_known([("maybe", g.simplify(0.05 * least)) for g in maybe], known_u, ppi, least)
+    if sure and rest:                                              # (what is listed for certain is not listed again)
+        there = [g for a in sure for g in getattr(a["shape"], "geoms", [a["shape"]])]
+        tree = STRtree(there)
+        rest = [(w, g) for w, g in rest if sum(there[i].intersection(g).area for i in tree.query(g, predicate="intersects")) < 0.5 * g.area]
     return sure + _together(rest, ppi, least)
 
 

@@ -1569,7 +1569,9 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     sleeves, sleeve_sheets, pair_refusals = list(sleeves or []), list(sleeve_sheets or []), list(pair_refusals or ())
     res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
                             redraw=redraw, facts=facts, skips=skips)
-    res["underground"] = underground_sheets(plumbing)
+    under = underground_sheets(plumbing)
+    if under:
+        res["underground"] = under
     extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
                           "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
              for r in pair_refusals or ()]
