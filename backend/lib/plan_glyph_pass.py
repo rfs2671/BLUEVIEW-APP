@@ -183,11 +183,13 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     for page, why, role in paired["refused"]:
         rows += emit.refusal_rows([(page, why, role)])
         summary["refused_sheets"].append([page.get("sheet_number"), why, role])
-        if role == derive.ROLE_ARCHITECTURAL and len((page.get("sheet_reading") or {}).get("levels") or []) > 1:
-            # the sheet is the floors' own plan and none of them is read off it: every total it would add to says so
-            failures.append({"sheet": page.get("sheet_number"), "file_name": page.get("file_name"),
-                             "page_number": page.get("page_number"), "step": "floors",
-                             "why": f"{sheet_name(page)}: {WHAT['floors']}", "error": None})
+    for page, step in paired.get("not_apart") or []:
+        # a floors' own plan that none of them is read off, because its drawings are not told apart: every total it would
+        # add to says so. A sheet refused for any other reason (part of a floor, a second plan of it) is named by the
+        # ledger with that reason
+        failures.append({"sheet": page.get("sheet_number"), "file_name": page.get("file_name"),
+                         "page_number": page.get("page_number"), "step": step,
+                         "why": f"{sheet_name(page)}: {WHAT[step]}", "error": None})
 
     door = {"inches": None, "doors": {}, "why": "no door schedule in the set"}
     tell(progress, "stage", stage="door")
@@ -599,6 +601,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
     out: List[Dict[str, Any]] = []
     framed: List[Dict[str, Any]] = []
     refused = list(paired["refused"])
+    not_apart: List[tuple] = []             # (sheet, the step that says why): its drawings are not told apart
 
     def frame_ok(p, pg=None):
         try:
@@ -623,12 +626,23 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
                 continue
             sheet_vps = ps.read_sheet(pg).viewports
             vps, why = roles.separate_viewports(info, sheet_vps, pg.width, pg.height)
-            typical = None
+            typical = one = None
+            step = "floors"
             if vps is None:
                 typical, _tw = roles.typical_floors(info, sheet_vps)
+            if vps is None and "roof" in info["levels"]:
+                one, roof_why = roles.one_roof_drawing(info, sheet_vps)
+                if not one and roles.roof_and_bulkhead(info["levels"]):
+                    why, step = roof_why, "captions"
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("viewports %s failed: %r", label, e)
-            vps, why, typical = None, f"its drawings could not be read ({type(e).__name__})", None
+            vps, why, typical, one, step = None, f"its drawings could not be read ({type(e).__name__})", None, None, "plan"
+        if vps is None and one:
+            # ONE DRAWING OF THE ROOF AND ITS BULKHEAD: read once, whole, on the roof; it is the plan of both
+            q = dict(p)
+            q["sheet_reading"] = dict(info, level=one, why=info["why"] + "; one drawing shows the roof and the bulkhead")
+            out.append(q)
+            continue
         if vps is None and typical:
             # A TYPICAL-FLOOR SHEET (operator ruling 2026-12-17, "count once
             # per floor"): one drawing whose own title names several floors is
@@ -646,8 +660,11 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
                                f"names {len(info['levels'])} levels ({', '.join(info['levels'])}) and "
                                f"its drawings are not separated with proof: {why}",
                             derive.ROLE_ARCHITECTURAL))
+            not_apart.append((p, step))
             continue
         for v in vps:
+            if info.get("serves") and v["level"] not in info["serves"] and not ("bulkhead" in v["level"] and any("bulkhead" in x for x in info["serves"])):
+                continue                    # that level has a plan of its own: it is read there
             q = dict(p)
             q["sheet_number"] = f"{label} [level {v['level']}]"
             q["printed_sheet_title"] = p.get("sheet_title")
@@ -686,7 +703,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             refused.append((p, f"{label} ({p.get('sheet_title')}) names {len(info['levels'])} floors "
                                f"({', '.join(info['levels'])}) and is not counted for each with proof: {tw}",
                             derive.ROLE_MECHANICAL))
-    return out, dict(paired, refused=refused, unpaired_mech=unpaired), framed
+    return out, dict(paired, refused=refused, unpaired_mech=unpaired, not_apart=not_apart), framed
 
 
 def _no_units(why: str) -> Dict[str, Any]:

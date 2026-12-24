@@ -46,18 +46,35 @@ _PURPOSE = ((r"\b(DEMOLITION|DEMO)\b", "a demolition plan"), (r"\b(REFLECTED|CEI
             (r"\b(KITCHEN|BATHROOM)S?\b", "an enlarged room plan"), (r"\bSLEEVES?\b", "a sleeve drawing"),
             (r"\bGRIDLINES?\b", "a gridline sheet"), (r"\b(MAP\s+OF|FLOOD\s+INSURANCE)\b", "a survey or map"),
             (r"\bFIRE\s+SAFETY\b", "a fire safety plan"))
+#: a room or a part of the building, whose name in front of PLANS makes them that part's: "STAIR FLOOR PLANS", "APARTMENT TYPE A PLAN"
+_PART = r"(?:STAIR(?:S|CASES?|WAYS?)?|ELEVATORS?|ELEV\.?|APARTMENTS?|APTS?\.?|UNITS?|BATHROOMS?|KITCHENS?|TOILETS?)"
+_PART_PLAN = (r"^\W*(?:(?:PROPOSED|NEW|EXISTING|TYPICAL|TYP\.?|ENLARGED|ARCHITECTURAL|ACCESSIBLE|DWELLING|RESIDENTIAL|EGRESS|MAIN|PASSENGER)\s+)*"
+              + _PART + r"(?:\s*(?:&|/|,|\bAND\b)\s*" + _PART + r")*(?:\s+(?:TYPE\s+)?[-#\"']?(?:[A-Z]|\d{1,2}[A-Z]?)[\"']?)?\s*[-:]?\s*"
+              r"(?:(?:TYPICAL|TYP\.?|ENLARGED|PROPOSED)\s+)*(?:FLOOR\s+)?(?:PLANS?|LAYOUTS?)\b")
+#: a landscape or civil drawing of the ground, whatever level it names
+_GROUND_WORK = (r"\b(LANDSCAPE|LANDSCAPING|PLANTING|IRRIGATION|PAVING|PAVEMENT|GRADING|DRAINAGE|UTILIT(Y|IES)|SURVEY|HARDSCAPE|GARDEN|EROSION|"
+                r"SOILS?|SITE|TREES?|GREEN|SEDIMENT|EXCAVATION|SHORING|BORINGS?|LOGISTICS|STREETSCAPE|SIDEWALK|CURB)\b")
+#: what a plain word PLAN joined with a document is still called ("PROPOSED PLAN AND ELEVATIONS")
+_BARE_PLAN = r"^\W*(?:(?:PROPOSED|NEW|EXISTING|HOUSE|BUILDING|ARCHITECTURAL|OVERALL|GENERAL|TYPICAL)\s+)*PLANS?\W*$"
 #: sheet numbers that never carry a floor's plan
 _NO_FLOOR_PREFIX = {"G", "Z", "L", "C"}
 #: a floor's plan, by its title
 _FLOOR_PLAN = r"\b(FLOOR|CELLAR|BASEMENT|ROOF|BULKHEAD|MEZZANINE|PENTHOUSE)\b.*\bPLANS?\b|\bFLOOR\s+PLANS?\b"
-#: what on a roof sheet shows that it draws the bulkhead too: the bulkhead itself, what stands in one, or a flight of
-#: stairs going down from it, with its number of risers ("DN 16", "16R DN"). A slope, a pipe size or an inch mark is none.
-_BULKHEAD = (r"BULK?H?EAD|BLKHD|\bELEV(ATOR|\.)?\s*(MACHINE|MOTOR)\s*(ROOM|RM)\b|\bELEV(ATOR|\.)?\s+OVERRUN\b"
-             r"|\bE\.?M\.?R\.?(?![A-Z])|\bELEV(ATOR|\.)?\s+CONTROL\s+(ROOM|RM)\b"
-             r"|(?<!SLOPE )(?<!SLOPED )(?<!PITCH )\bDN\.?[ \t]*([6-9]|[12]\d)[ \t]*(R|RISERS?)?\b(?![ \t]*['\"/.%\u201d\u2019-])"
-             r"|(?<![/.\d-])\b([6-9]|[12]\d)[ \t]*(R|RISERS?)\.?[ \t]*DN\b")
+#: THE BULKHEAD ON A ROOF SHEET IS PROVED, NEVER GUESSED: its own name (or what stands in one) as a drawing's title or a room's
+#: label, or a stair going down with its risers counted ("16R DN") or its name beside it ("STAIR A", "DN 16").
+_BULKHEAD_NAME = r"BULK?H?EAD|BLKHD"
+_IN_A_BULKHEAD = (r"\bELEV(ATOR|\.)?\s*(MACHINE|MOTOR)\s*(ROOM|RM)\b|\bELEV(ATOR|\.)?\s+OVERRUN\b|\bE\.?M\.?R\.?(?![A-Z])"
+                  r"|\bELEV(ATOR|\.)?\s+CONTROL\s+(ROOM|RM)\b")
+#: every word a room's label may hold beside the bulkhead's name. Any other word makes the line a note ("BULKHEAD DOOR")
+_LABEL_WORDS = frozenset("BULKHEAD BULKHEADS BULKEAD BLKHD BULHEAD STAIR STAIRS ELEVATOR ELEV MECHANICAL MECH ROOF PLAN MAIN EL TOP OF TO T O THE "
+                         "EXISTING NEW PROPOSED ROOM AND".split())
+_STAIR_DOWN = r"\b(?:DN|DOWN)\b\.?[ \t]*([6-9]|[12]\d)?[ \t]*(RISERS?\b|R\b)?(?![ \t]*['\"/.%\u201d\u2019-])"
+_RISERS_DOWN = r"(?<![/.\d-])\b([6-9]|[12]\d)[ \t]*(?:RISERS?|R)\b\.?[ \t]*(?:DN|DOWN)\b"
+_NO_STAIR = r"\b(LADDERS?|HATCH(ES)?|SCUTTLES?|STEPS?|TERRACES?)\b"
+_WATER = r"\b(LEADERS?|DRAINS?|GUTTERS?|SCUPPERS?|DOWNSPOUTS?|SLOPED?|SLOPES|SLOPING|PITCH(ED)?|R\.?D|PIPES?|VENTS?)\b"
+_POINTS = r"\b(SEE|REFER|REF|DWG|SHEET|SHT)\b"
 #: a pointer to the bulkhead's own sheet, which shows nothing of it here
-_SEE_ELSEWHERE = r"\bSEE\b[^\n]{0,60}?(BULK?H?EAD|BLKHD)[^\n]*"
+_SEE_ELSEWHERE = r"\b(?:SEE|REFER)\b[^\n]{0,60}?(BULK?H?EAD|BLKHD)[^\n]*"
 #: a drawing's scale: the word, or an architect's or engineer's ratio
 _SCALE = r"\bSCALE\b|\d\s*/\s*\d+\s*\"\s*=|\d\s*\"\s*=\s*\d+\s*'"
 #: words a floor's plan is titled with
@@ -66,6 +83,18 @@ _FLOOR_WORDS = r"\b(PLANS?|FLOORS?|FLRS?|LEVELS?|ROOF|CELLAR|BASEMENT|BULKHEAD|M
 
 #: a level's name, with or without the word PLAN
 _LEVEL_NAME = r"\b(FLOOR|FLR|FL|CELLAR|BASEMENT|ROOF|BULKHEAD|MEZZANINE|PENTHOUSE)\b"
+
+
+def _a_level(text: str) -> bool:
+    """Whether the words name a floor of the building, one no number can be told of included."""
+    from lib import plan_title_floors as TF
+    return bool(_levels([text]) or (re.search(_LEVEL_NAME, text) and TF.floor_reason(text)))
+
+
+def _only_a_level(text: str) -> bool:
+    """"2ND FLOOR", "CELLAR": a floor and nothing else."""
+    return bool(re.fullmatch(r"\W*(?:PROPOSED\s+|NEW\s+)?(?:(?:\d{1,2}(?:ST|ND|RD|TH)|[A-Z]+)\s+FL(?:OO)?R?\.?|CELLAR|BASEMENT|ROOF|MEZZANINE)\W*", text)
+                and _levels([text]))
 
 
 def _shares_a_floor_plan(up: str) -> Optional[str]:
@@ -79,7 +108,11 @@ def _shares_a_floor_plan(up: str) -> Optional[str]:
     for x in parts:
         if any(re.search(rx, x) for rx in other):
             continue
-        if re.search(_FLOOR_PLAN, x) or (site and re.search(_LEVEL_NAME, x)):
+        rest = [y for y in parts if y is not x]
+        if (re.search(_FLOOR_PLAN, x) or (site and re.search(_LEVEL_NAME, x) and _a_level(x))
+                # the plan and its elevations; a floor, and beside it another plan that names no floor of its own
+                or (rest and re.search(_BARE_PLAN, x) and all(any(re.search(rx, y) for rx, _s in _DOCUMENT) for y in rest))
+                or (len(parts) == 2 and _only_a_level(x) and any(re.search(r"\bPLANS?\b", y) and not _a_level(y) for y in rest))):
             return ("a floor's plan and another drawing on one sheet: no step reads it" if len(parts) > 1
                     else "it is a floor's plan that points to another sheet: no step reads it")
     return None
@@ -149,11 +182,33 @@ def can_hold_a_floor(p: dict) -> bool:
 
 
 def shows_bulkhead(p: dict) -> bool:
-    """Whether the sheet itself shows a bulkhead: in its title, a drawing's caption, its own text or a room's label. The
-    page reader's summary of the sheet is not the sheet."""
-    said = _candidates(p) + [str(p.get("raw_text") or ""), str(p.get("spaces") or "")]
-    text = "\n".join(said).upper().replace("\\N", "\n")
-    return bool(re.search(_BULKHEAD, re.sub(_SEE_ELSEWHERE, " ", text)))
+    """Whether the sheet itself shows a bulkhead: in its title, a drawing's caption, a room's label, or a stair that comes up
+    onto the roof. The page reader's summary of the sheet is not the sheet."""
+    for name in _candidates(p) + [str(p.get("spaces") or "")]:
+        if re.search(f"{_BULKHEAD_NAME}|{_IN_A_BULKHEAD}", re.sub(_SEE_ELSEWHERE, " ", name.upper())):
+            return True
+    lines = [re.sub(r"[ \t]+", " ", x).strip() for x in str(p.get("raw_text") or "").upper().replace("\\N", "\n").split("\n")]
+    a_stair = any(re.search(r"\bSTAIRS?\b", x) and not re.search(f"{_POINTS}|{_NO_STAIR}|{_WATER}", x) for x in lines)
+    for i, line in enumerate(lines):        # an empty line parts two notes
+        before, after = lines[i - 1] if i else "", lines[i + 1] if i + 1 < len(lines) else ""
+        points = re.search(_POINTS, line) or re.search(_POINTS + r"[^.]*$|\b(FOR|OF|TO|AT|ABOVE|BELOW)$", before)
+        if re.search(_IN_A_BULKHEAD, line) and not points:
+            return True
+        if re.search(_BULKHEAD_NAME, line) and not points \
+                and (set(re.findall(r"[A-Z]{2,}", line)) <= _LABEL_WORDS or re.fullmatch(r"(?:\d+\s+)?(?:[A-Z&]+\s+){0,5}PLANS?", line)) \
+                and not re.match(r"(DOORS?|FLASHING|DETAILS?)\b", after):
+            return True
+        near = "\n".join((before, line, after))
+        if re.search(_NO_STAIR, near) or re.search(_WATER, line):
+            continue                        # a ladder, a hatch, a leader or a slope, on this line or one it runs on from
+        counted = re.search(_RISERS_DOWN, line) or next((m for m in re.finditer(_STAIR_DOWN, line) if m.group(1) and m.group(2)), None)
+        if counted:
+            return True
+        if re.search(_STAIR_DOWN, line) and (re.search(r"\bSTAIRS?\b", line) or (re.search(r"\bSTAIRS?\b", near) and not re.search(_WATER, near))):
+            return True
+        if a_stair and re.fullmatch(r"DN\.? ?([6-9]|[12]\d)", line) and not re.search(_WATER, near):
+            return True                     # a flight's own mark, on a sheet that speaks of its stairs
+    return False
 
 
 def _used_by_pairing(groups: Sequence[Tuple[str, List[dict]]]) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, set]]:
@@ -246,12 +301,51 @@ def _span(nums: Sequence[str]) -> str:
     return got[0] if len(got) == 1 else f"{got[0]} to {got[-1]}"
 
 
+#: names of a floor that mean the same place as one another when a building is told by both
+_SAME_PLACE = {"ground floor": "1", "lobby floor": "1", "street floor": "1", "main floor": "1", "lower level": "cellar"}
+
+
+def _named_floors(title: Any, top: int = 0) -> List[str]:
+    """The floors a title gives a name but no number for, one by one: "low roof", "level 5" ("LEVELS 2-5" is four). `top` is
+    the highest floor any sheet names: a "5TH FLOOR ROOF" over it is the building's roof, any other may be a setback's."""
+    from lib import plan_title_floors as TF
+    out = []
+    for n in TF.unnumbered_floors(title):
+        over = re.match(r"(\d+)[a-z]{2} floor roof$", n)
+        if over and top and int(over.group(1)) > top:
+            out.append("roof")
+            continue
+        m = re.match(r"level (\d+)-(\d+)$", n)
+        out += [f"level {k}" for k in range(int(m.group(1)), int(m.group(2)) + 1)] if m and int(m.group(2)) - int(m.group(1)) < 60 else [n]
+    return out
+
+
+def _has(have: Iterable[str], floor: str) -> bool:
+    """Whether a trade's floors hold this one, under this name or another of the same place."""
+    have = set(have)
+    if floor in have or _SAME_PLACE.get(floor) in have or any(_SAME_PLACE.get(h) == floor for h in have):
+        return True
+    m = re.match(r"level (\d+)$", floor)
+    if m or floor.isdigit():
+        return bool({m.group(1) if m else floor, f"level {m.group(1) if m else floor}"} & have)
+    return floor == "upper level" and any(h.isdigit() and int(h) > 1 for h in have)
+
+
+def _missing(cov: Dict[str, Any], t: str) -> List[str]:
+    """The floors the building has that trade `t` has no used plan for."""
+    have = cov["covers"][t]
+    return sorted((f for f in cov["known"] if not _has(have, f)), key=_floor_order)
+
+
 def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[str]) -> Dict[str, Any]:
     """What ONE drawing set's used plans cover: {"covers": {trade: floors}, "known": the floors the building has, by this
-    set's plans and the section, "floorless": trades with a used plan that names no floor}."""
+    set's plans and the section, "floorless": trades with a used plan that names no floor, "told": {trade: floors known
+    only from a sheet of that trade that is itself named as not used}}."""
     from lib import plan_sheet_roles as R
+    from lib import plan_title_floors as TF
     covers: Dict[str, set] = {t: set() for t in _QUANTITY_TRADES}
     floorless, foundation = set(), set()
+    top = max([int(f) for e in entries for f in e["floors"] if f.isdigit()] or [0])
     for e in entries:
         if e["group"] != USED or not e["own"]:
             continue
@@ -259,6 +353,8 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
         got = set(_levels([title]))
         below = e["what"] == "the below-slab plumbing plan"
         pipe_only = not got and (below or bool(R.title_levels(title)))       # an underground plan
+        if not pipe_only:
+            got |= set(_named_floors(title, top))
         if not got and not pipe_only:
             got = set(partner.get(e["key"], set()))       # a plan that names no floor covers its partner's
         if "roof" in got and shows_bulkhead(e["page"]):
@@ -280,25 +376,51 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
     for t in foundation:       # a foundation plan is the lowest level's
         covers[t].add(lowest)
         known.add(lowest)
-    return {"covers": covers, "known": known, "floorless": floorless}
+    # A FLOOR ONE TRADE ALONE DRAWS IS A FLOOR OF THE BUILDING, whether or not that trade's plan is used: a plan named as not
+    # used, or a fire alarm or a sprinkler plan, proves it for the others
+    told: Dict[str, set] = {t: set() for t in _QUANTITY_TRADES}
+    more: set = set()
+    for e in entries:
+        title = TF.readable(e["page"].get("sheet_title"))
+        up = title.upper()
+        if e["group"] == USED or e["step"] not in (None, "unused") or not known or (e["group"] == ASIDE and e["own"] != frozenset()) \
+                or not re.search(r"\bPLANS?\b", up) or re.search(_PART_PLAN, up) or re.search(_GROUND_WORK, up) \
+                or any(re.search(rx, up) for rx, _s in _PURPOSE + _DOCUMENT) or TF.purpose(title) == "secondary":
+            continue
+        by_name = set(_named_floors(title, top))
+        for f in set(_levels([title])) | by_name:
+            if f in by_name or not _has(known, f):
+                for t in _QUANTITY_TRADES if e["own"] is None else e["own"]:
+                    told[t].add(f)
+            if not _has(known, f):
+                more.add(f)
+    known |= more
+    # one place, one name: a number before a name for it
+    known = {f for f in known if f.isdigit() or not any(k != f and k.isdigit() and _has({k}, f) for k in known)}
+    return {"covers": covers, "known": known, "floorless": floorless, "told": told}
 
 
 def _short(e: dict, cov: Dict[str, Any]) -> List[str]:
     """The trades whose totals a named sheet may leave short in one drawing set."""
+    from lib import plan_title_floors as TF
     if e["step"] == "caption":
         return sorted(_QUANTITY_TRADES if e["own"] is None else e["own"])
     if e["step"] in (None, "paper") or not (e["floor_plan"] or can_hold_a_floor(e["page"])):
         return []
-    a_floor = _says_it_is_a_floor(_candidates(e["page"]))
+    names = _candidates(e["page"])
+    a_floor = _says_it_is_a_floor(names)
+    # "FLOOR PLANS" names none: over a trade whose used plans show every floor from the first to the roof, it holds nothing more
+    no_name = a_floor and not e["floors"] and not any(TF.unnumbered_floor(n) or TF.numbered_floors(n) is None for n in names)
     out = []
     for t in sorted(_QUANTITY_TRADES if e["own"] is None else e["own"]):
         have = cov["covers"][t]
-        if a_floor:
+        whole = bool("roof" in have and _has(have, "1") and t not in cov["floorless"] and not _missing(cov, t))
+        if a_floor and not (no_name and whole):
             short = True               # no plan is used under that name
         elif e["floors"]:
-            short = bool(set(e["floors"]) - have)
+            short = any(not _has(have, f) for f in e["floors"])
         else:
-            short = bool(not cov["known"] or t in cov["floorless"] or not have or cov["known"] - have)
+            short = bool(not cov["known"] or t in cov["floorless"] or not have or _missing(cov, t))
         if short:
             out.append(t)
     return out
@@ -375,7 +497,7 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         floors = info["levels"] or list(K.floors_of(title))
         is_plan = bool(info["plan"] or TF.sheet_role(title) == "plan")
         floor_plan = is_plan and bool(floors)
-        up = title.upper()
+        up = TF.without_pointer(title).upper()
         purpose = next((said for rx, said in _PURPOSE if re.search(rx, up)), None)
         if "S" in own and re.search(r"\bFOUNDATION\b", up) and re.search(r"\bPLANS?\b", up) and not purpose \
                 and not re.search(r"\b(DETAILS?|SECTIONS?|SCHEDULES?|NOTES?)\b", up):
@@ -392,15 +514,21 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
             continue
         document = next((said for rx, said in _DOCUMENT if re.search(rx, up)), None)
         shared = _shares_a_floor_plan(up) if purpose or document else None
+        if re.search(_PART_PLAN, up) and not floors:
+            put(p, ASIDE, "the plan of one room or one part of the building")
+            continue
         if purpose and not shared:
             put(p, ASIDE, f"{purpose}: not a floor's plan")
             continue
-        if document and not shared and not (floors and re.search(r"\bPLANS?\b", up)):
+        # a title that says PLAN (or LAYOUT) and a floor is named, whether or not its floor could be read
+        if document and not shared and not (re.search(r"\b(PLANS?|LAYOUTS?)\b", up) and (floors or _a_level(up))):
             put(p, ASIDE, document)
             continue
-        if discs == {"G"} and is_plan and (floors or TF.unnumbered_floor(title)) and not sheet_trades(p) and not purpose \
-                and not any(rx.search(title) for rx, _d in R._TITLE_DISC) and TF.purpose(title) != "secondary":
-            later.append(put(p, NAMED, f"titled {p.get('sheet_title')!r} under a general sheet's number: no step reads it",
+        if discs and discs <= {"G", "L", "C"} and is_plan and (floors or _says_it_is_a_floor([title])) and not sheet_trades(p) and not purpose \
+                and not any(rx.search(title) for rx, _d in R._TITLE_DISC) and TF.purpose(title) != "secondary" \
+                and (discs == {"G"} or not re.search(_GROUND_WORK, up)):
+            word = _TRADE[sorted(discs)[0]]
+            later.append(put(p, NAMED, f"titled {p.get('sheet_title')!r} under a {word} sheet's number: no step reads it",
                              "unused", own=frozenset("A")))
             continue
         if discs and not discs & _QUANTITY_TRADES:
@@ -413,15 +541,21 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
             later.append(put(p, NAMED, "it is a plan made for another purpose, and no floor plan of its floor is used",
                              "unused"))
             continue
-        put(p, NAMED, _say_why(refused.get(k)) or f"titled {p.get('sheet_title')!r}: no step reads it", "unused")
+        why = TF.floor_reason(title) if not info["levels"] else None
+        if floor_plan and K.coverage_of(title) == "partial":
+            why = "it shows only part of its floor"
+        elif not floors and not why and re.search(r"names no (?:level|floor)", refused.get(k) or ""):
+            why = "its title names no floor"
+        put(p, NAMED, (None if why else _say_why(refused.get(k))) or f"titled {p.get('sheet_title')!r}: {why or 'no step reads it'}", "unused")
 
     # ── what each trade has a used plan for, one drawing set at a time ─────
     cov = {tk: _covered([e for e in out if tk in sets_of.get(e["key"], ())], partner, levels) for tk, _ps in tracks}
     gaps: List[Dict[str, Any]] = []
     for tk, c in cov.items():
         for t, have in sorted(c["covers"].items()):
-            if have and t not in c["floorless"] and c["known"] - have:
-                gaps.append({"track": tk, "trade": t, "floors": sorted(c["known"] - have, key=_floor_order), "roof": "roof" in have})
+            short = [f for f in _missing(c, t) if f not in c["told"][t]]       # a sheet of its own that says so is named already
+            if have and t not in c["floorless"] and short:
+                gaps.append({"track": tk, "trade": t, "floors": short, "roof": "roof" in have})
 
     for e in later:
         if e["floors"] and e["own"] and not _says_it_is_a_floor(_candidates(e["page"])) and all(

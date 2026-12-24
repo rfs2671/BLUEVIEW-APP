@@ -1792,6 +1792,13 @@ def typical_floors_of(title: Optional[str]) -> Optional[List[str]]:
     return [l[6:] for l in lv] if st == "named" and len(lv) >= 2 and all(l.startswith("FLOOR_") for l in lv) else None
 
 
+def named_levels_of(title: Optional[str]) -> Tuple[str, ...]:
+    """The levels of a title that names the roof and the bulkhead together, else ()."""
+    from lib import plan_sheet_kind as K
+    st, lv, _why = K.floors_status(title)
+    return tuple(lv) if st == "named" and len(lv) > 1 and "ROOF" in lv and all("BULKHEAD" in x for x in lv if x != "ROOF") else ()
+
+
 def _series(num: str) -> Optional[Tuple[str, str, int]]:
     """(letters, series digit, sequence) of a plan sheet number, read by lib.plan_sheet_kind.plan_number for every discipline."""
     from lib import plan_sheet_kind as K
@@ -1847,6 +1854,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     arch_excluded: List[str] = []
     #: a plan titled for SEVERAL numbered floors ("5TH, 6TH, 7TH FLOOR PLAN"), by those floors
     arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
+    both: List[Tuple[str, dict]] = []
     for a in arch:
         s = _series(a.get("sheet_number"))
         if not s or not _K_is_arch(a) or not is_plan(a):
@@ -1860,6 +1868,17 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             arch_by_level[lvl].append(a)
         elif typical_floors_of(a.get("sheet_title")):
             arch_typical[tuple(typical_floors_of(a.get("sheet_title")))].append(a)
+        else:
+            both += [(lv, a) for lv in named_levels_of(a.get("sheet_title"))]
+    # "ROOF AND BULKHEAD PLAN" is the roof's plan when no other plan is titled for the roof alone. Its bulkhead is a second
+    # drawing at another place on the sheet, and risers are placed by one shift of the whole sheet: not from it
+    if "ROOF" not in arch_by_level and both:
+        arch_by_level["ROOF"] = [a for lv, a in both if lv == "ROOF"]
+    for lv, plans in arch_by_level.items():
+        if len(plans) > 1:                  # the floor's own plan before one titled with another subject's word
+            from lib import plan_sheet_kind as K
+            own = [a for a in plans if not K.not_the_floor_plan_why(a.get("sheet_number"), a.get("sheet_title"))]
+            arch_by_level[lv] = own if len(own) == 1 else plans
     typical: List[Tuple[dict, dict, List[str]]] = []
     refused: List[Tuple[dict, str]] = []
     below: List[Tuple[dict, dict]] = []

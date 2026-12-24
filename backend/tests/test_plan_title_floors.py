@@ -1168,20 +1168,22 @@ class Coverage(unittest.TestCase):
 
     def test_partial_forms(self):
         for t in ("PARTIAL SECOND FLOOR PLAN", "2ND FLOOR PLAN (PARTIAL)", "SECOND FLOOR PLAN (1 OF 2)", "ENLARGED 2ND FLOOR PLAN", "2ND FLOOR PLAN - PART 1 OF 2",
-                  "2ND FLOOR PLAN - EAST", "1ST FLOOR PLAN - NORTHWEST", "2ND FLOOR PLAN 1 OF 2", "ENLARGED PARTIAL 3RD FLOOR PLAN"):
+                  "2ND FLOOR PLAN - EAST", "1ST FLOOR PLAN - NORTHWEST", "2ND FLOOR PLAN PART A", "2ND FLOOR PLAN 1 OF 2", "ENLARGED PARTIAL 3RD FLOOR PLAN"):
             v, why = P.coverage(t)
             self.assertEqual(v, "partial", (t, v, why))
             self.assertTrue(why)
 
     def test_unknown_forms(self):
-        for t in ("SECOND FLOOR PLAN 1/2", "2ND FLOOR PLAN PART A", "2ND FLOOR PLAN (TYP.)", "FOUNDATION PLAN", "TYPICAL FLOOR PLAN",
-                  "2ND FLOOR FRAMING PLAN SEE SHEET S-2", "REFLECTED CEILING PLAN"):
+        for t in ("SECOND FLOOR PLAN 1/2", "2ND FLOOR PLAN PART", "FOUNDATION PLAN", "TYPICAL FLOOR PLAN", "2ND FLOOR KITCHEN PLAN",
+                  "REFLECTED CEILING PLAN"):
             v, why = P.coverage(t)
             self.assertEqual(v, "unknown", (t, v, why))
             self.assertTrue(why)
 
     def test_whole_forms(self):
-        for t in ("2ND FLOOR FRAMING PLAN", "SECOND FLOOR PLAN", "3RD-5TH FLOOR PLAN", "ROOF FRAMING PLAN", "1ST FLOOR - FIRE ALARM PLAN"):
+        # the last three hold words the closed parser has no meaning for: they hide no clean floor (one grammar, ruling 1c)
+        for t in ("2ND FLOOR FRAMING PLAN", "SECOND FLOOR PLAN", "3RD-5TH FLOOR PLAN", "ROOF FRAMING PLAN", "1ST FLOOR - FIRE ALARM PLAN",
+                  "2ND FLOOR PLAN (TYP.)", "2ND FLOOR FRAMING PLAN SEE SHEET S-2", "2ND FLOOR STEEL FRAMING PLAN"):
             self.assertEqual(P.coverage(t), ("whole", "names its floors and nothing that limits them"), t)
 
     def test_a_trailing_n_over_m_is_never_a_list_of_floors(self):
@@ -1189,15 +1191,14 @@ class Coverage(unittest.TestCase):
             self.assertEqual(P.parse(t)["status"], "unparsed", t)
             self.assertEqual(P.coverage(t)[0], "unknown", t)
 
-    def test_a_title_the_parser_refuses_is_unknown_never_whole(self):
+    def test_a_whole_floor_holds_no_word_of_a_part(self):
         rng = random.Random(7)
         words = ["2ND", "FLOOR", "PLAN", "PARTIAL", "EAST", "(1 OF 2)", "ENLARGED", "-", "&", "3RD", "ROOF", "TYP.", "SIM.", "1/2", "PART", "A"]
         for _ in range(20_000):
             t = " ".join(rng.choice(words) for _ in range(rng.randint(1, 7)))
             v, _why = P.coverage(t)
             if v == "whole":
-                p = P.parse(t)
-                self.assertEqual(p["status"], "named", t)
+                self.assertTrue(P.parse(t)["status"] == "named" or P.levels_said(t), t)
                 for w in ("PARTIAL", "ENLARGED", "OF", "EAST", "PART", "1/2"):
                     self.assertNotIn(w, t.replace("(", " ").replace(")", " ").split(), t)
 

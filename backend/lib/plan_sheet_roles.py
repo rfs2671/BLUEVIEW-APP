@@ -80,6 +80,7 @@ _NAMED = (("roof", re.compile(r"\bROOF\b", re.I)),
           ("bulkhead", re.compile(r"\bBULKHEAD\b", re.I)))
 _TYPICAL = re.compile(r"\b(TYP\.?|TYPICAL)\b", re.I)
 _UNDERGROUND = re.compile(r"\bUNDERGROUND\b", re.I)
+_LISTED_UNDERGROUND = re.compile(r"(?:&|\bAND\b|[,/+])\s*UNDERGROUND\b|\bUNDERGROUND\s*(?:&|\bAND\b|[,/+])\s*\d", re.I)
 #: the level below the cellar: a level of its own
 _SUBCELLAR = re.compile(r"\bSUB[- ]?(CELLAR|BASEMENT)\b|\b(CELLAR|BASEMENT)\s+LEVEL\s+[2-9]\b"
                         r"|\b[2-9]\s?(ND|RD|TH)\s+(CELLAR|BASEMENT)\b", re.I)
@@ -89,19 +90,18 @@ def title_levels(title: Optional[str]) -> List[str]:
     """The levels a sheet title names, as sorted strings ("1", "2", ..,
     "subcellar", "cellar", "mezzanine", "penthouse", "roof", "bulkhead"); []
     when it names none, or when which floors it means cannot be told
-    (plan_title_floors.numbered_floors, the ONE reader of the numbers).
+    (plan_title_floors.floors_read, the ONE reader of the numbers).
     "CELLAR & 1ST FLOOR" is two levels; "FIRST UNDERGROUND FLOOR" is the
     cellar, not floor 1. A low roof or a roof terrace is not the roof."""
-    from lib.plan_title_floors import OTHER_ROOF, TITLE_CUT, floor_unknown, numbered_floors, readable
-    if TITLE_CUT in str(title or "") or floor_unknown(title):
+    from lib.plan_floor_phrase import spelled
+    from lib.plan_title_floors import OTHER_ROOF, floors_read, readable
+    said = floors_read(title)
+    if said.numbers is None:
         return []
-    t = readable(title, digits=True)
-    got = set()
-    if not _UNDERGROUND.search(t):
-        numbers = numbered_floors(title)
-        if numbers is None:
-            return []
-        got = {str(n) for n in numbers}
+    t = spelled(readable(title, digits=True))
+    # pipe under the slab is under a floor, not on it, unless the title lists the floor beside it
+    under = _UNDERGROUND.search(t) and not _LISTED_UNDERGROUND.search(t)
+    got = set() if under else {str(n) for n in said.numbers}
     if _SUBCELLAR.search(t):
         t = _SUBCELLAR.sub(" ", t)
         got.add("subcellar")
@@ -116,7 +116,7 @@ def title_levels(title: Optional[str]) -> List[str]:
         t = TOP_OF_BULKHEAD.sub(" ", t)
         got.add("bulkhead_top")
     for key, rx in _NAMED:
-        if rx.search(t):
+        if key not in said.drop and rx.search(t):
             got.add(key)
     nums = sorted((k for k in got if k.isdigit()), key=int)
     return nums + sorted(k for k in got if not k.isdigit())
@@ -139,7 +139,7 @@ def classify_sheet(page: Dict[str, Any]) -> Dict[str, Any]:
     """{"discipline": "A"|"M"|.. or None, "plan": bool, "levels": [...],
     "typical": bool, "why": str}. `why` names each reading's source, and is
     stored on the row the pass writes for the sheet."""
-    from lib.plan_title_floors import readable
+    from lib.plan_title_floors import readable, without_pointer
     num = str(page.get("sheet_number") or "").strip()
     title = readable(page.get("sheet_title"))
     why: List[str] = []
@@ -169,11 +169,12 @@ def classify_sheet(page: Dict[str, Any]) -> Dict[str, Any]:
                                             title, re.I)
     from lib.plan_title_floors import TITLE_CUT
     cut = TITLE_CUT in title
-    is_plan = bool(title) and not cut and not _NOT_A_PLAN.search(title) and bool(word or bare_level)
+    other = _NOT_A_PLAN.search(without_pointer(title))
+    is_plan = bool(title) and not cut and not other and bool(word or bare_level)
     if cut:
         why.append("part of the title is not read: it is not taken as a plan of any floor")
-    elif _NOT_A_PLAN.search(title):
-        why.append(f"not a plan of a level: title word {_NOT_A_PLAN.search(title).group(0).upper()!r}")
+    elif other:
+        why.append(f"not a plan of a level: title word {other.group(0).upper()!r}")
     elif is_plan:
         why.append("plan: title says PLAN" if word else "plan: bare level title")
     else:
@@ -202,20 +203,33 @@ def _with(p: Dict[str, Any], label: str, info: Dict[str, Any], level: Optional[s
     q["printed_sheet_number"] = p.get("sheet_number")
     q["sheet_number"] = label
     q["sheet_reading"] = {"discipline": info["discipline"], "levels": info["levels"],
-                          "level": level, "typical": info["typical"], "why": info["why"]}
+                          "level": level, "typical": info["typical"], "why": info["why"],
+                          **({"serves": list(info["serves"])} if info.get("serves") else {})}
     if bbox is not None:
         q["viewport_bbox"] = [float(v) for v in bbox]
     return q
 
 
+#: the levels one roof sheet may draw together
+_ROOFTOP = frozenset({"roof", "bulkhead", "elevator_bulkhead", "stair_bulkhead"})
+
+
+def roof_and_bulkhead(levels: Sequence[str]) -> bool:
+    """"ROOF AND BULKHEAD PLAN": the roof and what stands on it."""
+    return len(levels) > 1 and "roof" in levels and set(levels) <= _ROOFTOP
+
+
 def floor_claims(arch: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], taken: Dict[str, int]) -> Dict[int, str]:
     """ONE FLOOR, ONE PLAN, for every pairing path: {index in `arch`: why that sheet is not read as its floor's plan}. `arch`:
     (page, classify_sheet reading) of the architectural plans. A sheet that is not the floor's own plan claims nothing; two own
-    plans that name one level are both refused, each naming the other: none is picked, a person says which."""
+    plans that name one level are both refused, each naming the other: none is picked, a person says which.
+    "ROOF AND BULKHEAD PLAN" stands for each level it names that no other plan is titled for alone; what is left of it is
+    set in its reading as "serves"."""
     from lib import plan_sheet_kind as K
     why: Dict[int, str] = {}
     claim: Dict[str, List[int]] = {}
     variants: List[Tuple[int, str]] = []
+    both: List[int] = []
     for k, (p, i) in enumerate(arch):
         other = K.not_the_floor_plan_why(plan_label(p, taken), p.get("sheet_title"))
         if other:
@@ -224,7 +238,23 @@ def floor_claims(arch: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], taken: D
             else:
                 variants.append((k, other))
             continue
+        if roof_and_bulkhead(i["levels"]):
+            both.append(k)
+            continue
         for lv in i["levels"]:
+            claim.setdefault(lv, []).append(k)
+    alone = {lv: list(ks) for lv, ks in claim.items()}
+    for k in both:
+        i = arch[k][1]
+        left = [lv for lv in i["levels"] if lv not in alone]
+        if not left:
+            own = sorted({f"{arch[j][0].get('sheet_number') or 'unnumbered'} p{arch[j][0].get('page_number')}"
+                          for lv in i["levels"] for j in alone[lv]})
+            why[k] = f"{plan_label(arch[k][0], taken)}: the roof and the bulkhead each have a plan of their own ({', '.join(own)})"
+            continue
+        if len(left) < len(i["levels"]):
+            i["serves"] = left
+        for lv in left:
             claim.setdefault(lv, []).append(k)
     # A SHEET WORDED ANOTHER WAY claims a floor only when no plainly titled plan does; two of them claim it against
     # each other below, and neither is chosen
@@ -242,7 +272,7 @@ def floor_claims(arch: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], taken: D
     for k, (p, i) in enumerate(arch):
         if k in why:
             continue
-        clash = sorted({lv for lv in i["levels"] if len(claim[lv]) > 1})
+        clash = sorted({lv for lv in i.get("serves") or i["levels"] if len(claim[lv]) > 1})
         if clash:
             others = sorted({said(j) for lv in clash for j in claim[lv] if j != k})
             why[k] = (f"{plan_label(p, taken)}: level {', '.join(clash)} is claimed by more than one architectural plan "
@@ -269,6 +299,7 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
     `multi_level` are architectural plans naming more than one level: the
     pass reads their viewports (separate_viewports) and refuses the sheet by
     name when they cannot be told apart."""
+    from lib.plan_title_floors import floor_reason
     pages = list(pages)
     infos = [(p, classify_sheet(p)) for p in pages]
     arch = [(p, i) for p, i in infos if i["plan"] and i["discipline"] == "A"]
@@ -287,9 +318,11 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
     for k, (p, i) in enumerate(arch):
         label = plan_label(p, taken)
         if not i["levels"]:
+            why = floor_reason(p.get("sheet_title"))
             refused.append((_with(p, label, i),
-                            f"{label} ({p.get('sheet_title')}) is an architectural plan whose title "
-                            f"names no level: it cannot be told from another floor [{i['why']}]",
+                            (f"{label} ({p.get('sheet_title')}): {why}" if why else
+                             f"{label} ({p.get('sheet_title')}) is an architectural plan whose title "
+                             "names no level: it cannot be told from another floor") + f" [{i['why']}]",
                             role_a))
             continue
         if k in claimed:
@@ -303,9 +336,11 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
         if not i["levels"]:
             # No floor named: nothing says which floor its symbols are on, or
             # that they are on one - refused by name, as before.
-            refused.append((p, f"{label} ({p.get('sheet_title') or 'untitled'}) looks like a mechanical plan "
-                               "but its title names no floor: it cannot be told from another floor "
-                               f"[{i['why']}]", role_m))
+            why = floor_reason(p.get("sheet_title"))
+            refused.append((p, (f"{label} ({p.get('sheet_title')}): {why} " if why else
+                                f"{label} ({p.get('sheet_title') or 'untitled'}) looks like a mechanical plan "
+                                "but its title names no floor: it cannot be told from another floor ")
+                            + f"[{i['why']}]", role_m))
             continue
         # A MECHANICAL PLAN OF A SET NUMBERED ANOTHER WAY IS PAIRED BY ITS
         # PRINTED FLOOR TITLE (Baily M-300.00 .. M-305.00, "MECHANICAL 1ST
@@ -358,6 +393,7 @@ def separate_viewports(info: Dict[str, Any], sheet_viewports: Sequence[Any],
     overlap. A TYPICAL sheet (one drawing standing for several floors) is
     never separated: its figures are per typical floor, not per floor."""
     levels = info["levels"]
+    rooftop = roof_and_bulkhead(levels)
     if info.get("typical"):
         return None, ("one drawing stands for several floors (TYP.): a count read from it is "
                       "per typical floor, and nothing proves the floors are alike")
@@ -373,7 +409,9 @@ def separate_viewports(info: Dict[str, Any], sheet_viewports: Sequence[Any],
         if lv[0] in got:
             return None, f"two drawings are titled for level {lv[0]}"
         got[lv[0]] = v
-    if sorted(got) != sorted(levels):
+    # a stair's or an elevator's bulkhead is the bulkhead a roof sheet's title speaks of
+    named = {"bulkhead" if rooftop and "bulkhead" in lv else lv for lv in got}
+    if named != {"bulkhead" if rooftop and "bulkhead" in lv else lv for lv in levels}:
         return None, (f"the drawings are titled for levels {sorted(got)}, the sheet's title names "
                       f"{sorted(levels)}")
     boxes = [tuple(v.drawing_bbox) for v in got.values()]
@@ -386,6 +424,25 @@ def separate_viewports(info: Dict[str, Any], sheet_viewports: Sequence[Any],
                 return None, "two drawings overlap: the floors cannot be told apart"
     return ([{"level": lv, "bbox": tuple(v.drawing_bbox), "title": v.title}
              for lv, v in sorted(got.items(), key=lambda kv: (not kv[0].isdigit(), kv[0]))], "")
+
+
+def one_roof_drawing(info: Dict[str, Any], sheet_viewports: Sequence[Any]) -> Tuple[Optional[str], str]:
+    """("roof", "") when a sheet titled for the roof and the bulkhead has ONE plan drawing: it is read once, on the roof, and
+    serves both. (None, why not) otherwise: two drawings go by their captions (separate_viewports), a sheet whose drawings
+    have none is refused, and so is one whose roof has a plan of its own (its roof would be counted twice)."""
+    if not roof_and_bulkhead(info.get("levels") or []):
+        return None, "the sheet's title does not name the roof and the bulkhead"
+    if info.get("serves"):
+        return None, (f"the {' and the '.join(lv.replace('_', ' ') for lv in info['levels'] if lv not in info['serves'])} has a plan of its own, "
+                      "and no captions on this sheet tell its drawings apart")
+    plans = [v for v in sheet_viewports if getattr(v, "note", None) is not None and not _NOT_A_PLAN.search(getattr(v, "title", "") or "")]
+    if len(plans) != 1:
+        return None, ("no drawing on it has a caption, so which one is the roof and which the bulkhead is not known" if not plans else
+                      f"it has {len(plans)} plan drawings, and their captions do not say which is the roof and which the bulkhead")
+    said = title_levels(plans[0].title)
+    if not set(said) <= _ROOFTOP:
+        return None, f"its one drawing is titled {plans[0].title!r}"
+    return "roof", ""
 
 
 def typical_label(levels: Sequence[str]) -> str:

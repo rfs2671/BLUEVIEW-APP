@@ -204,10 +204,12 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     alone: List[dict] = []
     several: List[dict] = []
     from lib import plan_sheet_roles as _sr
+    from lib.plan_title_floors import floor_reason
     # THE SAME CLAIM CHECK AS A SET NUMBERED ANOTHER WAY: a second sheet of a floor is never read beside the floor's plan
     a_plans = [(p, i) for (disc, _seq), pp in sorted(by_key.items()) if disc == "A" for p in pp
                for i in [_sr.classify_sheet(p)] if i["levels"]]
     claimed = _sr.floor_claims(a_plans, {})
+    reading = {id(p): i for p, i in a_plans}
     not_read = {id(p): claimed[k] for k, (p, _i) in enumerate(a_plans) if k in claimed}
     for seq in sorted({k[1] for k in by_key}):
         a, m = by_key.get(("A", seq), []), by_key.get(("M", seq), [])
@@ -221,16 +223,26 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
         if a and id(a[0]) in not_read:
             refused.append((a[0], not_read[id(a[0])], ROLE_ARCHITECTURAL))
             a = []
-        if a and m:
+        # a roof and bulkhead sheet whose roof has a plan of its own stands only for what its captions tell apart, and a
+        # sheet of several floors that names none ("FLOOR PLANS & ELEVATIONS") is not the one floor its number would say
+        info = (reading.get(id(a[0])) or _sr.classify_sheet(a[0])) if a else {}
+        several_floors = bool(a) and not info["levels"] and re.search(r"\bFLOOR\s+PLANS\b", _readable(a[0].get("sheet_title")), re.I)
+        if a and m and not info.get("serves") and not several_floors:
             pairs.append((a[0], m[0]))
         elif a:
+            unpaired_mech += m
             # A PARTNER ONLY PLACES MECHANICAL SYMBOLS. A floor plan without
             # one is still read for its walls, doors, windows and areas.
-            info = _sr.classify_sheet(a[0])
+            why = floor_reason(a[0].get("sheet_title"))
             if info["plan"] and len(info["levels"]) == 1:
                 alone.append(_sr._with(a[0], a[0]["sheet_number"], info, level=info["levels"][0]))
             elif info["plan"] and info["levels"]:          # several floors: its drawings are told apart
                 several.append(_sr._with(a[0], a[0]["sheet_number"], info))
+            elif several_floors:
+                refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}) draws several floors on one sheet and its "
+                                      "title does not say which", ROLE_ARCHITECTURAL))
+            elif why:
+                refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}): {why}", ROLE_ARCHITECTURAL))
             else:
                 refused.append((a[0], f"{a[0]['sheet_number']} has no mechanical "
                                       f"partner M-{seq}", ROLE_ARCHITECTURAL))
@@ -473,16 +485,7 @@ def multi_level_units(directed_words: Iterable[Tuple[str, float, float, str]],
 # stair labels is not seeded; whatever it continues to stays unplaced, and
 # its whole-apartment count keeps refusing.
 
-_TITLE_ORDINALS = {
-    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
-    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
-    "eleventh": 11, "twelfth": 12,
-}
-_TITLE_ORDINAL_WORD = re.compile(
-    r"\b(" + "|".join(_TITLE_ORDINALS) + r"|\d{1,2}(?:st|nd|rd|th))\b", re.I)
-#: "FIRST UNDERGROUND FLOOR" (P-200.00) is the cellar, not floor 1.
 _BELOW_GRADE = re.compile(r"\b(underground|cellar|basement|sub-?\s*cellar|below\s+grade)\b", re.I)
-_TITLE_FLOOR_WORD = re.compile(r"\b(floor|floors|fl\.?|level|levels|storey|story)\b", re.I)
 
 
 def title_ordinal(title: Optional[str]) -> Optional[int]:
@@ -490,17 +493,11 @@ def title_ordinal(title: Optional[str]) -> Optional[int]:
     "4TH FLOOR FRAMING PLAN" -> 4), or None ("MEZZANINE PLAN", "ROOF ...").
     A title naming two ordinals ("FIRST AND SECOND FLOOR PLANS") has none:
     it is not one level."""
-    from lib.plan_title_floors import floor_unknown, readable
-    if floor_unknown(title):
+    from lib.plan_title_floors import numbered_floors
+    if _BELOW_GRADE.search(str(title or "")):
         return None
-    t = readable(title, digits=True)
-    if not _TITLE_FLOOR_WORD.search(t) or _BELOW_GRADE.search(t):
-        return None
-    found = set()
-    for m in _TITLE_ORDINAL_WORD.finditer(t):
-        w = m.group(1).lower()
-        found.add(_TITLE_ORDINALS.get(w) or int(re.match(r"\d+", w).group(0)))
-    return found.pop() if len(found) == 1 else None
+    found = numbered_floors(title) or []
+    return found[0] if len(found) == 1 else None
 
 
 def unit_stairs(directed_words: Iterable[Tuple[str, float, float, str]],

@@ -131,6 +131,8 @@ def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[
     if st == "named" and r.get("other_levels"):
         return "other", (), (f"it names {', '.join(toks).lower()} together with {', '.join(r['other_levels']).lower()}, a level the title "
                              "parser does not model: not read")
+    if st == "unparsed" and TF.levels_said(title):
+        return "named", TF.levels_said(title), None         # a word the closed parser has no meaning for hides no clean floor
     if st in ("other", "unparsed"):
         why = (f"it names a level the title parser does not model ({', '.join(r.get('other_levels') or [])})" if st == "other"
                else "the words cannot be read into floors" + (f" ({r['unparsed']})" if r.get("unparsed") else ""))
@@ -170,6 +172,20 @@ def coverage_why(title: Any) -> str:
     return TF.coverage(title)[1]
 
 
+#: what may stand on a floor plan's sheet, or in its title, without making it another kind of sheet: a schedule or notes printed beside
+#: the plan, an issue, a building's label, a pointer to another sheet
+_BESIDE_A_PLAN = re.compile(
+    r"(?<=PLAN)\s*(?:AND|&|,|/|WITH|W/|\+|-)\s*(?:[A-Z]+\s+){0,2}(?:SCHEDULES?|DETAILS?|NOTES?|LEGENDS?|SECTIONS?|ELEVATIONS?)\b.*$"
+    r"|(?<=PLAN)\W+(?:SEE|REFER\s+TO|REF\.?|CONT(?:INUED|\.|D)?\s+ON)\b.*$"
+    r"|\W+(?:REV(?:ISION)?|ADDENDUM|BULLETIN|ASI|RFI|ISSUE|SUBMISSION|AMENDMENT)\b\.?\s*[-#]?\s*\d*\s*\)?"
+    r"|\b(?:BUILDING|BLDG|TOWER|PHASE|OPTION)\.?\s*[-#]?\s*(?:\d{1,2}|[A-Z])\b", re.I)
+
+
+def _of_the_plan(t: str) -> str:
+    """A floor plan's title without what is printed beside the plan; any other title as it is."""
+    return _BESIDE_A_PLAN.sub(" ", t) if re.search(r"\bFL(?:OO)?R?S?\b.*\bPLAN\b|\b(?:ROOF|CELLAR|BASEMENT)\b.*\bPLAN\b", t, re.I) else t
+
+
 def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
     """THE ONE QUESTION every pairing path asks of every sheet it would compare: is this a plan of a whole floor, made to be compared? Else the
     refusal (never None for a sheet that is: no plan of a floor (demolition, life-safety ... titles), only part of its floor, or made for
@@ -185,7 +201,7 @@ def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
         return (f"{name} ({title!r}) shows {'only ' + part if a else part}: not checked, no architect plan covers this place "
                 "(a plan of part of a floor is not compared as the whole floor)")
     from lib.plan_title_floors import readable
-    t = readable(title)
+    t = _of_the_plan(readable(title))
     if t.strip() and _NOT_A_PLAN.search(t):
         return f"{name} ({title!r}) is not a plan of a floor ({_NOT_A_PLAN.search(t).group(0).lower()}): not compared"
     return None
@@ -221,7 +237,7 @@ def not_the_floor_plan_why(sheet: Any, title: Any) -> Optional[str]:
     why = not_whole_why(sheet, title) or other_purpose_why(sheet, title)
     if why:
         return why
-    other = [w for w in re.findall(r"\d+(?:ST|ND|RD|TH)\b|[A-Z]+", t.upper()) if not w[0].isdigit() and w not in _OWN_PLAN_WORDS and w not in _judged_by_purpose()]
+    other = [w for w in re.findall(r"\d+(?:ST|ND|RD|TH)\b|[A-Z]+", _of_the_plan(t.upper())) if not w[0].isdigit() and w not in _OWN_PLAN_WORDS and w not in _judged_by_purpose()]
     if other:
         return (f"{sheet or 'a sheet'} ({title!r}) is not shown to be the floor's own plan ({' '.join(other).lower()}): "
                 "not taken as the floor plan")

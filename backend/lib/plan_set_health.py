@@ -296,8 +296,8 @@ _MIN_PAGES_FOR_WORKERS = 4
 
 
 def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any]):
-    """Per page (in order): the callout-bubble stems, UNREAD for a page no worker read (the caller reads it once more,
-    alone), None for a page that could not be opened; or None
+    """Per page (in order): the callout-bubble stems, UNREAD for a page no worker read or that could not be opened (the
+    caller reads it once more, alone, and names it when that fails too); or None
     when the pages cannot be read in worker processes at all (the caller then runs the serial loop, which
     is the code this replaces). `open_page` is still called in THIS process, once per page and in page
     order, as the serial loop did - it is what fetches a file - and only the page's path and number go
@@ -326,7 +326,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                 pg = open_page(p)
                 path, number = getattr(pg, "path", None), getattr(pg, "page_number", None)
                 cache_dir = getattr(pg, "_cache_dir", None)
-            except Exception:                   # a page that cannot be opened: text only
+            except Exception:                   # a page that cannot be opened: left to the serial loop
                 futures.append(None)
                 keys.append(None)
                 continue
@@ -345,8 +345,8 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
             keys.append(key)
             futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key), cache_dir))
         for i, (f, key) in enumerate(zip(futures, keys)):
-            if f is None:
-                out.append(None)
+            if f is None:                        # it could not be opened: the serial loop tries it once more, and names it
+                out.append(UNREAD)
                 continue
             if failed is None:
                 left = _STAGE_CEILING_S - (time.monotonic() - started)
@@ -431,6 +431,7 @@ def missing_references(pages: Sequence[dict], present: Set[str],
     (`_bubble_refs_parallel`), the same function on the same page, and the result is what the serial
     loop below gives, page for page. Anything that stops the pool leaves the serial loop to do it."""
     found: Dict[Tuple[str, str], str] = {}
+    unread: List[dict] = []                     # pages whose bubbles failed twice: said to the person, never only logged
     pages = list(pages)
     prefetched = _bubble_refs_parallel(pages, open_page) if open_page is not None else None
     for n, p in enumerate(pages, 1):
@@ -453,6 +454,9 @@ def missing_references(pages: Sequence[dict], present: Set[str],
                     refs.setdefault(s, "callout bubble")
             except Exception as e:              # a page that cannot be read: text only
                 logger.warning("set_health bubble read: %s is read by its text alone (%r)", src, e)
+                unread.append({"kind": SHEET_NOT_READ, "sheet": str(src), "subject": f"callouts {p.get('file_name')} p{p.get('page_number')}",
+                               "file": p.get("file_name"), "reason": NOTES["callouts"], "floors": [], "structural": False,
+                               "trades": [], "own": [], "can_hold": False, "detail": f"{src}: {NOTES['callouts'][0].lower()}{NOTES['callouts'][1:]}"})
             finally:
                 if pg is not None and hasattr(pg, "close"):
                     pg.close()
@@ -461,7 +465,7 @@ def missing_references(pages: Sequence[dict], present: Set[str],
                 found.setdefault((str(src), s), how)
     return [{"kind": MISSING_REFERENCED_SHEET, "sheet": src, "subject": s,
              "detail": f"{src} refers to {s} ({how}); {s} is not in the current set"}
-            for (src, s), how in sorted(found.items())]
+            for (src, s), how in sorted(found.items())] + unread
 
 
 # ── tags read on the mechanical plans ─────────────────────────────────────
@@ -587,7 +591,8 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
 NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Title could not be read",
          "conflict": "Its title is read two ways", "cut": "Part of its title could not be read",
          "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
-         "gap": "No plan is used for a floor", "paper": "Papers, not drawings"}
+         "gap": "No plan is used for a floor", "paper": "Papers, not drawings",
+         "callouts": "Its callout bubbles could not be read, so a missing sheet they point to may not be named"}
 
 #: the trades whose totals are "at least" when only the bulkhead has no plan
 _BULKHEAD_SHORT = ("A", "S")
@@ -601,7 +606,7 @@ def floors_said(floors: Sequence[str]) -> str:
     """"floors 3, 4 and the roof"."""
     nums = [f for f in floors if f.isdigit()]
     out = [("floor " if len(nums) == 1 else "floors ") + ", ".join(nums)] if nums else []
-    out += [f"the {_LEVEL_WORD.get(f, f.replace('_', ' '))}" for f in floors if not f.isdigit()]
+    out += [f if re.match(r"level \d", f) else f"the {_LEVEL_WORD.get(f, f.replace('_', ' '))}" for f in floors if not f.isdigit()]
     return out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
 
 
@@ -706,7 +711,7 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
         elif n > 1 and g["step"] not in ("second", "gap"):
             said = str(g.get("reason") or g["note"])
             g["why"] = f"{g.get('file')}: {n} sheets ({_listed(g['sheets'])}): {said}"
-            if g["step"] != "caption":       # its floor is read from its caption, and it IS used
+            if g["step"] not in ("caption", "callouts"):       # its floor is read from its caption, and it IS used
                 g["why"] += ". Not used."
     return out
 

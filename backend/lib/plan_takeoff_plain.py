@@ -337,17 +337,17 @@ def item_name(item: str, tag: str) -> str:
 def floor_keys(level: str) -> List[str]:
     """Every floor a level title names: "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN" -> ["5", "6", "7"]; a title that
     names none is Mezz, Roof or Other. The floors are read from the title, not from a fixed list, by the one reader
-    every other step uses (plan_title_floors.numbered_floors): a floor that cannot be told is Other."""
-    from lib.plan_title_floors import numbered_floors, readable
-    nums = numbered_floors(level)
-    if nums is None:
+    every other step uses (plan_title_floors.floors_read): a floor that cannot be told is Other."""
+    from lib.plan_title_floors import floors_read, readable
+    said = floors_read(level)
+    if said.numbers is None:
         return ["Other"]
     l = readable(level, digits=True).lower()
-    if nums:
-        return [str(n) for n in nums]
+    if said.numbers:
+        return [str(n) for n in said.numbers]
     if re.search(r"\bmezz", l):
         return ["Mezz"]
-    if re.search(r"\b(roof|bulk ?head|bulkead)\b", l):
+    if "roof" not in said.drop and re.search(r"\b(roof|bulk ?head|bulkead)\b", l):
         return ["Roof"]
     if re.search(r"\bpent ?house\b", l):
         return ["Penthouse"]
@@ -571,6 +571,11 @@ def _trades_of_step(sheet: Any, step: str, trades: Sequence[str], code: Dict[str
     return [t for t in trades if t != structure and (not own or "A" in own or code[t] in own)]
 
 
+#: a sheet that was read, and its drawings not told apart
+_NOT_APART = {"floors": ": the floors drawn on it could not be told apart",
+              "captions": ": its drawings have no captions that say which is the roof and which the bulkhead"}
+
+
 def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["Item"], List["NotChecked"]]:
     """A SHEET NOT READ IS NAMED WHERE THE TOTAL IS: every number it could have added to is "at least", and the trade's
     left-out list names it. The ledger's sheets (lib.plan_sheet_ledger) say which trades they may leave short, and their
@@ -600,12 +605,12 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
             # a sheet with a reason of its own says it; "not read" and "from a caption" are one sentence for many sheets
             # and a sheet that leaves no total short is named without shortening any
             tail = ". So a total is at least what it says" if short_of else ""
-            if len(sheets) == 1 and u["step"] in ("conflict", "cut", "failed", "unused"):
+            if len(sheets) == 1 and u["step"] in ("conflict", "cut", "failed", "unused", "callouts"):
                 said = f"sheet {u['why'].rstrip('.')}" + tail
             elif note and (len(sheets) > 1 or u["step"] in ("paper", "second", "gap")):
                 said = u["why"].rstrip(".?") + ("?" if u["why"].endswith("?") else "") + tail
             else:
-                read = ": the floors drawn on it could not be told apart" if u["step"] == "floors" else " could not be read"
+                read = _NOT_APART.get(u["step"], " could not be read")
                 said = f"sheet {u['sheet']}{': ' + note if note else read}" \
                        + (", so a total is at least what it says" if short_of else "")
             places += [(sk, t) for t in hit]
@@ -619,8 +624,11 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
                     if named and u["step"] != "gap":
                         floored[i].setdefault(note, set()).update(named)
         names = list(OrderedDict.fromkeys(t for _sk, t in places))
-        out.append(NotChecked(places[0][0], ", ".join(names), said, len(sheets),
-                              noun=("page", "pages") if u["step"] == "paper" else ("sheet", "sheets"), places=tuple(places)))
+        # a floor with no plan is not a sheet, and is counted as what it is
+        gap = u["step"] == "gap"
+        out.append(NotChecked(places[0][0], ", ".join(names), said, len(u.get("floors") or sheets) if gap else len(sheets),
+                              noun=("page", "pages") if u["step"] == "paper" else ("floor without a plan", "floors without a plan") if gap
+                              else ("sheet", "sheets"), places=tuple(places)))
     for i, why in short.items():
         said = [note.rstrip(".") if note.startswith(("No ", "no ", "A second set of floor plans ("))
                 else f"{note} (sheet {', '.join(sheets)})" if note else f"sheet {', '.join(sheets)} could not be read"

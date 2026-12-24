@@ -71,7 +71,9 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         self.PP._WORDS.clear()
         parallel = self._run(3)
         self.assertEqual(parallel, serial)
-        subjects = {(r["sheet"], r["subject"]) for r in serial}
+        # the page that opens in neither is read by its text, and named
+        self.assertEqual([(r["sheet"], r["can_hold"]) for r in serial if r["kind"] == "sheet_not_read"], [("S-199", False)])
+        subjects = {(r["sheet"], r["subject"]) for r in serial if r["kind"] != "sheet_not_read"}
         self.assertEqual(subjects, {(f"S-10{i}", f"A-9{i}1") for i in range(6)} | {("S-199", "A-777")})
 
     def test_the_words_are_parsed_in_workers_not_here(self):

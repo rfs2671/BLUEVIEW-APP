@@ -280,7 +280,6 @@ NEWLY_REFUSED = {
     "ENLARGED ": "part of a floor",
     " - EAST": "part of a floor",
     " - UNIT B": "one apartment",
-    "ACME SECOND": "a word before a written number that is not understood: the floor is unknown",
 }
 
 
@@ -440,15 +439,16 @@ def test_an_untitled_page_that_may_be_a_drawing_stays_named_and_touching(change)
 
 @pytest.mark.parametrize("title", [
     "TWENTY-FIRST STREET ELEVATION", "21ST STREET", "PLAN AT 71ST AVENUE", "SEVENTY-FIRST STREET PLAN",
-    "PLAN AT 21 ST STREET", "THIRD AVE. ELEVATION", "FLOOR PLAN - 3RD PLACE", "1ST FLOOR PLAN - 21ST STREET",
-    "3RD FLOOR FRAMING PLAN - SEE 5TH FLOOR FOR TRANSFER GIRDERS", "FLOOR PLAN SEE ROOF FOR DRAINS"])
+    "PLAN AT 21 ST STREET", "THIRD AVE. ELEVATION", "FLOOR PLAN - 3RD PLACE", "FLOOR PLAN SEE ROOF FOR DRAINS"])
 def test_a_street_or_a_floor_after_see_is_no_floor(title):
     assert R.title_levels(title) == [] and floor_keys(title) == ["Other"] and not K.floors_of(title)
 
 
 @pytest.mark.parametrize("title,floor", [
     ("SEVENTY-FIRST FLOOR PLAN", "71"), ("1ST FLOOR PLAN 21ST STREET", "1"),
-    ("FIRST FLOOR PLAN AT TWENTY-FIRST ST.", "1"), ("2ND FLOOR PLAN SEE NOTES", "2")])
+    ("FIRST FLOOR PLAN AT TWENTY-FIRST ST.", "1"), ("2ND FLOOR PLAN SEE NOTES", "2"),
+    # the live version reads both, and rightly: a street and a pointer to another floor are settled by the grammar
+    ("1ST FLOOR PLAN - 21ST STREET", "1"), ("3RD FLOOR FRAMING PLAN - SEE 5TH FLOOR FOR TRANSFER GIRDERS", "3")])
 def test_a_floor_beside_a_street_is_still_the_floor(title, floor):
     assert R.title_levels(title) == [floor] and floor_keys(title) == [floor]
 

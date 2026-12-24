@@ -67,7 +67,7 @@ def row(trade, sk="filed", floors=(("1", 5),)):
     ("2ND THRU. 5TH FLOOR PLAN", ["2", "3", "4", "5"]), ("40TH-45TH FLOOR PLAN", [str(n) for n in range(40, 46)]),
     ("9TH-10TH FL. PLAN", ["10", "9"]), ("5TH, 6TH & 7TH FLOOR PARTITION PLAN", ["5", "6", "7"]),
     ("2ND THRU 8TH FLOOR PLAN (EVEN FLOORS)", []), ("2ND THRU 8TH FLOOR PLAN (ALTERNATE FLOORS)", []),
-    ("2ND THRU 8TH FLOOR PLAN EXCEPT 5TH", []), ("2ND FLOOR PLAN - REFER TO 5TH FLOOR FOR DIMENSIONS", []),
+    ("2ND THRU 8TH FLOOR PLAN EXCEPT 5TH", []), ("2ND FLOOR PLAN - REFER TO 5TH FLOOR FOR DIMENSIONS", ["2"]),
     ("5TH FLOOR PLAN SIMILAR TO 6TH FLOOR", []), ("FLOOR PLAN SIMILAR TO 5TH FLOOR", []),
     ("FLOOR PLAN - 9TH AV.", []), ("6TH FLOOR PLAN - 9TH AV.", ["6"]), ("3RD FLOOR PLAN - 2ND ISSUE", ["3"]),
     ("FLOOR PLAN - 2ND SUBMISSION", []), ("3RD LEVEL PLAN", ["3"]), ("2ND FL. PLAN", ["2"])])
@@ -85,11 +85,15 @@ def test_property_a_range_is_every_floor_of_it_however_it_is_written(joint, word
         assert PL.floor_keys(title) == want, title
 
 
-@pytest.mark.parametrize("noun", ["AV.", "WAY", "PLAZA", "HIGHWAY", "ISSUE", "REVISION", "SUBMISSION", "ADDENDUM", "ZEBRA"])
+@pytest.mark.parametrize("noun", ["AV.", "WAY", "PLAZA", "HIGHWAY", "ISSUE", "REVISION", "SUBMISSION", "ADDENDUM"])
 def test_property_a_number_before_any_other_word_is_no_floor(noun):
     for n in (2, 3, 9, 21):
         assert R.title_levels(f"FLOOR PLAN - {nth(n)} {noun}") == []
         assert R.title_levels(f"6TH FLOOR PLAN - {nth(n)} {noun}") == ["6"]
+
+
+def test_a_second_number_nothing_explains_is_asked():
+    assert R.title_levels("FLOOR PLAN - 9TH ZEBRA") == [] and R.title_levels("6TH FLOOR PLAN - 9TH ZEBRA") == []
 
 
 def test_property_every_reader_gives_the_same_numbers():
@@ -117,17 +121,19 @@ def test_one_drawing_is_never_counted_on_a_floor_its_title_leaves_out():
 # ── a sheet that says it is a floor, by a name no number can be put to ─────
 
 UNNUMBERED = ["GROUND FLOOR PLAN", "LOBBY LEVEL PLAN", "LOWER LEVEL PLAN", "UPPER LEVEL FLOOR PLAN", "LEVEL 1 PLAN", "L1 PLAN", "LOW ROOF PLAN",
-              "FLOOR PLANS", "FLOORS 1 THRU 2 PLAN", "2ND THRU 8TH FLOOR PLAN (ODD FLOORS)"]
+              "FLOOR PLANS", "LEVELS 1 THRU 2 PLAN", "2ND THRU 8TH FLOOR PLAN (ODD FLOORS)"]
 
 
 # (LEVEL 1 FRAMING PLAN is left out: the structure step reads framing plans by LEVEL numbers)
 @pytest.mark.parametrize("title,trade", [(t, "A") for t in UNNUMBERED] + [(t, "S") for t in UNNUMBERED if t != "LEVEL 1 PLAN"])
 def test_a_floor_with_no_number_makes_its_trade_at_least(title, trade):
     b = building()
-    for t in "AS":           # no other trade shows the floor that is missing
+    for t in "AS":
         b.pop((t, 1))
     items = H.title_items(list(b.values()) + [page(40, f"{trade}-140", title.replace("PLAN", KW[trade]) if trade == "S" else title)])
-    assert short(items) == {trade}, items
+    # a title that names a floor the other trade has no plan of proves that floor for it too; these name none, or one it has
+    names_none = title in ("UPPER LEVEL FLOOR PLAN", "FLOOR PLANS", "2ND THRU 8TH FLOOR PLAN (ODD FLOORS)")
+    assert short(items) == ({trade} if names_none else {"A", "S"}), items
 
 
 def test_a_bare_floor_plan_beside_a_full_set_shortens_nothing():
