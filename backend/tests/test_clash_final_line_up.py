@@ -200,3 +200,20 @@ def test_one_scale_note_is_read_however_its_words_are_cut():
     for t in (('1/4"', "=", "1'-0\""), ('1/4"', "=1'-0\""), ("1/4\"=1'-0\"",), ("1/4\"=", "1'-0\"")):
         assert printed_scales(W(*t)) == {1.5}, t
     assert printed_scales(W('1/4"', "THICK", "PLATE")) == set()
+
+
+@pytest.mark.parametrize("known", [(3, 4), (3, 8), (1, 4), (3, 16), (1, 8), (3, 32), (1, 16), (3, 64), (1, 32)])
+@pytest.mark.parametrize("cut", [0, 1, 2])
+def test_a_scale_note_that_lost_its_stroke_is_that_scale_or_none(known, cut):
+    from lib.plan_structural_concrete import printed_scales
+    n, d = known
+    words = [[f'{n}{d}"', "=", "1'-0\""], [f"{n}{d}\"=1'-0\""], [f'{n}{d}"', "=1'-0\""]][cut]
+    page = type("W", (), {"directed_words": [(w, 0, 0, 0) for w in words]})()
+    assert printed_scales(page) == {6.0 * n / d}
+
+
+@pytest.mark.parametrize("note", ['12"', '7"', '25"', '316/4"', '5/7"', '1185"', '0/4"'])
+def test_no_other_number_is_a_scale(note):
+    from lib.plan_structural_concrete import printed_scales
+    got = printed_scales(type("W", (), {"directed_words": [(w, 0, 0, 0) for w in (note, "=", "1'-0\"")]})())
+    assert got <= {72.0}                       # 12 in to the foot is full size

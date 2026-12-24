@@ -115,6 +115,12 @@ _SCALE = re.compile(r"^(\d+)(?:/(\d+))?\"(=1?.*)?$")
 # scale
 # ══════════════════════════════════════════════════════════════════════════
 
+#: the scales a drawing is made at (inches of paper to the foot), and each one's note with its stroke lost by the PDF's text (`316" = 1'-0"`).
+#: No other number is a scale. 12 is not told apart (1/2 or full size)
+_KNOWN_SCALES = {(n, d) for n, d in ((1, 1), (3, 1), (6, 1), (12, 1), (3, 4), (1, 2), (3, 8), (1, 4), (3, 16), (1, 8), (3, 32), (1, 16), (3, 64), (1, 32), (1, 64))}
+_NO_STROKE = {int(f"{n}{d}"): (n, d) for n, d in _KNOWN_SCALES if d > 1 and (n, d) != (1, 2)}
+
+
 def printed_scales(page) -> set:
     """The different scales the sheet prints ('3/16"' '=' "1'-0\""), as page points per real inch."""
     words = list(page.directed_words)
@@ -127,7 +133,9 @@ def printed_scales(page) -> set:
         if not m.group(3) and not any(w[0] == "=" or re.match(r"=1'", w[0]) for w in words[i + 1:i + 4]):
             continue
         num, den = int(m.group(1)), int(m.group(2) or 1)
-        if num and den:
+        if not m.group(2):
+            num, den = _NO_STROKE.get(num, (num, den))
+        if (num, den) in _KNOWN_SCALES:
             seen.add(72.0 * (num / den) / 12.0 * getattr(page, "scale_k", 1.0))
     return seen
 

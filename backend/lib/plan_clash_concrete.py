@@ -1811,7 +1811,8 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
             continue
         for lv in sorted({str(r.get("level")) for r in d["redraw"]}):
             for elem in SOLID:
-                S, L = ([(r, g) for r in rows for g in [poly(r)] if r["element"] == elem and g is not None and g.area > 0]
+                S, L = (list({tuple(round(v) for v in g.bounds): (r, g) for r in rows for g in [poly(r)]         # one plan of three floors draws a member once
+                              if r["element"] == elem and g is not None and g.area > 0}.values())
                         for rows in (d["real"], [r for r in d["redraw"] if str(r.get("level")) == lv]))
                 uS, uL = (unary_union([g for _r, g in v]) if v else None for v in (S, L))
                 err = _sheets_err_in(S, L, ppi)
@@ -1867,7 +1868,12 @@ def _member_difference(key, d, lv, elem, pair, uS, uL, err, ppi, labels) -> dict
     _s, r, g, far = pair[src]
     c = _centre(r["polygon_a"])
     a_ref = C._sheet(d["real"][0].get("a_sheet"))
-    both = other in pair
+    #: a wall that turns a corner has no two sides to compare: it and a pair that is not one box against one box are measured by how far one reaches past the other
+    both = other in pair and all(v[2].area >= 0.85 * v[2].envelope.area for v in pair.values())
+    if other in pair and not both:
+        src, other = (other, src) if far < pair[other][3] < math.inf else (src, other)
+        _s, r, g, far = pair[src]
+        pair = {src: pair[src]}
     off = far / ppi
     if both:
         h = pair[other][2]
@@ -1928,7 +1934,7 @@ def _summarise_structure_differences(items: List[dict]) -> List[dict]:
     out = []
     for cl in clusters:
         first = max(cl, key=lambda x: x.get("off_in") or 0.0)
-        fls = [str(x.get("floor")) for x in cl]
+        fls = list(dict.fromkeys(str(x.get("floor")) for x in cl))
         out.append(dict(first, message=first["message"] + (f" ({floor_words_list(fls)})"),
                         floors=fls, places=[{"floor": x.get("floor"), "detail": x["detail"]} for x in cl],
                         flag_id=C._flag_id(KIND_DIFF_STRUCT, "member", first["track"], first["element"], round(first["centre"][0] / 30), round(first["centre"][1] / 30), first.get("drawn_on"))))
@@ -3574,6 +3580,8 @@ def _difference_plain(r: dict, floors_words) -> str:
     other = "sleeve sheet" if on == "structural sheet" else "structural sheet"
     fls = sorted({str(f).replace("FLOOR_", "") for f in r.get("floors") or [r.get("floor")] if f}, key=_floor_rank)
     where = f" ({floors_words(fls)})" if fls else ""
+    if r.get("together"):
+        return r["together"]
     if r.get("how"):
         at = f"A {thing}" + (f" {r['place']}" if r.get("place") else "") + where
         far, sizes = r.get("off_in"), r.get("sizes") or {}
@@ -3587,11 +3595,32 @@ def _difference_plain(r: dict, floors_words) -> str:
     return f"A {thing} on the {names[on]} is {how} the {names[other]}{where}."
 
 
+def _within_line_up(rows: Sequence[dict], floors_words) -> dict:
+    """Several columns and walls that two sheets draw no further apart than the sheets can be laid on each other: one line for the drawing. A whole
+    sheet that lies an inch off would else make a line of every member."""
+    from collections import Counter
+    n = Counter(_STRUCT_WORD.get(r.get("element"), "part").replace("concrete ", "") for r in rows)
+    fls = sorted({str(f).replace("FLOOR_", "") for r in rows for f in r.get("floors") or [r.get("floor")] if f}, key=_floor_rank)
+    at = list(dict.fromkeys(str(r["place"]) for r in rows if r.get("place")))
+    words = _list_words([f"{c} {w}{'s' if c != 1 else ''}" for w, c in n.items()])
+    return dict(rows[0], place=None, floors=fls, together=(
+        f"{words} on {floors_words(fls)} are drawn up to {max(r['off_in'] for r in rows):.0f} in apart on the structural plan and the sleeve drawing: "
+        f"{'; '.join(at[:6])}{f'; and {len(at) - 6} more places' if len(at) > 6 else ''}. The two drawings can be laid on each other to about "
+        f"{max(r['line_up_in'] for r in rows):.0f} in, so this may be no difference at all."),
+        detail=". ".join(dict.fromkeys(str(r.get("detail")) for r in rows)))
+
+
 def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
     """The "drawings disagree" lines for the reader: ONE summary line for the building (riser against sleeve counts added
     over the floors); riser groups with no sleeve within 30 in merged over floors by place and kinds; structure members as
     stored (already one per member). Returns [{"id", "level", "track", "where", "note"}]."""
     out: List[dict] = []
+    near: Dict[Tuple, List[dict]] = defaultdict(list)
+    for r in inc:
+        if r.get("how") and r.get("within"):
+            near[tuple(r.get("floors") or [r.get("floor")])].append(r)
+    put = {id(r): (_within_line_up(v, floors_words) if n == 0 else None) for v in near.values() if len(v) > 1 for n, r in enumerate(v)}
+    inc = [q for r in inc for q in [put.get(id(r), r)] if q is not None]
     summ = [r for r in inc if r.get("difference") == "summary"]
     if summ:
         new = all("taken" in (r.get("counts") or {}) for r in summ)

@@ -71,3 +71,30 @@ def test_the_screen_adds_no_sentence_of_its_own():
     root = Path(__file__).resolve().parents[2] / "frontend"
     src = (root / "app" / "projects" / "[id]" / "plan-tools.jsx").read_text(encoding="utf-8")
     assert "plain(r.plain)} Ask" not in src and "r.action" in src
+
+
+def test_a_wall_that_turns_a_corner_is_not_measured_by_the_box_round_it():
+    """A core drawn as three limbs on one sheet and as one outline on the other is the same concrete, wherever it stands."""
+    k = 1.125
+    limbs = [member(100, 100, 280, 12, False, elem="shear_wall"), member(100, 112, 12, 90, False, elem="shear_wall"), member(368, 112, 12, 90, False, elem="shear_wall")]
+    whole = member(100, 100, 280, 12, True, elem="shear_wall")
+    for off, inside in ((1.5, True), (9, False)):
+        o = off
+        whole["polygon_a"] = [[(x + o) * k, y * k] for x, y in ((100, 100), (380, 100), (380, 202), (368, 202), (368, 112), (112, 112), (112, 202), (100, 202))]
+        got = rows(limbs + [whole])
+        assert got and all(r["how"] == "partly" and r["within"] == inside and r["off_in"] <= off + 0.1 for r in got)
+
+
+def test_a_plan_of_three_floors_draws_a_column_once():
+    same = [member(100, 100, 12, 30, False, level=f"FLOOR_{n}") for n in (5, 6, 7)]
+    (r,) = rows(same + [member(100, 100, 12, 24, True)])
+    assert r["how"] == "size" and len(r["floors"]) == len(set(r["floors"]))
+
+
+@pytest.mark.parametrize("n", [2, 7, 25])
+def test_a_sheet_that_lies_an_inch_off_is_one_line(n):
+    ms = [member(100 + 60 * i, 100, 12, 12, False) for i in range(n)] + [member(101.3 + 60 * i, 100, 12, 12, True) for i in range(n)]
+    ((plain, action),) = line(rows(ms))
+    assert plain.startswith(f"{n} columns on ") and action == "Check on site." and "no difference at all" in plain
+    apart = ms + [member(100, 700, 12, 12, False), member(109, 700, 12, 12, True)]
+    assert len(line(rows(apart))) == 2                     # a real difference keeps its own line
