@@ -114,7 +114,7 @@ class TheWrongPairMustRefuse(unittest.TestCase):
     def test_a_title_that_names_no_level_is_refused_not_guessed(self):
         res = C.check_gated(srows(s_title="FRAMING PLAN"), plumbing(), pages(s_title="FRAMING PLAN"))
         self.assertEqual(res["flags"] + res["within_tolerance"], [])
-        self.assertIn("does not name one level", [n for n in res["not_checked"]
+        self.assertIn("does not say plainly which floor it is", [n for n in res["not_checked"]
                                                   if n["what"] == "structure pair"][0]["reason"])
 
     def test_a_plumbing_sheet_absent_from_the_index_cannot_be_shown_to_belong(self):

@@ -1,0 +1,264 @@
+"""One status for every floor that has pipes, sleeves or openings to check.
+
+The list of floors starts from what there is to check (the plumbing rows, the sleeve sheets and the plumbing plans' printed
+titles), never from what the check happened to find, so a step that fails for a floor cannot make the floor disappear: the floor
+is still named, with the reason. A floor's line says what WAS checked and names its own gaps on the same line; what is never
+checked on any floor is said once (`never_checked`). Three statuses: full (no gap of its own), partial, NOT CHECKED."""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from lib import plan_clash as C
+from lib import plan_sheet_kind as K
+
+FULL, PARTIAL, NOT_CHECKED = "full", "partial", "not_checked"
+
+NO_PLAN = "no structural plan for this floor"
+NOT_READ = "the structural plan could not be read"
+NOT_LINED_S = "the structural plan could not be lined up with the architect's plan"
+NOT_LINED_P = "the plumbing plan could not be lined up with the architect's plan"
+NO_PIPES = "the plumbing plan could not be read"
+
+
+def _sheet_no(ref: Optional[dict]) -> str:
+    return str((ref or {}).get("sheet_number") or "").replace(".00", "") or "the structural sheet"
+
+
+def _floor_of(level: Any) -> str:
+    s = str(level or "")
+    return s[6:] if s.startswith("FLOOR_") and s[6:].isdigit() else s.lower()
+
+
+def _level(floor: str) -> str:
+    return f"FLOOR_{floor}" if floor.isdigit() else floor.upper()
+
+
+def _words(floor: str) -> str:
+    if floor.isdigit():
+        return f"Floor {floor}"
+    return floor.replace("_", " ").capitalize()
+
+
+#: coverage lines that are true of every floor of every project: said once, never on a floor
+NEVER_LINES = ("ducts and sprinklers are not checked", "rebar is not read", "beam depth and pipe height are not drawn",
+               "pipe heights are not drawn")
+_GAPS = (("no beam is placed on this plan", "Pipes through beams not checked: no beam is placed on this plan"),
+         ("no design riser is placed", "Risers not checked: none is placed on this plan"),
+         ("no sleeve sheet is placed", "Sleeves not checked: no sleeve sheet is placed for this floor"),
+         ("no horizontal pipe is placed", "Pipe runs not checked: none is placed on this plan"),
+         ("ceiling pipes hang under", "Ceiling pipes not checked against the beams above"),
+         ("printed beam and wall marks were not cross-checked", "Beam and wall marks not cross-checked"))
+
+
+SHEET_NOT_USED = "sleeves not checked: the sleeve drawing for this floor could not be used"
+
+
+def is_never_line(line: str) -> bool:
+    return str(line).startswith(NEVER_LINES)
+
+
+def never_words(*, concrete: bool, sleeves: bool) -> str:
+    ducts = "ducts (other than openings on the sleeve drawing)" if sleeves else "ducts"
+    return f"{ducts}, sprinklers, {'rebar, ' if concrete else ''}pipe heights"
+
+
+def never_checked(*, concrete: bool, sleeves: bool) -> str:
+    return f"Not part of this check: {never_words(concrete=concrete, sleeves=sleeves)}."
+
+
+def _label(floors: Sequence[str]) -> str:
+    w = C.floors_words(floors)
+    w = w[4:] if w.startswith("the ") else w
+    return w[:1].upper() + w[1:]
+
+
+def summarise(rows: Sequence[dict], never: str) -> Dict[str, Any]:
+    """ONE track's floor rows as the screen says them: {"line", "groups": [{"status", "text"}]}. A gap every compared floor
+    shares is said once, in the line; a floor with any other gap is "in part"; floors that read the same are one group."""
+    compared = [r for r in rows if r.get("status") != NOT_CHECKED]
+    shared = [g for g in (compared[0].get("gaps") or [] if len(compared) > 1 else [])
+              if all(g in (r.get("gaps") or []) for r in compared[1:])]
+    own = lambda r: [g for g in r.get("gaps") or [] if g not in shared]
+    parts = []
+    for head, pick in (("Checked", [r for r in compared if not own(r)]), ("Checked in part", [r for r in compared if own(r)])):
+        if pick:
+            parts.append(f"{head}: {C.floors_words([r['floor'] for r in pick])}.")
+    missed = [r["floor"] for r in rows if r.get("status") == NOT_CHECKED]
+    parts.append("Not checked: " + ", ".join(([C.floors_words(missed)] if missed else []) + [never]) + ".")
+    if shared:
+        parts.append("On every floor: " + " ".join(g[:1].lower() + g[1:] + "."
+                                                   for g in shared))
+    groups: Dict[Tuple, List[str]] = {}
+    for r in rows:
+        if r.get("status") == NOT_CHECKED:
+            key = (NOT_CHECKED, "NOT CHECKED.", tuple(r.get("reasons") or []))
+        else:
+            key = (PARTIAL if own(r) else FULL, f"{r.get('done')}.", tuple(own(r)))
+        groups.setdefault(key, []).append(r["floor"])
+    return {"line": " ".join(parts),
+            "groups": [{"status": status, "text": " ".join([f"{_label(floors)}: {done}"] + [_sentence(s) for s in bits])}
+                       for (status, done, bits), floors in groups.items()]}
+
+
+def _join(words: Sequence[str]) -> str:
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _sentence(s: str) -> str:
+    s = s.strip().rstrip(".")
+    return s[:1].upper() + s[1:] + "."
+
+
+def _gaps(covs: Sequence[dict], areas: int, hatched: int) -> List[str]:
+    """The floor's own "not checked" lines, short. A line this does not know is kept as it is."""
+    out: List[str] = []
+    for line in (l for c in covs for l in c.get("not_checked") or []):
+        if is_never_line(line):
+            continue
+        short = next((w for k, w in _GAPS if k in line), None)
+        if short is None:
+            short = re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", line).replace(", not checked", " not checked")
+            if hatched and short.endswith("was not checked as concrete") or areas and "could not be read" in short:
+                continue                                  # already counted on the line
+        out.append(short)
+    return list(dict.fromkeys(out))
+
+
+def _what_was_checked(covs: Sequence[dict], sleeves: int, placed: Sequence[dict]) -> str:
+    if not covs:
+        return "pipes checked against the structural walls and frames" if placed else "structure checked"
+    counts = [c.get("counts") or {} for c in covs]
+    total = lambda k: sum(n.get(k, 0) or 0 for n in counts)
+    runs = any(str(l).startswith("horizontal pipe runs") for c in covs for l in c.get("checked") or [])
+    things = (["pipes"] if total("risers") or runs else []) + (["sleeves", "openings"] if total("sleeves") else [])
+    against = [w for k, w in (("columns", "columns"), ("shear_walls", "walls"), ("beams", "beams")) if total(k)]
+    if not things or not against:
+        return "nothing drawn here to compare"
+    return f"{_join(things)} checked against {_join(against)}"
+
+
+def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
+                   sleeve_sheets: Sequence[dict], pages: Sequence[dict], coverage: Sequence[dict],
+                   not_checked: Sequence[dict], reads: Sequence[dict], pair_refusals: Sequence[dict],
+                   page_tracks: Optional[Dict[str, Any]] = None) -> List[dict]:
+    """[{"record_type": "clash_floor", track, floor, level, status, count, reasons, text}], one per (track, floor)."""
+    idx = C._index_by_page(pages)
+
+    def floors_of_ref(ref: Optional[dict]) -> List[str]:
+        ref = ref or {}
+        title = ref.get("sheet_title") or (idx.get(str(ref.get("page_id"))) or {}).get("sheet_title")
+        return K.floor_keys(title)
+
+    pipes: Dict[Tuple[Any, str], List[dict]] = {}
+    for r in plumbing:
+        if r.get("record_type") not in ("pipe_segments", "stack") or r.get("level") == C.BELOW_SLAB_LEVEL \
+                or C._below_slab_text(r.get("placement_refused"), r.get("reason")):
+            continue
+        fls = floors_of_ref(r.get("a_sheet")) or floors_of_ref({"page_id": r.get("plumbing_page_id")})
+        for fl in fls:
+            pipes.setdefault((r.get("track"), fl), []).append(r)
+    census: Set[Tuple[Any, str]] = set(pipes)
+    for r in sleeves:
+        census.add((r.get("track"), str(r.get("floor"))))
+    for r in sleeve_sheets:
+        if r.get("floor"):
+            census.add((r.get("track"), str(r.get("floor"))))
+    # a plumbing plan whose pipes were never read still names its floor
+    tracks = sorted({t for t, _f in census} | {r.get("track") for r in structure} | {r.get("track") for r in reads}, key=str)
+    for p in pages:
+        if not K.is_discipline(p, "P"):
+            continue
+        t = (page_tracks or {}).get(str(p.get("page_id")), p.get("track"))
+        for fl in K.floor_keys(p.get("sheet_title")):
+            if t is not None:
+                census.add((t, fl))
+            elif not any(f == fl for _t, f in census):
+                census.add((tracks[0] if len(tracks) == 1 else None, fl))
+
+    out: List[dict] = []
+    for track, floor in sorted(census, key=lambda k: (str(k[0]), not k[1].isdigit(), int(k[1]) if k[1].isdigit() else 0, k[1])):
+        level = _level(floor)
+        prows = pipes.get((track, floor), [])
+        srows = [r for r in sleeves if r.get("track") == track and str(r.get("floor")) == floor]
+        covs = [c for c in coverage if c.get("track") == track and c.get("level") == level]
+        mine_reads = [r for r in reads if r.get("track") == track and level in (r.get("levels") or [])]
+        placed_struct = [r for r in structure if r.get("track") == track and r.get("polygon_a")
+                         and (r.get("level") == level or floor in floors_of_ref(r.get("a_sheet")) and r.get("level") is None)]
+        counts = [c.get("counts") or {} for c in covs]
+        compared = any(n.get("columns", 0) + n.get("shear_walls", 0) + n.get("beams", 0) for n in counts) if covs \
+            else bool(placed_struct)
+        refused = [n for n in not_checked if n.get("track") in (track, None)
+                   and str(n.get("what", "")).split(" ")[0] in ("structure", "plan", "plumbing", "pipes", "sleeve", "stack", "structural")
+                   and floor in floors_of_ref(n.get("a_sheet"))]
+        placed_p = [r for r in prows if r.get("segments") is not None or r.get("curves") is not None or r.get("footprint_arch")]
+        placed_sl = [r for r in srows if r.get("footprint_arch")]
+        if any(str(n.get("what", "")).startswith("plumbing pair") for n in refused):
+            placed_p = []
+        areas = sum(len([a for a in (r.get("areas") or []) if not (a.get("round") or a.get("style"))])
+                    + len(r.get("untied_marks") or []) for r in mine_reads)
+        hatched = len({a["style"] for r in mine_reads for a in (r.get("areas") or []) if a.get("style")})
+
+        why_s: List[str] = []                       # what is missing on the concrete side
+        for r in mine_reads:
+            no = _sheet_no(r.get("s_sheet"))
+            if r.get("unreadable"):
+                why_s.append(f"{no} {r['unreadable']}")
+            elif not (r.get("registration") or {}).get("usable", True):
+                why_s.append(f"{no} could not be lined up with the architect's plan")
+            elif r.get("elements") == 0:
+                why_s.append(f"{no} could not be read")
+        if not compared and not why_s:
+            if any(str(n.get("what", "")).startswith(("structure pair", "structure rows")) for n in refused):
+                why_s.append(NOT_LINED_S)
+            elif any(floor in K.floor_keys((idx.get(str(p.get("page_id"))) or p).get("sheet_title"))
+                     for p in pages if K.is_discipline(p, "S")):
+                why_s.append(NOT_READ)
+            else:
+                why_s.append(NO_PLAN)
+            for r in pair_refusals:
+                if r.get("track") == track and any(floor in K.floor_keys(p.get("sheet_title")) for p in pages
+                                                  if str(p.get("sheet_number")) == str(r.get("sheet"))):
+                    why_s = [f"{str(r.get('sheet')).replace('.00', '')} is not paired with the architect's plan"]
+        why_p: List[str] = []                       # what is missing on the pipe side
+        if not placed_p and not placed_sl:
+            why_p.append(NOT_LINED_P if prows or srows else NO_PIPES)
+        elif len(placed_p) < len([r for r in prows]) and not placed_p:
+            why_p.append(NOT_LINED_P)
+        # the refusal's own cause, where the gate gave one: a title that could not be read is not a failed line-up
+        for side, why_, lined in (("plumbing", why_p, NOT_LINED_P), ("structure", why_s, NOT_LINED_S)):
+            untitled = sorted({str(n.get("label") or "the plan").split(" ")[0] for n in refused
+                               if str(n.get("what", "")).startswith(side + " pair")
+                               and "title cannot be read" in str(n.get("reason"))})
+            if untitled and lined in why_:
+                why_[why_.index(lined)] = "the title of " + ", ".join(untitled) + " could not be read"
+        extra: List[str] = []
+        unplaced = sorted({str(r.get("plumbing_sheet")) for r in prows if r not in placed_p and r.get("plumbing_sheet")})
+        if unplaced and (placed_p or placed_sl):
+            extra.append("some pipes on " + ", ".join(unplaced) + " are not placed on the plan")
+        if any(r.get("track") == track and str(r.get("floor")) == floor and r.get("status") != "read" for r in sleeve_sheets):
+            extra.append(SHEET_NOT_USED)
+        if not covs and compared and not why_p:
+            steel = not any((r.get("attrs") or {}).get("material") == "concrete" for r in placed_struct)
+            if not steel:
+                why_s.append("this floor's plan could not be checked (no floor or scale read from it)")
+                compared = False
+
+        done, bits = None, []
+        if not compared or why_p:
+            status = NOT_CHECKED
+            reasons = list(dict.fromkeys((why_s if not compared else []) + why_p))
+            text = f"{_words(floor)}: NOT CHECKED. " + "; ".join(r[0].upper() + r[1:] for r in reasons) + "."
+        else:
+            reasons = list(dict.fromkeys(why_s + extra))
+            bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) \
+                + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) + reasons \
+                + [g for g in _gaps(covs, areas, hatched)
+                   if not (SHEET_NOT_USED in reasons and g.startswith("Sleeves not checked: no sleeve sheet"))]
+            status = PARTIAL if bits else FULL
+            done = _what_was_checked(covs, len(placed_sl), placed_p)
+            text = " ".join([f"{_words(floor)}: {done}."] + [_sentence(s) for s in bits])
+        out.append({"record_type": "clash_floor", "emit_version": C.EMIT_VERSION, "track": track, "floor": floor, "level": level,
+                    "status": status, "count": areas, "reasons": reasons, "text": text,
+                    "done": done, "gaps": [_sentence(b)[:-1] for b in bits]})
+    return out
