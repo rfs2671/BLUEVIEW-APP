@@ -2297,6 +2297,9 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
     for r in rows:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         page, t = str(r.get("page_id")), _row_track(r)
+        if p.get("kind") == "opening":
+            # ONE SHEET THAT DRAWS TWO FLOORS is read as two plans ("A-101 [level 1]"): each has its own number of doors
+            page = (page, str(r.get("sheet_number") or ""))
         on.setdefault(page, set()).add(t)
         floor.setdefault((t, page), _row_floor(r))
         if "label_at" not in p:
@@ -2311,7 +2314,7 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
             n = have.get((t, page, fam), 0)
             if len(ns) == 1 and n == next(iter(ns)):
                 continue
-            k = floor.get((t, page)) or page
+            k = floor.get((t, page)) or (page[0] if isinstance(page, tuple) else page)
             why = (f"{fam}: {n} located on the {t or 'single'} track against "
                    f"{' / '.join(map(str, sorted(ns)))} on its mechanical sheet")
             out[(t, k)] = why

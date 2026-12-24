@@ -208,7 +208,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
     if m:
         noun = m.group(1).lower()
-        return f"In the {noun} schedule, but no {noun} tag for it is drawn on any floor plan, so there is nothing to count."
+        return f"In the {noun} schedule, but the app found no {noun} tag it can read for it on the floor plans, so no number is given."
     m = re.search(r"prints it \d+ more time\(s\) than a tag symbol was read for \((\d+) tag symbol\(s\) read, (\d+) printed", raw)
     if m:
         who = re.match(r"(\S+) on (\S+)", raw)
@@ -262,6 +262,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     if re.search(r"nothing located; the schedule prints qty see plan", raw, re.I):
         return "the schedule only says the quantity is on the plans, and none was found there, so no number is given"
     r = raw.lower()
+    if trade == "Doors & windows" and r.startswith("no located symbols"):
+        return "no tag for it is confirmed on the drawings yet"
     rules = (
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
         (r"^not stated: a figure", "the room name printed with the figure could not be read whole"),
@@ -276,7 +278,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"leader line runs into too many", "pipe riser tags were found but the line to the pipe could not be followed, so no riser is placed"),
         (r"not located|no pipe circle", "pipe riser tags were found but none could be matched to a pipe, so no riser is placed"),
         (r"printed room areas|printed .* sq ft|no area is printed", "the printed room area and the drawn room do not agree"),
-        (r"no identifier column|cannot be counted", "the schedule has no item numbers, so items cannot be counted"),
+        (r"no identifier column|cannot be counted", "the app could not read item numbers in the schedule, so its items cannot be counted"),
         (r"no located symbols", "no symbol was found on the drawing"),
         (r"legend symbol count", "symbol counts are not yet checked against a benchmark"),
         (r"light fixture", "fixture counts are not yet checked against a benchmark"),
@@ -407,6 +409,9 @@ def _at_least_why(lns) -> str:
     named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*)", c)] if m]
     if named:
         return f"At least this many - {named[0]}"
+    twice = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many, (unless some are drawn twice: .*)", c)] if m]
+    if twice:
+        return f"At least this many, {twice[0]}"
     parts = []
     for c in checks:
         for marker, text in (("only says to see the plans", "the schedule only says to see the plans, so it gives no number to check this count against"),
@@ -803,7 +808,9 @@ def area_table(p: "Plain", k: str) -> Tuple[List[str], List[List[Any]], List[Any
 def printed_who(q: "PrintedRoom") -> str:
     return f"Apartment {q.unit}" if q.unit else "Floor level"
 
-def _counted_words(n: int) -> str:
+def _counted_words(n: int, least: int = 0) -> str:
+    if n == 0 and least:
+        return f"No count is final yet: {least} {'is' if least == 1 else 'are'} \"at least\""
     return "No items are counted" if n == 0 else f"{n} item{'s are' if n != 1 else ' is'} counted"
 
 
@@ -1095,7 +1102,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
         for note in floor_notes(p, k):
             out.append(f"<div class='hdrnote'>{e(note)}</div>")
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked), sum(1 for r in p.rows if r.minimum))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul></body></html>")

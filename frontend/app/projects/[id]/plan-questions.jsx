@@ -443,6 +443,14 @@ export default function PlanQuestionsScreen() {
       }
       const picked = choice;
       if (mark) value = 'yes';
+      if (!isWallQuestion(q) && !isDeckQuestion(q) && !isFloorQuestion(q) && questions.some(isFloorQuestion)) {
+        // This answer put a circle on a floor picture or took one off, and the list also holds the look at that floor: read
+        // the list again, so the look is answered about the circles as they are now.
+        setSaved({ text: `Saved: ${WORD[value] || ''}.`, n: Date.now() });
+        startedFor.current = '';
+        await load();
+        return;
+      }
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness), res && res.seen);
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
@@ -501,7 +509,12 @@ export default function PlanQuestionsScreen() {
         await load();
         setIndex(0);
       } catch (e) {
-        setNoteFor(failWords(e), q.id);
+        if (e && e.response && e.response.status === 409) {
+          // the picture these places were tapped on is not the floor as it is now: back to the question, read again
+          setFollow(null);
+          setNoteFor(`${failWords(e)}${send && f.taps.length ? ' The places you tapped were not saved.' : ''}`, '*');
+          keepId.current = q.id; startedFor.current = ''; await load();
+        } else setNoteFor(failWords(e), q.id);
       } finally {
         setSaving(false);
       }

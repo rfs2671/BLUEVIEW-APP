@@ -892,6 +892,13 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   const lines = tradeLines(d);
   if (lines.length) {
     const anyCounted = d.by_trade.some((t) => t && Number(t.counted) > 0);
+    // a count that is "at least" is still a count: the list above shows it
+    const atLeast = d.by_trade.some((t) => t && Number(t.at_least) > 0);
+    if (!anyCounted && atLeast) {
+      return { tone: 'warn', canOpen: true, note, leftOut, lines,
+               badge: 'No count is final yet. The ones that say "at least" are what could be read so far.'
+                 + `${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
+    }
     if (!anyCounted) {
       return { tone: 'warn', canOpen: true, note, leftOut, lines,
                badge: 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };

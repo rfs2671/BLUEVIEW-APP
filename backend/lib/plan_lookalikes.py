@@ -100,6 +100,56 @@ def _line(words, x: float, y: float) -> List[Any]:
     return row[i:j + 1]
 
 
+#: the title under a second drawing on a plan sheet, in words an office gives it: a CLOSED list, whole title
+_SECOND = re.compile(r"^(?:[\dA-Z]{1,2}[.)]?\s+)?(?:(?=.*\bENLARGED\b|.*\bBLOW-?UP\b).*\bPLANS?|.*\bELEVATIONS?|.*\bDETAILS?|.*\bSECTIONS?)"
+                     r"(?:\s+(?:[A-Z]|\d{1,2}|[A-Z]-[A-Z]))?$")
+_POINTS_AWAY = re.compile(r"\b(?:SEE|REFER|PER|FOR|AS|TO|NOTE|NOTES|ON|OF|SHOWN|TYP)\b")
+#: a drawing this near above its title is that title's (the width counts to either side of it)
+DRAWING_W_PT, DRAWING_H_PT = 300.0, 450.0
+
+
+def _captions(words) -> List[Any]:
+    """[(title, middle x, top y, is it a second drawing's)] of the drawing titles on the page: a short line with its scale under it, or
+    a second drawing's title that starts with its number"""
+    rows: Dict[int, List[Any]] = {}
+    for w in words:
+        for k in {int(w[2] // 40), int(w[4] // 40)}:
+            rows.setdefault(k, []).append(w)
+    out, seen = [], set()
+    for w in words:
+        t = str(w[0]).upper().strip(".:,")
+        if not re.fullmatch(r"PLANS?|ELEVATIONS?|DETAILS?|SECTIONS?", t):
+            continue
+        x, y, h = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2, max(4.0, w[4] - w[2])
+        line = _line(rows.get(int(y // 40), []), x, y)
+        title = " ".join(str(v[0]) for v in line).upper().strip(" .:,")
+        if not line or len(line) > 8 or _POINTS_AWAY.search(title) or (title, round(y)) in seen:
+            continue
+        seen.add((title, round(y)))
+        x0, x1 = line[0][1], line[-1][3]
+        scale = any(str(v[0]).upper().startswith("SCALE") and 0 < (v[2] + v[4]) / 2 - y <= 4 * h and x0 - 60 <= v[1] <= x1 + 60
+                    for k in range(int(y // 40), int((y + 4 * h) // 40) + 1) for v in rows.get(k, ()))
+        second = bool(_SECOND.match(title))
+        if scale or second and re.match(r"\d{1,2}[.)]?\s", title):
+            out.append((title, (x0 + x1) / 2, min(v[2] for v in line), second))
+    return out
+
+
+def in_second_drawings(page, tags: Sequence[Dict[str, Any]]) -> List[Any]:
+    """[(tag, the drawing's title)] - the tags that stand over the title of a second drawing on the sheet (an enlarged plan, an
+    elevation, a detail) nearer than over any other title: it may show a door or window of the plan again."""
+    caps = _captions(op.once(op._words_of(page))) if tags and op._has_word_boxes(page) else []
+    if not any(c[3] for c in caps):
+        return []
+    out = []
+    for t in tags:
+        over = [(math.hypot(c[1] - t["x"], c[2] - t["y"]), c) for c in caps if t["y"] < c[2]]
+        c = min(over, key=lambda d: d[0])[1] if over else None
+        if c and c[3] and abs(c[1] - t["x"]) <= DRAWING_W_PT and c[2] - t["y"] <= DRAWING_H_PT:
+            out.append((t, c[0]))
+    return out
+
+
 def _in_table(page, words, x: float, y: float) -> bool:
     from lib import plan_tag_symbols as pts
     if pts.in_proven_region(("", x, y, x, y, "ltr"), pts.proven_schedule_regions(page)):

@@ -73,6 +73,10 @@ ok(M.withAnswer(L, 0, 'yes', false)[0].answer === 'yes' && M.withAnswer(L, 0, 'y
 ok(M.withAnswer(L, 0, 'no', true)[2].answer === null, 'a changed spot takes the floor\'s "every tag boxed" answer back');
 ok(M.withAnswer(L, 0, 'yes', false, 'yes|u|t')[0].seen === 'yes|u|t' && M.withAnswer(L, 0, 'no', true, 'x')[2].seen === '', 'the answer keeps the version the server saved; a reset floor question is back to unseen');
 ok(/someone else answered/i.test(M.failWords({ response: { status: 409, data: { detail: 'someone else answered this since you loaded it' } } })), 'a stale screen is told plainly that someone else answered');
+const changed409 = M.failWords({ response: { status: 409, data: { detail: 'the question changed since it was shown' } } });
+ok(/not saved/.test(changed409) && !/Going back|drawings may have changed/.test(changed409), 'answers that changed under a floor look are said as that, not as a changed drawing');
+ok(/response\.status === 409\) \{[\s\S]{0,420}setFollow\(null\)[\s\S]{0,420}await load\(\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the tap step is closed and the list read again when the floor changed under it');
+ok(/!isFloorQuestion\(q\) && questions\.some\(isFloorQuestion\)\) \{[\s\S]{0,420}await load\(\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'an answer that moves a circle on a floor reads the list again before that floor is looked at');
 const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
 ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen, mark\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');

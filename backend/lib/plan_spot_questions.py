@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib.plan_dates import local_day
@@ -808,23 +808,59 @@ def tap_spot(group: Dict[str, Any], spot: str, now: Any) -> Dict[str, Any]:
     return out
 
 
+def said_when(place: Dict[str, Any]) -> float:
+    """when a person last spoke about this place, taking an answer back included (0: never)"""
+    at = place.get("answered_at") or (place.get("said_before") or {}).get("answered_at")
+    try:
+        at = at if isinstance(at, datetime) else datetime.fromisoformat(str(at))
+    except ValueError:
+        return 0.0
+    # the database keeps milliseconds: one answer read twice is one moment
+    return int((at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp() * 1000) / 1000.0
+
+
+def newer(said: Optional[Dict[str, Any]], place: Dict[str, Any]) -> bool:
+    """THE LATEST WORD ABOUT A PLACE IS THE ONE THAT STANDS, in every document that holds the place: does `said`, given in
+    another one, replace what this one has? An answer taken back ("not sure") is a word like any other."""
+    if not said or said.get("answer") not in ANSWERS:
+        return False
+    if place.get("answer") not in (YES, NO) and said["answer"] == NOT_SURE:
+        return False                                        # neither says anything: nothing to put there
+    if place.get("answer") is None and not place.get("said_before"):
+        return True
+    return said_when(said) > said_when(place)
+
+
 def carry(group: Dict[str, Any], said: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]) -> Dict[str, Any]:
-    """The group with what a person already answered about the SAME place elsewhere (`said(spot)`: the answer's own fields, or
-    None) put on every place nobody has answered here: a place is never asked about twice."""
-    spots, n = [], 0
+    """The group with what a person said LAST about the same place elsewhere (`said(spot)`: the answer's own fields, or None)
+    put on every place where nobody has spoken since: a place is never asked about twice, and an answer taken back or changed
+    in one copy does not live on in another."""
+    spots, n, moved, rev = [], 0, False, int(group.get("rev") or 0) + 1
     for sp in group.get("spots") or []:
-        got = said(sp) if sp.get("answer") not in (YES, NO) else None
-        n += bool(got)
-        spots.append(dict(sp, **got) if got else sp)
-    return dict(group, spots=spots) if n else group
+        got = said(sp)
+        if not newer(got, sp):
+            spots.append(sp)
+            continue
+        n += 1
+        moved = moved or sp.get("answer") in ANSWERS
+        spots.append(dict({k: v for k, v in sp.items() if k not in _SAID and k != "unsure_look"}, **got, rev=rev))
+    if not n:
+        return group
+    out = dict(group, spots=spots, rev=rev)
+    if moved and isinstance(out.get("completeness"), dict):         # as answer_spot: a changed answer reopens the floor
+        if out["completeness"].get("answer") in (YES, NO):
+            out["earlier_completeness"] = out["completeness"]
+        out["completeness"] = None
+    return out
 
 
 _SAID = ("answer", "verdict", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "via", "group_size", "redecided")
 
 
 def said_at(spots: Iterable[Dict[str, Any]], sp: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """the yes or no given at this very place in another document of the same drawing"""
-    s = next((s for s in spots if s.get("answer") in (YES, NO) and abs(s["x"] - sp["x"]) < 2 and abs(s["y"] - sp["y"]) < 2), None)
+    """the last answer given at this very place in another document of the same drawing ("not sure" included)"""
+    s = max((s for s in spots if s.get("answer") in ANSWERS and abs(s["x"] - sp["x"]) < 2 and abs(s["y"] - sp["y"]) < 2),
+            key=said_when, default=None)
     return {k: s[k] for k in _SAID if s.get(k) is not None} if s else None
 
 
@@ -995,6 +1031,15 @@ def stale_groups(groups: Sequence[Dict[str, Any]], current: Dict[Tuple[str, str]
     return out
 
 
+def void_and_back(groups: Sequence[Dict[str, Any]], current: Dict[Tuple[str, str], str]) -> List[Dict[str, Any]]:
+    """The groups with answers that were retired because another file stood in their sheet's place, and whose own drawing is
+    the sheet's again."""
+    return [g for g in groups if g.get("status") == VOID and g.get("void_from", READY) == READY
+            and any(sp.get("answer") in (YES, NO) for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or []))
+            and current.get((str(g.get("track") or "filed"), str(g.get("sheet_number"))))
+            == (g.get("page_hash") or page_hash(g.get("file_hash"), g.get("page_number")))]
+
+
 def reading_finished(health: Iterable[Dict[str, Any]]) -> bool:
     """True when the set-health reading is a FINISHED one: some record exists and none says the reading failed or was
     never made. A finished reading with no refusal items means the app reads every tag itself; an unavailable or
@@ -1071,10 +1116,19 @@ def current_reader(group: Dict[str, Any]) -> bool:
     return group.get("reader_version") == READER_VERSION
 
 
-def rebuild_reason(group: Optional[Dict[str, Any]], item: Dict[str, Any]) -> Optional[str]:
+def reads_key(sheet_item: Optional[Dict[str, Any]], tag: Any) -> Optional[str]:
+    """where a reading of the sheet reads this tag, as one short string (None: the reading does not say)"""
+    if not sheet_item or "reads" not in sheet_item:
+        return None
+    at = sorted((round(float(r["x"])), round(float(r["y"]))) for r in sheet_item["reads"] or [] if str(r.get("mark")) == str(tag))
+    return hashlib.sha1(repr(at).encode()).hexdigest()[:16]
+
+
+def rebuild_reason(group: Optional[Dict[str, Any]], item: Dict[str, Any], reads: Optional[str] = None) -> Optional[str]:
     """ONE DECISION, EVERY PREPARE: why a group is built again from a new read of its page (None: leave it). Answers are
     carried over by refresh_group, so rebuilding is never a loss. A group is rebuilt when it does not exist or was never
-    finished (pending), the pass's refusal changed, it was made by an older reader (reader_version), or it could not be
+    finished (pending), the pass's refusal changed or its reading reads OTHER tags in the same numbers (`reads`: reads_key),
+    it was made by an older reader (reader_version), or it could not be
     asked (unmatched: the reason may be stale, a read may have failed once). Only a group that is asked and current is left."""
     if group is None or group.get("status") in (PENDING, VOID):
         return "new"
@@ -1082,6 +1136,8 @@ def rebuild_reason(group: Optional[Dict[str, Any]], item: Dict[str, Any]) -> Opt
         return "older reader"
     if refusal_changed(group, [item]):
         return "refusal changed"
+    if reads and group.get("reads_key") and group["reads_key"] != reads:
+        return "other tags read"
     if group.get("status") == UNMATCHED:
         return "was unmatched"
     return None
@@ -1372,6 +1428,8 @@ def banner(open_n: int, finish: Dict[str, Any]) -> str:
     if f:
         return (f"{q} would finish the {_and(f)} counts floor by floor; the whole-building total "
                 f"would still be refused")
+    if finish.get("some"):
+        return f"{q} would add to the door and window counts"
     return ""
 
 

@@ -155,11 +155,17 @@ MINIMUM_CHECK = "at least this many: some tags on this floor could not be read"
 OPEN_CHECK = ("at least this many: places on the drawings that may be this tag are waiting for an answer")
 
 
+UNASKED_CHECK = "at least this many: places on the drawings that may be this tag are not counted, look for them on the drawing"
+
+
 def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
     """what is drawn with no tag the app can read, when that is all that keeps the count open"""
     px = [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    doubt = next((d for p in px for d in p.get("doubt_any" if whole else "doubt") or []), None)
+    if doubt:
+        return "at least this many" + doubt
     if any(p.get("waiting_any" if whole else "waiting") for p in px):
-        return OPEN_CHECK
+        return UNASKED_CHECK if any(p.get("unasked_any" if whole else "unasked") for p in px) else OPEN_CHECK
     n = max((int(p.get("untagged_any" if whole else "untagged") or 0) for p in px), default=0)
     if not n:
         return OPEN_CHECK

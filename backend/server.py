@@ -88821,9 +88821,17 @@ async def _spot_prepare(pid: str) -> dict:
     for g_ in psq.stale_groups(list(have.values()), current_hash):
         res_ = await db[psq.COLLECTION].update_one(
             {"_id": g_["_id"], "project_id": pid, "updated_at": g_.get("updated_at")},
-            {"$set": {"status": psq.VOID, "void_reason": "the drawing was replaced", "updated_at": now}})
+            {"$set": {"status": psq.VOID, "void_reason": "the drawing was replaced", "void_from": g_.get("status"), "updated_at": now}})
         if getattr(res_, "matched_count", 0):
             have[str(g_["_id"])] = dict(g_, status=psq.VOID)
+    # ... AND COME BACK WITH THEIR ANSWERS WHEN THE SAME DRAWING DOES, whether or not the reading still refuses their tag: a "no"
+    # about a tag the app now reads is only known here
+    for g_ in psq.void_and_back(list(have.values()), current_hash):
+        res_ = await db[psq.COLLECTION].update_one(
+            {"_id": g_["_id"], "project_id": pid, "status": psq.VOID, "updated_at": g_.get("updated_at")},
+            {"$set": {"status": psq.READY, "updated_at": now}, "$unset": {"void_reason": "", "void_from": ""}})
+        if getattr(res_, "matched_count", 0):
+            have[str(g_["_id"])] = dict({k: v for k, v in g_.items() if k not in ("void_reason", "void_from")}, status=psq.READY, updated_at=now)
     todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
     refresh: Dict[str, dict] = {}
     for it in items:
@@ -88838,7 +88846,7 @@ async def _spot_prepare(pid: str) -> dict:
         # answers carried over; otherwise leave it
         if gid in have and have[gid].get("status") in (psq.READY, psq.UNMATCHED, psq.UNASKABLE, psq.VOID):
             # (a group retired because another file stood in its place comes back with that file, and its answers with it)
-            if psq.rebuild_reason(have[gid], it) is None:
+            if psq.rebuild_reason(have[gid], it, psq.reads_key(sc.item_for(sheet_items, it.get("track"), it["sheet"]), it["subject"])) is None:
                 continue
             refresh[gid] = have[gid]
         todo.setdefault((str(page["file_id"]), int(page["page_number"])), []).append((it, page, fam))
@@ -88873,6 +88881,7 @@ async def _spot_prepare(pid: str) -> dict:
             # every outline of the shape this family's tags are drawn in was looked at on this sheet (the sheet check)
             if str(fam) in (sheet_item.get("reconciled_families") or []):
                 doc["outlines_reconciled"] = True
+            doc["reads_key"] = psq.reads_key(sheet_item, it["subject"])
             if doc["_id"] in refresh and not live.get(str(it["subject"])):
                 continue        # the re-read failed: the old group stays as it was, and the next prepare tries again
             if not live.get(str(it["subject"])):
@@ -88939,14 +88948,15 @@ async def _spot_prepare(pid: str) -> dict:
                     {"$set": {"spots": spots}})
                 if getattr(res, "matched_count", 0):
                     break
-    await _spot_carry_answers(pid)
+    await _spot_carry_answers(pid, health_docs)
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 
-async def _spot_carry_answers(pid: str) -> None:
-    """A PLACE IS NEVER ASKED ABOUT TWICE: what a person already said about the same place of the same drawing - in the copy of
-    it in another set, or on the sheet's own check (a tag they tapped and named before a new reading listed it) - is put on
-    every place nobody has answered. Only empty places are filled, each document only while it is the one that was read."""
+async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
+    """A PLACE IS NEVER ASKED ABOUT TWICE: what a person said last about the same place of the same drawing - in the copy of
+    it in another set, or on the sheet's own check (a tag they tapped and named before a new reading listed it) - stands in
+    every document that holds the place (plan_spot_questions.newer), each written only while it is the one that was read.
+    A place one of the sheet's tag questions now holds is that question's alone (plan_sheet_check.held_by)."""
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
@@ -88955,6 +88965,13 @@ async def _spot_carry_answers(pid: str) -> None:
     for g in groups:
         if g.get("page_hash") and g.get("tag"):
             same.setdefault((g["page_hash"], g["tag"]), []).append(g)
+    stored = {str(c["_id"]): c.get("places") or [] for c in checks}
+    said_: Dict[str, list] = {}
+    for c in checks:
+        others = [p for x in checks if x is not c and x.get("page_hash") == c.get("page_hash") and x.get("track") != c.get("track")
+                  for p in x.get("places") or []]
+        said_[str(c["_id"])] = sc.carry(c, others) or stored[str(c["_id"])]
+    checks = [dict(c, places=said_[str(c["_id"])]) for c in checks]
     named: Dict[Any, List[dict]] = {}
     for c in checks:
         named.setdefault(c.get("page_hash"), []).extend(p for p in c.get("places") or [] if p.get("answer") in (psq.YES, psq.NO)
@@ -88965,19 +88982,26 @@ async def _spot_carry_answers(pid: str) -> None:
                                       {"$set": dict(fields, updated_at=datetime.now(timezone.utc))})
         except Exception as e:                    # the place is asked again: nothing is lost
             logger.warning("spot questions: earlier answers were not put on %s: %r", old["_id"], e)
+    asked: Dict[Any, List[dict]] = {}
+    gone = {g["_id"] for g in psq.superseded_groups(groups, health)}
     for g in groups:
         if g.get("status") != psq.READY:
             continue
         others = [s for x in same.get((g.get("page_hash"), g.get("tag"))) or [] if x is not g and x.get("track") != g.get("track")
                   for s in list(x.get("spots") or []) + list(x.get("earlier_spots") or [])]
-        new = psq.carry(g, lambda sp: psq.said_at(others, sp) or sc.said_of(named.get(g.get("page_hash")) or (), sp, g["tag"]))
+
+        def said(sp):
+            got = [s for s in (psq.said_at(others, sp), sc.said_of(named.get(g.get("page_hash")) or (), sp, g["tag"])) if s]
+            return max(got, key=psq.said_when, default=None)
+        new = psq.carry(g, said)
         if new is not g:
-            await put(psq.COLLECTION, g, {"spots": new["spots"], "rev": int(g.get("rev") or 0) + 1})
+            await put(psq.COLLECTION, g, {k: new.get(k) for k in ("spots", "rev", "completeness", "earlier_completeness") if k in new})
+        if g["_id"] not in gone:
+            asked.setdefault((g.get("page_hash"), str(g.get("track") or "filed")), []).append(new)
     for c in checks:
-        others = [p for x in checks if x is not c and x.get("page_hash") == c.get("page_hash") and x.get("track") != c.get("track")
-                  for p in x.get("places") or []]
-        places = sc.carry(c, others)
-        if places is not None:
+        key = str(c.get("track") or "filed")
+        places = sc.held_by(c, asked.get((c.get("page_hash"), key)) or (), sc.item_for(sc.items_of(health), key, c.get("sheet_number")))
+        if places != stored[str(c["_id"])]:
             await put(sc.COLLECTION, c, {"places": places})
 
 
@@ -89174,7 +89198,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     # in not_asked), never answered into a count that nothing would apply
     unreadable = {(str(h.get("track") or "filed"), str(h.get("sheet")), str(h.get("subject"))) for h in psq.unparseable_refusals(health_now)}
     # the same drawing in two sets is asked about once: its copy holds the same answers (psq.with_twins)
-    copies = set(psq.twins(live_all))
+    copies = group_copies = set(psq.twins(live_all))
     live = [g for g in live_all if g["_id"] not in gone and str(g["_id"]) not in copies
             and (str(g.get("track") or "filed"), str(g.get("sheet_number")), str(g.get("tag"))) not in unreadable]
     # A PERSON'S NO ALWAYS WINS: a tag the app now reads itself that includes a place a person said no to is a conflict, not
@@ -89273,11 +89297,24 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         st = "done"
     # the one look at the floors comes after the places: said in the banner's number before it is shown
     looks_on = {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions if q_.get("kind") in ("complete", "complete_group")}
+    # a count is finished only if nothing on its floors is left unasked: a set with more places than three questions can hold
+    # is not promised what the answers will not give
+    in_a_question = {str(m_["group_id"]) for q_ in questions for m_ in q_.get("members") or [q_]}
+    unasked_on = {(str(n_.get("track") or "filed"), str(n_["sheet"])) for n_ in not_asked if n_["why"] == sc.NOT_ASKED_WHY} | {
+        (str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
+        if g.get("status") == psq.READY and str(g["_id"]) not in in_a_question
+        and any(s_.get("answer") not in psq.ANSWERS for s_ in g.get("spots") or [])}
+    short = {str(g.get("tag")) for g in live if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) in unasked_on} if whole else set()
+    finish = {**finish, "building": [t_ for t_ in finish["building"] if t_ not in short],
+              "floors_only": [x_ for x_ in finish["floors_only"] if x_["tag"] not in short], "some": bool(short)}
     banner = psq.banner(open_n + (len((later & waits) - looks_on) if open_n else 0), finish)
     return {"state": st, "questions": questions,
             "progress": _spot_eta(groups, now) if busy else None,
-            "not_counted": sc.not_counted(checks, [g for g in live if (str(g.get("track") or "filed"), str(g.get("sheet_number")))
-                                                   in cur_hash]),
+            # (a "no" said again about a tag the app reads takes that tag out even where nothing else is left to ask)
+            "not_counted": sc.not_counted(checks, [g for g in live + [
+                dict(g_, spots=[s_ for s_ in g_.get("spots") or [] if s_.get("answer") == psq.NO and s_.get("redecided")])
+                for g_ in superseded_ok if str(g_["_id"]) not in group_copies]
+                if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) in cur_hash]),
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),

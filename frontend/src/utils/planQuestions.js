@@ -315,6 +315,10 @@ export function failWords(error) {
   if (status === 409 && /someone else answered/i.test(detail)) {
     return 'Someone else answered this since you loaded it. The list was reloaded: look at it again and answer.';
   }
+  if (status === 409 && /question changed since it was shown/i.test(detail)) {
+    return 'The answers or the circles on the drawing changed since this question was shown, so your answer was not saved. '
+      + 'The list was reloaded: look at it again, then answer.';
+  }
   if (status === 409) return 'This question is no longer open. The drawings may have changed. Going back to the list.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';
