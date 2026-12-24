@@ -1845,6 +1845,14 @@ def failure_row(reason: str, *, project_id: str, company_id: Optional[str], now:
             "company_id": company_id, "failed_at": now.isoformat(), "reason": str(reason)[:400]}
 
 
+def failure_words(reason: Any) -> str:
+    """Why a pass has no list, for a reader: a sentence the app wrote stays, the name of a program error does not reach a person (the log keeps it)."""
+    t = str(reason or "").strip()
+    if not t or re.match(r"[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Pool|Timeout|Warning)?:", t) and not t.startswith("not run:") or "Traceback" in t:
+        return "the comparison stopped before it was finished"
+    return t
+
+
 def _when(v: Any) -> Optional[datetime]:
     try:
         d = datetime.fromisoformat(str(v))
@@ -2119,7 +2127,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
             day = str(fail.get("failed_at") or "")[:10]
             tail = "; the earlier list is out of date" if summ is not None else ""
             return {"status": "not_ready", "reason": f"the last pass on {day} could not compare plumbing "
-                    f"with structure: {fail.get('reason')}{tail}", "failed_at": fail.get("failed_at"),
+                    f"with structure: {failure_words(fail.get('reason'))}{tail}", "failed_at": fail.get("failed_at"),
                     "computed_at": (summ or {}).get("computed_at"),
                     "summary": {"flags": 0, "within_tolerance": 0}, "items": [],
                     "not_checked": not_run_limits("the check did not finish"), "inconsistencies": []}

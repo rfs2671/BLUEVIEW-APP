@@ -172,6 +172,7 @@ class OneFunctionPicksThePlan(unittest.TestCase):
             ("plan_stacks.py", "_BELOW_SLAB_WORDS = re.compile"): "a plumbing plan drawn below the first-floor slab: no storey is named",
             ("plan_structural.py", 're.match(r"^FLOOR_(\\d+)$"'): "parses a LEVEL TOKEN the title parser already produced, not a title",
             ("plan_structure_vs_arch.py", 're.match(r"^FLOOR_(\\d+)$"'): "parses a LEVEL TOKEN the title parser already produced, not a title",
+            ("plan_structural_concrete.py", "_NO_MEMBER_LAYER = re.compile"): "reads the name of a drawing layer, never a sheet title",
         }
         used = set()
         for f in ("plan_clash.py", "plan_clash_concrete.py", "plan_sleeves.py", "plan_stacks.py", "plan_structural.py",

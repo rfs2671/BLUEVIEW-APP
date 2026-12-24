@@ -35,7 +35,7 @@ SORTS: Dict[str, Tuple[str, str]] = {
     "no_hole": ("{n} groups of pipes with no hole drawn near them, or with the hole drawn away from them", "A hole that is not left before the pour has to be drilled afterwards."),
     "drains": ("{n} places where a drain or a vent has no hole, or its hole is drawn away from it", "A hole that is not left before the pour has to be drilled afterwards."),
     "in_opening": ("{n} places where pipes stand in an opening made for something else", "Find out whether both fit."),
-    "line_up": ("{n} places where the holes do not line up from one floor to the next", "A straight pipe cannot go through both floors there."),
+    "line_up": ("{n} places where the holes do not line up from one floor to the next", "Where a hole does not go on, the pipe has to turn or the next hole is missing."),
     "floor_openings": ("{n} places with a floor opening that is not settled", "The structural plan has to show every big opening before the floor is poured."),
     "columns": ("{n} places where a column is drawn differently on the two plans", "The structural plan and the architect's plan have to show the same column."),
     "steel_wall": ("{n} steel walls or frames with pipes drawn in them", "They keep the building from swaying, and a hole can cut their steel."),
@@ -215,6 +215,9 @@ def join_same_place(items: Sequence[dict]) -> List[dict]:
 
 # ---- two places with the same words
 
+#: two lines whose marks have their middles this near (pt on the sheet) are at one spot
+ONE_SPOT_PT = 24.0
+
 def _middle(i: dict) -> Optional[Tuple[float, float]]:
     s = _spots(i)
     if s:
@@ -224,11 +227,12 @@ def _middle(i: dict) -> Optional[Tuple[float, float]]:
 
 
 def tell_apart(items: Sequence[dict]) -> List[dict]:
-    """Two or more places with one title and one place line on one drawing get "the left one", "the upper one", "number 2 of 4 from the left"."""
+    """Two or more lines with one place line on one drawing get "the left one", "the upper one", "number 2 of 4 from the left": always when they have
+    one title too, else when they stand more than ONE_SPOT_PT apart (one name for two far places sends the reader to the wrong one)."""
     same: Dict[Tuple, List[int]] = defaultdict(list)
     for n, i in enumerate(items):
         if i.get("title") and i.get("place") and (i.get("crop") or {}).get("page_id") is not None and _middle(i):
-            same[(i.get("track"), i["title"], i["place"], i["crop"]["page_id"])].append(n)
+            same[(i.get("track"), i["place"], i["crop"]["page_id"])].append(n)
     out = list(items)
     for ns in same.values():
         if len(ns) < 2:
@@ -238,9 +242,16 @@ def tell_apart(items: Sequence[dict]) -> List[dict]:
         tall = max(p[1] for p in at.values()) - min(p[1] for p in at.values())
         axis = 0 if wide >= tall else 1
         order = sorted(ns, key=lambda n: (at[n][axis], at[n][1 - axis]))
-        for k, n in enumerate(order):
-            words = (("the left one", "the right one") if axis == 0 else ("the upper one", "the lower one"))[k] if len(ns) == 2 else \
-                f"number {k + 1} of {len(ns)} {'from the left' if axis == 0 else 'from the top'}"
+        spots: List[List[int]] = []
+        for n in order:                     # lines of different titles at one spot are one place
+            near = next((s for s in spots if math.dist(at[n], at[s[0]]) <= ONE_SPOT_PT and items[n]["title"] not in [items[m]["title"] for m in s]), None)
+            near.append(n) if near else spots.append([n])
+        if len(spots) < 2:
+            continue
+        one = "one" if len({items[n]["title"] for n in ns}) == 1 else "place"
+        for k, n in ((k, n) for k, s in enumerate(spots) for n in s):
+            words = ((f"the left {one}", f"the right {one}") if axis == 0 else (f"the upper {one}", f"the lower {one}"))[k] if len(spots) == 2 else \
+                f"number {k + 1} of {len(spots)} {'from the left' if axis == 0 else 'from the top'}"
             place = f"{str(items[n]['place']).rstrip('. ')} ({words} on the drawing)."
             out[n] = dict(items[n], place=place, **({"where": place} if items[n].get("where") == items[n]["place"] else {}))
     return out

@@ -1261,7 +1261,8 @@ def material_of(rows: Iterable[dict]) -> Optional[str]:
         return CONCRETE
     for r in rows:
         at = r.get("attrs") or {}
-        if (r.get("evidence") or {}).get("framing") == STEEL_STUDS or re.match(r"(?i)steel[ _]?stud|cfs|cold", str(at.get("material") or "")):
+        studs_said = re.match(r"(?i)steel[ _]?stud|cfs|cold", str(at.get("material") or ""))
+        if studs_said or (r.get("evidence") or {}).get("framing") == STEEL_STUDS:
             return STEEL_STUDS
         thin = (at.get("thickness_in") or 0) <= STUD_WALL_IN[0] and (at.get("length_in") or 1e9) >= STUD_WALL_IN[1]
         if (r.get("element") in ("braced_frame", "bearing_wall") or at.get("system") in ("cfs_braced_frame", "bearing_wall")) and thin or at.get("schedule"):

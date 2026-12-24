@@ -3067,7 +3067,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                 kind_ = "opening" if all(h["what"] == "opening" for h in dh) else "door"
                 title = (f"{'Doors' if len(dh) > 1 else 'A door'} drawn through a solid concrete wall" if kind_ == "door"
                          else f"{'Openings' if len(dh) > 1 else 'An opening'} drawn through a solid concrete wall")
-                story = [f"The architect draws {'a' if len(dh) == 1 else len(dh)} {kind_}{'s' if len(dh) > 1 else ''}"
+                story = [f"The architect draws {('an' if kind_ == 'opening' else 'a') if len(dh) == 1 else len(dh)} {kind_}{'s' if len(dh) > 1 else ''}"
                          + (f" ({', '.join(tags)})" if tags else "") + " where the structural plan draws solid walls."]
                 story.append(f"The engineer must approve these openings before the walls are poured ({_sheet_plain(note['sheet'])} note {note['note']})."
                              if note else _ASK_BOTH)
