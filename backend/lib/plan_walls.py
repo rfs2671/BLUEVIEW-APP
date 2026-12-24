@@ -1908,6 +1908,13 @@ def runs_through(q: Piece, pieces: Sequence[Piece], short: Sequence[Piece], ppi:
           and q.t > p.t + small and (abs(p.b - q.a) <= small or abs(q.b - p.a) <= small)]
     if not on:
         return None, False
+    # the end of a wall as thick as q itself, parted from it by the end of a wall abutting there: that wall's own stretch
+    if any(o.axis == q.axis and abs(o.s - q.s) <= 0.5 and abs(o.e - q.e) <= 0.5 and small < max(o.a - q.b, q.a - o.b) <= o.t
+           and any(r.axis != q.axis and r.s <= min(o.b, q.b) + small and r.e >= max(o.a, q.a) - small
+                   and r.t <= max(o.a - q.b, q.a - o.b) + small
+                   and any(abs(z - f) <= small for z in (r.a, r.b) for f in (q.s, q.e)) for r in pieces)
+           for o in pieces if o is not q):
+        return None, False
     p = max(on, key=lambda p: (p.length, -p.a))
     past = any(o is not p and abs(o.c - p.c) <= ctol and abs(o.t - p.t) <= ttol and (o.a < q.a) != (p.a < q.a) for o in on)
     others = [o for o in short if o is not q and o.axis != q.axis]
@@ -3446,6 +3453,37 @@ def inner_lines(out: Dict[str, Any], sheet, outlines: Sequence[Tuple[float, floa
         out.pop("unlisted_layers", None)
 
 
+def dash_pairs(rects: Sequence[List[float]], lines: Dict[str, Sequence[Tuple[float, float, float]]]
+               ) -> Dict[Tuple[float, ...], List[List[float]]]:
+    """{one pair: the short pairs in it}: DASH_MIN_STROKES or more pairs in one line at DASH_GAP_PT are the dashes of one
+    dashed pair of lines. A pair with a stroke across at an end is a closed box (a column of a row of columns), no dash."""
+    ends = {ax: {(round(c), round(z)) for c, a, b in ls for z in (a, b)} for ax, ls in lines.items()}
+
+    def boxed(r: Sequence[float], h: bool) -> bool:
+        a, b, s, e = (r[0], r[2], r[1], r[3]) if h else (r[1], r[3], r[0], r[2])
+        return any((round(x) + i, round(y) + j) in ends.get("v" if h else "h", ())
+                   for x in (a, b) for y in (s, e) for i in (-1, 0, 1) for j in (-1, 0, 1))
+    got: Dict[Tuple[float, ...], List[List[float]]] = {}
+    for h in (True, False):
+        rows: Dict[Tuple[float, float], List[List[float]]] = defaultdict(list)
+        for r in rects:
+            if ((r[2] - r[0]) >= (r[3] - r[1])) == h or max(r[2] - r[0], r[3] - r[1]) <= DASH_MAX_PT:
+                rows[(r[1], r[3]) if h else (r[0], r[2])].append(r)
+        i = 0 if h else 1
+        for row in rows.values():
+            run: List[List[float]] = []
+            for r in sorted(row, key=lambda q: q[i]) + [None]:
+                if r is not None and (r[i + 2] - r[i] > DASH_MAX_PT or boxed(r, h)):
+                    continue
+                if r is not None and run and DASH_GAP_PT[0] <= r[i] - run[-1][i + 2] <= DASH_GAP_PT[1]:
+                    run.append(r)
+                    continue
+                if len(run) >= DASH_MIN_STROKES:
+                    got[tuple([*run[0][:2], *run[-1][2:]])] = run
+                run = [r] if r is not None else []
+    return got
+
+
 def unlisted_layers(page, sheet, wall_layers: Iterable[str] = (), not_wall_layers: Iterable[str] = (),
                     openings: Optional[List[Dict[str, Any]]] = None, keep_all: bool = False) -> List[Dict[str, Any]]:
     """Every layer OUTSIDE the closed vocabulary that draws paired faces on this plan: [{layer, paired_lf, pieces,
@@ -3503,6 +3541,12 @@ def unlisted_layers(page, sheet, wall_layers: Iterable[str] = (), not_wall_layer
                                  "why": (f"opening, not counted: layer {name!r} is named an opening and draws its "
                                          f"{lf:.1f} LF of paired lines dashed - not a wall")})
             continue
+        joined = dash_pairs(rects, lines)
+        for r in joined:
+            lf += (max(r[2] - r[0], r[3] - r[1]) - sum(max(q[2] - q[0], q[3] - q[1]) for q in joined[r])) / sheet.at(
+                (r[0] + r[2]) / 2, (r[1] + r[3]) / 2).pt_per_in / 12.0
+        inside = {id(q) for qs in joined.values() for q in qs}
+        rects = [q for q in rects if id(q) not in inside] + [list(r) for r in joined]
         out.append({"layer": name, "paired_lf": round(lf, 1),
                     "bbox": [min(r[0] for r in rects), min(r[1] for r in rects),
                              max(r[2] for r in rects), max(r[3] for r in rects)],

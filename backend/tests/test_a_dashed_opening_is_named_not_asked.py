@@ -115,6 +115,15 @@ class ADashedOpeningIsNamed(unittest.TestCase):
         self.assertEqual(asked(res), ["A-WALL-ABOVE"])
         self.assertEqual(named(res), [])
 
+    def test_a_row_of_boxes_is_no_dashed_line(self):
+        # columns of one size at one spacing on a layer of their own: closed boxes, never one long wall
+        def box(x, y, w, h):
+            return _draw("S-MISC", ("l", (x, y), (x + w, y)), ("l", (x, y + h), (x + w, y + h)),
+                         ("l", (x, y), (x, y + h)), ("l", (x + w, y), (x + w, y + h)))
+        res = read([box(200 + i * 27, 400, 13.5, 9) for i in range(20)])
+        self.assertEqual(asked(res), [])
+        self.assertTrue(named(res)[0][1].startswith("boxes: "), named(res))
+
     def test_the_open_words_are_a_closed_list(self):
         from lib import plan_walls as pw
         for name, want in (("A-Wall-Open", True), ("A-WALL-OPENING", True), ("OPENINGS", True), ("A-OPEN", True),

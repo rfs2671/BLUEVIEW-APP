@@ -60,6 +60,17 @@ class ALineBelongsToTheThicknessDrawnThere(unittest.TestCase):
         self.assertAlmostEqual(got["5"], (400 - JOG) / Q / 12, delta=0.02, msg=got)
         self.assertAlmostEqual(got["2"], (JOG - 100) / Q / 12, delta=0.02, msg=got)
 
+    def test_wherever_the_closet_wall_abuts_below_the_jog(self):
+        global ABUT
+        was = ABUT
+        try:
+            for ABUT in (253.0, 256.0, 262.0, 270.0, 280.0, 300.0):
+                got = lengths(*plan())
+                self.assertAlmostEqual(got["5"], (400 - JOG) / Q / 12, delta=0.02, msg=(ABUT, got))
+                self.assertAlmostEqual(got["2"], (JOG - 100) / Q / 12, delta=0.02, msg=(ABUT, got))
+        finally:
+            ABUT = was
+
     def test_moved_every_way_it_reads_the_same(self):
         base = lengths(*plan())
         for f in (lambda x, y: (x + 333.0, y + 77.0), lambda x, y: (-x + 1500.0, y), lambda x, y: (x, -y + 900.0)):
