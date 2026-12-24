@@ -10,7 +10,7 @@ not be what the placement was fitted on."""
 import numpy as np
 import pytest
 
-from lib import plan_structural as ST
+from lib import plan_align as AL, plan_clash as C, plan_structural as ST
 
 PPI = 1.5
 
@@ -192,38 +192,90 @@ def test_another_buildings_walls_are_still_refused(seed):
     assert not got["ok"], got
 
 
-# ── a second witness: the column outlines both drawings share ─────────────
+# ── a second witness: the floor next to this one ──────────────────────────
 
-def test_the_columns_settle_what_the_walls_cannot():
-    seen = []
+def put(x_in, y_in):
+    return {"neighbour": {"at": (x_in * PPI, y_in * PPI), "text": "S-102 stands in the walls of A-102"}}
 
-    def witness(registration, shifts):
-        seen.extend(shifts)
-        return [True] * len(shifts)
 
-    sheet = {"bodies": bodies(twice_along_x(thick(6.0), 4)), "witness": witness}
-    got = check(elements(thick(6.0)), {"bodies": sheet["bodies"]}, fit(kinds=("corners",)))
-    assert got["ok"] is False and "do not choose" in got["why"]      # without the witness: 6 in walls bound the doubt at 3
-    got = check(elements(thick(6.0)), sheet, fit(kinds=("corners",)))
+def test_the_neighbouring_floor_settles_what_the_walls_cannot():
+    two = bodies(twice_along_x(thick(6.0), 4))
+    got = check(elements(thick(6.0)), {"bodies": two}, fit())
+    assert got["ok"] is False and "do not choose" in got["why"]      # by itself: 6 in walls bound the doubt at 3
+    got = check(elements(thick(6.0)), {"bodies": two, **put(0.4, -0.3)}, fit())
     assert got["ok"], got["why"]
-    assert got["witness"] == "column outlines" and not got["doubt_in"] and [-4.0, 0.0] in seen
+    assert got["witness"] == AL.NEIGHBOUR and "0.5 in" in got["witness_text"] and not got["doubt_in"]
+    rg = ST.with_wall_check(fit(), got)
+    assert rg["usable"] and C._wall_problem(rg) is None
 
 
-def test_a_placement_fitted_on_columns_gets_no_column_witness():
-    sheet = {"bodies": bodies(twice_along_x(thick(6.0), 4)), "witness": lambda r, s: [True] * len(s)}
-    got = check(elements(thick(6.0)), sheet, fit(kinds=("columns", "corners")))
+@pytest.mark.parametrize("dx,dy", [(4, 0), (-4, 0), (0, 5), (2, 0), (180, 0)])
+def test_a_neighbour_that_puts_the_sheet_elsewhere_vouches_for_nothing(dx, dy):
+    got = check(elements(thick(6.0)), {"bodies": bodies(twice_along_x(thick(6.0), 4)), **put(dx, dy)}, fit())
     assert not got["ok"] and not got.get("witness")
 
 
-def test_the_column_outlines_rule_out_a_shift_from_the_right_offset_and_not_back_to_it():
-    from tests.test_sheets_are_laid_over_each_other_at_any_scale import Building, pair
-    from lib import plan_align as AL, plan_sheet as PS
-    A, S, _a, _s = pair(Building(1), sa="1/4", ss="1/4")
-    old = PS.register_offset(A, S)
-    assert old["usable"]
-    assert AL.column_witness(A, S, old, [(0.0, 4.0), (-4.0, 0.0), (8.0, 8.0)]) == [True, True, True]
-    off = dict(old, dy=old["dy"] + 4 * PPI)
-    assert AL.column_witness(A, S, off, [(0.0, -4.0), (0.0, 4.0)]) == [False, False]
+def test_the_neighbour_does_not_replace_the_walls():
+    far = [[[x + 900.0, y] for x, y in p] for p in WALLS]            # this sheet's walls stand on none of the plan's
+    got = check(elements(WALLS), {"bodies": bodies(far), **put(0, 0)}, fit())
+    assert not got["ok"] and "almost none" in got["why"]
+
+
+def test_the_clash_takes_an_even_wall_check_only_with_the_neighbours_proof():
+    even = {"wall_share_best": 0.2593, "wall_share_second": 0.2601, "wall_check": True}
+    assert "does not choose" in C._wall_problem(even)
+    assert "does not choose" in C._wall_problem(dict(even, witness="column outlines"))
+    assert C._wall_problem(dict(even, witness=AL.NEIGHBOUR)) is None
+    assert C._wall_problem(dict(even, witness=AL.NEIGHBOUR, wall_check=False))
+
+
+def two_floors(turn=0, ss="1/4", other=None):
+    """staged pairs, their wall checks and a page loader for two floors of one building, each sheet at its own place on
+    the paper; the registrations are the true ones"""
+    from tests import test_sheets_are_laid_over_each_other_at_any_scale as T
+    k = T.PPI["1/4"] / T.PPI[ss]
+    floors = [T.Building(1), T.Building(other or 1)]
+    if not other:                                                    # the same frame and walls, other rooms
+        floors[1].partitions = T.Building(7).partitions[:6]
+    staged, sheets = [], {}
+    for n, (b, oa, os_) in enumerate(zip(floors, [(300.0, 200.0), (312.0, 187.0)], [(150.0, 260.0), (201.0, 243.0)]), 1):
+        A, S, a, o = T.pair(b, sa="1/4", ss=ss, turn=turn, oa=oa, os_=os_)
+        rot = (360 - turn) % 360
+        d = (k * AL.quarter(np.asarray(o, float).reshape(-1, 2), rot) - np.asarray(a, float).reshape(-1, 2)).mean(axis=0)
+        rg = {"usable": True, "dx": float(d[0]), "dy": float(d[1]), "ratio": k, "rotation": rot}
+        s_row, a_row = ({"sheet_number": f"{c}-10{n}", "page_id": f"{c}{n}"} for c in "SA")
+        sheets[f"S{n}"] = S
+        staged.append(({}, s_row, a_row, None, [], False, rg, {}, A))
+    good = {"ok": True, "wall_share_best": 0.8, "wall_share_second": 0.2}
+    return staged, [{"ok": False}, good], lambda row: sheets[row["page_id"]]
+
+
+@pytest.mark.parametrize("turn,ss", [(0, "1/4"), (0, "3/16"), (90, "1/4"), (270, "3/16")])
+def test_the_neighbour_gives_the_true_position_at_any_scale_and_turn(turn, ss):
+    staged, checks, load = two_floors(turn, ss)
+    got = ST.neighbour_position(0, staged, checks, load)
+    assert got is not None and "S-102 stands in the walls of A-102" in got["text"]
+    off = np.asarray(got["at"]) - [staged[0][6]["dx"], staged[0][6]["dy"]]
+    assert np.linalg.norm(off) / PPI < 1.0
+
+
+def test_a_neighbour_that_is_not_proven_by_itself_is_not_asked():
+    staged, checks, load = two_floors()
+    for worse in ({"ok": False}, {"doubt_in": 4.0}, {"witness": AL.NEIGHBOUR}, {"wall_share_second": 0.7}):
+        assert ST.neighbour_position(0, staged, [checks[0], dict(checks[1], **worse)], load) is None, worse
+
+
+def test_a_neighbour_at_another_scale_or_on_the_same_page_is_not_asked():
+    staged, checks, load = two_floors()
+    row = list(staged[1])
+    assert ST.neighbour_position(0, [staged[0], (*row[:6], dict(row[6], ratio=2.0), *row[7:])], checks, load) is None
+    assert ST.neighbour_position(0, [staged[0], (row[0], staged[0][1], *row[2:])], checks, load) is None
+
+
+@pytest.mark.parametrize("seed", [2, 3, 5, 8])
+def test_another_building_is_no_neighbour(seed):
+    staged, checks, load = two_floors(other=seed)
+    assert ST.neighbour_position(0, staged, checks, load) is None
 
 
 def test_a_row_says_how_closely_its_sheets_were_lined_up():
@@ -231,20 +283,3 @@ def test_a_row_says_how_closely_its_sheets_were_lined_up():
     assert ST.row_note(None, {"lined_up": "lined up to within about 4 in"}) == "lined up to within about 4 in"
     assert ST.row_note("structure per filed set S-101", {"lined_up": "lined up to within about 4 in"}) == \
         "structure per filed set S-101; lined up to within about 4 in"
-
-
-def test_a_stair_is_not_slid_by_one_tread():
-    from tests.test_sheets_are_laid_over_each_other_at_any_scale import Building, pair, _box
-    from lib import plan_align as AL, plan_sheet as PS
-    b = Building(1)
-    treads = []
-    for i in range(8):                                   # a stair: eight 36 x 10 in treads, on both sheets
-        treads += _box(300.0, 60.0 + 10 * i, 336.0, 70.0 + 10 * i)
-    b.columns = []                                       # no columns: the treads are the only column-sized outlines
-    b.walls += treads
-    A, S, _a, _s = pair(b, sa="1/4", ss="1/4")
-    old = PS.register_offset(A, S)
-    assert old["usable"]
-    assert AL.column_witness(A, S, old, [(0.0, 10.0), (0.0, -10.0)]) == [True, True]
-    off = dict(old, dy=old["dy"] + 10 * PPI)             # one tread out: the drawing must not vouch for it
-    assert AL.column_witness(A, S, off, [(0.0, -10.0)]) == [False]      # back to the truth is never ruled out

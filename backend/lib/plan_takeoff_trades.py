@@ -231,6 +231,8 @@ def _reg_text(reg: Optional[dict]) -> str:
     if reg.get("wall_share_best") is not None:
         bits.append(f"walls on A walls {reg['wall_share_best']:.0%} (runner-up {reg.get('wall_share_second'):.0%})"
                     if reg.get("wall_share_second") is not None else f"walls on A walls {reg['wall_share_best']:.0%}")
+    if reg.get("witness_text"):
+        bits.append(reg["witness_text"])
     return ", ".join(bits)
 
 

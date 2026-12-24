@@ -53,7 +53,6 @@ whether the structure's walls then stand on the architect's (`wall_check`).
 from __future__ import annotations
 
 import json
-import functools
 import math
 import re
 from collections import defaultdict
@@ -392,13 +391,53 @@ def _covered(samples: np.ndarray, thick: np.ndarray, along: np.ndarray, whole: n
             out[idx, j0:j0 + len(sh)] |= hit
     return out
 
+WITNESS_KEYS = ("witness", "witness_text")
+#: at most this many neighbouring floors are asked for one sheet
+NEIGHBOURS_ASKED = 2
+
+
+def neighbour_position(i: int, staged: Sequence[tuple], checks: Sequence[dict], load: Callable[[dict], dict]) -> Optional[dict]:
+    """Where the floors next to pair `i` put its structural sheet, read without comparing that sheet with its own plan:
+    the two structural sheets are laid on each other, the two plans are laid on each other, and the neighbour's own
+    walls choose its place. {"at": (dx, dy), "text"}, or None.
+
+    Every link must be proven by the drawings (plan_align.checked_shift). The neighbour must have passed its wall check by
+    itself, with no doubt and MIN_MARGIN times the share of its best rival: a borrowed place is never lent on."""
+    _pr, s, a, _lv, _l, _t, rg, _g, asheet = staged[i]
+    turn = lambda r: (float(r.get("ratio") or 1.0), int(r.get("rotation") or 0))
+    page = lambda p: (p.get("file_id") or p.get("file_name"), p.get("page_number"), p.get("page_id"))
+    near = []
+    for j, (_p, sj, aj, _lj, _ll, _tt, rj, _gj, _aj) in enumerate(staged):
+        c = checks[j]
+        if (j != i and c["ok"] and not c.get("doubt_in") and not c.get("witness") and rj.get("usable")
+                and c["wall_share_best"] >= AL.MIN_MARGIN * c["wall_share_second"]
+                and turn(rj) == turn(rg) and page(sj) != page(s) and page(aj) != page(a)):
+            near.append(j)
+    mine = None
+    for j in sorted(near, key=lambda j: (abs(j - i), j))[:NEIGHBOURS_ASKED]:
+        _p, sj, aj, _lj, _ll, _tt, rj, _gj, aj_sheet = staged[j]
+        plans = AL.checked_shift(asheet, aj_sheet, census=PS.register_offset)
+        if not plans.get("usable") or plans.get("independently_confirmed") is not True:
+            continue
+        mine = mine or load(s)
+        frames = AL.checked_shift(mine, load(sj), census=PS.register_offset)
+        if not frames.get("usable") or frames.get("independently_confirmed") is not True:
+            continue
+        k, rot = turn(rg)
+        fx, fy = AL.quarter(np.array([[frames["dx"], frames["dy"]]]), rot)[0] * k
+        return {"at": (rj["dx"] + plans["dx"] - fx, rj["dy"] + plans["dy"] - fy),
+                "text": (f"{sj.get('sheet_number')} stands in the walls of {aj.get('sheet_number')}, and through it this "
+                         "sheet comes to the same place")}
+    return None
+
+
 def with_wall_check(registration: dict, wc: dict) -> dict:
     """The S pair's verdict: the shared offset rule AND the wall check.
     A copy; the shared function's own fields are kept as they were."""
     rg = dict(registration, wall_share_best=wc["wall_share_best"],
               wall_share_second=wc["wall_share_second"], wall_length_pt=wc["wall_length_pt"],
               wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"),
-              **({"witness": wc["witness"]} if wc.get("witness") else {}))
+              **{k: wc[k] for k in WITNESS_KEYS if wc.get(k)})
     if wc["ok"] and wc.get("doubt_in"):
         doubt = wc["doubt_in"]
         rg.update(doubt_in=doubt, lined_up=f"lined up to within about {math.ceil(doubt - 0.05)} in")
@@ -493,13 +532,13 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     sizes = [got[3] * k / ppi for got in (_oriented(e["polygon"]) for e in elements
                                           if e["element"] not in AREA_ELEMENTS) if got is not None]
     bound = min([MAX_DOUBT_IN] + [t / 2 for t in sizes if t >= 1.0])
-    # A SECOND WITNESS: the column-sized outlines the two drawings share, when the placement was not fitted on columns
-    witness = arch_sheet.get("witness")
-    if len(bad) and witness is not None and "columns" not in fit:
-        ruled = np.asarray(witness(registration, shifts[bad + 1].tolist()), dtype=bool)
-        if ruled.any():
-            bad = bad[~ruled]
-            out["witness"] = "column outlines"
+    # A SECOND WITNESS: where the floor next to this one puts the sheet (neighbour_position). It speaks only for this offset
+    at = arch_sheet.get("neighbour")
+    if len(bad) and at is not None:
+        off = np.asarray(at["at"], dtype=float) / ppi - d0
+        if np.linalg.norm(off) <= BODY_TOL_IN:
+            bad = bad[np.linalg.norm(shifts[bad + 1] - off, axis=1) <= BODY_TOL_IN]
+            out.update(witness=AL.NEIGHBOUR, witness_text=f"{at['text']}, {np.linalg.norm(off):.1f} in from this offset")
     far = np.linalg.norm(shifts[1:], axis=1)
     # the rivals the walls cannot rule out: [x in, y in, ft that stand only at the chosen offset, ft only at the rival]
     out["unresolved"] = [[round(float(shifts[j + 1][0]), 1), round(float(shifts[j + 1][1]), 1), round(float(won[j]) / 12, 1),
@@ -1689,14 +1728,28 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             # the independent check reads the A plan's wall bodies: the wall reader is slow, so only for a placed pair
             asheet["bodies"] = (arch_bodies(apg, set_legend(), str(a.get("sheet_title") or "")) if rg.get("usable")
                                 else {"why": "the registration was refused, so the walls were not read"})
-            asheet["witness"] = functools.partial(AL.column_witness, asheet, ssheet)
         finally:
             spg.close()
             apg.close()
         staged.append((pr, s, a, lv, levels, typical, rg, got, asheet))
     _corroborate_below(staged)
-    for pr, s, a, lv, levels, typical, rg, got, asheet in staged:
-        rg = with_wall_check(rg, wall_check(got["elements"], asheet, rg))
+    checks = [wall_check(st[7]["elements"], st[8], st[6]) for st in staged]
+
+    def load(row):
+        pg = open_page(row)
+        try:
+            return AL.describe(PS.load_sheet(pg), pg, row)
+        finally:
+            pg.close()
+
+    asked = {}
+    for i, c in enumerate(checks):
+        if not c["ok"] and c.get("unresolved") and staged[i][6].get("usable"):
+            at = neighbour_position(i, staged, checks, load)
+            if at:
+                asked[i] = wall_check(staged[i][7]["elements"], dict(staged[i][8], neighbour=at), staged[i][6])
+    for i, (pr, s, a, lv, levels, typical, rg, got, asheet) in enumerate(staged):
+        rg = with_wall_check(rg, asked.get(i) or checks[i])
         els = got["elements"]
         els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
                                      for h in hold_notes])
@@ -1735,7 +1788,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
-                reg_row.update({k: rg[k] for k in ("wall_check_kind", "independently_confirmed", "doubt_in", "lined_up")
+                reg_row.update({k: rg[k] for k in ("wall_check_kind", "independently_confirmed", "doubt_in", "lined_up", *WITNESS_KEYS)
                                 if rg.get(k) is not None})
                 if rg.get("proven_by"):
                     reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS})
@@ -1854,7 +1907,8 @@ def track_row(track: str, result: Dict[str, Any], *, project_id: str,
                               "registration": {k: (p["registration"] or {}).get(k) for k in (
                                   "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors",
                                   "margin", "wall_share_best", "wall_share_second", "usable", "refused",
-                                  "corners_arch", "corners_other", "anchor_fraction")},
+                                  "corners_arch", "corners_other", "anchor_fraction")}
+                              | {k: p["registration"][k] for k in WITNESS_KEYS if (p["registration"] or {}).get(k)},
                               **({"registration_basis": p["registration"]["basis"]}
                                  if (p.get("registration") or {}).get("basis") else {})}
                              for p in s.get("pairs") or []],

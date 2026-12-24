@@ -1318,7 +1318,8 @@ def _wall_problem(rg: Optional[dict]) -> Optional[str]:
         return "the wall check failed: the S walls do not choose this offset"
     if best is None or second is None:
         return "the wall check is not on the row (its independent check cannot be shown)"
-    if not second < best:
+    from lib.plan_align import NEIGHBOUR
+    if not second < best and rg.get("witness") != NEIGHBOUR:
         return (f"the wall check does not choose the offset: {best:.1%} of the S wall length on A walls "
                 f"at it, {second:.1%} at the runner-up peak")
     return None

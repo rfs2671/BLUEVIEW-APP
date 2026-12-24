@@ -517,34 +517,6 @@ def match_columns(a: Features, o: Features, t, mask: Optional[list] = None) -> T
     return np.array(res).reshape(-1, 2), np.array(at).reshape(-1, 2)
 
 
-def column_witness(arch: dict, other: dict, registration: dict, shifts_in: Sequence[Sequence[float]]) -> List[bool]:
-    """For each shift (real inches, added to the registration's offset): True when the two drawings themselves rule it
-    out, by the column-sized outlines they share (columns, or a stair's treads). Those outlines must lean to the
-    registration's own offset - more of them stand only there than only at the shifted one - and then either do so
-    decisively (MIN_ONLY of them, MIN_MARGIN times as many), or, when a repeat such as one tread's run leaves them a
-    few apart, the drawn wall lines beat the shift by MIN_MARGIN. Sheets that draw no such outline rule out nothing."""
-    ppi = float(arch.get("pt_per_in") and _lazy(arch["pt_per_in"]) or DEFAULT_PPI)
-    a = _features(arch, ppi, 0)
-    o = _features(other, ppi / float(registration.get("ratio") or 1.0), int(registration.get("rotation") or 0))
-    t = np.array([registration["dx"], registration["dy"]], dtype=float) / ppi
-    mask: list = []
-    match_columns(a, o, t, mask)
-    mine = mask[0]
-    walls_here: Optional[float] = None
-    out = []
-    for shift in shifts_in:
-        there: list = []
-        match_columns(a, o, t + np.asarray(shift, dtype=float), there)
-        here_only, there_only = int((mine & ~there[0]).sum()), int((there[0] & ~mine).sum())
-        ruled = here_only >= MIN_ONLY["columns"] and here_only >= MIN_MARGIN * there_only
-        if not ruled and here_only > there_only:
-            if walls_here is None:
-                walls_here = read_placement(a, o, t)["wall_share"]
-            ruled = walls_here > 0 and walls_here >= MIN_MARGIN * read_placement(a, o, t + np.asarray(shift, dtype=float))["wall_share"]
-        out.append(bool(ruled))
-    return out
-
-
 def runs(ok: np.ndarray, line: np.ndarray, least: int) -> np.ndarray:
     """`ok` kept only where at least `least` samples in a row of one line are ok."""
     if not len(ok):
@@ -1188,6 +1160,8 @@ def not_proven(registration: Optional[dict]) -> Optional[str]:
     return NOT_PROVEN + (f" ({rg['confirmation']})" if rg.get("confirmation") else "")
 
 
+#: the proof a structural sheet borrows from the floor next to it (plan_structural.neighbour_position)
+NEIGHBOUR = "neighbouring floor"
 NOT_PROVEN = "the position of this sheet over the plan is not proven by a second, independent reading"
 
 
