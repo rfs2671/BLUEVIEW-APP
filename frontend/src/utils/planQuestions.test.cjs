@@ -95,6 +95,8 @@ ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_oth
   'each refusal has its own words');
 ok(/\$\{q\.evidence \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
   'a picture is kept for the evidence it was fetched with');
+ok(/const cropKey = [^\n]*\$\{q\.evidence_hash \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')),
+  'a picture is kept for the drawings it was cut from (the column question says which by its evidence hash)');
 
 // ── no floor is "already worked out": a person always confirms, so the screen has no such card ──
 ok(!/SettledHeights|settledRows|SETTLED_/.test(read('app/projects/[id]/plan-questions.jsx')) && !M.settledRows && !M.SETTLED_TITLE, 'the card and its words are gone');
@@ -122,8 +124,19 @@ const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1,
 ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
 ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
 ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
-ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
+ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash, null, version, sent\.choice\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id, q\.plan_n \|\| 0\)/.test(scr),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
+
+// ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
+const CQ = (id, answer) => ({ kind: 'column_confirm', id, group_id: 'columns', spot_id: id, answer, geometry_hash: 'h' });
+ok(M.isColumnQuestion(CQ('c1')) && !M.isColumnQuestion({ kind: 'wall_confirm' }), 'a column question is told by its kind');
+const mc = M.mergeColumns({ state: 'none', questions: [] }, { questions: [CQ('c1'), CQ('c2', 'yes')] });
+ok(mc.state === 'ready' && mc.questions.length === 2, 'column questions make a list to answer');
+ok(M.mergeColumns({ state: 'none' }, null).state === 'none' && M.mergeColumns({ state: 'none' }, { questions: [] }).state === 'none', 'no column list changes nothing');
+ok(/size is left to be measured/.test(M.COLUMN_ANSWER_NOTES.yes) && /left out/.test(M.COLUMN_ANSWER_NOTES.no), 'Yes and No say what they do to the count');
+ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, version\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(scr)
+  && /columnQuestions\(projectId\)/.test(scr) && /column-questions/.test(read('src/utils/api.js')),
+  'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
@@ -151,7 +164,7 @@ ok(many.length === M.MAX_TAPS, 'never more than the server accepts');
 ok(M.tapWords(0) === 'No places marked yet.' && /^1 place marked/.test(M.tapWords(1)) && /^3 places marked/.test(M.tapWords(3)), 'the count of places in words');
 const apiSrc = read('src/utils/api.js');
 ok(/missing_taps/.test(apiSrc) && /answer === 'no' && Array\.isArray\(missingTaps\)/.test(apiSrc), 'the taps ride only on a No');
-ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
+ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps, \{ rev: f\.rev, evidence_hash: f\.evidence_hash \}\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
@@ -210,5 +223,11 @@ ok(/drawings changed|newQuestionWords/.test(noSlabScreen) && /'Answer it'/.test(
 ok(/setUnread/.test(read('src/components/DrawingsDisagree.jsx')), 'a failed comparison is said on Takeoff & Model');
 ok(M.bannerFor(nothing, { questions: [], no_slab: [] }) === null && M.bannerFor(null, null) === null, 'nothing, no box');
 ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions would finish X' } }, null).words === '2 quick questions would finish X', 'the server words come first');
+const typeQ = { kind: 'wall_confirm', unit: 'wall_type', answer: null, prefill: 'P2', choices: [{ value: 'P2', text: 'Type P2' }] };
+ok(M.wallSend('type:P2').answer === 'yes' && M.wallSend('type:P2').choice === 'P2', 'a type button is a yes with the type');
+ok(M.wallSend('no').answer === 'no' && M.wallSend('no').choice === null, 'the other buttons carry no type');
+ok(M.typeButtons(typeQ)[0].selected && M.typeButtons(typeQ)[0].value === 'type:P2', 'the only type comes highlighted and still needs the tap');
+ok(M.typeButtons({ kind: 'wall_confirm' }).length === 0, 'an apartment question has no type buttons');
+ok(/P2/.test(M.typeAnswerNote({ ...typeQ, answer: 'yes', choice: 'P2' })), 'what was picked is said');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

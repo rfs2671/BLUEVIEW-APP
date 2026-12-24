@@ -24,7 +24,8 @@ import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
-  isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
+  isWallQuestion, wallSend, typeButtons, typeAnswerNote, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
+  isColumnQuestion, mergeColumns, COLUMN_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
@@ -114,6 +115,9 @@ function Notice({ tone, children, style }) {
 
 const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
+// One picture per question, per set of walls and per set of places drawn: any of them changing fetches it again.
+const cropKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.picture_hash || ''}/${q.evidence || ''}/${q.evidence_hash || ''}/${q.plan_n || 0}`;
+
 export default function PlanQuestionsScreen() {
   const router = useRouter();
   const { id, see } = useLocalSearchParams();                // see=floors: "See why" opens the floor list itself
@@ -167,7 +171,9 @@ export default function PlanQuestionsScreen() {
       }
       let walls = null;
       try { walls = await planToolsAPI.wallQuestions(projectId); } catch (e) { walls = null; }
-      const d = mergeWalls(mergeDeck(spot, deck), walls);
+      let cols = null;
+      try { cols = await planToolsAPI.columnQuestions(projectId); } catch (e) { cols = null; }
+      const d = mergeWalls(mergeColumns(mergeDeck(spot, deck), cols), walls);
       setData(d);
       setLoadState('ok');
       return d;
@@ -198,7 +204,14 @@ export default function PlanQuestionsScreen() {
   }, [projectId, load]);
 
   const questions = (data && data.questions) || [];
-  const q = questions[index] || null;
+  const asked = questions[index] || null;
+  // a "these walls have no tag" question is for walls on several floor plans: one picture each, turned by swipe or button
+  const [planAt, setPlanAt] = useState({ id: '', n: 0 });
+  const plans = (asked && asked.plans) || [];
+  const planN = plans.length > 1 && planAt.id === asked.id && planAt.n < plans.length ? planAt.n : 0;
+  const q = plans.length > 1 ? { ...asked, plan_n: planN } : asked;
+  const turn = (by) => setPlanAt({ id: asked.id, n: (planN + by + plans.length) % plans.length });
+  const swipe = useRef(null);
 
   // "See why" opens the floor list, whatever other questions are open (once: Back to the questions stays there).
   const sawFloors = useRef(false);
@@ -265,10 +278,11 @@ export default function PlanQuestionsScreen() {
 
   // One picture per question, per set of walls and per evidence: a drawing that was read again is fetched again.
   const fetchCrop = useCallback((q) => {
-    const k = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
+    const k = cropKey(q);
     let p = crops.current.get(k);
     if (!p) {
-      p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
+      p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id, q.plan_n || 0)
+        : isColumnQuestion(q) ? planToolsAPI.columnCrop(projectId, q.id)
         : isDeckQuestion(q) ? (q.pictures && q.pictures.length ? planToolsAPI.deckCrop(projectId, q.id, q.pictures[0].part, q.pictures[0].n, q.pictures[0].k) : Promise.reject(new Error('no slab picture')))   // never the wall drawing
           : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
       crops.current.set(k, p);
@@ -281,7 +295,7 @@ export default function PlanQuestionsScreen() {
   // The picture of the question on screen.
   useEffect(() => {
     if (!q || !allowed) return undefined;
-    const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
+    const key = cropKey(q);
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
     sideSeq.current += 1;
@@ -290,7 +304,7 @@ export default function PlanQuestionsScreen() {
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
     return undefined;
-  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, q && q.evidence, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, q && q.picture_hash, q && q.evidence, q && q.plan_n, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once this picture is up, fetch the next question's: tapping an answer then shows the next picture at once.
   useEffect(() => {
@@ -306,7 +320,11 @@ export default function PlanQuestionsScreen() {
     setSavingKey(String(value));
     setNoteFor('');
     try {
-      const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
+      const version = { rev: q.rev, evidence_hash: q.evidence_hash };
+      const sent = isWallQuestion(q) ? wallSend(value) : null;
+      if (sent) value = sent.answer;
+      const res = sent ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash, null, version, sent.choice)
+        : isColumnQuestion(q) ? await planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, version)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
@@ -334,13 +352,23 @@ export default function PlanQuestionsScreen() {
       }
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
+      // the place's answer document moved on: a correction from this screen must name the new revision
+      if (res && Number.isInteger(res.rev)) {
+        next = next.map((x, i) => (i === index ? { ...x, rev: res.rev, evidence_hash: res.evidence_hash || x.evidence_hash } : x));
+      }
+      if (q.choices) next = next.map((x, i) => (i === index ? { ...x, choice: sent.choice } : x));
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
+      if (isWallQuestion(q) && value === 'no' && q.unit === 'wall_type') {
+        setData((d) => ({ ...d, questions: next }));        // "different types": nothing to tap on the picture
+        setIndex(to < 0 ? index : to);
+        return;
+      }
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
         setData((d) => ({ ...d, questions: next }));
-        setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to });
+        setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to, rev: res && res.rev, evidence_hash: res && res.evidence_hash });
         return;
       }
       // the last answer, with floors that have no slab question: on to the finished screen (read again, it lists them)
@@ -359,11 +387,16 @@ export default function PlanQuestionsScreen() {
     } catch (e) {
       const status = e && e.response && e.response.status;
       if (status === 409) {
-        // The drawings were read again: this question's walls changed since its picture. Refresh the list, stay on this
-        // question (its new picture is fetched) and say so, in words that tell what to do.
-        setNoteFor(isWallQuestion(q)
+        // The drawings were read again (this question's walls changed since its picture), or another person answered it
+        // since this screen loaded (the server names who). Refresh the list, stay on this question (its new picture is
+        // fetched) and say so, in words that tell what to do.
+        const detail = e && e.response && e.response.data && e.response.data.detail;
+        const since = detail && typeof detail === 'object' && detail.message;
+        setNoteFor(since ? String(since) : isWallQuestion(q)
           ? `The drawings were read again, so the walls of ${q.title} changed. Look at the new picture, then answer again.`
-          : failWords(e), isDeckQuestion(q) ? '*' : q.id);     // a deck answer's note stays even if the question left the list
+          : isColumnQuestion(q)
+            ? 'The drawings were read again, so this outline changed. Look at the new picture, then answer again.'
+            : failWords(e), isDeckQuestion(q) ? '*' : q.id);     // a deck answer's note stays even if the question left the list
         keepId.current = q.id; startedFor.current = ''; load();
       } else setNoteFor(failWords(e), q.id);
     } finally {
@@ -379,7 +412,9 @@ export default function PlanQuestionsScreen() {
     setSaving(true);
     setNoteFor('');
     try {
-      if (send && f.taps.length) await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps);
+      if (send && f.taps.length) {
+        await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps, { rev: f.rev, evidence_hash: f.evidence_hash });
+      }
     } catch (e) {
       // the places are a bonus: the No itself is already saved. Say so and go on.
       setNoteFor('The places were not saved. Your No is saved.');
@@ -541,11 +576,13 @@ export default function PlanQuestionsScreen() {
   const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}` : progressWords(index, others.length);
   const answeredWords = wall ? wallProgressWords(questions) : '';
   const share = wall ? wallProgressShare(questions) : progressShare(others);
-  const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
+  const here = image.key === cropKey(q);
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
-  const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
+  const picAlt = wall && q.unit === 'floors' ? `The plan on ${q.sheet}, its walls drawn in blue.`
+    : wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck && q.pictures && q.pictures.length ? `Sheet ${q.pictures[0].sheet}. The yellow box is the slab thickness note.`
     : deck ? 'No picture of the slab note.'
+      : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
   const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
@@ -553,15 +590,24 @@ export default function PlanQuestionsScreen() {
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
+  // (a question with something to read first - who said what - keeps a usable picture: the page scrolls instead)
   const slabQ = deck && (q.one_figure || q.slab_ask);
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
-  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
+  // A TYPE QUESTION ON A PHONE: the whole plan is seen before it is answered. The picture takes the height left between the
+  // question and the answers (no more, so none of it is behind them; no less, unless the screen is very short).
+  const fitQ = phone && wall && !!q.choices;
+  const paged = fitQ && plans.length > 1;     // Previous, Bigger, Next on one row, and which plan on a line under it
+  const pagerH = paged ? 78 : plans.length > 1 ? 56 : 0;
+  const leftH = Math.round(Math.max(win.height * 0.3, avail - pagerH - 6));
+  const phoneH = fitQ ? leftH : deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail - pagerH));
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
-  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
+  const answeredNote = q.answer && yesNo ? (wall ? `${q.choices ? typeAnswerNote(q) : WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
+    : isColumnQuestion(q) ? `${COLUMN_ANSWER_NOTES[q.answer] || ''}${q.provenance ? ` (${q.provenance})` : ''}`
+      : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 
-  const picture = (
+  const onePicture = (
     <ZoomPicture ref={zoomRef} maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}
       uri={here ? image.uri : ''}
       state={here ? image.state : 'loading'}
@@ -570,15 +616,48 @@ export default function PlanQuestionsScreen() {
       bigName={bigName}
       label={picAlt}
     />);
+  const planWords = plans.length > 1 ? `Plan ${planN + 1} of ${plans.length}: ${plans[planN].sheet}, ${plans[planN].name}` : '';
+  const biggerButton = here && image.state === 'ok' ? (
+    <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
+               style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
+      <Search size={22} color={colors.text.primary} strokeWidth={2.4} />
+      <Text style={[styles.zoomText, text]} numberOfLines={1}>Bigger</Text>
+    </Pressable>) : null;
+  const picture = plans.length > 1 ? (
+    <View
+      onTouchStart={(e) => { const t = e.nativeEvent; swipe.current = { x: t.pageX, y: t.pageY }; }}
+      onTouchEnd={(e) => {
+        const from = swipe.current;
+        swipe.current = null;
+        if (!from) return;
+        const dx = e.nativeEvent.pageX - from.x;
+        if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(e.nativeEvent.pageY - from.y)) turn(dx < 0 ? 1 : -1);
+      }}>
+      <View style={[styles.planRow, paged && styles.planRowPhone]}>
+        <PlanButton variant="tonal" title="Previous" onPress={() => turn(-1)} />
+        {paged ? biggerButton : (
+          <Text style={[styles.small, styles.grow, styles.planName, text]} accessibilityLiveRegion="polite">{planWords}</Text>)}
+        <PlanButton variant="tonal" title="Next plan" onPress={() => turn(1)} />
+      </View>
+      {paged ? (
+        <Text style={[styles.small, styles.planName, text]} numberOfLines={1} accessibilityLiveRegion="polite">{planWords}</Text>) : null}
+      {onePicture}
+    </View>) : onePicture;
   const pictureCard = phone ? picture : (
     <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{picture}</GlassCard>);
 
   const answerRow = (
     <View style={styles.answers}>
+      {typeButtons(q).map((b) => (
+        <View key={b.value} style={styles.pairRow}>
+          <AnswerButton text={b.text} selected={b.selected} busy={saving && savingKey === b.value}
+                        small={fitQ} minHeight={fitQ ? 48 : undefined} disabled={saving} onPress={() => answer(b.value)} />
+        </View>
+      ))}
       <View style={styles.pairRow}>
-        <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
-                      disabled={saving} onPress={() => answer('yes')} />
-        <AnswerButton text={q.buttons.no} minHeight={phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
+        {q.choices ? null : <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
+                      disabled={saving} onPress={() => answer('yes')} />}
+        <AnswerButton text={q.buttons.no} small={fitQ} minHeight={fitQ ? 48 : phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
                       disabled={saving} onPress={() => answer('no')} />
       </View>
       <View style={styles.pairRow}>
@@ -646,16 +725,11 @@ export default function PlanQuestionsScreen() {
   const words = (
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{q.question}</Text>
-      {phone ? (
+      {phone ? (paged ? null : (
         <View style={styles.whereRow}>
           <Text style={[styles.wherePhone, styles.grow, sub]}>{q.where}</Text>
-          {here && image.state === 'ok' ? (
-            <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
-                       style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
-              <Search size={22} color={colors.text.primary} strokeWidth={2.4} />
-              <Text style={[styles.zoomText, text]} numberOfLines={1}>Bigger</Text>
-            </Pressable>) : null}
-        </View>
+          {biggerButton}
+        </View>)
       ) : <Text style={[styles.where, sub]}>{q.where}</Text>}
       {q.changed ? <Text style={[phone ? styles.wherePhone : styles.where, text]}>{q.changed}</Text> : null}
       {phone && deck ? null : notesBlock}
@@ -1000,6 +1074,9 @@ const styles = StyleSheet.create({
   questionPhone: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.2 },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
   whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
+  planRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  planName: { textAlign: 'center' },
+  planRowPhone: { justifyContent: 'space-between', marginBottom: 2 },
   zoomBtn: { minHeight: 48, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
   zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800' },
   wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },

@@ -82,7 +82,8 @@ def test_the_takeoff_line_says_the_same_reason():
     assert {r.reason for r in refused if r.item == "Wall type XX9"} == {tt.SF_REFUSED}
     from lib import plan_wall_confirm as wc
     t = {"apartments": 0, "floors": [{"name": "floor 2", "floors": [2], "typical": False, "state": "complete",
-                                      "lf_by_type": {WT: 10.0}, "lf_total": 10.0, "sheet": "A-100", "sheet_title": "2ND FLOOR PLAN"}]}
+                                      "lf_by_type": {WT: 10.0}, "lf_total": 10.0, "sheet": "A-100", "sheet_title": "2ND FLOOR PLAN",
+                                      "status": "read", "by": [], "counted": [], "excluded": []}]}
     out = wc.takeoff_text(t, deck)
     assert any(why in x and "square feet" in x.lower() for x in out), out
 

@@ -147,6 +147,24 @@ export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
 export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
 
+/** A button's value as what is sent: 'type:P2' is a yes with the type P2 (a "these walls have no tag" question). */
+export const wallSend = (value) => (String(value).startsWith('type:')
+  ? { answer: 'yes', choice: String(value).slice(5) } : { answer: value, choice: null });
+
+/** What a "these walls have no tag" answer leaves behind, in plain words. */
+export const typeAnswerNote = (q) => {
+  if (q.answer === 'yes') return `These walls are counted as type ${q.choice}.`;
+  if (q.answer === 'no') return 'They are different types: they stay under "type not shown".';
+  return 'Not sure: they stay under "type not shown". It is asked again.';
+};
+
+/** The buttons of a "these walls have no tag" question, one per legend type of that thickness; [] for any other. The
+ * only type there is comes highlighted, and still needs the tap. */
+export const typeButtons = (q) => ((q && q.choices) || []).map((c) => ({
+  value: `type:${c.value}`, text: c.text,
+  selected: q.answer === 'yes' ? q.choice === c.value : !q.answer && q.prefill === c.value,
+}));
+
 /** The list with the wall questions (biggest first, as the server sent them) after it. The earlier questions keep their
  * own "Question 1 of 5": the walls count on their own ("12 of 64 answered"). A wall list that failed or is empty
  * changes nothing. */
@@ -157,6 +175,26 @@ export function mergeWalls(spot, walls) {
   const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
   return { ...base, state, questions: [...(base.questions || []), ...w] };
 }
+
+// ── "Is this a column?" (backend lib/plan_column_questions.py): an outline the structural reader could not measure ──
+export const isColumnQuestion = (q) => !!q && q.kind === 'column_confirm';
+
+/** The list with the column questions after it. They are yes / no questions like the others and count among them
+ * ("Question 3 of 9"). A column list that failed or is empty changes nothing. */
+export function mergeColumns(spot, cols) {
+  const c = cols && Array.isArray(cols.questions) ? cols.questions : [];
+  if (!c.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: [...(base.questions || []), ...c] };
+}
+
+/** What a button leaves behind on a column question, in plain words. */
+export const COLUMN_ANSWER_NOTES = {
+  yes: 'Yes: it is counted as a column. Its size is left to be measured on the structural drawing.',
+  no: 'No: it is left out of the column count.',
+  not_sure: 'Not sure: the column count of this floor stays unconfirmed. It is asked again later.',
+};
 
 /** How many of the wall questions have an answer (yes, no or not sure), out of all of them. */
 export function wallCounts(questions) {

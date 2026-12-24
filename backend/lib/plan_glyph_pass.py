@@ -25,6 +25,7 @@ NOTHING IS GUESSED, in order:
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from lib import plan_derive as derive
@@ -799,6 +800,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     notes: List[str] = []
     seen = set()
     todo = [(f["arch_p"], f.get("space")) for f in floors] + [(p, None) for p in others]
+    results = []
     for page, space in todo:
         key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
         if key in seen:
@@ -811,6 +813,28 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
             log.exception("walls %s failed: %r", sheet, e)
             notes.append(f"{sheet}: walls failed ({type(e).__name__}) - no wall rows")
             continue
+        results.append((page, sheet, res))
+    # a wall the drawing tags on one floor types its identical twin on another (painted sets only)
+    painted_pg = [(pg, r) for pg, _s, r in results if any(w.get("proof_by") for w in r.get("walls") or [])]
+    painted = [r for _pg, r in painted_pg]
+    if len(painted) > 1:
+        from lib import plan_walls_ink
+
+        def _floor_words(pg):
+            m = re.match(r"^FLOOR_(\d+)$", str(pg.get("level") or ""))
+            if not m:
+                return str(pg.get("sheet_title") or pg.get("sheet_number") or "") or None
+            n = int(m.group(1))
+            return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} floor"
+        plan_walls_ink.infer_across_floors([r["walls"] for r in painted], legends=[r.get("legend") for r in painted],
+                                           labels=[_floor_words(pg) for pg, _r in painted_pg])
+        plan_walls_ink.infer_by_room([r["walls"] for r in painted])
+        for r in painted:
+            r.setdefault("types_taken_back", []).extend(plan_walls_ink.enforce_inference_rules(r["walls"], r.get("legend") or {}))
+        from lib import plan_walls_unlayered
+        for r in painted:
+            plan_walls_unlayered.retotal(r)
+    for page, sheet, res in results:
         got = plan_walls.wall_rows(res, page, track=track)
         rows += got
         kinds: Dict[str, int] = {}

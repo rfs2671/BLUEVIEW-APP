@@ -870,13 +870,71 @@ def render(page, result: Dict[str, Any], path: str, *, title: str = "", dpi: int
 
 #: Its own collection, like plan_areas: a wall row is no plan record, so
 #: search never ranks it and the eval's record baseline does not move.
+def wall_lf_parts(w: Dict[str, Any]) -> Tuple[Optional[float], float]:
+    """(the wall's own measured length or None when the row has none, the length carried from column faces), feet.
+    Takes a stored row, its payload or a reader's wall dict. See wall_lf."""
+    p = w.get("payload") if isinstance(w.get("payload"), dict) else w
+    try:
+        own = None if p.get("lf") is None else float(p.get("lf"))
+    except (TypeError, ValueError):
+        own = None
+    try:
+        on = float(p.get("lf_on_column_faces") or 0.0)
+    except (TypeError, ValueError):
+        on = 0.0
+    return own, (on if on > 0 else 0.0)
+
+
+def wall_lf(w: Dict[str, Any]) -> float:
+    """THE length of a wall (ruling 2026-12-22, P1-3): its own measured `lf` plus the framing on column faces that continues
+    its line (`lf_on_column_faces`, feet: lib.plan_walls_ink.face_pieces_of). Takes a stored row, its payload or a reader's
+    wall dict. The export, the wall confirmation and /wall-takeoff, and the reader's own totals all read a wall's length
+    HERE (or through wall_lf_parts): no other code reads either field for a quantity (tests/test_wall_effective_lf.py)."""
+    own, on = wall_lf_parts(w)
+    return round((own or 0.0) + on, 4) if on else (own or 0.0)
+
+
+def wall_length_share(payload: Dict[str, Any], share: float) -> Dict[str, Any]:
+    """`payload` holding only `share` (0 to 1) of its wall's length, both parts of it: some of a row's pieces as a row
+    of their own (lib.plan_wall_confirm.takeoff_rows)."""
+    own, on = wall_lf_parts(payload)
+    return {**payload, "lf": (own or 0.0) * share, **({"lf_on_column_faces": on * share} if on else {})}
+
+
 COLLECTION = "plan_walls"
 RECORD_TYPE = "wall"
-#: 1 (2026-10-28): first version.
+#: 1 (2026-10-28): first version. Rows of a LAYERED set carry this and nothing else; they are unchanged.
 WALLS_VERSION = 1
+#: Rows of a LAYERLESS set (source "unlayered") also carry `unlayered_version`. 2 (2026-12-21): the concrete stair, elevator
+#: and shear walls are read from their stipple; columns, rails drawn under a room label and free-standing fixtures are kept
+#: OUT of the walls (the oracle_proof row lists them: columns, not_walls); a door at a corner is bridged by its size
+#: label. 5 (2026-12-22): a column is a row of its own (kind "column": size, perimeter, exposed and wrapped faces); a short
+#: concrete body a wall tag's leader ends in, and a concrete wall's return, are walls; board that stays on a column is its wrap.
+#: 6 (2026-12-22): a column row says where it stands against the walls it touches (`stands`), the column size printed on the
+#: drawing that it is (`printed_size`) and its drawing's box (`viewport_box`); a column filled as two bodies is one column.
+#: The column count and sizes come from the structural plan at the takeoff; these bodies corroborate it
+#: (lib.plan_column_proof).
+#: 1 (implicit, no key): everything before.
+UNLAYERED_VERSION = 6
+
+#: THE WORDS A PERSON READS for how a wall got its type (takeoff, Excel, questions): a type the drawing TAGGED on the wall
+#: says nothing; every other way says so, plainly, and is never worded like a tag.
+TYPE_BY_WORDS = {
+    "tag": "tagged on the wall",
+    "legend": "type read from the legend (its paint and thickness are drawn for this one type)",
+    "legend thickness": "type read from the legend by thickness only, not tagged on the wall",
+    "same line": "type read from the same wall line, not tagged on this wall",
+    "other floor": "type read from the same wall on another floor, not tagged on this floor",
+    "room rule": "type read by a rule measured on this set, not tagged on the wall",
+    "paint": "furring painted on a concrete wall",
+    "person": "type answered by a person for walls with no tag",
+}
 #: payload.kind of a row
 WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
     "wall", "refused_viewport", "refused_sheet", "unattached_tag")
+#: a COLUMN of a painted (layerless) set: its size, material, perimeter and exposed / wrapped faces (plan_walls_ink.column_faces);
+#: a wall's length stops at its faces. Status MEASURED: the geometry is the paint's; no length of it is in any wall.
+COLUMN, MEASURED = "column", "measured"
 REFUSED, UNATTACHED = "refused", "unattached"
 #: The page fields every row cites (plan_areas.CITE).
 CITE = ("project_id", "company_id", "file_id", "file_hash", "file_name",
@@ -885,6 +943,25 @@ CITE = ("project_id", "company_id", "file_id", "file_hash", "file_name",
 
 def _in_box(x: float, y: float, b) -> bool:
     return b[0] <= x <= b[2] and b[1] <= y <= b[3]
+
+
+def _legend_says(legend: Dict[str, Any], tag: Any) -> Dict[str, Any]:
+    """What the legend's words say of a wall's tag (lib.plan_wall_evidence): block, a tag of several walls, or a tag the
+    legend does not have. {} for a wall with no tag or a legend that was not read."""
+    from lib.plan_walls_unlayered import is_wall_tag, norm_tag
+    if not tag or not is_wall_tag(str(tag)):
+        return {}
+    t = norm_tag(str(tag))
+    mine = [r for r in legend.get("rows") or [] if r["tag"] == t]
+    out: Dict[str, Any] = {}
+    if t in (legend.get("block") or []):
+        out["legend_block"] = True
+    if len({r["thickness_in"] for r in mine}) > 1:
+        out["legend_rows"] = [{"thickness_in": r["thickness_in"], "says": r.get("describes") or r.get("text") or "",
+                               **({"fill": r["fill"]} if r.get("fill") else {})} for r in mine]
+    if legend.get("tags") and not mine and t not in legend["tags"]:
+        out["legend_missing"] = True
+    return out
 
 
 def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
@@ -918,6 +995,18 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
     if result.get("refusal"):
         out.append(row(REFUSED_SHEET, REFUSED, why=result["refusal"]))
     scale = {v["title"]: v["scale"] for v in result.get("viewports") or []}
+    #: the drawing's box on the page, by title: a painted read's extent (the column census counts the structural plan's
+    #: columns inside it, lib.plan_column_proof)
+    vbox = {v["title"]: v.get("bbox") for v in result.get("viewports") or []}
+    leg_rows = (result.get("legend") or {}).get("rows") or []
+
+    def legend_fill(tag, thick):
+        """"concrete" / "framed": the fill of the legend's swatch of `tag` at this thickness (plan_walls_ink marks it on
+        the legend row), or None when no swatch of it was read."""
+        mine = [r for r in leg_rows if r.get("fill") and str(r["tag"]).upper() == str(tag or "").upper()]
+        at = [r for r in mine if abs(r["thickness_in"] - thick) <= 0.75] or mine
+        fills = {r["fill"] for r in at}
+        return fills.pop() if len(fills) == 1 else None
     for w in result.get("walls") or []:
         xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
         ys = [r[1] for r in w["pieces"]] + [r[3] for r in w["pieces"]]
@@ -928,11 +1017,36 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        tags=w["tags"], apartments=w.get("apartments"),
                        **({"quads": w["quads"], "skew_deg": w["skew_deg"]} if w.get("quads") else {}),
                        **({"looks": w["looks"]} if w.get("looks") else {}),
+                       **({"open_air": w["open_air"]} if w.get("open_air") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
+                       **_legend_says(result.get("legend") or {}, w.get("type")),
+                       **({"legend_fill": legend_fill(w.get("type"), w["thick_in"])}
+                          if w.get("type") and legend_fill(w.get("type"), w["thick_in"]) else {}),
+                       # a wall with no type on a set with no paint: the legend entries of its thickness, to ask about
+                       **({"type_choices": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or "",
+                                             "thickness_in": r["thickness_in"]}
+                                            for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
+                          if result.get("source") and not w.get("kind") and w["status"] == "untyped"
+                          and w.get("proof_by") else {}),
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
-                           "measured_type": w.get("measured_type"), "type_note": w.get("type_note")}
-                          if result.get("source") else {})))
+                           "measured_type": w.get("measured_type"), "type_note": w.get("type_note"),
+                           "unlayered_version": UNLAYERED_VERSION, "viewport_box": vbox.get(w.get("viewport"))}
+                          if result.get("source") else {}),
+                       # a painted set (plan_walls_ink): what kind of body the paint drew, and what is in doubt about it
+                       **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
+                           "free_ends": w.get("free_ends") or [], "furring_of": w.get("furring_of"),
+                           # framing on a column's face that continues this wall's line: its length goes with this wall,
+                           # once (feet; plan_walls_ink.face_pieces_of) - `lf` stays the wall's own measured length
+                           **({"lf_on_column_faces": w["lf_on_column_faces"]} if w.get("lf_on_column_faces") else {}),
+                           "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by"),
+                           **({"tag_conflict": w["tag_conflict"]} if w.get("tag_conflict") else {}),
+                           # a painted wall whose type the drawing does not show: the legend entries of its thickness, quoted
+                           **({"type_options": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or "",
+                                                 "thickness_in": r["thickness_in"],
+                                                 **({"fill": r["fill"]} if r.get("fill") else {})}
+                                                for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
+                              if w["status"] == "untyped" and w.get("proof_by") else {})} if w.get("kind") else {})))
     for o in result.get("oracle") or []:
         # layerless drawings only: what the room-area oracle found on this drawing
         rs = [x for x in o.get("rooms") or [] if x.get("oracle")]
@@ -944,12 +1058,37 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        dimension_strings_agreeing=(o.get("dimensions") or {}).get("agree"),
                        apartments=o.get("apartments") or [],
                        # where each printed room's label stands: a wall belongs to the apartment of the room it bounds
-                       room_marks=[{"name": x["name"], "x": x["at"][0], "y": x["at"][1]}
+                       room_marks=[{"name": x["name"], "x": x["at"][0], "y": x["at"][1], "value": x.get("value")}
                                    for x in (o.get("rooms") or []) if x.get("at")],
                        shaft_marks=list(result.get("shaft_marks") or []),
+                       # what the reader found and kept OUT of the walls (a picture shows it, a count never includes it)
+                       unlayered_version=UNLAYERED_VERSION, pt_per_in=o.get("pt_per_in"),
+                       columns=[c["rect"] for c in result.get("columns") or [] if c.get("viewport") == o.get("viewport")],
+                       paint=next((p_ for p_ in result.get("paint") or [] if p_.get("viewport") == o.get("viewport")), None),
+                       not_walls=[n for n in result.get("not_walls") or [] if n.get("viewport") == o.get("viewport")],
+                       window_openings=[c["rect"] for c in result.get("window_openings") or [] if c.get("viewport") == o.get("viewport")],
                        why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "
                             "match their printed area within 2%; a wall length is kept only beside such a room, or where a "
                             "chain of printed dimensions that agree with the drawing spans it end to end")))
+    for c in result.get("columns") or []:
+        if c.get("perimeter_in") is None:
+            continue              # (a column an older reading lists by its box only: no size, no faces - shown on the oracle row)
+        out.append(row(COLUMN, MEASURED, material=c.get("material"), size_in=c["size_in"], perimeter_in=c["perimeter_in"],
+                       exposed_in=c["exposed_in"], wrapped_in=c["wrapped_in"], faces=c.get("faces") or [], rect=c["rect"],
+                       quad=c.get("quad"), viewport=c.get("viewport"), scale_text=scale.get(c.get("viewport"), ""),
+                       viewport_box=vbox.get(c.get("viewport")) or c.get("extent"),
+                       # where it stands against the walls it touches, and a column size the drawing prints that it is
+                       # (plan_walls_ink.stands / printed_size_of): what lib.plan_column_proof needs besides the structure
+                       stands=c.get("stands"), stands_why=c.get("stands_why"), printed_size=c.get("printed_size"),
+                       face_strips=int(c.get("face_strips") or 0), face_framed=int(c.get("face_framed") or 0),
+                       # every piece on its faces and where each one went (plan_walls_ink.face_pieces_of): the takeoff's
+                       # furring, board and short-piece lengths, and the accounting that the parts add up
+                       **({"face_pieces": c["face_pieces"], "face_account": c["face_account"]}
+                          if c.get("face_account") is not None else {}),
+                       # a round or many-sided body (plan_walls_ink.round_columns): its size is its rectangle, its
+                       # perimeter its own outline's
+                       **({"shape": c["shape"]} if c.get("shape") else {}),
+                       why=c.get("why") or "", unlayered_version=UNLAYERED_VERSION))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)
     for u in result.get("unattached") or []:
@@ -971,4 +1110,4 @@ __all__ = ["MIN_FACE_IN", "MIN_T_IN", "LAYER_GAP_IN", "THICK_MARGIN_IN", "CENTER
            "SMALL_GAP_IN", "TYPED", "UNTYPED", "AMBIGUOUS", "Piece", "wall_lines", "bands",
            "opening_boxes", "read_tags", "attach", "join_runs", "absorb_short", "split_types", "scope_of",
            "apportion", "floor_walls", "figures", "floor_of", "wall_rows", "COLLECTION", "RECORD_TYPE",
-           "WALLS_VERSION", "WALL", "REFUSED_VIEWPORT", "REFUSED_SHEET", "UNATTACHED_TAG", "REFUSED", "UNATTACHED", "partition_types", "reconcile", "colours", "render"]
+           "WALLS_VERSION", "WALL", "COLUMN", "MEASURED", "REFUSED_VIEWPORT", "REFUSED_SHEET", "UNATTACHED_TAG", "REFUSED", "UNATTACHED", "partition_types", "reconcile", "colours", "render"]
