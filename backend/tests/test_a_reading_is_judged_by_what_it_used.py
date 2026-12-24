@@ -32,18 +32,20 @@ now = lambda: datetime.now(timezone.utc)  # noqa: E731
 
 
 def reading(gate, also=()):
-    """The pass, reading the architectural sheets (and the pages titled `also`)."""
+    """The pass, reading the architectural sheets (and the pages titled `also`):
+    a wall and a symbol on each."""
     def run_pass(pages, open_page, schedules, door_pages, track="filed", **kw):
         gate[0].set()
         gate[1].wait(20)
-        walls = []
+        walls, rows = [], []
         for p in pages:
             if str(p["sheet_number"] or "").startswith("A") or p["sheet_title"] in also:
                 open_page(p)
-                walls.append(dict({k: p[k] for k in ("project_id", "company_id", "file_id", "file_hash",
-                                                     "page_id", "page_number", "sheet_number")},
-                                  track=track, length_ft=10))
-        return {"rows": [], "walls": walls, "areas": [], "stairs": [], "summary": {"door": {}}}
+                of = {k: p[k] for k in ("project_id", "company_id", "file_id", "file_hash",
+                                        "page_id", "page_number", "sheet_number")}
+                walls.append(dict(of, track=track, length_ft=10))
+                rows.append(dict(of, record_type="glyph", payload={"track": track}))
+        return {"rows": rows, "walls": walls, "areas": [], "stairs": [], "summary": {"door": {}}}
     return run_pass
 
 
@@ -143,8 +145,15 @@ class AnotherFileNeverThrowsTheReadingAway(unittest.TestCase):
         self.kept(happens)
 
     def test_a_copy_added_and_read(self):
+        """The reading is kept. The copy's pages take the place of those it
+        counted on, so its counts are not stated until the next one."""
         async def happens(w, _fid, _other):
             await T.arrives(w, Q.V1, "ONE", "copy of AR.pdf")
+        self.assertTrue(self.kept(happens)["refuses"])
+
+    def test_nothing_else_refuses_the_counts(self):
+        async def happens(w, _fid, other):
+            await _delete(w, other)
         self.assertFalse(self.kept(happens)["refuses"])
 
     def test_a_drawing_added_is_kept_but_refuses_the_counts(self):

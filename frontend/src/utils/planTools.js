@@ -737,7 +737,7 @@ export function describePlanReading(status) {
     // Why it ended, always: the server's own words, else what the kind of end means.
     reason: !failedLast ? '' : [said.reason, said.newer].find((w) => typeof w === 'string' && w)
       || (aborted ? 'A drawing was read again while the drawings were being read, so nothing was saved.'
-        : 'Something went wrong while the drawings were being read.'),
+        : 'The app could not finish reading the drawings.'),    // never the crash screen's "Something went wrong"
     refused: failedLast && said.refused === true,
   };
 }
@@ -764,8 +764,10 @@ export function runConfirm(job) {
   };
 }
 
-/** What heads the message after a start was asked for: one that was refused never says it is reading. */
+/** What heads the message after a start was asked for: one that was refused never says it is reading, and one whose
+ *  answer was lost on the way says neither. */
 export function runHeading(outcome, job = '') {
+  if (outcome && outcome.lost) return 'We could not tell if the reading started';
   if (!outcome || !outcome.started) return 'The reading did not start';
   return job ? `Reading the drawings for ${job}` : 'Reading the drawings';
 }
@@ -775,7 +777,8 @@ export function runOutcome(body, error, job = '') {
   if (error) {
     const status = error.response && Number(error.response.status) > 0 ? error.response.status : 0;
     const detail = error.response && error.response.data && error.response.data.detail;
-    if (!status) return { started: false, text: 'You are offline. Connect to the internet, then try again.' };
+    // No answer: the request may have reached the server all the same.
+    if (!status) return { started: false, lost: true, text: 'No answer came back. Check the internet connection. If no reading shows here in a minute, try again.' };
     if (status === 403 || status === 401) {
       return { started: false, text: 'Your account cannot start a reading. Ask a company admin.' };
     }
@@ -881,6 +884,14 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
     kind: 'ready', title: when ? `Drawings read on ${when}` : 'The drawings have been read',
     body: '', note: noRun, button: null, again: runButton('Read the drawings again'),
   };
+}
+
+/** "Update from drawings" beside the changed-drawings box starts the same reading as the button of the top box, so it is
+ *  on and off with it, for the same reason. Off with a reason when the top box offers no reading at all. */
+export function updateButton(hero) {
+  const same = hero.again || (hero.button && hero.button.action === 'run' ? hero.button : null);
+  if (same) return { disabled: !!same.disabled, why: same.why || '' };
+  return { disabled: true, why: hero.button ? `Tap "${hero.button.label}" first.` : `${String(hero.title || '').replace(/\.+$/, '')}.` };
 }
 
 // ── the three cards ──────────────────────────────────────────────────────────

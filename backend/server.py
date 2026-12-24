@@ -1964,7 +1964,7 @@ for _log_name in ("uvicorn.access", "uvicorn.error", "uvicorn", ""):
 
 # ==================== RATE LIMITING (auth endpoints) ====================
 
-from collections import defaultdict, OrderedDict
+from collections import Counter, defaultdict, OrderedDict
 import time as _time
 
 class RateLimiter:
@@ -29604,6 +29604,15 @@ async def _mark_gone_from_dropbox(project_id: str, listed: set) -> None:
                 {"$set": {"gone_from_dropbox_at": datetime.now(timezone.utc) if gone else None}})
 
 
+def _came_before_its_pages(rec: dict, rows: List[dict]) -> bool:
+    """The stored PDF of a file arrived before every one of `rows` was written."""
+    # A row from before arrivals were dated says only when it was last copied.
+    arrived = run_queue.as_utc(rec.get("content_changed_at") or rec.get("updated_at")
+                               or rec.get("created_at"))
+    written = [run_queue.as_utc(r.get("indexed_at")) for r in rows]
+    return bool(arrived) and all(written) and arrived <= min(written)
+
+
 async def _copy_is_of_the_pages(rec: dict, rows: List[dict]) -> bool:
     """Whether the stored PDF of a file is the one its pages in use were read
     from: by its content where the pages say theirs, else because it arrived
@@ -29618,11 +29627,7 @@ async def _copy_is_of_the_pages(rec: dict, rows: List[dict]) -> bool:
             return hashlib.md5(data).hexdigest() in hashes
         except Exception as e:
             logger.warning("stored copy %s could not be compared: %r", rec.get("r2_key"), e)
-    # A row from before arrivals were dated says only when it was last copied.
-    arrived = run_queue.as_utc(rec.get("content_changed_at") or rec.get("updated_at")
-                               or rec.get("created_at"))
-    written = [run_queue.as_utc(r.get("indexed_at")) for r in rows]
-    return bool(arrived) and all(written) and arrived <= min(written)
+    return _came_before_its_pages(rec, rows)
 
 
 @_one_sync_at_a_time
@@ -69385,16 +69390,17 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
     return out
 
 
-async def _glyph_inputs(pid: str) -> Tuple[List[dict], Dict[str, dict], set]:
+async def _glyph_inputs(pid: str, *, text: bool = True) -> Tuple[List[dict], Dict[str, dict], set]:
     """(the project's index rows, its files, the live file ids) - what
-    _glyph_track_pages splits into tracks."""
+    _glyph_track_pages splits into tracks. Not `text`: without what each page
+    prints, which splitting them does not need."""
     await _finish_switches(pid)
     live = set(await _live_plan_file_ids(pid) or [])
     raw = await db.document_page_index.find(
         {"project_id": pid},
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_title": 1, "discipline": 1,
-         "company_id": 1, "superseded_by": 1, "raw_text": 1,
+         "company_id": 1, "superseded_by": 1, **({"raw_text": 1} if text else {}),
          "revision_date": 1, "sheet_position": 1},
     ).to_list(5000)
     files = {str(f["_id"]): f for f in await db.project_files.find(
@@ -69592,17 +69598,33 @@ def _without_lost_pages(health: List[dict], tracks, lost: Dict[str, str]) -> Lis
     return kept or [_health.clean(datetime.now(timezone.utc))]
 
 
+async def _half_replaced(rec: dict) -> bool:
+    """A file whose job failed under the app before this one, which stored a new
+    version over the old and replaced the pages one by one: its pages in use are
+    of two contents, or not of the stored PDF. ONLY A FAILED JOB: Sync reads
+    that file again, and nothing would read again one that ended otherwise."""
+    if not await _index_job_failed(rec["_id"]):
+        return False
+    rows = await _rows_in_use(str(rec["_id"]))
+    if len({r["file_hash"] for r in rows if r.get("file_hash")}) > 1:
+        return True
+    return bool(rows) and not _came_before_its_pages(rec, rows) and not await _copy_is_of_the_pages(rec, rows)
+
+
 async def _unkept_copy_refusal(pid: str) -> Optional[str]:
     """No reading when the pages in use of a drawing are of another content than
     its only stored PDF: a newer version not fully read, no copy of the old."""
     for f in await _drawing_rows(pid):
         stored = f.get("next_hash") if f.get("next_pages") else f.get("unkept_hash")
-        if (str(f.get("drawing_track") or "") == IGNORED_TRACK
-                or not (f.get("next_pages") or stored) or drawing_files.old_copy_kept(f)):
+        if str(f.get("drawing_track") or "") == IGNORED_TRACK or drawing_files.old_copy_kept(f):
             continue
-        rows = await db.document_page_index.find(
-            {"project_id": pid, "file_id": str(f["_id"])}, {"file_hash": 1}).to_list(5000)
-        if any(r.get("file_hash") != stored for r in rows):
+        if f.get("next_pages") or stored:
+            rows = await db.document_page_index.find(
+                {"project_id": pid, "file_id": str(f["_id"])}, {"file_hash": 1}).to_list(5000)
+            refused = any(r.get("file_hash") != stored for r in rows)
+        else:
+            refused = await _half_replaced(f)
+        if refused:
             return (f"The newer version of {f.get('name') or 'a drawing'} is not fully read, and "
                     "the app kept no copy of the earlier one, so the drawings cannot be read "
                     "again until it is. The Files screen says what to do.")
@@ -69981,6 +70003,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     health = _without_lost_pages(health, tracks, await _pages_lost(
         pid, {p["page_id"]: p for _t, ps in by_track for p in ps if p["page_id"] not in used}))
     summary["sheets_read"] = sorted(_symbol_sheets(by_track), key=repr)
+    summary["counted"] = [[*page, n] for page, n in _symbols_by_page(
+        rows, {p["page_id"]: p for _t, ps in by_track for p in ps}).items()]
     if not any(rows_ for _t, rows_ in tracks):
         # NOTHING TO READ IS NOT A READING. It ended "ok" over no page and the
         # screen said "Drawings read on <date>". Where the job's files say why,
@@ -75288,16 +75312,47 @@ def _symbol_sheets(tracks) -> set:
             for _track, rows in tracks for p in rows if carries_or_places_symbols(p)}
 
 
+def _symbols_by_page(rows, pages: Dict[str, dict]) -> Counter:
+    """{(content, page number): how many located symbols}: by the page each
+    stands on (`pages`, by id), and by what the row kept of it once that page
+    is gone. One whose content is not known is left out."""
+    of = [pages.get(str(r.get("page_id"))) or r for r in rows]
+    return Counter((p["file_hash"], p.get("page_number")) for p in of if p.get("file_hash"))
+
+
 async def _read_after_counts(pid: str) -> bool:
-    """A drawing the counts come from was replaced, or one was added, after the
-    last reading, or while it ran: today's sheets (_symbol_sheets) hold one the
-    reading did not use. A reading that stored no set says nothing."""
+    """The counts are no longer the building's: today's sheets (_symbol_sheets)
+    hold one the reading did not use, or symbols it found on a page whose
+    content is still in use are no longer counted.
+
+    THE SECOND IS NOT SEEN IN THE FIRST. Sheets are compared by content, and
+    the counts are fetched by page: an identical copy that hides the page, or
+    the deletion of the copy that was read, leaves the sheet and drops its
+    symbols. So does indexing it, or its floor plan, again.
+
+    A reading of the app before this kept neither list: its sheets are not
+    compared, and its symbols are the ones still stored."""
     try:
         kept = await db[PLAN_READ_FILES].find_one({"project_id": pid}) or {}
-        if kept.get("sheets") is None:
+        rows = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "glyph"},
+            {"page_id": 1, "file_hash": 1, "page_number": 1}).to_list(50000)
+        if kept.get("sheets") is None and not rows:
             return False
-        tracks, _files = await _glyph_pages(pid)
-        return bool(_symbol_sheets(tracks) - {tuple(s) for s in kept["sheets"]})
+        raw, files, live = await _glyph_inputs(pid, text=False)
+        tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
+        if kept.get("sheets") is not None and (
+                _symbol_sheets(tracks) - {tuple(s) for s in kept["sheets"]}):
+            return True
+        # the pages the counts are fetched from (_glyph_page_ids)
+        in_use = set(await _current_record_page_ids(pid)) | {
+            str(p["_id"]) for _t, ps in tracks for p in ps}
+        pages = {str(p["_id"]): p for p in raw}
+        found = (Counter({(h, n): k for h, n, k in kept["counted"]}) if kept.get("counted") is not None
+                 else _symbols_by_page(rows, pages))
+        content = {(p.get("file_hash"), p.get("page_number")) for i, p in pages.items() if i in in_use}
+        counted = _symbols_by_page([r for r in rows if str(r.get("page_id")) in in_use], pages)
+        return any(page in content and counted[page] < n for page, n in found.items())
     except Exception as e:
         logger.warning("could not tell whether %s was read after its counts: %r", pid, e)
         return False
@@ -75375,8 +75430,8 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     if await _read_after_counts(pid):
         health.append({"kind": plan_search.READ_AFTER_COUNTS, "subject": "the drawings", "sheet": "",
                        "record_type": "set_health",
-                       "detail": "the drawings have a sheet these counts were not made from, so they are "
-                                 "not a building count: press Update from drawings"})
+                       "detail": "the drawings changed after these counts were made, so they are not a "
+                                 "building count until the drawings are read again"})
     if opening_read_failed:
         # NEVER SILENT: the doors and windows the pass counted against a schedule it read
         # off a sheet cannot be named without it - they are refused, with the reason
@@ -89659,7 +89714,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
             outcome = ("stopped", None)
         else:
             await _record_reading_files(pid, read_from, read_pages, summary.get("sheets_read"),
-                                        read_at=read_at)
+                                        read_at=read_at, counted=summary.get("counted"))
             tracker.finish(OK, summary=counts)
             finished_ok = True
             outcome = ("done", None)
@@ -92249,7 +92304,8 @@ async def _readable_pages(pid: str, file_ids) -> Dict[str, int]:
 async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]],
                                 read_pages: Optional[Dict[str, int]] = None,
                                 sheets: Optional[list] = None,
-                                read_at: Optional[datetime] = None) -> None:
+                                read_at: Optional[datetime] = None,
+                                counted: Optional[list] = None) -> None:
     """Keep what a finished reading started from, and when it did. Never raises."""
     if read_from is None:
         return
@@ -92258,7 +92314,8 @@ async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]],
         await db[PLAN_READ_FILES].insert_one(
             {"project_id": str(pid), "files": read_from, "pages": read_pages or {},
              "read_at": read_at or datetime.now(timezone.utc),
-             **({"sheets": [list(s) for s in sheets]} if sheets is not None else {})})
+             **({"sheets": [list(s) for s in sheets]} if sheets is not None else {}),
+             **({"counted": counted} if counted is not None else {})})
     except Exception as e:
         logger.warning("drawing files of the reading of %s not recorded: %r", pid, e)
 
@@ -92346,8 +92403,6 @@ async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Opti
     if changed:
         return {"sentence": drawing_files.changed_sentence(when),
                 "on": when.isoformat() if when else None}
-    if changed is None:
-        return {"sentence": drawing_files.CANNOT_TELL, "on": None}
     started = kept.get("pages") or {}
     same = [f for f in files if (read_from or {}).get(str(f["_id"]))
             == drawing_files.file_identity(f)]
@@ -92356,7 +92411,12 @@ async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Opti
     later = [str(f.get("name") or "A file") for f in same
              if now[str(f["_id"])][0] > started.get(str(f["_id"]), 0)
              or (since and f.get("read_at") and run_queue.as_utc(f["read_at"]) > since)]
-    return {"sentence": drawing_files.read_later_sentence(later), "on": None} if later else None
+    if later:
+        return {"sentence": drawing_files.read_later_sentence(later), "on": None}
+    # the same bytes a second time are no change, unless they cost the counts
+    if await _read_after_counts(pid):
+        return {"sentence": drawing_files.changed_sentence(None), "on": None}
+    return {"sentence": drawing_files.CANNOT_TELL, "on": None} if changed is None else None
 
 
 def _missing_pages(states: List[Tuple[dict, dict]]) -> Optional[str]:
@@ -92382,7 +92442,9 @@ async def _drawings_changed_sentence(pid: str) -> Optional[str]:
     except Exception as e:
         logger.warning("could not count the unread pages of %s: %r", pid, e)
     try:
-        said.append(((await _drawings_changed(pid)) or {}).get("sentence"))
+        changed = ((await _drawings_changed(pid)) or {}).get("sentence")
+        said += [changed] + ([drawing_files.UPDATE_IN_THE_APP]
+                             if changed and changed != drawing_files.CANNOT_TELL else [])
     except Exception as e:
         logger.warning("could not tell whether the drawings of %s changed: %r", pid, e)
     return " ".join(s for s in said if s) or None

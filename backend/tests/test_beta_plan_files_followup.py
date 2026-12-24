@@ -69,7 +69,7 @@ class AFileReadAfterTheReading(unittest.TestCase):
         self.assertIsNone(changed(h))
         read_pages(h, h.rows()[-1]["_id"], 2)
         self.assertEqual(changed(h)["sentence"],
-                         "ST.pdf was read after these numbers were made. Press Update from drawings.")
+                         "ST.pdf was read after these numbers were made.")
 
     def test_one_read_part_way_at_the_start(self):
         h = a_read_project()

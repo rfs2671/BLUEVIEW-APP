@@ -21,7 +21,7 @@ import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { spacing } from '../../../src/styles/theme';
 import { withAlpha } from '../../../src/styles/semanticColors';
-import { canUsePlanTools } from '../../../src/utils/planTools';
+import { canUsePlanTools, canRunPlanReading } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
@@ -452,7 +452,7 @@ export default function PlanQuestionsScreen() {
   );
   const pageWidth = { maxWidth: isDesktop ? 1180 : 640, alignSelf: 'center', width: '100%' };
   // a drawing added, replaced or deleted after the reading these questions came from
-  const stale = <StaleNotice projectId={projectId} allowed={allowed} onUpdate={() => router.push(`/projects/${projectId}/plan-tools`)} />;
+  const stale = <StaleNotice projectId={projectId} allowed={allowed} mayRun={canRunPlanReading(user)} onUpdate={() => router.push(`/projects/${projectId}/plan-tools`)} />;
   const wrap = (children) => (
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>

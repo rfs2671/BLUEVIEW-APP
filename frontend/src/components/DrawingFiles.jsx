@@ -7,8 +7,8 @@ import { changedSentence } from '../utils/drawingFiles';
 import { useTheme } from '../context/ThemeContext';
 import { spacing, borderRadius } from '../styles/theme';
 
-// "The drawings changed on Dec 22, after these numbers were read..." - the server's sentence, in a box nobody can
-// take for a footnote, with the button it names.
+// "The drawings changed on Dec 22, after these numbers were read." - the server's sentence, in a box nobody can
+// take for a footnote, with the button to press, or who can press it.
 export function DrawingsChanged({ sentence, buttonLabel, onPress, disabled, busy, why }) {
   const { colors } = useTheme();
   if (!sentence) return null;
@@ -26,8 +26,9 @@ export function DrawingsChanged({ sentence, buttonLabel, onPress, disabled, busy
   );
 }
 
-// The same sentence on a screen that does not carry the update button itself: it says where the button is.
-export function StaleNotice({ projectId, allowed, onUpdate }) {
+// The same sentence on a screen that does not carry the update button itself: it says where the button is, or, to
+// somebody who has none (`mayRun`), who has it.
+export function StaleNotice({ projectId, allowed, mayRun, onUpdate }) {
   const [sentence, setSentence] = useState('');
   useEffect(() => {
     let live = true;
@@ -36,7 +37,10 @@ export function StaleNotice({ projectId, allowed, onUpdate }) {
     }
     return () => { live = false; };
   }, [projectId, allowed]);
-  return <DrawingsChanged sentence={sentence} buttonLabel="Go to Update from drawings" onPress={onUpdate} />;
+  return (
+    <DrawingsChanged sentence={sentence} buttonLabel={mayRun ? 'Go to Update from drawings' : ''} onPress={onUpdate}
+      why={mayRun ? '' : 'Ask a company admin to update from drawings.'} />
+  );
 }
 
 // What one file says about itself: "Reading", "Read, 42 pages" or "Could not be read: ..." with what to do next,

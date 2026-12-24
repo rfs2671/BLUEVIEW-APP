@@ -553,7 +553,7 @@ const PLAN_TOOLS_STATES = {
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
 };
 // The drawing files of the changed set (GET drawing-files-status), and the folder listing the Files screen shows.
-const CHANGED_SENTENCE = 'The drawings changed on Dec 22, after these numbers were read. Press Update from drawings.';
+const CHANGED_SENTENCE = 'The drawings changed on Dec 22, after these numbers were read.';
 const DRAWING_FILES = {
   files: [
     { file_id: 'f1', name: 'Architectural.pdf', state: 'read', label: 'Read, 42 pages', next_step: '', pages: 42, not_used: null },

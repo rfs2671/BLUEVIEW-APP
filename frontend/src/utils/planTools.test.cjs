@@ -222,7 +222,10 @@ ok(M.runOutcome({ started: true }, null).started === true, 'run: started');
 ok(/already running/.test(M.runOutcome({ started: false, reason: 'a pass is already running' }, null).text), 'run: the server\'s reason');
 ok(/cannot start/.test(M.runOutcome(null, http(403)).text) && /sorted/.test(M.runOutcome(null, { response: { status: 409, data: { detail: {} } } }).text),
   'run: 403 and 409 in words');
-ok(/offline/.test(M.runOutcome(null, { request: {}, code: 'ERR_NETWORK' }).text), 'run: offline');
+const LOST = M.runOutcome(null, { request: {}, code: 'ERR_NETWORK' });
+ok(LOST.started === false && LOST.lost === true && M.runHeading(LOST, 'Tower') === 'We could not tell if the reading started' && !/offline|did not start/i.test(LOST.text),
+  'run: no answer came back: it may have started, and nothing says it did not');
+ok(!M.runOutcome(null, http(500)).lost && !M.runOutcome({ started: false, reason: 'x' }, null).lost, 'run: an answer is never called lost');
 
 // ── wiring: reachable, lazy, and never in the main bundle ────────────────────
 const screen = read('app/projects/[id]/plan-tools.jsx');
@@ -413,7 +416,7 @@ for (const end of [...ENDS.slice(1), 'unknown']) for (const more of TOLD) for (c
   if (end === 'unknown' && !(more && more.interrupted)) continue;          // nothing was ever recorded: no reading ended
   const h = hc({ mayRun, reading: rd({ running: false, last_written_at: before, last_result: { result: end, ...more } }) });
   const at = `${end} ${JSON.stringify(more)} ${before} ${mayRun}`;
-  const said = (more && more.summary && more.summary.reason) || (more && more.interrupted ? 'server' : end === 'failed' ? 'Something went wrong' : 'nothing was saved.');
+  const said = (more && more.summary && more.summary.reason) || (more && more.interrupted ? 'server' : end === 'failed' ? 'could not finish reading' : 'nothing was saved.');
   if (!(h.kind === 'failed' && h.body.includes(said))) silent.push(`${at} -> ${h.kind} ${h.body}`);
   if (!(mayRun ? !!h.button && h.body.toLowerCase().includes(h.button.label.toLowerCase()) : h.button === null && !/\bTap\b/.test(h.body) && /company admin/.test(h.note))) wrongButton.push(`${at} -> ${h.body}`);
   if (/Update from drawings|\bPress\b|the button/.test(h.body) || /reading before/.test(h.body) !== !!before) wrongButton.push(`${at} -> ${h.body}`);
@@ -433,7 +436,33 @@ for (const load of ['failed', 'offline']) {
   ok(first.kind === 'problem' && first.title === 'The drawings could not be checked just now' && first.button.action === 'retry' && first.body.includes(`"${first.button.label}"`), `the first check ${load}: said, with a button that checks again`);
 }
 ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.readingHero({ load: 'ok', known: false }).kind === 'checking', 'no answer yet: checking, and no read button');
-ok(/action === 'retry'\) \{ reloadProject\(\); reloadReading\(\);/.test(read('app/projects/[id]/plan-tools.jsx')), 'Try again gets the name of the job too, or its read button would stay off');
+{ // "Try again" after an outage: a part left out came back missing (the warnings, the counts by trade) beside a green check
+  const page = read('app/projects/[id]/plan-tools.jsx');
+  const parts = [...page.matchAll(/const \[\w+, (reload\w+)\] = usePart\(/g)].map((m) => m[1]);
+  const all = (page.match(/const reloadAll = \(\) => \{([^}]*)\}/) || ['', ''])[1];
+  ok(parts.length === 6 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
+  ok(/action === 'retry'\) \{ reloadAll\(\); return; \}/.test(page), 'and it is what the button does');
+  ok(/changed \|\| unchecked \? 'warn'/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
+  ok(/disabled=\{update\.disabled\}/.test(page) && /const update = updateButton\(hero\)/.test(page), 'Update from drawings follows the top box');
+  ok(/runMessage && \(running \|\| waiting/.test(page), 'the line about a start goes when a reading runs or waits');
+}
+// "Update from drawings" is on exactly when the top box would start a reading, for every state the screen can be in
+{
+  const lasts = [{ result: 'ok', ended_at: '2026-12-03T15:00:00Z' }, { result: 'failed' }, { result: 'aborted' }, { result: 'aborted: re-index during the pass' }, { result: 'unknown', interrupted: true }];
+  let n = 0;
+  for (const last_result of lasts) for (const busy of [[], [{ job_id: 1 }]]) for (const online of [true, false]) for (const job of ['Tower', '']) for (const nothing of [false, true]) for (const load of ['ok', 'failed', 'offline', 'loading']) {
+    const reading = rd({ running: false, last_written_at: '2026-12-03T15:00:00Z', rows: nothing ? 0 : 9, last_result, reindex_in_flight: busy, ...(nothing ? { no_usable_pages: true, refused_reason: 'None of the drawings could be read.' } : {}) });
+    const hero = M.readingHero({ load, reading, mayRun: true, online, known: load === 'ok', job, jobWhy: 'Getting the name of this job.' });
+    const u = M.updateButton(hero);
+    const may = load === 'ok' && !busy.length && online && !!job && !(nothing && reading.cannotRead);
+    if (u.disabled !== !may || (u.disabled && !/[a-z].*\.$/.test(u.why))) { n += 1; console.log('   ', last_result.result, busy.length, online, job, nothing, load, JSON.stringify(u)); }
+  }
+  ok(n === 0, 'Update from drawings is on only when a reading would start, and says why when it is off');
+}
+{
+  const files = read('src/components/DrawingFiles.jsx');
+  ok(/buttonLabel=\{mayRun \? 'Go to Update from drawings' : ''\}/.test(files) && /mayRun=\{canRunPlanReading\(user\)\}/.test(read('app/projects/[id]/plan-questions.jsx')), 'the questions screen names the button only to somebody who has it');
+}
 ok(M.runHeading({ started: false }, 'Tower') === 'The reading did not start' && M.runHeading({ started: true }, 'Tower') === 'Reading the drawings for Tower' && /runHeading\(outcome, job\)/.test(read('app/projects/[id]/plan-tools.jsx')), 'a refused start is headed so');
 const box = read('src/components/ConfirmDialog.jsx');
 ok(/maxHeight: height - 2 \* EDGE/.test(box) && box.indexOf('</ScrollView>') < box.indexOf('styles.actions,') && box.indexOf('<ScrollView') < box.indexOf('{title}') && (box.match(/\.\.\.breaks/g) || []).length === 4, 'the box scrolls above its buttons, and its words break');
@@ -441,6 +470,8 @@ const heroWords = [hUnread, hRun, hFail, hDone, M.readingHero({ load: 'failed', 
   .map((h) => [h.title, h.body, h.note, h.button && h.button.label, h.again && h.again.label].filter(Boolean).join('\n')).join('\n')
   + '\n' + [BOX.message, ...BOX.details, BOX.confirmLabel].join('\n')
   + '\n' + CENSUS.map(M.plainReason).join('\n');
+ok(['Something went wrong', 'is not defined', 'is not a function'].every((s) => read('scripts/smoke-mount.cjs').includes(`'${s}'`) && !read('src/utils/planTools.js').replace(/\/\/.*$/gm, '').includes(s)),
+  'no sentence of the screen is one the mount check reads as a crash');
 ok(!BANNED.test(heroWords.replace(/did not finish/g, '')) && !/\b(rows?|glyph|basis|computed|stored)\b/i.test(heroWords), 'none of the new words is a banned word');
 
 // ── the screen: size, name, downloads ────────────────────────────────────────

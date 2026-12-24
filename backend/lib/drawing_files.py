@@ -461,12 +461,17 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
 CANNOT_TELL = "The app can't tell if the drawings changed since this reading."
 
 
+#: After either sentence below, for a downloaded file: it has no button beside
+#: it, and anyone may be reading it. A screen names its own button.
+UPDATE_IN_THE_APP = "A company admin can press Update from drawings in the app."
+
+
 def read_later_sentence(names: list) -> str:
     """Files that had fewer readable pages when the reading started than now."""
     first, more = names[0], len(names) - 1
     who = (f"{first} was" if not more else f"{first} and 1 more file were" if more == 1
            else f"{first} and {more} more files were")
-    return f"{who} read after these numbers were made. Press Update from drawings."
+    return f"{who} read after these numbers were made."
 
 
 def changed_sentence(when: Optional[datetime]) -> str:
@@ -474,7 +479,7 @@ def changed_sentence(when: Optional[datetime]) -> str:
     if when:
         local = _when(when).astimezone(ZoneInfo("America/New_York"))
         on = f" on {local:%b} {local.day}"
-    return f"The drawings changed{on}, after these numbers were read. Press Update from drawings."
+    return f"The drawings changed{on}, after these numbers were read."
 
 
 # ── the sentence on a download ───────────────────────────────────────────────

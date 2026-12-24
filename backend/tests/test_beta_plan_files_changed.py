@@ -19,9 +19,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from beta_files_harness import CO, Harness, ObjectId, pdf, server  # noqa: E402
+from lib import drawing_files  # noqa: E402
 from test_beta_plan_files_read_state import read_pages, run_pass
 
-SENTENCE = "after these numbers were read. Press Update from drawings."
+SENTENCE = "after these numbers were read."
 
 
 def a_read_project():
@@ -124,11 +125,11 @@ class EveryExportCarriesTheSentence(unittest.TestCase):
         for name in ("takeoff.xlsx", "plan-clash.xlsx"):
             r = h.send("admin", "GET", name)
             self.assertEqual(r.status_code, 200, f"{name}: {r.text[:300]}")
-            self.assertIn(SENTENCE, workbook_text(r.content), name)
+            self.assertIn(f"{SENTENCE} {drawing_files.UPDATE_IN_THE_APP}", workbook_text(r.content), name)
         with patch.dict(sys.modules, {"weasyprint": fake}):
             r = h.send("admin", "GET", "takeoff.pdf")
         self.assertEqual(r.status_code, 200, r.text[:300])
-        self.assertIn(SENTENCE, pages[0])
+        self.assertIn(f"{SENTENCE} {drawing_files.UPDATE_IN_THE_APP}", pages[0])
 
     def test_an_unchanged_set_adds_nothing(self):
         h = a_read_project()
