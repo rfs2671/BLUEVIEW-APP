@@ -132,3 +132,37 @@ def test_a_fill_beyond_a_long_grid_line_is_found(tmp_path):
 def test_what_is_never_listed_is_said():
     said = [n for n in payload(result(plumbing=[stack(1010, 1010)]))["not_checked"] if "empty outlines" in n["what"]]
     assert len(said) == 1 and "10 feet" in said[0]["why"] and "light" in said[0]["why"]
+
+
+# ───────────── the pictures of these places stay small, and the compare stays quick ─────────────
+
+def _band(n=3000, x0=100.0, y0=100.0):
+    """A wide shape in thousands of small pieces, as a net over a whole floor is cut up."""
+    return [[[x0 + 12 * (i % 100), y0 + 12 * (i // 100)], [x0 + 12 * (i % 100) + 12, y0 + 12 * (i // 100)],
+             [x0 + 12 * (i % 100) + 12, y0 + 12 * (i // 100) + 12], [x0 + 12 * (i % 100), y0 + 12 * (i // 100) + 12]] for i in range(n)]
+
+
+def test_the_picture_tints_a_wide_shape_only_round_its_pipes():
+    import json
+    from shapely.geometry import Point, Polygon
+    from lib import plan_clash_concrete as K
+    marks = [[400.0, 200.0, 2.0], [900.0, 300.0, 2.0]]
+    tint = K._tint_near(_band(), marks, [])
+    shown = [Polygon(p) for p in tint]
+    assert all(any(g.contains(Point(m[0], m[1])) for g in shown) for m in marks)
+    assert not any(g.intersects(Point(650, 250)) for g in shown)
+    assert len(json.dumps(tint)) < 2000
+
+
+def test_a_shape_in_thousands_of_pieces_is_compared_only_where_the_pipe_is(monkeypatch):
+    from lib import plan_clash as C, plan_clash_concrete as K
+    polys = _band()
+    z = {"polys": polys, "shape": [q for p in polys for q in p], "ring": None, "levels": {K.level_name("3")}, "s_view": {}}
+    asked, real = [0], C.boundary_dist
+    monkeypatch.setattr(C, "boundary_dist", lambda p, q: asked.__setitem__(0, asked[0] + 1) or real(p, q))
+    monkeypatch.setattr(K, "vertical_entry", lambda *a: None)
+    monkeypatch.setattr(K, "_scaled_residual", lambda *a: {"residual_in": 1.0})
+    risers = [{"source": "riser", "footprint_arch": {"type": "circle", "x": x, "y": y, "r": 2.0}} for x, y in ((400, 200), (902, 455.5), (900, 475))]
+    got = K.unread_hits([z], "3", risers, [], [], 1.125)
+    assert [h["marks"][0][:2] for _z, h in got] == [[400, 200], [902, 455.5]]
+    assert asked[0] < 600

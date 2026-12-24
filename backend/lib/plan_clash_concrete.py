@@ -766,8 +766,37 @@ def unread_line(row: dict) -> str:
 _FAR_PT = 72.0
 
 
-def _crosses(pt, r: float, polys) -> bool:
-    return any(C.point_in_poly(pt, p) or C.boundary_dist(pt, p) <= r for p in polys)
+def _boxed(polys) -> List[Tuple[Any, Tuple[float, float, float, float]]]:
+    """Every polygon with its box: one whose box is out of reach is not measured."""
+    return [(p, (min(q[0] for q in p), min(q[1] for q in p), max(q[0] for q in p), max(q[1] for q in p))) for p in polys if p]
+
+
+def _within(boxed, x0: float, y0: float, x1: float, y1: float, reach: float) -> list:
+    """The polygons whose box comes within `reach` of the box x0..y1 (a hair more, never less)."""
+    reach += 0.01
+    return [p for p, b in boxed if b[0] <= x1 + reach and b[2] >= x0 - reach and b[1] <= y1 + reach and b[3] >= y0 - reach]
+
+
+def _crosses(pt, r: float, boxed) -> bool:
+    return any(C.point_in_poly(pt, p) or C.boundary_dist(pt, p) <= r for p in _within(boxed, pt[0], pt[1], pt[0], pt[1], r))
+
+
+#: of a shape with a pipe through it, the picture is tinted this far round the pipe (display points)
+_TINT_PT = 40.0
+
+
+def _tint_near(polys, marks, runs) -> List[List[List[float]]]:
+    """What the picture tints of a shape: the part round its pipes, as few points as draw it. A band can run across the whole
+    sheet, and its thousands of points would only make the page slow to open."""
+    from lib import plan_unread
+    from shapely import LineString, Point, Polygon
+    from shapely.ops import unary_union
+    whole = unary_union([g if (g := Polygon(p)).is_valid else g.buffer(0) for p in polys if len(p) >= 3])
+    by = [Point(m[0], m[1]).buffer((m[2] if len(m) > 2 else 0.0) + _TINT_PT, 2) for m in marks] \
+        + [LineString(r).buffer(_TINT_PT, 2) for r in runs if len(r) > 1]
+    part = whole.intersection(unary_union(by)) if by else whole
+    out = [[[round(x, 1), round(y, 1)] for x, y in p] for p in plan_unread.pieces(part.simplify(0.4))]
+    return out or [[[round(q[0], 1), round(q[1], 1)] for q in p] for p in polys]
 
 
 def _along(points: Sequence[Sequence[float]], step: float = 1.0):
@@ -793,7 +822,7 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
             continue
         bx0, by0 = min(q[0] for q in z["shape"]) - _FAR_PT, min(q[1] for q in z["shape"]) - _FAR_PT
         bx1, by1 = max(q[0] for q in z["shape"]) + _FAR_PT, max(q[1] for q in z["shape"]) + _FAR_PT
-        ring = z.get("ring")
+        ring, boxed = z.get("ring"), _boxed(z["polys"])
         for t in things:
             fp = t.get("footprint_arch") or {}
             if fp.get("x") is None:
@@ -819,7 +848,7 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
                 if fp["type"] == "circle":
                     return C.boundary_dist((fp["x"], fp["y"]), p) <= fp["r"] + tol
                 return C.poly_poly_dist(fp["polygon"], p) <= tol
-            if not any(touches(p) for p in z["polys"]):
+            if not any(touches(p) for p in _within(boxed, fp["x"], fp["y"], fp["x"], fp["y"], reach + _FAR_PT)):
                 continue
             what = "riser" if t.get("source") == "riser" else ("opening" if t.get("kind") == "opening" else "sleeve")
             sheet = t.get("plumbing_sheet") or t.get("sheet")
@@ -835,12 +864,13 @@ def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_
                 if (max(q[0] for q in pts) < bx0 or min(q[0] for q in pts) > bx1
                         or max(q[1] for q in pts) < by0 or min(q[1] for q in pts) > by1):
                     continue
-                if min(C.path_poly_dist(pts, p) for p in z["polys"]) > tol:
+                hit = _within(boxed, min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts), tol)
+                if min((C.path_poly_dist(pts, p) for p in hit), default=math.inf) > tol:
                     continue
                 if ring and any(math.hypot(q[0] - ring[0], q[1] - ring[1]) <= ring[2] for q in _along(pts, 0.5)):
                     continue
                 # what lies inside a column or wall that was read is that member's business (flagged above, or a riser there)
-                inside_ = [q for q in _along(pts, 0.5) if _crosses(q, tol, z["polys"])]
+                inside_ = [q for q in _along(pts, 0.5) if _crosses(q, tol, boxed)]
                 if inside_ and all(any(C.point_in_poly(q, m) for m in solid) for q in inside_):
                     continue
                 name = f"{system} pipe" if system and system != "unknown" else "pipe"
@@ -859,8 +889,9 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         y = sum(q[1] for q in z["shape"]) / len(z["shape"])
         marks, runs = f["marks"], f["runs"]
         pts = [(m[0], m[1]) for m in marks]
+        boxed = _boxed(z["polys"])
         for run_ in runs:
-            pts += [q for q in _along(run_, 4.0) if _crosses(q, 24.0 * ppi, z["polys"])]
+            pts += [q for q in _along(run_, 4.0) if _crosses(q, 24.0 * ppi, boxed)]
         if pts:                                  # the picture is cut where the crossing is, not at the middle of a big slab
             x, y = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
         near = sorted(((math.hypot(l["x"] - x, l["y"] - y) / ppi, l["text"]) for l in (labels.get(str(a_pid)) or [])
@@ -870,7 +901,8 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         hw, hh = CROP_HALF_PT
         crop = {"page_id": str(a_pid), "sheet": _plain_sheet_no(a_ref),
                 "box": [round(x - hw, 1), round(y - hh, 1), round(x + hw, 1), round(y + hh, 1)],
-                "member": [], "tint": [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]], "hits": [],
+                "member": [], "hits": [],
+                "tint": _tint_near(z["polys"], marks, runs) if z.get("ink") else [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
         crosses = sorted(f["labels"])
         what, why = UNREAD_WHAT, AROUND_WHY if z.get("ring") else UNREAD_WHY
