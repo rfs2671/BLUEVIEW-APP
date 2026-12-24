@@ -18,10 +18,12 @@ DASH_GAP_PT, DASH_GAP_TEXT = 8.0, 1.4
 
 
 class Line:
-    """A straight line as it reads on the sheet. `gap`: the widest gap between its dashes (0: one whole stroke)."""
-    __slots__ = ("p", "gap", "style", "len", "of")
+    """A straight line as it reads on the sheet. `gap`: the widest gap between its dashes (0: one whole stroke); `jump`: the
+    same from dash to dash where dots stand between them."""
+    __slots__ = ("p", "gap", "style", "len", "of", "jump")
 
-    def __init__(self, p, gap, style, of=()):
+    def __init__(self, p, gap, style, of=(), jump=0.0):
+        self.jump = max(jump, gap)
         self.p, self.gap, self.style, self.of = p, gap, style, of      # of: the strokes it is made of
         self.len = math.dist(p[0], p[1])
 
@@ -89,22 +91,23 @@ def lines(marks, stands, text_pt: float = 0.0, dots: Sequence = ()) -> List[Line
             u0, u1 = np.minimum(A[near] @ e, B[near] @ e), np.maximum(A[near] @ e, B[near] @ e)
             o = np.argsort(u0)
             at = int(np.flatnonzero(near[o] == i)[0])
-            lo, hi, slack, mine = u0[o][at], u1[o][at], 0.0, [i]
+            lo, hi, slack, jump, mine = u0[o][at], u1[o][at], 0.0, 0.0, [i]
             for rng in (range(at + 1, len(o)), range(at - 1, -1, -1)):
                 for j in rng:
                     a0, a1 = u0[o][j], u1[o][j]
                     gap = max(a0 - hi, lo - a1)
                     if gap > 0.05:
+                        whole = gap
                         if gap > 1.0 and style in spots:
                             gap = _widest(spots[style], e * (hi if a0 > hi else a1) + n * c, e * (a0 if a0 > hi else lo) + n * c)
                         if gap <= min(most_gap, 1.6 * max(a1 - a0, 0.5 * gap) + 0.2):
-                            slack = max(slack, gap)
+                            slack, jump = max(slack, gap), max(jump, whole)
                         elif not stands(e * (hi if a0 > hi else a1) + n * c, e * (a0 if a0 > hi else lo) + n * c):
                             break
                     lo, hi = min(lo, a0), max(hi, a1)
                     mine.append(int(near[o][j]))
             done[mine] = True
-            out.append(Line(np.array([e * lo + n * c, e * hi + n * c]), slack, style, [g[j][2] for j in mine]))
+            out.append(Line(np.array([e * lo + n * c, e * hi + n * c]), slack, style, [g[j][2] for j in mine], jump))
     return out
 
 
@@ -196,6 +199,55 @@ def joined(open_: Sequence[Tuple[np.ndarray, float]], base: float) -> List[np.nd
     return faces
 
 
+def dotted(marks) -> Tuple[List[np.ndarray], List[Line]]:
+    """Lines drawn as rows of dots: (the closed ones, the straight pieces of the open ones). A dot of a row has one neighbour on
+    each side at one distance; a dot of a fill has more."""
+    from scipy.spatial import cKDTree
+    from shapely import LineString
+    by = defaultdict(list)
+    for m in marks:
+        if m.size <= (1.2 if m.fill else min(m.obj.pen, 1.0)):
+            by[m.style].append(((m.box[0] + m.box[2]) / 2, (m.box[1] + m.box[3]) / 2))
+    rings: List[np.ndarray] = []
+    out: List[Line] = []
+    for style, c in by.items():
+        P = np.unique(np.round(np.array(c), 2), axis=0)
+        if len(P) < 8:
+            continue
+        far, near = cKDTree(P).query(P, k=min(5, len(P)))
+        first = np.maximum(far[:, 1], 0.2)
+        mates = [[int(j) for d, j in zip(far[i, 1:], near[i, 1:]) if d <= 1.35 * first[i]] if first[i] <= DASH_GAP_PT else [] for i in range(len(P))]
+        ok = [0 < len(v) <= 2 for v in mates]
+        links: Dict[int, List[int]] = defaultdict(list)
+        for i, v in enumerate(mates):
+            for j in v:
+                if ok[i] and ok[j] and i in mates[j]:
+                    links[i].append(j)
+        done: Set[int] = set()
+        for i in sorted(links, key=lambda k: len(links[k])):       # (from an end, where there is one)
+            if i in done:
+                continue
+            row, at = [i], i
+            done.add(i)
+            while (go := [j for j in links[at] if j not in done]):
+                at = go[0]
+                row.append(at)
+                done.add(at)
+            if len(row) < 5:
+                continue
+            p = P[row]
+            step = np.hypot(*np.diff(p, axis=0).T)
+            mid = float(np.median(step))
+            if np.abs(step - mid).max() > 0.4 * mid:               # (grains of sand lie anyhow)
+                continue
+            if len(row) >= 8 and math.dist(p[0], p[-1]) <= 3.5 * mid:
+                rings.append(np.vstack([p, p[:1]]))
+                continue
+            q = np.array(LineString(p).simplify(0.35 * mid).coords)
+            out += [Line(q[k:k + 2], mid, ("dots", 1.0) + style, ()) for k in range(len(q) - 1) if math.dist(q[k], q[k + 1]) >= 4 * mid]
+    return rings, out
+
+
 def loops(marks, text_pt: float) -> List[np.ndarray]:
     """Round outlines drawn as separate short strokes: each goes on where the one before points to, until the first is met."""
     from scipy.spatial import cKDTree
@@ -247,9 +299,11 @@ def loops(marks, text_pt: float) -> List[np.ndarray]:
     return out
 
 
-def strips(ls: Sequence[Line], ppi: float, text_pt: float, ink: np.ndarray, px: float, least: float, most: float) -> List[np.ndarray]:
+def strips(ls: Sequence[Line], ppi: float, text_pt: float, ink: np.ndarray, px: float, least: float, most: float,
+           close: bool = False) -> List[np.ndarray]:
     """Two lines side by side with ink across both ends. Whole lines must start and stop together, or every line would pair with
-    the next one; dashed ones need not. `ink`: what is printed, `px` pixels to a point."""
+    the next one; dashed ones need not. `close`: lines that stand far apart for their own gaps and length count only where
+    neither is a side of something narrower (the bay between two beams is no beam). `ink`: what is printed, `px` pixels to a point."""
     from PIL import Image, ImageDraw
     side, slack = 0.875 * least, max(CORNER_IN * ppi, 0.35 * text_pt)
     L = [l for l in ls if l.len >= side]
@@ -263,13 +317,23 @@ def strips(ls: Sequence[Line], ppi: float, text_pt: float, ink: np.ndarray, px: 
     ink = np.asarray(im)
     H, W = ink.shape
     S = np.array([sorted((tuple(l.p[0]), tuple(l.p[1]))) for l in L])
-    gap = np.array([l.gap for l in L])
+    gap, jump = np.array([l.gap for l in L]), np.array([l.jump for l in L])
     dashed, pen = gap > 0, np.array([max(l.style[1], 0.1) for l in L])
     M, D = S.mean(axis=1), S[:, 1] - S[:, 0]
     n = np.hypot(D[:, 0], D[:, 1])
     E = D / n[:, None]
     t = np.linspace(0.08, 0.92, 24)[:, None]
     out, width, ends = [], [], []
+
+    def _beside(i: int, w: float, but: int) -> bool:
+        """Does another line run along line `i`, nearer to it than half of `w`?"""
+        v = M - M[i]
+        d = np.abs(v[:, 0] * E[i, 1] - v[:, 1] * E[i, 0])
+        k = (np.abs(E[:, 0] * E[i, 1] - E[:, 1] * E[i, 0]) <= 0.03) & (d >= 0.5 * side) & (d < 0.5 * w) \
+            & (np.abs(v @ E[i]) <= 0.5 * n[i] + 0.25 * n)
+        k[[i, but]] = False
+        return bool(k.any())
+
     for a in np.argsort(n, kind="stable"):                         # each line with the longer ones beside it
         away_ = (M - M[a])[:, 0] * E[:, 1] - (M - M[a])[:, 1] * E[:, 0]
         off = np.abs(away_)
@@ -277,6 +341,10 @@ def strips(ls: Sequence[Line], ppi: float, text_pt: float, ink: np.ndarray, px: 
         ok = (np.abs(E[a, 0] * E[:, 1] - E[a, 1] * E[:, 0]) <= np.where(both, 0.09, 0.03)) & (off >= side) & (off <= most) & (n >= n[a]) & (n[a] >= np.where(both, 0.5, 0.98) * off)
         mid = ((M - M[a]) * E[a]).sum(axis=1)
         ok &= ((np.abs(n - n[a]) <= 2 * slack) & (np.abs(mid) <= slack) & ~(dashed & dashed[a] & ~both)) | (both & (np.abs(mid) <= n / 2))
+        if close:
+            wide = off > np.maximum(2 * np.maximum(jump, jump[a]), 0.25 * n[a])
+            for b in np.flatnonzero(ok & wide):
+                ok[b] = not (_beside(a, off[b], b) or _beside(b, off[b], a))
         for b in np.flatnonzero(ok):
             if b == a or n[b] == n[a] and b < a:
                 continue

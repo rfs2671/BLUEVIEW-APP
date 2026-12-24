@@ -237,3 +237,99 @@ def test_a_mark_that_belongs_to_a_note_is_not_listed(tmp_path, name):
 def test_a_frame_round_a_short_name_is_listed_it_may_be_a_member(tmp_path):
     areas = plan_unread.find(sheet(tmp_path, ring(*box(185, 142, 30, 16)) + words(190, 146.5, "TZA")), 1.125)
     assert plan_unread.places(areas, [{"id": 1, "kind": "riser", "x": 200.0, "y": 150.0, "r": 2.0}])
+
+
+def clip(lines, x, y, wide, high, **k):
+    """The strokes cut off at a box, as a fill is by its outline."""
+    from shapely import LineString
+    from shapely import box as sbox
+    out = ""
+    for p in lines:
+        g = LineString(p).intersection(sbox(x, y, x + wide, y + high))
+        out += "".join(line(*q.coords, **k) for q in getattr(g, "geoms", [g]) if q.geom_type == "LineString" and q.length > .3)
+    return out
+
+
+def dots(a, b, step=3.0, w=0.8):
+    n = max(round(math.dist(a, b) / step), 1)
+    return "1 J " + "".join(line((x := a[0] + (b[0] - a[0]) * i / n, y := a[1] + (b[1] - a[1]) * i / n), (x + .01, y), w=w) for i in range(n + 1)) + "0 J "
+
+
+def turned(body, a):
+    c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+    return f"q {c:.5f} {s:.5f} {-s:.5f} {c:.5f} {200 - 200 * c + 150 * s:.3f} {150 - 200 * s - 150 * c:.3f} cm " + body + " Q\n"
+
+
+def far(y, x0=120, x1=280, on=19.0, off=14.0):
+    """A line of dashes far from each other, a dot half way between."""
+    out, x = "1 J ", x0
+    while x < x1:
+        out += line((x, y), (min(x + on, x1), y), w=.7)
+        if x + on + off / 2 < x1:
+            out += line((x + on + off / 2, y), (x + on + off / 2 + .01, y), w=.7)
+        x += on + off
+    return out + "0 J "
+
+
+T_ = [(170, 130), (230, 130), (230, 146), (210, 146), (210, 185), (190, 185), (190, 146), (170, 146)]
+
+
+def held(w, h, lines, turn, name=""):
+    """An outline in the middle of the sheet, the fill cut off by it, and perhaps a name written over both."""
+    x, y = 200 - w / 2, 150 - h / 2
+    return turned(ring(*box(x, y, w, h)) + clip(lines, x, y, w, h, w=.2), turn) + words(200 - 3.5 * len(name), 146.5, name)
+
+
+def rows_of_triangles(w, h, p, s):
+    x, y = 200 - w / 2, 150 - h / 2
+    return [[(x + u * p + v % 2 * p / 2 + a, y + v * p + b) for a, b in ((-s, s), (s, s), (0, -s), (-s, s))]
+            for u in range(int(w / p) + 2) for v in range(int(h / p) + 2)]
+
+
+def three_sides(k, w=36, h=36):
+    x, y = 200 - w / 2, 150 - h / 2
+    return [(x + k, y + 1.6 * k), (x + w - 2.6 * k, y + h * .6), (x + k, y + h - 1.6 * k)]
+
+
+CUT = {
+    "small triangles cut off by their outline": held(18, 18, rows_of_triangles(18, 18, 7.8, 2.65), 45, "TALE"),
+    "wide waves under a bar": turned(clip([[(130 + 2 * k, v * 7.8 + 90 + 3.12 * math.sin(k / 2.2)) for k in range(71)] for v in range(15)], 182, 132, 36, 36, w=.2), 60)
+    + line((164, 151), (236, 151), w=1.3),
+    "an outline of dots": "".join(dots(a, b) for a, b in zip(box(185, 135, 30, 30), box(185, 135, 30, 30)[1:] + box(185, 135, 30, 30)[:1])),
+    "two rows of dots between two walls": dots((182, 135), (182, 165)) + dots((218, 135), (218, 165)) + ring(*box(170, 130, 60, 5), w=.8) + ring(*box(170, 165, 60, 5), w=.8),
+    "two lines of far dashes between two walls": far(128) + far(172) + ring(*box(114, 110, 6, 80), w=.8) + ring(*box(280, 110, 6, 80), w=.8),
+    "circles round one middle": held(36, 36, [[(200 + r * math.cos(math.pi * k / 24), 150 + r * math.sin(math.pi * k / 24)) for k in range(49)]
+                                              for r in (5.2 * (j + .6) for j in range(13))], 0, "TALE"),
+    "outlines one in another with a name": turned("".join(ring(*box(173 + 5.2 * k, 127.5 + 5.2 * k, 54 - 10.4 * k, 45 - 10.4 * k), w=.2) for k in range(5)), 45)
+    + words(168.5, 146.5, "TALLEATEN"),
+    "triangles one in another": turned("".join(ring(*three_sides(4 * k), w=.2) for k in range(3)), 45),
+    "a triangle in a triangle": ring(*three_sides(0, 27, 27), w=.2) + ring(*three_sides(6.3, 27, 27), w=.2),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CUT))
+def test_a_fill_that_looks_like_lettering_or_far_lines_is_listed(tmp_path, name):
+    areas = plan_unread.find(sheet(tmp_path, CUT[name]), 1.125)
+    pipe = {"id": 1, "kind": "riser", "x": 200.0, "y": 150.0, "r": 2.0}
+    assert [p["pipes"] for p in plan_unread.places(areas, [pipe])] == [[1]]
+
+
+@pytest.mark.parametrize("x, y, name", [(203, 177, "TALE"), (200, 181, "TALLEATEN"), (186, 172, "TALE")])
+def test_an_outline_runs_on_under_the_white_behind_a_word(tmp_path, x, y, name):
+    body = "".join(line(a, b, w=.4) for a, b in zip(T_, T_[1:] + T_[:1])) + f"1 g {x - 4} {y - 3} {7 * len(name) + 8} 14 re f\n" + words(x, y, name)
+    areas = plan_unread.find(sheet(tmp_path, body), 1.125)
+    assert plan_unread.places(areas, [{"id": 1, "kind": "riser", "x": 200.0, "y": 155.0, "r": 1.0}])
+
+
+def test_the_bay_beside_a_beam_is_no_beam(tmp_path):
+    """One line of far dashes alone and, a bay further, the two lines of a narrow beam: only the beam is a place."""
+    body = far(120) + far(170) + far(178) + ring(*box(114, 90, 6, 110), w=.8) + ring(*box(280, 90, 6, 110), w=.8)
+    areas = plan_unread.find(sheet(tmp_path, body), 1.125)
+    pipes = [{"id": n, "kind": "riser", "x": 200.0, "y": y, "r": 1.5} for n, y in (("bay", 140.0), ("beam", 174.0))]
+    assert [p["pipes"] for p in plan_unread.places(areas, pipes)] == [["beam"]]
+
+
+def test_a_number_in_a_six_sided_ring_stays_a_tag(tmp_path):
+    body = ring(*[(200 + 9 * math.sin(math.pi * k / 3), 150 - 9 * math.cos(math.pi * k / 3)) for k in range(6)]) + words(195.6, 146.5, "ZO") + ring(*box(20, 20, 360, 260))
+    areas = plan_unread.find(sheet(tmp_path, body), 1.125)
+    assert plan_unread.places(areas, [{"id": 1, "kind": "riser", "x": 200.0, "y": 150.0, "r": 2.0}]) == []

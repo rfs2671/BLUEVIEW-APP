@@ -145,7 +145,9 @@ def _bends(marks: Sequence[Mark]) -> int:
             d = np.diff(m.p, axis=0)
             d = d[np.hypot(d[:, 0], d[:, 1]) > 1e-3]
             a = np.arctan2(d[:, 1], d[:, 0])
-            n += int((np.abs((np.diff(a) + math.pi) % (2 * math.pi) - math.pi) > 0.12).sum())
+            turn = np.abs((np.diff(a) + math.pi) % (2 * math.pi) - math.pi)
+            if m.closed or turn.sum() > 1.0:                       # (a stroke that only leans over is no more a letter than a straight one)
+                n += int((turn > 0.12).sum())
         if not m.closed:
             for q in (m.p[0], m.p[-1]):
                 ends[(round(q[0] * 5), round(q[1] * 5))] += 1
@@ -223,6 +225,8 @@ def _letters(marks: Sequence[Mark], seen: Optional[list] = None) -> Tuple[List[L
                     for part in parts:
                         if len(part) < 2 or any(B[y, 0] - B[x, 2] < -0.12 * h for x, y in zip(part, part[1:])):
                             continue                             # one letter on another: not a row of letters
+                        if min(B[y, 0] - B[x, 2] for x, y in zip(part, part[1:])) > 0.8 * h:
+                            continue                             # no two of them stand together: not a word
                         shapes: List[frozenset] = []
                         kinds = Counter()
                         for j in part:
@@ -257,12 +261,27 @@ def _letters(marks: Sequence[Mark], seen: Optional[list] = None) -> Tuple[List[L
     return out, h
 
 
+def _one_middle(letters: Sequence[np.ndarray], h: float) -> bool:
+    """Are most of these the arcs of circles round one point? No row of letters is."""
+    mid = []
+    for p in letters:
+        q = p - p.mean(axis=0)
+        A = np.column_stack([2 * q, np.ones(len(q))])
+        s, _r, rank, _s = np.linalg.lstsq(A, (q ** 2).sum(axis=1), rcond=None)
+        if rank < 3:
+            continue
+        r = math.sqrt(max(float(s[2] + s[0] ** 2 + s[1] ** 2), 0.0))
+        if r <= 12 * h and np.abs(np.hypot(*(q - s[:2]).T) - r).max() <= 0.05 * h:
+            mid.append(s[:2] + p.mean(axis=0))
+    return len(mid) >= 2 and len(mid) >= 0.6 * len(letters) and float(np.ptp(np.array(mid), axis=0).max()) <= 0.4 * h
+
+
 def _over_and_over(rows: Sequence[Tuple[float, List[np.ndarray]]], shapes: Sequence[np.ndarray]) -> List[bool]:
     """Lettering does not say the same thing over itself: Where most of a row's shapes stand again above and below it, or two
     shapes all round, the row belongs to a pattern. `rows`: (height, the points of each letter); `shapes`: all."""
     from scipy.spatial import cKDTree
     if not rows or len(shapes) < 7:
-        return [False] * len(rows)
+        return [_one_middle(v, h) for h, v in rows]
     lo, hi = np.array([p.min(axis=0) for p in shapes]), np.array([p.max(axis=0) for p in shapes])
     mid, size = (lo + hi) / 2, (hi - lo).max(axis=1)
     tree = cKDTree(mid)
@@ -292,7 +311,7 @@ def _over_and_over(rows: Sequence[Tuple[float, List[np.ndarray]]], shapes: Seque
                     q[1].append(k) if q else kinds.append((sign(k, h), [k]))
                 n = sorted((len(q[1]) for q in kinds), reverse=True)[:2]
                 again += sum(n) >= 0.8 * len(near) and sum(n) >= 2.5 * len(n)
-        out.append(bool(asked) and again >= 0.4 * len(asked))
+        out.append(bool(asked) and again >= 0.4 * len(asked) or _one_middle(letters, h))
     return out
 
 
@@ -706,9 +725,9 @@ _CELL = 0.5
 _BINS = 30
 
 
-def _side_by_side(marks: Sequence[Mark], width: float, height: float, pitch: float, region: np.ndarray, even: float = EVEN) -> None:
+def _side_by_side(marks: Sequence[Mark], width: float, height: float, pitch: float, region: np.ndarray, even: float = EVEN, waves: bool = False) -> None:
     """Paints on `region` what lies between three or more strokes of one pen, side by side and about evenly spaced (no gap more
-    than `even` times the next)."""
+    than `even` times the next). Beside a wave stands the next one square to where the wave as a whole goes, not to each bend."""
     H, W = region.shape
     groups = defaultdict(list)
     for m in marks:
@@ -719,7 +738,7 @@ def _side_by_side(marks: Sequence[Mark], width: float, height: float, pitch: flo
     own = np.zeros((H, W), dtype=np.uint8)
     reach = 1.25 * pitch
     for _style, ms in sorted(groups.items(), key=lambda kv: str(kv[0])):
-        if len(ms) < 2 and not any(len(m.p) > 5 for m in ms):
+        if len(ms) < 2 and not any(len(m.p) > 5 for m in ms) or waves and len(ms) < 3:
             continue
         S, own_len = _steps([m.p for m in ms], 0.4)
         of = np.repeat(np.arange(len(ms)), own_len)
@@ -735,6 +754,10 @@ def _side_by_side(marks: Sequence[Mark], width: float, height: float, pitch: flo
         one = np.uint32(1)
         want = (one << b.astype(np.uint32)) | (one << ((b + 1) % _BINS).astype(np.uint32)) | (one << ((b - 1) % _BINS).astype(np.uint32))
         nx, ny = -np.sin(S[:, 2]), np.cos(S[:, 2])
+        if waves:
+            way = np.array([m.p[-1] - m.p[0] for m in ms])
+            way = way / np.hypot(*way.T)[:, None]
+            nx, ny = -way[of, 1], way[of, 0]
         gaps = np.full((2, 4, len(S)), np.inf)                     # to the next stroke on each side, to the one after it ...
         for side, sg in enumerate((1.0, -1.0)):
             left = np.arange(len(S))
@@ -768,7 +791,7 @@ def _side_by_side(marks: Sequence[Mark], width: float, height: float, pitch: flo
             continue
         # the strokes of a pattern in a narrow strip pass each other only in part: a stroke that counts for a quarter counts whole
         n = np.bincount(of[both], minlength=len(ms))
-        whole = (n >= 0.25 * own_len) & np.array([m.straight for m in ms])
+        whole = (n >= 0.25 * own_len) & np.array([m.straight or waves for m in ms])
         for side in (0, 1):
             mean = np.bincount(of[both], weights=gap[side, both], minlength=len(ms)) / np.maximum(n, 1)
             more = whole[of] & ~both
@@ -1144,14 +1167,16 @@ def _outlines(live: Sequence[Mark], ls: Sequence[O.Line], img: np.ndarray, text_
     from scipy import ndimage as N
     open_ = [m for m in live if not m.fill and not m.closed]
     base = min(max(O.CORNER_IN * ppi, 0.8), 2.0)
+    round_, dots = O.dotted(live)
+    ls = [*ls, *dots]
     bent = [(m.p, 0.0) for m in open_ if not m.straight and (m.curved or len(m.p) > 40)]
-    out = O.joined([(l.p, l.gap) for l in ls if l.len >= 0.25 * least] + bent, base)
+    out = round_ + O.joined([(l.p, l.gap) for l in ls if l.len >= 0.25 * least] + bent, base)
     ink = N.binary_dilation(img < PAPER, structure=np.ones((3, 3))).astype(np.uint8)
     out += O.strips(ls, ppi, text_pt, ink, PX, least, most)
     # lines of far-off dashes with dots between are mostly grid and lot lines: two of them are one member only where they stand
-    # close to each other for the gaps they have
-    far = [l for l in O.lines(open_, lambda a, b: False, text_pt, live) if l.gap > O.DASH_GAP_PT]
-    out += O.strips(far, ppi, text_pt, ink, PX, least, min(most, 2 * max([l.gap for l in far], default=0.0)))
+    # close to each other
+    far = [l for l in O.lines(open_, lambda a, b: False, text_pt, live) if l.jump > max(O.DASH_GAP_PT, l.gap) or l.gap > O.DASH_GAP_PT]
+    out += O.strips(far, ppi, text_pt, ink, PX, least, most, True)
     out += O.loops(open_, text_pt)
     return out
 
@@ -1167,6 +1192,9 @@ def _tag(g, rows: Sequence, inside_marks: Sequence[Mark], text_pt: float) -> boo
         t = unary_union([*rows, *(box(*m.box) for m in inside_marks if m.size <= 1.6 * text_pt)])
     else:                                                          # one or two letters alone are not provable: small marks in the middle
         c = _clumps(inside_marks, 0.12) if inside_marks else []
+        k = len(_corners(np.array(g.exterior.coords)))
+        if 3 <= k <= 8 and any(m.closed and len(_corners(m.p)) == k for m in inside_marks):       # (the same shape again is no letter)
+            return False
         if not c or len(c) > 4 or sum(_bends([inside_marks[i] for i in g]) > 0 for g in c) < 0.5 * len(c):
             return False
         t = unary_union([box(*m.box) for m in inside_marks])
@@ -1188,6 +1216,45 @@ def _tag(g, rows: Sequence, inside_marks: Sequence[Mark], text_pt: float) -> boo
     own = np.array(t.minimum_rotated_rectangle.exterior.coords) if t.area > 0 else np.zeros((3, 2))
     a, b = sorted((math.dist(own[0], own[1]), math.dist(own[1], own[2])))
     return g.exterior.distance(t) <= 0.75 * max(text_pt, min(b, 1.4 * a))
+
+
+def _one_in_another(g, rings: Sequence) -> bool:
+    """Is this one of three or more like outlines standing one in the other round one middle, each set in from the next by one
+    distance or in one proportion? That is a fill, not a frame."""
+    c, size = g.centroid, math.sqrt(g.area)
+    a = sorted([g, *(r for r in rings if r.centroid.distance(c) <= 0.2 * max(size, math.sqrt(r.area))
+                     and (r.within(g) or g.within(r)))], key=lambda r: r.area)
+    at, n, most = a[0], 1, 1
+    for r in a[1:]:
+        if r.area <= 1.15 * at.area:                               # (the same one drawn twice)
+            continue
+        p, q = np.array(at.bounds), np.array(r.bounds)
+        by = np.abs(q - p)
+        (w, h), (W, H) = p[2:] - p[:2], q[2:] - q[:2]
+        like = by.max() - by.min() <= 0.35 * by.mean() + 0.3 or abs(w * H - h * W) <= 0.1 * h * W
+        n = n + 1 if like else 1
+        most, at = max(most, n), r
+    return most >= 3
+
+
+def _runs_out(g, near: Sequence) -> bool:
+    """Do the marks in this outline run up to it on every side? A fill is cut off by its outline, lettering keeps off its frame."""
+    size = math.sqrt(g.area)
+    from shapely import Point, linestrings
+    c, sides, n = g.centroid, set(), 0
+    w, h = max(g.bounds[2] - g.bounds[0], 1e-3), max(g.bounds[3] - g.bounds[1], 1e-3)
+    for m in near:
+        if m.size > 0.6 * size or len(m.p) < 2 or m.obj.fill is not None:      # (the solid pointers of a section mark stand on it)
+            continue
+        s = linestrings(m.p)
+        if s.distance(g.exterior) <= 0.3 and s.intersection(g).length >= 0.3 * m.len:
+            on = [q for q in m.p if g.exterior.distance(Point(q)) <= 0.3]
+            if m.straight and len(on) == len(m.p):                 # (a line from side to side divides a table)
+                continue
+            n += 1
+            for q in on:
+                sides.add(int((math.degrees(math.atan2((q[1] - c.y) / h, (q[0] - c.x) / w)) + 45) % 360 // 90))
+    return n >= 4 and len(sides) >= 3
 
 
 def _note_box(g, rows: Sequence) -> bool:
@@ -1294,6 +1361,10 @@ def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_bo
         return []
     mt, at = STRtree([box(*m.box) for m in live]), STRtree(_drawn(live))
     tt = STRtree(list(texts)) if len(texts) else None
+    rings_ = [q for m in marks if m.closed and m.obj.fill is None and m.why in (None, "text") and len(m.p) >= 4 and m.size >= 0.5 * least
+              and (q := Polygon(m.p)).is_valid and q.area > 0]
+    small = [m for m in marks if m.why in (None, "text") and not (m.fill and m.size > text_pt)]
+    st = STRtree(_drawn(small)) if small else None
     lt = STRtree([box(*np.min(l.p, axis=0), *np.max(l.p, axis=0)) for l in ls]) if ls else None
     out, tags = [], []
     tips = [m for m in marks if m.why == "arrowhead"]
@@ -1318,14 +1389,17 @@ def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_bo
         im = [live[i] for i in mt.query(g, predicate="contains") if live[i].p is not p]
         end = _steps([p[-2:]], 0.5)[0] if math.dist(p[-2], p[-1]) > 1.5 * text_pt else None      # (closed by us over a label's gap: no tag)
         # (a frame round lettering is drawn whole; a dashed outline is something hidden, whatever is written in it)
-        if (end is None or _shows(img, end).mean() > 0.5) and _shows(img, _steps([p], 0.4)[0]).mean() > 0.96 and _tag(g, it, im, text_pt):
+        if (end is None or _shows(img, end).mean() > 0.5) and _shows(img, _steps([p], 0.4)[0]).mean() > 0.96 and _tag(g, it, im, text_pt) \
+                and not (st is not None and _runs_out(g, [m for i in st.query(g, predicate="intersects") if (m := small[i]).p is not p])) \
+                and not _one_in_another(g, rings_):
             tags.append(g)
             for i in mt.query(g.buffer(0.3), predicate="contains"):
                 live[i].why = "tag"
             continue
         size = max(g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])
         if _symbol_ring(g, p, [live[i] for i in mt.query(g.buffer(0.5 + (2 * size if size <= 2.2 * text_pt else 0.0))) if live[i].p is not p],
-                        [ls[i] for i in lt.query(g.buffer(0.5))] if lt is not None else [], text_pt, tips):
+                        [ls[i] for i in lt.query(g.buffer(0.5))] if lt is not None else [], text_pt, tips) \
+                and not _one_in_another(g, rings_):
             continue
         out.append(g)
     for t in tags:                                                 # the solid pointer on a tag: a triangle standing on it
@@ -1343,7 +1417,7 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
     that nothing in `known` (polygons already read or listed) accounts for."""
     if not ppi:
         return []
-    from shapely import Polygon, STRtree, box, convex_hull, multipoints
+    from shapely import Polygon, STRtree, box, convex_hull, multipoints, points
     from shapely.ops import unary_union
     least = LEAST_IN * ppi
     objs = U.read(page)
@@ -1368,8 +1442,19 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
                     marks.append(Mark(p, o, closed, curved, True))
             if o.stroke:
                 marks.append(Mark(p, o, closed, curved, False))
+    printed = [min(math.dist(o.subs[0][0][0], o.subs[0][0][1]), math.dist(o.subs[0][0][1], o.subs[0][0][2])) for o in objs if o.kind == "text"]
     # what is printed over by white, or cut off by a clip, is not there
     if len(marks):
+        # (but a line runs on under the white that is laid behind a word)
+        white = [(o.z, q, min(math.dist(a, b) for a, b in zip(o.subs[0][0][:3], o.subs[0][0][1:4]))) for o in objs
+                 if o.kind == "path" and o.fill and min(o.fill) >= 250 and len(o.subs) == 1 and 4 <= len(o.subs[0][0]) <= 6
+                 and (q := Polygon(o.subs[0][0])).is_valid and q.area > 0]
+        if white:
+            size = lettering(marks, printed)
+            for m in marks:
+                m.why = m.row = None                               # (read again below, without what is not there)
+            white = [(z, q) for z, q, side in white if side <= 2.5 * size]
+        under = STRtree([q.buffer(0.6, join_style=2) for _z, q in white]) if white else None
         S, n = _steps([m.p for m in marks], 1.0)
         cut = np.concatenate([[0], np.cumsum(n)]).tolist()
         seen = _shows(img, S)
@@ -1380,6 +1465,12 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
                 left.append(m)
             elif m.straight and not m.fill and share > 0:          # only the part that is printed
                 q = S[a:b, :2]
+                if under is not None and m.len >= 2 * size:
+                    gone = np.flatnonzero(~seen[a:b])
+                    pt, of = under.query(points(q[gone]), predicate="within")
+                    if len(set(pt[[white[j][0] > m.obj.z for j in of]].tolist())) == len(gone):
+                        left.append(m)
+                        continue
                 i = np.flatnonzero(seen[a:b])
                 for part in np.split(i, np.flatnonzero(np.diff(i) > 3) + 1):
                     if len(part) > 1 or len(q) < 3:
@@ -1389,7 +1480,7 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
         marks = left
     back = [m for m in marks if not m.fill and lum(m.obj.stroke) >= BACKGROUND_LUM]
     marks = [m for m in marks if m.fill or lum(m.obj.stroke) < BACKGROUND_LUM]
-    text_pt = lettering(marks, [min(math.dist(o.subs[0][0][0], o.subs[0][0][1]), math.dist(o.subs[0][0][1], o.subs[0][0][2])) for o in objs if o.kind == "text"])
+    text_pt = lettering(marks, printed)
     targets(marks, img, text_pt)
     symbols(marks, text_pt)
     pitch = PITCH_TEXT * max(text_pt, 6.5)
@@ -1410,6 +1501,10 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
     _side_by_side(marks, W * _CELL, page.height, pitch, region)
     found += [("lines", g) for g in _opened(region, least, marks)]
     found += [("lines", g) for g in _wide_lines(marks, W * _CELL, page.height, wide, region, texts, least)]
+    region[:] = False
+    _side_by_side([m for m in marks if not m.closed and not m.fill and not m.straight and len(m.p) >= 6 and math.dist(m.p[0], m.p[-1]) >= max(least, 0.3 * m.len)],
+                  W * _CELL, page.height, wide, region, 1.5, True)
+    found += [("lines", g) for g in _opened(region, least, marks)]
     region[:] = False
     _like_marks(marks, pitch, least, region)
     found += [("marks", g) for g in _opened(region, least)]
