@@ -41,14 +41,15 @@ const inTurn = (fn) => { turn = turn.then(fn, fn); return turn; };
 /** The session is over: every kept page goes. Never throws. */
 export const clearKeptPages = () => inTurn(() => removeWhere((k) => isPage(k) || k === PAGES_OWNER_KEY));
 
-/** `token` is about to be this device's. Pages of anybody else go first. */
+/** `token` is about to be this device's. Pages of anybody else go first; true when there may have been some. */
 export const pagesFor = (token) => inTurn(async () => {
   const next = ownerOfToken(token);
   try {
-    if (!next || (await AsyncStorage.getItem(PAGES_OWNER_KEY)) === next || (await currentOwner()) === next) return;
+    if (!next || (await AsyncStorage.getItem(PAGES_OWNER_KEY)) === next || (await currentOwner()) === next) return false;
     await removeWhere(isPage);
     await AsyncStorage.setItem(PAGES_OWNER_KEY, next);
   } catch (_e) { /* no owner on record: nothing is read before the server answers */ }
+  return true;
 });
 
 // ── whose request brought this answer ────────────────────────────────────────

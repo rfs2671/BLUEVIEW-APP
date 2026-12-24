@@ -133,6 +133,26 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(!d.cache.peekCachedProject('j1') && !d.cache.peekCachedProjectList().length, 'the same person in another company: that company\'s jobs are other ones');
   });
 
+  await section('a renewed session cannot bring back one that was ended', async () => {
+    // the server hands out a longer token with an answer; at every step after that she may be signing out
+    const late = [];
+    for (let steps = 0; steps < 14; steps += 1) {
+      const d = device(); await d.api.setToken(A);
+      const writes = []; const put = d.store.set.bind(d.store); const cut = d.store.delete.bind(d.store);
+      d.store.set = (k, v) => { if (k === 'blueview_token') writes.push('in'); return put(k, v); };
+      d.store.delete = (k) => { if (k === 'blueview_token') writes.push('out'); return cut(k); };
+      const renew = d.api.setToken(jwt('anna', 'c1', NOW + 9000), { renewed: true });
+      for (let i = 0; i < steps; i += 1) await null;
+      await Promise.all([renew, d.api.removeToken()]);
+      if (d.store.has('blueview_token')) late.push(steps);
+    }
+    ok(!late.length, `signed out stays signed out, whenever the renewed one arrives (came back at step ${late.join()})`);
+    ok(/setToken\(fresh, \{ renewed: true \}\)/.test(code('src/utils/api.js')), 'a renewed token is written at once');
+    const d = device(); await d.api.setToken(A); d.store.set('bv_last:anna:j1:cover-files', '{}');
+    await d.api.setToken(jwt('anna', 'c9'));
+    ok(!d.store.has('bv_last:anna:j1:cover-files'), 'signing in to another company: what the first one showed goes too');
+  });
+
   await section('nobody is shown another person\'s pages', async () => {
     let d = device(); await d.api.setToken(A);
     let go; d.net.answer = () => new Promise((r) => { go = r; });

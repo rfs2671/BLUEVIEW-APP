@@ -128,9 +128,13 @@ export const getToken = async () => {
   }
 };
 
-export const setToken = async (token) => {
+export const setToken = async (token, { renewed = false } = {}) => {
   // Somebody else is signing in: the pages kept for the one before are gone before this token is here.
-  try { if (!samePerson(await getToken(), token)) { await pagesFor(token); await wipeLast(); } } catch (_e) { /* best effort */ }
+  // A RENEWED token is the same person's and is written at once: anything waited for here is time in which they may sign
+  // out, and this write would bring the ended session back.
+  if (!renewed) {
+    try { if ((await pagesFor(token)) || !samePerson(await getToken(), token)) await wipeLast(); } catch (_e) { /* best effort */ }
+  }
   try {
     await AsyncStorage.setItem('blueview_token', token);
   } catch (e) {
@@ -292,7 +296,7 @@ apiClient.interceptors.response.use(
       const fresh = refreshedTokenFrom(response);
       // Not awaited: this is a housekeeping write, and making every response
       // in the app wait on AsyncStorage to satisfy it would be a poor trade.
-      if (fresh) getToken().then((now) => { if (samePerson(fresh, now)) setToken(fresh); });
+      if (fresh) getToken().then((now) => { if (samePerson(fresh, now)) setToken(fresh, { renewed: true }); });
     } catch (_e) { /* never let the success path throw */ }
     return response;
   },
