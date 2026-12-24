@@ -359,9 +359,18 @@ def test_what_lies_between_the_slab_edge_and_the_lot_line_is_no_place(tmp_path, 
 def test_the_line_round_the_walls_of_a_shaft_does_not_make_the_shaft_solid(tmp_path, ppi):
     w, h, t = 110 * ppi, 100 * ppi, 9 * ppi
     x, y = 210 - w / 2, 180 - h / 2
-    walls = [(x, y + 2 * t), (x + t, y + 2 * t), (x + t, y + h - 2 * t), (x + w - t, y + h - 2 * t), (x + w - t, y + 2 * t), (x + w, y + 2 * t), (x + w, y + h - t), (x, y + h - t)]
-    body = hatch(walls, 3) + path(walls, True) + path(box(x, y, w, h), True) + line((x + t, 180), (x + w - t, 180), w=1.4)
+    walls = [box(x, y + 2 * t, t, h - 3 * t), box(x + w - t, y + 2 * t, t, h - 3 * t), box(x, y + h - t, w, t)]
+    body = "".join(scattered(q, lambda a, b: line((a, b), (a + 0.8, b + 0.5), w=0.3), 2.2) + path(q, True) for q in walls) + path(box(x, y, w, h), True) + line((x + t, 180), (x + w - t, 180), w=1.4)
     assert listed(tmp_path, body, ppi, [(210, 180 + 12 * ppi), (x + t / 2, 180)]) == {1}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_two_bars_either_side_of_a_column_are_no_solid_shape(tmp_path, ppi):
+    w, h = 144 * ppi, 37 * ppi
+    x, y, cw, ch = 210 - w / 2, 180 - h / 2, 24 * ppi, 12 * ppi
+    col = box(210 - cw / 2, y + h - ch - 3 * ppi, cw, ch)
+    body = hatch(col, 3) + path(col, True) + line((x, y), (x + w, y), w=2.2) + line((x, y + h), (x + w, y + h), w=2.2) + text(210 + 40 * ppi, 180 - 8 * ppi, "TYP", 5)
+    assert listed(tmp_path, body, ppi, [(x + 20 * ppi, 180), (210, y + h - 9 * ppi)]) == {1}
 
 
 @pytest.mark.parametrize("ppi", SCALES)
