@@ -228,7 +228,8 @@ const when = () => 'on Dec 18';
     ok(['nfc', 'devices', 'onSite'].every((n) => new RegExp(`\\[${n}State, set\\w+\\] = useState\\('checking'\\)`).test(p)), 'a count nobody has answered yet is a dash, not a 0');
     ok(!/Loading project\.\.\./.test(p) && /waitBlock/.test(p) && /waitBlock/.test(code('app/projects/[id]/plan-questions.jsx')), 'a placeholder in the shape of the page, not a spinner');
     const l = code('app/logbooks/index.jsx');
-    ok(!/await logbooksAPI\.syncLateArrivals/.test(l) && /showLogs\(await readLogs\(\)\)/.test(l), 'logbooks: the logs do not wait for the late-arrival check, and are read again when it opened a correction');
+    ok(!/await logbooksAPI\.syncLateArrivals/.test(l) && /const again = await readLogs\(\);\s*if \(asking\.current\.id === projectId\) showLogs\(again\)/.test(l), 'logbooks: the logs do not wait for the late-arrival check, and are read again when it opened a correction');
+    ok(/if \(asking\.current\.id !== projectId\) return;[^\n]*\n\s*showLogs\(read\)/.test(l), 'and logs that come after another job was chosen are not shown under it');
     ok(/asking\.current\.id === projectId/.test(l), 'one opening sends each request once');
   });
 

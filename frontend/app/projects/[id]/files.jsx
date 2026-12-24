@@ -58,7 +58,7 @@ import { GlassSkeleton } from '../../../src/components/GlassSkeleton';
 import OfflineNotice from '../../../src/components/OfflineNotice';
 import { useToast } from '../../../src/components/Toast';
 import { useAuth, isCompanyAdmin } from '../../../src/context/AuthContext';
-import { dropboxAPI, projectsAPI } from '../../../src/utils/api';
+import { dropboxAPI, projectsAPI, isRefusal } from '../../../src/utils/api';
 import { settleFetch } from '../../../src/utils/offlineState';
 import { mayCacheList } from '../../../src/utils/dropboxSyncState';
 import {
@@ -74,13 +74,15 @@ import {
   READY_UNCHECKED, READY_ALL, READY_PARTIAL, READY_NONE,
 } from '../../../src/utils/offlineReadiness';
 import { cacheProject, readCachedProject } from '../../../src/utils/projectCache';
+import { useCover } from '../../../src/hooks/useCover';
 import {
   cacheDocList,
   readCachedDocList,
+  peekCachedDocList,
+  dropCachedDocList,
   ensureCachedDocFile,
   warmDocCache,
 } from '../../../src/utils/docCache';
-import { readNowJson } from '../../../src/utils/readNow';
 import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import { semantic, chrome, withAlpha } from '../../../src/styles/semanticColors';
 import { useTheme } from '../../../src/context/ThemeContext';
@@ -227,8 +229,7 @@ export default function ProjectFilesScreen() {
   const toast = useToast();
 
   // The saved list, from the first drawing on where it can be read at once: no empty page first.
-  // (docCache writes it under this key; readCachedDocList below reads the same one.)
-  const [saved0] = useState(() => { const l = readNowJson(`bv_doclist:plans:${projectId}`); return Array.isArray(l) ? l : []; });
+  const [saved0] = useState(() => peekCachedDocList(`plans:${projectId}`));
   const [loading, setLoading] = useState(!saved0.length);
   const [syncing, setSyncing] = useState(false);
   // Folder link + site-device visibility live in a sheet, not on the page.
@@ -242,6 +243,10 @@ export default function ProjectFilesScreen() {
   const [cachedNames, setCachedNames] = useState(new Set());
   const [savingAll, setSavingAll] = useState(false);
   const [saveProgress, setSaveProgress] = useState({ done: 0, total: 0, failed: 0 });
+  const [answered, setAnswered] = useState(null);      // true: the files on show are the server's; false: it refused
+  useCover(user && (user.id || user._id), projectId, 'files', !answered ? answered : !files.length ? false : {
+    title: project?.name, page: 'Files', cards: files.slice(0, 8).map((f) => ({ h: f?.name })),
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState('all'); // all, pdf, image, document
   const [lastSynced, setLastSynced] = useState(null);
@@ -490,6 +495,9 @@ export default function ProjectFilesScreen() {
       settleFetch(() => projectsAPI.getById(projectId)),
       settleFetch(() => dropboxAPI.getProjectFiles(projectId)),
     ]);
+    // Refused, or the job is gone: the saved list is not this person's to see any more.
+    const refused = isRefusal(projRes.error);
+    if (refused) { setFiles([]); setProject(null); dropCachedDocList(scopeKey); setAnswered(false); }
 
     // The project document carries the sync summary, so whichever copy we end
     // up using is the one that decides whether the list may be cached.
@@ -510,7 +518,8 @@ export default function ProjectFilesScreen() {
       }
     }
 
-    if (filesRes.status === 'ok') {
+    if (filesRes.status === 'ok' && !refused) {
+      setAnswered(true);
       adoptFiles(filesRes.data, {
         mayCache: mayCacheList(effectiveProject?.dropbox_sync),
       });

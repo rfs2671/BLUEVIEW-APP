@@ -90,6 +90,8 @@ function load(device) {
     if (spec === 'expo-file-system/legacy') return device.FileSystem;
     if (spec === 'react-native') return { Platform: { OS: 'ios' } };
     if (spec === './api') return { __esModule: true, default: {}, getToken: async () => 't' };
+    if (spec === './keptPages') return { mayKeep: async () => true, areMine: () => true };
+    if (spec === './readNow') return { readNowJson: () => null };
     throw new Error(`unstubbed import: ${spec}`);
   };
   shim.resolve = require.resolve;

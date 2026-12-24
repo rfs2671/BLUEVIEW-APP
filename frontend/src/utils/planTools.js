@@ -31,6 +31,7 @@
 
 import { isOfflineError } from './offlineState';
 import { stoppedWords } from './readingProgress';
+import { monthDay } from './plainDates';
 
 // ── who ──────────────────────────────────────────────────────────────────────
 
@@ -647,16 +648,14 @@ export const PLAN_READING_TAKES = 'an hour or two';
 function dateWords(iso) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, true);
 }
 
 /** "Dec 15" (this year) or "Dec 15, 2025"; null when there is no usable date. `now` is for tests. */
 export function shortDate(iso, now = new Date()) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' }
-    : { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, d.getFullYear() !== now.getFullYear());
 }
 
 /**

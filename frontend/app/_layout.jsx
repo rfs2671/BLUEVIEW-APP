@@ -399,8 +399,22 @@ function SiteDeviceLightMode() {
   return null;
 }
 
+/**
+ * A NUMBER THAT GOES UP WHEN SOMEBODY ELSE SIGNS IN. The screens under the one on show stay as they are when a session
+ * ends, with the last person's job still in them; the Back button would bring them up again for the next one. With this
+ * in their key they are made new. The same person signing in again, or anybody signing in first, changes nothing.
+ */
+function usePersonTurn() {
+  const { user } = useAuth();
+  const id = String((user && (user.id || user._id)) || '');
+  const last = useRef({ id: '', n: 0 });
+  if (id && id !== last.current.id) last.current = { id, n: last.current.id ? last.current.n + 1 : 0 };
+  return last.current.n;
+}
+
 function AppShell() {
   const { isDark, themeKey } = useTheme();
+  const person = usePersonTurn();
   const toast = useToast();
   const bg = isDark ? '#1C2B38' : '#ECEDE9';
   // RN-Web desktop presentation layer. False on native and on web < 1024,
@@ -495,8 +509,8 @@ function AppShell() {
           <UnfiledDailyLogNotice />
         </React.Fragment>
         {isDesktop
-          ? <DesktopShell><View key={themeKey} style={styles.themed}>{stack}</View></DesktopShell>
-          : <View key={themeKey} style={styles.themed}>{stack}</View>}
+          ? <DesktopShell><View key={`${themeKey}-${person}`} style={styles.themed}>{stack}</View></DesktopShell>
+          : <View key={`${themeKey}-${person}`} style={styles.themed}>{stack}</View>}
         <React.Fragment key={`corner-${themeKey}`}>
           <CornerSettings />
         </React.Fragment>

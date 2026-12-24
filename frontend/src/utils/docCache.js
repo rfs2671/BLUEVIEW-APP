@@ -2,6 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import apiClient, { getToken } from './api';
+import { mayKeep, areMine } from './keptPages';
+import { readNowJson } from './readNow';
 
 /**
  * DOCUMENT CACHE — cache-on-fetch, no sync-back (the VIEW-screen pattern).
@@ -31,11 +33,19 @@ const canUseFs = () => Platform.OS !== 'web' && !!FileSystem.documentDirectory;
 
 // ── LIST half ──────────────────────────────────────────────────────────────
 export async function cacheDocList(scopeKey, list) {
-  if (!scopeKey || !Array.isArray(list)) return false;
+  if (!scopeKey || !Array.isArray(list) || !(await mayKeep(list))) return false;
   try {
     await AsyncStorage.setItem(LIST_PREFIX + scopeKey, JSON.stringify(list));
     return true;
   } catch (_e) { return false; }
+}
+
+/** The same list before the first drawing, where the device can answer at once (the web) and it is this person's; else []. */
+export const peekCachedDocList = (scopeKey) => { const l = areMine() ? readNowJson(LIST_PREFIX + scopeKey) : null; return Array.isArray(l) ? l : []; };
+
+/** Refused, or gone: the list goes. */
+export async function dropCachedDocList(scopeKey) {
+  try { await AsyncStorage.removeItem(LIST_PREFIX + scopeKey); } catch (_e) { /* nothing kept */ }
 }
 
 export async function readCachedDocList(scopeKey) {

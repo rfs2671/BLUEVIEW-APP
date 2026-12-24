@@ -1,4 +1,5 @@
 import { planToolsAPI } from './api';
+import { onReading } from './readingWatch';
 import { isDeckQuestion, isWallQuestion, mergeDeck, mergeWalls, nextToAnswer } from './planQuestions';
 
 /**
@@ -9,6 +10,9 @@ import { isDeckQuestion, isWallQuestion, mergeDeck, mergeWalls, nextToAnswer } f
  * ONE PERSON, ONE JOB, TWO MINUTES. What is held is for one account and one project, and is thrown away after FRESH_MS,
  * as soon as an answer is given, or when any list failed: then the server is asked again. The server also checks every
  * answer it is sent.
+ *
+ * NOT ACROSS A READING. Questions asked for before the drawings were read are about the old drawings: a reading that
+ * starts or ends throws them away (readingWatch), pictures included.
  */
 export const FRESH_MS = 2 * 60 * 1000;
 let held = null;                    // { who, projectId, at, spot, deck, walls, lists, pictures }
@@ -87,6 +91,7 @@ export async function openAhead(who, projectId) {
 export const pictureAhead = (who, projectId, key) => (fresh(who, projectId) ? held.pictures.get(key) : undefined);
 
 export function forgetAhead() { held = null; }
+onReading((projectId) => { if (held && held.projectId === projectId) held = null; });
 
 // ── answers on their way ─────────────────────────────────────────────────────
 // Every answer goes through sendAnswer, so that the page before this one (Takeoff & Model) can tell that something was

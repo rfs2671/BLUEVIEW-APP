@@ -374,6 +374,7 @@ export default function LogBooksScreen() {
         projectsAPI.getRequiredLogbooks(projectId).catch(() => null),
         logbookTypesAPI.getAll().catch(() => null),
       ]);
+      if (asking.current.id !== projectId) return;         // another job was chosen while this one was read
       showLogs(read);
       // `required_logbooks`, NOT `logbooks`. The endpoint has always returned
       // `{project_id, project_class, classification_assessed, required_logbooks}`
@@ -400,7 +401,10 @@ export default function LogBooksScreen() {
           const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
           const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
           setLateArrivals(waiting || recorded ? late : null);
-          if (waiting || recorded) showLogs(await readLogs());
+          if (waiting || recorded) {
+            const again = await readLogs();
+            if (asking.current.id === projectId) showLogs(again);     // or was another one chosen while they were read?
+          }
         }).catch(() => {});
       } else {
         setLateArrivals(null);
@@ -835,6 +839,11 @@ export default function LogBooksScreen() {
   const injuryDays = notifications?.injury_lookback_days || 14;
   const unaffirmedLogbooks = notifications?.unaffirmed_logbooks || 0;
   const visibleLogs = getVisibleLogTypes();
+  // Which logs this job has, not which are done: that changes during the day.
+  const chosen = selectedProject && String(selectedProject._id || selectedProject.id);
+  useCover(user && (user.id || user._id), 'all', 'logbooks', !chosen || !requiredLogbooks || String(requiredLogbooks.project_id) !== chosen ? null : {
+    title: 'Log Books', page: selectedProject.name || selectedProject.address, cards: visibleLogs.map((t) => ({ h: t.label })),
+  });
 
   const StatusBadge = ({ status }) => {
     // A WEEKLY LOG THAT IS DONE FOR THE WEEK IS NOT "DONE TODAY", and saying

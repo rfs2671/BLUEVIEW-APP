@@ -14,7 +14,7 @@ import ThicknessPicker from '../../../src/components/ThicknessPicker';
 import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
-import { planToolsAPI } from '../../../src/utils/api';
+import { planToolsAPI, isRefusal } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
@@ -30,6 +30,8 @@ import {
 import { feetInches } from '../../../src/utils/slabPicker';
 import { listsAhead, pictureAhead, pictureKey, askPicture, forgetAhead, sendAnswer } from '../../../src/utils/questionsAhead';
 import { lastKey, readLast, keepLast, dropLast } from '../../../src/utils/lastKnown';
+import { readingSeen } from '../../../src/utils/readingWatch';
+import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
 // ONE picture, ONE question, big buttons. The picture is the exact spot on the drawing with
@@ -212,6 +214,7 @@ export default function PlanQuestionsScreen() {
     } catch (e) {
       if (n !== loads.current) return null;
       const r = e && e.response;
+      if (isRefusal(e)) dropLast(lastAt);            // not this person's to see any more: not on the next visit either
       setFailSaid(r && r.status === 503 && r.data && typeof r.data.detail === 'string' ? r.data.detail : '');
       fromLast.current = false;
       setData(null);
@@ -221,7 +224,7 @@ export default function PlanQuestionsScreen() {
       setLoadState('failed');
       return null;
     }
-  }, [projectId, who, show, see]);
+  }, [projectId, who, show, see, lastAt]);
 
   // The question that was on screen last time, with its picture, so there is something to look at right away. It cannot
   // be answered until the server has said that it is still open (`checking`).
@@ -242,6 +245,17 @@ export default function PlanQuestionsScreen() {
   }, [lastAt]);
 
   useEffect(() => { if (allowed) load({ again: false }); }, [allowed, load]);
+
+  // THE DRAWINGS WERE READ AGAIN while this screen is open: its questions and pictures are about the old ones. The
+  // question stays to look at, cannot be answered, and everything is asked for again.
+  const ends = useReadingWatch(projectId, allowed, async () => readingSeen(projectId, await planToolsAPI.planReadingStatus(projectId)));
+  useEffect(() => {
+    if (!ends) return;
+    crops.current.clear();
+    setFollow(null);
+    setData((d) => (d ? { ...d, checking: true } : d));
+    load();
+  }, [ends, load]);
 
   // The app is finding the places on the drawings: ask again every few seconds, say what is happening.
   useEffect(() => {

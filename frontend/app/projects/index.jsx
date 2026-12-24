@@ -36,6 +36,7 @@ import { useToast } from '../../src/components/Toast';
 import { useAuth } from '../../src/context/AuthContext';
 import { projectsAPI } from '../../src/utils/api';
 import { cacheProjectList, readCachedProjectList, peekCachedProjectList } from '../../src/utils/projectCache';
+import { useCover, coverOfJobs } from '../../src/hooks/useCover';
 import OfflineNotice from '../../src/components/OfflineNotice';
 import { isOfflineError, failureDetail } from '../../src/utils/offlineState';
 import { spacing, borderRadius, typography } from '../../src/styles/theme';
@@ -57,7 +58,7 @@ export default function ProjectsScreen() {
   const { colors, isDark } = useTheme();
   const s = buildStyles(colors, isDark);
   const router = useRouter();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const toast = useToast();
   const tc = useT('compliance');
   // Desktop (RN-Web >=1024) swaps the card list for a sortable table.
@@ -71,6 +72,8 @@ export default function ProjectsScreen() {
   const [loading, setLoading] = useState(!saved0.length);
   const [creating, setCreating] = useState(false);
   const [projects, setProjects] = useState(saved0);
+  const [answered, setAnswered] = useState(false);      // the list on show is the server's
+  useCover(user && (user.id || user._id), 'all', 'projects', answered ? coverOfJobs('Projects', projects) : null);
   // OFFLINE vs EMPTY — 'ok' | 'offline' | 'error' for the last list refresh.
   // The cache keeps rows on screen, but the screen still has to SAY the list is
   // a saved copy; and with an empty cache it must not fall through to
@@ -133,6 +136,7 @@ export default function ProjectsScreen() {
       const data = await projectsAPI.getAll();
       cacheProjectList(data);
       setProjects(Array.isArray(data) ? data : []);
+      setAnswered(true);
       setFetchState('ok');
     } catch (error) {
       console.error('Failed to fetch projects:', error);

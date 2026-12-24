@@ -182,6 +182,8 @@ function load(device) {
     if (spec === './api') {
       return { __esModule: true, default: { defaults: { baseURL: 'https://api.levelog.com' } }, getToken: async () => 't' };
     }
+    if (spec === './keptPages') return { mayKeep: async () => true, areMine: () => true };
+    if (spec === './readNow') return { readNowJson: () => null };
     throw new Error(`unstubbed import: ${spec}`);
   };
   shim.resolve = require.resolve;

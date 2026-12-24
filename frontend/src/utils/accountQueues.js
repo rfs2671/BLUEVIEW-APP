@@ -61,21 +61,13 @@ const DRAFT_PREFIX = 'logbook_draft:';
 const TOKEN_KEY = 'blueview_token';
 
 /**
- * Everything else that belongs to the account and goes with it: the refusal
- * records the queues leave behind (they name another account's logs), and the
- * offline read caches of projects, check-ins and workers.
+ * What else goes with the queues: the refusal records they leave behind (they
+ * name another account's logs). The pages kept for offline reading are
+ * keptPages.js's, which clears them at every end of a session.
  */
 const ACCOUNT_KEYS = [
   'logbook_filed_photo_rejected',
   'logbook_finalize_errors',
-  'bv_projects_cache',
-];
-const ACCOUNT_PREFIXES = [
-  'bv_project:',
-  'bv_checkins_today:',
-  'bv_checkins:',
-  'bv_worker:',
-  'bv_worker_osha:',
 ];
 
 /** `sub|company_id` from a JWT, or null when the token names nobody. */
@@ -236,7 +228,7 @@ export async function countPendingWrites() {
 }
 
 /**
- * EMPTY EVERY QUEUE AND THE ACCOUNT'S CACHES. Sends nothing.
+ * EMPTY EVERY QUEUE. Sends nothing.
  *
  * The one routine for "this account is leaving the device": logout, a forced
  * logout, and — when one exists — an account switch. A drain, if wanted, comes
@@ -251,13 +243,10 @@ export async function clearAccountQueues() {
   let counts = { offline: 0, drafts: 0, photos: 0, total: 0 };
   try { counts = await countPendingWrites(); } catch (_e) { /* still clear */ }
   const pending = await readList(DRAFT_PENDING_KEY);
-  let allKeys = [];
-  try { allKeys = (await AsyncStorage.getAllKeys()) || []; } catch (_e) { /* fixed keys only */ }
   const keys = [...new Set([
     OFFLINE_QUEUE_KEY, DRAFT_PENDING_KEY, DRAFT_OWNER_KEY, FILED_PHOTO_QUEUE_KEY, QUEUE_OWNER_KEY,
     ...ACCOUNT_KEYS,
     ...pending.filter((k) => typeof k === 'string' && k.startsWith(DRAFT_PREFIX)),
-    ...allKeys.filter((k) => ACCOUNT_PREFIXES.some((p) => String(k).startsWith(p))),
   ])];
   try {
     await AsyncStorage.multiRemove(keys);

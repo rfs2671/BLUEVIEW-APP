@@ -345,8 +345,11 @@ export const AuthProvider = ({ children }) => {
   // a screen mounted later reads it, not the value from sign-in.
   const updateUser = async (patch) => {
     if (!user) return;
+    const idOf = (u) => String((u && (u.id || u._id)) || '');
+    // The save may come back after this person signed out: then there is nobody here to change.
+    if (!(await getToken()) || idOf(await getStoredUser()) !== idOf(user)) return;
     const next = { ...user, ...patch };
-    setUser(next);
+    setUser((now) => (idOf(now) === idOf(next) ? { ...now, ...patch } : now));
     try { await setStoredUser(next); } catch (e) { /* the server has it */ }
   };
 

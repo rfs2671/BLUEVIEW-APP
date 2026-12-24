@@ -41,6 +41,9 @@ import {
 import { lastKey, readLast, peekLast, keepLast, dropLast, showLast, showAgain, showFresh, showFailed, freshLine } from '../../../src/utils/lastKnown';
 import { cacheProject } from '../../../src/utils/projectCache';
 import { spotAhead, answersSent, answersWaiting, answersIn } from '../../../src/utils/questionsAhead';
+import { readingSeen, readingRunning } from '../../../src/utils/readingWatch';
+import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
+import { useCover } from '../../../src/hooks/useCover';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -60,6 +63,7 @@ const FIRST_ROWS = 6;
 // marked with its date until the server has answered (src/utils/lastKnown.js). `shape` turns the server's answer into
 // what the screen reads; `ok(raw)` false = this answer is only true right now (a reading in progress), so it is not kept.
 const asIs = (x) => x;
+const MISSES = 3;                   // looks in a row that may fail before the screen says so
 function usePart(load, online, keep) {
   const [part, setPart] = useState({ loadState: 'loading', data: null });
   const loadRef = useRef(load);
@@ -73,7 +77,9 @@ function usePart(load, online, keep) {
   peekedRef.current = peeked;
   const seq = useRef(0);
   // `after` (optional): ask again, once this has settled. Until the new answer is here the screen says it is being checked.
-  const run = useCallback(async ({ after = null } = {}) => {
+  // `quiet`: a look by itself, while the page is open. One that fails now and then changes nothing on the screen.
+  const misses = useRef(0);
+  const run = useCallback(async ({ after = null, quiet = false } = {}) => {
     const n = (seq.current += 1);
     if (after) {
       setPart(showAgain);
@@ -82,7 +88,7 @@ function usePart(load, online, keep) {
     }
     // A refresh of a REAL answer already showing keeps showing it (no flicker every poll). An "ok" with nothing in it
     // is not an answer: it goes back to loading.
-    setPart(startPart);
+    if (!quiet) setPart(startPart);
     if (peekedRef.current) setPart((p) => (p.data == null ? peekedRef.current : p));
     const { key = null, shape = asIs, ok = null } = keepRef.current || {};
     let answered = false;
@@ -92,6 +98,7 @@ function usePart(load, online, keep) {
     try {
       const data = await loadRef.current();
       answered = true;
+      misses.current = 0;
       if (n !== seq.current) return;
       // NOT_YET (the account is not known yet) is still loading, never "loaded with nothing".
       if (data === NOT_YET) { setPart(settlePart(data)); return; }
@@ -99,6 +106,8 @@ function usePart(load, online, keep) {
       if (!ok || ok(data)) keepLast(key, data); else dropLast(key);
     } catch (e) {
       const { state } = classifyFailure(e);
+      misses.current += 1;
+      if (quiet && (state === 'offline' || state === 'failed') && misses.current < MISSES) return;
       if (state === 'forbidden' || state === 'unavailable') dropLast(key);
       await last;                       // no connection: what is kept here is shown, with its date
       if (n === seq.current) setPart((p) => (key && (!ok || (p.raw && ok(p.raw))) ? showFailed(p, state) : { loadState: state, data: null }));
@@ -576,13 +585,14 @@ export default function ProjectPlanToolsScreen() {
     useCallback(async () => (allowed ? planToolsAPI.clash(projectId) : NOT_YET),
       [projectId, allowed]), isOnline, { key: kept('clash'), shape: normalizeClash });
   const [readingPart, reloadReading] = usePart(
-    useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : NOT_YET),
+    useCallback(async () => (allowed ? readingSeen(projectId, await planToolsAPI.planReadingStatus(projectId)) : NOT_YET),
       [projectId, allowed]), isOnline, { key: kept('reading'), ok: readingAtRest });
   const [summaryPart, reloadSummary] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline,
     { key: kept('takeoff') });
   // The questions box needs its list too: asked for now, beside the rest, not after the reading's answer has come.
-  useEffect(() => { if (who) spotAhead(who, projectId).catch(() => {}); }, [who, projectId]);
+  // Not while the drawings are being read: those questions would be about the old ones.
+  useEffect(() => { if (who && !readingRunning(projectId)) spotAhead(who, projectId).catch(() => {}); }, [who, projectId]);
   // A reading that is going on is not a change to name: the box under this line shows how far it is.
   const running = !!(readingPart.data && readingPart.data.running);
   const fresh = freshLine([['Job details', projectRes], ['Drawings read', running ? null : readingPart], ['Quantities', summaryPart],
@@ -593,24 +603,19 @@ export default function ProjectPlanToolsScreen() {
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
   const projectName = projectRes.data && projectRes.data.name ? String(projectRes.data.name) : '';
 
-  // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
+  // A reading in progress is looked at again every 10 seconds. When one has ENDED, everything on this page that was asked
+  // for before is about the old drawings: the results, the questions box and the drawings that disagree are asked for again.
+  const [asksAgain, setAsksAgain] = useState(0);
+  const ends = useReadingWatch(projectId, allowed, () => reloadReading({ quiet: true }));
   useEffect(() => {
-    if (!running) return undefined;
-    const t = setInterval(() => { reloadReading(); }, 10000);
-    return () => clearInterval(t);
-  }, [running, reloadReading]);
-  const wasRunning = useRef(running);
-  useEffect(() => {
-    if (wasRunning.current && !running) {
-      const after = Promise.resolve();
-      reloadModel({ after }); reloadClash({ after }); reloadSummary({ after });
-    }
-    wasRunning.current = running;
-  }, [running, reloadModel, reloadClash, reloadSummary]);
+    if (!ends) return;
+    const after = answersIn();
+    reloadModel({ after }); reloadClash({ after }); reloadSummary({ after });
+    setAsksAgain((n) => n + 1);
+  }, [ends, reloadModel, reloadClash, reloadSummary]);
 
   // Back from the questions, and something was answered there: the results and the questions box are asked for again, once
   // the last answer is in. If that one was not saved, it is said here: its own screen is gone.
-  const [asksAgain, setAsksAgain] = useState(0);
   const answersSeen = useRef(answersWaiting() ? -1 : answersSent());
   useFocusEffect(useCallback(() => {
     if (!allowed || answersSeen.current === answersSent()) return;
@@ -702,6 +707,16 @@ export default function ProjectPlanToolsScreen() {
     if (action === 'retry') { reloadReading(); reloadModel(); reloadClash(); return; }
     setConfirmRun(true);
   };
+
+  // What the next visit opens on before the app has started: only what the server has just said.
+  const parts = [projectRes, readingPart, summaryPart, modelPart, clashPart];
+  const settled = allowed && hero.kind === 'ready' && parts.every((p) => p.loadState === 'ok' && !p.asOf && !p.again);
+  const refused = parts.some((p) => p.loadState === 'forbidden');
+  useCover(who, projectId, 'plan-tools', refused ? false : !settled ? null : {
+    title: projectName, page: 'Takeoff & Model',
+    cards: [{ h: hero.title }, { h: 'Quantities', lines: [cardQ.badge, ...(cardQ.lines || [])] }, { h: '3D building', lines: [cardM.badge] },
+      { h: 'Problems to check', lines: [cardP.badge] }],
+  });
 
   const pageWidth = { maxWidth: 1180, alignSelf: 'center', width: '100%' };
 
@@ -910,7 +925,7 @@ export default function ProjectPlanToolsScreen() {
             </View>
 
             {/* places where the drawings contradict themselves, each with its picture */}
-            {drawn && hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} /> : null}
+            {drawn && hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={asksAgain} /> : null}
 
             {isDesktop ? <>{panel3d}{panelProblems}</> : null}
 

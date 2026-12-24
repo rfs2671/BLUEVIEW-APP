@@ -238,6 +238,8 @@ function load(device, file) {
       return { __esModule: true, default: device.apiClient, getToken: async () => 'jwt' };
     }
     if (spec === './docCache') return load(device, 'docCache.js');
+    if (spec === './keptPages') return { mayKeep: async () => true, areMine: () => true };
+    if (spec === './readNow') return { readNowJson: () => null };
     throw new Error(`unstubbed import: ${spec}`);
   };
   shim.resolve = require.resolve;

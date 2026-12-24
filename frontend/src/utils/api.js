@@ -3,6 +3,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
 import { clearAccountQueues } from './accountQueues';
 import { wipeLast } from './lastKnown';
+import { clearKeptPages, pagesFor, noteAsker } from './keptPages';
+import { dropCachedProject } from './projectCache';
 import Constants from 'expo-constants';
 import {
   refreshedTokenFrom, unauthorizedVerdict, samePerson, KEEP, EXPIRED, VERIFY, REJECTED,
@@ -99,6 +101,15 @@ export const newRequestId = () => {
   ].join('-');
 };
 
+/**
+ * OUR server answered, and the answer is that this person may not have it or that it is not there. Its refusals carry a
+ * `detail`; a 404 without one is the host saying the server is not up, and says nothing about the job.
+ */
+export const isRefusal = (e) => {
+  const r = e && e.response;
+  return !!r && [403, 404, 410].includes(r.status) && !!(r.data && r.data.detail);
+};
+
 // Create axios instance
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -118,6 +129,8 @@ export const getToken = async () => {
 };
 
 export const setToken = async (token) => {
+  // Somebody else is signing in: the pages kept for the one before are gone before this token is here.
+  try { if (!samePerson(await getToken(), token)) { await pagesFor(token); await wipeLast(); } } catch (_e) { /* best effort */ }
   try {
     await AsyncStorage.setItem('blueview_token', token);
   } catch (e) {
@@ -177,6 +190,7 @@ export const clearAuth = async () => {
   await removeToken();
   await removeStoredUser();
   await clearAllCpProfiles();
+  await clearKeptPages();
   await wipeLast();
 };
 
@@ -274,6 +288,7 @@ const askedWith = (config) => {
 apiClient.interceptors.response.use(
   (response) => {
     try {
+      noteAsker(response.data, askedWith(response.config));
       const fresh = refreshedTokenFrom(response);
       // Not awaited: this is a housekeeping write, and making every response
       // in the app wait on AsyncStorage to satisfy it would be a poor trade.
@@ -324,12 +339,14 @@ const endSession = async () => {
  * a log typed while the token was dead is waiting in them, and every queued
  * item carries its owner (accountQueues.ownerOfToken), so it is sent when
  * the same person signs back in and dropped for anyone else. Signer profiles
- * still go, as at every logout (a signature must never cross accounts).
+ * still go, as at every logout (a signature must never cross accounts), and so
+ * does every page kept for a quick start: whoever signs in next is not shown them.
  */
 export const expireSession = async () => {
   try { await removeToken(); } catch (_e) { /* best effort */ }
   try { await removeStoredUser(); } catch (_e) { /* best effort */ }
   try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
+  try { await clearKeptPages(); } catch (_e) { /* best effort */ }
   try { await wipeLast(); } catch (_e) { /* best effort */ }
   try {
     if (_onAuthRejected) _onAuthRejected('expired');
@@ -561,8 +578,14 @@ export const projectsAPI = {
   },
 
   getById: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}`);
-    return response.data;
+    try {
+      const response = await apiClient.get(`/api/projects/${projectId}`);
+      return response.data;
+    } catch (e) {
+      // Refused or gone: the copy kept on this device goes too, so no screen falls back on it.
+      if (isRefusal(e)) await dropCachedProject(projectId);
+      throw e;
+    }
   },
 
   // PR #15D — Compliance Risk forecast. Returns the

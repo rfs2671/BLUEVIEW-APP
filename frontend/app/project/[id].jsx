@@ -71,10 +71,11 @@ import { useAuth, isCompanyAdmin } from '../../src/context/AuthContext';
 import { useProjects } from '../../src/hooks/useProjects';
 import { useCheckIns } from '../../src/hooks/useCheckIns';
 import OfflineIndicator from '../../src/components/OfflineIndicator';
-import { projectsAPI, checkinsAPI, checklistsAPI, whatsappAPI } from '../../src/utils/api';
+import { projectsAPI, checkinsAPI, checklistsAPI, whatsappAPI, isRefusal } from '../../src/utils/api';
 import { cacheProject, readCachedProject, peekCachedProject } from '../../src/utils/projectCache';
 import OfflineNotice from '../../src/components/OfflineNotice';
 import { settleFetch, isOfflineError } from '../../src/utils/offlineState';
+import { useCover } from '../../src/hooks/useCover';
 import apiClient from '../../src/utils/api';
 import { isValidBin } from '../../src/utils/bin';
 import * as NfcHelper from '../../src/utils/nfcHelper';
@@ -301,6 +302,9 @@ export default function ProjectDetailScreen() {
     checkNfcCapability();
   }, []);
 
+  useCover(user && (user.id || user._id), projectId, 'project', projectState === 'refused' ? false : projectState !== 'ok' || projectFromCache || !project ? null : {
+    title: project.name || project.address, cards: [{ h: 'Address', lines: [project.address || project.location] }, { h: 'Opening the rest of this job...' }],
+  });
   const shownFor = useRef(projectId);
   shownFor.current = projectId;
   const fetchData = async () => {
@@ -346,10 +350,11 @@ export default function ProjectDetailScreen() {
           // P1: AsyncStorage cache first (populated on every online load). The
           // WatermelonDB getProjectById stays as a last resort but is empty in
           // practice (dormant store), which is why offline used to error here.
-          projectData = await saved || await getProjectById(projectId);
+          // REFUSED OR GONE IS AN ANSWER: nothing saved is shown over it, and the copy on this device is deleted.
+          projectData = isRefusal(projectError) ? null : await saved || await getProjectById(projectId);
           // Cached data is fine to show — but the screen has to SAY it is a saved
           // copy, otherwise stale fields read as current server truth.
-          setProjectState(isOfflineError(projectError) ? 'offline' : 'error');
+          setProjectState(isRefusal(projectError) ? 'refused' : isOfflineError(projectError) ? 'offline' : 'error');
           setProjectFromCache(!!projectData);
         }
         answered = true;
@@ -868,7 +873,9 @@ export default function ProjectDetailScreen() {
           <View style={s.loadingContainer}>
             {/* "Project not found" is what a 404 means. When the read FAILED and
                 nothing is cached, the project's existence is unknown. */}
-            {projectState !== 'ok' ? (
+            {projectState === 'refused' ? (
+              <Text style={s.loadingText}>You cannot open this job, or it is no longer here. Ask a company admin.</Text>
+            ) : projectState !== 'ok' ? (
               <OfflineNotice
                 mode={projectState}
                 detail={

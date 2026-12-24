@@ -20,7 +20,7 @@ import { decodeJwtPayload } from './sessionSurvival';
 const PREFIX = 'bv_last:';
 const INDEX = 'bv_last_index';
 export const MAX_ONE = 400 * 1024;
-export const MAX_KEPT = 20;
+export const MAX_KEPT = 40;
 export const MAX_ALL = 1.5 * 1024 * 1024;
 
 export const lastKey = (who, projectId, part) => (who && projectId ? `${PREFIX}${who}:${projectId}:${part}` : null);

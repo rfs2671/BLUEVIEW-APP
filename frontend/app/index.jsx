@@ -35,6 +35,8 @@ import { useAuth, isCompanyAdmin, isAccountAdmin } from '../src/context/AuthCont
 import { useTheme } from '../src/context/ThemeContext';
 import { workersAPI, projectsAPI, checkinsAPI } from '../src/utils/api';
 import { cacheProjectList, readCachedProjectList, peekCachedProjectList } from '../src/utils/projectCache';
+import { dayName as dayNameOf, longDate } from '../src/utils/plainDates';
+import { useCover, coverOfJobs } from '../src/hooks/useCover';
 import OfflineNotice from '../src/components/OfflineNotice';
 import { settleFetch, isOfflineError } from '../src/utils/offlineState';
 import apiClient from '../src/utils/api';
@@ -306,6 +308,8 @@ export default function DashboardScreen() {
   const [loading, setLoading] = useState(!saved0.length);
   const [workers, setWorkers] = useState([]);
   const [projects, setProjects] = useState(saved0);
+  const [answered, setAnswered] = useState(false);      // the list on show is the server's
+  useCover(user && (user.id || user._id), 'all', 'home', answered ? coverOfJobs('Your jobs', projects) : null);
   const [activeCheckIns, setActiveCheckIns] = useState([]);
   // Portfolio exception totals from GET /api/projects/dob-summary (ONE call,
   // no N+1). Desktop-only; the fetch is gated on isDesktop below.
@@ -519,6 +523,7 @@ export default function DashboardScreen() {
       }
       const _pList = Array.isArray(projectsResult.list) ? projectsResult.list : [];
       setProjects(_pList);
+      setAnswered(true);
       // VISIBLE CONFIRM when the server was unreachable — tells you on-device
       // whether the cache was populated (write worked) or empty (need to open
       // online on THIS bundle first). Ends the code-vs-test guessing.
@@ -555,12 +560,8 @@ export default function DashboardScreen() {
     }
   };
 
-  const dayName = new Date().toLocaleDateString('en-US', { weekday: 'long' });
-  const fullDate = new Date().toLocaleDateString('en-US', {
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  const dayName = dayNameOf(new Date());
+  const fullDate = longDate(new Date());
 
   const getUserFirstName = () => {
     if (user?.first_name) return user.first_name;
