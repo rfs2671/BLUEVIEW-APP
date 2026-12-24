@@ -69354,7 +69354,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # asked; the item stays a named line.
         try:
             from lib import plan_size_questions as _psq
-            health = await asyncio.to_thread(_psq.stamp, health, {(t_, str(q.get("sheet_number"))): q for t_, ps_ in by_track for q in ps_}, open_page)
+            health = await asyncio.to_thread(_psq.stamp, health, {(t_, str(q.get("sheet_number"))): q for t_, ps_ in by_track for q in ps_}, open_page,
+                                             {t_: s_.get("plan_floors") or {} for t_, s_ in summary["tracks"].items()})
         except Exception as e:
             logger.exception("plan size questions %s not prepared: %r", pid, e)
         # PLUMBING STACKS (lane T4, lib.plan_stacks), while the PDFs are still

@@ -209,6 +209,8 @@ _DITTO = re.compile(r"""^\s*(?:"|''|\u201d|\u3003|do\.?|ditto|same)\s*$""", re.I
 _BARE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 _BARE_UNIT = re.compile(r"(?i)^\s*(\d+(?:\.\d+)?)\s*(mm|in)\s*$")
 _UNIT_HEAD = re.compile(r"(?i)\(\s*(mm|in|inches)\.?\s*\)")
+#: a note over the whole column ("WIDTH (V.I.F.)"): the column is still the width's
+_HEAD_NOTE = re.compile(r"(?i)\(?\s*\b(?:v\.?\s*i\.?\s*f\b\.?|(?:verify|confirm)\s+(?:in|on)\s+(?:the\s+)?(?:field|site)|field\s+verify|varies)\s*\)?")
 
 
 def unit_of(header: str) -> Optional[str]:
@@ -312,7 +314,7 @@ def _value(cell: Any) -> Optional[str]:
 
 def _roles(headers: Sequence[str]) -> Dict[str, Optional[int]]:
     def first(pattern: str) -> Optional[int]:
-        return next((i for i, h in enumerate(headers) if re.match(pattern, _UNIT_HEAD.sub("", h).strip(), re.I)), None)
+        return next((i for i, h in enumerate(headers) if re.match(pattern, _HEAD_NOTE.sub("", _UNIT_HEAD.sub("", h)).strip(), re.I)), None)
     of = r"^(?:(?:door|window|opening|unit|panel|leaf|overall|nominal)\s+)?(?:size\s+)?"
     return {"size": first(r"^(?:(?:overall|unit|door|window|opening|nominal)\s+)?size\b(?!\s+(?:width|height|w|h|hgt|ht)\b)"),
             "width": first(of + r"(?:width|w)\.?$"),
@@ -372,6 +374,7 @@ def _entry(mark: str, note: str, name: str, sub: Optional[str], header: str, cel
             "width_said": said["width"], "height_said": said["height"], "said": shown,
             "no_unit": bool(bare and not (w and h)), "qty": _value(cells.get("qty")), "pair": pairs,
             "width_in": w, "height_in": h, "size_text": size_text, "type": _value(cells.get("type")),
+            "heads": {k: cells.get(f"{k}_head") or "" for k in ("size", "width", "height")},
             "rating": _value(cells.get("rating")), "words": words}
 
 

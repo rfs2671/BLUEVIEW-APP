@@ -306,7 +306,7 @@ def test_a_drawn_leaf_with_no_printed_width_is_no_question(tmp_path):
 
 
 def test_a_vif_note_at_the_height_only_is_still_asked_and_said(tmp_path):
-    rows = [TWO_ROWS[0], ["D-2", "3'-2\" x 8'-0\"", "HM", "VERIFY IN FIELD"]]
+    rows = [TWO_ROWS[0], ["D-2", "3'-2\" x 8'-0\"", "HM", "HEIGHT: VERIFY IN FIELD"]]
     items, _ = _census(tmp_path, rows, {FIRST: [("D-2", 36, '36"')]})
     (q,) = sq.every("p", items)
     assert "VERIFY IN FIELD" in q["help"]
@@ -329,6 +329,8 @@ def test_a_question_without_both_places_stays_a_named_line(tmp_path):
 # ── the answer: held while both sheets show what they showed ───────────────
 
 def _answered(q, choice, **kw):
+    """The answer as it is stored; "plan" is the button of the first size the plan prints."""
+    choice = next(c["value"] for c in q["choices"] if c["value"].startswith("plan:")) if choice == "plan" else choice
     return {q["group_id"]: dict(sq.answer_doc(q, choice), answered_by_name="Ann A", answered_by_role="admin",
                                 answered_at="2026-12-23T10:00:00", **kw)}
 

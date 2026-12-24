@@ -36,6 +36,7 @@ import {
   isAnsweredSize, SIZE_NOT_SURE,
 } from '../../../src/utils/planSizeQuestion';
 import { AnsweredSizes, ArchitectLine, AskedArchitect, WaitingWords } from '../../../src/components/SizeAnswers';
+import { shownSince, tooSoon } from '../../../src/utils/newQuestionWait';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
 // ONE picture, ONE question, big buttons. The picture is the exact spot on the drawing with
@@ -360,12 +361,26 @@ export default function PlanQuestionsScreen() {
     }
   }, [projectId, load, questions]);
   const scrollRef = useRef(null);
+  const phoneBody = useRef(null);                   // phone: what the page scrolls, to find a line's place in it
+  const alsoRef = useRef(null);                     // the button that opens the list of other places
+  // a second tap of the same finger never answers the question that has just come up
+  const shown = useRef(null);
+  shown.current = shownSince(shown.current, [index, q && q.group_id, q && q.spot_id, finished, !!asked, !!follow].join('|'), Date.now());
   const win = useWindowDimensions();
   const phone = win.width < PHONE_MAX;
   // a new question starts at the top: the picture first (the buttons are far below it, so the page was left scrolled down)
   useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.id]);
   // and so does a size put back on screen, the words for the architect, and the closing screen
   useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.group_id, finished, !!asked]);
+  // a phone: the list of other places opens under the pinned buttons, so it is brought up to where it can be read
+  useEffect(() => {
+    if (!alsoFor || !phone) return undefined;
+    const t = setTimeout(() => {
+      const [line, body, page] = [alsoRef.current, phoneBody.current, scrollRef.current];
+      if (line && line.measureLayout && body && page && page.scrollTo) line.measureLayout(body, (x, y) => page.scrollTo({ y: Math.max(0, y - 8), animated: true }), () => {});
+    }, 60);
+    return () => clearTimeout(t);
+  }, [alsoFor, phone]);
   // the line after an answer goes by itself
   useEffect(() => {
     if (!saved) return undefined;
@@ -445,7 +460,7 @@ export default function PlanQuestionsScreen() {
 
   const afterArchitect = useCallback(async () => {
     const a = asked;
-    if (!a || saving) return;
+    if (!a || saving || tooSoon(shown.current, Date.now())) return;
     setSaving(true);
     try {
       if (a.to < 0) await finishSizes(); else setIndex(a.to);
@@ -457,6 +472,7 @@ export default function PlanQuestionsScreen() {
 
   // "Change my answer", or what the architect said: the question is put on screen again with its saved answer marked.
   const openSize = useCallback((x) => {
+    if (tooSoon(shown.current, Date.now())) return;
     const d = reopened(data, x);
     const list = dropReadByApp(d.questions, d.summary);
     startedFor.current = list.map((y) => y.spot_id).join(',');
@@ -468,7 +484,7 @@ export default function PlanQuestionsScreen() {
   }, [data]);
 
   const answer = useCallback(async (value, sameAs) => {
-    if (!q || saving) return;
+    if (!q || saving || tooSoon(shown.current, Date.now())) return;
     // what this button SAYS, as the server wrote it for this question (wall and deck questions carry none)
     const mark = markOf(value);
     const verdict = q.verdicts ? q.verdicts[mark ? 'yes' : value] : undefined;
@@ -578,7 +594,7 @@ export default function PlanQuestionsScreen() {
   // After a No: send the places tapped (optional), then go on to the next question.
   const finishFollow = useCallback(async (send) => {
     const f = follow;
-    if (!f || saving) return;
+    if (!f || saving || tooSoon(shown.current, Date.now())) return;
     setSaving(true);
     setNoteFor('');
     if (f.floor) {
@@ -909,10 +925,11 @@ export default function PlanQuestionsScreen() {
   // the notes with a thickness in them open with their pictures; the rest are a plain text list at the end
   const opened = !!q && notesFor === q.id;
   const counted = !!q && !!(q.notes_line || q.general_line);
+  const alsoKey = q ? q.id || q.group_id : '';      // a size question has no id of its own: its list never stays open on the next one
   const alsoBlock = q && q.also_line && (opened || !counted) ? (
-    <View>
-      <PlanButton variant="plain" title={q.also_line} disabled={saving} onPress={() => setAlsoFor(alsoFor === q.id ? '' : q.id)} />
-      {alsoFor === q.id ? (q.also_notes || []).map((nt) => (
+    <View ref={alsoRef} collapsable={false}>
+      <PlanButton variant="plain" title={isSizeQuestion(q) && alsoFor === alsoKey ? 'Hide the places' : q.also_line} disabled={saving} onPress={() => setAlsoFor(alsoFor === alsoKey ? '' : alsoKey)} />
+      {alsoFor === alsoKey ? (q.also_notes || []).map((nt) => (
         <Text key={`also:${nt.n}`} style={[styles.small, sub]}>{nt.sheet}: {nt.quote}</Text>)) : null}
     </View>) : null;
   const notesBlock = q && (counted || q.also_line) ? (
@@ -1159,7 +1176,7 @@ export default function PlanQuestionsScreen() {
                   <View style={styles.afterPic}>{tapWordsBlock}</View>
                 </View>
               ) : (
-                <View>
+                <View ref={phoneBody} collapsable={false}>
                   {words}
                   <View style={styles.picGap}>{picture}</View>
                   {sizeRest}

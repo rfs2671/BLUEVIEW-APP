@@ -126,10 +126,10 @@ def test_the_architects_question_waits_and_a_chosen_size_can_be_changed():
         (waits,) = [x for x in listed["questions"] if x["kind"] == "size"]
         assert listed["state"] == "ready" and listed["summary"]["open"] == 1 and waits["waiting"] and not listed["answered_sizes"]
         assert "Door type D-2" in waits["architect_line"] and "Which width is right?" in waits["architect_line"]
-        assert (await c.post(one, headers=admin, json={"verdict": "plan", "shown": waits["shown"], "seen": waits["seen"]})).status_code == 200
+        assert (await c.post(one, headers=admin, json={"verdict": "plan:1x36", "shown": waits["shown"], "seen": waits["seen"]})).status_code == 200
         listed = (await c.get(BASE, headers=admin)).json()
         (done,) = listed["answered_sizes"]
-        assert listed["state"] == "done" and not listed["questions"] and done["picked"] == "plan"
+        assert listed["state"] == "done" and not listed["questions"] and done["picked"] == "plan:1x36"
         assert done["chosen"] == 'Door type D-2: 36", 4 doors' and "Ann A" in done["chosen_by"]
         again = {"verdict": "schedule", "shown": done["shown"], "seen": done["seen"]}
         assert (await c.post(one, headers=admin, json=again)).status_code == 200
@@ -143,13 +143,43 @@ def test_a_changed_sheet_asks_again():
 
     async def steps(c):
         (q,) = _mine(await c.get(BASE, headers=admin))
-        body = {"verdict": "plan", "shown": q["shown"], "seen": q["seen"]}
+        body = {"verdict": "plan:1x36", "shown": q["shown"], "seen": q["seen"]}
         assert (await c.post(f"{BASE}/{q['group_id']}/{q['spot_id']}/answer", headers=admin, json=body)).status_code == 200
         db[HEALTH].docs[0]["content"] = {"A-900": "s", "A-101": "another issue"}
         (again,) = _mine(await c.get(BASE, headers=admin))
         assert again["answer"] is None and again["shown"] != q["shown"]
         records = await server._apply_person_counts(str(PROJ), [], [dict(d) for d in db[HEALTH].docs])
         assert "Size to settle" in records[0]["detail"]
+    _run(db, steps)
+
+
+def test_the_size_that_was_tapped_is_the_size_that_is_kept_when_the_counts_swap():
+    """The plan prints two sizes and the more frequent one stands first. A sheet nobody was shown changes and they swap
+    places: a screen loaded before it still stores the size its button said, and that size stays chosen."""
+    def two_sizes(first, second):
+        it = _doubt("D-2", 4)
+        one = it["by_width"][0]
+        it["by_width"] = [dict(one, width_in=first, count=3, sheets={"A-101": 3}), dict(one, width_in=second, count=1, sheets={"A-101": 1})]
+        return it
+    db = _db(two_sizes(36.0, 34.0))
+    admin = _as(db, "admin")
+
+    async def steps(c):
+        (q,) = _mine(await c.get(BASE, headers=admin))
+        tapped = next(x for x in q["choices"] if x["text"] == '34"')
+        db[HEALTH].docs[0]["by_width"] = two_sizes(34.0, 36.0)["by_width"]
+        said = await c.post(f"{BASE}/{q['group_id']}/{q['spot_id']}/answer", headers=admin,
+                            json={"verdict": tapped["value"], "shown": q["shown"], "seen": q["seen"]})
+        assert said.status_code == 200, said.text[:300]
+        (stored,) = db[sq.COLLECTION].docs
+        assert stored["said"] == '34"' and stored["width_in"] == 34
+        for first, second in ((36.0, 34.0), (34.0, 36.0)):
+            db[HEALTH].docs[0]["by_width"] = two_sizes(first, second)["by_width"]
+            (done,) = (await c.get(BASE, headers=admin)).json()["answered_sizes"]
+            assert '34"' in done["chosen"] and '36"' not in done["chosen"]
+        # a button by its place in the row, as the screen of the release before this one sends it, is refused and not guessed
+        old = await c.post(f"{BASE}/{q['group_id']}/{q['spot_id']}/answer", headers=admin, json={"verdict": "plan1", "shown": q["shown"], "seen": said.json()["seen"]})
+        assert old.status_code in (400, 409, 422) and db[sq.COLLECTION].docs[0]["said"] == '34"'
     _run(db, steps)
 
 

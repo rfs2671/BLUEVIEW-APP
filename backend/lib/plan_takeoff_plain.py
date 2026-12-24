@@ -331,7 +331,7 @@ _UNIT_SAYS = re.compile(r"The (?:door|window|equipment) list was read from a pic
                         r"The schedule gives two widths for .*?Check it against the drawing\.|"
                         r"[\w.\-]+: two rows under this heading disagree: .*?Its size is not given|"
                         r"(?:The picture of the schedule (?:reads|also lists) |[\w.\-]+ was read from a picture of the schedule\.)"
-                        r"(?:.*?Check it against the drawing\.|)|(?:Size as scheduled|Schedule type|Schedule and plan disagree|Sizes by door|Size chosen|Ask the architect|V\.I\.F\.): [^;]+|[^;]+: size not read, [^;]+")
+                        r"(?:.*?Check it against the drawing\.|)|(?:Size as scheduled|Schedule type|Schedule and plan disagree|Check on the plan|Sizes by (?:door|window)|Size chosen|Ask the architect|V\.I\.F\.): [^;]+|[^;]+: size not read, [^;]+")
 
 
 def item_name(item: str, tag: str) -> str:

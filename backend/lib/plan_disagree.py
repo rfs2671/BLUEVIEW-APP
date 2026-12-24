@@ -442,6 +442,7 @@ def size_findings(reads: Sequence[dict], kind_of: Dict[str, str], schedule_sheet
                 places += [_place(pg, p["box"], p["text"], "reference") for pg, p in refs_sorted[:MAX_PLACES - len(places)]]
                 items.append(_item(KIND_SIZE, fl_sheets[0], f"{tag} {_inch(*sz)}", track, sentence, places,
                                    tag=tag, printed=_inch(*sz), agreed=_inch(*ref), basis=how, counts=_per_sheet(flagged),
+                                   first_on={pg["label"]: _place(pg, p["box"], p["text"], "flagged")["box"] for pg, p in reversed(flagged)},
                                    agree_counts=_per_sheet([(pg, p) for pg, p in refs if pg["label"] not in sched])))
         else:
             first, second = sizes[0], sizes[1]

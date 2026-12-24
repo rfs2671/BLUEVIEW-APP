@@ -1450,6 +1450,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
             if (now.includes('Do the blue lines cover every wall')) break;
+            await page.waitForTimeout(800);   // an answer counts only from 700 ms after its question came up
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
@@ -1524,6 +1525,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
           // "No" -> the optional follow-up: tap where a wall is missing (big markers), or skip. Counts nothing.
           seen.wallPosts = [];
+          await page.waitForTimeout(800);
           await page.getByText('No, some are missing or wrong', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('Tap where a wall is missing'), null, { timeout: 8000 }).catch(() => null);
           const tt = await page.evaluate(() => document.body.innerText || '');
@@ -1556,6 +1558,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!/5 questions left/.test(nx)) errors.push('after the places were sent the number did not stay at 5 questions left (the No was counted once, when it was given)');
             // a 409 (the walls changed since the picture) is SAID, inside the screen, and the question stays
             seen.wallFail = 409;
+            await page.waitForTimeout(800);
             await page.getByText('Yes, all walls are there', { exact: false }).first().click();
             await page.waitForTimeout(900);
             seen.wallFail = 0;
@@ -1585,6 +1588,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           seen.stored = true;   // from here the lists read back answered, as the server's do after "Not sure"
           for (let i = 0; i < 40; i += 1) {
             if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) break;
+            await page.waitForTimeout(800);
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(700);
           }
@@ -1630,6 +1634,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (cur.n !== 9) errors.push(`the first screen says ${cur.n} questions left; the fixture asks 9 (2 tags, 1 floor, 3 slabs, 3 walls)`);
           if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push('a second number ("Question N of M") is on the first screen');
           // "Not sure" on the first question: it is shown again, so the number stays
+          await page.waitForTimeout(800);
           await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(800);
           let after = await readN();
@@ -1639,6 +1644,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           for (let step = 0; step < 14 && cur.n > 0; step += 1) {
             if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push(`a second number is on the screen at ${cur.n} left: ${(cur.body.match(/Question \d+ of \d+|\d+ of \d+ answered/) || [''])[0]}`);
             const yes = page.getByText(/^(Yes|Same as the)/).first();
+            await page.waitForTimeout(800);
             if (await yes.count()) await yes.click().catch(() => null);
             else if (/how thick is the slab\?/.test(cur.body)) await page.getByText('8" slab', { exact: true }).first().click().catch(() => null);
             else await page.getByText('9\'-8"', { exact: true }).first().click().catch(() => null);
@@ -1658,6 +1664,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Are all 2 of these D36 doors?'), null, { timeout: 20000 }).catch(() => null);
           const g0 = await page.evaluate(() => document.body.innerText || '');
           if (!g0.includes('Are all 2 of these D36 doors?')) errors.push('the group question did not show first');
+          await page.waitForTimeout(800);      // a tap in the first 700 ms of a new question is a double tap's second half
           await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
           await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a G2 door?'), null, { timeout: 8000 }).catch(() => null);
           const g1 = await page.evaluate(() => document.body.innerText || '');
@@ -1732,7 +1739,15 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText(seen.size.q.also_line, { exact: true }).first().click().catch(() => errors.push('size question: no list of the other places'));
             await page.waitForTimeout(400);
             const more = await page.evaluate(() => document.body.innerText || '');
-            if (!more.includes(`${seen.size.q.also_notes[0].sheet}: ${seen.size.q.also_notes[0].quote}`)) errors.push('size question: the other places are not named');
+            const placeSaid = `${seen.size.q.also_notes[0].sheet}: ${seen.size.q.also_notes[0].quote}`;
+            if (!more.includes(placeSaid)) errors.push('size question: the other places are not named');
+            if (!more.includes('Hide the places')) errors.push('size question: the button of the open list does not say "Hide the places"');
+            await page.waitForTimeout(500);
+            const readable = await page.evaluate((said) => [...document.querySelectorAll('[dir="auto"]')].filter((e) => (e.innerText || '').trim() === said).some((e) => {
+              const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + 5, r.top + r.height / 2);
+              return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && !!at && (at === e || e.contains(at) || at.contains(e));
+            }), placeSaid);
+            if (!readable) errors.push('size question: the list of other places opened out of sight');
             if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-question-places-${VIEW_W}-${theme}.png`), fullPage: false });
           }
           await page.getByText(sizeTexts[0], { exact: true }).last().click().catch(() => null);
@@ -1754,7 +1769,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForFunction((x) => (document.body.innerText || '').replace(/\u2011/g, '-').includes(x), words, { timeout: 8000 }).catch(() => errors.push(`size question: ${what}: "${words}" is not on the screen`));
             if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-${what.replace(/\W+/g, '-')}-${VIEW_W}-${theme}.png`), fullPage: false });
           };
-          const press = (name) => page.getByRole('button', { name }).last().click({ timeout: 8000 }).catch(() => errors.push(`size question: no button ${name}`));
+          // (a tap in the first 700 ms of a new screen is the second half of a double tap, and does nothing)
+          const press = (name) => page.waitForTimeout(800).then(() => page.getByRole('button', { name }).last().click({ timeout: 8000 })).catch(() => errors.push(`size question: no button ${name}`));
           seen.size = { posts: [], q: PLAN_TOOLS.size_question, alone: true };
           await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
           await page.getByText('Which size will you order?').first().waitFor({ timeout: 20000 }).catch(() => null);
