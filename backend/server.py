@@ -89334,7 +89334,7 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     from lib import plan_deck_height as dh
     inp = await _deck_inputs(str(project_id))
     plan = dh.plan_asks(str(project_id), inp["built"]["questions"], inp["answers"])
-    shown = plan["asks"] + [q for q, _r in plan["answered"]]
+    shown = dh.shown_questions(plan)
     out = [dh.person_question(q, inp["answers"], i, len(shown)) for i, q in enumerate(shown, 1)]
     # the floors the structural plans settle: nobody is asked; each says how its height was worked out
     settled = [{"floor": q["floor"], "height": r["answer"]["height_text"], "how": r["answer"]["provenance"]}
@@ -89403,7 +89403,7 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
     if none_ is not None:
         return none_
     plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
-    hit = next((a for a in plan["asks"] if a["id"] == question_id), None)
+    hit = next((a for a in dh.shown_questions(plan) if a["id"] == question_id), None)
     if hit is None:
         # still on somebody's screen though other floors joined it since: its answer is taken, so its pictures open
         hit = next((a for a in dh.asks_before_joined(plan, inp["answers"]) if a["id"] == question_id), None)
@@ -89613,7 +89613,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         if res.matched_count:
             break
     else:
-        return refuse("answered_by_other", "Someone else just answered this. Look at the question again.")
+        return refuse("answered_by_other", "Someone else just answered this, so your answer was not saved. Look at the question again.")
     rows = [e for e in doc["floors"] if e["key"] in body.floor_revs]
     row = rows[0] if rows else {}
     picked = body.choice not in (dh.NOT_SURE, dh.UNSURE, dh.SPLIT)

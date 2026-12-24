@@ -183,7 +183,7 @@ def test_an_entered_value_never_drops_out_and_can_be_kept():
     assert [o["label"] for o in j.screen()[0]["options"] if o["keep"]] == ['No, keep 10"']
     job([arch(8)], [iv(2, 3)], j)                             # its sheet is gone from the set
     s = j.screen()
-    assert len(s) == 1 and 'Ann entered 10"; the slab sheet is no longer in the set' in s[0]["where"] + str(s[0].get("changed")), s
+    assert len(s) == 1 and 'Ann said 10".' in s[0]["changed"] and "S-203 is no longer used for this floor." in s[0]["changed"], s
     keep = [o for o in s[0]["options"] if o["keep"]]
     assert [o["label"] for o in keep] == ['Keep 10"'], s[0]["options"]
     j.answer(j.plan()["asks"][0], keep[0]["id"], name="Bob")

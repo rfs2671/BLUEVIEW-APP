@@ -210,7 +210,7 @@ class WhenTheDrawingsChange(unittest.TestCase):
         for q in qs[:2]:                                                                   # floors 1 and 7: one question each
             run(h.send("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "o1"}))
         again = run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
-        self.assertEqual([q["answer"] for q in again], [None, "yes", "yes"])             # the proposal waits
+        self.assertEqual([q["answer"] for q in again], ["yes", "yes", None])             # what is saved, then the proposal that waits
         # the drawings change: the architect's slab now prints 9" - and the plan_records of the project change with it
         h.slabs = [dict(r, quote=r["quote"].replace('8.5"', '9"')) if r["record_type"] == "schedule" else r for r in U.SLABS]
         h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "quote": "y", "created_at": "2026-12-18"})

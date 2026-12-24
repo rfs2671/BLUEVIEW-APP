@@ -170,15 +170,31 @@ const unsure0 = M.withSaved ? M.withSaved(saved0, { answer: 'not_sure', floor_re
 ok(unsure0.where === asked0.where && unsure0.finishes === asked0.finishes && /Saved as Not sure/.test(unsure0.changed || '') && !unsure0.provenance, 'after Not sure its own words are back');
 ok(/\.\.\.withSaved\(q, res\), answer: value/.test(screen), 'the question as it was asked is what is kept, not the one already marked as answered');
 ok(!!M.withSaved && M.withSaved({ kind: 'deck_height', answer: 'yes', where: 'Saved: 8" slab (Bo).', help: 'h', finishes: '' }, { answer: 'not_sure' }).where === '', 'Not sure on a floor that was opened as saved no longer says a thickness is saved');
-ok((block.match(/tick\(isPicked\(o\)\)/g) || []).length === 4 && (block.match(/tick\(q\.answer === 'not_sure'\)/g) || []).length === 2 && /<Check /.test(screen), 'the saved answer has a tick on every kind of button');
+ok((block.match(/tick\(isPicked\(o\)\)/g) || []).length === 4 && (block.match(/tick\(q\.tapped === 'not_sure'\)/g) || []).length === 2 && /<Check /.test(screen), 'the saved answer has a tick on every kind of button');
 const after = screen.slice(screen.indexOf('const wrapUp'), screen.indexOf('const answer = useCallback'));
 ok(/if \(allAnswered\(list\)[^\n]*setFinished\(true\)/.test(after) && /nextToAnswer\(list, 0\)/.test(after) && !/setIndex\(0\)/.test(screen)
   && /allAnswered\(next\) \? -1 : nextToAnswer/.test(screen) && (screen.match(/await wrapUp\(/g) || []).length === 2, 'after the last answer: the finished screen, never question 1 again');
 ok(/if \(i < 0 \|\| /.test(screen), 'opening the screen with everything answered says so');
 // ── several sheets behind one question: every picture says which floors it is for ──
 const sheets2 = { kind: 'deck_height', pictures: [{ sheet: 'S-204', floors: 'the 3rd floor' }, { sheet: 'S-205', floors: 'the 4th floor' }] };
-ok(!!M.picCaption && M.picCaption(sheets2) === 'Sheet S-204, the 3rd floor. The other sheet is under the answers.' && M.picCaption({ kind: 'deck_height', pictures: [{ sheet: 'S-204', floors: '' }] }) === '',
-  'the first picture is named with its floors when it is not for all of them');
+ok(!!M.picCaption && M.picCaption(sheets2) === 'Sheet S-204, the 3rd floor. The other sheet is under the answers.', 'the first picture is named with its floors when it is not for all of them');
+const oneSheet = (question, sheet = 'S-204') => M.picCaption({ kind: 'deck_height', question, pictures: [{ sheet, floors: '' }] });
+ok(oneSheet('Floors 3 to 8: 8.5" slab, read from A-601. Correct?') === 'Sheet S-204.' && oneSheet('The 3rd floor: how thick is the slab?') === 'Sheet S-204.',
+  'the picture is named when the question names another sheet, or none');
+ok(oneSheet('Floors 3 to 8: 8" slab, read from S-204. Correct?') === '' && oneSheet('The roof: 8" slab, read from S-206.00. Correct?', 'S-206.00') === ''
+  && oneSheet('Floors 2 and 3: 8" slab, read from S\u2011203 and S\u2011204. Correct?') === '', 'and not a second time when the question names it');
+ok(oneSheet('The 3rd floor: 8" slab, read from S-2045. Correct?') === 'Sheet S-204.' && oneSheet('The 3rd floor: 8" slab, read from S-204.01. Correct?') === 'Sheet S-204.'
+  && oneSheet('The 3rd floor: 8" slab, read from FS-204. Correct?') === 'Sheet S-204.', 'a longer sheet number is another sheet');
+ok(M.picCaption({ kind: 'spot', pictures: [{ sheet: 'S-204' }] }) === '' && M.picCaption({ kind: 'deck_height', pictures: [] }) === '', 'no picture, no caption');
+// ── a tap that was refused is never followed by "All done" ──
+const again = [{ kind: 'spot', answer: null }, { kind: 'deck_height', floor_keys: ['a', 'b'], answer: 'yes' }, { kind: 'deck_height', floor_keys: ['c'], answer: null }];
+ok(!!M.questionForFloors && M.questionForFloors(again, ['a']) === 1 && M.questionForFloors(again, ['b', 'c']) === 2 && M.questionForFloors(again, ['x']) === -1
+  && M.questionForFloors(again, undefined) === -1, 'after a refusal the question about her floors is found: an open one first, else what was saved');
+ok(/questionForFloors\(questions, keepFloors\.current\)/.test(screen) && /keepFloors\.current = q\.floor_keys \|\| \[\]/.test(screen)
+  && /if \(kept >= 0\) \{ setIndex\(kept\); return; \}/.test(screen), 'and it is shown instead of the finished screen');
+ok(/refusedOver = deck && !!q\.answer && !!myNote/.test(screen) && /title="Leave it as it is"/.test(screen) && (screen.match(/\{leaveButton\}/g) || []).length === 2, 'with a way on that keeps the other answer, on a phone and on a laptop');
+// ── the tick on "Not sure" is for a person who tapped it: a No is saved as "no answer" too ──
+ok(!/tick\(q\.answer === 'not_sure'\)/.test(screen) && unsure0.tapped === 'not_sure' && saved0.tapped === null, '"Not sure" has a tick only where it was tapped');
 ok(/See it on sheet \$\{sheetWords\(p\)\}/.test(screen), 'and so are the other pictures\' buttons');
 ok(/q\.general_line/.test(screen) && /q\.also_line/.test(screen) && /q\.also_notes/.test(screen) && /q\.general_notes/.test(screen),
   'the screen shows the counted notes, the general ones and the list of notes with no thickness');

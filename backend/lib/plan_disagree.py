@@ -770,6 +770,12 @@ def _slab_place(f: dict, role: str) -> dict:
                     + ("" if _own_text(f) else " (read from the picture of the sheet)")}
 
 
+def _with_sheets(have: Optional[Sequence[dict]], more: Sequence[dict]) -> List[dict]:
+    """the thicknesses of a line that holds on several floors, each with every floor's own sheets: never only the first floor's"""
+    return [dict(a, sheets=list(dict.fromkeys(a["sheets"] + b["sheets"])), facts=a["facts"] + [f for f in b["facts"] if f not in a["facts"]])
+            for a, b in zip(have or more, more)]
+
+
 def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Optional[Sequence[dict]] = None,
                   answers: Optional[dict] = None) -> List[dict]:
     """Where the STRUCTURAL plans print one slab thickness and the ARCHITECT's assemblies print another, grouped: one item
@@ -802,7 +808,9 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 who = ap.get("answered_by_name") or "Someone"
                 did = "entered" if ap.get("entered") and ap.get("entered_by") in (None, who) else "answered"
                 k_ = (kind, slab, tuple(x["slab_in"] for x in sv), who, dh.when(ap.get("answered_at")), str(ap["height_text"]), did)
-                kept.setdefault(k_, {"tokens": [], "sv": sv})["tokens"].append(tok)
+                g = kept.setdefault(k_, {"tokens": []})
+                g["tokens"].append(tok)
+                g["sv"] = _with_sheets(g.get("sv"), sv)
         if arch and own_q is not None and answers is not None:
             ap = dh.resolve(own_q, answers)["answer"]
             off = [a for a in arch if ap and dh.by_hand(ap) and abs(float(ap["picked_slab_in"]) - a["slab_in"]) >= 0.001]
@@ -811,7 +819,9 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 did = "entered" if ap.get("entered") and ap.get("entered_by") in (None, who) else "kept"
                 k_ = (kind, float(ap["picked_slab_in"]), tuple(a["slab_in"] for a in off), who, dh.when(ap.get("answered_at")),
                       str(ap["height_text"]), did)
-                typed.setdefault(k_, {"tokens": [], "off": off})["tokens"].append(tok)
+                g = typed.setdefault(k_, {"tokens": []})
+                g["tokens"].append(tok)
+                g["off"] = _with_sheets(g.get("off"), off)
         for x in sv:
             diff = [a for a in arch if abs(a["slab_in"] - x["slab_in"]) > 1e-6]
             if diff:
@@ -855,11 +865,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
             who = (ap.get("answered_by_name") or "") if used_in is not None else ""
             k = ("struct", kind, tuple(x["slab_in"] for x in sv), used_in, who)
             g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind, "used_in": used_in, "who": who})
-            if g["tokens"]:
-                # every floor of the group brings its own sheets for each thickness: merge them, never keep only the first floor's
-                g["sv"] = [dict(a, sheets=list(dict.fromkeys(a["sheets"] + b["sheets"])),
-                                facts=a["facts"] + [f for f in b["facts"] if f not in a["facts"]])
-                           for a, b in zip(g["sv"], sv)]
+            g["sv"] = _with_sheets(g["sv"], sv)
             g["tokens"].append(tok)
     items: List[dict] = []
     for (kind, slab, _s, who, day, height, did), g in kept.items():

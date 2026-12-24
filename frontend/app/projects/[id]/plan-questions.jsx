@@ -23,7 +23,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
+  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered, questionForFloors,
   withSaved, sheetWords, picCaption,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
@@ -151,6 +151,7 @@ export default function PlanQuestionsScreen() {
   const seq = useRef(0);
   const sideSeq = useRef(0);   // the pictures a button opens: their own count, so opening one never drops the question's picture
   const keepId = useRef('');                        // after a refresh stay on this question (its drawing was read again)
+  const keepFloors = useRef([]);                    // ... or on the question that is about its floors now
   const zoomRef = useRef(null);                     // the big view of the picture on screen (a phone opens it from beside the question)
   const crops = useRef(new Map());                  // pictures already fetched (the next question's is fetched ahead)
 
@@ -253,8 +254,10 @@ export default function PlanQuestionsScreen() {
     const key = questions.map((x) => x.spot_id).join(',');
     if (key && startedFor.current !== key) {
       startedFor.current = key;
-      const kept = keepId.current ? questions.findIndex((x) => x.id === keepId.current) : -1;
-      keepId.current = '';
+      const same = keepId.current ? questions.findIndex((x) => x.id === keepId.current) : -1;
+      // refused because of somebody else's answer: what is saved for these floors is shown, never "All done" over a tap that was lost
+      const kept = same >= 0 ? same : questionForFloors(questions, keepFloors.current);
+      keepId.current = ''; keepFloors.current = [];
       if (kept >= 0) { setIndex(kept); return; }
       const i = nextToAnswer(questions, 0);
       setIndex(i < 0 ? 0 : i);
@@ -341,7 +344,7 @@ export default function PlanQuestionsScreen() {
         const list = (d && d.questions) || [];
         startedFor.current = list.map((x) => x.spot_id).join(',');
         const mine = q.floor_keys || [];
-        const to = list.findIndex((x) => isDeckQuestion(x) && (x.floor_keys || []).some((k) => mine.includes(k)));
+        const to = questionForFloors(list, mine);
         setIndex(to >= 0 ? to : Math.max(0, nextToAnswer(list, 0)));
         setSaved({ text: 'Now one floor at a time.', n: Date.now() });
         return;
@@ -370,7 +373,7 @@ export default function PlanQuestionsScreen() {
         setNoteFor(isWallQuestion(q)
           ? `The drawings were read again, so the walls of ${q.title} changed. Look at the new picture, then answer again.`
           : failWords(e), isDeckQuestion(q) ? '*' : q.id);     // a deck answer's note stays even if the question left the list
-        keepId.current = q.id; startedFor.current = ''; load();
+        keepId.current = q.id; keepFloors.current = q.floor_keys || []; startedFor.current = ''; load();
       } else setNoteFor(failWords(e), q.id);
     } finally {
       setSaving(false);
@@ -673,9 +676,11 @@ export default function PlanQuestionsScreen() {
       {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
     </View>);
 
+  // a tap was refused and these floors hold somebody else's answer: said right above the buttons, not under them
+  const refusedOver = deck && !!q.answer && !!myNote;
   const extras = (
     <View style={styles.extras}>
-      {myNote && !phone ? <Notice tone="error">{myNote}</Notice> : null}
+      {myNote && !phone && !refusedOver ? <Notice tone="error">{myNote}</Notice> : null}
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
       {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
@@ -701,6 +706,17 @@ export default function PlanQuestionsScreen() {
                      prefill={q.other.prefill} note={q.other.note} saving={saving} onClose={() => setPicking('')}
                      onUse={(choice) => { setPicking(''); answer(choice); }} />) : null;
 
+  // the way on that leaves that answer (else only another answer led on)
+  const leaveIt = () => {
+    setNoteFor('');
+    if (allAnswered(questions)) setFinished(true); else setIndex(nextToAnswer(questions, index + 1));
+  };
+  const leaveButton = refusedOver ? (
+    <View style={styles.leave}>
+      {phone ? null : <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice>}
+      <PlanButton big variant="primary" title="Leave it as it is" disabled={saving} onPress={leaveIt} />
+    </View>) : null;
+
   const proposalBlock = slabQ ? (
     <View style={styles.buttons}>
       {q.one_figure ? (
@@ -713,7 +729,7 @@ export default function PlanQuestionsScreen() {
           {q.options.filter((o) => o.keep).map((o) => (
             <PlanButton key={o.id} big variant="tonal" title={o.label} {...tick(isPicked(o))} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
           {q.buttons.no ? <PlanButton big variant="tonal" title={q.buttons.no} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} /> : null}
-          <PlanButton big variant="plain" title={q.buttons.not_sure} {...tick(q.answer === 'not_sure')} busy={saving && savingKey === 'unsure'} disabled={saving} onPress={() => answer('unsure')} />
+          <PlanButton big variant="plain" title={q.buttons.not_sure} {...tick(q.tapped === 'not_sure')} busy={saving && savingKey === 'unsure'} disabled={saving} onPress={() => answer('unsure')} />
           {q.options.filter((o) => !o.proposed && !o.keep).map((o) => (
             <View key={o.id} style={styles.optionBox}>
               <PlanButton big variant="tonal" title={`It is ${o.label}`} {...tick(isPicked(o))} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
@@ -731,7 +747,7 @@ export default function PlanQuestionsScreen() {
             </View>))}
           {anotherButton}
           {splitButton}
-          <PlanButton big variant="tonal" title={q.buttons.not_sure} {...tick(q.answer === 'not_sure')} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer(q.answer === 'yes' ? 'unsure' : 'not_sure')} />
+          <PlanButton big variant="tonal" title={q.buttons.not_sure} {...tick(q.tapped === 'not_sure')} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer(q.answer === 'yes' ? 'unsure' : 'not_sure')} />
         </View>)}
       {phone ? notesBlock : null}
       {q.unread_note ? <Text style={[styles.small, sub]}>{q.unread_note}</Text> : null}
@@ -873,7 +889,7 @@ export default function PlanQuestionsScreen() {
                 <View>
                   {words}
                   <View style={styles.picGap}>{captioned}</View>
-                  {deckBlock}{proposalBlock}
+                  {leaveButton}{deckBlock}{proposalBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
                 </View>
@@ -914,7 +930,7 @@ export default function PlanQuestionsScreen() {
     <View>
       {words}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
-      {yesNo ? <View style={styles.buttons}>{answerRow}</View> : <View>{deckBlock}{proposalBlock}</View>}
+      {yesNo ? <View style={styles.buttons}>{answerRow}</View> : <View>{leaveButton}{deckBlock}{proposalBlock}</View>}
       {picker}
       {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
@@ -1026,6 +1042,7 @@ const styles = StyleSheet.create({
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
   optionBox: { gap: spacing.xs, marginBottom: spacing.sm },
   extras: { gap: spacing.sm, marginTop: spacing.md },
+  leave: { gap: spacing.sm, marginTop: spacing.sm },
   // answers
   answers: { gap: spacing.sm },
   pairRow: { flexDirection: 'row', gap: spacing.sm },
