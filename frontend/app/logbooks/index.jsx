@@ -1044,6 +1044,23 @@ export default function LogBooksScreen() {
               </View>
             )}
 
+            {/* Under the job's name, where it is seen without scrolling. */}
+            {notChecked && (
+              <Pressable
+                onPress={readAgain}
+                style={({ pressed }) => [styles.notChecked, pressed && styles.logCardPressed]}
+                accessibilityRole="button"
+              >
+                <AlertTriangle size={20} strokeWidth={1.75} color={semantic.attention} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.notCheckedText}>
+                    {notChecked === true ? 'Could not check. Tap to try again.' : 'Checking…'}
+                  </Text>
+                  {logsRead && <Text style={styles.notCheckedNote}>What you see here may be old.</Text>}
+                </View>
+              </Pressable>
+            )}
+
             {/* WHAT IS ON SITE TODAY — one row per conditional logbook.
                 Rendered from the server's `activations`, which come off
                 LOGBOOK_TYPE_REGISTRY, so a fifth conditional type appears here
@@ -1393,22 +1410,6 @@ export default function LogBooksScreen() {
             <View style={styles.logList}>
               <SectionLabel label="TODAY'S LOG BOOKS" />
 
-              {notChecked && (
-                <Pressable
-                  onPress={readAgain}
-                  style={({ pressed }) => [styles.notChecked, pressed && styles.logCardPressed]}
-                  accessibilityRole="button"
-                >
-                  <AlertTriangle size={20} strokeWidth={1.75} color={semantic.attention} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.notCheckedText}>
-                      {notChecked === true ? 'Could not check. Tap to try again.' : 'Checking…'}
-                    </Text>
-                    {logsRead && <Text style={styles.notCheckedNote}>What you see here may be old.</Text>}
-                  </View>
-                </Pressable>
-              )}
-
               {visibleLogs.length === 0 ? (
                 <GlassCard style={styles.emptyCard}>
                   <CheckCircle size={32} strokeWidth={1.5} color={colors.text.muted} />
@@ -1664,7 +1665,7 @@ function buildStyles(colors, isDark) {
 
     notChecked: {
       flexDirection: 'row', alignItems: 'center', gap: spacing.md,
-      minHeight: 56, padding: spacing.md, marginBottom: spacing.sm,
+      minHeight: 56, padding: spacing.md, marginTop: spacing.md,
       borderRadius: borderRadius.lg, borderWidth: 1,
       borderColor: semantic.attentionBorder, backgroundColor: semantic.attentionBg,
     },

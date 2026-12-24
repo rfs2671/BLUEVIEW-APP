@@ -159,6 +159,12 @@ const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map
   await P.open();
   ok(P.row('Ana').data.worker_trade === 'Paint' && !P.row('Ana')._pending && /Steel was not saved/.test(P.note('Ana')), `refused when it was sent: ${P.note('Ana')}`);
   ok(P.pending().length === 0, 'and it does not go out again');
+  await P.open();
+  ok(/Steel was not saved/.test(P.note('Ana')), 'still said the next time he looks');
+  O.refuse = null;
+  await P.trade('Ana', 'Steel');
+  await P.open();
+  ok(P.note('Ana') === '', 'and gone once a trade is saved');
 
   [O, P] = await start([man('a', 'Ana')]);
   P.net = 'off'; P.full = true;

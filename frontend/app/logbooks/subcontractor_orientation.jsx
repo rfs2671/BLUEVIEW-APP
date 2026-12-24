@@ -227,6 +227,9 @@ const whyRefused = (t, code, status) => {
   if (code === 'FILED_LOG_DATA_IMMUTABLE' || status === 423) {
     return 'His record is already filed. To change it, open it and tap Amend.';
   }
+  if (code === 'LIGHT_COPY_NOT_SAVED') {
+    return 'His signature could not be found. Open this list again when you have a signal, and check it.';
+  }
   if (status === 404) return 'His record is no longer on this job.';
   const text = code ? t(`code_${code}`) : '';
   return text && text !== `code_${code}` ? text : 'The office did not accept it. Check his record.';
@@ -372,7 +375,8 @@ export default function SubcontractorOrientation() {
   // that names no worker and offers no fix is a dead end on a screen that
   // may list a dozen of them.
   const [assigningTrade, setAssigningTrade] = useState(null);
-  // What the office did not accept, by man, said on his card.
+  // What the office did not accept, by man, said on his card. It is kept with
+  // the list on the phone (`_note`) until the next save that works.
   const [refusals, setRefusals] = useState({});
   const tFinalize = useT('finalize');
   const [newOsha, setNewOsha] = useState('');
@@ -475,8 +479,9 @@ export default function SubcontractorOrientation() {
     newOsha, newOrientationNum, newChecklist, newCpSignature, newCpName,
   ]);
 
-  const fetchData = async () => {
-    setLoading(true);
+  /** `quiet`: the list stays on screen meanwhile, where he is in it. */
+  const fetchData = async (how) => {
+    if (how?.quiet !== true) setLoading(true);
     try {
       // Cache-first: paint the locally cached roster before touching the network,
       // so the gate screen is usable immediately and stays truthful offline.
@@ -485,6 +490,8 @@ export default function SubcontractorOrientation() {
       // CP with no signal saw the six uncollapsed rows and a header counting
       // documents — the exact bug, reachable by losing signal.
       if (cached.length > 0) setOrientations(collapseChains(cached));
+      const earlier = Object.fromEntries(cached.filter((o) => o._note).map((o) => [manOf(o), o._note]));
+      setRefusals((was) => ({ ...earlier, ...was }));
 
       // Resume a manual entry that was interrupted (app quit / phone locked).
       if (!resumedRef.current) {
@@ -520,7 +527,10 @@ export default function SubcontractorOrientation() {
       if (r.status === 'ok') {
         const fromServer = collapseChains(Array.isArray(r.data) ? r.data : []);
         const { waiting, notes } = await settleWaiting(projectId, fromServer, cached, queued, tFinalize);
-        const merged = mergeWithPending(fromServer, waiting);
+        const said = { ...earlier, ...notes };
+        const merged = mergeWithPending(fromServer, waiting).map((o) => (
+          { ...o, _note: isFiled(o) ? null : said[manOf(o)] || null }
+        ));
         setRefusals((was) => ({ ...was, ...notes }));
         setOrientations(merged);
         await writeCachedList(projectId, merged);
@@ -575,10 +585,14 @@ export default function SubcontractorOrientation() {
             if (kept && before) await writeDraft(key, { data: before.data, status: before.status });
             else if (kept) await discardFinalizedDraft(key);
             const why = whyRefused(tFinalize, finalizeErrorCode(pushErr), pushErr.response.status);
-            setRefusals((was) => ({ ...was, [manOf(orientation)]: `The trade ${trade} was not saved. ${why}` }));
+            const note = `The trade ${trade} was not saved. ${why}`;
+            setRefusals((was) => ({ ...was, [manOf(orientation)]: note }));
+            await writeCachedList(projectId, orientations.map((o) => (
+              sameRecord(o, orientation) ? { ...o, _note: note } : o
+            )));
             toast.error('Trade not saved', `${who}: ${why}`);
             setAssigningTrade(null);
-            await fetchData();
+            await fetchData({ quiet: true });
             return;
           }
           console.warn('Trade assignment deferred (will sync on reconnect):', pushErr?.message);
@@ -591,7 +605,7 @@ export default function SubcontractorOrientation() {
       }
 
       const next = orientations.map((o) => (
-        sameRecord(o, orientation) ? { ...o, data: nextData, _pending: !landed } : o
+        sameRecord(o, orientation) ? { ...o, data: nextData, _pending: !landed, _note: null } : o
       ));
       setOrientations(next);
       await writeCachedList(projectId, next);
@@ -660,7 +674,7 @@ export default function SubcontractorOrientation() {
       // 2. Show it as signed immediately, flagged unsynced until the push lands.
       let next = orientations.map(o => (
         sameRecord(o, orientation)
-          ? { ...o, cp_signature: cpSig, cp_name: cpN, status: 'submitted', _pending: true }
+          ? { ...o, cp_signature: cpSig, cp_name: cpN, status: 'submitted', _pending: true, _note: null }
           : o
       ));
 
@@ -714,7 +728,7 @@ export default function SubcontractorOrientation() {
               toast.error('Trade required', `${who} has no trade assigned. Assign one, then sign.`);
             } else {
               toast.error('Not submitted', whyRefused(tFinalize, code, status));
-              await fetchData();
+              await fetchData({ quiet: true });
             }
             return;   // NOT frozen, NOT announced as signed
           }
