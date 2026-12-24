@@ -34,6 +34,7 @@ Trigger-specific keys layered on top:
 
 from __future__ import annotations
 
+from html import escape
 from typing import Any, Dict, Tuple
 
 
@@ -43,6 +44,13 @@ _FONT_STACK = (
     "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Oxygen,"
     "Ubuntu,Cantarell,sans-serif"
 )
+
+
+def _e(value: Any) -> str:
+    """A value as text inside the HTML body. Every name, address and title
+    here is typed by a user, and these emails go out as LeveLog: unescaped, a
+    project called `<a href=...>` is a working link in a customer's inbox."""
+    return escape(str(value))
 
 
 def _card(
@@ -62,20 +70,22 @@ def _card(
     colored header, body content, primary action button, and the
     LeveLog footer. Renders well in Gmail/Outlook/iOS Mail (tested
     visually against the existing _send_health_check_alert template
-    which uses the same shell)."""
+    which uses the same shell).
+
+    Escapes everything but `body_html`, which is markup: its author escapes."""
     action_block = (
         f'<div style="text-align:center;margin-top:24px;">'
-        f'<a href="{action_url}"'
+        f'<a href="{_e(action_url)}"'
         f' style="display:inline-block;background:#3b82f6;color:#fff;'
         f'padding:12px 24px;border-radius:6px;text-decoration:none;'
-        f'font-size:14px;font-weight:600;">{action_label}</a></div>'
+        f'font-size:14px;font-weight:600;">{_e(action_label)}</a></div>'
     ) if (action_label and action_url) else ""
 
     return f"""
 <div style="font-family:{_FONT_STACK};max-width:600px;margin:0 auto;">
   <div style="background:{header_color};color:white;padding:20px 24px;border-radius:8px 8px 0 0;">
-    <h1 style="margin:0;font-size:18px;">{header_emoji} {header_title}</h1>
-    <p style="margin:4px 0 0;opacity:0.9;font-size:14px;">{header_subtitle}</p>
+    <h1 style="margin:0;font-size:18px;">{header_emoji} {_e(header_title)}</h1>
+    <p style="margin:4px 0 0;opacity:0.9;font-size:14px;">{_e(header_subtitle)}</p>
   </div>
   <div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:24px;border-radius:0 0 8px 8px;">
     {body_html}
@@ -119,10 +129,10 @@ def _detail_row(label: str, value: str) -> str:
         '<tr>'
         f'<td width="38%" valign="top" style="padding:8px 12px 8px 16px;'
         f'border-bottom:1px solid #f3f4f6;font-size:12px;color:#6b7280;'
-        f'white-space:nowrap;">{label}</td>'
+        f'white-space:nowrap;">{_e(label)}</td>'
         f'<td valign="top" align="right" style="padding:8px 16px 8px 12px;'
         f'border-bottom:1px solid #f3f4f6;font-size:13px;color:#111827;'
-        f'font-weight:500;">{value}</td>'
+        f'font-weight:500;">{_e(value)}</td>'
         '</tr>'
     )
 
@@ -142,7 +152,7 @@ def _common_details_block(ctx: Dict[str, Any]) -> str:
 
 def _greeting(ctx: Dict[str, Any]) -> str:
     name = (ctx.get("recipient_name") or "").strip()
-    return f"<p style=\"margin:0 0 16px;font-size:14px;color:#374151;\">Hi {name or 'there'},</p>"
+    return f"<p style=\"margin:0 0 16px;font-size:14px;color:#374151;\">Hi {_e(name or 'there')},</p>"
 
 
 # ── Trigger templates ──────────────────────────────────────────────
@@ -159,7 +169,7 @@ def render_t_minus_30(ctx: Dict[str, Any]) -> Tuple[str, str, str]:
     body = (
         _greeting(ctx)
         + f'<p style="margin:0 0 16px;font-size:14px;color:#374151;line-height:1.5;">'
-          f'A permit on <b>{project}</b> is due for renewal in <b>{days} days</b>. '
+          f'A permit on <b>{_e(project)}</b> is due for renewal in <b>{_e(days)} days</b>. '
           f'No action is required yet — this is an early-warning notice so you '
           f'have time to plan the filing window.'
           f'</p>'
@@ -199,7 +209,7 @@ def render_t_minus_14(ctx: Dict[str, Any]) -> Tuple[str, str, str]:
     body = (
         _greeting(ctx)
         + f'<p style="margin:0 0 16px;font-size:14px;color:#374151;line-height:1.5;">'
-          f'A permit on <b>{project}</b> expires in <b>{days} days</b>. '
+          f'A permit on <b>{_e(project)}</b> expires in <b>{_e(days)} days</b>. '
           f'If you have not started the renewal, now is a good time. '
           f'DOB processing typically takes 5–10 business days, so filing '
           f'today still gives a comfortable buffer.'
@@ -292,8 +302,8 @@ def render_stuck(ctx: Dict[str, Any]) -> Tuple[str, str, str]:
     body = (
         _greeting(ctx)
         + f'<p style="margin:0 0 16px;font-size:14px;color:#374151;line-height:1.5;">'
-          f'A renewal you filed for <b>{project}</b> has been waiting on DOB for '
-          f'<b>{days_stuck} days</b> — longer than the typical 5–10 business '
+          f'A renewal you filed for <b>{_e(project)}</b> has been waiting on DOB for '
+          f'<b>{_e(days_stuck)} days</b> — longer than the typical 5–10 business '
           f'day processing window. The LeveLog agent has done its part; this '
           f'delay is on DOB\'s side.'
           f'</p>'
@@ -342,7 +352,7 @@ def render_completed(ctx: Dict[str, Any]) -> Tuple[str, str, str]:
           f'✅ Renewal confirmed by DOB.'
           f'</p>'
           f'<p style="margin:6px 0 0;font-size:13px;color:#047857;line-height:1.5;">'
-          f'New expiration: <b>{new_exp}</b>. No further action required.'
+          f'New expiration: <b>{_e(new_exp)}</b>. No further action required.'
           f'</p>'
           f'</div>'
         + _common_details_block(ctx)
@@ -447,7 +457,7 @@ def render_project_daily_report(ctx: Dict[str, Any]) -> Tuple[str, str, str]:
     body = (
         _greeting(ctx)
         + f'<p style="margin:0 0 16px;font-size:14px;color:#374151;line-height:1.5;">'
-          f'Daily report for <b>{project}</b> on <b>{date}</b>. {summary}'
+          f'Daily report for <b>{_e(project)}</b> on <b>{_e(date)}</b>. {summary}'
           f'</p>'
         + details
         + f'<p style="margin:0;font-size:13px;color:#6b7280;line-height:1.5;">'
@@ -494,7 +504,6 @@ def render_project_progress_report(ctx: Dict[str, Any]) -> Tuple[str, str, str]:
     -- the same lines the WhatsApp one carries -- and the PDF attached (or,
     when it is too large, the no-login link). Same shape as the daily report
     notification, so it reaches the inbox the same way."""
-    from html import escape
     title = ctx.get("title") or "Progress report"
     lines = [str(x) for x in ctx.get("lines") or [] if str(x).strip()]
     attached = bool(ctx.get("attached"))
@@ -514,7 +523,7 @@ def render_project_progress_report(ctx: Dict[str, Any]) -> Tuple[str, str, str]:
     # the report -- its no-login link, else the job's Reports in the app.
     url = link or ctx.get("action_link") or ""
     html = _card(header_color="#1F3A5F", header_emoji="📊", header_title="Construction Progress Report",
-                 header_subtitle=escape(title), body_html=body,
+                 header_subtitle=title, body_html=body,
                  action_label="Open the report" if url else "", action_url=url)
     text = (f"Hi {ctx.get('recipient_name') or 'there'},\n\n" + "\n".join(lines) + "\n\n"
             + ("The full report is attached as a PDF." if attached else

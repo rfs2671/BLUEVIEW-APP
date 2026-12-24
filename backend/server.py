@@ -7,6 +7,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 import resend
+from html import escape as _html_escape
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import UploadFile, File, Form
 import base64
@@ -11625,6 +11626,7 @@ async def get_logbook_audit(
     """
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
 
     # Date range
     end_d = _logbook.schema.str_to_date(end_date) if end_date else datetime.now(timezone.utc).date()
@@ -11683,6 +11685,7 @@ async def get_logbook_missing(
 ):
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     docs = await db.logbook_entries.find({
         "project_id": project_id,
         "status": _logbook.STATUS_MISSING,
@@ -11697,6 +11700,7 @@ async def get_logbook_deficiencies(
 ):
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     docs = await db.logbook_entries.find({
         "project_id": project_id,
         "category": _logbook.CATEGORY_DEFICIENCY,
@@ -11711,6 +11715,7 @@ async def get_logbook_attestations(
 ):
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     docs = await db.logbook_entries.find({
         "project_id": project_id,
         "category": _logbook.CATEGORY_LL196,
@@ -11766,6 +11771,7 @@ async def export_logbook(
     persistence — exports are point-in-time snapshots."""
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     if format != "pdf":
         raise HTTPException(status_code=422, detail="format must be pdf")
 
@@ -11866,6 +11872,7 @@ async def export_logbook(
 async def get_project_risk_score(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     """Return the latest risk score for a project. 404 if no
     score has been calculated yet — frontend renders the
@@ -11914,6 +11921,7 @@ async def get_project_risk_score_history(
     project_id: str,
     days: int = Query(30, ge=1, le=365),
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     """Return the time series of risk scores for charting. Capped
     at 365 days of history; default 30.
@@ -11961,6 +11969,7 @@ async def calculate_project_risk_score(
 async def get_project_peer_cohort(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if project is None:
@@ -11982,6 +11991,7 @@ async def get_project_peer_cohort(
 async def get_project_defcon_status(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if project is None:
@@ -12003,6 +12013,7 @@ async def get_project_defcon_status(
 async def get_project_recent_complaint_buckets(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if project is None:
@@ -17962,9 +17973,11 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
         # onto theirs (never their rows dropped by this request's old copy).
         await _save_roster(project_id, update_data.pop("trade_assignments"))
 
-    # Normalize email list to lowercase if present
-    if "report_email_list" in update_data and update_data["report_email_list"] is not None:
-        update_data["report_email_list"] = [e.lower() for e in update_data["report_email_list"]]
+    if update_data.get("report_email_list") is not None:
+        _stored = await db.projects.find_one(
+            {"_id": to_query_id(project_id)}, {"report_email_list": 1}) or {}
+        update_data["report_email_list"] = _checked_report_emails(
+            update_data["report_email_list"], _stored.get("report_email_list"))
 
     # Re-classify when classification-relevant fields change
     classification_fields = {"building_stories", "building_height", "footprint_sqft", "has_full_demolition", "demolition_stories", "project_class"}
@@ -25939,6 +25952,34 @@ async def record_signature_event(
 # public ledger write. tests/test_signature_ledger_tenant_scope.py.
 
 
+async def _assert_signature_document_access(
+    document_type: str, document_id: str, current_user: dict,
+) -> None:
+    """Raise unless the caller can reach the project a signed document is on.
+
+    An event row carries no company or project, so its document is asked. The
+    ledger holds two kinds: a logbook, and the gate's pre-shift affirmation,
+    whose id is "<project>:<day>" (preshift_affirmation_document_id). Any
+    other kind has no project to check and is not served.
+
+    The project is read WITHOUT the active-only filter, and the logbook
+    without is_deleted: a signature stays readable by its own company after
+    the job closes."""
+    project_id = ""
+    if document_type == "logbook":
+        logbook = await db.logbooks.find_one(
+            {"_id": to_query_id(document_id)}, {"project_id": 1})
+        project_id = str((logbook or {}).get("project_id") or "")
+    elif document_type == PRESHIFT_AFFIRMATION_DOC_TYPE:
+        project_id = str(document_id or "").partition(":")[0]
+    project = await db.projects.find_one({"_id": to_query_id(project_id)}) \
+        if project_id else None
+    if not project:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not project_access_ok(project, project_id, current_user):
+        raise HTTPException(status_code=403, detail="Not authorized for this project")
+
+
 @api_router.get("/signature-events/document/{document_type}/{document_id}")
 async def get_signature_events_for_document(
     document_type: str,
@@ -25947,7 +25988,8 @@ async def get_signature_events_for_document(
 ):
     """Get all signature events for a specific document (audit trail view).
     Returns events in chronological order with hashes for verification."""
-    
+    await _assert_signature_document_access(document_type, document_id, current_user)
+
     events = await db.signature_events.find({
         "document_type": document_type,
         "document_id": document_id,
@@ -25978,6 +26020,8 @@ async def get_signature_event_detail(event_id: str, current_user=Depends(get_cur
     event = await db.signature_events.find_one({"_id": to_query_id(event_id)})
     if not event:
         raise HTTPException(status_code=404, detail="Signature event not found")
+    await _assert_signature_document_access(
+        event.get("document_type"), event.get("document_id"), current_user)
     
     return serialize_id(event)
  
@@ -25990,7 +26034,8 @@ async def verify_signature_integrity(
 ):
     """Verify that no signature events have been tampered with.
     Re-computes content_hash from stored snapshot and compares."""
-    
+    await _assert_signature_document_access(document_type, document_id, current_user)
+
     events = await db.signature_events.find({
         "document_type": document_type,
         "document_id": document_id,
@@ -26793,6 +26838,11 @@ async def get_single_logbook_pdf(logbook_id: str, token: Optional[str] = None, c
         raise HTTPException(status_code=404, detail="Logbook not found")
     
     project_id = logbook.get("project_id")
+    # The id alone used to be enough to print any company's logbook. A site
+    # device passes for its own project (project_access_ok, branch 1).
+    _owner = await db.projects.find_one({"_id": to_query_id(project_id)}) if project_id else None
+    if not _owner or not project_access_ok(_owner, str(project_id), current_user):
+        raise HTTPException(status_code=403, detail="Not authorized for this logbook")
     date = logbook.get("date")
     log_type = logbook.get("log_type")
     
@@ -42082,6 +42132,40 @@ async def get_logbook_signature_images(
     }
 
 
+#: The most outside addresses one job's daily report may be sent to.
+REPORT_EMAIL_LIST_MAX = 25
+
+
+def _checked_report_emails(submitted, stored) -> List[str]:
+    """The daily report's address list, cleaned, or a 422.
+
+    ONLY WHAT IS NEW IS JUDGED. The app sends the whole list back on every
+    change, so refusing an address that is already saved would stop an admin
+    from removing it. For the same reason a list already over the maximum may
+    shrink; it may not grow."""
+    from email_validator import EmailNotValidError, validate_email
+    if not isinstance(submitted, list):
+        raise HTTPException(status_code=422, detail="report_email_list must be a list.")
+    had = {str(e or "").strip().lower() for e in (stored or [])}
+    out: List[str] = []
+    for raw in submitted:
+        email = str(raw or "").strip().lower()
+        if not email or email in out:
+            continue
+        if email not in had:
+            try:
+                validate_email(email, check_deliverability=False)
+            except EmailNotValidError:
+                raise HTTPException(
+                    status_code=422, detail=f"Not an email address: {email[:80]}")
+        out.append(email)
+    if len(out) > REPORT_EMAIL_LIST_MAX and len(out) >= len(had) and set(out) - had:
+        raise HTTPException(
+            status_code=422,
+            detail=f"A daily report can go to at most {REPORT_EMAIL_LIST_MAX} addresses.")
+    return out
+
+
 @api_router.put("/projects/{project_id}/report-settings", dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def update_report_settings(project_id: str, data: dict, current_user = Depends(get_current_user)):
     """Update report email list + send time with validation."""
@@ -42107,7 +42191,8 @@ async def update_report_settings(project_id: str, data: dict, current_user = Dep
     update = {"updated_at": now}
     
     if "report_email_list" in data and data["report_email_list"] is not None:
-        update["report_email_list"] = [email.lower() for email in data["report_email_list"]]
+        update["report_email_list"] = _checked_report_emails(
+            data["report_email_list"], project.get("report_email_list"))
     
     if "report_send_time" in data and data["report_send_time"] is not None:
         update["report_send_time"] = data["report_send_time"]
@@ -42967,7 +43052,7 @@ async def _send_critical_dob_alert(project: dict, dob_log: dict, *, event: str):
     # HTML — neutral transactional layout. No red banner, no uppercase
     # pill labels, no emoji. Looks like any other account notification.
     link_html = (
-        f'<p style="margin:16px 0 0;"><a href="{dob_link}" '
+        f'<p style="margin:16px 0 0;"><a href="{_html_escape(str(dob_link))}" '
         f'style="color:#1d4ed8;text-decoration:none;">View on NYC DOB</a></p>'
         if dob_link else ""
     )
@@ -42978,16 +43063,16 @@ async def _send_critical_dob_alert(project: dict, dob_log: dict, *, event: str):
     <tr><td style="padding:24px 28px;">
       <p style="margin:0 0 12px;font-size:14px;color:#6b7280;">Levelog</p>
       <h1 style="margin:0 0 18px;font-size:18px;font-weight:600;color:#111827;">
-        {subject}
+        {_html_escape(str(subject))}
       </h1>
       <p style="margin:0 0 14px;font-size:15px;">Hi,</p>
-      <p style="margin:0 0 4px;font-size:15px;">{intro}</p>
-      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{intro_es}</p>
-      <p style="margin:0 0 4px;font-size:15px;"><strong>{line_en}</strong></p>
-      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{line_es}</p>
-      <p style="margin:0 0 14px;font-size:15px;"><strong>Summary:</strong> {summary}</p>
-      <p style="margin:0 0 14px;font-size:15px;"><strong>Recommended next step:</strong> {next_action}</p>
-      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">Detected {detected_str}.</p>
+      <p style="margin:0 0 4px;font-size:15px;">{_html_escape(str(intro))}</p>
+      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{_html_escape(str(intro_es))}</p>
+      <p style="margin:0 0 4px;font-size:15px;"><strong>{_html_escape(str(line_en))}</strong></p>
+      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{_html_escape(str(line_es))}</p>
+      <p style="margin:0 0 14px;font-size:15px;"><strong>Summary:</strong> {_html_escape(str(summary))}</p>
+      <p style="margin:0 0 14px;font-size:15px;"><strong>Recommended next step:</strong> {_html_escape(str(next_action))}</p>
+      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">Detected {_html_escape(str(detected_str))}.</p>
       {link_html}
       <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0;">
       <p style="margin:0;font-size:12px;color:#6b7280;">
@@ -48112,7 +48197,7 @@ async def _send_annotation_emails(annotation: dict, project_name: str, recipient
 
         screenshot_block = ""
         if screenshot_url:
-            screenshot_block = f'<img src="{screenshot_url}" alt="Plan screenshot" style="max-width:400px;border-radius:8px;border:1px solid #e2e8f0;margin:12px 0;" /><br/>'
+            screenshot_block = f'<img src="{_html_escape(str(screenshot_url))}" alt="Plan screenshot" style="max-width:400px;border-radius:8px;border:1px solid #e2e8f0;margin:12px 0;" /><br/>'
 
         html = f"""
         <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#ffffff;">
@@ -48120,11 +48205,11 @@ async def _send_annotation_emails(annotation: dict, project_name: str, recipient
                 <span style="font-size:20px;font-weight:700;color:#1e3a5f;">LEVELOG</span>
             </div>
             <div style="background:#f8fafc;border-radius:12px;padding:20px;border:1px solid #e2e8f0;">
-                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">New Plan Note on <strong>{project_name}</strong></p>
-                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{creator_name}</strong> left a note:</p>
+                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">New Plan Note on <strong>{_html_escape(str(project_name))}</strong></p>
+                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{_html_escape(str(creator_name))}</strong> left a note:</p>
                 {screenshot_block}
                 <div style="background:#ffffff;border-radius:8px;padding:16px;border-left:4px solid #3b82f6;margin:12px 0;">
-                    <p style="margin:0;font-size:14px;color:#334155;">{comment_text}</p>
+                    <p style="margin:0;font-size:14px;color:#334155;">{_html_escape(str(comment_text))}</p>
                 </div>
                 <a href="{short_link}" style="display:inline-block;margin-top:16px;padding:10px 24px;background:#3b82f6;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:600;">View Note</a>
             </div>
@@ -48194,10 +48279,10 @@ async def _send_reply_notification(annotation: dict, thread_entry: dict):
                 <span style="font-size:20px;font-weight:700;color:#1e3a5f;">LEVELOG</span>
             </div>
             <div style="background:#f8fafc;border-radius:12px;padding:20px;border:1px solid #e2e8f0;">
-                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">Reply on <strong>{project_name}</strong></p>
-                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{replier_name}</strong> replied to your note:</p>
+                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">Reply on <strong>{_html_escape(str(project_name))}</strong></p>
+                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{_html_escape(str(replier_name))}</strong> replied to your note:</p>
                 <div style="background:#ffffff;border-radius:8px;padding:16px;border-left:4px solid #10b981;margin:12px 0;">
-                    <p style="margin:0;font-size:14px;color:#334155;">{reply_text}</p>
+                    <p style="margin:0;font-size:14px;color:#334155;">{_html_escape(str(reply_text))}</p>
                 </div>
                 <a href="{short_link}" style="display:inline-block;margin-top:16px;padding:10px 24px;background:#3b82f6;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:600;">View Thread</a>
             </div>
@@ -48362,6 +48447,24 @@ async def _annotation_for_user(annotation_id: str, current_user: dict) -> dict:
     return annotation
 
 
+async def _plan_note_recipients(project: dict, project_id: str, ids: List[str]) -> List[str]:
+    """The submitted user ids that may be sent a note on this project: people
+    in its company, or assigned to it. The ids come from the request, and each
+    one is emailed the note's text, so any other id would let a caller write to
+    another company's people from LeveLog's address. Others are left out
+    without saying which."""
+    company = str(project.get("company_id") or "")
+    keep = []
+    for uid in dict.fromkeys(ids):
+        user = await db.users.find_one(
+            {"_id": to_query_id(uid), "is_deleted": {"$ne": True}},
+            {"company_id": 1, "assigned_projects": 1})
+        if user and ((company and str(user.get("company_id") or "") == company)
+                     or str(project_id) in (user.get("assigned_projects") or [])):
+            keep.append(uid)
+    return keep
+
+
 @api_router.post("/annotations")
 async def create_annotation(data: dict, background_tasks: BackgroundTasks, current_user=Depends(get_current_user)):
     """Create a document annotation (plan note).
@@ -48388,7 +48491,7 @@ async def create_annotation(data: dict, background_tasks: BackgroundTasks, curre
     #
     # _assert_project_access, not require_project_access: the id is in the body,
     # so there is no path parameter for a dependency to resolve. Same rule.
-    await _assert_project_access(project_id, current_user)
+    project = await _assert_project_access(project_id, current_user)
     # Prefer file_id when present — it's stable across renames / R2 keys
     # (direct-upload files have empty dropbox_path).
     if file_id:
@@ -48412,7 +48515,8 @@ async def create_annotation(data: dict, background_tasks: BackgroundTasks, curre
     else:
         recipient_ids = recipients_input if isinstance(recipients_input, list) else [recipients_input]
         # Coerce any IDs to strings
-        recipient_ids = [str(r) for r in recipient_ids if r]
+        recipient_ids = await _plan_note_recipients(
+            project, project_id, [str(r) for r in recipient_ids if r])
 
     now = datetime.now(timezone.utc)
     doc = {
