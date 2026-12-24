@@ -31,7 +31,7 @@ ok(M.pictureButton(false, 2) === 'See it on the drawing' && M.pictureButton(true
 const screen = read('app/projects/[id]/plan-tools.jsx');
 ok(/import DrawingsDisagree from/.test(screen) && /<DrawingsDisagree projectId=\{projectId\} allowed=\{allowed\} again=\{asksAgain\} \/>/.test(screen), 'Takeoff & Model shows the section');
 const api = read('src/utils/api.js');
-ok(/drawing-disagreements`\);/.test(api) && /drawing-disagreements\/\$\{key\}\/\$\{n\}\/crop/.test(api), 'both calls are in the API');
+ok(/drawing-disagreements`\);/.test(api) && /drawing-disagreements\/\$\{encodeURIComponent\(key\)\}\/\$\{n\}\/crop/.test(api), 'both calls are in the API');
 const comp = read('src/components/DrawingsDisagree.jsx');
 ok(/See it on the drawing|pictureButton/.test(comp) && /drawingDisagreementCrop/.test(comp), 'the component fetches the picture of each place');
 ok(!/\b(rows?|stored|glyph|track|basis)\b/i.test(M.sectionIntro({ state: 'found' }) + M.comparedLine(data)), 'no jargon in the section\'s own words');

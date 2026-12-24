@@ -148,6 +148,7 @@ const when = () => 'on Dec 18';
   });
 
   await section('the questions are fetched ahead', async () => {
+    const M0 = loadEsm('src/utils/planQuestions.js');
     const calls = []; let wait;
     const ask = (name) => () => { calls.push(name); return wait[name].p; };
     const planToolsAPI = {
@@ -170,7 +171,7 @@ const when = () => 'on Dec 18';
     ok(calls.join() === 'spot', 'asked for once, however many parts of the screen want it');
     A.boxAhead('u1', 'p1');
     ok(calls.join() === 'spot,deck', 'the box on Takeoff & Model needs the slab questions too');
-    const { all } = A.listsAhead('u1', 'p1');
+    const three = A.listsAhead('u1', 'p1');
     ok(calls.join() === 'spot,deck,walls', 'the three lists are asked for together, before the first has answered');
     A.openAhead('u1', 'p1');
     wait.spot.go(tags);
@@ -178,22 +179,21 @@ const when = () => 'on Dec 18';
     ok(calls.includes('picture g/b') && !!A.pictureAhead('u1', 'p1', 'g/b//'), 'the picture of the first OPEN question is there before the slower lists are');
     ok(!A.pictureAhead('u2', 'p1', 'g/b//') && !A.pictureAhead('u1', 'p2', 'g/b//'), 'for this person and this job only');
     wait.deck.go({ questions: [slab] }); wait.walls.go(null);
-    ok((await all).questions.length === 3, 'then the whole list');
+    ok((await three.deck).questions.length === 1 && await three.walls === null && await three.spot === tags, 'then the whole list');
 
     A = open();
     A.openAhead('u1', 'p1');
     wait.spot.go({ state: 'done', questions: [] }); wait.deck.go({ questions: [slab] }); wait.walls.go(null);
     await tick();
     ok(calls.includes('slab picture d1 note 2 1') && !calls.some((c) => / wall /.test(c)), 'a slab question\'s picture is its own slab note, never the wall drawing');
-    ok(!!A.pictureAhead('u1', 'p1', A.pictureKey(slab)) && !A.pictureAhead('u1', 'p1', A.pictureKey({ ...slab, evidence: 'e2' })), 'and it is not used once the slab notes are other ones');
+    ok(!!A.pictureAhead('u1', 'p1', M0.pictureKey(slab)) && !A.pictureAhead('u1', 'p1', M0.pictureKey({ ...slab, evidence: 'e2' })), 'and it is not used once the slab notes are other ones');
     ok(await A.askPicture('p1', { ...slab, pictures: [] }).then(() => false, () => true), 'no slab note to show: no picture, not another one');
 
-    for (const [say, e, what] of [['the drawings could not be read', refused(503), 'fails'], ['no answer at all', new Error('Network Error'), 'fails'], ['refused for another reason', refused(404), 'opens']]) {
+    for (const [say, e] of [['the drawings could not be read', refused(503)], ['no answer at all', new Error('Network Error')], ['refused for another reason', refused(404)]]) {
       A = open();
-      const lists = A.listsAhead('u1', 'p1').all;
+      const lists = A.listsAhead('u1', 'p1');
       wait.spot.go(tags); wait.walls.go(null); wait.deck.no(e);
-      const got = await lists.then((d) => d.questions.length, () => 'fails');
-      ok(what === 'fails' ? got === 'fails' : got === 2, `the slab list, ${say}: ${what === 'fails' ? 'try again, never a partial list' : 'the others open'}`);
+      ok(await lists.deck.then(() => false, (x) => x === e) && await lists.spot === tags, `the slab list, ${say}: the others open, and the screen hears that one is missing`);
       await tick();
       A.listsAhead('u1', 'p1');
       ok(calls.filter((c) => c === 'deck').length === 2, 'and the next opening asks for it again');
@@ -213,12 +213,12 @@ const when = () => 'on Dec 18';
 
     const scr = code('app/projects/[id]/plan-questions.jsx');
     ok(/listsAhead\(who, projectId\)/.test(scr) && !/await planToolsAPI\.(deck|wall)Questions/.test(scr), 'the questions screen uses them; no list waits for another');
-    ok(!/await planToolsAPI\.(spot|wall|deck)Answer/.test(scr) && (scr.match(/sendAnswer\(\(\) => /g) || []).length >= 4, 'every answer goes through sendAnswer');
-    ok(/if \(onItsWay\.current\) \{/.test(scr) && /answer: before/.test(scr), 'a tap moves on at once; the next one waits until it is saved, so one answer at most can be lost; it comes back if it was not saved');
+    ok(!/await planToolsAPI\.(spot|wall|deck)Answer/.test(scr) && (scr.match(/planToolsAPI\.(spot|wall|deck)Answer\(/g) || []).length === 5 && (scr.match(/sendAnswer\(\(\) => /g) || []).length === 3 && /const deliver = [\s\S]{0,600}?return sendAnswer\(/.test(scr), 'every answer goes through sendAnswer');
+    ok(/if \(onItsWay\.current\) \{[^}]*await onItsWay\.current;\s*if \(passed\(\)\) return;/.test(scr) && /answer: mine\.before/.test(scr), 'a tap moves on at once; the next one waits until it is saved, so one answer at most can be lost; it comes back if it was not saved');
     ok(/Saving your answer\.\.\./.test(scr) && /addEventListener\('beforeunload'/.test(scr), 'an answer still on its way is said, and closing the page then asks first');
-    ok(/if \(!q \|\| saving \|\| checking\) return/.test(scr) && /const unseen = checking \|\|/.test(scr), 'a question from the last visit, or one whose picture is not up, cannot be answered');
-    ok(/DOUBLE_TAP_MS\) return/.test(scr), 'a double tap is one answer');
-    ok(/if \(see !== 'floors'|see !== 'floors' && early/.test(scr) && /setFailSaid/.test(scr), 'the finished floors and the server\'s own reason still open as they did');
+    ok(/if \(!q \|\| saving \|\| checking \|\| !settled\) return/.test(scr) && /const blind = checking \|\|/.test(scr), 'a question from the last visit, or one whose picture is not up, cannot be answered');
+    ok(/settled = useSettled\(view\)/.test(scr) && /< SETTLE_MS/.test(scr), 'a double tap is one answer');
+    ok(/if \(first && see !== 'floors'\)/.test(scr) && /setFailSaid/.test(scr), 'the finished floors and the server\'s own reason still open as they did');
   });
 
   await section('requests that do not need each other do not wait for each other', async () => {

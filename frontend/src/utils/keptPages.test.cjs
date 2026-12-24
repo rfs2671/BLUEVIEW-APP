@@ -150,7 +150,7 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     const onEnd = (s) => { const i = s.indexOf('if (!ends) return;'); return i < 0 ? '' : s.slice(i, s.indexOf('}, [ends', i)); };
     ok(/reloadModel\(.*reloadClash\(.*reloadSummary\(/.test(onEnd(t)) && /setAsksAgain\(/.test(onEnd(t)), 'Takeoff & Model: the results and the questions box');
     ok(/<PlanQuestionsBanner[^>]*again=\{asksAgain\}/.test(t) && /<DrawingsDisagree[^>]*again=\{asksAgain\}/.test(t) && /\[load, again\]/.test(code('src/components/DrawingsDisagree.jsx')), 'and the drawings that disagree');
-    ok(/crops\.current\.clear\(\)/.test(onEnd(q)) && /checking: true/.test(onEnd(q)) && /load\(\)/.test(onEnd(q)), 'the questions: the old one cannot be answered, its pictures go, all is asked for again');
+    ok(/crops\.current\.clear\(\)/.test(onEnd(q)) && /checking: true, came: \{\}/.test(onEnd(q)) && /reads\.shown = reads\.begun \+ 1/.test(onEnd(q)) && /load\(/.test(onEnd(q)), 'the questions: the old one cannot be answered, its pictures go, all is asked for again');
     ok(/!readingRunning\(projectId\)\) spotAhead/.test(t), 'nothing is asked for ahead while the drawings are being read');
   });
 
@@ -445,8 +445,8 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(draw()[0] === false && page === false && told.join() === 'false,true,false', 'and the page ends where the last tap left it');
     ok(/onPress=\{\(\) => \(row\.current \? row\.current\(\) : onPress\(\)\)\}/.test(t) && /useTapFirst\(open\)/.test(t) && /useTapFirst\(value\)/.test(code('src/components/PlanUI.jsx')), 'the cards that open, and the switch between drawings');
     ok(/const toggle = \(name\) => setPicked\(\(p\) =>/.test(t), 'a second tap counts from the first one, not from what is still drawn');
-    ok(/sendAnswer\(\(\) => afterPaint\(\)\.then\(/.test(q), 'the next question is up before the answer is sent, and the answer already counts as on its way');
-    ok(/setIndex\(to\);\s*const picture = pictureHere\(live\.current\.questions\[to\]\);\s*if \(picture\) setImage\(picture\);/.test(q), 'and its picture comes up with it, in one drawing');
+    ok(/sendAnswer\(\(\) => inOrder\(queue, nameOf\(q\), \(\) => afterPaint\(\)\.then\(/.test(q), 'the next question is up before the answer is sent, and the answer already counts as on its way');
+    ok(/setIndex\(to\);\s*const picture = pictureHere\(list\[to\]\);\s*if \(picture\) setImage\(picture\);/.test(q), 'and its picture comes up with it, in one drawing');
     ok(/delayPressIn=\{0\}/.test(q.slice(q.indexOf('function AnswerButton'), q.indexOf('function Notice'))), 'an answer button looks pressed at once');
   });
 
