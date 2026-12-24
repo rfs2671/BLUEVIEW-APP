@@ -2541,6 +2541,7 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
             row = dict({kk: vv for kk, vv in old["raw"].items() if kk not in ("_id", "key")}, unsure=True, unsure_by=str(user_id),
                        unsure_by_name=name or "a team member", unsure_by_role=role_name(role), unsure_at=now, updated_at=now,
                        rev=row["rev"])
+            row["unsure_evidence"] = m["evidence"]["hash"]      # what the floor's sheets said when somebody was not sure
             if not unsure_only:
                 row["rejected_slab_in"] = q.get("rejected_slab_in")
         elif pick is None and r["state"] != "conflict" and (unsure_only or q.get("rejected_slab_in") is None):
@@ -3324,8 +3325,9 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     ev_by = q.get("evidence_by") or ({floor_key(q): q["evidence"]} if q.get("evidence") else {})
     entries = [floor_entry(k, answers) for k in keys]
     if cur is None and all(e and (e.get("answer") == NOT_SURE or e.get("unsure"))
-                           and (e.get("sent_evidence") and (e.get("unsure") or ((e.get("evidence") or {}).get(e["key"]) or {}).get("hash")
-                                                            == (ev_by.get(e["key"]) or {}).get("hash"))) for e in entries):
+                           and (e.get("sent_evidence") and (e.get("unsure_evidence") if e.get("unsure") else
+                                                            ((e.get("evidence") or {}).get(e["key"]) or {}).get("hash"))
+                                == (ev_by.get(e["key"]) or {}).get("hash", "")) for e in entries):
         cur = dict(max(entries, key=lambda e: str(e.get("updated_at") or "")), answer=NOT_SURE)
     if cur is None:
         # a saved "Not sure" for this very question (a floor, a group, or a conflict: the same id comes back on a reload)

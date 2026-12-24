@@ -380,7 +380,8 @@ class TheScope(unittest.TestCase):
         self.assertEqual(len(got), len(set(got)), "one selector per collection")
         self.assertEqual(set(got), {
             "whatsapp_messages", "whatsapp_groups", "whatsapp_pending_groups",
-            "whatsapp_link_codes", "whatsapp_conversation_state", "whatsapp_dm_answers",
+            "whatsapp_link_codes", "whatsapp_link_attempts",
+            "whatsapp_conversation_state", "whatsapp_dm_answers",
             "whatsapp_voice_events", "whatsapp_optins", "whatsapp_dm_reply_windows",
             "whatsapp_notification_ledger", "whatsapp_connect_codes", "whatsapp_dm_welcomes",
             "whatsapp_send_log",
