@@ -537,12 +537,13 @@ def _trouble(sleeves: List[dict], members: List[dict], ppi: float) -> List[dict]
                 nos = [h[0] for h in hs]
                 who = _nos(nos)
                 one = len(nos) == 1
+                a_name = name if m.get("tag") and name.endswith(str(m["tag"])) else f"a {name}"
                 if kind == "near_column":
                     text = f"{who} {'is' if one else 'are'} within {NEAR_COLUMN_IN / 12:.0f} ft of a concrete {name} (nearest {feet(g)}): a hole there weakens the slab at the column"
                 elif sure:
-                    text = f"{who} {'is' if one else 'are'} in a {name}"
+                    text = f"{who} {'is' if one else 'are'} in {a_name}"
                 else:
-                    text = f"{who} {'is' if one else 'are'} at the edge of a {name}, nearer than the drawings can be read ({feet(max(0.0, g))} clear, read to within {feet(max(h[2] for h in hs))})"
+                    text = f"{who} {'is' if one else 'are'} at the edge of {a_name}, nearer than the drawings can be read ({feet(max(0.0, g))} clear, read to within {feet(max(h[2] for h in hs))})"
                 found.append({"sleeve_nos": nos, "kind": kind, "member": m.get("id"), "overlap_in": round(-g, 2) if g < 0 else None, "gap_in": round(g, 2) if g >= 0 else None,
                               "tolerance_in": round(max(h[2] for h in hs), 2), "certain": sure, "text": text + "."})
     # sleeves in one another: a chain of them is one line
@@ -588,7 +589,7 @@ def _nos(nos: Sequence[int]) -> str:
     runs, a = [], nos[0]
     for x, y in zip(nos, nos[1:] + [None]):
         if y != x + 1:
-            runs.append(f"{a}" if a == x else f"{a} to {x}" if x - a > 1 else f"{a}, {x}")
+            runs += [f"{a}"] if a == x else [f"{a} to {x}"] if x - a > 1 else [f"{a}", f"{x}"]
             a = y
     return "Sleeves " + (", ".join(runs[:-1]) + " and " + runs[-1] if len(runs) > 1 else runs[0])
 

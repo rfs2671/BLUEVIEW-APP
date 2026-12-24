@@ -1,0 +1,107 @@
+"""THE SLEEVE SCHEDULE AS A WORKBOOK: every sleeve in one row, with the same words as on the sheet and the figures beside them in inches; what the engineer must decide, what is not placed and why, and the notes.
+
+Pure: floor documents in, a workbook out."""
+from __future__ import annotations
+
+from typing import Any, List, Optional, Sequence, Tuple
+
+from lib import plan_sleeve_sheet as H
+
+DRAFT = H.DRAFT
+
+
+def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    meta = meta or {}
+    wb = Workbook()
+    wb.remove(wb.active)
+    red, head, thin = PatternFill("solid", fgColor="CC0D14"), PatternFill("solid", fgColor="E4E8EC"), Side(style="thin", color="D0D4D8")
+    wb.properties.title, wb.properties.subject, wb.properties.creator = "Sleeve schedule", DRAFT, "LeveLog"
+
+    def sheet(name: str, columns: List[Tuple[str, int]], rows: List[Sequence[Any]], why_red=lambda row: ()):
+        ws = wb.create_sheet(name)
+        n = len(columns)
+        for r, (t, font) in enumerate(((f"{DRAFT}. Do not build from this list.", Font(bold=True, color="FFFFFF", size=14)),
+                                       (f"{meta.get('project') or 'Project'}    {name}    {meta.get('date') or ''}", Font(bold=True, size=12))), 1):
+            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=n)
+            c = ws.cell(r, 1, _safe(t))
+            c.font, c.alignment = font, Alignment(vertical="center")
+            ws.row_dimensions[r].height = 24
+            if r == 1:
+                c.fill = red
+        for k, (t, w) in enumerate(columns, 1):
+            c = ws.cell(3, k, t)
+            c.font, c.fill, c.alignment = Font(bold=True), head, Alignment(wrap_text=True, vertical="center")
+            ws.column_dimensions[get_column_letter(k)].width = w
+        ws.row_dimensions[3].height = 32
+        for r, row in enumerate(rows, 4):
+            hot = set(why_red(row))
+            for k, v in enumerate(row, 1):
+                c = ws.cell(r, k, _safe(v))
+                c.border, c.alignment = Border(bottom=thin), Alignment(wrap_text=True, vertical="top")
+                if k in hot:
+                    c.font = Font(color="CC0D14", bold=True)
+        ws.freeze_panes = "A4"
+        if rows:
+            ws.auto_filter.ref = f"A3:{get_column_letter(n)}{3 + len(rows)}"
+        ws.page_setup.orientation, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 1, 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.print_title_rows = "1:3"
+        ws.oddFooter.center.text = DRAFT
+        return ws
+
+    rows = []
+    for d in docs:
+        datum = d["grids"].get("datum")
+        for s in d["sleeves"]:
+            dims = s.get("dims") or {}
+            x, y = dims.get("x"), dims.get("y")
+            rows.append([d["floor"]["label"], s["no"], H.service_word(s["service"]), s.get("tag") or "", H.pipe_words(s), H.hole_words(s),
+                         H.dim_words(x, s["tolerance_in"], datum) or "no dimension", H.dim_words(y, s["tolerance_in"], datum) or "no dimension",
+                         s["pipe_size"].get("inches"), s["hole"].get("d_in"), _in(x, s), _in(y, s), round(s["tolerance_in"], 2), H.KNOWN.get(s["passes"]["basis"], s["passes"]["basis"]),
+                         ", ".join(map(str, s["trouble"]))])
+    sheet("Sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Left and right, to the centre", 26), ("Up and down, to the centre", 26),
+                      ("Pipe, inches", 10), ("Hole, inches", 10), ("Left and right, inches", 13), ("Up and down, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16)],
+          rows, lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[14]), (15, r[14])) if v])
+    sheet("Engineer must decide", [("Floor", 14), ("Line", 7), ("Sleeves", 26), ("What stands in the way", 90)],
+          [[d["floor"]["label"], t["no"], ", ".join(map(str, t["sleeve_nos"])), t["text"]] for d in docs for t in d["trouble"]], lambda r: (2,))
+    sheet("Not placed", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why it has no sleeve here", 90)],
+          [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d)])
+    if any(d.get("comparison") for d in docs):
+        out = []
+        for d in docs:
+            c = d.get("comparison")
+            if not c:
+                continue
+            by = {s["no"]: s for s in d["sleeves"]}
+            lab = d["floor"]["label"]
+            out += [[lab, n, H.service_word(by[n]["service"]), "same place", "", ""] for n in c["same"]]
+            out += [[lab, m["no"], H.service_word(by[m["no"]]["service"]), "moved", H.feet(m["by_in"]), m.get("text") or ""] for m in c["moved"]]
+            out += [[lab, n, H.service_word(by[n]["service"]), "not on the job's sheet", "", ""] for n in c["extra"]]
+            out += [[lab, "", H.service_word(m.get("service") or "hole"), "only on the job's sheet", "", m.get("size_text") or ""] for m in c["missing"]]
+        sheet("Beside the job's sheet", [("Floor", 14), ("No.", 7), ("Service", 20), ("Result", 26), ("How far", 12), ("More", 60)], out)
+    notes = []
+    for d in docs:
+        notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
+        notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"
+                   + (f": {s['lineup']['why_not']}" if s["lineup"].get("why_not") else "")] for s in d["sheets_used"]]
+        notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]]
+    sheet("Notes", [("Floor", 14), ("What", 26), ("Text", 110)], notes)
+    return wb
+
+
+def _in(d: Optional[dict], s: dict) -> Optional[float]:
+    if not d:
+        return None
+    step = H.step_of(s["tolerance_in"])
+    return round(round(d["distance_in"] / step) * step, 2)
+
+
+def _safe(v: Any) -> Any:
+    """Words from a drawing are words, never a formula."""
+    return "'" + v if isinstance(v, str) and v[:1] in "=+@" else v
+
+
+__all__ = ["workbook"]
