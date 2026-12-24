@@ -4,6 +4,7 @@ Every plan is drawn by the test (inches) and its truth is known."""
 import os
 import sys
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -175,3 +176,48 @@ def test_pipes_in_a_marked_wall_are_named_when_no_structural_plan_lies_under_the
     else:
         assert not got
         assert any(l["state"] == "compared" and "2 pipes on P-1 stand in a wall or a shaft" in l["text"] and "was not checked" in l["text"] for l in lines if l["kind"] == R.KIND_PIPES)
+
+
+@pytest.mark.parametrize("leaf", [28.0, 36.0, 42.0])
+@pytest.mark.parametrize("near", [0.0, 1.5, 3.0])
+@pytest.mark.parametrize("turn", [0.0, 37.0])
+def test_small_circles_about_a_leaf_away_are_no_door_and_a_swing_is(leaf, near, turn):
+    import math
+    ppi = 1.125
+    at = lambda r, deg: (500 + r * math.cos(math.radians(deg + turn)), 500 + r * math.sin(math.radians(deg + turn)))
+    line = [*at(0, 0), *at(leaf * ppi, 0)]
+    rings = []
+    for k, deg in enumerate(range(3, 80, 7)):                     # taps and pipes, their edges about a leaf's length from the line's end
+        cx, cy = at((leaf + (near if k % 2 else -near)) * ppi + 2.2 * (1 if k % 3 else -1), deg)
+        rings += [[cx + 2.2 * math.cos(j * math.pi / 8), cy + 2.2 * math.sin(j * math.pi / 8), cx + 2.2 * math.cos((j + 1) * math.pi / 8), cy + 2.2 * math.sin((j + 1) * math.pi / 8)] for j in range(16)]
+    S = np.array([line])
+    assert R.door_swings(S, np.array([line] + rings), 500, 500, ppi) == []
+    for long_ in (0.0, 1.5):                                       # the swing may be drawn a little past its leaf, dashed or whole
+        for dash in (1.0, 0.55):
+            arc = [[*at((leaf + long_) * ppi, d), *at((leaf + long_) * ppi, d + 6 * dash)] for d in range(0, 84, 6)]
+            assert len(R.door_swings(S, np.array([line] + arc + rings[:32]), 500, 500, ppi)) == 1
+
+
+@pytest.mark.parametrize("turn", [0.0, 55.0, 160.0])
+@pytest.mark.parametrize("swing", [27, 34, 44])
+def test_a_leader_and_an_arrow_are_no_short_swing_and_dashes_are(turn, swing):
+    import math
+    R_ = 48.0
+    at = lambda r, deg: (500 + r * math.cos(math.radians(deg + turn)), 500 + r * math.sin(math.radians(deg + turn)))
+    leaf = [*at(0, 0), *at(R_, 0)]
+    stray = [[*at(48, 0), *at(48.4, 7)], [*at(48.8, 10), *at(49.1, 18)], [*at(47.9, 18), *at(48.8, swing + 4)]]
+    assert R.door_swings(np.array([leaf]), np.array([leaf] + stray), 500, 500, 1.5) == []
+    dashes = [[*at(48, d), *at(48, d + 1.6)] for d in np.arange(0.5, swing + 1, 2.6)]
+    assert len(R.door_swings(np.array([leaf]), np.array([leaf] + dashes), 500, 500, 1.5)) == 1
+
+
+def test_one_column_in_a_corridor_and_in_the_door_of_it_is_one_place(monkeypatch):
+    """The two measures of one column on one floor are one line that says both."""
+    p = plan()
+    real = R.in_door
+    corridor, _ = width(p, [column(p, 200, 0, 224, 24)], [CORR(p)])
+    assert len(corridor) == 1 and "corridor" in corridor[0]["title"]
+    monkeypatch.setattr(R, "in_door", lambda doors, poly, ppi: real(R.door_swings(np.array(p.segs) if hasattr(p, "segs") else R.segments(p.drawings), R.segments(p.drawings), 118 * ppi, 0, ppi), poly, ppi)
+                        or {"door": {"hinge": (0, 0), "shut": (36, 0), "leaf_in": 36.0}, "drawn_in": 36.0, "left_in": 29.0, "takes_in": 7.0, "past_both": False, "from": (0, 0), "to": (29, 0), "mid": (18, 0)})
+    both, _ = width(p, [column(p, 200, 0, 224, 24)], [CORR(p)])
+    assert len(both) == 1 and any(d["label"] == "Also at this place" and "door opening" in d["value"] for d in both[0]["detail"])

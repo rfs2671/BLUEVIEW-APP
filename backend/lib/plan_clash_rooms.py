@@ -1089,6 +1089,38 @@ def stands_alone(S: np.ndarray, x: float, y: float, ppi: float) -> bool:
 # doors and bathtubs, from the same lines
 # ══════════════════════════════════════════════════════════════════════════
 
+#: a door drawn open by less than this has a swing that a few stray lines can look like
+SHORT_SWING_DEG = 45.0
+
+
+def _goes_on_elsewhere(bits: np.ndarray, k: np.ndarray, R: float) -> np.ndarray:
+    """Which of the pieces `k` of a possible swing belong to something else: a joined run of them that covers under 12 degrees and goes on, at both
+    its ends, into pieces that are not of the swing. That is the edge of a small circle or a letter; a dash ends in nothing, a swing at its jamb."""
+    P = bits[k].reshape(-1, 2, 2)
+    n = len(k)
+    home = list(range(n))
+
+    def top(a):
+        while home[a] != a:
+            a = home[a]
+        return a
+    meets = lambda p, Q: np.hypot(Q[:, :, 0] - p[0], Q[:, :, 1] - p[1]).min(1) <= 0.2
+    for a in range(n):
+        for e in (0, 1):
+            for b in np.nonzero(meets(P[a, e], P))[0]:
+                home[top(int(b))] = top(a)
+    rest = np.delete(bits, k, axis=0).reshape(-1, 2, 2)
+    span = np.hypot(*(rest[:, 1] - rest[:, 0]).T) if len(rest) else np.zeros(0)                    # the pieces of one small circle are of a size
+    ends: Dict[int, int] = defaultdict(int)
+    long_: Dict[int, float] = defaultdict(float)
+    for a in range(n):
+        g = top(a)
+        long_[g] += math.dist(P[a, 0], P[a, 1])
+        size = math.dist(P[a, 0], P[a, 1])
+        ends[g] += sum(bool(len(rest)) and bool((meets(P[a, e], rest) & (span >= 0.5 * size) & (span <= 2.0 * size)).any()) for e in (0, 1))
+    return np.array([ends[top(a)] >= 2 and math.degrees(long_[top(a)] / R) < 12.0 for a in range(n)], dtype=bool)
+
+
 def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: float) -> List[Dict[str, Any]]:
     """The doors drawn within reach of the point: a swing (pieces of one circle, a door leaf in radius, over 25 to 110 degrees) with the
     leaf standing at one end of it. {"hinge", "leaf_in", "open", "shut" (the leaf's free end, open and shut), "opening": rectangle ends}.
@@ -1118,7 +1150,17 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
             t0 = math.degrees(math.atan2(ty - hy, tx - hx))
             rel = (th[on] - t0 + 180.0) % 360.0 - 180.0
             for sg in (1.0, -1.0):
-                a = np.sort(rel[(rel * sg) > -4.0] * sg)
+                side = (rel * sg > -4.0) & (rel * sg <= 112.0)
+                if side.sum() < 3:
+                    continue
+                # a swing is one circle: its pieces share a radius to a pen's width, whatever the leaf's own length. The tops of small circles
+                # (pipes, taps) that happen to stand about a leaf away do not
+                rr, tol = r[on], max(0.6, 0.6 * ppi)
+                bins = np.floor(rel * sg / 4.0)
+                turns = {round(float(q), 1): len(set(bins[side & (np.abs(rr - q) <= tol)].tolist())) for q in rr[side]}
+                mid_r = max(turns, key=lambda q: (turns[q], -abs(q - R)))              # the radius that most of the turn is drawn at: a jamb's lines stand at one angle
+                one = side & (np.abs(rr - mid_r) <= tol + 0.05)
+                a = np.sort(rel[one] * sg)
                 a = a[a <= 112.0]
                 if len(a) < 3 or a[0] > 14.0:
                     continue
@@ -1128,11 +1170,24 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
                     if v - stop > 14.0:
                         break
                     stop = v
-                part = (rel * sg >= -4.0) & (rel * sg <= stop + 0.1)
+                part = one & (rel * sg <= stop + 0.1)
                 drawn = float(np.degrees(blen[on][part].sum() / R))
                 if stop < 25.0 or drawn < 0.35 * stop:
                     continue
                 if stop > 100.0:                                   # runs on past a door's quarter turn: a turning circle
+                    continue
+                k = np.nonzero(on)[0][part]
+                if stop < SHORT_SWING_DEG:                         # a straight line that is a good part of so short a swing is a leader, not a bend
+                    bend = 4.0 * np.degrees(blen[k] / R) <= stop
+                    bent = 0.0
+                    for v in np.sort((rel * sg)[part][bend]):
+                        if v - bent > 14.0:
+                            break
+                        bent = max(bent, float(v))
+                    if bent < 25.0:
+                        continue
+                own = ~_goes_on_elsewhere(bits, k, R)
+                if float(np.degrees(blen[k][own].sum() / R)) < 0.35 * stop:
                     continue
                 s = math.radians(t0 + sg * (stop + 2.0))
                 shut = (hx + R * math.cos(s), hy + R * math.sin(s))
@@ -2462,13 +2517,22 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         sure = proven and all(q["takes_in"] > q["err"] for q in g)
         items.append(width_item(f, f["sheet"]["page"], track, [q["floor"] for q in g], M.FLAG if sure else M.SITE, f["err"], proven))
     slight = 0
+    widths = list(zip(items, [{id(r) for q in g for r in [q["row"], *(m["row"] for m in q["mates"])]} for g in groups]))
     for g in _doors_over_floors(in_doors, beside, track):
         proven = all(M.lined_up(ctx, track, q["floor"]) for q in g)
         worst = max(q["err"] for q in g)
         if all(q["takes_in"] <= min(q["err"], DOOR_STOP_IN) for q in g):
             slight += len(g)                                       # less than a door's own frame, and less than the sheets can be off
             continue
-        items.append(door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] for q in g) else M.SITE, worst, proven))
+        it = door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] for q in g) else M.SITE, worst, proven)
+        near = next((w for w, rows in widths if {id(r) for q in g for r in q["rows"]} <= rows and set(it["floors"]) <= set(w["floors"])), None)
+        if near is None:
+            items.append(it)
+            continue
+        # one column in a passage and in the door of it is one place: the passage's line says the door too
+        near["detail"].append({"label": "Also at this place", "value": f"{it['title']}. {it['story'][0]}"})
+        near["note"] = f"{near.get('note') or ''} Also at this place: {it['title']}. {it['story'][0]}".strip()
+        near["status"] = M.FLAG if M.FLAG in (near["status"], it["status"]) else near["status"]
     if nameless:
         n = len(nameless)
         tags = ", ".join(dict.fromkeys(str(m["tag"]) for _fl, m, _s in nameless if m.get("tag")))
