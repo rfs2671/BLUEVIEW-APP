@@ -196,8 +196,8 @@ const asks = M.bannerFor(nothing, { questions: [{ kind: 'deck_height', answer: n
 ok(asks && asks.words === '1 quick question about wall heights' && asks.primary, 'open wall-height questions have a way in');
 // "See why" opens the floor list itself, whatever else is open; a refused save there never leaves "All done" over a question
 ok(way.see === 'floors' && !asks.see, 'See why asks for the floor list');
-ok(/see=\$\{box\.see\}/.test(read('src/components/PlanQuestionsBanner.jsx')) && /see !== 'floors'/.test(noSlabScreen) && /\{pending \?/.test(noSlabScreen), 'the screen opens it');
-ok(/const pending = open >= 0;/.test(noSlabScreen) && !/floorsFirst/.test(noSlabScreen), 'never "All done" over an open question, however the screen got there');
+ok(/see=\$\{box\.see\}/.test(read('src/components/PlanQuestionsBanner.jsx')) && /see !== 'floors'/.test(noSlabScreen) && /<NoSlabFloors /.test(noSlabScreen), 'the screen opens it');
+ok(/const pending = open >= 0;/.test(noSlabScreen) && /else if \(pending\) \{\s*cards\.push/.test(noSlabScreen) && /if \(!cards\.length && !waiting\) \{[^}]*doneWords\(data\)/.test(noSlabScreen) && !/floorsFirst/.test(noSlabScreen), 'never "All done" over an open question, however the screen got there');
 ok(/setFinished\(false\);\s*startedFor\.current = '';\s*setLoadState\('failed'\)/.test(noSlabScreen), 'a list that was not read leaves nothing finished');
 ok(/const d = await load\(\);\s*if \(!d\) return;/.test(noSlabScreen), 'finished only after the list was read again');
 ok(/setFailSaid/.test(noSlabScreen), 'the reason the server gave is shown');
@@ -235,6 +235,34 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   ok(/title="Try again" onPress=\{onRetry\}/.test(zoomSrc) && /onError=\{onBroken\}/.test(zoomSrc), 'it offers Try again, and a picture that cannot be drawn is one that did not load');
   ok([0, 404, 500].every((c) => M.notTakenBrief(c ? { response: { status: c } } : {}).includes(`"${M.SKIP}"`)) && !M.notTakenBrief({ response: { status: 409 } }), 'the short words have the way on too, and never replace a reason');
   ok(M.NO_PICTURE_HELP.includes('"Try again"') && M.NO_PICTURE_HELP.includes(`"${M.SKIP}"`), 'Help without a picture says what to press');
+  // a change that did not arrive: the question still holds the earlier answer
+  const w = (id, answer) => ({ kind: 'wall_confirm', group_id: 'walls', spot_id: id, geometry_hash: 'h', answer });
+  const sent = (q, o) => new Map([[M.pictureKey(q), o]]);
+  ok(M.changesNotSaved([w('a', 'yes')], sent(w('a'), { choice: 'no' })).length === 1, 'Yes is stored, No was sent: the change is missing');
+  ok(!M.changesNotSaved([w('a', 'no')], sent(w('a'), { choice: 'no' })).length && !M.changesNotSaved([w('a', null)], sent(w('a'), { choice: 'no' })).length
+    && !M.changesNotSaved([w('a', 'yes')], new Map()).length, 'a stored one is not missing, and a question with no answer is simply open');
+  const d = (o) => ({ kind: 'deck_height', group_id: 'deck', spot_id: 'd', answer: 'yes', picked_option: 'o1', floor_revs: { f: 1 }, ...o });
+  const gave = (choice, more) => sent(d(), { choice, revs: { f: 1 }, ...more });
+  ok(M.changesNotSaved([d()], gave('slab:9')).length === 1 && M.changesNotSaved([d()], gave('o2')).length === 1 && !M.changesNotSaved([d()], gave('o1')).length, 'a thickness too, typed or picked');
+  ok(!M.changesNotSaved([d({ picked_option: null, floor_revs: { f: 2 } })], gave('slab:9')).length && M.changesNotSaved([d({ floor_revs: { f: 2 } })], gave('slab:9', { refused: true })).length === 1,
+    'a typed one is told by the revision of the floors, unless it was refused: then the new revision is somebody else\'s');
+  ok(M.changeWords(1).title === 'Your change to 1 question was not saved.' && M.changeWords(2).title === 'Your changes to 2 questions were not saved.' && /may not be saved/.test(M.changeWords(1, true).title), 'and it is said');
+  // three lists: one that does not come never hides the others
+  const sp = { state: 'ready', questions: [{ kind: 'spot', group_id: 'g', spot_id: 's' }], summary: {} }, dk = { questions: [d()], no_slab: [] }, wl = { questions: [w('a')] };
+  const kinds = (x) => x.questions.map((q) => q.kind).join();
+  const full = M.mergeLists(null, { spot: sp, deck: dk, walls: wl });
+  ok(kinds(full) === 'spot,deck_height,wall_confirm' && !full.lost && !full.unchecked, 'all three came');
+  ok(['spot', 'deck', 'walls'].every((n) => { const x = M.mergeLists(null, { spot: sp, deck: dk, walls: wl, [n]: null }); return x.lost && x.questions.length === 2 && x.state === 'ready'; }), 'one did not come at opening: the other two are asked, and it is said');
+  ok(['spot', 'deck', 'walls'].every((n) => { const x = M.mergeLists(full, { spot: sp, deck: dk, walls: wl, [n]: null }); return !x.lost && x.unchecked && kinds(x) === kinds(full); }), 'one did not come later: its questions stay, and the end does not say All done');
+  const prep = M.mergeLists(null, { spot: { state: 'preparing', questions: [], progress: { pages_total: 5 } }, deck: dk, walls: wl });
+  const still = M.mergeLists(prep, { spot: null, deck: dk, walls: wl });
+  ok(still.state === 'preparing' && still.progress.pages_total === 5, 'a wait goes on through one lost reading');
+  const r = (status, data = {}) => ({ response: { status, data } });
+  ok(M.openFailWords([r(503, { detail: 'Too large.' }), {}, {}]) === 'Too large.' && /internet/.test(M.openFailWords([{}, r(500)])) && /internet/.test(M.openFailWords([r(0)]) + M.prepareFailWords(r(0))) && !/internet/.test(M.openFailWords([r(500)]) + M.openFailWords([r(429)])), 'why no list opened: the server\'s reason, and the internet only when there was no reply');
+  ok(!/answer/.test(M.prepareFailWords({}) + M.prepareFailWords(r(500))), 'getting the questions ready is no answer');
+  ok(/question before this one/.test(M.goneWords(r(409))) && /question before this one: X/.test(M.goneWords(r(409, { code: 'refresh', detail: 'X' }))), 'a question that left the list is not taken for the one on the screen');
+  ok(!/other answers/.test(M.goneDone(1, false).body) && /other answers are saved/.test(M.goneDone(1, true).body) && !/All done/.test(M.goneDone(1, true).title), 'the end does not call that done');
+  ok(/tap "Skip"/i.test(M.placesFailWords(r(500))) && !/Try again/.test(M.placesFailWords(r(409))) && /may not be/.test(M.placesFailWords({})), 'the places after a No');
   const code = screen.replace(/\/\/.*$/gm, '');
   const skipFn = /const skip = useCallback\(([\s\S]*?)\n  \}, \[/.exec(code)[1];
   ok(!/planToolsAPI|await|load\(|if \(saving/.test(skipFn), 'Skip this one sends nothing and waits for nothing');

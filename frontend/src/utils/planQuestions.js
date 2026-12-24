@@ -84,15 +84,53 @@ export const NO_SLAB_TITLE = 'Wall square feet can\'t be worked out for these fl
 /** Every question has been given some answer (yes, no or not sure). */
 export const allAnswered = (questions) => (Array.isArray(questions) ? questions : []).every((q) => !!q.answer);
 
-/** The end screen when a part of the questions did not come (no reply, or the server failed): never "All done" or "Nothing
- * to ask" over questions nobody saw. */
-export const SOME_DID_NOT_OPEN = {
-  title: 'Some questions did not open.',
-  body: 'The app could not get all of them. Your saved answers are safe. Try again in a moment.',
-};
+const partOf = (q) => (isWallQuestion(q) ? 'walls' : isDeckQuestion(q) ? 'deck' : 'spot');
+export const isWaiting = (state) => state === 'needs_prepare' || state === 'preparing';
 
-/** The list did not open right after an answer was taken. */
-export const LAST_SAVED = 'Your last answer is saved.';
+/** One list from the three the server keeps. `got`: { spot, deck, walls }, null for one that did not come, whatever the reason. One
+ * that failed never hides the others: what came of it before is kept (`unchecked`), and one that never came is said (`lost`).
+ * `was`: the list on the screen, or null. */
+export function mergeLists(was, got) {
+  const old = (name) => ((was && was.questions) || []).filter((q) => partOf(q) === name);
+  let lost = false, unchecked = false;
+  const w = was || {};
+  const came = { ...w.came };
+  const part = (name, kept) => {
+    if (got[name]) { came[name] = true; return got[name]; }
+    if (came[name]) unchecked = true; else lost = true;
+    return came[name] ? kept : null;
+  };
+  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress }) || { state: 'none', questions: [], summary: {} };
+  const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
+  const walls = part('walls', { questions: old('walls') });
+  return { ...mergeWalls(mergeDeck(spot, deck), walls), spot_state: spot.state, came, lost, unchecked };
+}
+
+/** Whether the server said something about question `q` in what it sent (see mergeLists). */
+export const wasRead = (q, got) => !!got[partOf(q)];
+
+/** The end screen when a part of the questions did not come: never "All done" or "Nothing to ask" over questions nobody saw.
+ * `lost`: there is a part the person never saw; else the app could not look if there is more. `why`: the server's own reason. */
+export const notAllWords = (lost, why) => ({
+  title: lost ? 'Some questions did not open.' : 'The app could not look for more questions.',
+  body: `${why || 'Try again in a moment.'} Your saved answers are safe.`,
+});
+
+/** While the list is read again after the last answer: a No can bring a new question, and tags come about ten at a time. */
+export const LOOKING = { title: 'Looking for more questions', body: 'This can take a moment. You can leave this page.' };
+
+/** Open questions, on a screen that is not a question. */
+export const openWords = (n) => (n === 1 ? '1 question is open.' : `${n} questions are open.`);
+
+/** Why no list opened at all. `errors`: one for each list. */
+export function openFailWords(errors) {
+  const all = (errors || []).map((e) => (e && e.response) || null);
+  const said = all.find((r) => r && r.status === 503 && r.data && typeof r.data.detail === 'string');
+  if (said) return said.data.detail;
+  if (all.some((r) => !r || !r.status)) return 'Check the internet, then try again.';
+  if (all.some((r) => r.status === 429)) return 'The app asked too often. Wait a minute, then try again.';
+  return 'The app could not get them. Try again in a moment.';
+}
 
 /** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
  * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
@@ -241,6 +279,36 @@ export function failWords(error) {
   return 'The answer was not saved. Check the internet and tap the button again.';
 }
 
+/** "Get the questions ready" did not start: nobody gave an answer there, so nothing is said about one. */
+export const prepareFailWords = (error) => (error && error.response && error.response.status
+  ? 'The app could not start. Tap the button again in a moment.'
+  : 'The app could not start. Check the internet and tap the button again.');
+
+/** An answer was refused and then no list came: said over whatever opens next. */
+export const LAST_NOT_SAVED = 'Your last answer was not saved. The drawings may have changed.';
+
+/** An answer to a question that has left the list, said over the NEXT question: it must not read as if it were about that one. */
+export function goneWords(error) {
+  const data = (error && error.response && error.response.data) || {};
+  const own = (data.code === 'answered_by_other' || data.code === 'refresh') && typeof data.detail === 'string';
+  return own ? `About the question before this one: ${data.detail}`
+    : 'The question before this one is no longer open, so your answer to it was not saved. The drawings may have changed.';
+}
+
+/** The end screen when `n` answers were refused because their questions had left the list. */
+export const goneDone = (n, others) => ({
+  title: 'No more questions.',
+  body: `${n === 1 ? '1 question is' : `${n} questions are`} no longer open, so your answer${n === 1 ? ' to it was' : 's to them were'} not saved. `
+    + `The drawings may have changed.${others ? ' Your other answers are saved with your name and the date.' : ''}`,
+});
+
+/** The places tapped after a No did not arrive. Said beside their own buttons, while that question is still on the screen. */
+export function placesFailWords(error) {
+  const status = error && error.response && error.response.status;
+  if (status === 409) return 'The drawings changed, so the places were not saved. Your No is saved. Tap "Skip" to go on.';
+  return `The places ${status ? 'were not' : 'may not be'} saved. Your No is saved. Try again, or tap "Skip".`;
+}
+
 // ── "Tap where a wall is missing": the optional follow-up after a No on a wall question ──────────────────────────────────
 // A tap is stored as a fraction (0 to 1) of the picture's width and height, from its top left. It counts nothing: it tells
 // us where the tracing fails (backend lib/plan_wall_confirm.make_answer, `missing_taps`).
@@ -344,8 +412,34 @@ export function skippedWords(n, maybe = 0) {
   };
 }
 
-/** The line after "Skip this one". */
-export const skippedLine = (maybe) => (maybe ? 'Skipped. Your answer may be saved.' : 'Skipped. It stays open.');
+/** The line after "Skip this one". `kept`: it had an answer, and the change to it was refused. */
+export const skippedLine = (maybe, kept) => (maybe ? 'Skipped. Your answer may be saved.'
+  : kept ? 'Skipped. Your change is not saved.' : 'Skipped. It stays open.');
+
+/** Does the list hold the answer that was sent? `sent`: { choice, revs, refused }. A slab answer is told by the floors' revision
+ * numbers, which every save raises: a typed thickness is no option of the list. */
+export function holdsAnswer(q, sent) {
+  if (!isDeckQuestion(q)) return q.answer === sent.choice;
+  if (q.answer === 'yes' && !!q.picked_option && q.picked_option === sent.choice) return true;
+  const revs = (r) => JSON.stringify(Object.entries(r || {}).sort());
+  return !sent.refused && revs(q.floor_revs) !== revs(sent.revs);
+}
+
+/** The questions that still hold an EARLIER answer than the last one the person gave: a change that did not arrive. `sent`: a Map of
+ * pictureKey to what holdsAnswer takes. (With no answer at all, a question is simply open.) */
+export const changesNotSaved = (questions, sent) => (Array.isArray(questions) ? questions : [])
+  .filter((q) => !!q.answer && sent.has(pictureKey(q)) && !holdsAnswer(q, sent.get(pictureKey(q))));
+
+/** The end screen for them. `maybe`: no reply yet, so the app cannot say it was not saved. */
+export function changeWords(n, maybe) {
+  const one = n === 1;
+  return {
+    title: maybe ? `Your change to ${one ? '1 question' : `${n} questions`} may not be saved.`
+      : one ? 'Your change to 1 question was not saved.' : `Your changes to ${n} questions were not saved.`,
+    body: `${maybe ? 'No reply came yet.' : `${one ? 'It still has its' : 'They still have their'} earlier answer.`} You can change ${one ? 'it' : 'them'} now.`,
+    button: one ? 'Change it now' : 'Change them now',
+  };
+}
 
 /** In the picture's place when it did not load. `what`: what cannot be given without it. */
 export const pictureFailedWords = (deck) => (deck

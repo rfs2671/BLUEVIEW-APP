@@ -269,6 +269,7 @@ const ROUTES = [
   '/projects/p1/plan-questions',
   '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
   '/projects/p1/plan-questions?pt=visit',   // one round of every question, then the end, on a slow line too
+  '/projects/p1/plan-questions?pt=ends',    // the end says only what is true: new questions, a change that was lost, a list that did not come
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -929,24 +930,28 @@ function apiHandler(req, res) {
     } else if (s.noPicture.test(url)) { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
     else body = { image: WALL_PNG, width: 800, height: 960 };
   }
-  // ONE ROUND, THEN THE END (?pt=visit): three wall questions, a server that remembers, and a line that is slow or lost on demand.
-  else if (current.pt === 'visit' && seen.visit && /-questions(\?|$|\/.*\/(crop|answer)(\?|$))/.test(url)) {
+  // ONE ROUND, THEN THE END (?pt=visit, ?pt=ends): a few wall questions, a server that remembers, and a line that is slow or lost on demand.
+  else if (seen.visit && /-questions(\?|$|\/.*\/(crop|answer)(\?|$))/.test(url)) {
     const v = seen.visit;
     if (/\/crop/.test(url)) body = { image: WALL_PNG, width: 800, height: 960 };
     else if (/\/answer/.test(url)) {
       const id = url.match(/\/(w\d)\/answer/)[1]; let raw = '';
+      if (v.drop) return req.socket.destroy();   // (the browser may send it again by itself: that one is lost too)
       req.on('data', (c) => { raw += c; });
       req.on('end', () => {
+        if (v.noPlaces && JSON.parse(raw).missing_taps) { res.writeHead(500, cors); return res.end('{}'); }
         v.saved[id] = JSON.parse(raw).answer; v.sent.push(`${id}=${v.saved[id]}`);
         const slow = v.slow; v.slow = 0;
         setTimeout(() => { res.writeHead(200, cors); res.end(JSON.stringify({ answer: 'x', provenance: '', reason: '' })); }, slow);
       });
       return undefined;
     } else if (!/wall-questions/.test(url)) body = { state: 'none', questions: [], summary: {} };
-    else if (v.lose) { res.writeHead(500, cors); return res.end('{}'); }
+    else if (v.lose) { res.writeHead(v.lose, cors); return res.end('{}'); }
     else {
       const q = PLAN_TOOLS.wall_questions.questions[0];
-      body = { state: 'ready', summary: {}, questions: [1, 2, 3].map((n) => ({ ...q, id: `w${n}`, spot_id: `w${n}`, title: `apartment W${n}`, question: `Are the walls of W${n} covered?`, answer: v.saved[`w${n}`] || null })) };
+      if (v.saved.w3 && v.more) v.n = 4;                      // the server has more to ask once these are answered
+      body = { state: 'ready', summary: {}, questions: [1, 2, 3, 4].slice(0, v.n).map((n) => ({ ...q, id: `w${n}`, spot_id: `w${n}`, title: `apartment W${n}`, question: `Are the walls of W${n} covered?`, answer: v.saved[`w${n}`] || null })) };
+      if (v.slowList) { const late = JSON.stringify(body); setTimeout(() => { res.writeHead(200, cors); res.end(late); }, v.slowList); return undefined; }
     }
   }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
@@ -1129,7 +1134,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.listFails = false;
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
-      seen.visit = /pt=visit/.test(route) ? { saved: {}, sent: [], slow: 0, lose: false } : null;
+      seen.visit = /pt=(visit|ends)/.test(route) ? { saved: {}, sent: [], slow: 0, lose: 0, n: 3, more: /pt=ends/.test(route), slowList: 0, drop: false, noPlaces: false } : null;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
@@ -1639,7 +1644,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await tap('Answer them now');
           await until('Is this a D36 door?');
         }
-        if (route === '/projects/p1/plan-questions?pt=visit') {
+        if (seen.visit) {
           const v = seen.visit;
           const body = () => page.evaluate(() => document.body.innerText || '');
           const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 12000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`visit: the screen never showed ${w}`));
@@ -1647,6 +1652,48 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             .then((at) => (at ? page.mouse.click(at.x, at.y).then(() => at) : errors.push(`visit: no button ${re}`)));
           const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
           const pictureUp = () => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => /^Yes,/.test(e.getAttribute('aria-label') || '')); return b && b.getAttribute('aria-disabled') !== 'true'; }, null, { timeout: 8000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push('visit: Yes never came on'));
+          if (v.more) {
+            const says = async (what, never) => { const t = await body(); if (never.test(t)) errors.push(`ends, ${what}: says ${t.match(never)[0]}`); };
+            const yes = async (n) => { await until(`Are the walls of W${n} covered?`); await pictureUp(); await press('^Yes,'); };
+            // 1. "Skip this one" while the list is read again: never "All done" before it came, and the new question opens by itself
+            await yes(1); await yes(2); v.slowList = 4000; await yes(3);
+            await page.waitForTimeout(900); await press('^Skip this one$');
+            await until('Looking for more questions'); await says('while looking', /All done|Go to the questions/);
+            await grab('ends-1-looking');
+            await until('Are the walls of W4 covered?');
+            v.slowList = 0;
+            // 2. a Yes corrected to No that never arrives: the end names it, with a button to it
+            await yes(4); await until('All done. Thank you.');
+            await press('^Go back to the questions$'); await until('Are the walls of W4 covered?'); await pictureUp();
+            v.drop = true;
+            await press('^No,'); await until('Your answer may not be saved.');
+            v.drop = false;
+            await press('^Skip this one$'); await until('Your change to 1 question was not saved.');
+            await says('a change was lost', /All done|Your answers are saved/);
+            await bannedWords(page, errors, 'ends: a change was lost');
+            await grab('ends-2-change-lost');
+            // 3. the way back works; the places tapped are refused: said there, not over the next question
+            await press('^Change it now$'); await until('Are the walls of W4 covered?'); await pictureUp();
+            await press('^No,'); await until('Tap where a wall is missing');
+            const pic = await page.locator('[aria-label^="The drawing. Tap"]').first().boundingBox();
+            if (pic) await page.mouse.click(pic.x + pic.width / 2, pic.y + pic.height / 2);
+            v.noPlaces = true;
+            await until('1 place marked.'); await press('^Send these places'); await until('The places were not saved. Your No is saved.');
+            if (!(await body()).includes('Tap where a wall is missing')) errors.push('ends: the places were refused, and another screen came up under it');
+            await grab('ends-3-places');
+            await press('^Skip$'); await until('All done. Thank you.');
+            await says('all saved', /not saved|skipped/);
+            // 4. the list is refused (too many calls) after the last answer: not done, and "Try again" brings it
+            v.lose = 429;
+            await press('^Go back to the questions$'); await until('Are the walls of W4 covered?');
+            await press('^Not sure$'); await until('The app could not look for more questions.');
+            await says('no list', /All done|Nothing to ask/);
+            await grab('ends-4-no-list');
+            v.lose = 0;
+            await press('^Try again$'); await until('All done. Thank you.');
+            if (v.sent.join() !== 'w1=yes,w2=yes,w3=yes,w4=yes,w4=no,w4=not_sure') errors.push(`ends: sent ${v.sent.join()}`);
+            await grab('ends-5-done');
+          } else {
           // 1. a double tap on Yes answers ONE question: nobody confirms a drawing he has not seen
           await until('Are the walls of W1 covered?'); await pictureUp();
           const at = await press('^Yes,');
@@ -1666,15 +1713,16 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // 3. the last one skipped: the end names it
           await press('^Skip this one$'); await until('Are the walls of W3 covered?');
           await press('^Skip this one$'); await until('You skipped 1 question.');
-          // 4. then "Not sure" on it, and the wall list does not come any more: the end, not question 1 again and not "Nothing to ask"
+          // 4. then "Not sure" on it, and the wall list does not come any more: the end says so, not question 1 again, "All done" or "Nothing to ask"
           await press('^Answer it now$'); await until('Are the walls of W3 covered?');
-          v.lose = true;
-          await press('^Not sure$'); await until('All done. Thank you.');
+          v.lose = 500;
+          await press('^Not sure$'); await until('The app could not look for more questions.');
           const end = await body();
-          if (!/1 left as Not sure/.test(end) || /Question \d/.test(end)) errors.push('visit: the end does not say what was left as Not sure');
+          if (!/1 left as Not sure/.test(end) || /Question \d|All done|Nothing to ask/.test(end)) errors.push('visit: the end does not say what was left as Not sure');
           await bannedWords(page, errors, 'visit: end');
           await grab('visit-end');
           if (v.sent.join() !== 'w1=yes,w2=yes,w2=no,w3=not_sure') errors.push(`visit: sent ${v.sent.join()}`);
+          }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
@@ -1734,7 +1782,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
           await pickThickness(page, errors, 'retry', { inches: 10, use: true });
-          await page.waitForFunction(() => (document.body.innerText || '').includes('The questions did not open'), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('The app could not look for more questions.'), null, { timeout: 20000 }).catch(() => null);
           const f = await page.evaluate(() => document.body.innerText || '');
           if (!f.includes('The drawings could not be read just now.')) errors.push('retry: did not show the reason the server gave');
           await page.getByText('Try again', { exact: true }).first().click().catch(() => errors.push('retry: could not tap Try again'));
