@@ -73,3 +73,15 @@ def test_an_untitled_page_whose_pdf_is_gone_is_named():
     page = {"page_id": "p", "file_id": "f", "page_number": 1, "sheet_number": None, "sheet_title": None}
     (row,) = SL.read_sleeve_sheets([("t", [page])], lambda p: pytest.fail("opened"), look=look)["sheets"]
     assert row["status"] == "refused" and "could not be opened" in row["reason"]
+
+
+def test_the_reading_takes_over_what_the_comparison_opened():
+    """The comparison says which pages it opened and which files it could not get: the reading must add both to its own, or a page changed
+    meanwhile is never noticed."""
+    import re
+    src = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+    src = src[src.index("async def _plan_glyph_pass"):]
+    call = re.search(r"clash_run = await _clash_run\.run\(([^\n]*)\)\n(.*?)for what, err in clash_run\[\"trouble\"\]", src, re.S)
+    assert call and "look=look_at" in call.group(1)
+    code = "\n".join(line.split("#")[0] for line in call.group(2).splitlines())
+    assert re.search(r"\bopened\.update\(clash_run\.get\(\"opened\"\)", code) and re.search(r"\bunfetched\.update\(clash_run\.get\(\"unfetched\"\)", code)
