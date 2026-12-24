@@ -542,7 +542,7 @@ const V3_WINDOWS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.statu
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
 const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for the whole building', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
-  'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
+  'See the building floor by floor.', 'Problems to check', 'Places where the drawings do not fit together, to check before the work is built.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
