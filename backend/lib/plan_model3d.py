@@ -706,14 +706,16 @@ def _rid(row: dict) -> str:
 
 class _Refusals:
     """Refusals, grouped by (kind, why); the per-element detail is kept. `drawn`: the row makes no part of its own because the very same thing
-    IS drawn (a wall read twice, or an architect's wall where the strong wall stands). It is in the detail, never among what is missing."""
+    IS drawn (a wall read twice, or an architect's wall where the strong wall stands), or it is no part of a building. It is in the
+    detail, never among what is missing. `n`: how many parts one row holds (a sheet's doors are one row)."""
 
     def __init__(self):
         self.items: List[Dict[str, Any]] = []
 
-    def add(self, kind: str, row_id: str, sheet: str, level: Optional[str], why: str, what: str = "", drawn: bool = False):
+    def add(self, kind: str, row_id: str, sheet: str, level: Optional[str], why: str, what: str = "", drawn: bool = False,
+            n: int = 1):
         self.items.append({"kind": kind, "id": row_id, "sheet": sheet, "level": level,
-                           "what": what or kind, "why": why, **({"drawn": True} if drawn else {})})
+                           "what": what or kind, "why": why, **({"drawn": True} if drawn else {}), **({"n": n} if n != 1 else {})})
 
     def grouped(self) -> List[Dict[str, str]]:
         g: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
@@ -723,7 +725,7 @@ class _Refusals:
         out = []
         for (kind, why), its in sorted(g.items()):
             sheets = sorted({str(i["sheet"]) for i in its if i["sheet"]})
-            out.append({"what": f"{len(its)} {plain(kind)}"
+            out.append({"what": f"{sum(i.get('n', 1) for i in its)} {plain(kind)}"
                                 + (f" on {', '.join(sheets)}" if sheets else ""),
                         "why": why})
         return out
@@ -802,6 +804,42 @@ def _trim_walls(elements: List[dict], refused: "_Refusals") -> None:
             e["shapes"] = kept
     if drop:
         elements[:] = [e for i, e in enumerate(elements) if i not in drop]
+
+
+#: a row of small equal pieces, evenly spaced: how many make one, how long a piece may be, how far apart they may stand, how even it is
+_ROW_OF, _ROW_PIECE_FT, _ROW_STEP_FT, _ROW_EVEN = 5, 1.0, 2.0, 0.1
+
+
+def _drop_rows_of_fittings(elements: List[dict], refused: "_Refusals", ppf: float) -> None:
+    """Mailboxes, lockers and shelves are drawn as small equal pieces side by side, and each one reads as a scrap of wall. Nobody can
+    stand between two walls a foot and a half apart: five or more pieces under a foot, in one line, evenly spaced and with no wall type
+    beside them, are no walls."""
+    lines: Dict[tuple, List[tuple]] = defaultdict(list)
+    for e in elements:
+        if e["kind"] != "wall" or e.get("status") != "untyped" or e.get("wall_type") or len(e["shapes"]) != 1 or e["shapes"][0][0] != "rect":
+            continue
+        _, xa, ya, xb, yb = e["shapes"][0]
+        lo, hi = (min(xa, xb) / ppf, min(ya, yb) / ppf), (max(xa, xb) / ppf, max(ya, yb) / ppf)
+        for along in (0, 1):
+            if max(hi[0] - lo[0], hi[1] - lo[1]) <= _ROW_PIECE_FT:
+                lines[(e["level"], e["z0"], along, round(lo[1 - along], 1), round(hi[1 - along], 1))].append(((lo[along] + hi[along]) / 2.0, e))
+    gone = set()
+    for line in lines.values():
+        line.sort(key=lambda q: q[0])
+        i = 0
+        while i + 1 < len(line):
+            step, j = line[i + 1][0] - line[i][0], i + 1
+            while j + 1 < len(line) and abs(line[j + 1][0] - line[j][0] - step) <= _ROW_EVEN * step:
+                j += 1
+            if j - i + 1 >= _ROW_OF and 0 < step <= _ROW_STEP_FT:
+                gone |= {id(e) for _at, e in line[i:j + 1]}
+            i = j
+    for e in elements:
+        if id(e) in gone:
+            refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
+                        "a row of small equal pieces, evenly spaced: a fitting such as mailboxes or shelves, not walls", "wall", drawn=True)
+    if gone:
+        elements[:] = [e for e in elements if id(e) not in gone]
 
 
 def floors_problem(rg: Optional[dict]) -> Optional[str]:
@@ -1003,13 +1041,16 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if extra:
             wall_el["extra"] = extra
         elements.append(wall_el)
+    _drop_rows_of_fittings(elements, refused, base_ppf)
     _trim_walls(elements, refused)
     # structure ------------------------------------------------------------
     for s in structure:
         kind = s.get("element")
         if kind not in SOLID_STRUCTURE + FLAT_STRUCTURE:
-            refused.add(str(kind), _rid(s), _sheet_of(s), s.get("level"),
-                        "no model of this kind of element exists", str(kind))
+            # a wall or a column of a structural drawing that does not fit the plans is left out for that, whatever is drawn of its kind
+            fits = s.get("placement") in (None, "placed") or not s.get("refused")
+            refused.add(str(kind), _rid(s), _sheet_of(s), s.get("level"), "no model of this kind of element exists" if fits
+                        else "not placed on the architectural plan: " + str(s["refused"]), str(kind))
             continue
         if s.get("placement") != "placed" or not s.get("polygon_a"):
             refused.add(kind, _rid(s), _sheet_of(s), s.get("level"),
@@ -1208,6 +1249,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     order_lv = sorted(lv["levels"], key=lambda k: lv["levels"][k]["bottom"])
     above = {x: y for x, y in zip(order_lv, order_lv[1:]) if abs(lv["levels"][x]["top"] - lv["levels"][y]["bottom"]) < 1e-6}
     top_of: Dict[int, int] = {}
+    run_open = set()                # the stairs drawn no higher only because the next floor has no plan in the model
     for q in stair_made:
         cur = top_of.get(q["col"])
         if cur is None or lv["levels"][cands[q["hi"]]["level"]]["bottom"] > lv["levels"][cands[cur]["level"]]["bottom"]:
@@ -1216,6 +1258,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         c = cands[i]
         nxt = above.get(c["level"])
         if nxt and nxt not in drawn_levels:
+            run_open.add(col)
             refused.add("stair", _rid(c["row"]), c["sheet"], c["level"],
                         f"{_floor_words(c['level'])} is the highest floor of this stair that has a plan in the model; "
                         f"{_floor_words(nxt)} has no plan in the model, so nothing above {_floor_words(c['level'])} is drawn", "stair")
@@ -1262,6 +1305,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         shaft_rid = f"stair:{lo_c.get('rkey') or _rid(lo_c['row'])}+{hi_c.get('rkey') or _rid(hi_c['row'])}"
         extra = {"level_to": hi_c["level"], "stair_no": no, "printed_name": lo_c["name"], "stair_id": ident,
                  "run_from": order[0], "run_to": order[-1], "run_sheets": run_sheets, "proven_by": sh["basis"]}
+        if sh["col"] in run_open:
+            extra["run_open"] = True
         tn = next((c["typical_note"] for c in (lo_c, hi_c) if c.get("typical_note")), None)
         if tn:
             extra["typical_note"] = tn
@@ -1363,7 +1408,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     for e in outs:
         manifest.append({k: e["extras"][k] for k in ("id", "kind", "sheet", "level", "status", "height_status",
                                                       "label", "tag", "z_bottom_ft", "z_top_ft", "height_confirmed",
-                                                      "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to",
+                                                      "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to", "run_open",
                                                       "run_sheets", "outline_read", "read_text", "proven_by", "typical_note",
                                                       "width_in", "gap_in", "size_w_in", "size_h_in", "size_from", "size_sheet", "size_other_w_in",
                                                       "size_other_h_in", "size_other_sheet", "door_type", "window_type", "swing", "swing_side", "hinge", "open_deg", "leaves",
@@ -2157,8 +2202,15 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
         if row.get("record_type") != RECORD_DOORS or not (row.get("doors") or row.get("openings") or row.get("windows")
                                                           or row.get("apartments")):
             continue
+        before = len(refused.items)
         got = place(row, "door")
-        if not got:
+        if not got:           # one row holds every door, window and gap of its sheet: each is counted, not the sheet as one door
+            why = refused.items[before:]
+            del refused.items[before:]
+            for it in why:
+                for kind, held in (("door", "doors"), ("window", "windows"), ("opening", "openings"), ("apartment", "apartments")):
+                    if row.get(held):
+                        refused.add(kind, it["id"], it["sheet"], it["level"], it["why"], n=len(row[held]))
             continue
         dx, dy, ppf, li, level = got
         sheet = _sheet_of(row)
