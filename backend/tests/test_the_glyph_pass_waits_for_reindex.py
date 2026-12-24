@@ -55,6 +55,10 @@ class TheRunEndpointRefuses(unittest.TestCase):
         _guarded()
         db = AsyncFakeDB()
         db[server.PLAN_INDEX_JOBS].docs.extend(jobs)
+        # the file the job is on: one nobody has any more holds nothing
+        db.project_files.docs.append({"_id": "file-ar328", "project_id": PID, "name": "AR - 3.28.25.pdf"})
+        db.document_page_index.docs.append({"_id": "page-1", "project_id": PID, "file_id": "file-ar328",
+                                            "page_complete": True})
         started = []
 
         async def fake_pass(pid):
@@ -91,11 +95,18 @@ class APassDuringAReindexWritesNothing(unittest.TestCase):
         if job_before:
             db[server.PLAN_INDEX_JOBS].docs.append(job_before)
         written = []
+        page = {"_id": "page-1", "project_id": PID, "file_id": "file-ar328", "file_hash": "h",
+                "page_number": 1, "sheet_number": "A-101.00", "sheet_title": "1ST FLOOR PLAN"}
+        db.document_page_index.docs.append(page)
+        db.project_files.docs.append({"_id": "file-ar328", "project_id": PID})
 
-        async def pages(pid):
+        async def pages(pid, **_kw):
             if job_during:     # a re-index arrives while the pass reads
                 db[server.PLAN_INDEX_JOBS].docs.append(job_during())
-            return [], {}
+            return [("filed", [page])], {}
+
+        def run_pass(*a, **k):
+            return {"rows": [], "summary": {"door": {}}}
 
         async def write_rows(pid, rows):
             written.append("rows")
@@ -113,6 +124,7 @@ class APassDuringAReindexWritesNothing(unittest.TestCase):
             written.append("walls")
             return len(rows)
         with patch.object(server, "db", db), patch.object(server, "_glyph_pages", pages), \
+                patch("lib.plan_glyph_pass.run_pass", run_pass), \
                 patch.object(server, "_write_glyph_records", write_rows), \
                 patch.object(server, "_write_set_health", write_health), \
                 patch.object(server, "_write_area_records", write_areas, create=True),                 patch.object(server, "_write_wall_records", write_walls, create=True):
@@ -123,7 +135,8 @@ class APassDuringAReindexWritesNothing(unittest.TestCase):
         summary, written = self._pass(job_during=lambda: _job(
             "running", enqueued_at=datetime.now(timezone.utc), started_at=datetime.now(timezone.utc)))
         self.assertEqual(written, [])
-        self.assertIn("nothing written", summary.get("aborted", ""))
+        self.assertEqual(summary.get("aborted"), "AR - 3.28.25.pdf was read again while the drawings were "
+                                                 "being read, so nothing was saved.")
 
     def test_one_that_started_and_finished_during_it_aborts_it_too(self):
         def arrives():         # stamped when it arrives, after the pass began

@@ -49,7 +49,7 @@ ok(/403|company admin/.test(M.failWords({ response: { status: 403 } })) && /not 
 // ── wired ───────────────────────────────────────────────────────────────────
 const tools = read('app/projects/[id]/plan-tools.jsx');
 ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.match(/<PlanQuestionsBanner/g) || []).length === 1, 'Takeoff & Model mounts the banner once (one import, one use)');
-ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
+ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( again=\{looks\})?( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
 const api = read('src/utils/api.js');
 ok(['spotQuestions', 'spotPrepare', 'spotCrop', 'spotAnswer'].every((n) => api.includes(`${n}: async`)), 'the four calls exist');
 ok(/spot-questions\/\$\{encodeURIComponent\(groupId\)\}\/\$\{encodeURIComponent\(spotId\)\}\/answer`, \{ answer \}/.test(api), 'an answer is sent as { answer }');
@@ -155,6 +155,7 @@ ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /fin
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
+ok(require('./esmHarness.cjs').loadEsm('src/utils/planQuestions.js').preparingWords({ waiting: 'Your drawings are next.' }) === 'Your drawings are next. This starts by itself.', 'queued questions say where they are in line');
 // the slab note lists, and "Your earlier answer" above its button so No is directly below Yes
 const at = (t, from = 0) => screen.indexOf(t, from);
 const block = screen.slice(at('const proposalBlock'), at('const deckBlock'));

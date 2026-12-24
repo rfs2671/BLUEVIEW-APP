@@ -411,7 +411,9 @@ class HardDeleteCascadeTest(unittest.TestCase):
             self.assertTrue(
                 db[coll].deleted, f"{coll} must be purged",
             )
-            self.assertEqual(db[coll].deleted[0], {"project_id": _PID})
+            # a new version still being read is filed under "<id>~next": it goes too
+            self.assertIn(db[coll].deleted[0], ({"project_id": _PID},
+                          {"project_id": {"$in": [_PID, _PID + "~next"]}}))
 
     def test_full_audit_list_is_covered(self):
         db = _db_for_hard_delete()
@@ -507,7 +509,7 @@ class LandmineTest(unittest.TestCase):
         self.assertTrue(db.document_page_index.deleted)
         self.assertEqual(
             db.document_page_index.deleted[0],
-            {"file_id": {"$in": ["f1", "f2"]}},
+            {"file_id": {"$in": ["f1", "f2", "f1~next", "f2~next"]}},
         )
 
     def test_page_index_deleted_before_project_files(self):

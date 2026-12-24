@@ -274,7 +274,7 @@ class WhereItIsWired(unittest.TestCase):
 
     def test_the_stage_runs_after_the_clean_decision_so_no_written_item_moves(self):
         src = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf8")
-        at = src.index("_disagree.check, tracks, open_page, opening_schedules")
+        at = src.index("_disagree.check, tracks, look_at, opening_schedules")
         self.assertLess(src.rindex("health = [_health.clean(", 0, at), at)
         self.assertIn("_disagree.unread(e)", src[at:at + 600])
 
