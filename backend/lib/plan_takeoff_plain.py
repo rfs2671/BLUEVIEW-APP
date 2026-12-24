@@ -703,6 +703,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             why = f"sheet {sheet.split('.')[0]}{' (' + where + ')' if where else ''}: {why}. Count the risers on this sheet by hand"
         key = (sk, tn, why)
         nc[key] += 1
+        if re.match(r"\d+ (?:door|window)s? (?:is|are) drawn on sheet \S+ with no tag", why):
+            nouns[key] = ("sheet", "sheets")               # one entry is one sheet; its own words say how many are on it
         if mark and trade == "Equipment" and mark not in marks[key]:
             marks[key].append(mark)
         if reason is not None and ("no wall layer" in str(reason).lower()):
