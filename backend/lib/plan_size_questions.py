@@ -1019,8 +1019,20 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool) -> Dict[s
     and so are the others printed near it. At a V.I.F. type the printed mark wins over the leaf as it is drawn, and the drawing's
     disagreement is said; only a mark that may be the next door's is not taken. Without the note a mark the drawing contradicts is
     named, unless it is the schedule's own width."""
-    own, notes = d.get("own"), []
+    from lib import plan_printed_widths as pw
+    own, notes, spare = d.get("own"), [], list(d.get("spare") or [])
     out = dict(d, notes=notes)
+
+    def agrees(x: Dict[str, Any]) -> bool:
+        """The figure is the schedule's own size, and it does not say that it is one leaf of two: nothing disagrees."""
+        return (not x.get("said") or bool(x.get("twin"))) and any(w is not None and abs(x["v"] - w) <= (ROUNDED_IN if metric else 0.01) for w in could)
+    label = next((x for x in spare if x["why"] != "clear" and agrees(x)), None)
+    if own and own.get("dim") and label and not vif and not any(_fits(dict(d, **own), w, metric) for w in could):
+        # a closet's depth or a wall's length is drawn where the mark stands, and the schedule's own size is printed at it too
+        spare = [x for x in spare if x is not label] + [{"text": own["text"], "v": own["v"], "why": "second"}]
+        n = d["leaves"]
+        own = {"leaves": n, "width_in": label["v"] / n, "whole": n == 2, "text": label["text"], "said": None, "box": label["box"], "fits": True, "v": label["v"]}
+        out.update(own=own, label=[round(v, 1) for v in label["box"]], pair_said=n == 2)
     if own:
         size = {"leaves": own["leaves"], "width_in": own["width_in"], "text": _figure(own), "whole": own["whole"]}
         text = _as_text(own["text"]) or _w(size)
@@ -1031,6 +1043,8 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool) -> Dict[s
         same = any(_fits(dict(d, **size), w, metric) for w in could)
         if own["fits"] and (vif or same or not d.get("no_opening")) or same:
             out.update(size)
+        elif agrees(own):
+            pass
         elif own["fits"]:
             notes.append((own["v"], f"{text} is printed at it and not used: no wall opening is found round the leaf, a cabinet or a shower door is drawn the same way"))
         elif own.get("neighbour"):
@@ -1040,7 +1054,11 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool) -> Dict[s
             notes.append((None, f"{text} is printed at it and used: {drawn}"))
         else:
             notes.append((own["v"], f"{text} is printed at it and not used: {drawn}"))
-    for x in d.get("spare") or []:
+    for x in spare:
+        if agrees(x) and (out["width_in"] is None or any(_fits(out, w, metric) for w in could)):
+            continue                                # the schedule's own size once more
+        if own and own["fits"] and out["width_in"] is not None and (x.get("sure") or x["v"] > pw.WIDEST_LEAF_IN * d["leaves"]):
+            continue                                # this door has its width: the other is drawn at another door, or no leaf is that wide
         why = {"clear": "it is a clear or a least opening", "bare": "it has no inch mark", "wide": "one leaf is drawn, and no leaf is that wide",
                "untagged": "it is as near to a door that has no mark",
                "second": f"{_as_text(own['text']) or _inch(own['v'])} is printed at the door itself" if own else ""}.get(x["why"]) or "it is not certain that it is this door's"

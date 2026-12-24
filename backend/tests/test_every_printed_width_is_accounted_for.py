@@ -174,6 +174,35 @@ def test_one_figure_at_each_of_two_leaves_of_a_single_door_type_is_one_door(tmp_
     assert "the drawing seems to show two leaves" in _doubts(items)[0]["detail"] + q["help"]
 
 
+def test_what_is_printed_at_a_door_that_agrees_with_its_schedule_is_no_note(tmp_path):
+    """The schedule's own size once more, both leaves of a pair said as one figure, a tag printed as two words, and a room's
+    length beside a door that has its width: none of them disagrees with anything."""
+    plan = Sheet().put("D-3", 34, ['34"', ("2'-10\" x 8'-0\"", 0, 14), ("7'-8\"", 0, 26)]).put("D-3", 34, ['34"', ("D", 0, 14), ("3", 0, 23)])
+    items = _one_type(tmp_path, "2'-10\" x 8'-0\"", "", plan)
+    assert not _doubts(items) and "not used" not in _words(items, "D-3")
+    pair = _one_type(tmp_path, "6'-0\" x 8'-0\"", "PAIR", Sheet().put("D-3", 36, ['36"', ("6'-0\"", 0, 14)], PAIR))
+    assert not _doubts(pair) and "not used" not in _words(pair, "D-3")
+
+
+def test_a_closets_depth_where_the_mark_stands_is_not_the_doors_width():
+    """The mark was read at a line of the closet, as long as the dimension 1'-10" that is drawn across it. The door's own size is
+    printed there too, and it is the schedule's."""
+    own = {"leaves": 2, "width_in": 22.0, "whole": False, "text": "1'-10\"", "said": None, "box": [0, 0, 9, 9], "fits": True, "bare": False, "v": 22.0, "dim": True}
+    door = {"mark": "D36", "leaves": 2, "own": own, "width_in": None, "text": None, "drawn_in": 22.0, "pair_said": False, "each": False,
+            "spare": [{"text": '36" X 84"', "width_in": 18.0, "leaves": 2, "v": 36.0, "why": "untagged", "said": None, "box": [0, 0, 9, 9], "sure": True}]}
+    got = sq._its_width(door, {36.0}, False, False)
+    assert got["leaves"] * got["width_in"] == 36.0 and "1'-10\"" in got["notes"][0][1] and "not used" in got["notes"][0][1]
+    marked = sq._its_width(door, {36.0}, True, False)               # V.I.F.: what is printed at the door still wins
+    assert marked["width_in"] == 22.0
+
+
+def test_the_second_word_of_a_tag_is_no_width():
+    word = lambda t, x, y: (t, x, y, x + 6.0 * len(t), y + 8.0, "ltr")                  # noqa: E731
+    leaf = {"n": 1, "drawn_in": 36.0, "width_in": None, "box": [0, 0, 60, 60], "tags": [{"text": "S24"}], "leaves": [{"a": (0, 0), "b": (60, 0), "len": 60.0}]}
+    assert not printed.ledger([leaf], [word("S", 10, 8), word("24", 22, 8)], [], 1.6, wanted=["S24"])[0]["spare"]
+    assert [x["text"] for x in printed.ledger([leaf], [word("24", 22, 8)], [], 1.6, wanted=["S24"])[0]["spare"]] == ["24"]
+
+
 def test_a_text_that_is_not_read_whole_is_no_width():
     """Two texts printed over each other come out as 1'-77: that is not one foot."""
     word = lambda t: [(t, 0.0, 0.0, 30.0, 8.0, "ltr")]                                  # noqa: E731

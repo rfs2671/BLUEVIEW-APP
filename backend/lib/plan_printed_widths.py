@@ -315,6 +315,15 @@ def _own(k: Dict[str, Any], o: Dict[str, Any], fits: bool) -> Dict[str, Any]:
     return {"leaves": n, "width_in": w, "whole": whole, "text": k["text"], "said": k["said"], "box": k["box"], "fits": fits, "bare": k["bare"], "v": k["v"]}
 
 
+def _no_tags(got: List[Dict[str, Any]], words: Sequence[Word], wanted: Sequence[str]) -> List[Dict[str, Any]]:
+    """Without the figures that are the second word of a door's tag: S over 24, or S 24, is the tag S24, not a 24" width."""
+    def plain(t: Any) -> str:
+        return re.sub(r"[^A-Z0-9]", "", flat(t))
+    names = {plain(m) for m in wanted}
+    letters = [(plain(w[0]), (w[1] + w[3]) / 2, (w[2] + w[4]) / 2) for w in words if re.fullmatch(r"[A-Z]{1,3}[-.]?", flat(w[0]))] if names else []
+    return [k for k in got if not (k["bare"] and any(t + plain(k["text"]) in names and math.dist((x, y), k["at"]) <= 4 * k["h"] for t, x, y in letters))]
+
+
 def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any, ppi: float, metric: bool = False,
            wanted: Sequence[str] = (), tags: Sequence[Tuple[float, float]] = ()) -> List[Dict[str, Any]]:
     """For each opening of `found` (lib.plan_door_leaves): {"own": the width printed at it or None, "spare": [{"text", "width_in",
@@ -322,7 +331,7 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
     none. "own" may be a width the leaf is not drawn at ("fits" False), and "neighbour" says the opening it may belong to instead
     has no width of its own. `wanted`: the marks of the door schedule; `tags`: where door tags stand that no drawn opening was found for."""
     out = [{"own": None, "spare": []} for _o in found]
-    got = marks(words, metric)
+    got = _no_tags(marks(words, metric), words, wanted)
     if not found or not got:
         return out
     reach: List[List[Tuple[float, int]]] = []           # for each mark, the openings it may be about
@@ -336,10 +345,13 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
     near = [j for j, here in enumerate(reach) if here]
     lines = _near_lines([got[j] for j in near], drawings, ppi)
     other: set = set()                              # the dimension of something else
+    dims: set = set()                               # a dimension that is drawn across a door
     for at, j in enumerate(near):
         run = measured(got[j], lines.get(at) or [], ppi)
         if run and not any(_measures(run, got[j], found[i], ppi) for _d, i in reach[j]):
             other.add(j)
+        elif run:
+            dims.add(j)
     taken: Dict[int, int] = {}
 
     def twin(j: int, i: int) -> Optional[int]:
@@ -349,7 +361,7 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
 
     def take(j: int, i: int, fits: bool) -> None:
         taken[j] = i
-        out[i]["own"] = _own(got[j], found[i], fits)
+        out[i]["own"] = dict(_own(got[j], found[i], fits), dim=j in dims)
         if found[i].get("n") == 2 and got[j]["said"] is None and not out[i]["own"]["whole"]:
             j2 = twin(j, i)
             if j2 is not None:
@@ -388,7 +400,8 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
         here = [(d, i2) for d, i2 in reach[j] if listed[i2] and d <= REACH_OFF]
         if not listed[i] and found[i].get("width_in") is None and here:
             n, w, _whole = _sized(got[j], found[min(here)[1]])
-            out[min(here)[1]]["spare"].append({"text": got[j]["text"], "width_in": w, "leaves": n, "v": got[j]["v"], "why": "untagged", "box": got[j]["box"]})
+            out[min(here)[1]]["spare"].append({"text": got[j]["text"], "width_in": w, "leaves": n, "v": got[j]["v"], "why": "untagged",
+                                              "said": got[j]["said"], "box": got[j]["box"], "sure": out[i]["own"]["fits"]})
     # 4. what is left is named, once, at the nearest door that has a mark of the schedule, else at the nearest
     for j in near:
         here = [(d, i) for d, i in reach[j] if d <= REACH_OFF]
@@ -399,13 +412,12 @@ def ledger(found: Sequence[Dict[str, Any]], words: Sequence[Word], drawings: Any
             continue                                # a bare 15 or 101 is a room's number, not a door's width
         n = [(not listed[i], d, i) for d, i in here]
         i = min(n)[2]
-        own = out[i]["own"]
-        if own and abs(own["v"] - k["v"]) < 0.01:
-            continue                                # the same width, printed twice
-        size = _sized(k, found[i])
+        own, size = out[i]["own"], _sized(k, found[i])
+        if own and (abs(own["v"] - k["v"]) < 0.01 or abs(own["leaves"] * own["width_in"] - size[0] * size[1]) < 0.01):
+            continue                                # the same width, printed twice, or once for a leaf and once for the pair
         why = ("clear" if k["clear"] else "bare" if k["bare"] else "wide" if not own and size[0] == 1 and k["v"] > WIDEST_LEAF_IN else
                "second" if own else "near")
-        out[i]["spare"].append({"text": k["text"], "width_in": size[1], "leaves": size[0], "v": k["v"], "why": why, "box": k["box"]})
+        out[i]["spare"].append({"text": k["text"], "width_in": size[1], "leaves": size[0], "v": k["v"], "why": why, "said": k["said"], "box": k["box"]})
     return out
 
 
