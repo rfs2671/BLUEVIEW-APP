@@ -762,7 +762,12 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                 starts.append((i, a, b, layer))
     out, dead, spent = [], 0, 0
     grid = _seg_grid(sheet)
-    for i0, a0, b0, layer in starts:
+
+    def in_turn():
+        yield from starts
+        if not out:                      # none level with the diameter: one from the top or the side of the rim
+            yield from _rim_starts(sheet, tag, skip)
+    for i0, a0, b0, layer in in_turn():
         stack = [([a0, b0], {i0})]
         while stack:
             spent += 1
@@ -779,6 +784,8 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                 if f is None or math.dist(f, e) <= JOIN_PT:
                     continue
                 if math.dist(f, (cx, cy)) <= r + JOIN_PT:
+                    continue
+                if any(_near(f, p) for p in path):    # back along the same line drawn twice: the end is the end
                     continue
                 fwd.append((j, f))
             if fwd:
@@ -810,6 +817,29 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
         if not any(_near(lead["tip"], u["tip"]) for u in uniq):
             uniq.append(lead)
     return uniq
+
+
+def _rim_starts(sheet: Sheet, tag: dict, skip: set) -> List[Tuple[int, Any, Any, str]]:
+    """The segments that leave the tag's rim straight out from its centre, at any height: some offices draw the leader from the top or the bottom of
+    the circle. Looked for only when no leader leaves level with the diameter. The end must stand ON the rim and the line must point at the centre, so a
+    wall or another tag's line that only passes the circle never starts one."""
+    import numpy as np
+    cx, cy, r = tag["x"], tag["y"], tag["r"]
+    seg = sheet.seg_arrays()
+    out = []
+    near = ((np.abs(np.hypot(seg[:, 0] - cx, seg[:, 1] - cy) - r) <= JOIN_PT) | (np.abs(np.hypot(seg[:, 2] - cx, seg[:, 3] - cy) - r) <= JOIN_PT))
+    for i in np.nonzero(near)[0].tolist():
+        if i in skip:
+            continue
+        p, q, layer = sheet.segs[i]
+        for a, b in ((p, q), (q, p)):
+            L = math.dist(a, b)
+            if abs(math.dist(a, (cx, cy)) - r) > JOIN_PT or L <= 3 * JOIN_PT:
+                continue
+            ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+            if ux * (a[0] - cx) + uy * (a[1] - cy) > 0 and abs((a[0] - cx) * uy - (a[1] - cy) * ux) <= JOIN_PT:
+                out.append((i, a, b, layer))
+    return out
 
 
 def pipe_circles(sheet: Sheet) -> List[Dict[str, Any]]:
@@ -1607,6 +1637,41 @@ def read_note(polys, reader=None, scale: float = 10, width: int = 3) -> str:
                                                        key=lambda r: (r[1] > mid, r[0])))
 
 
+def _note_by_strokes(polys: Dict[str, Sequence], x: float, r: float) -> Optional[Dict[str, List[str]]]:
+    """{side: [line, ...]} of the tag's own note read from its strokes ("?" for a character that is not read); None when there is none. A tag's note stands
+    at its rim: of several blocks on a side it is the nearest, and a note on the other side that stands clearly farther off is a neighbour's."""
+    from lib import plan_stroke_text as T
+    got = {}
+    for side, pl in (polys or {}).items():
+        try:
+            bs = T.blocks(pl) if pl else []
+            straight = [p for p in pl or () if len(p) == 2]
+            if len(straight) < len(pl or ()) and (not bs or any("?" in t or '""' in t for _b, ls in bs for t in ls)):
+                # a revision cloud is drawn in curves over the note, the lettering in straight strokes: read again without the curves
+                again = T.blocks(straight) if straight else []
+                if sum(t.count("?") + t.count('""') for _b, ls in again for t in ls) < sum(t.count("?") + t.count('""') for _b, ls in bs for t in ls) or again and not bs:
+                    bs = again
+        except Exception:                            # a note that cannot be read never sinks the stacks
+            logger.exception("a note's strokes could not be read")
+            bs = []
+        if bs:
+            bx, text = bs[0] if side == "right" else bs[-1]
+            got[side] = (max(0.0, bx[0] - (x + r) if side == "right" else (x - r) - bx[2]), text)
+    if len(got) == 1:                                # writing at the rim that cannot be read (a revision cloud over it) is its own, not the far side's
+        side, other = next(iter(got)), next((k for k in (polys or {}) if k not in got and polys[k]), None)
+        if other:
+            tall = [pl for pl in polys[other] if max(p[1] for p in pl) - min(p[1] for p in pl) >= r / 4]      # a letter's stroke, not a dash
+            gap = min((max(0.0, min(p[0] for p in pl) - (x + r) if other == "right" else (x - r) - max(p[0] for p in pl)) for pl in tall), default=None)
+            if gap is not None and got[side][0] > 2 * gap + r / 2:
+                got.pop(side)
+    if len(got) == 2:
+        near = min(got, key=lambda k: got[k][0])
+        far = "left" if near == "right" else "right"
+        if got[far][0] > 2 * got[near][0] + r / 2:
+            got.pop(far)
+    return {k: v[1] for k, v in got.items()} or None
+
+
 def note_image(polys, scale: float = 10, width: int = 3) -> Tuple[bytes, float]:
     """(PNG, vertical middle in px) of a note's strokes, as read_note shows them to the reader."""
     from PIL import Image, ImageDraw
@@ -1655,6 +1720,8 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
         _layerless_reads(page, sheet, tags)
     out = {"tags": tags, "pipes": len(pipes), "sheet": sheet, "pipe_segments": sheet.pipe_segs,
            "pipe_curves": sheet.pipe_curves}
+    if sheet.layerless:
+        out["round_symbols"] = sheet.symbols
     if sheet.layerless and not tags_only and sheet.symbols:
         # no layer says which line is a pipe: read the runs from the ink (plan_stacks_runs)
         from lib.plan_stacks_runs import pipe_runs
@@ -2237,6 +2304,8 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                      # least two were wrong (P-101.00 W-1's 3/4" read 4").
                      note_ocr=t.get("note"),
                      findings=tag_system_check(t) or None)
+        if t.get("note_strokes"):
+            tbase["note_strokes"] = t["note_strokes"]
         if not t.get("leaders"):
             rows.append(dict(tbase, stack_at=None, footprint_arch=None, at_arch=None,
                              status="no_leader",
@@ -2332,6 +2401,8 @@ def _circle_rows(tbase: dict, t: dict, ld: dict, st: dict, reg, usable, why_not,
                    group_systems=group, system=system,
                    system_why=system_why, note_lines=[n["text"] for n in notes] or None,
                    radius_kind=kind, radius_kind_why=kind_why, printed_size=(sizes[0] if len(sizes) == 1 else None))
+        if st.get("group_proof"):
+            row.update(riser_group=True, group_systems=[q["service"] for q in circles], system=c["service"], system_why=st["group_proof"], row_complete=True)
         if refused:
             row.update(at_arch=None, footprint_arch=None, placement_refused=refused)
         elif not usable:
@@ -2586,8 +2657,15 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         polys = t.pop("note_polys", None) or {}
         note = {side: read_note(pl, reader) for side, pl in polys.items() if pl}
         t["note"] = note or None
+        # the same strokes read by their shape, line by line (lib.plan_stroke_text): the size the OCR takes for something else
+        t["note_strokes"] = _note_by_strokes(polys, t["x"], t["r"])
     plans = [p for p in p_pages if is_plan(p) and str(p.get("page_id")) in located]
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
+    try:                                            # one tag for a group of pipes drawn apart (plan_riser_groups)
+        from lib import plan_riser_groups
+        plan_riser_groups.name_groups([located[str(p["page_id"])] for p in plans])
+    except Exception:                               # the rows then say what they said before
+        logger.exception("the riser groups of the set could not be named")
     from lib import plan_stacks_symbols as symbols
     cands = {str(p["page_id"]): located[str(p["page_id"])]["symbol_candidates"] for p in plans
              if located[str(p["page_id"])].get("symbol_candidates")}
