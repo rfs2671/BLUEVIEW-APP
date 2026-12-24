@@ -534,12 +534,11 @@ class RegistrationWindow(unittest.TestCase):
             got = PS.register_pair(self.CORNERS, self.CORNERS)
         return got, calls
 
-    def test_an_offset_on_the_window_edge_is_run_again_on_a_wider_window(self):
+    def test_no_offset_needs_a_second_wider_run(self):
+        """register_offset itself looks over every place the two plans overlap (tests/test_clash_final_line_up.py)."""
         got, calls = self._run(self._reg(-362.8, False), self._reg(-362.8, True))
-        reg, ok, why = got
-        self.assertTrue(ok)
-        self.assertEqual(reg["span_pt"], 480.0)
-        self.assertEqual(len(calls), 2)
+        self.assertFalse(got[1])
+        self.assertEqual(calls, [{}])
 
     def test_a_wider_window_that_is_still_refused_keeps_the_first_refusal(self):
         got, _calls = self._run(self._reg(-362.8, False), self._reg(-362.8, False))

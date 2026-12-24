@@ -60,10 +60,10 @@ def plain_reason(reason: Any) -> str:
         return ""
     if re.search(r"no registration stored|corner counts", low):
         return "how it was laid on the architect's plan is not on record, so it could not be trusted"
+    if re.search(r"majority offset|series \S+ runs|no one series offset|the (?:track|set)'s offset is|states no series offset", low):
+        return "its sheet number and its title do not agree on which architect's plan it belongs to"
     if re.search(r"registration|anchor|best peak|margin \d|wall check|offset \(", low):
         return NOT_LINED_UP
-    if re.search(r"majority offset|series \S+ runs", low):
-        return "its sheet number and its title do not agree on which architect's plan it belongs to"
     if "arrow points at no pipe" in low:
         return "the arrow of its tag does not end at a pipe that could be read on the drawing"
     if re.search(r"\bleaders?\b", low):

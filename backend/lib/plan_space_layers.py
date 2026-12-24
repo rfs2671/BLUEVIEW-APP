@@ -188,7 +188,7 @@ def validate(page, sheet: dict) -> dict:
         if role_of(d["layer"]) == "door":
             names["door"].add(d["layer"].split("|")[-1])
             door_boxes.append(d["rect"])
-    thick_in = thickest_legend_wall_in(sheet["words"])
+    thick_in = sheet.get("legend_wall_in") or thickest_legend_wall_in(sheet["words"])      # the set's legend, when the plan prints none
     frac, wall_ft = pair_fraction(roles["wall"], PT_PER_INCH, thick_in)
     ok = bool(roles["wall"]) and frac >= PAIR_MIN
     why = None if ok else ("no wall layer" if not roles["wall"]

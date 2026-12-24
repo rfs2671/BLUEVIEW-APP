@@ -230,7 +230,7 @@ def _fw(title) -> str:
 def _same_floors(a: Sequence[str], b: Sequence[str]) -> bool:
     """plan_sheet_kind.same_floor on floor keys: equal sets, or one single floor that a compound plan names too."""
     from lib import plan_sheet_kind as K
-    return K.same_floor([level_name(f) for f in a], [level_name(f) for f in b])
+    return K.same_floor([level_name(f) for f in a], [level_name(f) for f in b], typical=True)
 
 
 def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
@@ -282,18 +282,18 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     by_track_series: Dict[Tuple, List] = defaultdict(list)
     for k, d in spairs.items():
         if d["why"] is None:
-            si, ai = _seq(d["s"].get("sheet_number")), _seq(d["a"].get("sheet_number"))
-            d["off"] = (si[2] - ai[2]) if si and ai else None
+            si = _seq(d["s"].get("sheet_number"))
             by_track_series[(k[0], si[1] if si else None)].append((k, d))
     for (track, ser), ok in by_track_series.items():
-        maj = C._majority([d["off"] for _k, d in ok])
+        maj, _offs, holds = C.settle_series(ok, C.track_pages(idx.values(), track), lambda d: dict(d["s"], sheet_title=_title(d["s"], idx)),
+                                            lambda ref: _title(ref, idx))
         for k, d in ok:
             if d["off"] is None:
                 d["why"] = (f"{d['s'].get('sheet_number')} or {d['a'].get('sheet_number')} is not a numbered plan "
                             "sheet: the series offset cannot be read")
             elif maj is None:
                 d["why"] = "the track's S/A pairs state no one series offset"
-            elif d["off"] != maj and not C.second_level(d, ok, maj, lambda ref: _title(ref, idx)):
+            elif not holds[k] and not C.second_level(d, ok, maj, lambda ref: _title(ref, idx)):
                 d["why"] = (f"{d['s'].get('sheet_number')} pairs with {d['a'].get('sheet_number')} at "
                             f"{d['off']:+d} in the series; the track's offset is {maj:+d}")
     for k, d in spairs.items():
@@ -355,18 +355,18 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     by_track_series = defaultdict(list)
     for k, d in ppairs.items():
         if d["why"] is None:
-            pi, ai = _seq(d["p_sheet"]), _seq(d["a"].get("sheet_number"))
-            d["off"] = (pi[2] - ai[2]) if pi and ai else None
+            pi = _seq(d["p_sheet"])
             by_track_series[(k[0], pi[1] if pi else None)].append((k, d))
     for (track, ser), ok in by_track_series.items():
-        maj = C._majority([d["off"] for _k, d in ok])
+        maj, _offs, holds = C.settle_series(ok, C.track_pages(idx.values(), track), lambda d: {"sheet_number": d["p_sheet"], "sheet_title": d["p_title"]},
+                                            lambda ref: _title(ref, idx))
         for k, d in ok:
             if d["off"] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
                             "the series offset cannot be read")
             elif maj is None:
                 d["why"] = "the track's P/A pairs state no one series offset"
-            elif d["off"] != maj and not C.second_level(d, ok, maj, lambda ref: _title(ref, idx)):
+            elif not holds[k] and not C.second_level(d, ok, maj, lambda ref: _title(ref, idx)):
                 d["why"] = (f"{d['p_sheet']} pairs with {d['a'].get('sheet_number')} at {d['off']:+d} in the "
                             f"series; the track's offset is {maj:+d}")
     for k, d in ppairs.items():

@@ -1335,6 +1335,22 @@ def _index_by_page(pages: Iterable[dict]) -> Dict[str, dict]:
     return {str(p.get("page_id")): p for p in pages or [] if p.get("page_id")}
 
 
+def track_pages(pages: Iterable[dict], track: Any) -> List[dict]:
+    """The plan sheets of one track (every page when the pages carry no track)."""
+    got = [p for p in pages if _K.role_of(p) == "plan"]
+    mine = [p for p in got if (p.get("drawing_track") or "filed") == track]
+    return mine or got
+
+
+def settle_series(ok: Sequence[tuple], pages: Iterable[dict], sheet_of, a_title) -> Tuple[Optional[int], Dict[Any, Optional[int]], Dict[Any, bool]]:
+    """(the series' offset or None, {pair key: its offset}, {pair key: holds}) by lib.plan_sheet_kind.Series; d["off"] is set too."""
+    maj, offs, holds = _K.Series(pages).check([(sheet_of(d), dict(d["a"], sheet_title=a_title(d["a"]))) for _k, d in ok])
+    for (_k, d), o in zip(ok, offs):
+        d["off"] = o
+    keys = [k for k, _d in ok]
+    return maj, dict(zip(keys, offs)), dict(zip(keys, holds))
+
+
 def second_level(d: dict, ok: Sequence[tuple], maj: int, title_of) -> bool:
     """One architect's plan drawn for two levels ("ROOF AND BULKHEAD") takes two sheets, and the second is one number on:
     that one step is allowed, when the sheet one below it is paired with the same plan. No other offset is."""
@@ -1351,10 +1367,8 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     idx = _index_by_page(pages)
 
     def gate_level(title):
-        """The levels of one printed title for a PAIR: one level, or a compound plan's named levels; a typical set of numbered
-        floors is not one level and refuses here as before."""
-        lv = _K.floors_of(title)
-        return None if (not lv or _K.is_typical_levels(lv)) else lv
+        """The levels of one printed title for a PAIR: one level, a compound plan's named levels, or the floors a typical plan names."""
+        return _K.floors_of(title) or None
 
     def _why(title):
         w = _K.floors_why(title)
@@ -1376,6 +1390,9 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             t = (idx.get(str(ref.get("page_id"))) or {}).get("sheet_title")
         return t
 
+    def settle(ok, track, sheet_of):
+        return settle_series(ok, track_pages(idx.values(), track), lambda d: dict(sheet_of(d), sheet_title=title_of(sheet_of(d))), title_of)
+
     # ── S pairs: one decision per (track, S page, A page) ──────────────────
     spairs: Dict[Tuple, dict] = {}
     for r in structure:
@@ -1396,7 +1413,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
         elif _gw(a, title_of(a)) or _gw(s, title_of(s)):
             why = _gw(a, title_of(a)) or _gw(s, title_of(s))
-        elif not _K.same_floor(sl, al):
+        elif not _K.same_floor(sl, al, typical=True):
             why = (f"{s.get('sheet_number')} prints {lvtext(sl)} ({title_of(s)!r}) and {a.get('sheet_number')} "
                    f"prints {lvtext(al)} ({title_of(a)!r}): not the same floor, whatever the registration says")
         elif d["row_level"] not in (None, lvtext(sl), *sl):
@@ -1404,18 +1421,14 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         d.update(level=lvtext(sl) if sl else None, why=why, sl=sl, al=al)
     for track in {k[0] for k in spairs}:
         ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
-        offs = {}
-        for k, d in ok:
-            i, j = _K.plan_number(d["s"].get("sheet_number")), _K.plan_number(d["a"].get("sheet_number"))
-            offs[k] = d["off"] = (i[1] - j[1]) if i and j else None
-        majority = _majority([v for v in offs.values()])
+        majority, offs, holds = settle(ok, track, lambda d: d["s"])
         for k, d in ok:
             if offs[k] is None:
                 d["why"] = (f"{d['s'].get('sheet_number')} or {d['a'].get('sheet_number')} is not a "
                             "numbered plan sheet: the series offset cannot be read")
             elif majority is None:
                 d["why"] = "the track's S/A pairs state no one series offset"
-            elif offs[k] != majority and not second_level(d, ok, majority, title_of):
+            elif not holds[k] and not second_level(d, ok, majority, title_of):
                 d["why"] = (f"{d['s'].get('sheet_number')} pairs with {d['a'].get('sheet_number')} at "
                             f"{offs[k]:+d} in the series; the track's offset is {majority:+d}")
             d["offset"] = offs[k]
@@ -1462,7 +1475,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
         elif _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle):
             why = _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle)
-        elif not _K.same_floor(pl, al):
+        elif not _K.same_floor(pl, al, typical=True):
             why = (f"{d['p_sheet']} prints {lvtext(pl)} ({ptitle!r}) and {a.get('sheet_number')} prints {lvtext(al)} "
                    f"({title_of(a)!r}): not the same floor, whatever the registration says")
         d.update(level=lvtext(pl) if pl else None, why=why, p_title=ptitle, pl=pl, al=al)
@@ -1472,18 +1485,14 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     for track, digit in {(k[0], p_series(d)) for k, d in ppairs.items()}:
         ok = [(k, d) for k, d in ppairs.items()
               if k[0] == track and d["why"] is None and p_series(d) == digit]
-        offs = {}
-        for k, d in ok:
-            i, j = _K.plan_number(d["p_sheet"]), _K.plan_number(d["a"].get("sheet_number"))
-            offs[k] = d["off"] = (i[1] - j[1]) if i and j else None
-        majority = _majority(list(offs.values()))
+        majority, offs, holds = settle(ok, track, lambda d: {"sheet_number": d["p_sheet"], "sheet_title": d["p_title"]})
         for k, d in ok:
             if offs[k] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
                             "the series offset cannot be read")
             elif majority is None:
                 d["why"] = "the track's P/A pairs state no one series offset"
-            elif offs[k] != majority and not second_level(d, ok, majority, title_of):
+            elif not holds[k] and not second_level(d, ok, majority, title_of):
                 d["why"] = (f"{d['p_sheet']} pairs with {d['a'].get('sheet_number')} at {offs[k]:+d} in "
                             f"the series; the track's offset is {majority:+d}")
     for k, d in ppairs.items():
@@ -2218,7 +2227,8 @@ PROBLEMS_MEANING = "Places where the drawings do not fit together, to check befo
 def _site_action(it: dict) -> str:
     """What to do at a place to check on site: the item's own instruction when it has one."""
     said = [s for t in it.get("story") or [] for s in re.split(r"(?<=\.)\s+", str(t))]
-    return next((s.rstrip(".") for s in reversed(said) if re.match(r"(?:Check|Measure|Look|Ask|Find out|Confirm)\b", s)), ACTION_SITE)
+    own = (s.rstrip(".") for s in reversed(said) if re.match(r"(?:Check|Measure|Look|Ask|Find out|Confirm)\b", s))
+    return next(own, ACTION_SITE)
 
 
 def was_compared(payload: Dict[str, Any], track: Any = None) -> bool:

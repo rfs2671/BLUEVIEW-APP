@@ -176,6 +176,14 @@ FRAME_PAD_PT = 12.0
 FRAME_MIN_WORDS = 3
 
 
+class SheetNotCounted(ValueError):
+    """One sheet whose labels cannot be placed for certain: that sheet is not counted, and `plain` says why in a reader's words."""
+
+    def __init__(self, message: str, plain: str):
+        super().__init__(message)
+        self.plain = plain
+
+
 def frame_check(page, reads, crop=None):
     """(ok, why): do the sweep's reads sit where the page's own text layer
     prints the same words? On a rotated page this is the evidence that the
@@ -295,9 +303,14 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     # are the same tiles, placed by the same arithmetic.
     if page.rotation and region is None and ink_below is None:
         ok, why = frame_check(page, out, (0, 0, edge, H))
+        if not ok and why.endswith(", 0 read only elsewhere"):
+            # nothing is out of place: the sheet prints too few words of its own to tell by (its lettering is drawn as lines)
+            raise SheetNotCounted(f"sweep: page rotation {page.rotation} - too few of the sheet's own words to check the reads against ({why})",
+                                  "the sheet is turned and prints too few words that a program can read to be sure where its labels stand")
         if not ok:
-            raise ValueError(f"sweep: page rotation {page.rotation} - the reads do not "
-                             f"land on the page's own words ({why})")
+            raise SheetNotCounted(f"sweep: page rotation {page.rotation} - the reads do not "
+                                  f"land on the page's own words ({why})",
+                                  "the sheet is turned and the labels read on its picture do not land where its own words stand")
     return out
 
 

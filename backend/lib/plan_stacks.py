@@ -1904,7 +1904,11 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
     #: a plan titled for two or more named levels ("ROOF AND BULKHEAD PLAN"): it covers each of them (plan_sheet_kind.same_floor)
     arch_compound: List[Tuple[Tuple[str, ...], dict]] = []
     compound_served: set = set()
+    typical_served: set = set()
     views: Dict[int, tuple] = {}
+    others, arch = list(others), list(arch)
+    from lib import plan_sheet_kind as _K
+    numbers = _K.Series([p for p in others if is_plan(p)] + [a for a in arch if _K_is_arch(a) and is_plan(a) and not _K_whole(a)])
     for a in arch:
         s = _series(a.get("sheet_number"))
         if not s or not _K_is_arch(a) or not is_plan(a):
@@ -1955,10 +1959,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             if not floors:
                 refused.append((p, f"{num}: {why}"))
                 continue
-            match = arch_typical.get(tuple(floors)) or []
+            match = arch_typical.get(tuple(floors)) or [a for fl, plans_ in arch_typical.items() if set(floors) < set(fl) for a in plans_]
             if len(match) != 1:
-                refused.append((p, f"{num}: {why}; and {len(match)} architectural plans are titled for "
-                                   f"the same floors ({', '.join(floors)})"
+                refused.append((p, f"{num}: its title does not name one floor but {', '.join(floors)}, and {len(match) or 'no'} architectural plans are titled for "
+                                   f"the same floors"
                                    + (f" ({', '.join(a['sheet_number'] for a in match)})" if match else "")))
                 continue
             a = match[0]
@@ -1967,6 +1971,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             continue
         # the level's own plan first; else the compound plan that names it, under lib.plan_sheet_kind.compound_refusal
         match = arch_by_level.get(lvl) or []
+        if not match:                 # a plan titled for several floors is the plan of each of them
+            match = [a for fl, plans_ in arch_typical.items() if lvl in {f"FLOOR_{f}" for f in fl} for a in plans_]
+            if len(match) == 1:
+                typical_served.add(id(p))
         if not match:
             named = [a for levels, a in arch_compound if _K_same(lvl, levels)]
             whys = [(a, _K_compound(lvl, a, drawings_of)) for a in named]
@@ -2000,9 +2008,11 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
     pairs: List[Tuple[dict, dict, int]] = []
     series: Dict[str, Dict[str, Any]] = {}
     for key, rows in sorted(cand.items()):
+        off, offs, holds = numbers.check([(p, a) for p, a, _o in rows])
+        rows = [(p, a, o) for (p, a, _o), o in zip(rows, offs)]
         c = Counter(off for _p, _a, off in rows)
-        off, n = c.most_common(1)[0]
-        if 2 * n <= len(rows):
+        n = c[off] if off is not None else max(c.values())
+        if off is None:
             series[key] = {"offset": None, "held_by": n, "of": len(rows),
                            "offsets": dict(c)}
             for p, a, o in rows:
@@ -2011,9 +2021,9 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             continue
         series[key] = {"offset": off, "held_by": n, "of": len(rows)}
         held = {id(a) for _p, a, o in rows if o == off}
-        for p, a, o in rows:
+        for (p, a, o), ok in zip(rows, holds):
             # the second level of a compound plan stands one off by its nature: its sheet's other level holds the offset
-            if o == off or (id(p) in compound_served and id(a) in held):
+            if ok or (id(p) in compound_served and id(a) in held):
                 pairs.append((p, a, o))
             else:
                 refused.append((p, f"{p['sheet_number']}: titled at the level of "

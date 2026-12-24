@@ -69320,9 +69320,19 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 extra["set_answers"] = set_answers
             if progress is not None:
                 extra["progress"] = progress.callback(track)
-            out = await asyncio.to_thread(run_pass, pages, open_page, schedules,
-                                          door_pages, track=track, sweeps=sweeps,
-                                          plan_only=plan_only, **extra)
+            try:
+                out = await asyncio.to_thread(run_pass, pages, open_page, schedules,
+                                              door_pages, track=track, sweeps=sweeps,
+                                              plan_only=plan_only, **extra)
+            except Exception as e:
+                # THE COUNT OF ONE SET IS NOT THE PLAN CHECK: the stacks, the structure and the clash list below need none of it.
+                # Every mechanical sheet of the set is refused by name, so no total reads as complete.
+                logger.exception("plan count %s %s failed: %r", pid, track, e)
+                from lib import plan_emit as _emit, plan_sheet_kind as _kind
+                out = {"rows": [_emit.sheet_refusal(p, "the count of this set stopped before it was finished, so nothing on this sheet is counted",
+                                                    pass_key=f"{track}|{p.get('sheet_number')}", role="mechanical")
+                                for p in pages if _kind.is_discipline(p, "M")],
+                       "summary": {"track": track, "failed": type(e).__name__, "door": None, "floors": [], "pairs": []}}
             rows += out["rows"]
             areas += out.get("areas") or []
             walls += out.get("walls") or []

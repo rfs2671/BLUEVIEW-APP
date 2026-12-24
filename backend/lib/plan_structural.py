@@ -186,6 +186,10 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             continue
         lv = level_text(lvs)
         cands = a_by_level.get(lvs, [])
+        if not cands and len(lvs) == 1:   # a plan titled for several numbered floors is the plan of each of them
+            cands = [c for alv, cs in a_by_level.items() if _K.is_typical_levels(alv) and _K.same_floor(lvs, alv, typical=True) for c in cs]
+        elif not cands and _K.is_typical_levels(lvs):
+            cands = [c for alv, cs in a_by_level.items() if set(lvs) < set(alv) and _K.is_typical_levels(alv) for c in cs]
         if not cands and allow_compound:  # a compound plan ("ROOF & MECHANICAL BULKHEAD PLAN") covers the single level it names
             cands = [c for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
             # a plan of several levels serves one of them under lib.plan_sheet_kind.compound_refusal
@@ -228,18 +232,20 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                                                  + ", ".join(str(c[1].get('sheet_number')) for c in cands)})
             continue
         matched.append((i - cands[0][0], p, cands[0][1], lvs))
+    numbers_ = _K.Series([p for d in {disc, arch} for _i, p in plans.get(d, [])])
+    offset, offs, holds = numbers_.check([(s, a) for _k, s, a, _l in matched])
+    matched = [(o, *m[1:]) for m, o in zip(matched, offs)]
     votes = defaultdict(int)
     for k, *_ in matched:
         votes[k] += 1
-    offset = next((k for k, v in votes.items() if 2 * v > len(matched)), None)
     pairs = []
     held = {id(a) for k, _s, a, _lvs in matched if k == offset}
-    for k, s, a, lvs in matched:
+    for (k, s, a, lvs), ok in zip(matched, holds):
         lv = level_text(lvs)
         if offset is None:
             refused.append({"page": s, "reason": "the set states no series offset: "
                                                  + ", ".join(f"{v} sheet(s) at {k:+d}" for k, v in sorted(votes.items()))})
-        elif k != offset and not (id(s) in compound_served and id(a) in held):
+        elif not ok and not (id(s) in compound_served and id(a) in held):
             # (the second level of a compound plan stands one off by its nature)
             refused.append({"page": s, "reason": f"{s.get('sheet_number')} ({lv}) would pair with "
                                                  f"{a.get('sheet_number')}, {k:+d} in the series; the set's "
@@ -345,8 +351,8 @@ def walls_prove(elements: Sequence[dict], arch_sheet: dict, rg: dict) -> dict:
     readings differ by is added to the line-up error, so nothing smaller than that is ever told as a clash."""
     from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN
     m, f, n = rg.get("margin"), rg.get("anchor_fraction") or 0.0, rg.get("anchors") or 0
-    floors_only = all(re.match(r"registration not confident: |drawn at \d", w.strip()) for w in str(rg.get("refused") or "").split(";"))
-    if rg.get("usable") or rg.get("turned") or rg.get("dx") is None or m is None or not floors_only or n < 3 * PS.reg.MIN_ANCHORS or m < NEAR_MARGIN or f < NEAR_FRACTION \
+    near_miss = all(re.match(r"registration not confident: |drawn at \d", w.strip()) for w in str(rg.get("refused") or "").split(";"))
+    if rg.get("usable") or rg.get("turned") or rg.get("dx") is None or m is None or not near_miss or n < 3 * PS.reg.MIN_ANCHORS or m < NEAR_MARGIN or f < NEAR_FRACTION \
             or (m < MIN_MARGIN and f < MIN_ANCHOR_FRACTION):
         return rg
     from lib import plan_lineup as LU

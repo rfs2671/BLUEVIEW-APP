@@ -112,6 +112,8 @@ _PRE = [
     # an inch dimension
     (re.compile(r"\b\d+(?:\s*-?\s*\d+/\d+)?\s*(?:[\"\u201d]|''|\bIN\b|\bINCH(?:ES)?\b|\bFT\b|\bFEET\b|\bSF\b|\bPSF\b|\bPSI\b|"
                 r"\bKSI\b|\bMM\b|\bCM\b|\bLBS?\b|\bKIPS?\b|\bGA\b|\bDEG\b)\.?"), " " + _DIM + " "),
+    # "1ST PROPOSED FLOOR PLAN": the floor to be built is the floor
+    (re.compile(r"(?<=\d(?:ST|ND|RD|TH))\s+(?:PROPOSED|NEW)\s+(?=FLOORS?\b)"), " "),
     # level words -> FLOOR; LEVEL keeps its own family (LEVEL n may be FLOOR n-1 on a given building)
     (re.compile(r"\bFLOORS?\b"), " FLOOR "),
     (re.compile(r"\bLEVELS?\b"), " \u00a7LEVELW "),
@@ -840,7 +842,7 @@ def _production(title: Any, tokens: Sequence[str]) -> Optional[str]:
         }
         _LEVEL_RX.extend((name, re.compile(wide.get(name, PRODUCTION_PATTERNS[name]))) for name in LEVEL_PRODUCTIONS)
     t = re.sub(r"[\u2010-\u2015\u2212]", "-", str(title or "").replace("\u00a7", " ").upper())
-    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"\b(" + _ORDF + r")\s+(?:PROPOSED|NEW)\s+(?=FLOORS?\b)", r"\1 ", re.sub(r"\s+", " ", t).strip())       # as the pre-pass reads it
     hit = [name for name, rx in _LEVEL_RX if rx.search(t)]
     # EVERY kind of level the title names needs a production of its own kind among the hits (a roof's production cannot accept a floor)
     floor_prods = {"ordinal + FLOOR", "ordinal word + FLOOR", "range with a hyphen", "range with TO / THRU", "list with & / AND", "list with commas",

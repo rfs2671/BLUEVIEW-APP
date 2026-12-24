@@ -30,7 +30,7 @@ FOUNDATION PLAN". So:
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_sheet_roles as R
@@ -249,18 +249,67 @@ def _compound(toks: Sequence[str]) -> Tuple[str, ...]:
     return tuple(got) if len(got) >= 2 and not _numbered(got) else ()
 
 
-def same_floor(a: Sequence[str], b: Sequence[str]) -> bool:
+def same_floor(a: Sequence[str], b: Sequence[str], *, typical: bool = False) -> bool:
     """True when two titles' levels are the same floor(s): equal sets, or one title names ONE level and the other is a compound
-    plan (no typical numbered set) that names it too."""
+    plan (no typical numbered set) that names it too. `typical`: a plan titled for several numbered floors is the plan of each of them,
+    so one of its floors answers it too (a caller first looks for a plan of that floor alone)."""
     a, b = tuple(a or ()), tuple(b or ())
     if not a or not b:
         return False
     if sorted(a) == sorted(b):
         return True
     for x, y in ((a, b), (b, a)):
-        if len(x) == 1 and x[0] in y and len(_numbered(y)) <= 1:
+        if len(x) == 1 and x[0] in y and (typical or len(_numbered(y)) <= 1):
             return True
     return False
+
+
+class Series:
+    """THE NUMBERS OF PAIRED PLANS (the check that catches a wrong title): the sheets of one series stand the same number of sheets from
+    their architect's plans. One plan drawn for floors 4 to 6 takes one number where the other set takes three: when the very next numbers
+    are other plans it stands for each floor it names in the count, and when they are left free the numbers count as they are."""
+
+    def __init__(self, pages: Iterable[dict]):
+        self.more: Dict[Tuple[str, str], Dict[int, int]] = {}
+        used: Dict[Tuple[str, str], Dict[int, List[str]]] = {}
+        for p in pages or ():
+            pn, lv = plan_number(p.get("sheet_number")), floors_of(p.get("sheet_title"))
+            if pn and lv and _PLAN_WORD.search(str(p.get("sheet_title") or "")):
+                for d in disciplines_of(p):
+                    used.setdefault((d, pn[0]), {})[pn[1]] = _numbered(lv)
+        for key, nums in used.items():
+            alone = {v[0] for v in nums.values() if len(v) == 1}                     # a floor with a plan of its own needs no second number
+            size = {s: len([f for f in v if f not in alone]) for s, v in nums.items() if len(v) > 1}
+            self.more[key] = {s: n - 1 for s, n in size.items() if n > 1 and any(s < t < s + n for t in nums)}
+
+    def _at(self, sheet: dict, level: Optional[str]) -> Optional[Tuple[int, int, int]]:
+        """(number, number with the earlier plans of several floors counted out, this floor's place on its own plan)."""
+        pn = plan_number(sheet.get("sheet_number"))
+        if not pn:
+            return None
+        lv = _numbered(floors_of(sheet.get("sheet_title")))
+        d = next(iter(disciplines_of(sheet)), "")
+        on = lv.index(level) if level in lv else 0
+        return pn[1], pn[1] + sum(n for s, n in self.more.get((d, pn[0]), {}).items() if s < pn[1]), on
+
+    def check(self, pairs: Sequence[Tuple[dict, dict]]) -> Tuple[Optional[int], List[Optional[int]], List[bool]]:
+        """(the set's offset or None, each pair's offset in the counting chosen, whether each pair holds it) for [(sheet, architect's sheet)]."""
+        raw, out = [], []
+        for o, a in pairs:
+            lo, la = _numbered(floors_of(o.get("sheet_title"))), _numbered(floors_of(a.get("sheet_title")))
+            lv = lo[0] if len(lo) == 1 else la[0] if len(la) == 1 else None
+            x, y = self._at(o, lv), self._at(a, lv)
+            raw.append(None if not x or not y else x[0] + x[2] - y[0] - y[2])      # a number is kept for each floor of a plan drawn once
+            out.append(None if not x or not y else x[1] + x[2] - y[1] - y[2])
+
+        def most(v):
+            c = Counter(t for t in v if t is not None)
+            k, n = c.most_common(1)[0] if c else (None, 0)
+            return (k, n) if 2 * n > len(v) else (None, 0)
+        s, r = most(out)[0], most(raw)[0]
+        if s is not None or r is None:
+            return s, out, [s is not None and v == s for v in out]
+        return r, raw, [r is not None and v == r for v in raw]
 
 
 class Drawing(tuple):
