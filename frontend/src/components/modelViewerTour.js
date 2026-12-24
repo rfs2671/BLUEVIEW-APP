@@ -70,10 +70,11 @@ export function stairCaption(no, toLevel, st) {
  * What tapping a stair says: the whole run it makes, floor to floor, and how many drawings show it.
  * "Stair 1: from the 1st floor to the roof. Shown on 6 drawings." A stair named but not outlined says so.
  */
-export function stairRunLine(no, fromLevel, toLevel, sheets, outline = true) {
+export function stairRunLine(no, fromLevel, toLevel, sheets, outline = true, open = false) {
   const n = Math.max(0, Number(sheets) || 0);
-  const on = n > 0 ? ` ${outline ? 'Shown' : 'Named'} on ${n} ${n === 1 ? 'drawing' : 'drawings'}.` : '';
-  const span = fromLevel != null && toLevel != null ? `from ${thePhrase(fromLevel)} to ${thePhrase(toLevel)}` : 'between floors';
+  // `open`: the floor above has no plan in the model. How far it is drawn is not how far it goes, nor are its drawings all of them.
+  const on = open ? ` The drawings may take ${typeof no === 'string' && /^Stairs/.test(no) ? 'them' : 'it'} higher.` : n > 0 ? ` ${outline ? 'Shown' : 'Named'} on ${n} ${n === 1 ? 'drawing' : 'drawings'}.` : '';
+  const span = fromLevel != null && toLevel != null ? `${open ? 'drawn here ' : ''}from ${thePhrase(fromLevel)} to ${thePhrase(toLevel)}` : 'between floors';
   return `${typeof no === 'string' ? no : `Stair ${no}`}: ${span}.${on}${outline ? '' : ' Its size was not read.'}`;
 }
 
@@ -85,11 +86,11 @@ export function stairsSay(stairs) {
   const by = new Map();
   for (const x of stairs || []) {
     if (!x || x.stair_no == null) continue;
-    const key = [x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false].join('|');
+    const key = [x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false, x.run_open === true].join('|');
     if (!by.has(key)) by.set(key, { x, nos: [] });
     by.get(key).nos.push(Number(x.stair_no));
   }
-  const runs = [...by.values()].map(({ x, nos }) => stairRunLine(stairsTag(nos), x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false));
+  const runs = [...by.values()].map(({ x, nos }) => stairRunLine(stairsTag(nos), x.run_from, x.run_to, (x.run_sheets || []).length, x.outline_read !== false, x.run_open === true));
   const notes = [...new Set((stairs || []).map((x) => String((x && x.typical_note) || '').trim().replace(/\.$/, '')).filter(Boolean))];
   return [...runs, ...notes.map((t) => `${t.charAt(0).toUpperCase()}${t.slice(1)}.`)].join(' ');
 }

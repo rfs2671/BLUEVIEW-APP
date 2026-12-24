@@ -97,7 +97,7 @@ ok(M.toCheckLine(8) === '8 to check' && M.toCheckLine(0) === 'Nothing to check',
 // ── the words ────────────────────────────────────────────────────────────────
 ok(M.clashStatusLabel('flag') === 'An engineer should look at this one', 'flag wording');
 ok(M.clashStatusLabel('within_tolerance') === 'Probably fine, check on site', 'within-margin wording');
-ok(M.levelLabel('FLOOR_2') === 'Floor 2' && M.levelLabel('MEZZANINE') === 'Mezzanine' && M.levelLabel('3') === 'Level 3'
+ok(M.levelLabel('FLOOR_2') === '2nd floor' && M.levelLabel('MEZZANINE') === 'Mezzanine' && M.levelLabel('3') === '3rd floor'
   && M.levelLabel(null) === 'No level', 'level labels');
 ok(M.lengthWords(3.5) === '3 1/2 in' && M.lengthWords(18) === '1 ft 6 in' && M.lengthWords(12) === '1 ft' && M.lengthWords(30.25) === '2 ft 6 1/2 in'
   && M.lengthWords(null) === '' && M.lengthWords(-1) === '', 'lengths are said in feet and inches');
@@ -112,11 +112,39 @@ ok(M.setOptions(['filed', 'post_co']).map((o) => o.label).join() === 'Latest dra
 ok(M.defaultSet(['filed', 'post_co']) === 'post_co' && M.defaultSet(['filed']) === 'filed' && M.defaultSet([]) === null, 'the default is the latest drawings when there are any');
 
 // ── a problem, in a line ─────────────────────────────────────────────────────
+// What the server really sends: drawing numbers, the machine's own floor names, an object as the basis, an engineer's note.
+{
+  const real = (a, b, x) => M.normalizeClash({ status: 'ready', items: [{ id: 'q', level: 'FLOOR_1', track: 'post_co', a, b, where: 'A-900.00 FLOOR_1 (post_co)', status: 'flag',
+    note: 'flag for engineer review: 31 drawn piece(s) (15 straight, 16 curved); margins S->A 1.679, P->A 3.489', overlap_in: 4.4, sheets: ['S-901.00', 'A-900.00'],
+    pair_basis: { level: 'FLOOR_1', a: 'x' }, counts: { runs: 2, risers: 1 }, ...x }] }).items[0];
+  const says = (a, b) => M.meetsLine(real(a, b));
+  const want = [
+    ['S-901.00 SW 1 (shear wall)', 'P-901.00 sanitary pipe', 'Shear wall SW 1 meets a sanitary pipe'],
+    ['S-901.00 SW 1 (shear wall) hold-down zone (end posts)', 'P-901.00 vent pipe', 'Shear wall SW 1 (its tied-down end) meets a vent pipe'],
+    ['SW 3 braced frame', 'P-901.00 stacks', 'Steel brace SW 3 meets pipes going up through the floors'],
+    ['S-900.00 concrete shear wall', 'P-901.00, P-902.00 water pipe', 'Concrete shear wall meets a water pipe'],
+    ['Duct D-1', 'Beam B-4', 'Duct D-1 meets Beam B-4'], ['', '', 'Two things on the drawings meet'],
+  ];
+  for (const [a, b, line] of want) ok(says(a, b) === line, `${says(a, b)}`);
+  const one = real('S-901.00 SW 1 (shear wall)', 'P-901.00 vent pipe');
+  ok(M.whereWords(one) === '1st floor' && M.placeWords(one) === '', `where: ${M.whereWords(one)}`);
+  const rows = M.itemDetails(one).map((x) => `${x.label}: ${x.value}`).join(' | ');
+  ok(!/object|FLOOR_|flag for|margin|->/.test(rows) && /Pipes here: 2 running across, 1 going up/.test(rows) && /Drawings: S-901\.00, A-900\.00/.test(rows), rows);
+  const off = M.disagreeLine({ note: 'V-4 drawn 23.8 in off its stack position on P-904.00; other floors agree: V-4 sits 23.8 in from the position P-901.00 agree on (ruling 9)' });
+  ok(off === 'Pipe V-4 is drawn about 2 ft away from where the other floors show it. See drawing P-904.00.', off);
+  ok(M.disagreeLine({ note: 'something else' }) === '', 'a note it does not know makes no sentence');
+  const groups = M.groupByFloor([real('a', 'b'), real('c', 'd', { id: 'z', level: 'FLOOR_2' }), real('e', 'f', { id: 'y' })]);
+  ok(M.pageGroups(groups, 1)[0].total === 2 && M.floorsLine(groups) === '1st floor: 2, 2nd floor: 1', M.floorsLine(groups));
+  const page = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
+  ok(/`\/project\/\$\{projectId\}`/.test(page) && !/`\/projects\/\$\{projectId\}`/.test(page) && /backOr\(router, /.test(page), 'Back goes to the job, on a screen that is there');
+  ok(/title="See the 3D building"/.test(page) && page.indexOf('title="See the 3D building"') < page.indexOf('<PlanQuestionsBanner'), 'the building can be opened from the top of the page');
+  ok(/title="See this floor in 3D"/.test(page) && /\$\{g\.label\}: \$\{g\.total\}/.test(page), 'a problem opens its floor in 3D, and each floor says how many it has');
+}
 const itm = M.normalizeClash({ status: 'ready', items: [
   { id: 'a', level: 'FLOOR_2', track: 'filed', a: 'Duct D-1', b: 'Beam B-4', where: 'Gridline C/4, sheet M-102.00', status: 'flag',
     note: 'Overlap about 3.5 in.', overlap_in: 3.5, sheets: ['M-102.00', 'S-201.00'], pair_basis: 'both drawn on the same grid', residual_in: 0.4 }] }).items[0];
 ok(M.meetsLine(itm) === 'Duct D-1 meets Beam B-4', 'one line: what meets what');
-ok(M.whereWords(itm) === 'Floor 2, Gridline C/4', 'where, in words, without the drawing sheet');
+ok(M.whereWords(itm) === '2nd floor, Gridline C/4', 'where, in words, without the drawing sheet');
 const det = M.itemDetails(itm);
 ok(det.map((r) => r.label).join() === 'Where,How far they overlap,Drawings,Based on,Note' && det[1].value === '3 1/2 in' && det[2].value === 'M-102.00, S-201.00',
   'the numbers and sheets live under Details, in feet and inches');
@@ -125,7 +153,7 @@ ok(M.itemDetails({}).length === 0, 'an item with nothing to say has no Details')
 const grp = M.groupByFloor([
   { id: '1', level: 'FLOOR_10', status: 'flag' }, { id: '2', level: 'FLOOR_2', status: 'within_tolerance' },
   { id: '3', level: 'FLOOR_2', status: 'flag' }, { id: '4', level: null, status: 'flag' }, { id: '5', level: 'ROOF', status: 'flag' }]);
-ok(grp.map((g) => g.label).join() === 'Floor 2,Floor 10,Roof,Floor not stated', 'grouped by floor, lowest first, floor-not-stated last');
+ok(grp.map((g) => g.label).join() === '2nd floor,10th floor,Roof,Floor not stated', 'grouped by floor, lowest first, floor-not-stated last');
 ok(grp[0].items.map((i) => i.id).join() === '3,2', 'inside a floor the ones to check come first');
 const pg = M.pageGroups(grp, 3);
 ok(pg.reduce((n, g) => n + g.items.length, 0) === 3 && pg.length === 2, 'paging cuts across floors');
@@ -178,7 +206,7 @@ ok(M.marginLine('Moving any wall 1 in would change 3 of the 24 items listed.') =
 ok(M.shortDate('2026-12-15T10:00:00Z', NOW) === 'Dec 15' && M.shortDate('2025-03-02T10:00:00Z', NOW) === 'Mar 2, 2025' && M.shortDate('x', NOW) === null, 'short dates');
 
 // ── a tapped part ────────────────────────────────────────────────────────────
-ok(M.plainPart({ class: 'struct_post', level: 'FLOOR_2', tag: 'P1' }).name === 'Steel post P1' && M.plainPart({ class: 'struct_post', level: 'FLOOR_2' }).where === 'Floor 2', 'a post is a steel post');
+ok(M.plainPart({ class: 'struct_post', level: 'FLOOR_2', tag: 'P1' }).name === 'Steel post P1' && M.plainPart({ class: 'struct_post', level: 'FLOOR_2' }).where === '2nd floor', 'a post is a steel post');
 ok(M.plainPart({ class: 'wall_stud_line' }).name === 'Wall' && M.plainPart({ class: 'plumbing_stack' }).name === 'Plumbing stack' && M.plainPart({ kind: 'beam' }).name === 'Beam', 'plain names');
 ok(M.plainPart({ class: 'mystery_thing' }).name === 'Mystery thing' && M.plainPart(null).name === 'Part of the building' && M.plainPart({}).where === '', 'an unknown part is named from itself, never invented');
 

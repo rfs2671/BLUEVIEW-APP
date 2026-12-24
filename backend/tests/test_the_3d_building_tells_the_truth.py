@@ -256,6 +256,84 @@ class ThePlanPicturesGround(unittest.TestCase):
         self.assertLess(m["plan_ft"]["x1"], 65.0)
 
 
+class AStairThatMayGoHigher(unittest.TestCase):
+    """The floor above has no plan in the model: how far the stair is drawn is not how far it goes, and the drawings that show it are not
+    all of them."""
+
+    def stairs(self, *floors, plans):
+        boxes = {"FLOOR_1": T.F1_BOX, "FLOOR_2": T.f2_box(), "FLOOR_3": T.F1_BOX}
+        W, S, K, A = T.rows()
+        only = lambda rows: [r for r in rows if any(T.PAGES[lv][0] in str(r) for lv in plans)]      # noqa: E731
+        return [e for e in M.build_track("filed", wall_rows=only(W), structure_rows=only(S), stack_rows=only(K),
+                                         area_rows=only(A) + [T.stair_label(1, lv, boxes[lv]) for lv in floors],
+                                         level_record=T.LEVELS, registrations=[r for r in T.REGS if r["level"] in plans])["elements"]
+                if e["kind"] == "stair"]
+
+    def test_it_says_so_when_the_floor_above_has_no_plan(self):
+        (e,) = self.stairs("FLOOR_1", "FLOOR_2", plans=("FLOOR_1", "FLOOR_2"))
+        self.assertEqual((e["run_to"], e.get("run_open")), ("FLOOR_2", True))
+
+    def test_it_says_nothing_when_the_floor_above_has_a_plan_and_no_stair(self):
+        (e,) = self.stairs("FLOOR_1", "FLOOR_2", plans=("FLOOR_1", "FLOOR_2", "FLOOR_3"))
+        self.assertNotIn("run_open", e)
+
+
+class WhatIsLeftOut(unittest.TestCase):
+    def left(self, m):
+        return {(r["what"], r["why"]) for r in m["refused"]}
+
+    def test_every_door_and_window_of_a_sheet_that_does_not_fit_is_counted(self):
+        regs = [T.reg("FLOOR_1", base=True), T.reg("FLOOR_2", dx=18.0, dy=-9.0), T.reg("FLOOR_3", usable=False, refused="no match")]
+        m = build([page_row("FLOOR_3", doors=[door(a0=a) for a in (300.0, 400.0, 500.0)], windows=[window(), window(a0=1000.0)])], regs=regs)
+        what = {w for w, _y in self.left(m)}
+        self.assertIn("3 door on A-3", what)
+        self.assertIn("2 window on A-3", what)
+
+    def test_a_wall_of_a_structural_drawing_that_does_not_fit_says_that(self):
+        s = T.post(9, "FLOOR_2", [[300, 300], [400, 300], [400, 306], [300, 306]])
+        s.update(element="wall", placement="refused", refused="registration not confident")
+        (why,) = [y for w, y in self.left(build(structure=[s])) if "wall" in w]
+        self.assertIn("not placed on the architectural plan", why)
+
+
+class ARowOfFittingsIsNoWall(unittest.TestCase):
+    """Mailboxes, lockers and shelves are drawn as small equal pieces, evenly spaced. No room is a foot and a half wide."""
+
+    def row(self, n=6, step=24.0, w=1.2, d=4.0, off=0.0):
+        return [T.wall(20 + i, "FLOOR_2", (400 + i * step + (off if i == 2 else 0), 300, 400 + i * step + w + (off if i == 2 else 0), 300 + d),
+                       status="untyped", typ=None) for i in range(n)]
+
+    def drawn(self, extra):
+        base = len([e for e in build()["elements"] if e["kind"] == "wall"])
+        m = build(extra_walls=extra)
+        return len([e for e in m["elements"] if e["kind"] == "wall"]) - base, m
+
+    def test_the_row_is_not_drawn_and_not_missing(self):
+        n, m = self.drawn(self.row())
+        self.assertEqual(n, 0)
+        self.assertEqual(len([r for r in m["refused_detail"] if "evenly spaced" in r["why"]]), 6)
+        self.assertFalse([r for r in m["refused"] if "evenly spaced" in r["why"]])
+
+    def test_the_same_along_the_other_way(self):
+        rows = self.row()
+        for r in rows:
+            x0, y0, x1, y1 = r["payload"]["rect"]
+            r["payload"].update(rect=[y0, x0, y1, x1], pieces=[[y0, x0, y1, x1]])
+        self.assertEqual(self.drawn(rows)[0], 0)
+
+    def test_what_is_not_that_stays(self):
+        for rows, why in ((self.row(n=4), "four pieces are not a row"), (self.row(off=6.0), "not evenly spaced"),
+                          (self.row(step=60.0), "room to walk between them"), (self.row(d=30.0), "long enough to be a wall")):
+            self.assertEqual(self.drawn(rows)[0], len(rows), why)
+
+    def test_a_wall_the_drawing_gives_a_type_stays(self):
+        rows = self.row()
+        for r in rows:
+            r.update(status="typed")
+            r["payload"]["wall_type"] = "P1"
+        self.assertEqual(self.drawn(rows)[0], 6)
+
+
 class PlainWords(unittest.TestCase):
     def test_no_reason_uses_a_draftsmans_words(self):
         why = [{"payload": {"kind": "refused", "why": "no wall layer"}}]

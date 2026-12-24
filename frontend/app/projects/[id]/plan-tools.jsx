@@ -18,8 +18,11 @@ import {
   PlanButton, StatusPill, Segmented, SectionHeading, IconTile, useWash,
 } from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
+import { useWordBackRoom } from '../../../src/components/CornerInset';
 import ModelViewer from '../../../src/components/ModelViewer';
 import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
+import { learnFloors } from '../../../src/components/modelViewerWords';
+import { backOr } from '../../../src/utils/goBack';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -39,7 +42,7 @@ import {
   clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   runOutcome, runHeading, updateButton, runConfirm, jobLabel, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
-  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
+  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, placeWords, disagreeLine, floorsLine, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
 import { lastKey, readLast, peekLast, keepLast, dropLast, showLast, showAgain, showFresh, showFailed, freshLine } from '../../../src/utils/lastKnown';
@@ -469,7 +472,7 @@ function LeftOut({ info, colors }) {
 
 // One place two things meet. A flag has an amber bar down its left edge and a pill that says what to do; a
 // within-tolerance line is the same row, quiet.
-const ProblemRow = React.memo(function ProblemRow({ item, colors }) {
+const ProblemRow = React.memo(function ProblemRow({ item, colors, onSee }) {
   const [open, setOpen] = useState(false);
   const wash = useWash();
   const flag = item.status !== CLASH_STATUS.withinTolerance;
@@ -479,12 +482,16 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors }) {
       <View style={[styles.sev, { backgroundColor: flag ? colors.state.attention : colors.border.medium }]} />
       <View style={[styles.grow, styles.problemBody]}>
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
-        <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
+        {placeWords(item) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{placeWords(item)}</Text> : null}
         <View style={styles.rowWrap}>
           <StatusPill tone={flag ? 'warn' : 'info'}>{clashStatusLabel(item.status)}</StatusPill>
           {rows.length ? (
             <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
                         style={styles.detailsTap} />
+          ) : null}
+          {onSee ? (
+            <PlanButton title="See this floor in 3D" hint={`See the ${levelLabel(item.level).replace(/^./, (c) => c.toLowerCase())} in 3D`} variant="plain"
+                        onPress={() => onSee(item.level)} style={styles.detailsTap} />
           ) : null}
         </View>
         {open ? (
@@ -501,7 +508,7 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors }) {
   );
 });
 
-const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
+const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, floors3d, onSee }) {
   const [shown, setShown] = useState(PAGE);
   // The list opens by itself with the page. The rows a phone can see come first, the rest of this page a few at a time
   // right after, so the screen answers a tap while they are being drawn.
@@ -514,7 +521,8 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     const t = setTimeout(() => setDrawn((n) => n + FIRST_ROWS), 60);
     return () => clearTimeout(t);
   }, [drawn, due]);
-  const groups = pageGroups(groupByFloor(mine), Math.min(shown, drawn));
+  const all = groupByFloor(mine);
+  const groups = pageGroups(all, Math.min(shown, drawn));
   const disagree = filterClash(clash.inconsistencies, { track: set });
   const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
   return (
@@ -524,13 +532,14 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
           {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
         </Text>
       ) : null}
+      {all.length > 1 ? <Text style={[styles.body2, { color: colors.text.primary }]}>{floorsLine(all)}</Text> : null}
       {groups.map((g) => (
         <View key={g.label}>
-          <Text style={[styles.floorHead, { color: colors.text.primary }]}>{g.label}</Text>
+          <Text accessibilityRole="header" style={[styles.floorHead, { color: colors.text.primary }]}>{`${g.label}: ${g.total}`}</Text>
           {g.items.map((i, n) => (
             <View key={i.id}>
               {n > 0 ? <Rule colors={colors} /> : null}
-              <ProblemRow item={i} colors={colors} />
+              <ProblemRow item={i} colors={colors} onSee={floors3d.includes(i.level) ? onSee : undefined} />
             </View>
           ))}
         </View>
@@ -548,8 +557,8 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
           {disagree.map((r) => (
             <View key={r.id} style={styles.gap2}>
               <Text style={[styles.small, { color: colors.text.primary }]}>{whereWords(r)}</Text>
-              <Text style={[styles.small, { color: colors.text.secondary }]}>Two drawings do not match here. Ask the engineer to look.</Text>
-              {r.note ? <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${plain(r.note)}`}</Text> : null}
+              <Text style={[styles.small, { color: colors.text.secondary }]}>{`${disagreeLine(r) || 'Two drawings do not match here.'} Ask the engineer to look.`}</Text>
+              {r.note && !disagreeLine(r) ? <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${plain(r.note)}`}</Text> : null}
             </View>
           ))}
         </Collapsible>
@@ -586,7 +595,7 @@ let lastOpen = null;
 // On a wide window: big, and never past the lower edge of a short one (the top bar and the panel's own heading take 172 above it).
 const pictureHeight = (winH) => Math.max(260, Math.min(winH - 330, 780), Math.min(440, winH - 188));
 
-function ModelPanel({ track, isDesktop, active, onRetry }) {
+function ModelPanel({ track, isDesktop, active, onRetry, floor, onFloor }) {
   const { height: winH } = useWindowDimensions();
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
@@ -594,6 +603,8 @@ function ModelPanel({ track, isDesktop, active, onRetry }) {
     <View style={styles.panelBody}>
       <ModelViewer
         url={track.url}
+        level={floor}
+        onLevelChange={onFloor}
         fileName={`levelog_${track.track}_3d.glb`}
         height={pictureHeight(winH)}
         refused={track.refused}
@@ -741,6 +752,7 @@ export default function ProjectPlanToolsScreen() {
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
   // Not from what was kept on this device: megabytes of a building that has changed since would come down for nothing.
   useWarmBuilding(cardM.canOpen && !modelPart.asOf ? track : null);
+  if (track) learnFloors(track.levels.shown);       // the floors are called the same in the list as in the building
   // The date a result was made is said once: the header says when the drawings were read, so a result made the same
   // day does not repeat it.
   const readOn = reading && reading.updatedAt ? shortDate(reading.updatedAt) : null;
@@ -765,6 +777,7 @@ export default function ProjectPlanToolsScreen() {
   const view3d = useRef(null);
   // (A page laid out anew because the window changed is no tap: the viewer itself brings the picture back when it was being looked at.)
   const tapped3d = useRef(false);
+  const [brought, setBrought] = useState(0);       // somebody asked for the building from another place on this page: it comes to the top, open or not
   const has3d = seen3d && cardM.canOpen;
   useEffect(() => {
     if (openCard !== '3d' || !has3d || !tapped3d.current || Platform.OS !== 'web') return undefined;
@@ -779,7 +792,7 @@ export default function ProjectPlanToolsScreen() {
       list.scroll({ top: list.scrollTop + el.getBoundingClientRect().top - list.getBoundingClientRect().top - 4, behavior: calmScreen() ? 'auto' : 'smooth' });
     }, 30);
     return () => clearTimeout(t);
-  }, [openCard, has3d]);
+  }, [openCard, has3d, brought]);
   // Read from what was tapped last, not from what is drawn: a second tap can come before the page has followed the first.
   const toggle = (name) => {
     tapped3d.current = name === '3d';                   // looked at only when the 3D card is the open one
@@ -792,6 +805,16 @@ export default function ProjectPlanToolsScreen() {
   const openPanel = useDeferredValue(openCard);
   const panelSet = useDeferredValue(activeSet);
   const catchingUp = panelSet !== activeSet;
+  // The floor a problem is on, shown in the building; the floor buttons there take over from it.
+  const [floor3d, setFloor3d] = useState(null);
+  const see3d = useCallback((level = null) => {
+    tapped3d.current = true;
+    if (level) setFloor3d(level);
+    setPicked('3d');
+    setBrought((n) => n + 1);
+  }, []);
+  const has3dFloors = cardM.canOpen && track ? track.levels.shown : null;
+  const floors3d = useMemo(() => (has3dFloors || []).map((l) => l.level), [has3dFloors]);
 
   const tapModel = () => {
     if (modelPart.loadState === 'failed' || modelPart.loadState === 'offline') { reloadModel(); return; }
@@ -855,13 +878,14 @@ export default function ProjectPlanToolsScreen() {
 
   // Opened from a link there is no page before this one: Back then goes to the job.
   const goBack = () => backOr(router, `/project/${projectId}`);
+  const brandRoom = useWordBackRoom(136);
   const header = (
     <View style={styles.header}>
       <Pressable onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <ArrowLeft size={24} strokeWidth={2} color={text.color} />
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
-      <HeaderBrand />
+      <HeaderBrand style={brandRoom} />
     </View>
   );
 
@@ -924,7 +948,7 @@ export default function ProjectPlanToolsScreen() {
         {track ? (
           <View ref={view3d}>
             <ModelPanel key={track.track} track={track} isDesktop={isDesktop}
-                        active={openCard === '3d'} onRetry={reloadModel} />
+                        active={openCard === '3d'} onRetry={reloadModel} floor={floor3d} onFloor={setFloor3d} />
           </View>
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
@@ -937,7 +961,8 @@ export default function ProjectPlanToolsScreen() {
       <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={panelSet} colors={colors}
-                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
+                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline}
+                       floors3d={floors3d} onSee={see3d} />
       </OpenPanel>
     </View>
   ) : null;
@@ -965,6 +990,10 @@ export default function ProjectPlanToolsScreen() {
               <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} />
               {someFailed ? <Text style={[styles.body2, text]}>{someFailed}</Text> : null}
               {missing ? <StatusPill tone="warn">{missing}</StatusPill> : null}
+              {/* On a phone the building's own card is a few screens down. */}
+              {!isDesktop && cardM.canOpen && track ? (
+                <PlanButton title="See the 3D building" onPress={() => see3d()} icon={(c) => <Box size={20} color={c} />} style={styles.see3d} />
+              ) : null}
             </GlassCard>
             )} />
             {!isOnline ? (
@@ -1133,6 +1162,7 @@ const styles = StyleSheet.create({
   cardGap: { marginBottom: spacing.md },
   panelGap: { marginTop: spacing.md, marginBottom: spacing.md },
   band: { padding: spacing.md },
+  see3d: { marginTop: spacing.md },
   bandRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md },
   jobName: { fontSize: 28, lineHeight: 34, fontWeight: '800', letterSpacing: -0.6 },
   jobNameWait: { height: 30, width: '60%', borderRadius: 8, opacity: 0.5, marginBottom: 4 },
