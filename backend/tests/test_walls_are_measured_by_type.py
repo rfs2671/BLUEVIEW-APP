@@ -441,7 +441,10 @@ class FiledSecondFloor(unittest.TestCase):
         w1 = typed(self.r, "W1")
         self.assertEqual(len(w1), 2)
         for w in w1:
-            self.assertAlmostEqual(w["lf"], 35 + 8 / 12 - 2 * 11 / 12, delta=0.05)
+            # 2026-12-24: four 5'-0" windows stand in each (glazing lines between the faces, a window tag at each): the
+            # faces run on over them and their 20 ft were counted solid. Solid and glass together are the dimension
+            self.assertAlmostEqual(w["lf"] + w["opening_lf"], 35 + 8 / 12 - 2 * 11 / 12, delta=0.05)
+            self.assertEqual((w["opening_lf"], w.get("window_lf")), (20.0, 20.0))
             self.assertEqual(w["thick_in"], 10.0)
 
     def test_the_long_walls_are_the_building_length_less_the_side_walls(self):
@@ -453,7 +456,9 @@ class FiledSecondFloor(unittest.TestCase):
         w2 = typed(self.r, "W2")
         self.assertEqual(len(w2), 2)
         for w in w2:
-            self.assertAlmostEqual(w["lf"], 70.0, delta=0.05)
+            self.assertAlmostEqual(w["lf"] + w["opening_lf"], 70.0, delta=0.05)
+        # 2026-12-24: two 4'-0" windows stand in one of them: not solid wall
+        self.assertEqual(sorted(w["opening_lf"] for w in w2), [0.0, 8.0])
 
     def test_the_demising_wall_is_its_printed_28_4(self):
         p2 = [w for w in typed(self.r, "P2") if w["axis"] == "h"]
@@ -516,7 +521,8 @@ class FiledFirstFloor(unittest.TestCase):
         # the squares at both ends and runs the building's 70'-0" (was 69'-2": the left corner squares in no wall).
         # Over W1 + W2 the sum of length x thickness is 182.22 sf against a union of 181.82 (ratio 1.0022).
         r = _boyland("AR - 3.28.25.pdf", 11)
-        self.assertEqual([w["lf"] for w in typed(r, "W2")], [70.0, 70.0])
+        # 2026-12-24: a 4'-0" window stands in one of them: solid and glass together are the 70'-0"
+        self.assertEqual([(w["lf"], w["opening_lf"]) for w in typed(r, "W2")], [(66.0, 4.0), (70.0, 0.0)])
 
     def test_the_stair_wall_is_cut_where_it_leaves_the_stair(self):
         # one 6" wall line tagged P1 along the stair and P2 past it, top and

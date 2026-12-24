@@ -172,7 +172,7 @@ def _boyland(name, page):
 def _east_w1(res):
     cx = OX + 18 * 69.4165
     hits = [w for w in res["walls"] if w["axis"] == "v" and abs(w["center_pt"] - cx) < 1.0 and w["type"] == "W1"
-            and any(r[1] <= _pt(0, 25.0)[1] <= r[3] for r in w["pieces"])]
+            and min(r[1] for r in w["pieces"]) <= _pt(0, 25.0)[1] <= max(r[3] for r in w["pieces"])]
     assert len(hits) == 1, [(w["center_pt"], w["lf"], w["type"]) for w in res["walls"] if w["axis"] == "v"]
     return hits[0]
 
@@ -184,13 +184,16 @@ class TheFirstFloorEastDoorD2(unittest.TestCase):
         w = _east_w1(_boyland(name, 1))
         ys = sorted(round(18 * 0 + (OY - (r[1] + r[3]) / 2) / 18, 2) for r in w["pieces"])
         # seven pieces: 4.27-5.77, 6.27-11.27, 11.77-19.77, 20.27-30.61, D2's two 1" jamb returns, and the 2" return at
-        # the far jamb of the 40" doorway at the wall's other end (2026-12-24: it and its doorway were in no figure)
-        self.assertEqual(len(w["pieces"]), 7, ys)
+        # the far jamb of the 40" doorway at the wall's other end (2026-12-24: it and its doorway were in no figure).
+        # Two 5'-0" windows stand in two of them (glazing lines between the faces, which run on over them): each piece
+        # is two, and their 10 ft are glass, not wall
+        self.assertEqual(len(w["pieces"]), 9, ys)
         self.assertTrue(any(abs(y - 0.86) < 0.05 for y in ys), ys)
         self.assertTrue(any(abs(y - 31.15) < 0.05 for y in ys), ys)       # south jamb return
         self.assertTrue(any(abs(y - 34.56) < 0.05 for y in ys), ys)       # north jamb return
-        self.assertAlmostEqual(w["lf"], 27.0 + 2 / 12, delta=0.02)
-        self.assertEqual(w["opening_lf"], 6.67, w)                        # the two 40" doorways, reported not counted
+        self.assertAlmostEqual(w["lf"] + w["window_lf"], 27.0 + 2 / 12, delta=0.02)
+        self.assertEqual(w["window_lf"], 10.0, w)
+        self.assertAlmostEqual(w["opening_lf"] - w["window_lf"], 6.67, delta=0.01)   # the two 40" doorways, reported not counted
 
     def test_filed_gas_change(self):
         self._check("AR - 6.9.26 (Gas change).pdf")
