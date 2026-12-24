@@ -58,6 +58,9 @@ def _seed():
     db.companies.docs.append({"_id": CO_A, "name": "Acme GC", "is_deleted": False})
     db.projects.docs.append({"_id": PROJ_A, "company_id": str(CO_A),
                              "name": "Tower", "status": "active", "is_deleted": False})
+    # The signed logbook itself: the read asks it which project it is on.
+    db.logbooks.docs.append({"_id": "x", "project_id": str(PROJ_A),
+                             "is_deleted": False})
     db.signature_events.docs.append({
         "_id": EVT, "document_type": "logbook", "document_id": "x",
         "content_snapshot": {"note": SECRET}, "signer": {"name": SECRET},

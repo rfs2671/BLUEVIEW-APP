@@ -657,7 +657,7 @@ class TheOldRowsAreLabelledNotRewritten(unittest.TestCase):
             "_id": "e1", "document_type": "logbook", "document_id": "LB1",
             "version": 1, "content_snapshot": {}, "signer": {},
             "content_hash": S.compute_content_hash({}), "is_deleted": False,
-        }]))
+        }]), logs=[{"_id": "LB1", "project_id": "P1", "is_deleted": False}])
 
         async def go():
             return await S.verify_signature_integrity("logbook", "LB1",
