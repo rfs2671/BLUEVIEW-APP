@@ -243,6 +243,16 @@ const inkOf = (O, name) => O.rows.filter((r) => r.data.worker_name === name).map
   await P.create({ name: 'Cy', trade: 'Paint', sig: ink(4) });
   ok(/Signed & locked \|/.test(P.last()) && inkOf(O, 'Cy') === 'ink-4', `corrected and sent: ${P.last()}`);
 
+  // His record is deleted at the office while he is signed here.
+  [O, P] = await start([]);
+  await P.create({ name: 'Cy', trade: 'Paint', sig: null });
+  P.net = 'off';
+  await P.sign('Cy', 5);
+  O.rows = [];
+  P.net = 'on';
+  await P.sync.syncPendingDrafts();
+  ok(inkOf(O, 'Cy') === 'ink-5' && P.pending().length === 0, `deleted meanwhile: the signed record is made again: ${inkOf(O, 'Cy')}`);
+
   // Signed with no trade on the version before this one: locked, never filed.
   [O, P] = await start([]);
   const key = 'logbook_draft:p:subcontractor_orientation:2026-01-02:m1';

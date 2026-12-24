@@ -607,6 +607,14 @@ async function pushOne(key) {
     // banner on, and the editor knows its own draft key. Same storage, same
     // record shape, same banner; only the lookup handle differs.
     if (isServerRefusal(e)) {
+      // THE RECORD IT WAS SIGNED ON IS GONE. Sent to that id it is refused for
+      // ever. Without the id it is made again, as for every other signed
+      // orientation that waited on a phone.
+      if (e.response.status === 404 && draft.backend_id && body.status === 'submitted'
+          && parsed.logType === 'subcontractor_orientation') {
+        await setDraftBackendId(key, null);
+        return { key, ok: false, reason: 'changed-while-sending' };
+      }
       const code = finalizeErrorCode(e);
       const target = draft.backend_id || key;
       await recordFinalizeError(target, code, key);
