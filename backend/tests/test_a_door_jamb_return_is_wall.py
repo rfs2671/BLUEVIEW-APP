@@ -109,11 +109,12 @@ class AJambReturnIsAWallPiece(unittest.TestCase):
         self.assertEqual(res["untyped_lf"], 16.67)               # the T wall, untagged: nothing else
 
     def test_without_the_jamb_stubs_nothing_is_added(self):
-        # same layout, no returns drawn: the run is the long piece only (no stray piece)
+        # same layout, no returns drawn: the run is the long piece only (no stray piece), and the 6" T square its outer
+        # face runs on past - the T wall's faces stop at its inner face, so the square is this wall's (2026-12-24)
         res = _tagged(_east_wall(north_stub=False, south_stub=False))
         w = typed(res, "W1")[0]
         self.assertEqual(len(w["pieces"]), 1, _rects(w))
-        self.assertEqual(w["lf"], 16.67, w)
+        self.assertEqual(w["lf"], 17.17, w)
 
 
 class OnlyAStubAtADoorsEdgeIsAJamb(unittest.TestCase):

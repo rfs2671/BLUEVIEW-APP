@@ -315,12 +315,13 @@ class AHatchCutShortIsFill(unittest.TestCase):
 # ── 4. a wall trimmed at both its corners says both, and the takeoff says it ─────────────────────────────────────────
 
 def pi_shape(tag_bar=None):
-    """A short 6" wall between the ends of two long ones (a П), its faces drawn through both corner squares: the long
-    walls take the squares, the short one runs face to face - trimmed at BOTH ends."""
+    """A short 6" wall between the ends of two long ones (a П), both corner squares closed (the faces of both walls are
+    drawn through them: neither says whose the square is, 2026-12-24): the longer walls take the squares, the short one
+    runs face to face - trimmed at BOTH ends."""
     t = T6
     dr = [G._draw("A-WALL", G._seg(200, 200, 500, 200), G._seg(200, 200 + t, 500, 200 + t)),
-          G._draw("A-WALL", G._seg(200, 200, 200, 800), G._seg(200 + t, 200 + t, 200 + t, 800)),
-          G._draw("A-WALL", G._seg(500, 200, 500, 800), G._seg(500 - t, 200 + t, 500 - t, 800))]
+          G._draw("A-WALL", G._seg(200, 200, 200, 800), G._seg(200 + t, 200, 200 + t, 800)),
+          G._draw("A-WALL", G._seg(500, 200, 500, 800), G._seg(500 - t, 200, 500 - t, 800))]
     words = []
     if tag_bar:
         d, w = G.tag(tag_bar, 350, 140, leader_to=(350, 200 + t / 2))

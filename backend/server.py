@@ -90210,7 +90210,7 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     await audit_log("plan_layer_confirmed", who, lq.COLLECTION, question_id,
                     {"project_id": pid, "answer": body.answer, "layer": u["layer"], "track": u["track"],
                      "geometry_hash": u["geometry_hash"], "rev": cur["rev"],
-                     **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") in (lq.THICK, lq.TAG_Q, lq.BETWEEN_Q) else {})})
+                     **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") in (lq.THICK, lq.TAG_Q, lq.BETWEEN_Q, lq.MISMATCH_Q) else {})})
     return {"id": question_id, "answer": body.answer, "provenance": lq.provenance(doc), "rev": cur["rev"],
             "evidence_hash": lq.evidence_hash(u, {**inp["answers"], question_id: cur})}
 
@@ -90534,7 +90534,9 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
         wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
-        stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [])
+        stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [],
+        # the people's answers about walls: the model states a wall's type exactly as the takeoff does
+        layer_answers=await _layer_answers(pid))
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",

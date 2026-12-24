@@ -1,0 +1,145 @@
+"""WHAT TYPE IS THIS WALL? ONE PLACE SAYS IT (2026-12-24).
+
+A wall's stated type is worked out here and nowhere else, from three things: the stored row (what the drawing's tag says),
+the questions the set still leaves open (two sheets that define a tag differently, a wall drawn off its legend's
+thickness, a tag whose leader ends where walls meet) and the answers people gave. The takeoff and its exports
+(lib.plan_takeoff_trades.wall_lines), the 3D model (lib.plan_model3d.build_track) and any screen that names a wall's
+type read it: none of them reads `wall_type` off the row by itself. While a question is open no screen states the type:
+every one says "tagged X, being asked".
+
+Read(wall_rows, layer_answers).of(row) -> Said:
+  status     the status that stands: typed / untyped / ambiguous / ... (an answer may type a wall, or untype it)
+  type       the type stated, or the tag that is waiting
+  why        "" when the wall is counted as it stands; else why it is counted as no type, in one sentence
+  held       {"key", "say", "open"}: why the feet are held back, in the few words a contractor reads (`say`), one `key` per
+             reason, `open`: a question about it is asked and not answered; None when nothing is held
+  by_answer  whose answer typed it (never said to be a tag)
+  note       what the legend leaves open beside a type that counts
+  two_materials  the sheets that name two materials for the tag, while nobody answered: no trade's figure
+  legend     the legend entry that stands for the type (the one a person chose when two sheets differ), or None
+Pure: no database, no network."""
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any, Dict, NamedTuple, Optional, Sequence, Tuple
+
+
+class Said(NamedTuple):
+    status: str
+    type: Optional[str]
+    why: str = ""
+    held: Optional[Dict[str, Any]] = None
+    by_answer: str = ""
+    note: str = ""
+    two_materials: str = ""
+    legend: Optional[Dict[str, Any]] = None
+
+
+def _track(r: Dict[str, Any]) -> str:
+    p = r.get("payload") or {}
+    return str(p.get("track") or p.get("drawing_track") or "filed")
+
+
+class Read:
+    def __init__(self, wall_rows: Sequence[Dict[str, Any]], layer_answers: Optional[Dict[str, Dict[str, Any]]] = None):
+        from lib import plan_layer_questions as lq
+        self.lq = lq
+        a = layer_answers or {}
+        self.legend_says = lq.legend_says(a)
+        self.thick_says = lq.thickness_says(a)
+        self.mismatch_says = lq.mismatch_says(a)
+        self.tag_picks = lq.tag_says(a)
+        self.between_picks = lq.between_says(a)
+        # EIGHT QUESTIONS AT MOST PER SET (2026-12-23): what is not asked is named "type not known", never waited on
+        self.left_out = lq.not_asked_ids(wall_rows)
+        # what the set's legend leaves to ask, per (track, tag)
+        self.open: Dict[Tuple[str, str], set] = defaultdict(set)
+        self.places: Dict[Tuple[str, str], list] = {}
+        # A TYPE WHOSE SHEETS NAME TWO MATERIALS (ruled 2026-12-23): (track, tag) -> what each sheet calls it
+        self.two: Dict[Tuple[str, str], str] = {}
+        for r in wall_rows:
+            p = r.get("payload") or {}
+            if p.get("kind") != "legend_issue":
+                continue
+            k = (str(p.get("track") or "filed"), str(p.get("tag")))
+            self.open[k].add(str(p.get("issue")))
+            if p.get("issue") == "legend_conflict":
+                self.places[k] = list(p.get("places") or [])
+                if p.get("material_differs"):
+                    self.two[k] = "; ".join(f"{x.get('sheet')} calls it \"{x.get('title')}\"" for x in p.get("places") or [])
+
+    def of(self, r: Dict[str, Any]) -> Said:
+        from lib.plan_wall_legend import _fi
+        lq = self.lq
+        p, track = r.get("payload") or {}, _track(r)
+        wt, status = p.get("wall_type"), str(r.get("status") or "")
+        why = by = note = two = ""
+        held: Optional[Dict[str, Any]] = None
+        legend = p.get("legend")
+        if p.get("source") == "unlayered" or p.get("kind") != "wall":
+            return Said(status, wt, legend=legend)
+        sig = lq.wall_sig(r)
+        pick = self.tag_picks.get((track, sig)) if status in ("untyped", "ambiguous") else None
+        bp = self.between_picks.get((track, sig)) if status == "ambiguous" else None
+        if bp and pick and bp[0] != pick[0]:
+            # a wall between two types that a loose tag's leader also reaches: two answers that disagree type nothing
+            why = (f"two answers disagree: {bp[1] or 'a person'} said this wall is type {bp[0]}, {pick[1] or 'a person'} "
+                   f"said tag {pick[0]} names it - not counted as any type until it is settled")
+            held = {"key": "answers", "say": f"two answers disagree (type {bp[0]} or type {pick[0]})", "open": True}
+        elif bp:
+            wt, status = bp[0], "typed"
+            by = (f"typed {bp[0]} by {bp[1] or 'a person'}'s answer: a wall between walls tagged "
+                  f"{' and '.join(p.get('between_types') or [])}, not tagged on the drawing")
+        elif pick:
+            # the person's pick for this very wall comes before the answer for every wall of its thickness
+            wt, status = pick[0], "typed"
+            by = (f"typed {pick[0]} by {pick[1] or 'a person'}'s answer to which wall tag {pick[0]} names "
+                  f"(its leader ends where walls meet): not tagged on the drawing")
+        elif status == "untyped" and p.get("thickness_options") and not p.get("struct_mark"):
+            hit = self.thick_says.get((track, lq.thickness_key(p), sig))
+            if hit:
+                wt, status = hit[0], "typed"
+                drawn = p.get("drawn_in") if p.get("drawn_in") is not None else p["thickness_options"][0]["thick_in"]
+                by = (f"{lq._inches(drawn)} walls with no tag, typed {hit[0]} by {hit[1] or 'a person'}'s answer: not tagged on "
+                      f"the drawing")
+        if status == "typed" and wt:
+            wt = str(wt)
+            k = (track, wt)
+            issues = self.open.get(k) or set()
+            if "legend_conflict" in issues:
+                a = self.legend_says.get((track, f"CONFLICT:{wt}"))
+                pl = self.places.get(k) or []
+                not_asked = lq.question_id(track, f"CONFLICT:{wt}") in self.left_out
+                if a in ("yes", "no"):
+                    note = f"wall type {wt} as a person chose between the two sheets that define it"
+                    legend = (pl[0] if a == "yes" else pl[1] if len(pl) > 1 else None) or legend
+                else:
+                    two = self.two.get(k) or ""
+                    why = f"two sheets of the set define wall type {wt} differently: " + (
+                        f"type not known (not asked: the set's {lq.MAX_PER_SET} questions with the most feet are asked)"
+                        if not_asked else "not counted as any type until a person answers which one is right")
+                    held = {"key": "conflict", "say": "two sheets define this type differently", "open": not not_asked}
+            if "stud_width" in issues and self.legend_says.get((track, f"STUD:{wt}")) != "yes":
+                note = (note + "; " if note else "") + (
+                    f"the legend gives wall type {wt}'s stud no width ("
+                    + ("not asked" if lq.question_id(track, f"STUD:{wt}") in self.left_out else "asked") + ")")
+            if p.get("legend_mismatch") and not why:
+                lg = p.get("legend") or {}
+                key = lq.mismatch_key(p)
+                a = (self.mismatch_says.get((track, key, sig)) or ("",))[0]
+                if a == "no":
+                    # its drawing carries the tag all the same: named so, never "no tag reaches it"
+                    status, by = "untyped", (f"tagged {wt}, which a person said it is not (drawn "
+                                             f"{_fi(float(p.get('thick_in') or 0))} thick, the legend gives "
+                                             f"{_fi(float(lg.get('thick_in') or 0))})")
+                elif a != "yes":
+                    not_asked = lq.question_id(track, key) in self.left_out
+                    why = (f"tagged {wt}, drawn {_fi(float(p.get('thick_in') or 0))} thick; the legend on {lg.get('sheet')} "
+                           f"gives {wt} as {_fi(float(lg.get('thick_in') or 0))}: "
+                           + (f"type not known (not asked: the set's {lq.MAX_PER_SET} questions with the most feet "
+                              f"are asked)" if not_asked else f"not counted as {wt} until a person answers"))
+                    held = {"key": "mismatch", "say": "drawn thickness differs from the legend", "open": not not_asked}
+        return Said(status, wt, why, held, by, note, two, legend)
+
+
+__all__ = ["Read", "Said"]

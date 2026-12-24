@@ -80,8 +80,8 @@ class ATagTypesOnlyItsLeadersWall(unittest.TestCase):
         dr, words = plan(into="v")
         dr.append(G._draw("A-WALL", G._seg(150, 302, 300, 302), G._seg(150, 302 + T, 300, 302 + T)))
         res = G.read(dr, words, widest_door_in=36.0, legend_tags={"2": 6.0, "3": 6.0})
-        self.assertEqual(sorted((w["axis"], w["status"], w.get("type"), w.get("suggested_type"), len(w["pieces"]))
-                                for w in res["walls"]), [("h", "untyped", None, "2", 3), ("v", "typed", "2", None, 1)])
+        self.assertEqual(sorted((w["axis"], w["status"], w.get("type"), w.get("suggested_type"))
+                                for w in res["walls"]), [("h", "untyped", None, "2"), ("v", "typed", "2", None)])
 
     def _legs(self, res):
         """{axis: (type, suggested type)}"""

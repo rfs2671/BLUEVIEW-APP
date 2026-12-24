@@ -356,8 +356,11 @@ class ARunTaggedWithTwoTypesIsCutWhereTheTypeChanges(unittest.TestCase):
         res = build([a, b, c, stem, d1, d2], [w1, w2])
         p1 = typed(res, "P1")
         self.assertEqual(len(p1), 1)
-        self.assertEqual((p1[0]["from_pt"], p1[0]["to_pt"]), (209.0, 600.0))
+        # the type changes in the junction's square (200 to 209), which is this line's: half to each side
+        self.assertEqual((p1[0]["from_pt"], p1[0]["to_pt"]), (204.5, 600.0))
         self.assertEqual(res["ambiguous_lf"], 0.0)
+        # ... and the square is in one figure: the line's 500 pt and the stem's 191 pt below it, nothing twice or lost
+        self.assertAlmostEqual(sum(x["lf"] for x in res["walls"]), 691.0 / 18, delta=0.03)
 
     def test_two_joints_between_them_refuse_the_middle(self):
         a = h_wall(100, 100, 200, 6)
@@ -369,7 +372,8 @@ class ARunTaggedWithTwoTypesIsCutWhereTheTypeChanges(unittest.TestCase):
         res = build([a, b, c, s1, s2, d1, d2], [w1, w2])
         amb = [x for x in res["walls"] if x["status"] == "ambiguous"]
         self.assertEqual(len(amb), 1)
-        self.assertEqual(amb[0]["from_pt"], 209.0)
+        self.assertEqual((amb[0]["from_pt"], amb[0]["to_pt"]), (204.5, 404.5))
+        self.assertAlmostEqual(sum(x["lf"] for x in res["walls"]), (600.0 + 2 * 191.0) / 18, delta=0.04)
         self.assertGreater(res["ambiguous_lf"], 0)
         self.assertNotIn(amb[0]["lf"], [x["lf"] for x in typed(res, "P1") + typed(res, "P2")])
 

@@ -59,7 +59,13 @@ CAVEAT_TITLE = "Check this line"
 _WALL_BASIS = {
     "Gross LF (framing, plus headers)": "Wall length (doors included)",
     "Gross LF (measured wall runs)": "Wall length (doors included; some door headers not counted)",
+    "Gross LF (concrete)": "Concrete or block wall length (doors included)",
+    "Gross LF (furring)": "Furring length (doors included)",
+    "Gross LF (wall length)": "Wall length (doors included); what it is built of is not known",
+    "Framing LF (plus headers)": "Framing on the concrete, length (doors included)",
+    "Furring LF": "Furring length (doors included)",
     "Net LF (sheetrock)": "Wall length (doors taken out)",
+    "Net LF (openings taken out)": "Wall length (doors taken out)",
     "Openings matched (LF)": "Door and window widths taken out",
     "Gross SF (framing, plus headers)": "Wall area (doors included)",
     "Gross SF (measured wall runs)": "Wall area (doors included; some door headers not counted)",
@@ -277,7 +283,9 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
         (r"^not stated: a figure", "the room name printed with the figure could not be read whole"),
         (r"^printed (on|in) the", "the area is printed on the drawing and was not measured (listed under the printed room areas)"),
-        (r"no wall-type tag|tag names no wall|leader reaches no wall", "the wall type is not marked on the drawing"),
+        (r"tag names no wall|leader reaches no wall", "a wall-type tag on the drawing names no wall that was measured"),
+        (r"^the note names no wall", "a parapet note on the drawing names no wall that was measured"),
+        (r"no wall-type tag", "the wall type is not marked on the drawing"),
         (r"scale was assumed|scale not verified|no verified scale|scale not recorded", "the drawing scale is not confirmed"),
         (r"registration|offset .* holds|best peak|margin", "the drawing sheets could not be lined up with each other"),
         (r"no width and height printed|no width and height", "door or window size is not printed in a schedule"),
@@ -599,6 +607,10 @@ def _type_gaps_of(takeoff, rows: Sequence[Item]) -> Tuple[Tuple[str, str, Tuple[
     return tuple((k[0], k[1], tuple(v)) for k, v in out.items())
 
 
+def _ft(x: float) -> str:
+    return f"{_r(x):,g} ft"
+
+
 def plain(takeoff, height: Optional[dict] = None) -> Plain:
     """One row per item for the whole building. An old line set for one item is its floor rows
     (summed) and, where the source states one, a building total: the two must agree, and
@@ -662,6 +674,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                              _unit(unit), not mn, "", (), minimum=mn, caveat=cav,
                              minimum_why=_at_least_why(lns) if mn else ""))
     tr = takeoff.trades
+    held: "OrderedDict[tuple, Dict[str, float]]" = OrderedDict()
+    only_held: "OrderedDict[tuple, list]" = OrderedDict()
     if tr is not None:
         wall: "OrderedDict[tuple, dict]" = OrderedDict()
         for l in tr.lines:
@@ -680,6 +694,26 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 d["conf"] = d["conf"] or l.status != "Verified"
                 if "measured wall runs" in l.basis and f not in d["meas"]:
                     d["meas"].append(f)
+        # WALL FEET HELD BACK (2026-12-24): one line per tag and reason, with the feet; a type whose tag they carry is "at
+        # least", and a type with nothing else is on the list as not counted
+        for l in tr.refused:
+            if l.trade != "Walls" or getattr(l, "held_lf", None) is None or l.item == "Lines that are not walls":
+                continue
+            h = held.setdefault((which_set(l.track), l.item, l.held_tag, l.held_why), OrderedDict())
+            for f in ([str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]):
+                h[f] = h.get(f, 0.0) + float(l.held_lf)
+        for (sk, item, tag, why), h in held.items():
+            if item != f"Wall type {tag}":
+                continue
+            said = f"{_ft(sum(h.values()))} more is tagged {tag} and not counted: {why}"
+            if (sk, item, "length") in wall:
+                wall[(sk, item, "length")]["least"].append(said)
+            else:
+                only_held.setdefault((sk, item), []).append((tag, why, h))
+        for (sk, item), hs in only_held.items():
+            rows.append(Item(sk, TRADE_NAME["Walls"], f"{item} (length)", None, "LF", False, f"{NOT_COUNTED} - " + "; ".join(
+                f"tagged {tag}, {_ft(sum(h.values()))}: {why}" for tag, why, h in hs),
+                not_counted=tuple(sorted({f for _t, _w, h in hs for f in h}, key=_floor_order))))
         for (sk, item, kind), d in wall.items():
             tot = sum(d["fl"].values())
             if kind == "area":
@@ -730,7 +764,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                        and (which_set(l.set_label), l.trade, l.item, l.tag) in floor_refused)
                and getattr(l, "stated", "") not in AREA_PRINTED_KINDS]
     if tr is not None:
-        refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused]
+        refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused
+                    if getattr(l, "held_lf", None) is None]       # held feet have lines of their own, with the feet
     marks: Dict[Tuple[str, str, str], List[str]] = defaultdict(list)
     sf_types: Dict[str, set] = defaultdict(set)
     sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
@@ -770,6 +805,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) else w, n, "gap",
                        nouns.get((sk, t, w), ())) for (sk, t, w), n in sorted(
         nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
+    for (sk, item, tag, why), h in held.items():
+        fl = floors_phrase(sorted(h, key=_floor_order))
+        what = (f"Tagged {tag}, {_ft(sum(h.values()))} ({fl}): not counted, {why}" if item == f"Wall type {tag}" else
+                f"Walls with no type, {_ft(sum(h.values()))} ({fl}): not counted, {why}" if item == "Wall, no type" else
+                f"{_ft(sum(h.values()))} of wall lines not measured ({fl}), wall total not complete: {why}")
+        notc.append(NotChecked(sk, TRADE_NAME["Walls"], what, 1, "gap", ("group of walls", "groups of walls")))
     # a floor nothing gives the slab of says so by name, with its reason
     from lib.plan_deck_height import NO_SLAB_MARK
     said = dict.fromkeys((which_set(l.track), str(l.reason)) for l in (tr.refused if tr is not None else [])

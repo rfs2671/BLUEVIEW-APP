@@ -60,6 +60,8 @@ ENTRY_W = 330.0          # an entry's text column, pt to the right of its title'
 ENTRY_H = 420.0          # at most this far under its title
 SIDE_W = 420.0           # a section to the right of the text, at most this far
 ABOVE_H = 420.0          # a section above the title, at most this far
+BELOW_H = 520.0          # a section under the title and its text, at most this far
+MIN_THICK_IN = 2.0       # a figure thinner than this is a layer's, never a wall's
 BODY_GAP = 24.0          # an entry's text ends at the first gap wider than this between two of its lines
 
 
@@ -102,12 +104,63 @@ class Entry:
     width_elsewhere: str = ""
     full_height: bool = False
     per_structural: bool = False
+    side: str = ""            # where the sheet draws this entry's section: right / above / below
+    unread: List[float] = field(default_factory=list)      # heights of the section's figures that could not be read whole
 
     def brief(self) -> Dict[str, Any]:
         return {"tag": self.tag, "sheet": self.sheet, "page": self.page, "title": self.title, "rating": self.rating,
                 "limit": self.limit, "thick_in": self.thick_in, "thick_from": self.thick_from,
                 "no_width_stud": self.no_width_stud, "width_elsewhere": self.width_elsewhere,
-                "full_height": self.full_height, "bbox": [round(v, 1) for v in self.bbox]}
+                "full_height": self.full_height, "bbox": [round(v, 1) for v in self.bbox],
+                "materials": materials_of(self), "boards": boards_of(self)}
+
+
+#: WHAT A TYPE IS BUILT OF (2026-12-24): a closed list of words in the entry's own title, text and section. "MASONRY
+#: EQUIVALENT" is a rating, a "CEMENT BOARD" a board: neither is concrete.
+MATERIAL_WORDS = (
+    ("concrete", re.compile(r"\b(?:POURED|CAST[- ]IN[- ]PLACE|REINFORCED)\s+CONCRETE\b|\bCONCRETE\s+(?:(?:LOAD[- ]?)?BEARING\s+|"
+                            r"SHEAR\s+|FOUNDATION\s+|RETAINING\s+)*(?:WALL|BLOCK|MASONRY|FOUNDATION)\b|\bC\.?M\.?U\b"
+                            r"|\b(?:SOLID|GROUTED|HOLLOW)\s+(?:BLOCK|MASONRY)\b|\bMASONRY\s+(?:WALL|UNIT|BLOCK)", re.I)),
+    ("studs", re.compile(r"\bSTUDS?\b", re.I)),
+    ("furring", re.compile(r"\bFURRING\b|\b(?:RESILIENT|HAT|METAL|MTL\.?|FURRING)\s+CHANNELS?\b", re.I)),
+    ("gypsum", re.compile(r"\bGYP(?:SUM)?\b|\bG\.?\s?W\.?\s?B\b|\bSHEETROCK\b|\bDENS[- ]?(?:E[- ]?)?(?:GLASS|ARMOR)\b"
+                          r"|\bDRYWALL\b|\bWALL\s?BOARD\b", re.I)),
+)
+BOARD_LAYERS = re.compile(r"\b(?:\d+|ONE|TWO|THREE)\s+LAYERS?\s+(?:OF\s+)?[^,;:]{0,70}?(?:GYPSUM\s+BOARD|GYPSUM|GYP\.?(?:\s*B(?:OAR)?D\.?)?"
+                          r"|G\.?W\.?B\.?|SHEETROCK|DENS\w*|PANELS?)(?:[^,;:.]{0,20}?\bEACH\s+SIDE)?", re.I)
+
+
+#: the next entry's own heading, run into this one's text ("16 INTERIOR PARTITION")
+NEXT_ENTRY = re.compile(r"^\s*[A-Z]?\d{1,2}[A-Z]?\.?\s+(?:INTERIOR|EXTERIOR|SHAFT|CHASE|PARTITION|FURRED)\b", re.I)
+#: "TAG #14A) ... FOLLOWING BY:": what is said of one variant only
+VARIANT_PART = re.compile(r"\bTAG\s*#\s*([A-Z]*\d+[A-Z]?)\)?(.*?)(?=\bTAG\s*#|\bFOLLOW(?:ING|ED)\b|$)", re.I | re.S)
+
+
+def _own_text(e: "Entry", lines: Sequence[str]) -> str:
+    """The entry's lines up to the next entry's heading, without what is said of another variant of its tag."""
+    mine = []
+    for t in lines:
+        if mine and NEXT_ENTRY.match(t):
+            break
+        mine.append(t)
+    return VARIANT_PART.sub(lambda m: " " + m.group(2) if m.group(1).upper() == e.tag.upper() else " ", " ".join(mine))
+
+
+def _all_words(e: "Entry") -> str:
+    return " ".join([e.title or "", _own_text(e, e.text), _own_text(e, e.drawing)])
+
+
+def materials_of(e: "Entry") -> List[str]:
+    """The materials the entry names (MATERIAL_WORDS), in that order; [] when it names none that can be read."""
+    w = _all_words(e)
+    return [k for k, rx in MATERIAL_WORDS if rx.search(w)]
+
+
+def boards_of(e: "Entry") -> List[str]:
+    """The entry's own words for its board layers ("2 LAYERS OF 5/8" TYPE "X" GYPSUM BOARD EACH SIDE"), at most three."""
+    said = [" ".join(m.group(0).split()) for m in BOARD_LAYERS.finditer(_own_text(e, e.text))] or \
+        [" ".join(m.group(0).split()) for m in BOARD_LAYERS.finditer(_own_text(e, e.drawing))]
+    return list(dict.fromkeys(said))[:3]
 
 
 # ── the layer sum: a closed vocabulary ───────────────────────────────────────
@@ -428,22 +481,7 @@ def entries(lines: Sequence[Tuple[str, Sequence[float]]], sheet: str = "", page:
             bottom = max(bottom, bb[3])
         e.text = [t for t, bb in sorted(body, key=lambda l: (l[1][1], l[1][0])) if dim_only(t) is None]
         e.bbox = (e.bbox[0], e.bbox[1], max([e.bbox[2]] + [bb[2] for _t, bb in body]), max([e.bbox[3]] + [bb[3] for _t, bb in body]))
-    for e in found:
-        x0, y0, x1, y1 = e.bbox
-        # the section: to the right of the text inside its rows, or above the title inside its column
-        prev = max([o.bbox[3] for o in found if o is not e and o.bbox[3] <= y0 + 2 and abs(o.bbox[0] - x0) < ENTRY_W * 0.6]
-                   + [y0 - ABOVE_H])
-        right = [(t, bb) for t, bb in lines if x1 < bb[0] <= x1 + SIDE_W and bb[1] >= y0 - 25 and bb[3] <= y1 + 10
-                 and not any(o is not e and o.bbox[0] <= bb[0] <= o.bbox[2] and o.bbox[1] <= _cy(bb) <= o.bbox[3] for o in found)]
-        above = [(t, bb) for t, bb in lines if x0 - 40 <= _cx(bb) <= x0 + ENTRY_W and prev - 2 <= bb[1] and bb[3] <= y0 + 1
-                 and not any(o is not e and o.bbox[0] - 5 <= _cx(bb) <= o.bbox[2] + 5 and o.bbox[1] - 2 <= _cy(bb) <= o.bbox[3] + 2
-                             for o in found)]
-        # a section above its title is drawn upright: its thickness reads ACROSS the page (a line taller than wide
-        # there is a height - "18" MAX ABOVE FLOOR" - never a thickness)
-        above = [(t, bb) for t, bb in above if not (dim_only(t) and (bb[3] - bb[1]) > (bb[2] - bb[0]))]
-        sec = above if above and not right else right if right and not above else (right + above)
-        e.dims = [(dim_only(t), _cx(bb), _cy(bb)) for t, bb in sec if dim_only(t)]
-        e.drawing = [t for t, bb in sorted(sec, key=lambda l: (l[1][1], l[1][0])) if dim_only(t) is None]
+    _sections(lines, found)
     for e in found:
         e.limit = heading_limit(lines, e)
         _settle(e)
@@ -453,6 +491,91 @@ def entries(lines: Sequence[Tuple[str, Sequence[float]]], sheet: str = "", page:
     for e in found:
         seen[e.tag].add((e.title, e.thick_in, e.rating))
     return [e for e in found if len(seen[e.tag]) == 1]
+
+
+def _whole_fractions(lines):
+    """[(text, bbox)] with a small fraction whose two halves were kept as two lines (a "5" raised at the start of an
+    8") made one 5/8": digits half its height, in its upper half, against its first digit."""
+    out, gone = [], set()
+    tops = [(t, b) for t, b in lines if re.fullmatch(r"\d{1,2}", t)]
+    for t, b in lines:
+        m = re.fullmatch(r'(2|4|8|16|32)\s*"', t)
+        if m:
+            h = b[3] - b[1]
+            on = [(tt, bb) for tt, bb in tops if id(bb) not in gone and bb[3] - bb[1] <= 0.75 * h
+                  and b[1] - 0.5 * h <= bb[1] <= b[1] + 0.15 * h and b[1] < bb[3] < b[3] - 0.15 * h
+                  and b[0] - 0.6 * h <= bb[0] <= b[0] + 0.25 * h and bb[2] >= b[0] - 0.15 * h
+                  and int(tt) % 2 and int(tt) < int(m.group(1))]
+            if len(on) == 1:
+                gone.add(id(on[0][1]))
+                out.append((f'{on[0][0]}/{m.group(1)}"', (b[0], b[1], b[0] + (b[3] - b[1]) + 1.0, b[3])))
+                continue
+        out.append((t, b))
+    return [(t, b) for t, b in out if id(b) not in gone]
+
+
+def _sections(lines, found: List[Entry]) -> None:
+    """Each entry's section: its dimensions and callouts, from the entry's OWN CELL only (2026-12-24).
+
+    A legend draws its sections to the right of the text, ABOVE the title or BELOW it, one way for the whole sheet. Which
+    of the last two is decided once, from all the entries: only a section above can stand over the first title of a
+    column, only one below can stand under the last. A figure between two titles is then the one's or the other's, never
+    both's. Where the sheet does not prove the side, no figure above or below a title is anybody's: no thickness."""
+    lines = _whole_fractions(lines)
+    same_col = lambda o, e: abs(o.bbox[0] - e.bbox[0]) < ENTRY_W * 0.6                        # noqa: E731
+
+    def flat(t, bb) -> bool:
+        """Is a figure printed ACROSS the page? One taller than wide is a height, printed up the sheet - unless it is so
+        short (one digit, or a stacked fraction) that its own letters stand taller than it is wide."""
+        w, h = bb[2] - bb[0], bb[3] - bb[1]
+        return dim_only(t) is None or h <= w or (h <= 2.0 * w and (len(t) <= 2 or "/" in t))
+    cells: Dict[int, Dict[str, list]] = {}
+    first, last = set(), set()
+    for e in found:
+        x0, y0, x1, y1 = e.bbox
+        over = [o.bbox[3] for o in found if o is not e and o.bbox[3] <= y0 + 2 and same_col(o, e)]
+        under = [o.bbox[1] for o in found if o is not e and o.bbox[1] >= y1 - 2 and same_col(o, e)]
+        prev, nxt = max(over + [y0 - ABOVE_H]), min(under + [y1 + BELOW_H])
+        if not over:
+            first.add(id(e))
+        if not under:
+            last.add(id(e))
+        nobody = lambda bb: not any(o is not e and o.bbox[0] - 5 <= _cx(bb) <= o.bbox[2] + 5       # noqa: E731
+                                    and o.bbox[1] - 2 <= _cy(bb) <= o.bbox[3] + 2 for o in found)
+        mine = [(t, bb) for t, bb in lines if x0 - 40 <= _cx(bb) <= x0 + ENTRY_W and flat(t, bb) and nobody(bb)
+                # a figure nearer to another column's title, in that column's width, is that entry's
+                and not any(o is not e and not same_col(o, e) and o.bbox[0] - 40 <= _cx(bb) and x0 < o.bbox[0]
+                            and abs(o.bbox[1] - y0) < ENTRY_H for o in found)]
+        cells[id(e)] = {
+            "right": [(t, bb) for t, bb in lines if x1 < bb[0] <= x1 + SIDE_W and bb[1] >= y0 - 25 and bb[3] <= y1 + 10
+                      and not any(o is not e and o.bbox[0] <= bb[0] <= o.bbox[2] and o.bbox[1] <= _cy(bb) <= o.bbox[3]
+                                  for o in found)],
+            # a section above or below its title is drawn upright: its thickness reads ACROSS the page (a line taller
+            # than wide there is a height - "18" MAX ABOVE FLOOR" - never a thickness)
+            "above": [(t, bb) for t, bb in mine if prev - 2 <= bb[1] and bb[3] <= y0 + 1],
+            "below": [(t, bb) for t, bb in mine if y1 - 1 <= bb[1] and bb[3] <= nxt + 1]}
+    has = lambda e, k: any(dim_only(t) for t, _bb in cells[id(e)][k])                          # noqa: E731
+    up = sum(1 for e in found if id(e) in first and has(e, "above"))
+    down = sum(1 for e in found if id(e) in last and has(e, "below"))
+    n_up, n_down = (sum(1 for e in found if has(e, k)) for k in ("above", "below"))
+    n_any = sum(1 for e in found if has(e, "above") or has(e, "below"))
+    down = down if n_down >= max(2, 0.5 * len(found)) else 0      # one figure under one entry is another detail's
+    side = "above" if up and (not down or (n_up == n_any and n_down < n_any)) else \
+        "below" if down and (not up or (n_down == n_any and n_up < n_any)) else \
+        "above" if not n_up and not down else ""
+    alone = {k: sum(1 for e in found if has(e, k) and not has(e, z)) for k, z in ((side, "right"), ("right", side))} \
+        if side else {}
+    for e in found:
+        c = cells[id(e)]
+        own = c[side] if side else []
+        if own and c["right"] and side and has(e, side) and has(e, "right"):
+            sec, e.side = ((own, side) if alone[side] > alone["right"] else (c["right"], "right") if alone["right"] > alone[side]
+                           else ([], ""))
+        else:
+            sec, e.side = own + c["right"], (side if side and has(e, side) else "right")
+        e.dims = [(dim_only(t), _cx(bb), _cy(bb)) for t, bb in sec if dim_only(t)]
+        e.unread = [_cy(bb) for t, bb in sec if dim_only(t) is None and re.match(r"^[\d\s/'\"-]+$", t)]
+        e.drawing = [t for t, bb in sorted(sec, key=lambda l: (l[1][1], l[1][0])) if dim_only(t) is None]
 
 
 def heading_limit(lines: Sequence[Tuple[str, Sequence[float]]], e: Entry) -> str:
@@ -499,12 +622,16 @@ def _settle(e: Entry) -> None:
     rows: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     for v, x, y in e.dims:
         rows[round(y / 6.0)].append((v, x))
-    keys = sorted(rows)
+    keys = sorted(rows, reverse=e.side == "below")     # the overall is the outermost row: the top one of a section above, the last under one below
+    torn = any(round(y / 6.0) in rows for y in e.unread)     # a figure of the row that could not be read whole
     if len(e.dims) == 1:
         e.thick_in, e.thick_from = e.dims[0][0], "the printed overall dimension"
-    elif len(keys) >= 2 and len(rows[keys[0]]) == 1:
-        e.thick_in, e.thick_from = rows[keys[0]][0][0], "the printed overall dimension"
-    elif len(keys) == 1 and len(rows[keys[0]]) >= 2:
+    elif len(keys) >= 2 and (len(rows[keys[0]]) == 1 or sorted(v for v, _x in rows[keys[0]])[-2] < MIN_THICK_IN):
+        e.thick_in, e.thick_from = max(v for v, _x in rows[keys[0]]), "the printed overall dimension"
+        if max([sum(v for v, _x in rows[k]) for k in keys[1:]]) > e.thick_in + AGREE_IN and not (
+                e.layer_sum_in and abs(e.layer_sum_in - e.thick_in) <= AGREE_IN):
+            e.thick_in, e.thick_from = None, ""           # its own layers are more than it: no overall of this section
+    elif len(keys) == 1 and len(rows[keys[0]]) >= 2 and not torn and not any(re.search(r"\bVARIES\b", d, re.I) for d in e.drawing):
         e.thick_in, e.thick_from = round(sum(v for v, _x in rows[keys[0]]), 3), "the sum of the printed layer dimensions"
     elif e.layer_sum_in:
         e.thick_in, e.thick_from = e.layer_sum_in, "the layers its text lists"
@@ -517,7 +644,7 @@ def _settle(e: Entry) -> None:
             e.no_width_stud = e.width_elsewhere = ""
         else:
             e.thick_in, e.thick_from = None, ""
-    if e.thick_in is not None and not (0 < e.thick_in <= MAX_THICK_IN):
+    if e.thick_in is not None and not (MIN_THICK_IN <= e.thick_in <= MAX_THICK_IN):
         e.thick_in, e.thick_from = None, ""           # a room's or a run's dimension beside the entry, never its thickness
     if e.per_structural and e.thick_from != "the printed overall dimension":
         # the legend's layers are the finishes ON the structure: the wall's thickness is the structural plan's
@@ -552,14 +679,14 @@ def _fi(x: Optional[float]) -> str:
     ft, inch = divmod(round(x * 16) / 16.0, 12)
     whole = int(inch)
     frac = Fraction(inch - whole).limit_denominator(16)
-    s = (f"{whole}" if whole or not frac else "") + (f" {frac}" if frac else "")
+    s = (f"{whole}" if whole or not frac or ft else "") + (f" {frac}" if frac else "")
     return (f"{int(ft)}'-{s.strip() or '0'}\"" if ft else f"{s.strip()}\"")
 
 
 def kind_of(title: str) -> str:
     """"concrete" / "framed" / "" from an entry's title words (closed: CONCRETE / MASONRY / CMU / BLOCK; STUD /
     PARTITION / SHAFT / CHASE / FURRING)."""
-    t = (title or "").upper()
+    t = re.sub(r"\bMASONRY\s+EQUIVALENT\b", " ", (title or "").upper())          # a rating, never a material
     if re.search(r"\b(CONCRETE|MASONRY|CMU|BLOCK|BRICK)\b", t):
         return "concrete"
     if re.search(r"\b(STUD|PARTITION|SHAFT|CHASE|FURRING|DRYWALL|GYPSUM)\b", t):
@@ -691,9 +818,44 @@ def legend_for(idx: Dict[str, Any], tag: str, floor_words: str = "") -> Tuple[Op
 
 #: the row kind of a legend question the drawings raise (lib.plan_layer_questions asks it)
 LEGEND_ISSUE = "legend_issue"
-#: a wall no tag reaches is offered the legend's types drawn within this many inches of it (the nearest thickness only):
-#: the layerless walls' rule (lib.plan_walls.wall_rows' type_options)
-OPTION_IN = 0.75
+#: a wall no tag reaches is offered the legend's types drawn within this many inches of it - the tag's own tolerance
+#: (AGREE_IN): a type a tag could not state on it is not offered (2026-12-24)
+OPTION_IN = AGREE_IN
+#: WALLS THAT LOOK ALIKE (2026-12-24) share one question: one fill, and no more than this between the thinnest and thickest
+ALIKE_IN = 0.5
+
+
+def alike(rows: Sequence[Dict[str, Any]], offered=None) -> List[Tuple[float, List[Dict[str, Any]]]]:
+    """[(the thickness they are drawn at, rows)]: wall rows in groups of one look - the same fill, ALIKE_IN from the
+    thinnest to the thickest. The group with the most feet is taken first; `offered(rows)` true (a type fits them all)
+    comes before feet. The thickness is their feet-weighted mean to 1/8 inch: what is DRAWN, never a type's."""
+    out = []
+    by: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by[str(r["payload"].get("fill") or "")].append(r)
+    for fill in sorted(by):
+        rest = sorted(by[fill], key=lambda r: float(r["payload"]["thick_in"]))
+        while rest:
+            ts = [float(r["payload"]["thick_in"]) for r in rest]
+            best, j = None, 0
+            for i in range(len(rest)):
+                if i and ts[i] == ts[i - 1]:
+                    continue
+                j = max(j, i)
+                while j < len(rest) and ts[j] - ts[i] <= ALIKE_IN + 1e-6:
+                    j += 1
+                got = rest[i:j]
+                key = (bool(offered and offered(got)), sum(float(r["payload"].get("lf") or 0) for r in got), -ts[i])
+                if best is None or key > best[0]:
+                    best = (key, got)
+            grp = best[1]
+            w = sum(float(r["payload"].get("lf") or 0) for r in grp)
+            t = (sum(float(r["payload"]["thick_in"]) * float(r["payload"].get("lf") or 0) for r in grp) / w if w > 0
+                 else sum(float(r["payload"]["thick_in"]) for r in grp) / len(grp))
+            out.append((round(t * 8) / 8.0, grp))
+            ids = {id(r) for r in grp}
+            rest = [r for r in rest if id(r) not in ids]
+    return out
 
 
 def _tag_order(t: str) -> Tuple[int, str]:
@@ -752,10 +914,22 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
         if ent is None:
             p["legend_why"] = why
             continue
-        p["legend"] = {k: ent[k] for k in ("sheet", "page", "title", "thick_in", "thick_from", "full_height", "rating")}
+        p["legend"] = {k: ent.get(k) for k in ("sheet", "page", "title", "thick_in", "thick_from", "full_height", "rating",
+                                               "materials", "boards")}
         if ent["thick_in"] is not None and p.get("thick_in") is not None \
                 and abs(float(p["thick_in"]) - float(ent["thick_in"])) > AGREE_IN:
             p["legend_mismatch"] = True
+    # one question per type and look (alike): its key and the thickness it states are on every wall it is about
+    off: Dict[Tuple[str, float], List[Dict[str, Any]]] = defaultdict(list)
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("legend_mismatch"):
+            off[(str(p["wall_type"]), float(p["legend"]["thick_in"]))].append(r)
+    for (tag, _th), rs in off.items():
+        for t, grp in alike(rs):
+            for r in grp:
+                r["payload"].update(drawn_in=t, mismatch_key=f"MISMATCH:{tag}:{t:g}"
+                                    + (":" + str(r["payload"]["fill"]) if r["payload"].get("fill") else ""))
     # A WALL NO TAG REACHES (2026-12-23): the legend's types of the thickness it is drawn at - within OPTION_IN, the
     # nearest only - for the one question per thickness per set (lib.plan_layer_questions). A wall with a structural
     # wall mark is never offered a type: the structural rule settles it.
@@ -764,6 +938,9 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
     # the types the set's own tags put on walls drawn at a thickness (a tag the legend draws at another thickness is
     # not evidence of it): offered where the legend draws no type within OPTION_IN
     seen: List[Tuple[str, float, float]] = []
+    askable: List[Dict[str, Any]] = []
+    # a set whose plans fill their poured walls: a wall drawn without that fill is not opened on a concrete type
+    fills = any((r.get("payload") or {}).get("fill") for r in wall_rows)
     for r in wall_rows:
         p = r.get("payload") or {}
         if p.get("kind") == "wall" and r.get("status") == "typed" and p.get("tags") and p.get("wall_type") \
@@ -785,44 +962,61 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
             p["options_why"] = (f"tag {p['tag_reach'][0]}'s leader reaches it and it is not settled which wall the tag "
                                 "names: asked in that tag's question")
             continue
-        title = str(r.get("sheet_title") or "")
-        near = []
+        askable.append(r)
+
+    def fitting(grp, title) -> List[Dict[str, Any]]:
+        """The legend's types within OPTION_IN of EVERY wall of the group; concrete-filled walls: never a framed type."""
+        ts = [float(r["payload"]["thick_in"]) for r in grp]
+        got = []
         for t in tags:
             if (t, title) not in cache:
                 cache[(t, title)] = legend_for(idx, t, title)[0]
             ent = cache[(t, title)]
-            if ent is not None and ent.get("thick_in") is not None \
-                    and abs(float(ent["thick_in"]) - float(p["thick_in"])) <= OPTION_IN:
-                near.append(ent)
-        if near:
-            at = min((float(e["thick_in"]) for e in near), key=lambda v: (abs(v - float(p["thick_in"])), v))
-            near = [e for e in near if float(e["thick_in"]) == at]
+            if ent is None or ent.get("thick_in") is None or max(abs(float(ent["thick_in"]) - x) for x in ts) > OPTION_IN:
+                continue
+            if grp[0]["payload"].get("fill") and kind_of(ent["title"] or "") == "framed":
+                continue
+            got.append(ent)
+        return got
+    titles = {str(r.get("sheet_title") or "") for r in askable}
+    group_of = {id(r): (t, grp) for t, grp in alike(askable, lambda g: any(fitting(g, x) for x in titles)) for r in grp}
+    for r in askable:
+        p = r["payload"]
+        drawn, grp = group_of[id(r)]
+        fill = str(p.get("fill") or "")
+        near = fitting(grp, str(r.get("sheet_title") or ""))
+        p["drawn_in"] = drawn
         p["thickness_options"] = [{"tag": e["tag"], "thick_in": float(e["thick_in"]), "material": kind_of(e["title"] or ""),
                                    "says": f"{e['title']}, {_fi(e['thick_in'])}" + (f", {e['rating']} hour" if e.get("rating") else ""),
-                                   "sheet": e.get("sheet")} for e in near]
+                                   "sheet": e.get("sheet"),
+                                   **({"fill_not_drawn": True} if fills and not fill and kind_of(e["title"] or "") == "concrete" else {})}
+                                  for e in near]
         if not near:
             # NO LEGEND TYPE AT THIS THICKNESS (2026-12-23): the types the set's tags put on walls drawn within OPTION_IN
-            # of it (the nearest thickness only), and the type a corner tag suggests; never chosen, offered in the one
-            # question per thickness per set
-            t_in = float(p["thick_in"])
-            at_ = [(t, th, lf) for t, th, lf in seen if abs(th - t_in) <= OPTION_IN]
-            if at_:
-                best = min({round(th * 8) / 8 for _t, th, _l in at_}, key=lambda v: (abs(v - t_in), v))
-                at_ = [x for x in at_ if abs(round(x[1] * 8) / 8 - best) < 1e-9]
+            # of every wall of the group, and the type a corner tag suggests; never chosen and never pre-filled for being
+            # the only one, offered in the one question per look per set
+            ts = [float(x["payload"]["thick_in"]) for x in grp]
+            at_ = [(t, th, lf) for t, th, lf in seen if max(abs(th - x) for x in ts) <= OPTION_IN
+                   and not (fill and any(kind_of(b["title"] or "") == "framed" for b in (idx.get("by_tag") or {}).get(t, ())))]
             ft: Dict[str, float] = defaultdict(float)
             for t, _th, lf in at_:
                 ft[t] += lf
-            if p.get("suggested_type"):
+            if p.get("suggested_type") and not (fill and any(
+                    kind_of(b["title"] or "") == "framed" for b in (idx.get("by_tag") or {}).get(str(p["suggested_type"]), ()))):
                 ft[str(p["suggested_type"])] += 0.0
             if ft:
-                th_ = round((best if at_ else t_in) * 8) / 8
+                th_ = drawn
                 p["thickness_options"] = [{"tag": t, "thick_in": th_, "material": "",
                                            "says": (f"type {t}, not in the legend's types at this thickness: tagged on "
                                                     f"{ft[t]:,.0f} ft of walls drawn {_fi(th_)} on this set"
                                                     if ft[t] else f"type {t}, suggested by the tag in this wall's corner"),
                                            "sheet": None, "from_tags": True} for t in sorted(ft, key=_tag_order)]
             else:
-                p["options_why"] = f"no type of the legend is within {_fi(OPTION_IN)} of {_fi(float(p['thick_in']))}"
+                p["options_why"] = (f"no {'concrete ' if fill else ''}type of the legend is within {_fi(OPTION_IN)} of "
+                                    f"{_fi(drawn)}, the thickness these walls are drawn at")
+        if p["thickness_options"]:
+            p["thickness_key"] = (f"THICK:{drawn:g}:" + (f"{fill}:" if fill else "")
+                                  + "/".join(str(o["tag"]) for o in p["thickness_options"]))
     out = list(wall_rows)
     seen_fh = set()
     for e, pg in found:

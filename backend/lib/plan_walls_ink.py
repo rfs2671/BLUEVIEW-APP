@@ -194,6 +194,34 @@ def _thickness_pt(poly) -> float:
     return 2.0 * poly.area / per if per > 0 else 0.0
 
 
+#: a body this many times as long as it is thick has a wall's form
+FORM_RATIO = 3.0
+
+
+def wall_form_bodies(polys: Sequence[Any], ppi: float, thick_max_in: float) -> List[Any]:
+    """The bodies (touching shapes of one paint taken together) that have a WALL'S FORM: a wall's thickness (2 area /
+    perimeter, so a ring of walls, whole or cut, has its walls' thickness and not its outer size) and long for it."""
+    from shapely.ops import unary_union
+    if not polys:
+        return []
+    u = unary_union([p.buffer(0.05) for p in polys])
+    out = []
+    for g in (list(u.geoms) if hasattr(u, "geoms") else [u]):
+        if g.is_empty or g.length <= 0:
+            continue
+        # a strip L x T has half its perimeter h = L + T and area a = L T: its two sides are the roots
+        h, a = g.length / 2.0, g.area
+        root = math.sqrt(max(0.0, h * h - 4.0 * a))
+        long_, thick = (h + root) / 2.0, (h - root) / 2.0
+        if BODY_MEDIAN_IN <= thick / ppi <= thick_max_in and long_ >= FORM_RATIO * thick:
+            out.append(g)
+    return out
+
+
+def has_wall_form(polys: Sequence[Any], ppi: float, thick_max_in: float) -> bool:
+    return bool(wall_form_bodies(polys, ppi, thick_max_in))
+
+
 #: the thinnest limit on a finish layer's thickness (see learn_paint)
 FINISH_FLOOR_IN = 3.0
 
@@ -239,8 +267,16 @@ def learn_paint(page, legend: Dict[str, Any], plan_boxes: Sequence[Sequence[floa
     core |= concrete
     inplan = [s for s in allsh if any(b[0] <= (s["rect"][0] + s["rect"][2]) / 2 <= b[2] and b[1] <= (s["rect"][1] + s["rect"][3]) / 2 <= b[3] for b in plan_boxes)]
     used = {s["colour"] for s in inplan}
-    # (a core colour the plan draws in a handful of shapes only is not how this set paints its walls)
-    core = {c for c in core if sum(1 for s in inplan if s["colour"] == c) >= 5}
+    # WALL PAINT IS KNOWN BY ITS FORM, NEVER BY HOW MANY SHAPES DRAW IT (2026-12-24): one ring of concrete round the whole
+    # building is one shape, and four separate walls are four. A legend's wall colour is wall paint where a body of it on the
+    # plan is a wall's (has_wall_form), or carries the concrete's own dots; many shapes of it that are none are still read
+    swatch_ = _swatch_box(legend)
+    on_plan = [s for s in inplan if not (swatch_ and swatch_[0] <= (s["rect"][0] + s["rect"][2]) / 2 <= swatch_[2]
+                                         and swatch_[1] <= (s["rect"][1] + s["rect"][3]) / 2 <= swatch_[3])]
+    tmax_ = max([float(r["thickness_in"]) for r in legend["rows"] if r.get("thickness_in")] + [THICK_MAX_IN]) + 2.0
+    core = {c for c in core if sum(1 for s in inplan if s["colour"] == c) >= 5
+            or (c in concrete and any(s["colour"] == c and _stippled(s["poly"], marks) for s in on_plan))
+            or has_wall_form([s["poly"] for s in on_plan if s["colour"] == c], ppi, tmax_)}
     if not core:
         return None
     colours = {l[0] for sm in samples for l in sm["layers"]} & used
@@ -424,6 +460,56 @@ def _snap(vals: Sequence[float], tol: float) -> List[float]:
     return out
 
 
+def _sections(own: np.ndarray, xs: Sequence[float], ys: Sequence[float]) -> List[Tuple[str, float, float, float, float]]:
+    """A WALL THAT GETS THINNER ALONG ITS LINE IS CUT ACROSS, NEVER ALONG (2026-12-24): the rectangles of the bodies whose
+    thickness steps - at each place the thickness is face to face across the whole painted body, and a stretch of one
+    thickness is one rectangle. Only a step that lasts is a change of thickness: every stretch of the body is at least as
+    long as it is thick. A body with a shorter one (a pilaster, a nib, a notch) is left to the cut by strips."""
+    out: List[Tuple[str, float, float, float, float]] = []
+    for kind in (1, 2):
+        g = own == kind if kind == 2 else (own == kind).T        # rows run along the wall, columns across it
+        al, ac = (ys, xs) if kind == 2 else (xs, ys)
+        secs: List[List[int]] = []                                # [along0, along1, across0, across1)
+        for j in range(g.shape[0]):
+            i = 0
+            while i < g.shape[1]:
+                if not g[j, i]:
+                    i += 1
+                    continue
+                i1 = i
+                while i1 < g.shape[1] and g[j, i1]:
+                    i1 += 1
+                prev = next((s for s in secs if s[1] == j and s[2] == i and s[3] == i1), None)
+                if prev:
+                    prev[1] = j + 1
+                else:
+                    secs.append([j, j + 1, i, i1])
+                i = i1
+        # the sections of one body: each meets the next over part of its thickness
+        left = list(range(len(secs)))
+        while left:
+            body, grow = [left.pop(0)], True
+            while grow:
+                grow = False
+                for k in list(left):
+                    s = secs[k]
+                    if any((s[0] == secs[b][1] or s[1] == secs[b][0]) and min(s[3], secs[b][3]) > max(s[2], secs[b][2]) for b in body):
+                        body.append(k)
+                        left.remove(k)
+                        grow = True
+            if len(body) < 2:
+                continue
+            ends = sorted((secs[k][0], secs[k][1]) for k in body)
+            if any(a[1] != b[0] for a, b in zip(ends, ends[1:])):
+                continue                                          # it branches: not one line
+            if any(al[secs[k][1]] - al[secs[k][0]] < ac[secs[k][3]] - ac[secs[k][2]] for k in body):
+                continue
+            for k in body:
+                a0, a1, c0, c1 = al[secs[k][0]], al[secs[k][1]], ac[secs[k][2]], ac[secs[k][3]]
+                out.append(("v", c0, a0, c1, a1) if kind == 2 else ("h", a0, c0, a1, c1))
+    return out
+
+
 def cut_rectangles(poly) -> Optional[Tuple[float, List[Tuple[str, float, float, float, float]]]]:
     """(turn, [(axis, u0, n0, u1, n1)]) in the frame turned by `turn` degrees: the rectangles `poly` is made of, or None
     when the shape is not square. A cell grid on every vertex coordinate; each cell goes to the wall whose run through it
@@ -478,8 +564,12 @@ def cut_rectangles(poly) -> Optional[Tuple[float, List[Tuple[str, float, float, 
             else:
                 thr_h, thr_v = (i0 < i and i < i1), (j0 < j and j < j1)
                 own[j, i] = 2 if (thr_v and not thr_h) else 1
-    rects: List[Tuple[str, float, float, float, float]] = []
-    done = np.zeros((ny, nx), bool)
+    rects: List[Tuple[str, float, float, float, float]] = _sections(own, xs, ys)
+    done = own == 0
+    for r_ in rects:
+        i0, i1 = xs.index(r_[1]), xs.index(r_[3])
+        j0, j1 = ys.index(r_[2]), ys.index(r_[4])
+        done[j0:j1, i0:i1] = True
     for kind in (1, 2):
         # grow rectangles of owner `kind`: first along the run, then across with identical extent
         for j in range(ny):
@@ -787,7 +877,18 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
         inside.append(s)
     # (a concrete colour is wall paint only where it carries the stipple: the same grey fills a table's header cells)
     marks = stipple_marks(page)
+    every = inside
     inside = _too_small_for_the_hatch(inside, paint["concrete"], marks)
+    # ... and what is left out that has a wall's form and stands against wall paint is named with its feet, never dropped
+    from shapely.strtree import STRtree
+    kept_ = {id(s["poly"]) for s in inside}
+    body_ = [s["poly"] for s in inside if s["colour"] in paint["core"]]
+    tree_ = STRtree(body_) if body_ else None
+    undotted = []
+    for c_ in sorted(paint["concrete"]):
+        for g in wall_form_bodies([s["poly"] for s in every if s["colour"] == c_ and id(s["poly"]) not in kept_], ppi, THICK_MAX_IN + 2.0):
+            if tree_ is not None and any(body_[i].distance(g) <= LAYER_GAP_PT for i in tree_.query(g.buffer(LAYER_GAP_PT))):
+                undotted.append({"poly": g, "colour": c_})
     inside = _under_concrete(inside, paint["concrete"])
     core = sorted(paint["core"])
     finish = sorted(paint["finish"])
@@ -831,7 +932,7 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
             for p_ in r["pieces"]:
                 l0, l1, used = _face_layers({"ang": r["ang"], "u0": p_["u0"], "u1": p_["u1"], "n0": p_["n0"], "n1": p_["n1"]}, fby)
                 p_["l0"], p_["l1"], p_["layers"] = l0, l1, used
-    return {"runs": runs, "odd": odd, "crects": crects, "frects": frects, "inside": inside, "slivers": slivers}
+    return {"runs": runs, "odd": odd, "undotted": undotted, "crects": crects, "frects": frects, "inside": inside, "slivers": slivers}
 
 
 # -- classify the runs --------------------------------------------------------
@@ -1779,6 +1880,15 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         w["thick_known"] = bool(known)
         w["legend_thick_in"] = None
         used_f = frozenset(c for p in r["pieces"] for _u0, _u1, c in p["layers"]) - frozenset([None])
+        # how it is painted: what two walls of one type have in common (rival_types)
+        w["paint_look"] = [kind, bool(fur_in), sorted(list(c) for c in used_f - frozenset(_plain(paint)))]
+        # the legend entries this wall could be by its thickness: never one the legend paints as another kind of body
+        kinds_of = defaultdict(set)
+        for p_ in pats:
+            kinds_of[p_["tag"]].add(p_["kind"])
+        w["type_options"] = [{"tag": q_["tag"], "says": q_.get("describes") or q_.get("text") or ""} for q_ in legend.get("rows") or []
+                             if abs(q_["thickness_in"] - w["thick_in"]) <= THICK_MATCH_IN
+                             and (not kinds_of.get(q_["tag"]) or (kind if kind != "partition" else "framed") in kinds_of[q_["tag"]])]
         ts = sorted(set(tagged.get(i, [])))
         if kind == "furring":
             w["status"], w["type"], w["why"], w["type_by"] = TYPED, "furring", "", "paint"
@@ -1941,9 +2051,23 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
                      "extent": [round(float(v), 1) for v in bbox], **faces, **stands(c, wall_runs, ppi),
                      "face_strips": len(c.get("face_strips", ())), "face_framed": len(c.get("face_framed", ())),
                      **fp[id(c)], "printed_size": printed_size_of(faces["size_in"], printed)})
+    not_measured = []
+    for u_ in tr["undotted"]:
+        b_ = u_["poly"].bounds
+        like = ", ".join(sorted({sm["tag"] for sm in paint["samples"] if any(l[0] == u_["colour"] for l in sm["layers"])}))
+        th_ = (u_["poly"].length / 2 - math.sqrt(max(0.0, (u_["poly"].length / 2) ** 2 - 4 * u_["poly"].area))) / 2
+        why_ = f"painted like the legend's {like or 'concrete wall'} without its dots: not read as a wall"
+        not_measured.append({"what": "painted, not read", "why": why_, "lf": round(u_["poly"].area / th_ / ppi / 12, 2), "n": 1,
+                             "places": [[round(float(v), 1) for v in b_]], "viewport": viewport})
+        for un in res["unattached"]:
+            t_ = next((t for t in tags if t["text"] == un["text"] and round(t["x"], 1) == un["x"] and round(t["y"], 1) == un["y"]), None)
+            for ld in ([t_["leader"]] if t_ and t_.get("leader") else []) + list((t_ or {}).get("others") or []):
+                from shapely.geometry import Point
+                if u_["poly"].distance(Point(float(ld[2]), float(ld[3]))) <= LEADER_END_PT:
+                    un["why"] = f"the wall it reaches is {why_}"
     cols += round_columns(rounds, cover_all + [g for _c, g in bodies], ppi, viewport, bbox)
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
-            "cl": cl, "corner_pieces": absorbed}
+            "cl": cl, "corner_pieces": absorbed, "not_measured": not_measured}
 
 
 #: A ROUND OR MANY-SIDED CONCRETE BODY (ruling 2026-12-22, P1-6, the architect's half): concrete paint (the stipple proves
@@ -2692,6 +2816,42 @@ def enforce_inference_rules(walls: Sequence[Dict[str, Any]], legend: Dict[str, A
 TAG_NEAR_PT = 60.0
 
 
+GUESSED_BY = ("legend", "legend thickness")
+
+
+def rival_types(walls: Sequence[Dict[str, Any]], w: Dict[str, Any]) -> List[str]:
+    """The types TAGGED on `walls` that are painted and as thick as `w`: what "the legend's only type of this paint and
+    thickness" has to be the only one of. A tagged type the legend does not print takes the thickness of the wall its tag
+    settles on."""
+    look = w.get("paint_look")
+    return sorted({o["type"] for o in walls if o.get("type_by") == "tag" and o.get("status") == "typed" and o.get("type")
+                   and o.get("kind") == w.get("kind") and abs(o["thick_in"] - w["thick_in"]) <= THICK_MATCH_IN
+                   and (w.get("type_by") == "legend thickness" or look is None or o.get("paint_look") == look)})
+
+
+def guess_among_the_tagged(floors: Sequence[Sequence[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """THE LEGEND'S ONLY TYPE OF A PAINT AND THICKNESS IS A GUESS ONLY WHILE NO TAG ON ANY PLAN NAMES ANOTHER (2026-12-24):
+    counted over the legend's entries AND every type tagged on the plans. Where two types share the paint and the thickness
+    the guess is off on every floor and the walls are "type P2 or P3" (type_options). -> what was taken back."""
+    every = [w for fl in floors for w in fl]
+    back = []
+    for w in every:
+        if w.get("status") != "typed" or w.get("type_by") not in GUESSED_BY:
+            continue
+        r = [t for t in rival_types(every, w) if t != w["type"]]
+        if not r:
+            continue
+        opts = list(w.get("type_options") or [])
+        if not any(o["tag"] == w["type"] for o in opts):
+            opts.insert(0, {"tag": w["type"], "says": ""})
+        w["type_options"] = opts + [{"tag": t, "says": ""} for t in r if not any(o["tag"] == t for o in opts)]
+        back.append({"rect": [round(v, 1) for v in w["pieces"][0]], "type": w["type"], "by": w["type_by"], "lf": round(w["lf"], 2)})
+        w["type_note"] = (f"type not chosen: {w['type']} or {' or '.join(r)}: the plans tag walls painted and as thick as this one "
+                          f"{' and '.join(r)}, so it is not {w['type']} by its look")
+        w["status"], w["type"], w["type_by"], w["why"] = "untyped", None, None, ""
+    return back
+
+
 def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float, near_tags: Optional[Sequence[Tuple[str, float, float]]] = None) -> int:
     """A wall with no tag of its own that runs on through the SAME LINE as a tagged wall - same direction, same centre line,
     same thickness, same kind, pieces apart by no more than a door or window (LINE_GAP_IN), nothing else between them on the
@@ -2724,9 +2884,11 @@ def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float, near_tags: Opti
         t = next(iter(tags))
         n = sum(1 for c in chain if c.get("type_by") == "tag")
         for c in chain:
-            if c.get("type") or c["status"] != "untyped":
+            # (a tag on this very line, across a door, ranks above what the legend would give by its look)
+            if c.get("type") == t or (c.get("type") and c.get("type_by") not in GUESSED_BY) or c["status"] not in ("untyped", "typed"):
                 continue
             if any(tt != t and _near(c, tx, ty) for tt, tx, ty in (near_tags or ())):
+                c["status"], c["type"], c["type_by"] = "untyped", None, None
                 c["type_note"] = f"type not chosen: a tag of another type stands within {TAG_NEAR_PT:.0f} points of this wall"
                 continue
             c["status"], c["type"], c["why"], c["type_by"] = "typed", t, "", "same line"
@@ -2808,7 +2970,9 @@ def by_thickness(walls: Sequence[Dict[str, Any]], legend: Dict[str, Any]) -> Lis
         buckets.setdefault(k, []).append(wall_lf(w))       # THE wall's length: with what it carries from column faces
     out = []
     for (kind, t), lfs in sorted(buckets.items(), key=lambda kv: (kv[0][0], kv[0][1])):
-        cands = [r for r in rows if abs(r["thickness_in"] - t) <= THICK_MATCH_IN]
+        opts = {o["tag"] for w in walls if w.get("status") == "untyped" and w.get("kind") == kind
+                and round(w["thick_in"] * 2) / 2.0 == t for o in w.get("type_options") or []}
+        cands = [r for r in rows if abs(r["thickness_in"] - t) <= THICK_MATCH_IN and (not opts or r["tag"] in opts)]
         out.append({"kind": kind, "thickness_in": t, "lf": round(sum(lfs), 1), "pieces": len(lfs),
                     "legend": [{"tag": r["tag"], "says": r.get("text", "")} for r in cands]})
     return out

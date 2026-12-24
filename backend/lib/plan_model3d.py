@@ -769,7 +769,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 level_record: Optional[dict], registrations: Sequence[dict],
                 wall_height: Optional[dict] = None, label: Optional[str] = None,
                 floor_to_floor: Optional[dict] = None, stair_rows: Sequence[dict] = (),
-                door_rows: Sequence[dict] = ()) -> Dict[str, Any]:
+                door_rows: Sequence[dict] = (), layer_answers: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
     """One track's model: {"track", "label", "status": "ready"|"refused",
     "reason", "elements": [...], "refused": [...] (grouped), "refused_detail":
     [...], "counts": {kind: n}, "rows": {...}, "heights_basis", "glb": bytes}.
@@ -787,6 +787,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # drawn in its own material and says so. A window band keeps "window". A wall drawn off the axes is drawn as
     # its own rotated shape (never the box round it). Nothing here is a quantity: no takeoff reads this file.
     walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
+    # ITS TYPE IS WORKED OUT IN ONE PLACE (2026-12-24, lib.plan_wall_type): the model states what the takeoff states, and a
+    # wall whose question is open says so
+    from lib import plan_wall_type
+    typed_by = plan_wall_type.Read(wall_rows, layer_answers)
     # wall rows the door step read as free-standing concrete columns: the stored row is a wall and stays one; only
     # the model's node says "column"
     col_keys = {(str(r.get("page_id")), tuple(round(float(v), 1) for v in c))
@@ -929,12 +933,27 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         _pcs = p.get("pieces") or [p.get("rect")]
         is_col = len(_pcs) == 1 and bool(_pcs[0]) and not p.get("quads") and (
             str(w.get("page_id")), tuple(round(float(v), 1) for v in _pcs[0])) in col_keys
+        said = typed_by.of(w)
+        # stated only while nothing about it is open; a parapet and an unproven wall keep their own status
+        stated = said.type if said.status == "typed" and not said.why else None
+        if p.get("source") == "unlayered" or w.get("status") not in ("typed", "untyped", "ambiguous"):
+            stated = p.get("wall_type")
+        tagged = str(said.type) if said.why and said.type else ""
+        st = said.status if said.status != "typed" or stated else "untyped"
         wall_el = {"row": w, "kind": "column" if is_col else "wall", "shapes": shapes, "z0": z0, "z1": z1,
-                   "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
-                   "height_status": hs, "wall_type": p.get("wall_type"),
-                   "label": "column" if is_col else f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
-        note = WALL_STATUS_NOTE.get(w.get("status"))
+                   "level": level, "sheet": _sheet_of(w), "status": st,
+                   "height_status": hs, "wall_type": stated,
+                   "label": "column" if is_col else f"wall tagged {tagged}, not settled" if tagged
+                   else f"{stated or 'untyped'} wall", "ppf": ppf}
+        note = WALL_STATUS_NOTE.get(st)
         extra = {"read_text": note} if note else {}
+        if tagged:
+            held = said.held or {}
+            extra["type_note"] = (f"tagged {tagged}, " + ("being asked" if held.get("open") else "not settled")
+                                  + (f": {held['say']}" if held.get("say") else ""))
+            extra["read_text"] = extra["type_note"]
+        elif said.by_answer:
+            extra["type_note"] = extra["read_text"] = said.by_answer
         if p.get("confirmed_by"):
             extra["read_text"] = f"wall confirmed by {p['confirmed_by']} from the drawing"
         if is_col:
@@ -1291,7 +1310,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                       "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to",
                                                       "run_sheets", "outline_read", "read_text", "proven_by", "typical_note",
                                                       "width_in", "swing", "swing_side", "hinge", "open_deg", "leaves",
-                                                      "above_opening", "shape") if k in e["extras"]})
+                                                      "above_opening", "shape", "type_note", "wall_type") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
@@ -1656,7 +1675,8 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
               area_rows: Sequence[dict], level_records: Dict[str, Optional[dict]],
               registrations: Sequence[dict], wall_heights: Optional[Dict[str, dict]] = None,
               labels: Optional[Dict[str, str]] = None, floor_to_floor: Optional[dict] = None,
-              stair_rows: Sequence[dict] = (), door_rows: Sequence[dict] = ()) -> Dict[str, Dict[str, Any]]:
+              stair_rows: Sequence[dict] = (), door_rows: Sequence[dict] = (),
+              layer_answers: Optional[Dict[str, dict]] = None) -> Dict[str, Dict[str, Any]]:
     """{track: build_track(...)} for every track that has a stored row. The
     tracks are built from their own rows only: a row is never read for a
     track that does not carry it. `level_records` / `wall_heights`: by track."""
@@ -1675,7 +1695,7 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
             level_record=(level_records or {}).get(t), registrations=registrations,
             wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t),
             floor_to_floor=floor_to_floor, stair_rows=[r for r in stair_rows if track_of(r) == t],
-            door_rows=[r for r in door_rows if track_of(r) == t])
+            door_rows=[r for r in door_rows if track_of(r) == t], layer_answers=layer_answers)
     return out
 
 

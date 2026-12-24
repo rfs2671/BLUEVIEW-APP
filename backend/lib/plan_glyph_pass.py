@@ -881,6 +881,8 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
                 return str(pg.get("sheet_title") or pg.get("sheet_number") or "") or None
             n = int(m.group(1))
             return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} floor"
+        # what the legend's look gives is a guess only while no plan of the set tags another type of that look
+        painted[0].setdefault("types_taken_back", []).extend(plan_walls_ink.guess_among_the_tagged([r["walls"] for r in painted]))
         plan_walls_ink.infer_across_floors([r["walls"] for r in painted], legends=[r.get("legend") for r in painted],
                                            labels=[_floor_words(pg) for pg, _r in painted_pg])
         plan_walls_ink.infer_by_room([r["walls"] for r in painted])
