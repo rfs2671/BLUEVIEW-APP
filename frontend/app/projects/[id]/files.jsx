@@ -311,7 +311,9 @@ export default function ProjectFilesScreen() {
   useEffect(() => {
     if (!seesDrawings || !projectId) return undefined;
     let live = true;
-    planToolsAPI.drawingFiles(projectId).then((d) => { if (live) setDrawings(d); }).catch(() => {});
+    planToolsAPI.drawingFiles(projectId).then((d) => { if (live) setDrawings(d); })
+      // no answer: what is shown stays, and a file being read is asked about again
+      .catch(() => { if (live) setDrawings((d) => (d ? { ...d } : d)); });
     return () => { live = false; };
   }, [projectId, seesDrawings, files, drawingsAsk]);
   useEffect(() => {

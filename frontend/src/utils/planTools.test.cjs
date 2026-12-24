@@ -450,6 +450,8 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   ok((page.match(/useFollow\(\w+Part, /g) || []).length === 2 && (page.match(/setInterval\(/g) || []).length === 1
     && /goingOn \|\| \(was && \['failed', 'offline'\]\.includes\(part\.loadState\)\)/.test(page) && /if \(quiet !== true\) setPart\(startPart\)/.test(page),
     'one look without an answer does not end the looking, and nothing flickers meanwhile');
+  ok(/drawingFiles\(projectId\)[\s\S]{0,200}?\.catch\(\(\) => \{ if \(live\) setDrawings\(\(d\) => \(d \? \{ \.\.\.d \} : d\)\); \}\)/.test(read('app/projects/[id]/files.jsx')),
+    'nor on the Files screen: a file said to be reading is asked about again');
   ok(/changed \|\| unchecked \? 'warn'/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
   ok(/disabled=\{update\.disabled\}/.test(page) && /const update = updateButton\(hero\)/.test(page), 'Update from drawings follows the top box');
   ok(/runMessage && \(running \|\| waiting/.test(page), 'the line about a start goes when a reading runs or waits');

@@ -29774,6 +29774,15 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     "read_problem": problem,
                     "copy_failed": False,
                 }
+                to_read = bool(QWEN_API_KEY and filename.lower().endswith(".pdf")
+                               and r2_url and not problem)
+                if to_read:
+                    # queued below, or by _queue_left_behind if this stops before
+                    file_record["to_index"] = {"at": datetime.now(timezone.utc),
+                                               "source": "dropbox_sync", "resume": same}
+                if same and not existing.get("content_changed_at"):
+                    # the same bytes copied again: they came when they came
+                    file_record["content_changed_at"] = drawing_files.arrived(existing)
                 if not same:
                     file_record["content_changed_at"] = now
                     # the reading in use was made from the copy being replaced
@@ -29829,16 +29838,12 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
 
                 # Sprint 3: spawn plan indexing for PDFs when a file is new/changed.
                 # Hash cache inside _index_pdf_file also catches unchanged bytes.
-                if (
-                    QWEN_API_KEY
-                    and filename.lower().endswith(".pdf")
-                    and r2_url
-                    and not problem
-                ):
+                if to_read:
                     try:
                         # The same bytes again: keep the pages already read.
                         await _enqueue_plan_index(project_id, company_id, dict(file_record),
                                                   source="dropbox_sync", resume=same)
+                        await _queued_to_index(project_id, file_record)
                     except Exception as q_err:
                         logger.error(f"plan index enqueue failed for {filename}: {q_err!r}")
 
@@ -30206,6 +30211,8 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
         "read_problem": problem,
         "content_changed_at": now,
     }
+    if QWEN_API_KEY and not problem:
+        file_record["to_index"] = {"at": now, "source": "upload", "resume": True}
     if claim:
         file_record["upload_id"] = claim.split(":", 1)[1]
     try:
@@ -30225,6 +30232,7 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
     if filename.lower().endswith(".pdf") and QWEN_API_KEY and not problem:
         try:
             await _enqueue_plan_index(project_id, company_id, file_record, source="upload")
+            await _queued_to_index(project_id, file_record)
         except Exception as q_err:
             # The upload has succeeded; a queue write must not fail it.
             logger.error(f"plan index enqueue failed for {filename}: {q_err!r}")
@@ -69625,6 +69633,50 @@ async def _half_replaced(rec: dict) -> List[dict]:
                                 else not _came_before_its_pages(rec, [r]))]
 
 
+async def _drop_pages_past_the_end(pid: str) -> None:
+    """Remove the pages an earlier, longer version of a drawing left after the
+    last page of the one in use. The app before this one replaced pages one by
+    one and kept the rest, and a reading that opens one of those fails every
+    time. ONLY WHAT IS CERTAIN: the file is read, some of its pages are of the
+    stored PDF, and these are of another content and past its end. Never raises."""
+    try:
+        by_file: Dict[str, list] = {}
+        for r in await db.document_page_index.find(
+                {"project_id": pid}, {"file_id": 1, "file_hash": 1, "page_number": 1}).to_list(50000):
+            by_file.setdefault(str(r.get("file_id")), []).append(r)
+        dropped = False
+        for f in await _drawing_rows(pid):
+            fid = str(f["_id"])
+            rows = by_file.get(fid, [])
+            if (len({r.get("file_hash") for r in rows}) < 2 or not f.get("r2_key") or not _r2_client
+                    or f.get("next_hash") or f.get("switching")):
+                continue
+            job = await db[PLAN_INDEX_JOBS].find_one({"_id": fid}, {"status": 1})
+            if job and job.get("status") != "done":     # still to be read, all of it
+                continue
+            try:
+                obj = await asyncio.to_thread(_r2_client.get_object, Bucket=R2_BUCKET_NAME, Key=f["r2_key"])
+                data = await asyncio.to_thread(obj["Body"].read)
+                stored = hashlib.md5(data).hexdigest()
+                last = await asyncio.to_thread(_pdf_total_pages, data)
+            except Exception as e:
+                logger.warning("the end of %s could not be looked up: %r", f.get("name"), e)
+                continue
+            past = [r for r in rows if r.get("file_hash") != stored and (r.get("page_number") or 0) > last]
+            if last <= 0 or not past or not any(r.get("file_hash") == stored for r in rows):
+                continue
+            for name in _SWITCHED:
+                await db[name].delete_many({"file_id": fid, "page_number": {"$gt": last}})
+            logger.info("%d page(s) past the end of %s removed", len(past), f.get("name"))
+            dropped = True
+        if dropped:
+            await _supersede_plan_pages(pid)
+            await _store_drawing_summary(pid)
+            asyncio.create_task(_auto_aggregate_project_model(pid))
+    except Exception as e:
+        logger.warning("pages past the end of the drawings of %s not looked for: %r", pid, e)
+
+
 async def _pages_without_their_pdf(pid: str) -> Dict[str, str]:
     """{page id: its file's name} for the pages in use that are of another content
     than the only stored PDF of their file: a newer version not fully read, and
@@ -72297,6 +72349,37 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
     except Exception as e:
         logger.warning(f"page limit not checked at enqueue for {file_id}: {e!r}")
     return "queued"
+
+
+#: how long after a file is saved its own request may still be queueing it
+TO_INDEX_SECONDS = 120
+
+
+async def _queued_to_index(project_id: str, file_record: dict) -> None:
+    """The version of a file just queued needs nobody else to queue it."""
+    await db.project_files.update_one(
+        {"_id": to_query_id(str(file_record["_id"])), "project_id": project_id,
+         "r2_key": file_record.get("r2_key")}, {"$unset": {"to_index": ""}})
+
+
+async def _queue_left_behind() -> None:
+    """A drawing is saved first and queued after. `to_index` is saved with it,
+    so one whose server stopped in between is queued by the next. Queued twice
+    is read once: finished pages are not read again."""
+    now = datetime.now(timezone.utc)
+    for rec in await db.project_files.find({"to_index": {"$exists": True}}).to_list(100):
+        left = rec.get("to_index") or {}
+        at = run_queue.as_utc(left.get("at"))
+        if at and (now - at).total_seconds() < TO_INDEX_SECONDS:
+            continue
+        try:
+            if not rec.get("is_deleted") and not rec.get("read_problem"):
+                await _enqueue_plan_index(rec["project_id"], rec.get("company_id") or "", rec,
+                                          source=left.get("source") or "upload",
+                                          resume=bool(left.get("resume", True)))
+            await _queued_to_index(rec["project_id"], rec)
+        except Exception as e:          # the next look tries it again, and the others are queued
+            logger.error(f"plan index enqueue failed for {rec.get('name')}: {e!r}")
 
 
 def _plan_index_due(now: datetime) -> dict:
@@ -89766,6 +89849,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
     finished_ok = False
     outcome: Tuple[str, Optional[str]] = ("failed", None)
     try:
+        await _drop_pages_past_the_end(pid)
         # BEFORE the pass: a file added while it runs was not read by it.
         read_at = datetime.now(timezone.utc)
         read_from = await _drawing_identities(pid)
@@ -89992,6 +90076,10 @@ async def _run_tick() -> None:
         await _requeue_unread_rereadings()
     except Exception as e:
         logger.error(f"re-indexes not looked over: {e!r}")
+    try:
+        await _queue_left_behind()
+    except Exception as e:
+        logger.error(f"saved drawings not looked over: {e!r}")
     again, given_up = await run_queue.reap(db, _RUN_LOCAL)
     for job in given_up:
         pid, step = job["project_id"], "read" if job["kind"] == "read" else "questions"
