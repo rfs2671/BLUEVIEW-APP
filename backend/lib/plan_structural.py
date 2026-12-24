@@ -1285,6 +1285,19 @@ def _page_ref(p: dict) -> dict:
                                   "sheet_number", "sheet_title", "file_hash")}
 
 
+def _is_shear_wall_schedule(p: dict) -> bool:
+    title = str(p.get("sheet_title") or "").upper()
+    return str(p.get("sheet_number") or "").startswith("S-") and "SHEAR WALL" in title and "SCHEDULE" in title
+
+
+def takes_sheet(p: dict) -> bool:
+    """A sheet run_track may open: the shear wall schedule, or a plan of either
+    side pair_by_level may pair."""
+    ix = plan_index(p.get("sheet_number"))
+    return _is_shear_wall_schedule(p) or bool(
+        ix and ix[0] in ("S", "A") and title_level(p.get("sheet_title")))
+
+
 def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
               track: Optional[str] = None, borrowed_from: Optional[str] = None) -> Dict[str, Any]:
     """Every structural element of one drawing track, as rows. `pages` are
@@ -1305,8 +1318,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     hold_notes: List[dict] = []
     for p in pages:
         sn = str(p.get("sheet_number") or "")
-        title = str(p.get("sheet_title") or "").upper()
-        if sn.startswith("S-") and "SHEAR WALL" in title and "SCHEDULE" in title:
+        if _is_shear_wall_schedule(p):
             pg = open_page(p)
             try:
                 got = read_shear_wall_schedule(pg)

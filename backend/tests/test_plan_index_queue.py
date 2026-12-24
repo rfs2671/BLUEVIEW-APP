@@ -109,6 +109,9 @@ class _Coll:
                 return dict(r)
         return None
 
+    async def insert_one(self, doc):
+        self.rows.append(dict(doc))
+
     async def update_one(self, q, update, upsert=False):
         for r in self.rows:
             if _match(r, q):
@@ -134,6 +137,11 @@ class _Coll:
 
     async def count_documents(self, q):
         return sum(1 for r in self.rows if _match(r, q))
+
+    async def update_many(self, q, update):
+        for r in self.rows:
+            if _match(r, q):
+                _apply(r, update)
 
     async def delete_many(self, q):
         self.rows = [r for r in self.rows if not _match(r, q)]
@@ -355,11 +363,15 @@ class ReindexAllWritesTheQueue(_WithDb):
             return _run(server.reindex_all_project_files("p1", resume=resume,
                                                          current_user={"id": "u1"}))
 
-    def test_full_reindex_deletes_rows_and_queues_every_file(self):
+    def test_full_reindex_marks_rows_and_queues_every_file(self):
         out = self._call(resume=False)
         self.assertEqual(out["queued"], 2)
         self.assertEqual({j["_id"]: j["status"] for j in self.jobs}, {"st": "queued", "ar": "queued"})
-        self.assertEqual(self.db.document_page_index.rows, [])
+        # nothing is removed before its replacement is written
+        # (a re-index also starts the page's tries over; this fake ignores the "$gt" filter)
+        self.assertEqual([{k: v for k, v in r.items() if k != "read_tries"}
+                          for r in self.db.document_page_index.rows],
+                         [{"file_id": "st", "page_number": 1, "reread": True}])
 
     def test_resume_keeps_the_rows(self):
         self._call(resume=True)
