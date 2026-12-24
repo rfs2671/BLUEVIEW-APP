@@ -88826,9 +88826,9 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     # and the types the schedule and the plan give two widths (lib.plan_size_questions): three a set of both kinds together
     from lib import plan_size_questions as sq
     from lib import plan_width_questions as wq
-    doors_asked = sq.limit(wq.every(pid, wq.items_of(health_now), await _width_answers(pid), sets=sq.set_names(sq.items_of(health_now)))
-                           + sq.every(pid, sq.items_of(health_now), await _size_answers(pid),
-                                      me=str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")))
+    size_items = sq.items_of(health_now)
+    size_questions = sq.every(pid, size_items, await _size_answers(pid), me=str((current_user or {}).get("id") or (current_user or {}).get("_id") or ""))
+    doors_asked = sq.limit(wq.every(pid, wq.items_of(health_now), await _width_answers(pid), sets=sq.set_names(size_items)) + size_questions)
     questions = questions + [q for q in doors_asked if q["answer"] not in ("yes", "no")]
     answered_sizes = [q for q in doors_asked if q["kind"] == sq.KIND and q["answer"] == "yes"]     # to see again, and change
     # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
@@ -88859,6 +88859,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     return {"state": st, "questions": questions,
             "progress": _spot_eta(groups, now) if (pending or pid in _SPOT_RUNNING) else None,
             "not_counted": sc.not_counted(checks), "answered_sizes": answered_sizes,
+            "sizes_left_out": sq.left_out(size_questions, doors_asked, size_items),      # the types nobody is asked about, and still have two sizes
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
@@ -89499,24 +89500,27 @@ async def _size_write_answer(pid: str, group_id: str, spot_id: str, body: "SpotA
         raise HTTPException(status_code=422, detail="that is not one of this question's buttons")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
 
-    def out(doc: dict) -> dict:
-        return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": said["answer"], "picked": said["choice"],
-                "seen": sq.stamp_of({group_id: doc}, group_id), "reset_completeness": False}
+    def out(doc: dict, words: str = "") -> dict:
+        return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": doc["answer"], "picked": doc["choice"],
+                "seen": sq.stamp_of({group_id: doc}, group_id), "reset_completeness": False, **({"words": words} if words else {})}
 
     async def came_first() -> dict:
-        """Another answer is there already. The same person's own same answer, whose reply was lost, is that answer; any other
-        is said with who gave it, and nothing is written over it."""
+        """Another answer is there already. The same answer is that answer, whoever gave it: the person's own, whose reply was lost, or
+        another's, whose name is said. A different one is said with who gave it, and nothing is written over it."""
         now = (await _size_answers(pid)).get(group_id) or {}
-        if now.get("answered_by") == who and now.get("choice") == said["choice"] and now.get("shown") == said["shown"]:
-            return out(now)
+        if now.get("choice") == said["choice"] and now.get("shown") == said["shown"]:
+            return out(now, "" if now.get("answered_by") == who else sq.same_already(q, now))
         raise HTTPException(status_code=409, detail=sq.already(q, now, who) if now else "someone else answered this since you loaded it")
     if (body.seen or "") != q["seen"]:
         return await came_first()
-    doc = {**said, "project_id": pid, "answered_by": who,
+    before = answers.get(group_id)
+    if q["waiting"] and said["choice"] == sq.NOT_SURE:       # no answer yet: it stays with the architect, and who asked stays said
+        return out(before)
+    asked = {k: before.get(k) for k in ("answered_by_name", "answered_by_role", "answered_at")} if q["waiting"] and said["answer"] == "yes" else None
+    doc = {**said, "asked_architect": asked, "project_id": pid, "answered_by": who,
            "answered_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member",
            "answered_by_role": str((current_user or {}).get("role") or ""),
            "answered_at": datetime.now(timezone.utc).isoformat()}
-    before = answers.get(group_id)
     if before is None:
         try:
             await db[sq.COLLECTION].insert_one(dict(doc, _id=group_id))

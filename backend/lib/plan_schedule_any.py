@@ -13,6 +13,7 @@ Pure: no database, no PDF, no model.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_schedule_marks as psm
@@ -43,6 +44,17 @@ _SCHEDULE_WORD = re.compile(r"\bschedule\b", re.I)
 
 def _clean(v: Any) -> str:
     return re.sub(r"\s+", " ", str(v or "")).strip()
+
+
+#: a long dash, a dash that does not break and a soft one, between the feet and the inches or before a figure
+_LONG_DASH = re.compile(r"(?<=[\d'\u2019\u2032\u00b4)])(\s*)[\u00ad\u2010-\u2015\u2212\ufe58\ufe63\uff0d](?=\s*[\d\u00bc-\u00be\u2150-\u215e])")
+_ONE_SIGN = re.compile(r"(\d)?\s*-?\s*([\u00bc-\u00be\u2150-\u215e])")
+
+
+def typed(text: Any) -> str:
+    """A text whose lengths are written as on a keyboard: 2'\u20136" is 2'-6", 32\u00bd" is 32 1/2". Nothing else changes."""
+    s = _LONG_DASH.sub(lambda m: m.group(1) + "-", str(text or "")).replace("\u00b4", "'")
+    return _ONE_SIGN.sub(lambda m: (m.group(1) + " " if m.group(1) else "") + unicodedata.normalize("NFKC", m.group(2)).replace("\u2044", "/"), s)
 
 
 def _head(v: Any) -> str:
@@ -191,7 +203,7 @@ _WXH = re.compile(rf"^\s*(?P<w>{_DIM})\s*[xX\u00d7]\s*(?P<h>{_DIM})(?P<rest>\s*(
 
 def inches(text: Any) -> Optional[float]:
     """A whole printed length in inches ("3'-2\"" is 38, "36\"" is 36); None for anything else."""
-    m = _LEN.match(_clean(text))
+    m = _LEN.match(_clean(typed(text)))
     if not m:
         return None
     ft, inch, a, b, only, c, d = m.groups()
@@ -274,7 +286,7 @@ _THICK = re.compile(r"""(?i)(?<=[\d"'])\s*[x\u00d7]\s*(?:[123](?:\s+\d/\d)?|\d/\
 def spoken(text: str, head: str, kind: str = "door") -> str:
     """The trade's short ways of saying a size, written out: 3-0 x 7-0, 3068 (3'-0" x 6'-8", under a SIZE heading
     only) and a third figure that is the leaf's thickness. Anything else comes back as it was."""
-    s = str(text or "").strip()
+    s = typed(text).strip()
     if re.search(r"(?i)\b(?:mm|cm|metric)\b", head or ""):
         return s
     m = re.match(r"^([1-9])(1[01]|\d)([1-9])(1[01]|\d)$", s) if re.search(r"(?i)\bsize\b", head or "") else None
@@ -293,7 +305,7 @@ def spoken(text: str, head: str, kind: str = "door") -> str:
 def size_of(cell: Any, header: str = "") -> Tuple[Optional[float], Optional[float]]:
     """(width, height) of a size cell. Width x height unless the heading says height first. A side the cell does
     not print ("VARIES X 8'-0\"") stays None."""
-    s = _clean(cell)
+    s = _clean(typed(cell))
     m = _WXH.match(s)
     if m:
         w, h = inches(m.group("w")), inches(m.group("h"))

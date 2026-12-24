@@ -358,7 +358,7 @@ def _doubt(doors, agree=0):
 def test_an_answer_names_the_pairs_it_is_not_about_and_leaves_them_to_settle(choice):
     h = _doubt([_place(36)] * 5 + [_place(36, 2)] * 3)
     (q,) = _asked([h])
-    assert q["count"] == 5 and "3 doors" in q["help"]
+    assert q["count"] == 5 and "3 doors" in q["where"]
     (after,) = _doubts(_answer([h], q, choice))
     assert "at the 5 doors" in after["detail"] and "3 doors" in after["detail"] and "two 36\" leaves" in after["detail"] and "Size to settle" in after["detail"]
 
@@ -368,13 +368,14 @@ def test_an_answer_leaves_the_doors_that_print_the_schedules_size(choice):
     h = _doubt([_place(36)] * 2, agree=7)
     (q,) = _asked([h])
     (after,) = _doubts(_answer([h], q, choice))
-    assert "at the 2 doors" in after["detail"] and "The 7 doors printed 3'-2\" stay so" in after["detail"]
+    assert ("order the door 3'-0\" wide for every door of the type" in after["detail"] and "stay" not in after["detail"] if choice == "frame" else
+            "at the 2 doors" in after["detail"] and "The 7 doors printed 3'-2\" stay so" in after["detail"])
 
 
 def test_with_two_sizes_on_the_plan_no_button_says_the_bigger_one_and_every_size_has_one():
     h = _doubt([_place(w) for w in (36, 36, 34, 32, 30)])
     (q,) = _asked([h])
-    assert [c["text"] for c in q["choices"]] == ["3'-2\"", '36"', '30"', '32"', '34"', "Ask the architect", "Not sure"]
+    assert [c["text"] for c in q["choices"]] == ["3'-2\"", '36"', '30"', '32"', '34"', "Each door as the plan prints it", "Ask the architect", "Not sure"]
     assert "with its frame" not in q["help"] and sq.answer_doc(q, "frame") is None
 
 

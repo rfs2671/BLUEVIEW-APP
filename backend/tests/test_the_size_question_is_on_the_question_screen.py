@@ -138,7 +138,7 @@ def test_the_architects_question_waits_and_a_chosen_size_can_be_changed():
         listed = (await c.get(BASE, headers=admin)).json()
         (done,) = listed["answered_sizes"]
         assert listed["state"] == "done" and not listed["questions"] and done["picked"] == "plan:1x36"
-        assert done["chosen"] == 'Door type D-2: 36", 4 doors' and "Ann A" in done["chosen_by"]
+        assert done["chosen"] == 'Door type D-2: 36", 4 doors. This is what the architect answered' and "Ann A" in done["chosen_by"]
         again = {"verdict": "schedule", "shown": done["shown"], "seen": done["seen"]}
         assert (await c.post(one, headers=admin, json=again)).status_code == 200
         assert (await c.get(BASE, headers=admin)).json()["answered_sizes"][0]["picked"] == "schedule"
@@ -227,4 +227,60 @@ def test_an_answer_rebuilds_the_stored_order_list():
         before = await server._takeoff_summary_fingerprint(str(PROJ))
         db[sq.COLLECTION].docs.append({"_id": "sq-x", "project_id": str(PROJ), "choice": "plan"})
         assert await server._takeoff_summary_fingerprint(str(PROJ)) != before
+    _run(db, steps)
+
+
+def test_no_answer_yet_leaves_the_question_with_the_architect_and_another_size_can_be_given():
+    db = _db()
+    first, second = _as(db, "admin"), _as(db, "pm")
+    db.users.docs[-1].update(name="Bob B", full_name="Bob B")
+
+    async def steps(c):
+        (q,) = _mine(await c.get(BASE, headers=first))
+        one = f"{BASE}/{q['group_id']}/{q['spot_id']}/answer"
+
+        async def say(who, verdict, x):
+            return await c.post(one, headers=who, json={"verdict": verdict, "shown": x["shown"], "seen": x["seen"]})
+        assert (await say(first, "other:33.5", q)).status_code == 422           # a size on neither sheet is only the architect's to give
+        assert (await say(first, "architect", q)).status_code == 200
+        (waits,) = _mine(await c.get(BASE, headers=second))
+        assert [x["text"] for x in waits["choices"]][-2:] == ["Ask the architect again", "No answer yet"]
+        kept = await say(second, "not_sure", waits)
+        assert kept.status_code == 200 and kept.json()["picked"] == "architect" and kept.json()["seen"] == waits["seen"], kept.text[:300]
+        (stored,) = db[sq.COLLECTION].docs
+        assert stored["choice"] == "architect" and stored["answered_by_name"] == "Ann A"
+        assert (await say(second, "other:9", waits)).status_code == 422
+        gave = await say(second, "other:33.5", waits)
+        assert gave.status_code == 200 and gave.json()["answer"] == "yes" and gave.json()["picked"] == "other:33.5", gave.text[:300]
+        (stored,) = db[sq.COLLECTION].docs
+        assert stored["said"] == "2'-9 1/2\"" and stored["asked_architect"]["answered_by_name"] == "Ann A" and stored["answered_by_name"] == "Bob B"
+        (done,) = (await c.get(BASE, headers=first)).json()["answered_sizes"]
+        assert "2'-9 1/2\"" in done["chosen"] and done["chosen"].endswith("This is what the architect answered") and done["from_architect"]
+        (rec,) = await server._apply_person_counts(str(PROJ), [], [dict(d) for d in db[HEALTH].docs])
+        assert "2'-9 1/2\"" in rec["detail"] and "architect" in rec["detail"] and "Bob B" in rec["detail"], rec["detail"]
+    _run(db, steps)
+
+
+def test_a_second_person_with_the_same_answer_is_told_that_it_is_saved():
+    db = _db()
+    first, second = _as(db, "admin"), _as(db, "pm")
+
+    async def steps(c):
+        (q,) = _mine(await c.get(BASE, headers=first))
+        one, body = f"{BASE}/{q['group_id']}/{q['spot_id']}/answer", {"verdict": "schedule", "shown": q["shown"], "seen": q["seen"]}
+        assert "words" not in (await c.post(one, headers=first, json=body)).json()
+        same = await c.post(one, headers=second, json=body)
+        assert same.status_code == 200 and same.json()["words"] == "Door type D-2: Ann A already chose 3'-2\". It is saved.", same.text[:300]
+        assert len(db[sq.COLLECTION].docs) == 1
+    _run(db, steps)
+
+
+def test_the_closing_screen_is_told_which_types_nobody_was_asked_about():
+    db = _db(*[_doubt(f"D-{n}", 10 - n) for n in range(1, 6)])
+    admin = _as(db, "admin")
+
+    async def steps(c):
+        listed = (await c.get(BASE, headers=admin)).json()
+        assert len([x for x in listed["questions"] if x["kind"] == "size"]) == 3
+        assert listed["sizes_left_out"] == "2 more door types still have two sizes: D-4 and D-5. See the order list."
     _run(db, steps)

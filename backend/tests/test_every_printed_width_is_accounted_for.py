@@ -64,7 +64,7 @@ def _job(tmp_path, schedules, plans, track="filed"):
     for (sheet, title), plan in plans.items():
         pages.append({"sheet_number": sheet, "sheet_title": title})
         held[sheet] = plan if hasattr(plan, "words") else plan.read(tmp_path)
-    pages = [dict(p, _id=f"{track}-{p['sheet_number']}", page_number=1, file_id=f"{track}-{p['sheet_number']}", file_hash=f"{track}-h") for p in pages]
+    pages = [dict(p, _id=f"{track}-{p['sheet_number']}", page_id=f"{track}-{p['sheet_number']}", page_number=1, file_id=f"{track}-{p['sheet_number']}", file_hash=f"{track}-h") for p in pages]
     op = lambda p: held[p["sheet_number"]]                                              # noqa: E731
     got = gp.run_pass(pages, op, [], [], track=track, opening_schedules=records)
     health = sq.stamp([dict(h, track=h.get("track") or track) for h in got["opening_health"]], {(track, p["sheet_number"]): p for p in pages}, op)
@@ -416,18 +416,21 @@ AT_WIDTH, NOT_PLACED = {"WIDTH V.I.F.", "V.I.F."}, {"HOLLOW CORE V.I.F.", "MATCH
 
 def _spell(rnd, width):
     f = sq.feet(width)
-    return rnd.choice([f'{width}"', f, f.replace("-", ""), f.replace("-", " "), f"{f} x 8'-0\"", f'{width}" x 96"', f"{round(width * 25.4)} mm", f'MIN {width}"', f"{f} H.M.", f'{width}" WD DR'])
+    return rnd.choice([f'{width}"', f, f.replace("-", ""), f.replace("-", " "), f"{f} x 8'-0\"", f'{width}" x 96"', f"{round(width * 25.4)} mm", f'MIN {width}"', f"{f} H.M.", f'{width}" WD DR',
+                       f"{width // 12}{width % 12}68", f"{width}x80", f"{round(width * 25.4)} x 2100 mm", f"{width // 12} FT {width % 12} IN", f"{f} (W) x 6'-8\" (H)", f"={f}"])
 
 
 def _spell_pair(rnd, leaf):
     f = sq.feet(leaf)
-    return rnd.choice([sq.feet(2 * leaf), f'{2 * leaf}"', f'(2){leaf}"', f"(2) {f}", f"PR {f}", f"{f} PR", f"2-{f}", f"PAIR OF {f}", f'{leaf}"', f, f"2/{f}", f"(2){leaf // 12}{leaf % 12}68" if leaf % 12 < 10 else f"PR {f}"])
+    return rnd.choice([sq.feet(2 * leaf), f'{2 * leaf}"', f'(2){leaf}"', f"(2) {f}", f"PR {f}", f"{f} PR", f"2-{f}", f"PAIR OF {f}", f'{leaf}"', f, f"2/{f}", f"(2){leaf // 12}{leaf % 12}68" if leaf % 12 < 10 else f"PR {f}",
+                       f"{2 * leaf // 12}{2 * leaf % 12}68" if 2 * leaf % 12 < 10 else sq.feet(2 * leaf)])
 
 
 def _inches_in(text):
     """Every length a sentence holds, in inches, and twice each (a pair's leaf)."""
     got = {psa.inches(m.group(0)) for m in re.finditer(psa._DIM, text)} | {round(int(m) / 25.4) for m in re.findall(r"(\d{3,4}) mm", text)} \
-        | {12 * int(a) + int(b) for a, b in re.findall(r"\(2\)(\d)(\d)68\b", text)}
+        | {12 * int(a) + int(b) for a, b in re.findall(r"(?<!\d)(\d)(\d|10|11)68\b", text)} | {round(int(m) / 25.4) for m in re.findall(r"(\d{3,4}) x 2100", text)} \
+        | {int(m) for m in re.findall(r"\b(\d\d)x80\b", text)} | {12 * int(a) + int(b) for a, b in re.findall(r"(\d+) FT (\d+) IN", text)}
     return {round(v, 1) for v in got if v} | {round(2 * v, 1) for v in got if v}
 
 
@@ -451,9 +454,32 @@ class Drawn(Sheet):
             self.line((x, y - 10), (x, y + 10), door=False)
         self.text(((x0 + x1) / 2, y - 5), text)
 
+    def open_pair(self, at, drawn, mark, texts, off):
+        """Two leaves that both stand open, the size in the middle of the doorway between them."""
+        wide = 2 * drawn * PPI
+        for hinge, way in ((at, 1), ((at[0] + wide, at[1]), -1)):
+            self.leaf(hinge, (hinge[0], hinge[1] - (drawn - 1) * PPI), 1.9 * way)
+            self.swing(hinge, drawn * PPI, -90, way)
+        self.walls(at, 0, wide)
+        for i, t in enumerate(texts):
+            self.text((at[0] + wide / 2, at[1] - off - 11 * i), t)
+        self.oval((at[0] + wide / 2, at[1] + self.thick * PPI / 2 + 14), mark)
+
+    def under_the_tag(self, at, drawn, mark, texts, off):
+        """The mark stands on the other side of the wall than the leaf, and the width under it."""
+        self.leaf(at, (at[0], at[1] - (drawn - 2) * PPI))
+        self.swing(at, drawn * PPI, -90, 1)
+        self.walls(at, 0, drawn * PPI)
+        mid, y = at[0] + drawn * PPI / 2, at[1] + self.thick * PPI / 2 + off
+        self.oval((mid, y), mark)
+        for i, t in enumerate(texts):
+            self.page.insert_text((mid - fitz.get_text_length(t, fontsize=7) / 2, y + 15 + 9 * i), t, fontsize=7)
+
     def stand(self, rnd, mark, drawn, texts, pair, across):
         at = (230 + 300 * (self.n % 6), 530 + 300 * (self.n // 6))
         self.n += 1
+        if not across and rnd.random() < 0.5:
+            return self.open_pair(at, drawn, mark, texts, rnd.choice((4, 14, 30))) if pair else self.under_the_tag(at, drawn, mark, texts, rnd.choice((14, 20, 26)))
         if pair:
             wide = 2 * drawn * PPI
             self.bifold(at, drawn, text="")
@@ -474,8 +500,9 @@ class Drawn(Sheet):
             self.oval((at[0] + 30, at[1] - 72), mark)
             return
         self.walls(at, turn + 90, w)
-        for i, t in enumerate(texts):
-            self.text((at[0] + ux * w / 2 - uy * 11, at[1] + uy * w / 2 + ux * 11 + 12 * i), t)
+        for i, t in enumerate(texts):               # beside an upright leaf a long text starts at the leaf, and does not run over the mark
+            side = max(11, abs(uy) * (fitz.get_text_length(t, fontsize=8) / 2 + 5))
+            self.text((at[0] + ux * w / 2 - uy * side, at[1] + uy * w / 2 + ux * 11 + 12 * i), t)
         self.oval((at[0] + ux * w / 2 + uy * 24, at[1] + uy * w / 2 - ux * 24), mark)
 
 
@@ -500,6 +527,11 @@ def _at_random(rnd, tmp_path, types, rows, track):
                 count[m] += 1
     items = _job(tmp_path, [(ONE, "A-900", COLS, rows)], {w: p for w, p in sheets.items() if p.n}, track)
     return items, printed, count
+
+
+def _known(lines):
+    """A count that is not known proves nothing: every type that stands on a plan has its number."""
+    return [x for x in lines if x.scope == export.BUILDING and x.qty is not None]
 
 
 @pytest.mark.parametrize("seed", [*range(48), 532, 567])
@@ -536,7 +568,8 @@ def test_no_printed_width_disappears_and_the_widths_of_a_line_add_up(tmp_path, s
             for m, t in types.items():
                 assert m not in asked or t["note"] not in AT_WIDTH, (m, t)
                 assert m not in asked or asked[m]["suggested"] == (None if t["note"] in NOT_PLACED else "schedule"), (m, t)
-                for ln in [x for x in lines[m] if x.scope == export.BUILDING and x.qty is not None]:
+                assert _known(lines[m]) or not count[m], (m, count[m], lines[m])
+                for ln in _known(lines[m]):
                     assert ln.qty == count[m]
                     split = re.search(r"Sizes by door: (.*?)(?:\. |;|$)", ln.check)
                     assert split or t["note"] not in AT_WIDTH, ln.check

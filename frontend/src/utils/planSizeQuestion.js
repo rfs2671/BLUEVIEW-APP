@@ -3,17 +3,24 @@
  * the floor plan prints another. Pure: no React, no network, so the same words are tested in node. The server writes every
  * word and picks the suggested size; this file only lays the answers out in rows.
  */
+import { feetInches } from './slabPicker';
 
 export const isSizeQuestion = (q) => !!q && q.kind === 'size' && Array.isArray(q.choices);
 
+/** The button that opens the place to give a size neither sheet prints. Only while the architect is asked. */
+export const ANOTHER = 'another';
+
 /** The answers in rows: the sizes first (two across), then the rest, "Not sure" always alone at the end. `stacked` (large
- * letters, or a long size such as 965 mm (about 3'-2")): every button has the whole width. */
+ * letters, or a long size such as 965 mm (about 3'-2")): every button has the whole width. "Each door as the plan prints it"
+ * is said with every size and has a row of its own. `pinned`: what stays on a phone's screen while the picture scrolls. */
 export function sizeRows(q, stacked = false) {
   if (!isSizeQuestion(q)) return [];
-  const isSize = (c) => c.value === 'schedule' || /^plan/.test(c.value);
+  const isSize = (c) => c.value === 'schedule' || /^(plan|other):/.test(c.value);
   const shown = q.choices.map((c) => ({ ...c, size: isSize(c), note: [c.suggested ? 'Suggested:' : '', c.small || ''].filter(Boolean).join(' ') }));
   const two = (list) => list.reduce((rows, c, i) => (!stacked && i % 2 ? [...rows.slice(0, -1), [...rows[rows.length - 1], c]] : [...rows, [c]]), []);
-  return [...two(shown.filter((c) => c.size)), ...two(shown.filter((c) => !c.size && c.value !== 'not_sure')),
+  const rest = shown.filter((c) => !c.size && c.value !== 'not_sure' && c.value !== 'each');
+  return [...two(shown.filter((c) => c.size).map((c) => ({ ...c, pinned: true }))), ...(isWaiting(q) ? [[{ value: ANOTHER, text: 'Another size', size: false, pinned: true, note: '' }]] : []),
+    ...shown.filter((c) => c.value === 'each').map((c) => [c]), ...two(rest),
     ...shown.filter((c) => c.value === 'not_sure').map((c) => [c])];
 }
 
@@ -52,9 +59,36 @@ export function lostWords(q, stored) {
   return `${type}: your answer was not saved. ${said ? `What is saved now: ${said}${stored.chosen_by ? `, by ${stored.chosen_by}` : ''}.` : 'Nothing is saved yet.'} Tap your answer again.`;
 }
 
+/** The buttons as the server words them for a question that is, or is no longer, with the architect; a size that was given
+ * is a button of its own. */
+const reworded = (choices, value) => {
+  const waits = value === 'architect';
+  const said = { architect: waits ? 'Ask the architect again' : 'Ask the architect', not_sure: waits ? 'No answer yet' : 'Not sure' };
+  const list = choices.map((c) => (said[c.value] ? { ...c, text: said[c.value] } : c));
+  if (!givenInches(value) || list.some((c) => c.value === value)) return list;
+  const at = list.findIndex((c) => c.value !== 'schedule' && !/^plan:/.test(c.value));
+  return [...list.slice(0, at), { value, text: feetInches(givenInches(value)), small: 'the size that was given', suggested: false }, ...list.slice(at)];
+};
+
 /** The list with the tapped button kept on its question, so it is marked when the person goes back to it. */
 export const withPicked = (questions, index, value) => questions.map((x, i) => (i === index
-  ? { ...x, picked: value, ...(isSizeQuestion(x) ? { waiting: value === 'architect', chosen_by: '', mine: true, waiting_words: '', unknown: false } : {}) } : x));
+  ? { ...x, picked: value, ...(isSizeQuestion(x) ? { choices: reworded(x.choices, value), waiting: value === 'architect', chosen_by: '', mine: true, waiting_words: '', unknown: false } : {}) } : x));
+
+/** "No answer yet" on a question that is with the architect: nothing was saved over it, and who asked stays said. */
+export const staysAsked = (q, res, value) => isWaiting(q) && value === 'not_sure' && !!res && res.picked === 'architect';
+
+/** What is said for a moment after a size was saved. The server's own words when somebody else had given the same answer. */
+export const savedWords = (q, res, value) => (res && res.words) || (staysAsked(q, res, value) ? 'Still with the architect.'
+  : `Saved: ${sizeWords(q, value) || feetInches(givenInches(value))}.`);
+
+const NARROWEST = 12, WIDEST = 144;                        // the server refuses what is not between the two
+export const givenInches = (value) => { const m = /^other:(\d+(?:\.\d+)?)$/.exec(String(value || '')); return m ? Number(m[1]) : 0; };
+/** The size a person tapped together: { value, text }, or null while it is not one. */
+export function givenSize(feet, inches, part = 0) {
+  if (feet === null || inches === null) return null;
+  const v = feet * 12 + inches + part;
+  return v < NARROWEST || v > WIDEST ? null : { value: `other:${v}`, text: feetInches(v) };
+}
 
 /** A question put to the architect stays on the list, and says so, until somebody gives what the architect said. */
 export const isWaiting = (q) => isSizeQuestion(q) && q.picked === 'architect';
@@ -76,16 +110,25 @@ export function sizeUnsureWords(questions) {
 /** The sizes a person has chosen, newest list from the server: [{ ...question }]. */
 export const answeredSizes = (data) => ((data && data.answered_sizes) || []).filter((q) => isSizeQuestion(q) && q.chosen);
 
-/** The finished screen's words when sizes were asked: what it says about counts is not true of a size. null: no size here. */
+/** The finished screen's words when sizes were asked: what it says about counts is not true of a size. null: no size here.
+ * "All done" only when every size is settled: not over one that waits, one left as "Not sure", or a type nobody was asked about
+ * (the server names those in `sizes_left_out`). */
 export function sizeDoneWords(data) {
-  const waiting = waitingOf((data && data.questions) || []).length;
-  if (!waiting && !answeredSizes(data).length && !((data && data.questions) || []).some(isSizeQuestion)) return null;
+  const questions = (data && data.questions) || [];
+  const waiting = waitingOf(questions).length, left = (data && data.sizes_left_out) || '';
+  const asked = waiting || answeredSizes(data).length || questions.some(isSizeQuestion);
+  if (!asked && !left) return null;
   const others = Number(data && data.summary && data.summary.groups) || 0;
+  if (!asked && !others) return { title: 'No questions now. Some sizes are not settled.', body: left };
   return {
-    title: waiting ? `Saved. ${waiting === 1 ? 'One size is' : `${waiting} sizes are`} waiting for the architect.` : 'All done. Thank you.',
-    body: `Your answers are saved with your name and the date.${others || !answeredSizes(data).length ? '' : ' The sizes you chose are on the order list.'}`,
+    title: waiting ? `Saved. ${waiting === 1 ? 'One size is' : `${waiting} sizes are`} waiting for the architect.`
+      : left || sizeUnsureWords(questions) ? 'Saved. Some sizes are not settled yet.' : 'All done. Thank you.',
+    body: `Your answers are saved with your name and the date.${others || !answeredSizes(data).length ? '' : ' The sizes you chose are on the order list.'}${left ? ` ${left}` : ''}`,
   };
 }
+
+/** Under a chosen size: who chose it, or who saved what the architect answered. */
+export const byWords = (q) => (q.chosen_by ? `${q.from_architect ? 'Saved' : 'Chosen'} by ${q.chosen_by}` : '');
 
 /** The list with an answered size put back on it, so its saved answer can be changed. */
 export const reopened = (data, q) => ({ ...data, state: 'ready',

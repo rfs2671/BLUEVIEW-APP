@@ -87,7 +87,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
                   else "the one in the picture")
         out.append({"kind": "spot", "group_id": gid, "spot_id": gid, "tag": f'{w}"', "track": track,
                     "sheet": places[0]["sheet"], "floor": ", ".join(sheets), "callout": "", "hidden": False,
-                    "question": f"Is this a {one}{f' in {(sets or {}).get(track) or _track_label(track, [])}' if many else ''}?",
+                    "question": f"Is this a {one}{f' ({(sets or {}).get(track) or _track_label(track, [])})' if many else ''}?",
                     "where": f"No width is printed at {others}: {', '.join(sheets)}.",
                     "help": f'The drawing measures about {w}". One answer counts {"all " + str(k) if k > 1 else "it"}.',
                     "buttons": {"yes": f'Yes, {w}"', "no": "No", "not_sure": "Not sure"}, "verdicts": dict(VERDICTS),

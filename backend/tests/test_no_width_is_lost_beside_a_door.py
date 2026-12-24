@@ -249,8 +249,12 @@ def test_an_answer_about_one_door_is_never_written_over_the_others(tmp_path, cho
     items = _five(tmp_path)
     (q,) = _asked(items)
     (line,) = [x for x in _order(two._answer(items, q, choice), "D-3") if x.scope == export.BUILDING]
-    assert line.qty == 5 and re.search(r"1 door\b|doors 1 ", line.check) and re.search(r"The 4 doors|doors 4", line.check), line.check
-    if choice in ("plan:1x30", "schedule", sq.FRAME):
+    assert line.qty == 5
+    if choice == sq.FRAME:                          # the schedule's 2'-10" has the frame in it: no door of the type is that wide
+        assert "order the door 2'-6\" wide for every door of the type, 2'-10\" is with its frame" in line.check and "stay" not in line.check
+        return
+    assert re.search(r"1 door\b|doors 1 ", line.check) and re.search(r"The 4 doors|doors 4", line.check), line.check
+    if choice in ("plan:1x30", "schedule"):
         assert "The 4 doors with no width printed stay 2'-10\"" in line.check and "at the 1 door where" in line.check
     split = re.search(r"Sizes by door: (.*?)(?:\\. |;|$)", line.check)
     if split:
@@ -269,17 +273,17 @@ def test_two_sets_with_one_disagreement_each_are_two_questions_that_name_their_s
     after = sq.every("p", filed + bid, ans)
     for field in ("question", "architect_line", "chosen", "finishes", "name"):
         a, b = (q[field] for q in after)
-        assert a != b and " set" in a and " set" in b, (field, a, b)
+        assert a != b and "City-filed drawings" in a and "Latest drawings" in b, (field, a, b)     # as the order list calls them
     assert sq.already(after[0], ans[after[0]["group_id"]]) != sq.already(after[1], ans[after[1]["group_id"]])
     (only,) = _asked(filed)
-    assert " set" not in only["question"]                        # one set: nothing to tell apart
+    assert "drawings" not in only["question"]                        # one set: nothing to tell apart
 
 
 def test_a_question_about_a_drawn_width_names_its_set_too():
     from lib import plan_width_questions as wq
     item = lambda track: {"kind": wq.ITEMS, "class": "untagged", "confirm_width_in": 20, "count": 2, "track": track, "sheet": "A-101", "places": [[0, 0, 9, 9]]}   # noqa: E731
     a, b = wq.every("p", [item("filed"), item("post_co")], None, {"post_co": "the owner's set"})
-    assert {a["question"], b["question"]} == {'Is this a 20" door in the filed set?', 'Is this a 20" door in the owner\'s set?'}
+    assert {a["question"], b["question"]} == {'Is this a 20" door (the filed set)?', 'Is this a 20" door (the owner\'s set)?'}
     assert wq.every("p", [item("filed")])[0]["question"] == 'Is this a 20" door?'
 
 

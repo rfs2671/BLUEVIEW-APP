@@ -11,6 +11,7 @@ import { SoftPebble } from '../../../src/components/SoftPanel';
 import { PlanButton } from '../../../src/components/PlanUI';
 import Text from '../../../src/components/PlanText';
 import ThicknessPicker from '../../../src/components/ThicknessPicker';
+import OtherSizePicker from '../../../src/components/OtherSizePicker';
 import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
@@ -32,9 +33,9 @@ import {
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
 import {
-  isSizeQuestion, sizeRows, sizeWords, savedNote, withPicked, isWaiting, waitingOf, answeredSizes, sizeUnsureWords, sizeDoneWords, reopened,
+  isSizeQuestion, sizeRows, savedNote, withPicked, isWaiting, waitingOf, answeredSizes, sizeUnsureWords, sizeDoneWords, reopened,
   isAnsweredSize, SIZE_NOT_SURE, CHANGING, sizeFailWords, sameQuestion,
-  isLostReply, storedSize, afterLost, lostWords, UNCONFIRMED,
+  isLostReply, storedSize, afterLost, lostWords, UNCONFIRMED, ANOTHER, givenInches, savedWords, staysAsked,
 } from '../../../src/utils/planSizeQuestion';
 import { AnsweredSizes, ArchitectLine, AskedArchitect, WaitingWords } from '../../../src/components/SizeAnswers';
 import { shownSince, tooSoon } from '../../../src/utils/newQuestionWait';
@@ -108,6 +109,9 @@ function AnswerButton({ text, note, onPress, busy, disabled, selected, minHeight
     </Pressable>
   );
 }
+
+// A longer line than this is a sentence: on a phone it takes the bar's place
+const SHORT_LINE = 34;
 
 // A short line that says what just happened (saved) or what went wrong. It sits over the foot of the page, so the picture
 // does not jump when it comes and goes.
@@ -270,6 +274,7 @@ export default function PlanQuestionsScreen() {
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
+  const [giving, setGiving] = useState('');         // the question whose "Another size" is open
   const [asked, setAsked] = useState(null);         // a size put to the architect just now: { q, to } while the line to send is shown
   const [stackFor, setStackFor] = useState('');     // a size question whose buttons need the whole width (large letters, a long size)
   const [freeFor, setFreeFor] = useState('');       // a size question whose buttons are too tall to pin on this phone
@@ -385,7 +390,7 @@ export default function PlanQuestionsScreen() {
   // the line after an answer goes by itself
   useEffect(() => {
     if (!saved) return undefined;
-    const t = setTimeout(() => setSaved(null), 2400);
+    const t = setTimeout(() => setSaved(null), saved.text.length > SHORT_LINE ? 8000 : 2400);     // a sentence stays until it can be read
     return () => clearTimeout(t);
   }, [saved]);
 
@@ -506,7 +511,7 @@ export default function PlanQuestionsScreen() {
     } catch (e) {
       if (!isLostReply(e)) throw e;
       const now = await readSize(x.group_id);
-      if (now && now.mine && now.picked === verdict && now.shown === x.shown) return { answer: now.answer, picked: now.picked, seen: now.seen };
+      if (now && ((now.mine && now.picked === verdict) || staysAsked(x, now, verdict)) && now.shown === x.shown) return { answer: now.answer, picked: now.picked, seen: now.seen };
       throw Object.assign(new Error('lost'), { lost: true, stored: now });
     }
   }, [projectId, readSize]);
@@ -559,7 +564,7 @@ export default function PlanQuestionsScreen() {
       }
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
-          : isSizeQuestion(q) ? await sendSize(q, verdict)
+          : isSizeQuestion(q) ? await sendSize(q, givenInches(value) ? value : verdict)      // a size given in feet and inches
             : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, verdict, q.shown, q.seen, mark);
       if (isDeckQuestion(q) || isSizeQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       if (isDeckQuestion(q) && q.one_figure && choice === 'not_sure') {   // the No button; "Not sure" sends 'unsure'
@@ -588,14 +593,14 @@ export default function PlanQuestionsScreen() {
       if (mark) value = 'yes';
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness), res && res.seen);
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
-      if (isSizeQuestion(q)) next = withPicked(next, index, picked);
+      if (isSizeQuestion(q) && !staysAsked(q, res, picked)) next = withPicked(next, index, picked);
       const to = nextToAnswer(next, index + 1);
-      if (isSizeQuestion(q) && picked === 'architect') {      // the words to send first, then on
+      if (isSizeQuestion(q) && picked === 'architect' && !(res && res.words)) {      // the words to send first, then on
         setData((d) => ({ ...d, questions: next }));
         setAsked({ q: next[index], to: allAnswered(next) ? -1 : to });
         return;
       }
-      setSaved({ text: isDeckQuestion(q) ? 'Saved.' : isSizeQuestion(q) ? `Saved: ${sizeWords(q, picked)}.` : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
+      setSaved({ text: isDeckQuestion(q) ? 'Saved.' : isSizeQuestion(q) ? savedWords(q, res, picked) : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
         setData((d) => ({ ...d, questions: next }));
@@ -921,10 +926,10 @@ export default function PlanQuestionsScreen() {
       {row.map((c) => (
         <AnswerButton key={c.value} small={!c.size} text={c.text} note={c.note} minHeight={c.size ? 84 : 56} selected={q.picked === c.value}
                       onHeight={c.size && !stacked ? (h) => { if (h > 118) setStackFor(sizeKey); } : undefined}
-                      busy={saving && savingKey === c.value} disabled={saving} onPress={() => answer(c.value)} />))}
+                      busy={saving && savingKey === c.value} disabled={saving} onPress={() => (c.value === ANOTHER ? setGiving(q.group_id) : answer(c.value))} />))}
     </View>);
   const sizeAnswers = sizeQ ? sizeRows(q, stacked) : [];
-  const sizesOnly = sizeAnswers.filter((r) => r[0].size), others = sizeAnswers.filter((r) => !r[0].size && r[0].value !== 'not_sure');
+  const sizesOnly = sizeAnswers.filter((r) => r[0].pinned), others = sizeAnswers.filter((r) => !r[0].pinned && r[0].value !== 'not_sure');
   const lastRow = sizeAnswers.slice(-1);
   const answerRow = sizeQ ? (
     <View style={styles.answers}>
@@ -1062,7 +1067,8 @@ export default function PlanQuestionsScreen() {
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
       {unsure && !sizeQ ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
-      {sizeQ ? <Text style={[styles.small, sub]}>{`"Not sure": ${SIZE_NOT_SURE.charAt(0).toLowerCase()}${SIZE_NOT_SURE.slice(1).replace('doors', /^window/i.test(q.question) ? 'windows' : 'doors')}`}</Text> : null}
+      {isWaiting(q) ? <Text style={[styles.small, sub]}>"No answer yet" leaves the question with the architect.</Text>
+        : sizeQ ? <Text style={[styles.small, sub]}>{`"Not sure": ${SIZE_NOT_SURE.charAt(0).toLowerCase()}${SIZE_NOT_SURE.slice(1).replace('doors', /^window/i.test(q.question) ? 'windows' : 'doors')}`}</Text> : null}
       {chosenSizes ? <View style={styles.chosen}>{chosenSizes}</View> : null}
       <ReadByApp summary={data.summary} sub={sub} colors={colors} />
     </View>);
@@ -1078,7 +1084,9 @@ export default function PlanQuestionsScreen() {
   // one question that stands for several floors can always be taken apart
   const splitButton = deck && q.split ? (
     <PlanButton big variant="plain" title={q.split.label} busy={saving && savingKey === 'split'} disabled={saving} onPress={() => answer('split')} />) : null;
-  const picker = deck && q.other ? (
+  const picker = isWaiting(q) ? (
+    <OtherSizePicker visible={giving === q.group_id} name={q.name || ''} saving={saving} onClose={() => setGiving('')}
+                     onUse={(size) => { setGiving(''); answer(size); }} />) : deck && q.other ? (
     <ThicknessPicker visible={picking === q.id} floor={q.floor ? `${q.floor[0].toUpperCase()}${q.floor.slice(1)}` : ''}
                      floorToFloorIn={q.other.floor_to_floor_in} floorToFloor={feetInches(q.other.floor_to_floor_in)}
                      prefill={q.other.prefill} note={q.other.note} saving={saving} onClose={() => setPicking('')}
@@ -1229,7 +1237,7 @@ export default function PlanQuestionsScreen() {
             </Pressable>)}
         </View>
         <View style={styles.topRow2}>
-          <View style={styles.grow}>{changing ? null : <Bar share={share} colors={colors} thin />}</View>
+          {saved && saved.text.length > SHORT_LINE ? null : <View style={styles.grow}>{changing ? null : <Bar share={share} colors={colors} thin />}</View>}
           {saved ? (
             <View style={styles.savedRow} accessibilityLiveRegion="polite">
               <Check size={20} color={colors.status.success} strokeWidth={3} />
@@ -1457,7 +1465,7 @@ const styles = StyleSheet.create({
   noticeTop: { marginBottom: spacing.sm },
   helpBox: { borderWidth: 1.5, borderRadius: 14, padding: spacing.md, gap: spacing.sm, marginBottom: spacing.md },
   helpWide: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto' },
-  savedRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  savedText: { fontWeight: '700' },
+  savedRow: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
+  savedText: { fontWeight: '700', flexShrink: 1 },
   noticeText: { flex: 1, fontSize: 17, lineHeight: 24, fontWeight: '700' },
 });

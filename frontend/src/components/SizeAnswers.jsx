@@ -4,7 +4,7 @@ import Text from './PlanText';
 import { PlanButton } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
-import { answeredSizes, isWaiting, waitingTitle } from '../utils/planSizeQuestion';
+import { answeredSizes, byWords, isWaiting, waitingTitle } from '../utils/planSizeQuestion';
 
 // The parts of "Which size will you order?" that are not the question itself (backend lib/plan_size_questions.py).
 
@@ -61,7 +61,7 @@ export function AnsweredSizes({ data, waiting, onOpen, disabled }) {
       {rows.map((q) => (
         <View key={q.group_id} style={styles.row}>
           <Text style={[styles.words, styles.strong, strong]}>{q.chosen}</Text>
-          {q.chosen_by ? <Text style={[styles.words, soft]}>{`Chosen by ${q.chosen_by}`}</Text> : null}
+          {q.chosen_by ? <Text style={[styles.words, soft]}>{byWords(q)}</Text> : null}
           <PlanButton title="Change my answer" hint={`Change my answer. ${q.chosen}`} disabled={disabled} onPress={() => onOpen(q)} />
         </View>))}
     </View>);

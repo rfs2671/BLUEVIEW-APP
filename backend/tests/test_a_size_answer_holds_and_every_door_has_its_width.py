@@ -70,7 +70,7 @@ def test_whatever_the_counts_a_button_is_one_size(seed):
     first = two._doubt([two._place(w) for w in widths for _ in range(rnd.randint(1, 5))])
     later = two._doubt([two._place(w) for w in widths for _ in range(rnd.randint(1, 5))])
     says = [{c["value"]: c["text"] for c in _asked([h])[0]["choices"]} for h in (first, later)]
-    assert says[0] == says[1] and len(says[0]) == 6
+    assert says[0] == says[1] and len(says[0]) == 7
 
 
 # ── a plan drawn for several floors, and a sheet that is no floor plan ─────

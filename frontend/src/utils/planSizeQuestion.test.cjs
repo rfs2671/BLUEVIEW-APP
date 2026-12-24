@@ -107,5 +107,25 @@ ok(!!M.waitingTitle && M.waitingTitle(asked[0]) === M.WAITING_TITLE && M.waiting
 const parts = read('src/components/SizeAnswers.jsx');
 ok(/asked=\{!q\.mine\}/.test(parts) && /asked=\{!q\.mine\}/.test(screen) && /What the architect was asked/.test(parts), 'and nobody is told to send again what was sent');
 ok(M.sizeFailWords({ ...q, name: "Door type D-2 in the owner's set" }, {}, P.failWords).startsWith("Door type D-2 in the owner's set:"), 'a job with two sets: the message names the set');
+
+// ── each door as it is printed, a size nobody prints, and the closing words ──
+const values = (rs) => JSON.stringify(rs.map((r) => r.map((c) => c.value)));
+const many = { ...q, choices: [q.choices[0], q.choices[1], { value: 'plan:1x30', text: '30"', small: "the plan's size at 1 door" }, { value: 'each', text: 'Each door as the plan prints it', small: '36" at 3 and 30" at 1' }, ...q.choices.slice(3)] };
+ok(values(M.sizeRows(many)) === JSON.stringify([['schedule', 'plan:1x36'], ['plan:1x30'], ['each'], ['architect'], ['not_sure']]), '"Each door as the plan prints it" has a row of its own under the sizes');
+const waits = { ...asked[0], mine: false, waiting_words: 'Ann A, admin, asked the architect on Dec 24.', seen: 's1' };
+ok(values(M.sizeRows(waits)).includes('["schedule","plan:1x36"],["another"]') && !values(M.sizeRows(q)).includes('another'), 'another size can be given only while the architect is asked');
+ok(M.sizeRows(waits).filter((r) => r[0].pinned).length === 2 && /filter\(\(r\) => r\[0\]\.pinned\)/.test(screen), 'and on a phone it stands with the sizes, not under the picture');
+ok(M.sizeWords(waits, 'architect') === 'Ask the architect again' && M.sizeWords(waits, 'not_sure') === 'No answer yet' && M.sizeWords(M.withPicked([waits], 0, 'schedule')[0], 'not_sure') === 'Not sure', 'the buttons say what they do before the list is read again');
+ok(M.givenSize && M.givenSize(2, 9, 0.5).value === 'other:33.5' && M.givenSize(2, 9, 0.5).text === '2\'-9 1/2"' && M.givenSize(3, 0).text === '3\'-0"' && !M.givenSize(12, 1) && !M.givenSize(null, 4) && !M.givenSize(2, null), 'feet and inches make a size, 12 feet at the most');
+const given = M.withPicked([waits], 0, 'other:33.5')[0];
+ok(M.sizeRows(given).flat().some((c) => c.value === 'other:33.5' && c.size && c.text === '2\'-9 1/2"') && !M.isWaiting(given) && M.savedNote(given) === 'Saved: 2\'-9 1/2".', 'and it is a button of its own, marked as saved');
+ok(M.staysAsked(waits, { picked: 'architect', answer: 'not_sure' }, 'not_sure') && !M.staysAsked(q, { picked: 'not_sure' }, 'not_sure') && M.savedWords(waits, { picked: 'architect' }, 'not_sure') === 'Still with the architect.', '"No answer yet" leaves it with the architect, and says so');
+ok(/isSizeQuestion\(q\) && !staysAsked\(q, res, picked\)\) next = withPicked/.test(screen) && /savedWords\(q, res, picked\)/.test(screen), 'the screen keeps who asked');
+ok(M.savedWords(q, { words: 'Door type D-2: Ann A already chose 36". It is saved.' }, 'plan:1x36') === 'Door type D-2: Ann A already chose 36". It is saved.' && M.savedWords(q, {}, 'plan:1x36') === 'Saved: 36".', 'the second person to give the same answer is told that it is saved, not that it was lost');
+const left = '1 more door type still has two sizes: D-10. See the order list.';
+const doneLeft = M.sizeDoneWords({ ...over, sizes_left_out: left });
+ok(doneLeft.title === 'Saved. Some sizes are not settled yet.' && doneLeft.body.endsWith(left) && M.sizeDoneWords(over).title === 'All done. Thank you.', 'never "All done" while a type nobody was asked about has two sizes');
+ok(M.sizeDoneWords({ questions: unsure, summary: {} }).title === 'Saved. Some sizes are not settled yet.' && M.sizeDoneWords({ questions: [], sizes_left_out: left }).body === left, 'nor over a "Not sure", and the types are named when no question was there at all');
+ok(M.byWords({ chosen_by: 'Ann A' }) === 'Chosen by Ann A' && M.byWords({ chosen_by: 'Ann A', from_architect: true }) === 'Saved by Ann A' && M.byWords({}) === '' && /byWords\(q\)/.test(parts), 'the size the architect gave is not said to be the choice of the person who typed it');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
