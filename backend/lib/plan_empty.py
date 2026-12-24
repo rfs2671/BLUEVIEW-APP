@@ -6,6 +6,7 @@ numbers and titles) and from the refusals the reading stored; a set whose
 takeoff counted anything is not touched."""
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional, Sequence
 
 from lib import plan_takeoff_plain as _pl
@@ -19,14 +20,16 @@ def _named(sheets: Sequence[str]) -> str:
     return ", ".join(s[:4]) + (f" and {len(s) - 4} more" if len(s) > 4 else "")
 
 
+def _sheets(pages: Sequence[dict], letter: str) -> List[dict]:
+    """The sheets of one trade, told by the one reader of a sheet's trade (SD- and SP- are no structural sheets)."""
+    from lib import plan_sheet_kind as _k
+    return [p for p in pages if re.match(r"\s*[A-Za-z]", str(p.get("sheet_number") or "")) and _k.is_discipline(p, letter)]
+
+
 def _plans(pages: Sequence[dict], letter: str) -> List[str]:
     """The sheet numbers of one discipline whose title names a floor."""
-    out = []
-    for p in pages:
-        sn = str(p.get("sheet_number") or "").strip().upper()
-        if sn.startswith(letter) and _tf.parse(str(p.get("sheet_title") or "")).get("tokens"):
-            out.append(sn)
-    return out
+    return [str(p["sheet_number"]).strip().upper() for p in _sheets(pages, letter)
+            if _tf.parse(str(p.get("sheet_title") or "")).get("tokens")]
 
 
 def _numbering(pages: Sequence[dict]) -> str:
@@ -34,14 +37,16 @@ def _numbering(pages: Sequence[dict]) -> str:
     return f"; {n} of the {len(pages)} sheets print no sheet number the program could read" if n else ""
 
 
-def why_by_trade(pages: Sequence[dict], wall_refusals: Sequence[str] = ()) -> "Dict[str, str]":
+def why_by_trade(pages: Sequence[dict], wall_refusals: Sequence[str] = (), read: bool = True) -> "Dict[str, str]":
     """{trade: why nothing was counted for it}, every trade of the takeoff."""
     names = list(_pl.TRADE_NAME.values())
     if not pages:
         return {t: "no drawings have been read" for t in names}
+    if not read:                      # nobody has looked: never worded as something looked for and not found
+        return {t: "the drawings have not been read for it yet" for t in names}
     arch, struct = _plans(pages, _A), _plans(pages, _S)
-    plumb = [str(p.get("sheet_number")) for p in pages if str(p.get("sheet_number") or "").upper().startswith(_P)]
-    mech = [str(p.get("sheet_number")) for p in pages if str(p.get("sheet_number") or "").upper().startswith(_M)]
+    plumb = [str(p.get("sheet_number")) for p in _sheets(pages, _P)]
+    mech = [str(p.get("sheet_number")) for p in _sheets(pages, _M)]
     tail = _numbering(pages)
     no_arch = f"no architectural floor plan was found (no A sheet whose title names a floor){tail}"
     no_plumb = f"no plumbing sheet was found{tail}"
@@ -63,14 +68,14 @@ def why_by_trade(pages: Sequence[dict], wall_refusals: Sequence[str] = ()) -> "D
     return {_pl.TRADE_NAME[k]: v for k, v in out.items()}
 
 
-def takeoff_summary(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] = ()) -> dict:
+def takeoff_summary(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] = (), read: bool = True) -> dict:
     """The takeoff-summary answer; when it counted nothing, one line per trade
     saying why (a trade that already has a line keeps it)."""
     if out.get("checked") or any(t.get("counted") for t in out.get("by_trade") or []):
         return out
     have = {t.get("trade") for t in out.get("by_trade") or []}
     lines = [{"trade": t, "text": f"{t}: nothing counted - {why}.", "counted": 0, "of": 0, "unit": "lines"}
-             for t, why in why_by_trade(pages, wall_refusals).items() if t not in have]
+             for t, why in why_by_trade(pages, wall_refusals, read).items() if t not in have]
     return dict(out, by_trade=list(out.get("by_trade") or []) + lines)
 
 
@@ -80,11 +85,11 @@ def model_has_no_rows(out: dict) -> bool:
     return out.get("status") != "ready" and "no plan rows are stored" in str(out.get("reason") or "")
 
 
-def model_answer(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] = ()) -> dict:
+def model_answer(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] = (), read: bool = True) -> dict:
     """The 3D model route's answer when nothing was stored to build from."""
     if not model_has_no_rows(out):
         return out
-    why = why_by_trade(pages, wall_refusals)
+    why = why_by_trade(pages, wall_refusals, read)
     parts = [f"{t}: {why[t]}" for t in (_pl.TRADE_NAME["Walls"], _pl.TRADE_NAME["Areas"],
                                        _pl.TRADE_NAME["Structure"], _pl.TRADE_NAME["Plumbing stacks"])]
     return dict(out, reason=f"Nothing could be built. {'. '.join(parts)}. ({out.get('reason')})")
@@ -101,5 +106,5 @@ def nothing_compared(summary: Optional[Dict[str, Any]], pages: Sequence[dict] = 
     if not got.get("frames"):
         parts.append(f"Structure: {why[_pl.TRADE_NAME['Structure']] if not pages or not _plans(pages, _S) else 'no shear wall or braced frame was read on the framing plans'}")
     if not got.get("pipes"):
-        parts.append(f"Plumbing: {why[_pl.TRADE_NAME['Plumbing stacks']] if not pages or not any(str(p.get('sheet_number') or '').upper().startswith(_P) for p in pages) else 'no pipe was traced on the plumbing sheets'}")
+        parts.append(f"Plumbing: {why[_pl.TRADE_NAME['Plumbing stacks']] if not pages or not _sheets(pages, _P) else 'no pipe was traced on the plumbing sheets'}")
     return f"Nothing was compared, so this is not a clean result. {'. '.join(parts)}."

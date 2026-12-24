@@ -183,7 +183,8 @@ _BESIDE_A_PLAN = re.compile(
 
 
 #: how many homes a floor has: "1ST FLOOR PLAN - 4 UNITS" ("TYP. OF 4 UNITS" is one home's plan)
-_HOW_MANY = re.compile(r"(?<!OF )(?<!FOR )\b\d{1,3}\s+(?:DWELLING\s+|RESIDENTIAL\s+)?(?:UNITS|APARTMENTS|APTS)\b", re.I)
+_HOW_MANY = re.compile(r"(?<!OF )(?<!FOR )\b(?:\d{1,3}|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\s+"
+                       r"(?:DWELLING\s+|RESIDENTIAL\s+)?(?:UNITS|APARTMENTS|APTS)\b", re.I)
 
 
 def _of_the_plan(t: str) -> str:
@@ -267,20 +268,24 @@ def never_the_floor_plan(title: Any) -> bool:
                 or _secondary(t))
 
 
-#: a room named behind a trade's plan: "2ND FLOOR HVAC PLAN - ELEVATOR LOBBY" is that room's. An "&", a WITH or a comma joins one more thing
-_ROOM_BEHIND = re.compile(r"\bPLANS?\s*[-:(\s]\s*(?:(?!AND\b|WITH\b|SEE\b|REFER\b|FOR\b|AT\b|INCL)[A-Z]+\s+){0,3}"
-                          r"(?:ROOMS?|LOBBY|TOILETS?|BATHROOMS?|KITCHENS?|CORRIDORS?|STAIRS?|SHAFTS?)\s*\)?\s*$", re.I)
+_PLUMBING_WORDS = re.compile(r"\b(?:PLUMBING|SANITARY|STORM|VENT|WASTE|WATER|GAS|DOMESTIC|SUPPLY|PIPING)\b|&|\bAND\b", re.I)
+
+
+def is_plumbing_plan(page: Dict[str, Any]) -> bool:
+    """Whether a plumbing sheet is a plan: it says PLAN, or its title is its trade and a floor and nothing else ("PLUMBING 2ND FLOOR")."""
+    from lib import plan_title_floors as TF
+    from lib.plan_sheet_roles import title_levels
+    title = str(page.get("sheet_title") or "")
+    return TF.sheet_role(title) == "plan" or (
+        TF.sheet_role(_PLUMBING_WORDS.sub(" ", title)) == "plan" and bool(title_levels(title)))
 
 
 def part_why(page: Dict[str, Any]) -> Optional[str]:
-    """Why a mechanical, structural or plumbing plan is not its whole floor's plan, else None: THE ONE QUESTION its pairing and
-    the page list ask of it, so that the count and what is said of it never disagree. (An architect's plan is judged by floor_claims.)"""
+    """Why a plan is not its whole floor's, else None: THE ONE QUESTION the pairing of every trade, the plumbing steps and the page
+    list ask of it, so that the count and what is said of it never disagree. (never_the_floor_plan asks it of an architect's plan.)"""
     from lib import plan_title_floors as TF
     title = page.get("sheet_title")
-    if coverage_of(title) == "partial":
-        return TF.part_reason(title)
-    room = _ROOM_BEHIND.search(TF.readable(title)) if discipline_of(page) != "A" else None
-    return "it shows only part of its floor" if room else None
+    return TF.part_reason(title) if coverage_of(title) == "partial" else None
 
 
 def partial_why(sheet: Any, title: Any) -> Optional[str]:

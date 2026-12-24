@@ -942,13 +942,18 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict]) -> Result
         a = agg.setdefault(k, {"n": 0, "item": item, "source": source, "reg": r.get("registration"),
                                "lengths": [], "arch": a_sheet.get("sheet_number"),
                                "note": note_track or ""})
+        said = ((r.get("attrs") or {}).get("spec") or [{}])[0] if el == "hold_down" else {}
+        if said.get("sheet"):
+            a["spec"] = " ".join(str(x) for x in (said["sheet"], said.get("detail")) if x)
         a["n"] += 1
         if (r.get("attrs") or {}).get("length_in") is not None:
             a["lengths"].append(r["attrs"]["length_in"])
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):
         label, track, ssh, level, el, detail, arch = k
         method = (f"framing-plan layer geometry ({ssh}); " +
-                  ("a hold-down is counted at each end member of the wall, not drawn on the plan - check the set's hold-down detail; "
+                  ("a hold-down is counted at each end member of the wall, not drawn on the plan"
+                   # the sheet its words were read from, when the row keeps it
+                   + (f", as {a['spec']} says; " if a.get("spec") else " - check the set's hold-down detail; ")
                    if el == "hold_down" else "") + f"placed on {arch} by title-level pairing and registration")
         note = a["note"]
         lines.append(TLine(STRUCTURE, a["item"], detail, "Count", level, ssh, label, float(a["n"]), "ea", method,

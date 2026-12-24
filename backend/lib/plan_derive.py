@@ -224,8 +224,10 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                 for p in pp:
                     refused.append((p, f"{len(pp)} current {disc}-{seq} sheets: "
                                        "ambiguous, not paired", role[disc]))
-        if len(a) > 1 or len(m) > 1:
+        if len(a) > 1:
             continue
+        if len(m) > 1:         # which mechanical sheet is its partner is not known: the floor plan is still read, alone
+            m = []
         part = part_why(m[0]) if m else None          # a plan of part of a floor is never the floor's
         if part:
             refused.append((m[0], f"{m[0]['sheet_number']} ({m[0].get('sheet_title')}): {part}", ROLE_MECHANICAL))

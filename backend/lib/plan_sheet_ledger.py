@@ -31,11 +31,12 @@ _TRADE = {"A": "architectural", "M": "mechanical", "S": "structural", "P": "plum
 _DOCUMENT = ((r"\bSCHEDULES?\b", "a schedule sheet"), (r"\bDETAILS?\b", "a detail sheet"),
              (r"\bSECTIONS?\b", "a section sheet"), (r"\bELEVATIONS?\b", "an elevation sheet"),
              (r"\b(NOTES?|LEGENDS?|SYMBOLS?|ABBREVIATIONS?)\b", "a notes or legend sheet"),
-             (r"\b(DIAGRAMS?|RISERS?)\b", "a diagram"), (r"\bTYPES\b", "a types sheet"),
+             (r"\b(DIAGRAMS?|RISERS?)\b", "a diagram"), (r"\bTYPES\b", "a types sheet"), (r"\bTABLES?\b", "a table"),
              (r"\b(SPECIFICATIONS?|CALCULATIONS?)\b", "a text sheet"),
              (r"\b(COVER|INDEX|DRAWING\s+LIST|TITLE\s+SHEET)\b", "a cover or index sheet"))
 #: a plan made for something else: never a floor's plan, whatever floor it names
-_PURPOSE = ((r"\b(DEMOLITION|DEMO)\b", "a demolition plan"), (r"\b(REFLECTED|CEILINGS?|RCP)\b", "a ceiling plan"),
+_PURPOSE = ((r"\b(DEMOLITION|DEMO)\b", "a demolition plan"),
+            (r"\b(REFLECTED|RCP)\b|\bCEILINGS?\b(?!\s+(?:FRAMING|JOISTS?|BEAMS?|SLABS?|STRUCTUR))", "a ceiling plan"),
             (r"\bFURNITURE\b", "a furniture plan"), (r"\bFINISH(ES)?\b", "a finish plan"),
             (r"\b(POWER|LIGHTING)\b", "a power or lighting plan"),
             (r"\b(KEY\s+PLANS?|ENLARGED|UNIT\s+PLANS?)\b", "a key or enlarged plan"),
@@ -46,6 +47,11 @@ _PURPOSE = ((r"\b(DEMOLITION|DEMO)\b", "a demolition plan"), (r"\b(REFLECTED|CEI
             (r"\b(KITCHEN|BATHROOM)S?\b", "an enlarged room plan"), (r"\bSLEEVES?\b", "a sleeve drawing"),
             (r"\bGRIDLINES?\b", "a gridline sheet"), (r"\b(MAP\s+OF|FLOOD\s+INSURANCE)\b", "a survey or map"),
             (r"\bFIRE\s+SAFETY\b", "a fire safety plan"))
+#: what other trades draw of a whole floor: such a plan proves that the building has the floor
+_POWER = next(rx for rx, said in _PURPOSE if said == "a power or lighting plan")
+_WHOLE_FLOOR = _POWER + r"|\bFIRE\s+ALARM\b"
+#: a floor's name with its PLAN right behind it: the title is a floor's plan, whatever stands around it
+_CLEAN_PLAN = r"\b(?:FLOOR|FLR|FL|CELLAR|BASEMENT|ROOF)\b\.?\s+(?:(?:HVAC|MECHANICAL|PLUMBING|FRAMING)\s+)?PLANS?\b"
 #: a room or a part of the building, whose name in front of PLANS makes them that part's: "STAIR FLOOR PLANS", "APARTMENT TYPE A PLAN"
 _PART = r"(?:STAIR(?:S|CASES?|WAYS?)?|ELEVATORS?|ELEV\.?|APARTMENTS?|APTS?\.?|UNITS?|BATHROOMS?|KITCHENS?|TOILETS?)"
 _PART_PLAN = (r"^\W*(?:(?:PROPOSED|NEW|EXISTING|TYPICAL|TYP\.?|ENLARGED|ARCHITECTURAL|ACCESSIBLE|DWELLING|RESIDENTIAL|EGRESS|MAIN|PASSENGER)\s+)*"
@@ -99,6 +105,9 @@ def _only_a_level(text: str) -> bool:
                 and _levels([text]))
 
 
+_TWO_DRAWINGS = "a floor's plan and another drawing on one sheet: no step reads it"
+
+
 def _shares_a_floor_plan(up: str) -> Optional[str]:
     """Why a title that names another drawing may still be a floor's own plan, else None: one part of it ("&", "AND", a
     comma or a slash joins parts) is a floor's plan and carries no other purpose ("FLOOR PLANS & ELEVATIONS", "FIRST
@@ -115,7 +124,7 @@ def _shares_a_floor_plan(up: str) -> Optional[str]:
                 # the plan and its elevations; a floor, and beside it another plan that names no floor of its own
                 or (rest and re.search(_BARE_PLAN, x) and all(any(re.search(rx, y) for rx, _s in _DOCUMENT) for y in rest))
                 or (len(parts) == 2 and _only_a_level(x) and any(re.search(r"\bPLANS?\b", y) and not _a_level(y) for y in rest))):
-            return ("a floor's plan and another drawing on one sheet: no step reads it" if len(parts) > 1
+            return (_TWO_DRAWINGS if len(parts) > 1
                     else "it is a floor's plan that points to another sheet: no step reads it")
     return None
 
@@ -142,7 +151,11 @@ def _key(p: dict) -> str:
 
 
 def _name(p: dict) -> str:
-    return str(p.get("sheet_number") or "").strip() or f"{p.get('file_name')} p{p.get('page_number')}"
+    where = f"{p.get('file_name')} p{p.get('page_number')}"
+    num = str(p.get("sheet_number") or "").strip()
+    if num and re.fullmatch(r"(?:PAGE\s*)?\d{1,3}(?:\s*OF\s*\d{1,3})?|[A-Z]", num, re.I):       # a page mark names no sheet by itself
+        return f"{where} ({num})"
+    return num or where
 
 
 def _floor_order(f: str):
@@ -256,6 +269,25 @@ def _framing(groups: Sequence[Tuple[str, List[dict]]]) -> Dict[str, Dict[str, Op
     return out
 
 
+def _plumbing(groups: Sequence[Tuple[str, List[dict]]]) -> Tuple[Dict[str, set], Dict[str, set]]:
+    """({page: the drawing sets whose fixtures are counted from it}, {page: those whose pipe stacks are}): asked of the two steps."""
+    from lib import plan_plumbing_fixtures as F
+    from lib import plan_stacks as ST
+    from lib.plan_title_floors import without_set_count
+    rows = [(t, without_set_count([dict(p, page_id=_key(p)) for p in ps])) for t, ps in groups]
+    fixtures: Dict[str, set] = {}
+    stacks: Dict[str, set] = {}
+    for t, ps in rows:
+        for p in ps:
+            if F.sheet_kind(p) == "plan":
+                fixtures.setdefault(p["page_id"], set()).add(t)
+    for t, ps in ST.plumbing_per_track(rows).items():
+        for p in ps:
+            if ST.is_plan(p):
+                stacks.setdefault(p["page_id"], set()).add(t)
+    return fixtures, stacks
+
+
 def _framing_why(why: str, p: dict) -> str:
     """The structure step's refusal, in words for a person."""
     from lib import plan_title_floors as TF
@@ -284,6 +316,13 @@ def _conflict(p: dict) -> str:
     return ", ".join(bits) if bits else "its title is read two ways"
 
 
+def _aside_by_every_name(p: dict) -> Optional[str]:
+    """Why a sheet is set aside when each of its names would set it aside: two names that lead to one use are no question."""
+    names = _candidates(p)
+    got = [read([dict(p, sheet_title=n, title_read={"status": "single", "sources": {"title_block": n}})])[0][0] for n in names]
+    return got[0]["what"] if got and all(e["group"] == ASIDE and not e["floors"] for e in got) else None
+
+
 def _say_why(why: str) -> str:
     """A pairing's reason without the bracketed working it carries for the record (it may hold brackets of its own)."""
     s, depth = str(why or "").strip(), 0
@@ -293,6 +332,8 @@ def _say_why(why: str) -> str:
             if not depth:
                 s = s[:i]
                 break
+    if re.search(r"is not shown to be a plan of the whole floor", s):
+        return "its title does not show that it is the plan of a whole floor"
     return s.strip().rstrip(".")
 
 
@@ -344,7 +385,8 @@ _SAME_PLACE = {"ground floor": "1", "lobby floor": "1", "street floor": "1", "ma
 
 
 #: names of a part of another floor: covered by that floor's plan
-_PART_OF_ANOTHER = frozenset({"roof terrace", "lobby floor"})
+_SMALL_ROOF = frozenset({"roof terrace", "canopy roof", "porch roof", "garage roof", "emr roof"})        # the roof plan shows them from above
+_PART_OF_ANOTHER = _SMALL_ROOF | {"lobby floor"}
 #: what stands on the roof: the trades whose total is "at least" when it has no plan of its own. What stands in a bulkhead for the
 #: others is drawn on the floors below and on the roof, and that is said, never counted as short
 _ON_THE_ROOF = frozenset({"bulkhead", "bulkhead_top"})
@@ -371,7 +413,7 @@ def _has(have: Iterable[str], floor: str) -> bool:
     have = set(have)
     if floor in have or _SAME_PLACE.get(floor) in have or any(_SAME_PLACE.get(h) == floor for h in have):
         return True
-    if floor == "roof terrace":
+    if floor in _SMALL_ROOF:
         return "roof" in have
     if floor == "bulkhead_top":                       # the roof of a bulkhead: drawn with the bulkhead, or on the roof
         return bool({"bulkhead", "roof"} & have)
@@ -400,7 +442,7 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
     floorless, foundation = set(), set()
     top = max([int(f) for e in entries for f in e["floors"] if f.isdigit()] or [0])
     for e in entries:
-        if (e["group"] != USED and e["what"] != FOUNDATION) or not e["own"] or track in e["not_in"]:
+        if (e["group"] != USED and e["what"] != FOUNDATION) or not e["own"] or e["step"] == "by_drawing" or track in e["not_in"]:
             continue
         title = e["page"].get("sheet_title")
         got = set(_levels([title]))
@@ -426,10 +468,6 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
         # every floor between the lowest and the highest, but many buildings have no 13th: only when something names it
         said = known.union(*(e["floors"] for e in entries))
         known |= {str(n) for n in range(min(numbered), max(numbered) + 1) if n != 13 or "13" in said}
-    lowest = next((f for f in ("subcellar", "cellar") if f in known), "1" if known else "cellar")
-    for t in foundation:       # a foundation plan is the lowest level's
-        covers[t].add(lowest)
-        known.add(lowest)
     # A FLOOR ONE TRADE ALONE DRAWS IS A FLOOR OF THE BUILDING, whether or not that trade's plan is used: a plan named as not
     # used, or a fire alarm or a sprinkler plan, proves it for the others
     told: Dict[str, set] = {t: set() for t in _QUANTITY_TRADES}
@@ -437,18 +475,26 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
     for e in entries:
         title = TF.readable(e["page"].get("sheet_title"))
         up = title.upper()
-        if e["group"] == USED or e["step"] not in (None, "unused") or not known or (e["group"] == ASIDE and e["own"] != frozenset()) \
+        # another trade's plan of a whole floor (power, lighting, fire alarm) proves the floor as well, and tells of no missing sheet
+        other = e["group"] == ASIDE and bool(re.search(_WHOLE_FLOOR, up))
+        if e["group"] == USED or e["step"] not in (None, "unused") or not (known or foundation) \
+                or (e["group"] == ASIDE and e["own"] != frozenset() and not other) \
                 or not re.search(r"\bPLANS?\b", up) or re.search(_PART_PLAN, up) or re.search(_GROUND_WORK, up) \
-                or any(re.search(rx, up) for rx, _s in _PURPOSE + _DOCUMENT) or TF.purpose(title) == "secondary":
+                or any(re.search(rx, up) for rx, _s in _PURPOSE + _DOCUMENT if not (other and rx == _POWER)) \
+                or (TF.purpose(title) == "secondary" and not other):
             continue
         by_name = set(_named_floors(title, top))
         for f in set(_levels([title])) | by_name:
             if f in by_name or not _has(known, f):
-                for t in _QUANTITY_TRADES if e["own"] is None else e["own"]:
+                for t in () if other else _QUANTITY_TRADES if e["own"] is None else e["own"]:
                     told[t].add(f)
-            if not _has(known, f) and f != "roof terrace":       # a part of the roof, and no floor the other trades would draw
+            if not _has(known, f) and f not in _SMALL_ROOF:       # no floor the other trades would draw
                 more.add(f)
     known |= more
+    lowest = next((f for f in ("subcellar", "cellar") if f in known), "1" if known else "cellar")
+    for t in foundation:       # a foundation plan is the lowest level's
+        covers[t].add(lowest)
+        known.add(lowest)
     # one place, one name: a number before a name for it
     known = {f for f in known if f.isdigit() or not any(k != f and k.isdigit() and _has({k}, f) for k in known)}
     if known & {"bulkhead", "bulkhead_top"}:       # what stands on a roof proves the roof
@@ -519,11 +565,12 @@ def _short(e: dict, cov: Dict[str, Any]) -> List[str]:
 
 
 def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]]] = None, levels: Sequence[str] = (),
-         answered: Iterable[str] = ()) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+         answered: Iterable[str] = (), included: Iterable[str] = ()) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """(one entry per page of `pages`, the floors a trade has no used plan for). `pages` are the project's current index
     rows; `tracks` is what the pass reads, per drawing track (server._glyph_track_pages), without it the pages are one
     set; `levels` are level names the building section prints; `answered` the keys of the pages the office's answers left
-    out. An entry: {"page", "key", "name", "group", "what", "step", "trades" (the totals it may leave short, in any set),
+    out, `included` those its answers put in. An entry: {"page", "key", "name", "group", "what", "step", "trades" (the totals it may
+    leave short, in any set),
     "short" ({track: those trades}), "own", "floors" (the floors it may be), "structural", "never_counted" (trades whose
     own step says it does not take the sheet), "not_in" (the sets a used sheet is not used in)}. `step` is the kind of thing
     said about the sheet, None when nothing is. A gap: {"track", "trade", "floors", "roof" (the trade has a used roof plan),
@@ -541,9 +588,10 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     for tk, ps in tracks:
         for p in ps:
             sets_of.setdefault(_key(p), []).append(tk)
-    answered = {str(k) for k in answered}
+    answered, included = {str(k) for k in answered}, {str(k) for k in included}
     used, refused, partner = _used_by_pairing(tracks)
     framing = _framing(tracks)
+    fixtures, stacks = _plumbing(tracks)
     for k, by_set in framing.items():       # a set with no framing plan of its own is read with another set's
         if k in sets_of:
             sets_of[k] += [tk for tk in by_set if tk not in sets_of[k]]
@@ -578,6 +626,9 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
             else:
                 put(p, USED, used[k], caption)
             continue
+        if k in included and k in refused:
+            put(p, USED, "the doors and windows: the office answered that it is part of the set")
+            continue
         if _paper(p):
             put(p, ASIDE, "a text page", "paper")
             continue
@@ -588,9 +639,12 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
             if p.get("index_state") == "failed":
                 put(p, NAMED, "the page could not be read", "failed")
             elif status == tb.CONFLICT:
-                put(p, NAMED, _conflict(p), "conflict")
+                aside = _aside_by_every_name(p)
+                put(p, ASIDE if aside else NAMED, aside or _conflict(p), None if aside else "conflict")
             else:
-                put(p, NAMED, "its title could not be read", "title")
+                by_number = k in used        # it IS read; what it shows is not proved
+                put(p, NAMED, "read as a mechanical plan by its number alone: its title could not be read" if by_number
+                    else "its title could not be read", "floor" if by_number else "title")
             continue
         if tb.TITLE_CUT in title:
             put(p, NAMED, "part of its title could not be read", "cut")
@@ -601,15 +655,25 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         floors = info["levels"] or list(K.floors_of(title))
         is_plan = bool(info["plan"] or TF.sheet_role(title) == "plan")
         floor_plan = is_plan and bool(floors)
-        up = TF.without_pointer(title).upper()
+        up = re.sub(r"\bSECTIONS?\s+\d+\b", " ", TF.without_pointer(title).upper())     # SECTION 504 is a clause of a law
         purpose = next((said for rx, said in _PURPOSE if re.search(rx, up)), None)
         if "S" in own and re.search(r"\bFOUNDATION\b", up) and re.search(r"\bPLANS?\b", up) and not purpose \
                 and not re.search(r"\b(DETAILS?|SECTIONS?|SCHEDULES?|NOTES?)\b", up):
+            if discs == {"A"}:       # an architect's sheet makes no structural set; the floor it draws beside the foundation is a floor's
+                if any(_a_level(x) for x in re.split(r"&|\bAND\b|[,/;+]", up) if not re.search(r"\bFOUNDATION\b", x)):
+                    later.append(put(p, NAMED, f"titled {p.get('sheet_title')!r}: {_TWO_DRAWINGS}", "unused", own=frozenset("A")))
+                else:
+                    put(p, ASIDE, FOUNDATION, own=frozenset())
+                continue
             if None not in framing.get(k, {}).values():        # "CELLAR & FOUNDATION PLAN" may hold a floor's framing
                 put(p, ASIDE, FOUNDATION)
                 continue
         if "S" in (own or discs) and floor_plan and not purpose and TF.purpose(title) != "secondary":
             # THE STRUCTURE STEP SAYS WHETHER ITS FRAMING IS COUNTED, set by set, not the title
+            if re.search(r"\bCEILINGS?\s+(?:FRAMING|JOISTS?|BEAMS?)\b", up):
+                put(p, NAMED, f"titled {p.get('sheet_title')!r}: it frames the ceiling of its floor, and which floor or roof that framing "
+                              "carries is not said, so it is not counted", "unused")["never_counted"] = frozenset("S")
+                continue
             said = framing.get(k, {})
             none = ("its number is outside the series of the set's framing plans" if "S" in discs else
                     "its number is not a framing plan's number") + ", so its framing is not counted"
@@ -628,14 +692,28 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
             continue
         # a plumbing floor plan, an underground one included, unless it shows only part of its floor
         if "P" in (discs | own) and floor_plan and not purpose and not K.part_why(p) and TF.purpose(title) != "secondary":
-            put(p, USED, "the plumbing plan", caption)
+            left = [w for w, step in (("fixtures", fixtures), ("pipe stacks", stacks)) if k not in step]      # the two steps say, not the title
+            if not left:
+                put(p, USED, "the plumbing plan", caption)
+            elif len(left) == 1:
+                put(p, USED, f"the plumbing plan, but its {left[0]} are not counted", "one_step")["never_counted"] = frozenset("P")
+            else:
+                put(p, NAMED, f"titled {p.get('sheet_title')!r}: no step counts it", "unused")["never_counted"] = frozenset("P")
             continue
         document = next((said for rx, said in _DOCUMENT if re.search(rx, up)), None)
         shared = _shares_a_floor_plan(up) if purpose or document else None
         if not floors and (re.search(_PART_PLAN, up) or (re.search(_ROOM_PLAN, up) and not _a_level(up) and not _says_it_is_a_floor([title]))):
             put(p, ASIDE, "the plan of one room or one part of the building")
             continue
+        if purpose and not shared and own and floors and re.search(_CLEAN_PLAN, up) and not re.search(_PART_PLAN, up):
+            # the purpose stands outside a clean "2ND FLOOR PLAN": set aside with it only while another plan of that floor is used
+            later.append(put(p, NAMED, f"titled {p.get('sheet_title')!r}: it reads as {purpose}, and no other plan of its floor is used", "unused"))
+            later[-1]["aside"] = f"{purpose}: not a floor's plan"
+            continue
         if purpose and not shared:
+            if document and not re.search(r"\b(PLANS?|LAYOUTS?)\b", up):       # "FINISHES SCHEDULE" is a schedule, no finish plan
+                put(p, ASIDE, document)
+                continue
             put(p, ASIDE, f"{purpose}: not a floor's plan")
             continue
         # a title that says PLAN (or LAYOUT) and a floor is named, whether or not its floor could be read
@@ -658,6 +736,9 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         if TF.purpose(title) == "secondary":
             later.append(put(p, NAMED, "it is a plan made for another purpose, and no floor plan of its floor is used",
                              "unused"))
+            continue
+        if k in fixtures and not floors and not purpose and "P" in own and not _says_it_is_a_floor([title]) and not _typical_unnamed(title):
+            put(p, USED, "plumbing fixtures are counted by the floor each drawing on it is titled for", "by_drawing")
             continue
         why = TF.floor_reason(title) if not info["levels"] else None
         if floor_plan and (K.part_why(p) or K.coverage_of(title) == "partial"):
@@ -687,7 +768,7 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     for e in later:
         if e["floors"] and e["own"] and not _says_it_is_a_floor(_candidates(e["page"])) and all(
                 set(e["floors"]) <= cov[tk]["covers"][t] for t in e["own"] for tk in sets_of[e["key"]]):
-            e.update(group=ASIDE, what="another plan of a floor whose floor plan is used", step=None)
+            e.update(group=ASIDE, what=e.get("aside") or "another plan of a floor whose floor plan is used", step=None)
 
     # ── a second set of floor plans, numbered another way ──────────────────
     systems: Dict[str, List[str]] = {}

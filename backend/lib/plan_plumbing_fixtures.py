@@ -176,15 +176,19 @@ def sheet_kind(p: Dict[str, Any]) -> Optional[str]:
     """"plan" | "riser" | "schedule" | None for one page row of the glyph pass.
     A plumbing sheet is one numbered P-xxx or titled PLUMBING; a plan has PLAN
     in its title; the level is the DRAWING's, read on the sheet."""
-    num = str(p.get("sheet_number") or "").strip().upper()
+    from lib import plan_sheet_kind as K
+    from lib.plan_sheet_roles import title_levels
     title = str(p.get("sheet_title") or "")
-    plumbing = bool(re.match(r"P[-.\s]?\d", num)) or bool(re.search(r"PLUMBING", title, re.I))
+    plumbing = K.is_discipline(p, "P") or bool(re.search(r"PLUMBING", title, re.I))
     if not plumbing or not title or title == "None":
         return None
     if re.search(r"\bRISER", title, re.I):
         return "riser"
-    if re.search(r"\bPLANS?\b", title, re.I) and not _TITLE_NOT.search(title):
-        return "plan"
+    # "2ND FLOOR PLUMBING PLAN & DETAILS" is the floor's plan: what else is on it is told apart by the drawings' titles
+    a_floor = K.is_plumbing_plan(p) and bool(title_levels(title))
+    seen = re.sub(r"\b(DETAILS?|SECTIONS?|ELEVATIONS?)\b", " ", title, flags=re.I) if a_floor else title
+    if (a_floor or re.search(r"\bPLANS?\b", title, re.I)) and not _TITLE_NOT.search(seen):
+        return None if K.part_why(p) else "plan"      # part of a floor is never counted as the floor
     if re.search(r"SCHEDULE|DETAIL", title, re.I):
         return "schedule"
     return None
@@ -560,6 +564,8 @@ def _drawn_twice(ds: Sequence[Dict[str, Any]]) -> bool:
 def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, label: Optional[str] = None,
               tick: Optional[Callable[[], Any]] = None) -> List[Dict[str, Any]]:
     """The plumbing rows of ONE drawing track (a set)."""
+    from lib.plan_title_floors import without_set_count
+    pages = without_set_count(pages)
     kinds = [(p, sheet_kind(p)) for p in pages]
     plans = [p for p, k in kinds if k == "plan"]
     if not plans:

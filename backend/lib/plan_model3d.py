@@ -616,6 +616,7 @@ def _level_of(row: dict) -> Optional[str]:
 
 def _own_level_of(row: dict) -> Optional[str]:
     from lib import plan_walls
+    from lib.plan_sheet_roles import title_levels
     rt = row.get("record_type")
     if rt == RECORD_DOORS:
         return row.get("level")
@@ -626,7 +627,9 @@ def _own_level_of(row: dict) -> Optional[str]:
             return row.get("level")
         return plan_walls.floor_of((row.get("a_sheet") or {}).get("sheet_title"))
     if rt in ("wall", "stair"):
-        return (row.get("payload") or {}).get("floor") or plan_walls.floor_of(row.get("sheet_title"))
+        pl = row.get("payload") or {}          # what the pass wrote knows the set's other plans; a row without it is read by its title
+        top = "floor" in pl and title_levels(row.get("sheet_title")) == ["bulkhead_top"]
+        return pl.get("floor") or (None if top else plan_walls.floor_of(row.get("sheet_title")))
     return plan_walls.floor_of(row.get("sheet_title"))
 
 

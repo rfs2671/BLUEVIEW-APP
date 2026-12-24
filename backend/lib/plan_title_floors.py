@@ -264,7 +264,30 @@ def readable(title: Any, *, digits: bool = False) -> str:
                             if digits or _WRITTEN[m.group(1).upper()] > 15 else m.group(1), t)
     t = _CONSTRUCTION.sub("", t)
     t = _PLAN_ENDING.sub(r"\1", t)
+    t = PHRASE.floor_number(_of_the_job(t))
     return re.sub(r"[ \t]{2,}", " ", t).strip()
+
+
+#: what a title says of the JOB and not of the drawing. The work on its rooms ("KITCHEN & BATHROOM RENOVATION"), before the plan or behind
+#: it, unless it is work on part of the building or a demolition; behind the plan, the building's use ("- R-2 OCCUPANCY"), what is
+#: also marked on it ("(SMOKE DETECTORS)"), or a count of one sheet
+_WORK = (r"(?=[A-Z&/,\s]*\b(?:KITCHENS?|BATH(?:ROOM)?S?|TOILETS?|LAUNDRY|LOBBY|CORRIDORS?|STAIRS?|ROOMS?|STORES?)\b)"
+         r"(?:(?!DEMO|PART|PHASE|AREA|ZONE|WINGS?\b|NORTH|SOUTH|EAST|WEST)[A-Z&/,]+\s+){0,6}"
+         r"(?:RENOVATIONS?|ALTERATIONS?|REMODEL(?:ING)?|CONVERSION|REHABILITATION)")
+_JOB = re.compile(r"(?<=\bPLAN)\s*[-:,(\s]\s*" + _WORK + r"\s*\)?\s*$"
+                  r"|^\W*" + _WORK + r"\s*[-:]\s*(?=.*\bPLAN)"
+                  r"|(?<=\bPLAN)\s*[-:,(]\s*(?:(?:MIXED|RESIDENTIAL|COMMERCIAL|BUSINESS|[A-Z]-?\d)\s+OCCUPANCY|OCCUPANCY\s+(?:GROUP|CLASS)\s+"
+                  r"[A-Z](?:-?\d)?)\s*\)?\s*$"
+                  r"|[\s,(-]{0,4}\bUSE\s+GROUP\s+[A-Z](?:-?\d)?\b\s*\)?"
+                  r"|(?<=\bPLAN)\s*(?:[-:,(]|W/|WITH\b)\s*SMOKE\s+(?:DETECTORS?|ALARMS?)\s*\)?\s*$"
+                  r"|[\s,(-]{0,4}(?:\b(?:SHEET|SHT|PAGE|DWG|DRAWING)\.?\s*)?\b1\s+OF\s+1\b\s*\)?", re.I)
+#: one site of a job of several, as BUILDING 2 is one building: "SITE 2 - 1ST FLOOR PLAN"
+_ONE_SITE = re.compile(r"^\W*SITE\s*[-#]?\s*(?:\d{1,2}|[A-Z])\b\s*[-:,]\s*(?=.*\b(?:FL(?:OO)?R?S?|CELLAR|BASEMENT|ROOF)\b.*\bPLAN)", re.I)
+
+
+def _of_the_job(t: str) -> str:
+    """The title without what it says of the job; one too long to be a title is left as it is."""
+    return _ONE_SITE.sub("", _JOB.sub("", t)) if len(t) <= MAX_TITLE and _A_FLOOR.search(t.upper()) else t
 
 
 def without_pointer(title: Any) -> str:
@@ -1153,8 +1176,13 @@ _NO_PART = re.compile(
 _DIRECTION = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
 _LABEL = r"['\"\u2018\u2019\u201c\u201d]?(?:[A-Z]|\d{1,2}(?![\d,.])[A-Z]?|[A-Z]\d{1,2}|II|III|IV|ONE|TWO|THREE)\b"
 _PART_OF = re.compile(
-    r"\b(?:WINGS?|HALF|HALVES|SECTORS?|QUADRANT|PORTION|SEGMENT|PARTIAL|ENLARGED)\b"
-    r"|(?<!& )(?<!AND )\b(?:AREA|ZONE|PART|BLOCK|POD|SPACE|SECTION)[\s-]+" + _LABEL +
+    r"\b(?:WINGS?|HALF|HALVES|SECTORS?|QUADRANT|QUAD|PORTION|SEGMENT|PARTIAL|ENLARGED|BLOW-?UP)\b"
+    r"|^\W*PART\s+(?:OF\s+)?(?=(?:THE\s+)?(?:\d|[A-Z]+\s+(?:FL|PLAN)))|\bPART\s+PLANS?\b"
+    r"|\b" + _DIRECTION + r"\s+OF\s+(?:(?:COLUMN|COL\.?|GRID)\s+)?LINE\b"
+    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:FRONT|REAR|LEFT|RIGHT|CENTRAL|CENTER|MIDDLE|SIDE\s+[A-Z\d])\s*\)?\s*$"
+    # a room and nothing else of the floor; "FOR REFERENCE ONLY" is a whole plan
+    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:LOBBY|KITCHENS?|BATHROOMS?|TOILETS?|CORRIDORS?|STORES?|APARTMENTS?|EXTENSION|ADDITION|ANNEX)\s+ONLY\s*\)?\s*$"
+    r"|(?<!& )(?<!AND )\b(?:AREA|ZONE|PART|BLOCK|POD|SPACE|SECTION|CLUSTER)[\s-]+" + _LABEL +
     r"|\b(?:SUITE|STE)\.?\s*#?\s*(?:\d+[A-Z]?|[A-Z])\b"
     r"|\b[NS]\.\s?[EW]\b\.?"
     r"|(?<![\d/])\b\d+\s+OF\s+\d+\b"
@@ -1165,7 +1193,7 @@ _PART_OF = re.compile(
     # the part of the job a floor's plan is drawn for; in front of the floor it names the job ("PHASE 2 - 3RD FLOOR PLAN")
     r"|(?<=[A-Z)\s-])(?<!^)\bPHASE\s*-?\s*" + _LABEL + r"(?!.*\bFL)"
     r"|\b(?:" + _DIRECTION + r"|LEFT|RIGHT|REAR|FRONT)\s+(?:SIDE|AREA|PART|END)\b"
-    r"|\b(?:FLOORS?|FLRS?|FL|LEVEL)\.?\s+" + _DIRECTION + r"\s+(?:[A-Z]+\s+)?PLANS?\b|\bPLANS?\W+" + _DIRECTION + r"(?:\s*/\s*" + _DIRECTION + r")?\W*$"
+    r"|\b(?:FLOORS?|FLRS?|FL|LEVEL)\.?\s+(?:" + _DIRECTION + r"|FRONT|REAR)\s+(?:[A-Z]+\s+)?PLANS?\b|\bPLANS?\W+" + _DIRECTION + r"(?:\s*/\s*" + _DIRECTION + r")?\W*$"
     r"|(?:^|[-(,:])\s*" + _DIRECTION + r"\s*(?:$|[-),:])|^\W*" + _DIRECTION + r"\s+\d{1,2}(?:ST|ND|RD|TH)\s+FL"
     r"|-\s*(?:[NSEW]|NE|NW|SE|SW)\W*$")
 
@@ -1173,10 +1201,23 @@ _PART_OF = re.compile(
 _A_FLOOR = re.compile(r"\b(?:FLOORS?|FLRS?|FL|LEVELS?|ROOF|CELLAR|BASEMENT|MEZZ(?:ANINE)?|PENTHOUSE|BULKHEAD|ATTIC)\b")
 
 
+#: one room or part of a floor, by name ("- OAK TERRACE" is a street)
+_ROOM = (r"(?:LOBBY|TOILETS?(?:\s+ROOMS?)?|BATHROOMS?|KITCHENS?|CORRIDORS?|STAIRS?|STAIRCASES?|ELEVATORS?|RAMPS?|SHAFTS?|CORE|GYM|"
+         r"LAUNDRY(?:\s+ROOM)?|AUDITORIUM|CAFETERIA|CLASSROOMS?|(?:(?<!\w )|(?<=FLOOR ))TERRACES?|BALCON(?:Y|IES)|(?:TENANT|RETAIL)\s+SPACE)")
+#: that room's own plan, whatever trade draws it: named behind the plan ("2ND FLOOR HVAC PLAN - ELEVATOR LOBBY", "- STAIR A"), or
+#: between the floor and its PLAN ("2ND FLOOR KITCHEN HVAC PLAN"). An "&", a WITH or a comma joins one more thing to the whole floor
+_ROOM_PLAN = re.compile(
+    r"\bPLANS?\s*[-:(\s]\s*(?:(?!AND\b|WITH\b|SEE\b|REFER\b|FOR\b|AT\b|INCL)[A-Z]+\s+){0,3}(?:ROOMS?|" + _ROOM + r")"
+    r"(?:\s+[-#]?(?:[A-Z]|\d{1,4}[A-Z]?))?\s*\)?\s*$"
+    r"|\bFL(?:OO)?R?\b\.?\s+(?:(?:(?:MAIN|PUBLIC|COMMON|RESIDENTIAL|ELEVATOR|MEN'?S|WOMEN'?S)\s+)?" + _ROOM + r"|"
+    r"(?:MECHANICAL|ELECTRICAL|BOILER|METER|PUMP|TRASH|EQUIPMENT|MACHINE|BIKE|COMMUNITY)\s+(?:RM\.?|ROOMS?))\s+"
+    r"(?:(?:HVAC|MECHANICAL|PLUMBING|SPRINKLER|ELECTRICAL|FRAMING|FLOOR|DUCTWORK|PIPING)\s+)*PLANS?\b", re.I)
+
+
 def _part_of(title: Any) -> Optional[str]:
     """The words that say a plan draws only part of its floor, in a title the grammar does not read, else None."""
     t = _NO_PART.sub(" ", re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip())
-    m = _PART_OF.search(t) if _A_FLOOR.search(t) else None
+    m = _PART_OF.search(t) or _ROOM_PLAN.search(t) if _A_FLOOR.search(t) else None
     return m.group(0).strip(" -(),:") if m else None
 
 
@@ -1204,24 +1245,27 @@ _A_PART = re.compile(r"\b(?:PART|PARTIAL|ENLARGED|MATCH\s*LINES?|(?:NORTH|SOUTH)
 _ON_A_STREET = re.compile(r"\b(?:NORTH|SOUTH|EAST|WEST)\s+(?=(?:\d+(?:ST|ND|RD|TH)|[A-Z]+)\s+(?:STREET|ST|AVENUE|AVE|ROAD|RD)\b)")
 
 
-_SET_COUNT = re.compile(r"[\s,(-]*\b(?:SHEET|SHT|PAGE|DWG|DRAWING)\.?\s*(\d{1,3})\s+OF\s+(\d{1,3})\b\s*\)?", re.I)
+_SET_COUNT = re.compile(r"[\s,(-]*(?:\b(SHEET|SHT|PAGE|DWG|DRAWING)\.?\s*)?\b(\d{1,3})\s+OF\s+(\d{1,3})\b\s*\)?", re.I)
 
 
 def without_set_count(pages):
     """Pages whose titles count the sheets of the SET ("SHEET 2 OF 3"), without that count: sheets 1 to m, of one trade or of all,
-    are all here and no two of a trade name the same floors. A count that is not whole, or that runs over one floor, stays: it may be
-    a floor in parts."""
+    are all here, or each of several names a floor, and no two of a trade name the same floors. A count that runs over one floor
+    stays: it may be a floor in parts."""
     from lib.plan_sheet_roles import _prefix, title_levels
     pages, by = list(pages), {}
     for k, p in enumerate(pages):
         m = _SET_COUNT.search(str(p.get("sheet_title") or ""))
         if m:
-            for d in {_prefix(str(p.get("sheet_number") or "")), None}:
-                by.setdefault((d, int(m.group(2))), []).append((k, int(m.group(1))))
+            own = _prefix(str(p.get("sheet_number") or ""))
+            for d in {own, None} if m.group(1) else {own}:         # a bare "2 OF 9" counts the sheets of its own trade only
+                by.setdefault((d, int(m.group(3))), []).append((k, int(m.group(2))))
     for (_d, of), got in by.items():
         floors = [f and (_prefix(str(pages[k].get("sheet_number") or "")),) + f
                   for k, _n in got for f in [tuple(title_levels(pages[k].get("sheet_title")))]]
-        if sorted(n for _k, n in got) == list(range(1, of + 1)) and len(set(x for x in floors if x)) == sum(map(bool, floors)):
+        whole = sorted(n for _k, n in got) == list(range(1, of + 1))
+        over_floors = len(got) > 1 and len({n for _k, n in got}) == len(got) and all(floors)
+        if (whole or over_floors) and len(set(x for x in floors if x)) == sum(map(bool, floors)):
             for k, _n in got:
                 pages[k] = dict(pages[k], sheet_title=_SET_COUNT.sub("", str(pages[k]["sheet_title"])).strip())
     return pages
@@ -1283,7 +1327,7 @@ def _coverage(title: Any) -> tuple:
 # cannot be told is None, with the reason (`floors_why`), and the sheet is asked about: a wrong floor is worse.
 
 #: a roof that is not the main roof
-OTHER_ROOF = re.compile(r"\b(?:LOW|LOWER|UPPER|HIGH|HIGHER|SETBACK)\s+ROOFS?\b|\bROOF\s+TERRACES?\b", re.I)
+OTHER_ROOF = re.compile(r"\b(?:CANOPY|PORCH|GARAGE|EMR|LOW|LOWER|UPPER|HIGH|HIGHER|SETBACK)\s+ROOFS?\b|\bROOF\s+TERRACES?\b", re.I)
 _UNREAD = PHRASE.Read(None, "part of its title could not be read", frozenset(), ())
 
 

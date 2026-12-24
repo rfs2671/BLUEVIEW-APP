@@ -1174,11 +1174,12 @@ class Coverage(unittest.TestCase):
             self.assertTrue(why)
 
     def test_unknown_forms(self):
-        for t in ("SECOND FLOOR PLAN 1/2", "2ND FLOOR PLAN PART", "FOUNDATION PLAN", "TYPICAL FLOOR PLAN", "2ND FLOOR KITCHEN PLAN",
+        for t in ("SECOND FLOOR PLAN 1/2", "2ND FLOOR PLAN PART", "FOUNDATION PLAN", "TYPICAL FLOOR PLAN",
                   "REFLECTED CEILING PLAN"):
             v, why = P.coverage(t)
             self.assertEqual(v, "unknown", (t, v, why))
             self.assertTrue(why)
+        self.assertEqual(P.coverage("2ND FLOOR KITCHEN PLAN")[0], "partial")      # one room of its floor: said so, in every trade
 
     def test_whole_forms(self):
         # the last three hold words the closed parser has no meaning for: they hide no clean floor (one grammar, ruling 1c)

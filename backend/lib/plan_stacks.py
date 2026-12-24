@@ -1810,8 +1810,9 @@ def _series(num: str) -> Optional[Tuple[str, str, int]]:
 def is_plan(page: dict) -> bool:
     """A plan sheet by the ONE sheet-role rule (plan_title_floors.sheet_role). An architectural plan must also be a whole-floor plan made
     for the floor (plan_sheet_kind.not_whole_why / other_purpose_why): pair_by_title_level asks that of every A sheet."""
+    from lib import plan_sheet_kind as K
     from lib import plan_title_floors as TF
-    return TF.sheet_role(str(page.get("sheet_title") or "")) == "plan"
+    return K.is_plumbing_plan(page) if K.is_discipline(page, "P") else TF.sheet_role(str(page.get("sheet_title") or "")) == "plan"
 
 
 def _K_is_arch(page: dict) -> bool:
@@ -2526,6 +2527,12 @@ def _page_opened_once(open_page: Callable) -> Callable:
     return open_
 
 
+def plumbing_per_track(tracks: Sequence[Tuple[str, List[dict]]]) -> Dict[str, List[dict]]:
+    """{track: the plumbing sheets its stacks are read from}: its own plumbing plans, else the filed set's."""
+    by = {t: [p for p in ps if _is_p(p) and (is_plan(p) or is_riser_diagram(p))] for t, ps in tracks}
+    return {t: ps if any(map(is_plan, ps)) else by.get("filed", []) for t, ps in by.items()}
+
+
 def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                reader: Optional[Callable[[bytes], list]] = None,
                door_inches: Optional[float] = None, place: bool = True,
@@ -2547,8 +2554,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     from lib.plan_title_floors import without_set_count
     tracks = [(t, without_set_count(ps)) for t, ps in tracks]
     open_page = _page_opened_once(open_page)
-    filed = next((pp for t, pp in tracks if t == "filed"), [])
-    p_pages = [p for p in filed if _is_p(p) and (is_plan(p) or is_riser_diagram(p))]
+    own = plumbing_per_track(tracks)
+    p_pages = list({str(p.get("page_id")): p for ps in own.values() for p in ps}.values())
     located: Dict[str, Dict[str, Any]] = {}
     rows: List[Dict[str, Any]] = []
     for p in p_pages:
@@ -2592,7 +2599,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     pairing: Dict[str, Any] = {}
     for track, pages in tracks:
         arch = [p for p in pages if _K_is_arch(p)]
-        pr = pair_by_title_level(plans, arch)
+        mine = {str(p.get("page_id")) for p in own[track]}
+        pr = pair_by_title_level([p for p in plans if str(p.get("page_id")) in mine], arch)
         pairing[track] = {"series": pr["series"],
                           "pairs": [(p["sheet_number"], a["sheet_number"], o) for p, a, o in pr["pairs"]],
                           "below_slab": [(p["sheet_number"], a["sheet_number"])

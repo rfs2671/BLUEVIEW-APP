@@ -592,11 +592,13 @@ NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Titl
          "conflict": "Its title is read two ways", "cut": "Part of its title could not be read",
          "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
          "floor": "Which floor it shows cannot be told", "one_set": "Its framing is not counted in every drawing set",
+         "one_step": "Not every quantity is counted from it", "by_drawing": "Its floors are read from its drawings",
          "gap": "No plan is used for a floor", "paper": "Papers, not drawings",
+         "later": "Not read for this drawing set yet",
          "callouts": "Its callout bubbles could not be read, so a missing sheet they point to may not be named"}
 
 #: said of a sheet that IS used
-_USED_STEPS = ("caption", "callouts", "floor", "one_set")
+_USED_STEPS = ("caption", "callouts", "floor", "one_set", "one_step", "by_drawing")
 _TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
 
 
@@ -612,7 +614,7 @@ def floors_said(floors: Sequence[str]) -> str:
 
 
 def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels: Sequence[str] = (),
-                answered: Iterable[str] = ()) -> List[dict]:
+                answered: Iterable[str] = (), included: Iterable[str] = ()) -> List[dict]:
     """What the ledger of sheets (lib.plan_sheet_ledger) says: one item per current sheet that is not read or not used
     (and a used one whose floor is named only by a drawing's caption), and one per trade that has no used plan for a
     floor the building has. With several drawing sets an item that is not true of all of them alike carries its set in
@@ -621,7 +623,7 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
 
     out = []
     tracks = [(t, list(ps)) for t, ps in tracks] if tracks is not None else None
-    entries, gaps = ledger.read(pages, tracks, levels, answered)
+    entries, gaps = ledger.read(pages, tracks, levels, answered, included)
     n_sets = len(tracks or ())
     for e in entries:
         step = e["step"]
@@ -679,6 +681,21 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
     return out
 
 
+def later_items(pages: Iterable[dict], late: Dict[str, Dict[str, str]]) -> List[dict]:
+    """One item per sheet a drawing set holds now that the last reading did not read for it ({set: {page id: sheet number}}). It shortens
+    no total: what is on the page is counted where it was read, and the next reading takes it in."""
+    by_id = {str(p.get("_id")): p for p in pages}
+    said = NOTES["later"]
+    return [{"kind": SHEET_NOT_READ, "sheet": sheet or _where(by_id[k]), "track": track, "file": by_id[k].get("file_name"),
+             "subject": f"later {track} {_where(by_id[k])}", "trades": [], "own": ["M"], "can_hold": False, "floors": [],
+             "reason": said, "detail": f"{sheet or _where(by_id[k])}: {said[0].lower()}{said[1:]}"}
+            for track, ids in sorted(late.items()) for k, sheet in ids.items() if k in by_id]
+
+
+def _where(p: dict) -> str:
+    return f"{p.get('file_name')} p{p.get('page_number')}"
+
+
 #: what a sheet's own reason comes to, said of several sheets at once: (how the reason reads, the words for them all)
 _ALIKE = ((r"which floor it shows cannot be told", "which floor each shows cannot be told from its title"),
           (r"its title says .*, which is no numbered floor", "their titles name floors by no number the app can place"),
@@ -687,11 +704,14 @@ _ALIKE = ((r"which floor it shows cannot be told", "which floor each shows canno
           (r"is not shown to be (?:the floor's own|a) plan", "they are not shown to be their floors' own plans"),
           (r"its title says .* and whether the rest of its floor", "their titles count sheets, and whether each floor is whole cannot be told"),
           (r"names no (?:level|floor)", "their titles name no floor"),
+          (r"^it shows only part of its floor$", "they show only parts of their floors"),
           (r"no architectural plan is used under its number", "no architectural plan is used under their numbers, and they are read only beside one"),
           (r"has no mechanical partner|with no mechanical partner", "no mechanical plan carries their numbers"),
           (r"under an? \w+ sheet's number", "they are titled as floor plans under another trade's numbers: no step reads them"),
           (r"its title says [A-Z ]+, so it is not shown", "a word in their titles says they are no floor's plan"),
-          (r"is a plan of a level but its number", "their numbers are not read as plan numbers"))
+          (r"is a plan of a level but its number", "their numbers are not read as plan numbers"),
+          (r"looks like a mechanical plan, but its number is not in the plan series",
+           "they are titled as mechanical plans, but are numbered another way than the set's plans, so they are not counted"))
 
 
 def _reason_of(u: dict) -> str:
@@ -705,6 +725,12 @@ def _reason_of(u: dict) -> str:
 
 def _listed(names: Sequence[str]) -> str:
     return ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+
+
+def _what(u: dict) -> str:
+    """The label of a grouped line: papers are counted, their page marks name nothing."""
+    n = len(u["sheets"])
+    return f"{n} page{'s' if n != 1 else ''}" if u["step"] == "paper" else _listed(u["sheets"])
 
 
 def grouped(unread: Sequence[dict]) -> List[dict]:
@@ -742,7 +768,10 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
         if g["step"] == "paper":
             g["why"] = f"{NOTES['paper']} ({n} page{'s' if n != 1 else ''})"
         elif n > 1 and g["step"] not in ("second", "gap"):
-            g["why"] = f"{g.get('file')}: {n} sheets ({_listed(g['sheets'])}): {_reason_of(g) if len(set(g['reasons'])) > 1 else g['reasons'][0]}"
+            alike = _reason_of(g)          # words for several sheets not used, when there are any; else the reason they share
+            names = _listed([str(s).replace(f"{g.get('file')} ", "", 1) for s in g["sheets"]])
+            g["why"] = f"{g.get('file')}: {n} sheets ({names}): " + (
+                alike if len(set(g["reasons"])) > 1 or (alike in dict(_ALIKE).values() and g["step"] not in _USED_STEPS) else g["reasons"][0])
             if g["step"] not in _USED_STEPS:       # its floor is read from its caption, and it IS used
                 g["why"] += ". Not used."
     return out
@@ -787,7 +816,7 @@ def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
     """The clash list, naming every sheet not read among what was not checked."""
     out = dict(payload)
     said = [str(n) for n in out.get("not_checked") or []]
-    more = [{"record_type": "clash_not_checked", "status": "not checked", "what": "sheet", "label": _listed(u["sheets"]),
+    more = [{"record_type": "clash_not_checked", "status": "not checked", "what": "sheet", "label": _what(u),
              "track": u["track"], "level": None, "a_sheet": None, "reason": u["why"]}
             for u in grouped(unread_list(items)) if u.get("note") or not any(u["sheet"] in n for n in said)]
     if more:
@@ -800,8 +829,8 @@ def add_to_model(summary: dict, items: Iterable[dict]) -> dict:
     unread = grouped(unread_list(items))
     if not unread:
         return summary
-    out = dict(summary, not_read=[{"what": _listed(u["sheets"]), "why": u["why"]} for u in unread])
-    out["tracks"] = [dict(t, refused=list(t.get("refused") or []) + [{"what": _listed(u["sheets"]), "why": u["why"]}
+    out = dict(summary, not_read=[{"what": _what(u), "why": u["why"]} for u in unread])
+    out["tracks"] = [dict(t, refused=list(t.get("refused") or []) + [{"what": _what(u), "why": u["why"]}
                           for u in unread if u["track"] in (None, t.get("track"))]) for t in out.get("tracks") or []]
     if not out["tracks"]:
         out["reason"] = "; ".join([x for x in [out.get("reason")] if x] + [u["why"] for u in unread])

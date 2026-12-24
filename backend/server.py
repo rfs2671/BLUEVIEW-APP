@@ -69582,6 +69582,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         logger.warning("plan glyph pass %s aborted, nothing written: re-index during the pass %s",
                        pid, late)
         return summary
+    from lib.plan_sheet_kind import is_discipline
+    summary["pages_read"] = {t: [f"{p['file_id']}:{p['page_number']}" for p in ps if is_discipline(p, "M")] for t, ps in by_track}
     summary["written"] = await _write_glyph_records(pid, rows)
     summary["set_health"] = await _write_set_health(pid, health)
     summary["opening_schedules_read"] = await _write_opening_schedules(pid, schedules_read)
@@ -70405,7 +70407,19 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
     except Exception as e:                                   # noqa: BLE001 - the used plans still name the floors
         logger.warning("sheet ledger: the section's levels could not be read (%r)", e)
         levels = []
-    return list(failed) + _health.title_items(pages, tracks, levels, answered)
+    from lib import plan_set_questions as _psq
+    try:        # the pages an answer put IN the set are read by the pass: they are not asked about again
+        included = _psq.included(pages, await db[_psq.COLLECTION].find(
+            {"project_id": pid, "status": _psq.ANSWERED, "answer": _psq.INCLUDE}).to_list(500))
+    except Exception as e:                                   # noqa: BLE001 - unread: the question is asked again
+        logger.warning("sheet ledger: the drawing-set answers could not be read (%r)", e)
+        included = set()
+    try:
+        late = _health.later_items(pages, await _pages_added_since_the_pass(pid, tracks))
+    except Exception as e:                                   # noqa: BLE001 - the ledger's own lines still stand
+        logger.warning("sheets added since the last reading could not be told (%r)", e)
+        late = []
+    return list(failed) + late + _health.title_items(pages, tracks, levels, answered, included)
 
 
 async def _write_set_health(project_id: str, items: List[dict]) -> int:
@@ -74260,10 +74274,15 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     reads: Dict[Optional[str], dict] = {}
     if want and len(tracks) > 1:
         try:
-            for t, ps in (await _glyph_pages(pid))[0]:
+            now = (await _glyph_pages(pid))[0]
+            for t, ps in now:
                 reads[t] = {"pages": [str(p["_id"]) for p in ps],
                             "sheets": sorted({str(p["sheet_number"]) for p in ps
                                               if p.get("sheet_number")})}
+            for t, late in (await _pages_added_since_the_pass(pid, now)).items():
+                # listed for the set now, and never read for it
+                reads[t] = {"pages": [x for x in reads[t]["pages"] if x not in late],
+                            "sheets": [x for x in reads[t]["sheets"] if x not in set(late.values())]}
         except Exception as e:
             logger.warning("glyph track reads unavailable for %s: %r", pid, e)
             reads = {}
@@ -74331,6 +74350,34 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
             census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
     return await _apply_person_counts(pid, page_ids, rows + census + health)
+
+
+async def _pages_added_since_the_pass(pid: str, tracks: List[Tuple[str, List[dict]]]) -> Dict[str, Dict[str, str]]:
+    """{drawing set: {page id: sheet number}}: mechanical pages of a set (`tracks`, as _glyph_pages lists them now) that the last pass
+    did not read for it. The pass keeps what it read ("pages_read", by file and page: a re-index gives a page a new id). A pass from
+    before it did is told by its rows: a page's symbols are the same in every set that holds it, so rows of it under one set and none,
+    not even a refusal, under another mean that the other set's list grew afterwards."""
+    from lib.plan_sheet_kind import is_discipline
+    by: Dict[str, set] = {}
+    for r in await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "glyph", "sheet_number": {"$regex": "^M"}},
+            {"page_id": 1, "payload.track": 1}).to_list(GLYPH_EVIDENCE_MAX):
+        by.setdefault(str(r.get("page_id")), set()).add((r.get("payload") or {}).get("track"))
+    run = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "ok"}, {"pages_read": 1}) or {}
+    if isinstance(run.get("pages_read"), dict):          # a page with rows of the set was read for it, whatever the list says
+        late = {t: {str(p["_id"]): str(p.get("sheet_number") or "") for p in ps
+                    if is_discipline(p, "M") and f"{p.get('file_id')}:{p.get('page_number')}" not in run["pages_read"].get(t, [])
+                    and t not in by.get(str(p["_id"]), ())}
+                for t, ps in tracks if t in run["pages_read"]}
+        return {t: got for t, got in late.items() if got}
+    known = set().union(*by.values()) if by else set()
+    out: Dict[str, Dict[str, str]] = {}
+    for t, ps in tracks:
+        for p in ps if t in known else ():
+            got = by.get(str(p["_id"]))
+            if got and None not in got and t not in got:
+                out.setdefault(t, {})[str(p["_id"])] = str(p.get("sheet_number") or "")
+    return out
 
 
 #: Rows fetched per filter. NOT a silent cap: a family with more rows than
@@ -88461,7 +88508,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         finally:
             beat.cancel()
             _GLYPH_PASS_RUNNING.discard(pid)
-            await _record_glyph_pass_result(pid, tracker)
+            await _record_glyph_pass_result(pid, tracker, **({"pages_read": summary.get("pages_read")} if finished_ok else {}))
             if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
                 await _warm_takeoff_summary(pid)
 
@@ -88469,12 +88516,15 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
     return {"started": True}
 
 
-async def _record_glyph_pass_result(pid: str, tracker) -> None:
+async def _record_glyph_pass_result(pid: str, tracker, pages_read: Optional[Dict[str, List[str]]] = None) -> None:
     """Keep the pass's result (lib.plan_pass_progress.PassProgress.
     last_result) - "running" when it starts - so a status after a redeploy
-    says "unknown" for a pass that never ended, never "ok". Never raises."""
+    says "unknown" for a pass that never ended, never "ok". `pages_read`:
+    the mechanical pages it read, per drawing set. Never raises."""
     try:
         doc = dict(tracker.last_result() or {}, project_id=pid)
+        if pages_read is not None:
+            doc["pages_read"] = pages_read
         await db[GLYPH_PASS_RUNS].delete_many({"project_id": pid})
         await db[GLYPH_PASS_RUNS].insert_one(doc)
     except Exception as e:
@@ -90167,15 +90217,19 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         _code_sha())
 
 
-async def _plan_sheet_index(pid: str) -> "tuple[list, list]":
-    """(the project's indexed sheets, the walls refusals stored) - what an empty result is explained from."""
+async def _plan_sheet_index(pid: str) -> "tuple[list, list, bool]":
+    """(the project's indexed sheets, the walls refusals stored, whether a reading of the drawings ever ended) - what an empty result
+    is explained from."""
     from lib.plan_walls import COLLECTION as WALLS
     pages = await db.document_page_index.find(
         {"project_id": pid, "superseded_by": None},
         {"_id": 0, "sheet_number": 1, "sheet_title": 1, "page_number": 1}).to_list(5000)
     refused = await db[WALLS].find({"project_id": pid, "payload.kind": "refused_sheet"},
                                    {"_id": 0, "payload.why": 1}).to_list(200)
-    return pages, [str((r.get("payload") or {}).get("why")) for r in refused if (r.get("payload") or {}).get("why")]
+    from lib.plan_set_health import COLLECTION as HEALTH
+    read = bool(await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "ok"}, {"_id": 1})
+                or await db[HEALTH].find_one({"project_id": pid}, {"_id": 1}))      # a pass that ended leaves one or the other
+    return pages, [str((r.get("payload") or {}).get("why")) for r in refused if (r.get("payload") or {}).get("why")], read
 
 
 async def _takeoff_summary_build(project_id: str) -> dict:

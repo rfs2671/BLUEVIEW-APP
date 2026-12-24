@@ -148,7 +148,11 @@ def test_property_every_page_is_in_exactly_one_group():
                 # only the number pairing reads a damaged sheet, and it says which plan it took it for
                 assert e["what"] in ("the floor plan", "the mechanical plan"), (e["what"], e["page"])
             if e["group"] == "aside" and e["page"]["damage"]:
-                assert e["page"]["sheet_title"], e
+                # a title read two ways is no question when each of the two, alone, sets the sheet aside and holds no floor
+                both = e["page"]["title_read"]["sources"].values() if e["page"]["damage"] == "conflict" else ()
+                assert e["page"]["sheet_title"] or (both and all(
+                    entry(dict(e["page"], sheet_title=t, title_read={"status": "single", "sources": {"title_block": t}}))[e["key"]]["group"]
+                    == "aside" for t in both)), e
 
 
 # ── plan endings, construction plans, see-references ──────────────────────

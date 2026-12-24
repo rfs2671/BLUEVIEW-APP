@@ -703,6 +703,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             refused.append((p, f"{label} ({p.get('sheet_title')}) names {len(info['levels'])} floors "
                                f"({', '.join(info['levels'])}) and is not counted for each with proof: {tw}",
                             derive.ROLE_MECHANICAL))
+            not_apart.append((p, "floors"))
     return out, dict(paired, refused=refused, unpaired_mech=unpaired, not_apart=not_apart), framed
 
 
@@ -869,6 +870,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     notes: List[str] = []
     seen = set()
     todo = [(f["arch_p"], f.get("space")) for f in floors] + [(p, None) for p in others]
+    titles = [p.get("sheet_title") for p, _space in todo]
     failures = [] if failures is None else failures
     for page, space in todo:
         key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
@@ -878,7 +880,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
         sheet = page.get("sheet_number")
         try:
             res = plan_walls.floor_walls(open_page(page), space=space, widest_door_in=widest_door_in)
-            got = plan_walls.wall_rows(res, page, track=track)
+            got = plan_walls.wall_rows(res, page, track=track, beside=titles)
         except Exception as e:                      # one plan never sinks the pass
             if isinstance(e, FATAL):
                 raise
@@ -888,7 +890,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
             failures.append({"sheet": sheet, "file_name": page.get("file_name"),
                              "page_number": page.get("page_number"), "step": "walls", "why": why,
                              "error": type(e).__name__})
-            got = plan_walls.wall_rows({"refusal": why}, page, track=track)
+            got = plan_walls.wall_rows({"refusal": why}, page, track=track, beside=titles)
         rows += got
         kinds: Dict[str, int] = {}
         for r in got:

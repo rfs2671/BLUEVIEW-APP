@@ -605,7 +605,7 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
             # a sheet with a reason of its own says it; "not read" and "from a caption" are one sentence for many sheets
             # and a sheet that leaves no total short is named without shortening any
             tail = ". So a total is at least what it says" if short_of else ""
-            if len(sheets) == 1 and u["step"] in ("conflict", "cut", "failed", "unused", "callouts"):
+            if len(sheets) == 1 and u["step"] in ("conflict", "cut", "failed", "unused", "callouts", "later"):
                 said = f"sheet {u['why'].rstrip('.')}" + tail
             elif note and (len(sheets) > 1 or u["step"] in ("paper", "second", "gap")):
                 said = u["why"].rstrip(".?") + ("?" if u["why"].endswith("?") else "") + tail

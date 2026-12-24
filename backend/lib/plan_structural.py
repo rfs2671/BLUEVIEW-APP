@@ -210,6 +210,10 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                 cands = a_by_level.get(swap, [])
         if not cands and allow_compound:  # a compound plan ("ROOF & MECHANICAL BULKHEAD PLAN") covers the single level it names
             cands = [c for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
+        if not cands and lvs in (("BULKHEAD",), ("BULKHEAD_TOP",)):   # so are the bulkhead and its top: the slab over it is framed by either name
+            swap = ("BULKHEAD_TOP",) if lvs == ("BULKHEAD",) else ("BULKHEAD",)
+            if not any(title_levels(q.get("sheet_title")) == swap for _i, q in plans.get(disc, [])):
+                cands = a_by_level.get(swap, [])
         if not cands:
             comp = [c[1] for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
             if comp:
