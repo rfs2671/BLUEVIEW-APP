@@ -32,11 +32,18 @@ class Once:
                 self._d.move_to_end(key)
                 return copy.deepcopy(self._d[key])
         got = make()
+        self.put(key, got)
+        return got
+
+    def put(self, key: Any, got: Any) -> None:
+        """An answer another reader of the same page already worked out."""
+        if key is None:
+            return
         with self._lock:
             self._d[key] = copy.deepcopy(got)
+            self._d.move_to_end(key)
             while len(self._d) > self._most:
                 self._d.popitem(last=False)
-        return got
 
     def clear(self) -> None:
         with self._lock:

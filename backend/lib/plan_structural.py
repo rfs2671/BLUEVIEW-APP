@@ -306,6 +306,19 @@ def _oriented(poly) -> Optional[Tuple[np.ndarray, np.ndarray, float, float]]:
 _BODIES = Once(40)
 
 
+def _bodies_key(page, legend: Dict[str, Any]) -> Optional[tuple]:
+    key = page_key(page)
+    return key and (key, repr(sorted(legend.items())))
+
+
+def keep_bodies(page, legend: Dict[str, Any], got: Dict[str, Any]) -> None:
+    """The pass' walls step has read this plan (`got`, floor_walls' answer, with the same `legend`): its bodies are what
+    the structural sheets of the floor are checked against, so they are handed on and the plan is not read again."""
+    key = _bodies_key(page, legend)
+    if key:
+        _BODIES.put(key, bodies_of(got))
+
+
 def arch_bodies(page, set_legend: Sequence[Any] = (), sheet_title: str = "") -> Dict[str, Any]:
     """The architect's wall and column bodies of one plan, from the product's wall reader (lib.plan_walls.floor_walls,
     called as the glyph pass calls it): {"ppi", "walls": [polygon], "columns": [polygon], "why"}. Display pt."""
@@ -314,19 +327,21 @@ def arch_bodies(page, set_legend: Sequence[Any] = (), sheet_title: str = "") -> 
     none = {"ppi": None, "walls": [], "columns": [], "why": None}
     legend = GP._set_legend_kwargs(set_legend, {"sheet_title": sheet_title})
 
-    def read():
-        sheet = plan_scale.read_sheet(page)
-        return bodies_of(plan_walls.floor_walls(page, scale_sheet=sheet, **legend), AL.ppi_of(sheet), none)
     try:
-        key = page_key(page)
+        sheet = plan_scale.read_sheet(page)
         # one plan carries several structural sheets (a slab's two halves, a second track): its walls are read once
-        return _BODIES.get(key and (key, repr(sorted(legend.items()))), read)
+        out = _BODIES.get(_bodies_key(page, legend),
+                          lambda: bodies_of(plan_walls.floor_walls(page, scale_sheet=sheet, **legend)))
+        out["ppi"] = AL.ppi_of(sheet)
+        if not out["why"] and not out["ppi"]:
+            out["why"] = "the A plan's scale is not proven"
+        return out
     except Exception as e:                      # one reader failing refuses the pair, never the track
         return dict(none, why=f"the wall reader failed on the A plan ({type(e).__name__})")
 
 
-def bodies_of(got: Dict[str, Any], ppi: Optional[float], none: Optional[dict] = None) -> Dict[str, Any]:
-    """floor_walls' answer as bodies."""
+def bodies_of(got: Dict[str, Any]) -> Dict[str, Any]:
+    """floor_walls' answer as bodies; the plan's scale is the caller's to add."""
     def poly(r):
         a = np.asarray(r, dtype=float)
         if a.ndim == 1 and len(a) == 4:
@@ -334,7 +349,7 @@ def bodies_of(got: Dict[str, Any], ppi: Optional[float], none: Optional[dict] = 
             return _rect_poly(x0, y0, x1, y1)
         return a.reshape(-1, 2).tolist()
 
-    out = {"ppi": ppi, "walls": [], "columns": [], "why": None}
+    out = {"ppi": None, "walls": [], "columns": [], "why": None}
     for w in got.get("walls") or ():
         out["walls"] += [poly(r) for r in (w.get("pieces") or ())]
     for c in got.get("columns") or ():
@@ -343,8 +358,6 @@ def bodies_of(got: Dict[str, Any], ppi: Optional[float], none: Optional[dict] = 
             out["columns"].append(poly(r))
     if not out["walls"] and not out["columns"]:
         out["why"] = got.get("refusal") or "the wall reader reads no wall on the A plan"
-    elif not ppi:
-        out["why"] = "the A plan's scale is not proven"
     return out
 
 

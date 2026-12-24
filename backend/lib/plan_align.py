@@ -398,10 +398,9 @@ def _peaks(T: np.ndarray, W: Optional[np.ndarray] = None, cell: float = 2.0,
     """The n best separated peaks of a cloud of shift votes."""
     if not len(T):
         return []
-    W = np.ones(len(T)) if W is None else W
     out: List[np.ndarray] = []
-    # two half-offset lattices, so no peak is split by a cell edge
-    keys, vals = [], []
+    # two half-offset lattices, so no peak is split by a cell edge: (each vote's cell, the held cells, what each holds)
+    lattices, vals = [], []
     for off in (0.0, cell / 2):
         k = np.floor((T + off) / cell).astype(np.int64)
         # one integer per cell: sorting 2-D rows is many times slower
@@ -412,21 +411,41 @@ def _peaks(T: np.ndarray, W: Optional[np.ndarray] = None, cell: float = 2.0,
             key = key * n_i + (k[:, i] - k[:, i].min())
             size *= n_i
         if size <= min(DENSE_CELLS, 8 * len(key)):     # number the held cells in place: no sort of millions of votes
-            held = np.zeros(size, dtype=bool)
-            held[key] = True
-            inv = (np.cumsum(held, dtype=np.int32) - 1)[key]
+            count = np.bincount(key)
+            cells = np.flatnonzero(count)
+            s = (count if W is None else np.bincount(key, weights=W))[cells]
         else:
-            inv = np.unique(key, return_inverse=True)[1].ravel()
-        s = np.bincount(inv, weights=W)
-        centres = np.stack([np.bincount(inv, weights=W * T[:, i]) / s for i in range(T.shape[1])], 1)
-        keys.append(centres)
-        vals.append(s)
-    C, S = np.vstack(keys), np.concatenate(vals)
+            _u, key = np.unique(key, return_inverse=True)
+            key = key.ravel()
+            s = np.bincount(key, weights=W)
+            cells = np.arange(len(s))
+        lattices.append((key, cells))
+        vals.append(s.astype(float))
+    S = np.concatenate(vals)
+    first = len(vals[0])
+
+    def centres(pick: np.ndarray) -> np.ndarray:
+        """The mean vote of each picked cell (`pick` in order): only the votes in those cells are read."""
+        C = np.zeros((len(pick), T.shape[1]))
+        for n_l, (key, cells) in enumerate(lattices):
+            here = (pick < first) == (n_l == 0)
+            if not here.any():
+                continue
+            mine = cells[pick[here] - (0 if n_l == 0 else first)]
+            at = np.full(int(cells[-1]) + 1, -1, dtype=np.int32)
+            at[mine] = np.arange(len(mine), dtype=np.int32)
+            slot = at[key]
+            v = np.flatnonzero(slot >= 0)
+            slot, w = slot[v], np.ones(len(v)) if W is None else W[v]
+            total = np.bincount(slot, weights=w, minlength=len(mine))
+            C[here] = np.stack([np.bincount(slot, weights=w * T[v, i], minlength=len(mine)) / total for i in range(T.shape[1])], 1)
+        return C
     # the best first, ties in cell order; the few best cells are nearly always enough, so the rest are sorted only if not
     for most in (PEAKS_READ, len(S)):
         out = []
         pick = np.arange(len(S)) if most >= len(S) else np.flatnonzero(S >= np.partition(S, len(S) - most)[len(S) - most])
-        for i in pick[np.argsort(-S[pick], kind="stable")]:
+        C = centres(pick)
+        for i in np.argsort(-S[pick], kind="stable"):
             if all(np.abs(C[i] - p).max() > sep for p in out):
                 out.append(C[i])
                 if len(out) >= n:

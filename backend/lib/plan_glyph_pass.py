@@ -864,8 +864,11 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
         seen.add(key)
         sheet = page.get("sheet_number")
         try:
-            res = plan_walls.floor_walls(open_page(page), space=space, widest_door_in=widest_door_in,
-                                         **_layer_kwargs(layer_answers), **_set_legend_kwargs(set_legend, page))
+            pg, legend = open_page(page), _set_legend_kwargs(set_legend, page)
+            res = plan_walls.floor_walls(pg, space=space, widest_door_in=widest_door_in, **_layer_kwargs(layer_answers), **legend)
+            if not layer_answers:                   # the structure step checks its sheets against these very walls
+                from lib import plan_structural
+                plan_structural.keep_bodies(pg, legend, res)
         except Exception as e:                      # one plan never sinks the pass
             log.exception("walls %s failed: %r", sheet, e)
             notes.append(f"{sheet}: walls failed ({type(e).__name__}) - no wall rows")

@@ -765,29 +765,38 @@ def _open_pdf(source):
     return pdfplumber.open(source)
 
 
+#: the operators that only build a drawn path, with their numbers (m l c v y re h). A string, a hex string or an inline
+#: picture is matched first and kept whole, so a number and a letter written inside one are never taken for an operator.
+_PATH_OPERATORS = re.compile(
+    rb"(\((?:[^()\\]|\\.|\((?:[^()\\]|\\.){0,4000}\)){0,4000}\)|<[^<>]{0,8000}>|\bBI\b.*?\bEI\b)"
+    rb"|(?:[-+.\d]+\s+){2,6}(?:[mlcvy]|re)(?=\s)|(?<=\s)h(?=\s)", re.S)
+
+
+def without_paths(data: bytes) -> bytes:
+    """A content stream with its path-building operators taken out: what is left draws the same text."""
+    return _PATH_OPERATORS.sub(rb"\1 ", data)
+
+
 def text_only(page):
     """`page` (pdfplumber) parsed WITHOUT building its drawn paths, for a reader that wants its characters and nothing
     else. A CAD sheet holds hundreds of thousands of paths and pdfplumber makes a dict of each before it can hand over
-    one word. The characters are the same objects in the same order (the device skips `paint_path` only); the page's
-    lines, curves and rects read empty, so never hand such a page to a reader of drawings."""
+    one word; most of the parse is spent on their numbers, so those are taken out of the stream first. The characters
+    are the same objects in the same order; the page's lines, curves and rects read empty, so never hand such a page to a
+    reader of drawings."""
     if hasattr(page, "_layout") or hasattr(page, "_objects"):
         return page                                  # already parsed: nothing to save
     try:
         from pdfminer.pdfinterp import PDFPageInterpreter
+        from pdfminer.pdftypes import PDFStream, stream_value
         from pdfplumber.page import PDFPageAggregatorWithMarkedContent
 
         class _NoPaths(PDFPageAggregatorWithMarkedContent):
             def paint_path(self, *a, **k):
                 return None
 
-        class _NoPathOperators(PDFPageInterpreter):          # the interpreter counts each operator's arguments
-            def do_m(self, x, y): pass
-            def do_l(self, x, y): pass
-            def do_c(self, x1, y1, x2, y2, x3, y3): pass
-            def do_v(self, x2, y2, x3, y3): pass
-            def do_y(self, x1, y1, x3, y3): pass
-            def do_re(self, x, y, w, h): pass
-            def do_h(self): pass
+        class _NoPathOperators(PDFPageInterpreter):          # the page's own stream and every form drawn from it
+            def execute(self, streams):
+                super().execute([PDFStream({}, without_paths(stream_value(s).get_data())) for s in streams])
         device = _NoPaths(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
         _NoPathOperators(page.pdf.rsrcmgr, device).process_page(page.page_obj)
         page._layout = device.get_result()

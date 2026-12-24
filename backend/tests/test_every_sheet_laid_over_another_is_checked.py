@@ -116,6 +116,26 @@ def test_a_wrong_position_the_count_accepts_is_never_proven(seed, wrong):
     assert not (got["usable"] and got["independently_confirmed"]), got
 
 
+@pytest.mark.parametrize("dim,cell", [(2, 2.0), (1, 1.0)])
+def test_the_best_shifts_are_the_means_of_the_fullest_cells(dim, cell):
+    """Only the best cells' votes are averaged; the answer is the plain one: every cell averaged, then sorted."""
+    r = np.random.default_rng(dim)
+    for n, spread in ((40, 20.0), (30_000, 60.0), (30_000, 9000.0)):
+        T, W = r.normal(0, spread, (n, dim)), r.uniform(1, 40, n) if dim == 1 else None
+        w, C, S = np.ones(n) if W is None else W, [], []
+        for off in (0.0, cell / 2):
+            _u, inv = np.unique(np.floor((T + off) / cell), axis=0, return_inverse=True)
+            s = np.bincount(inv.ravel(), weights=w)
+            C.append(np.stack([np.bincount(inv.ravel(), weights=w * T[:, i]) / s for i in range(dim)], 1))
+            S.append(s)
+        C, S, want = np.vstack(C), np.concatenate(S), []
+        for i in np.argsort(-S, kind="stable"):
+            if len(want) < 12 and all(np.abs(C[i] - p).max() > AL.DISTINCT_IN for p in want):
+                want.append(C[i])
+        got = AL._peaks(T, W, cell=cell)
+        assert len(got) == len(want) and np.allclose(got, want, atol=1e-9)
+
+
 def test_the_verdict_is_worked_out_once_for_one_pair():
     A, S, _a, _s = _sheets(3)
     AL._VERDICTS.clear()
@@ -258,6 +278,14 @@ def test_a_text_only_parse_reads_the_same_words_and_lines(tmp_path):
     assert PT.text_lines_at(f, 1) == want and want
 
 
+def test_what_is_written_in_a_string_or_a_picture_is_never_taken_for_a_path():
+    keep = [b"BT /F1 9 Tf 1 0 0 1 50 60 Tm (10 20 m ) Tj ET", b"[(A) -20 (3 4 l ) 5 (B)] TJ", b"(a \\) 1 2 m (in 3 4 l ) 5 6 l ) Tj",
+            b"<0a 1 2 > Tj", b"BI /W 2 /H 1 ID 1 2 m 3 4 l  EI", b"1 0 0 1 5 6 cm", b"[3 3] 0 d", b"0.1 0.2 0.3 rg", b"/P1 h2 gs"]
+    drawn = b" 1 2 m 3 -4.5 l .5 1 2 3 4 5 c 1 2 3 4 v 1 2 3 4 y h 0 0 9 9 re "
+    got = PT.without_paths(drawn.join([b"q "] + keep + [b" Q"]))
+    assert b"".join(got.split()) == b"".join(b" ".join([b"q "] + keep + [b" Q"]).split())
+
+
 def test_the_sets_legend_is_read_once_per_file_content(tmp_path):
     f = _pdf(tmp_path / "a.pdf", WORDS)
     page = {"page_number": 1, "sheet_number": "A-500", "sheet_title": "WALL TYPES"}
@@ -291,6 +319,25 @@ def test_one_plans_walls_are_read_once_for_every_sheet_laid_on_it(tmp_path):
         assert "wall reader failed" in ST.arch_bodies(PP.PlanPage(f, 1))["why"]
     with patch("lib.plan_walls.floor_walls", lambda *a, **k: copy.deepcopy(walls)):
         assert ST.arch_bodies(PP.PlanPage(f, 1))["walls"]          # a failure is never kept
+
+
+def test_the_walls_the_pass_already_read_are_handed_to_the_structure_step(tmp_path):
+    from lib import plan_glyph_pass as GP
+    f = _pdf(tmp_path / "a.pdf", WORDS)
+    row = {"page_id": "p", "sheet_number": "A-101", "sheet_title": "FIRST FLOOR PLAN", "level": "FLOOR_1"}
+    n = []
+    got = {"walls": [{"pieces": [(0.0, 0.0, 10.0, 2.0)]}], "columns": []}
+
+    def walls(page, **k):
+        n.append(k)
+        return copy.deepcopy(got)
+    for answers, reads in ((None, 1), ({"A-X": "yes"}, 2)):       # walls read with a person's layer answers are another reading
+        ST._BODIES.clear()
+        n.clear()
+        with patch("lib.plan_walls.floor_walls", walls), patch("lib.plan_walls.wall_rows", lambda *a, **k: []):
+            GP.floor_wall_rows([], lambda p: PP.PlanPage(f, 1), others=[row], layer_answers=answers)
+            assert len(ST.arch_bodies(PP.PlanPage(f, 1), (), "FIRST FLOOR PLAN")["walls"]) == 1
+        assert len(n) == reads
 
 
 def test_a_part_of_a_page_is_never_taken_for_the_page(tmp_path):
