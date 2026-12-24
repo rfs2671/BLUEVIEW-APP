@@ -37,6 +37,7 @@ import CpNav from '../../src/components/CpNav';
 import FloatingNav from '../../src/components/FloatingNav';
 import { CP_NAV_CLEARANCE } from '../../src/components/CpNav';
 import { useToast } from '../../src/components/Toast';
+import { useAskAgain } from '../../src/hooks/useAskAgain';
 import { useAuth, isCompanyAdmin } from '../../src/context/AuthContext';
 import { useTheme } from '../../src/context/ThemeContext';
 import { projectsAPI, logbooksAPI, cpProfileAPI, checkinsAPI, logbookTypesAPI, logbookActivationAPI } from '../../src/utils/api';
@@ -450,6 +451,7 @@ export default function LogBooksScreen() {
     setNotChecked('trying');
     fetchProjectData(shown.current.job);
   };
+  useAskAgain(notChecked === true, () => readAgain());
 
   const handleProjectSelect = (project) => {
     const projectId = project._id || project.id;
@@ -1309,13 +1311,13 @@ export default function LogBooksScreen() {
                   style={({ pressed }) => [styles.gapRow, pressed && styles.gapRowPressed]}
                 >
                   <Text style={styles.gapRowDate}>{gapDate(g.date)}</Text>
-                  <Text style={styles.gapRowLabel} numberOfLines={1}>
-                    {gapLabel(g.log_type)}
-                  </Text>
-                  <Text style={styles.gapRowState}>
-                    {g.state === 'amendment_unsigned' ? 'correction to sign'
-                      : (g.state === 'unsigned' ? 'never signed' : 'not affirmed')}
-                  </Text>
+                  <View style={styles.gapRowName}>
+                    <Text style={styles.gapRowLabel}>{gapLabel(g.log_type)}</Text>
+                    <Text style={styles.gapRowState}>
+                      {g.state === 'amendment_unsigned' ? 'correction to sign'
+                        : (g.state === 'unsigned' ? 'never signed' : 'not affirmed')}
+                    </Text>
+                  </View>
                   <ChevronRight size={14} strokeWidth={1.5} color={colors.text.muted} />
                 </Pressable>
               ))}
@@ -1719,9 +1721,10 @@ function buildStyles(colors, isDark) {
       borderTopColor: divider,
     },
     gapRowPressed: { opacity: 0.8 },  // same press feedback as the log cards
-    gapRowDate: { fontSize: 13, fontWeight: '600', color: colors.text.primary, minWidth: 58 },
-    gapRowLabel: { fontSize: 13, color: colors.text.secondary, flex: 1 },
-    gapRowState: { fontSize: 12, color: semantic.attention },
+    gapRowDate: { fontSize: 14, fontWeight: '600', color: colors.text.primary, minWidth: 58 },
+    gapRowName: { flex: 1 },
+    gapRowLabel: { fontSize: 16, color: colors.text.primary },
+    gapRowState: { fontSize: 14, color: semantic.attention },
     notifMore: { fontSize: 12, color: colors.text.muted, paddingLeft: spacing.sm, marginBottom: spacing.sm },
     notifBtn: { marginTop: spacing.sm },
 

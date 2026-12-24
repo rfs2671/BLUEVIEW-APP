@@ -65,7 +65,7 @@ function home() {
     logbookActivationAPI: { set: ask('toggle') },
     logTypeStatus: (rows) => (rows && rows[0] ? rows[0].status : null),
     toast: { success() {}, error() {} },
-    readOnly: false, today: '2026-01-02', console: { error() {} }, NO_ALERTS: { none: true }, NOT_READ: 'not read',
+    useAskAgain() {}, readOnly: false, today: '2026-01-02', console: { error() {} }, NO_ALERTS: { none: true }, NOT_READ: 'not read',
     setNotChecked: set('notChecked'),
     setLateArrivals: set('late'), setTodayLogs: set('logs'), setNotifications: set('alerts'),
     setRequiredLogbooks: set('required'), setLogTypeCatalog: set('types'), setLogsRead: set('read'),
