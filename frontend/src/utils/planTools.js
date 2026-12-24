@@ -186,6 +186,10 @@ export function normalizeClash(body) {
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
       basis: String(i.pair_basis || ''),
+      // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
+      floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
+      sizeConfirmed: i.size_confirmed === false ? false : null,
+      typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
     }));
   const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
   return {
@@ -202,6 +206,13 @@ export function normalizeClash(body) {
         track: typeof i.track === 'string' ? i.track : null,
         where: String(i.where || ''), note: String(i.note || '') })),
     notChecked: cleanReasons(b.not_checked),
+    coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
+    coverage: (Array.isArray(b.coverage) ? b.coverage : [])
+      .filter((c) => c && typeof c === 'object')
+      .map((c, n) => ({ id: `cov-${n}`, level: c.level == null || c.level === '' ? null : String(c.level),
+        where: String(c.where || ''), typical: Array.isArray(c.typical_floors) ? c.typical_floors.map(String) : [],
+        checked: (Array.isArray(c.checked) ? c.checked : []).map(String),
+        notChecked: (Array.isArray(c.not_checked) ? c.not_checked : []).map(String) })),
   };
 }
 
@@ -356,6 +367,12 @@ const REASON_RULES = [
   [/no plumbing sheet is placed|no shear wall or braced frame is placed/i, 'No matching drawing could be found to compare it with.'],
   [/not shown to be one floor|series offset|numbered plan sheet|not in the track's index/i, 'Two drawings could not be shown to be the same floor, so they were not compared.'],
   [/no sheet prints a wall height|different wall heights/i, 'One clear wall height could not be found on the drawings.'],
+  [/roof is checked only where/i, 'The roof is checked only where this list says so. Where it does not, no flag does not mean it is clear.'],
+  [/rebar/i, 'The steel bars inside the concrete are not read. A pipe near them is never marked.'],
+  [/slab penetrations|core or slab opening/i, 'We do not check whether each hole through a floor has been approved.'],
+  [/duct runs are not read/i, 'Ducts are not checked, except the duct openings the sleeve drawing shows.'],
+  [/scale could not be read/i, 'The scale of a drawing could not be found, so distances could not be worked out.'],
+  [/sleeve sheet is not read|sleeve sheet does not|sleeve reader failed|sleeves are not placed|exactly one floor|architectural plans are titled/i, 'A drawing of floor sleeves could not be read or matched to its floor plan, so it was left out.'],
   [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
   [/sleeve through a concrete/i, 'Only plumbing against steel walls and braces is checked. Pipe sleeves through concrete are not looked at.'],
   [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel walls. Only plumbing is.'],
@@ -543,9 +560,11 @@ export function itemDetails(item) {
   const rows = [];
   const i = item || {};
   if (i.where) rows.push({ label: 'Where', value: plain(i.where) });
-  if (i.overlapIn != null) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
+  if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
   if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
+  if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });
+  if (i.typical && i.typical.length > 1) rows.push({ label: 'Same on several floors', value: `One drawing for floors ${i.typical.join(', ')}. It is listed once for each floor.` });
   if (i.note) rows.push({ label: 'Note', value: plain(i.note) });
   return rows;
 }

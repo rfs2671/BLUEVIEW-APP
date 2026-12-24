@@ -335,6 +335,16 @@ const CENSUS = [
   'only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for',
   'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the frames',
   'this is a plan-view comparison: no pipe\'s or frame\'s height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
+  // CONCRETE (lib/plan_clash_concrete.py CONCRETE_LIMITS, plan_sleeves refusals, not-checked reasons)
+  'the roof is checked only where the list shows it under what was checked, floor by floor; where it is not shown, no flag does not mean it is clear',
+  'reinforcing steel is not read from the drawings: a pipe near rebar is never flagged, and no flag or absence of a flag says anything about rebar',
+  'whether each sleeve or opening has an approved core or slab opening is not checked: a thing inside a drawn slab opening is not flagged, and one outside it is not flagged either',
+  'duct runs are not read; a duct opening is read only where the sleeve sheet draws one',
+  'this is a plan-view comparison: no pipe\'s, beam\'s or wall\'s height is proven from the drawings, so a pipe drawn across a beam in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
+  'the plan\'s scale could not be read, so no distance in inches can be stated: not checked',
+  'the sleeve sheet is not read: the title \'ROOF FLOOR SLEEVES\' does not name exactly one floor',
+  'the sleeves are not placed on the plan: registration not usable: no single confident best peak',
+  'the sleeve reader failed (RuntimeError); no sleeve was read',
   'a re-index is in progress for this project; run the pass when it is done (GET .../plan-index/jobs/{job_id})',
   'a pass is already running',
   'The model has no file yet.',
@@ -539,6 +549,27 @@ ok(lvm.tracks[0].levels.missing.length === 1 && lvm.tracks[0].levels.missing[0].
 ok(M.normalizeModel(MODEL).tracks[0].levels.missing.length === 0, 'an older answer with no levels says nothing is missing');
 
 ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the trade lines');
+
+// ── CONCRETE: a symbol-sized pipe says its size is not known; a typical plan says it counts for several floors;
+// the per-floor coverage reaches the screen in plain words.
+{
+  const cc = M.normalizeClash({ status: 'ready', summary: { flags: 1 }, items: [{
+    id: 'x', level: 'FLOOR_6', track: 't', a: '1 pipe riser (sanitary)', b: 'Concrete column', where: 'A-105 FLOOR_6',
+    status: 'flag', note: 'n', overlap_in: null, size_confirmed: false, typical_floors: ['5', '6', '7'] }],
+    coverage: [{ level: 'FLOOR_6', where: 'A-105', typical_floors: ['5', '6', '7'], checked: ['1 columns'], not_checked: ['rebar is not read'] }],
+    not_checked: [] });
+  const rows = M.itemDetails(cc.items[0]);
+  ok(rows.some((r) => r.label === 'Pipe size' && /Not known/.test(r.value)) && !rows.some((r) => r.label === 'How far they overlap'),
+    'concrete: a pipe drawn as a symbol claims no overlap and says its size is not known');
+  ok(rows.some((r) => r.label === 'Same on several floors' && /5, 6, 7/.test(r.value)), 'concrete: a typical plan says which floors it stands for');
+  ok(cc.coverage.length === 1 && cc.coverage[0].notChecked[0] === 'rebar is not read' && cc.coverage[0].typical.length === 3,
+    'concrete: the per-floor coverage reaches the screen');
+  const zero = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'z', a: 'a', b: 'b', status: 'within_tolerance', overlap_in: 0, floors_text: 'floors 2 to 7' }],
+    coverage_common: ['rebar is not read'] });
+  ok(!M.itemDetails(zero.items[0]).some((r) => r.label === 'How far they overlap') && zero.coverageCommon.length === 1 && zero.items[0].floorsText === 'floors 2 to 7',
+    'concrete: a touch with no overlap shows no overlap line; lines shared by every floor are said once');
+  ok(M.normalizeClash({ status: 'ready', summary: {}, items: [] }).coverage.length === 0, 'a steel list has no coverage section');
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -69561,7 +69561,19 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # in-memory rows (the S->A residual is on the run's pairs, not on any stored row). Pairs
         # are admitted only by printed title level (check_gated). Own collection; a failure
         # writes nothing and never sinks the pass.
-        if not clash_input:
+        # SLEEVES (lib.plan_sleeves): the engineer's floor-sleeve sheets, recognised by title and content (never by
+        # file name), read and placed on each floor's plan. A failure here is a stated sheet refusal and NEVER sinks the
+        # pass or the plumbing-against-structure check below.
+        from lib import plan_sleeves as _sleeves
+        sleeve_read = {"sleeves": [], "sheets": [], "redraw": [], "scales": {}}
+        try:
+            sleeve_read = await asyncio.to_thread(_sleeves.read_sleeve_sheets, by_track, open_page)
+        except Exception as e:
+            logger.exception("plan sleeves %s failed: %r", pid, e)
+            sleeve_read["sheets"] = [{"record_type": "sleeve_sheet", "status": "refused", "track": None, "floor": None,
+                                      "sheet": {"sheet_title": "the sleeve sheets"}, "a_sheet": None,
+                                      "reason": f"the sleeve reader failed ({type(e).__name__}); no sleeve was read"}]
+        if not clash_input and not sleeve_read["sleeves"] and not sleeve_read["redraw"]:
             # A STATED REFUSAL, not a crash: nothing was read from the structure sheets, so there is
             # nothing to compare plumbing with. It leaves the same marker the route already serves (an
             # earlier list is said to be out of date, never "ready"), in words the screen already
@@ -69575,8 +69587,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             try:
                 clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
                                       if p.get("company_id")), None)
+                clash_scales = dict(sleeve_read["scales"])
+                try:
+                    clash_scales = await asyncio.to_thread(
+                        _sleeves.plan_scales, by_track,
+                        {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input
+                         if (r.get("attrs") or {}).get("material") == "concrete"}, open_page, clash_scales)
+                except Exception as e:
+                    logger.exception("plan clash scales %s failed: %r", pid, e)
                 clash_res = await asyncio.to_thread(
-                    _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps])
+                    _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
+                    sleeves=sleeve_read["sleeves"], scales=clash_scales,
+                    sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"])
                 clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
                                               now=datetime.now(timezone.utc))
                 clash_flags = clash_res["flags"]

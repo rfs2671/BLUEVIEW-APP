@@ -1027,11 +1027,26 @@ def _counts(pieces: Sequence[dict], tol_in: float) -> dict:
 _LEVEL_ORDER = ("FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4", "MEZZANINE", "ROOF", "BULKHEAD")
 
 
+_CONCRETE_KIND_ORDER = ("vertical_at_column", "vertical_in_concrete_wall", "vertical_through_beam",
+                        "horizontal_pipe_in_concrete", "riser_sleeve_difference", "structure_difference")
+
+
+def _level_rank(f: dict) -> int:
+    lv = f.get("level")
+    if f.get("concrete"):                      # FLOOR_5, FLOOR_6 ... in order, then the roof
+        m = re.fullmatch(r"FLOOR_(\d+)", str(lv or ""))
+        return int(m.group(1)) if m else (50 if lv == "ROOF" else 60 if lv == "BULKHEAD" else 99)
+    return _LEVEL_ORDER.index(lv) if lv in _LEVEL_ORDER else 99
+
+
 def _flag_order(f: dict):
     lv = f.get("level")
-    return (str(f.get("track")), _LEVEL_ORDER.index(lv) if lv in _LEVEL_ORDER else 99,
+    k = f.get("of_kind") or f["kind"]
+    kind_rank = ((KINDS + (KIND_INCONSISTENCY,)).index(k) if k in KINDS + (KIND_INCONSISTENCY,)
+                 else 10 + _CONCRETE_KIND_ORDER.index(k))
+    return (str(f.get("track")), _level_rank(f),
             str((f.get("frame") or {}).get("label")),
-            (KINDS + (KIND_INCONSISTENCY,)).index(f.get("of_kind") or f["kind"]),
+            kind_rank,
             str((f.get("plumbing") or {}).get("sheet_number")), str(f.get("system")))
 
 
@@ -1085,6 +1100,9 @@ def describe(flag: dict) -> Dict[str, Any]:
     """from_clash's (a, b, where, detail, sheets) for one flag. `detail`
     starts with FLAG_LABEL: the queue item says what the flag is - a thing
     for an engineer to look at - and nothing more."""
+    if flag.get("concrete"):
+        from lib import plan_clash_concrete as X
+        return X.describe_concrete(flag)
     fr = flag["frame"]
     a = fr["label"] + (" hold-down zone (end posts)" if flag["kind"] == KIND_HOLD_DOWN else "")
     where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} {flag.get('level')} ({flag.get('track')})"
@@ -1133,7 +1151,9 @@ def rows_for_store(result: Dict[str, Any], *, project_id: str,
     return [dict(r, project_id=str(project_id), company_id=company_id)
             for r in (list(result.get("flags") or []) + list(result.get("inconsistencies") or [])
                   + list(result.get("within_tolerance") or [])
-                  + list(result.get("not_checked") or []))]
+                  + list(result.get("not_checked") or [])
+                  + list(result.get("coverage") or [])
+                  + [dict(x, record_type="clash_sleeve_sheet") for x in result.get("sleeve_sheets") or []])]
 
 
 SIGMA_K = 3.0
@@ -1439,10 +1459,68 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
 
 
 def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
-                tol_in: float = TOL_IN) -> Dict[str, Any]:
-    """THE ENTRY POINT THE ROUTE AND THE PASS USE: `pair_gate`, then `check` on what it kept.
-    Every refused pair is a not_checked entry; every flag and tolerance item carries the
-    evidence its pair rests on (`pair_basis`). `check` alone does not look at titles."""
+                tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
+                sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = ()) -> Dict[str, Any]:
+    """THE ENTRY POINT THE ROUTE AND THE PASS USE.
+
+    A project with no concrete structure row and no sleeve row goes through `_check_gated_steel`, which is exactly
+    what this function was before concrete: the stored rows of a steel project do not change.
+
+    Otherwise the concrete rows (`attrs.material` == "concrete") and the sleeve rows go through
+    lib.plan_clash_concrete, the rest through the steel path, and the two lists are merged. `scales` is {A page id:
+    paper points per real inch} for every plan the concrete rules measure on (a 3/16" plan is not the 1/4"
+    default); `sleeve_sheets` are plan_sleeves' sheet rows (what each sheet read, or why not); `redraw` the structure
+    redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on."""
+    from lib import plan_clash_concrete as X
+    structure = list(structure)
+    steel, conc = X.split_structure(structure)
+    sleeves, redraw, sleeve_sheets = list(sleeves or []), list(redraw or []), list(sleeve_sheets or [])
+    if not conc and not sleeves and not redraw:
+        return _check_gated_steel(structure, plumbing, pages, tol_in=tol_in)
+    pages = list(pages)
+    plumbing = list(plumbing)
+    conc_keys = ({X._a_key(r) for r in conc} | {X._a_key(r) for r in sleeves} | {X._a_key(r) for r in redraw})
+    plumb_conc = [r for r in plumbing if r.get("record_type") in ("pipe_segments", "stack")
+                  and (r.get("track"), _a_page_id(r)) in conc_keys]
+    plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc)]
+    res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
+    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw)
+    nc = list(res["not_checked"]) + list(cx["not_checked"])
+    for sr in sleeve_sheets:
+        if sr.get("status") != "read":
+            nc.append(_not_checked(
+                "sleeve sheet", (sr.get("sheet") or {}).get("sheet_title") or (sr.get("sheet") or {}).get("sheet_number")
+                or "a sleeve sheet", sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
+                _sheet(sr.get("a_sheet")), "the sleeve sheet is not read: " + str(sr.get("reason")), material="concrete"))
+    res["flags"] = sorted(res["flags"] + cx["flags"], key=_flag_order)
+    res["within_tolerance"] = sorted(res["within_tolerance"] + cx["within_tolerance"], key=_flag_order)
+    res["inconsistencies"] = sorted(res["inconsistencies"] + cx["differences"], key=_flag_order)
+    res["not_checked"] = nc
+    res["coverage"] = cx["coverage"]
+    res["sleeve_sheets"] = sleeve_sheets
+    res["summary"] = summarize(res["flags"], nc, res["skipped"], res["inconsistencies"], res["within_tolerance"])
+    res["summary"]["reclassified_stacks"] = len(res["inconsistencies"]) - len(cx["differences"])
+    res["summary"]["pairs_refused"] = sum(1 for n in nc if "pair" in str(n.get("what")) or n.get("what") == "sleeve sheet")
+    res["summary"]["sensitivity"] = sensitivity(res)
+    res["summary"]["concrete"] = {
+        "flags": sum(1 for f in res["flags"] if f.get("concrete")),
+        "within_tolerance": sum(1 for f in res["within_tolerance"] if f.get("concrete")),
+        "differences": len(cx["differences"]),
+        "floors_covered": len(cx["coverage"]),
+        "sleeves_read": sum(1 for r in sleeves),
+        "sleeve_sheets_read": sum(1 for r in sleeve_sheets if r.get("status") == "read"),
+        "sleeve_sheets_refused": sum(1 for r in sleeve_sheets if r.get("status") != "read")}
+    lim = list(STANDING_LIMITS) if steel else []
+    seen = {l["what"] for l in lim}
+    res["limits"] = lim + [l for l in X.CONCRETE_LIMITS if l["what"] not in seen]
+    return res
+
+
+def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
+                       tol_in: float = TOL_IN) -> Dict[str, Any]:
+    """`pair_gate`, then `check` on what it kept: the steel path, unchanged. Every refused pair is a not_checked
+    entry; every flag and tolerance item carries the evidence its pair rests on (`pair_basis`). `check` alone
+    does not look at titles."""
     g = pair_gate(structure, plumbing, pages)
     res = check(g["structure"], g["plumbing"], tol_in=tol_in)
     res["not_checked"] = g["refused"] + res["not_checked"]
@@ -1495,14 +1573,27 @@ def item_view(it: dict) -> Dict[str, Any]:
     shown = dict(it, kind=kind)
     d = describe(shown)
     c = it.get("counts") or {}
-    if _status_of(it) == STATUS_WITHIN:
+    if _status_of(it) == STATUS_WITHIN and it.get("concrete"):
+        why = sorted({e.get("tolerance_basis") for e in it.get("entries") or [] if e.get("tolerance_basis")})
+        note = f"{TOLERANCE_LABEL}: " + "; ".join(why) + "; " + d["detail"].split(": ", 1)[-1]
+    elif _status_of(it) == STATUS_WITHIN:
         note = (f"{TOLERANCE_LABEL}: overlap {it.get('overlap_in'):g} in is smaller than the registration "
                 f"residual {it.get('residual_in'):g} in ({RESIDUAL_RULE}); {d['detail'].split(': ', 1)[-1]}")
     else:
         note = d["detail"]
-    if c.get("runs") is not None:
+    if c.get("runs") is not None and not it.get("concrete"):
         note += f"; {c.get('runs')} horizontal run(s) and {c.get('risers')} riser(s)"
-    return {"id": it.get("flag_id"), "level": it.get("level"), "track": it.get("track"),
+    extra = {}
+    if it.get("concrete"):
+        extra = {"typical_floors": it.get("typical_floors") or [], "size_confirmed": all(
+            e.get("size_confirmed") for e in it.get("entries") or [] if e.get("what") != "pipe run"),
+            "structure_note": it.get("structure_note")}
+    if it.get("concrete"):
+        extra["same_place_key"] = repr((it.get("track"), d["b"], _status_of(it), kind, it.get("system"), tuple(sorted(
+            (e.get("what"), str(e.get("system")), str(e.get("size")), round(float(e.get("x", 0)) / 12.0), round(float(e.get("y", 0)) / 12.0))
+            for e in it.get("entries") or []))))
+        extra["floor"] = it.get("floor")
+    return {**extra, "id": it.get("flag_id"), "level": it.get("level"), "track": it.get("track"),
             "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
             "label": it.get("label"), "note": note, "kind": kind, "overlap_in": it.get("overlap_in"),
             "residual_in": it.get("residual_in"), "counts": c, "sheets": d["sheets"],
@@ -1516,7 +1607,7 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
     rows = rows_for_store(result, project_id=project_id, company_id=company_id)
     rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
                  "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
-                 "limits": STANDING_LIMITS})
+                 "limits": result.get("limits") or STANDING_LIMITS})
     return rows
 
 
@@ -1533,6 +1624,68 @@ def _when(v: Any) -> Optional[datetime]:
         return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return None
+
+
+def _common_not_checked(cov: Sequence[dict]) -> List[str]:
+    """The not-checked lines every floor shares (said once, not once per floor); only with two or more floors."""
+    if len(cov) < 2:
+        return []
+    first = list(cov[0].get("not_checked") or [])
+    return [x for x in first if all(x in (r.get("not_checked") or []) for r in cov[1:])]
+
+
+def floors_words(floors: Sequence[str]) -> str:
+    """['2','3','4','5','6','7'] -> 'floors 2 to 7'; ['2','4'] -> 'floors 2 and 4'; ['roof'] -> 'the roof'."""
+    nums = sorted({int(f) for f in floors if str(f).isdigit()})
+    rest = sorted({str(f) for f in floors if not str(f).isdigit()})
+    parts = []
+    if nums:
+        if len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1)):
+            parts.append(f"floors {nums[0]} to {nums[-1]}")
+        else:
+            parts.append(("floor " if len(nums) == 1 else "floors ") + (", ".join(map(str, nums[:-1])) + " and " + str(nums[-1]) if len(nums) > 1 else str(nums[0])))
+    parts += ["the " + r for r in rest]
+    return " and ".join(parts)
+
+
+def group_same_place(items: List[dict]) -> List[dict]:
+    """CONCRETE items only: the same things in the same place on several floors are ONE line for the reader,
+    with `floors` naming them ("floors 2 to 7"). The per-floor rows stay in the stored data (each is still its own
+    document); only this payload is merged. Steel items, and any concrete item alone in its place, pass through."""
+    out: List[dict] = []
+    groups: Dict[str, List[dict]] = {}
+    for it in items:
+        k = it.get("same_place_key")
+        if not k:
+            out.append(it)
+        elif k in groups:
+            groups[k].append(it)
+        else:
+            groups[k] = [it]
+            out.append(it)
+    for lst in groups.values():
+        if len(lst) == 1:
+            lst[0].pop("same_place_key", None)
+            continue
+        first = lst[0]
+        fl = [str(x.get("floor")) for x in lst]
+        first["floors"] = fl
+        first["floors_text"] = floors_words(fl)
+        wh = []
+        for x in lst:
+            w_ = re.sub(r",\s*typical floor: drawn once.*$", "", re.sub(r"\s*(?:FLOOR_\d+|ROOF)", "", x["where"])).strip()
+            if w_ not in wh:
+                wh.append(w_)
+        first["where"] = "; ".join(wh)
+        first["level"] = re.sub(r"[^A-Z0-9]+", "_", first["floors_text"].upper()).strip("_")   # FLOORS_2_TO_7: its own heading
+        first["note"] = first["note"] + f"; the same on {first['floors_text']}"
+        first["ids"] = [x["id"] for x in lst]
+        for x in lst:
+            x.pop("same_place_key", None)
+        out = [o for o in out if o is first or o not in lst[1:]]
+    for it in out:
+        it.pop("same_place_key", None)
+    return out
 
 
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
@@ -1561,20 +1714,37 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     tol = [r for r in rows if r.get("record_type") == "clash_within_tolerance"]
     inc = [r for r in rows if r.get("record_type") == "clash_inconsistency"]
     nc = [r for r in rows if r.get("record_type") == "clash_not_checked"]
-    items = [item_view(r) for r in sorted(flags + tol, key=_flag_order)]
+    cov = [r for r in rows if r.get("record_type") == "clash_coverage"]
+    shs = [r for r in rows if r.get("record_type") == "clash_sleeve_sheet"]
+    items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order)])
     sm = summ.get("summary") or {}
     out_nc = [{"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
     return {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
-            "summary": {"flags": len(flags), "within_tolerance": len(tol),
+            "summary": {"flags": sum(1 for i in items if i["status"] != STATUS_WITHIN) if any(i.get("floors") for i in items) else len(flags),
+                        "within_tolerance": sum(1 for i in items if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
                         "drawing_inconsistencies": len(inc), "not_checked": len(out_nc),
-                        "sensitivity": (sm.get("sensitivity") or {}).get("text")},
+                        "sensitivity": (sm.get("sensitivity") or {}).get("text") if (
+                            (sm.get("sensitivity") or {}).get("flag_entries_worst_case") or
+                            (sm.get("sensitivity") or {}).get("tolerance_entries_that_would_flip_to_flags") or
+                            "concrete" not in sm) else None},
             "items": items,
             "inconsistencies": [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
                                  "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} "
                                           f"({r.get('track')})", "note": r.get("message") + ": " + r.get("detail", "")}
                                 for r in sorted(inc, key=_flag_order)],
-            "not_checked": out_nc}
+            "not_checked": out_nc,
+            **({"coverage_common": _common_not_checked(cov), "coverage": [{"level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
+                              "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
+                              "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or []) if x not in _common_not_checked(cov)],
+                              "counts": r.get("counts") or {}}
+                             for r in sorted(cov, key=lambda r: (str(r.get('track')), _level_rank(dict(r, concrete=True)), str(r.get('a_sheet'))))],
+                "sleeve_sheets": [{"floor": r.get("floor"), "status": r.get("status"), "reason": r.get("reason"),
+                                   "sleeves": r.get("sleeve_count"), "by_system": r.get("by_system"),
+                                   "sheet": (r.get("sheet") or {}).get("sheet_title"),
+                                   "revision_dates": r.get("revision_dates") or [],
+                                   "scale_note_matches_drawing": r.get("scale_note_matches_drawing")}
+                                  for r in shs]} if (cov or shs) else {})}
 
 
 ACTION_ENGINEER = "Ask the engineer"
@@ -1678,7 +1848,16 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     w3.append(["What", "Why", "Track", "Level"])
     for n in payload.get("not_checked") or []:
         w3.append([n["what"], n["why"], n.get("track"), n.get("level")])
-    for w in (ws, w2, w3):
+    sheets = [ws, w2, w3]
+    if payload.get("coverage"):
+        w4 = wb.create_sheet("Details - What was checked")
+        w4.append(["Floor", "Where", "Checked", "Not checked"])
+        for c in payload["coverage"]:
+            w4.append([c["level"] + (" (typical: counted for floors " + ", ".join(c["typical_floors"]) + ")"
+                                     if c.get("typical_floors") else ""), c["where"],
+                       "; ".join(c.get("checked") or []), "; ".join(c.get("not_checked") or [])])
+        sheets.append(w4)
+    for w in sheets:
         for col, width in zip("ABCDEFGHI", (28, 30, 40, 40, 36, 36, 14, 14, 110)):
             w.column_dimensions[col].width = width
     buf = io.BytesIO()
