@@ -1353,6 +1353,13 @@ def solid_boxes(page) -> List[Tuple[float, float, float, float]]:
     return out
 
 
+def _fills_depth(z: Sequence[float], r: Sequence[float], axis: str) -> bool:
+    """Does the solid z fill the stretch r of a wall along `axis` for at least half the wall's depth: a column or poche. A thin
+    filled strip along a face (a property line's dash) fills nothing."""
+    k = 1 if axis == "h" else 0
+    return _overlaps(z, r, 0.5) and min(z[k + 2], r[k + 2]) - max(z[k], r[k]) >= 0.5 * (r[k + 2] - r[k])
+
+
 def window_stretches(p: "Piece", fill_across: Sequence[Tuple[float, float, float]],
                      hatch: Sequence[Tuple[float, float]], along: Sequence[Tuple[float, float, float]],
                      ppi: float, solids: Sequence[Tuple[float, float, float, float]] = ()) -> List[Tuple[float, float]]:
@@ -1393,7 +1400,7 @@ def window_stretches(p: "Piece", fill_across: Sequence[Tuple[float, float, float
             # the window runs jamb to jamb: its frame's ends, inside the stretch the fill leaves open
             gr = (g0, s0, g1, s1) if p.axis == "h" else (s0, g0, s1, g1)
             # a solid of its own in the stretch (it starts and ends there: a wall's poche along its whole run is not)
-            mine = [((b_[0], b_[2]) if p.axis == "h" else (b_[1], b_[3])) for b_ in solids if _overlaps(b_, gr, 0.5)]
+            mine = [((b_[0], b_[2]) if p.axis == "h" else (b_[1], b_[3])) for b_ in solids if _fills_depth(b_, gr, p.axis)]
             mine = [(a, b) for a, b in mine if a >= g0 - WINDOW_END_PT and b <= g1 + WINDOW_END_PT]
             if _span_len(_union((max(a, g0), min(b, g1)) for a, b in mine)) >= 0.5 * (g1 - g0):
                 continue                   # filled solid: a concrete column or poche, not a window
@@ -1440,7 +1447,7 @@ def glazing_stretches(axis: str, s: float, e: float, lo: float, hi: float,
         if b - a < WINDOW_MIN_IN * ppi:
             continue
         r = (a, s, b, e) if axis == "h" else (s, a, e, b)
-        mine = [((z[0], z[2]) if axis == "h" else (z[1], z[3])) for z in solids if _overlaps(z, r, 0.5)]
+        mine = [((z[0], z[2]) if axis == "h" else (z[1], z[3])) for z in solids if _fills_depth(z, r, axis)]
         if _span_len(_union((max(x, a), min(y, b)) for x, y in mine if min(y, b) > max(x, a))) < 0.5 * (b - a):
             out.append((a, b))
     return out
@@ -1466,23 +1473,33 @@ def door_stretches(p: "Piece", doors: Sequence[tuple], across: Sequence[Tuple[fl
     return [(a, b) for a, b in out if b - a >= WINDOW_MIN_IN * ppi]
 
 
+#: a curb stands off the wall's face by more than this
+CURB_OFF_IN = 0.5
+
+
 def without_curbs(ink: Dict[str, List[Tuple[float, float, float]]], glass: Dict[str, Sequence[Tuple[float, float, float]]],
                   ppi: float, max_t_in: float) -> Dict[str, List[Tuple[float, float, float]]]:
     """THE FACE IS THE LINE THAT BREAKS AT THE JAMBS: a line running unbroken past a window's jambs, within a face's own
     skins of a line that stops at every one of them, is a curb, a sill or the slab's edge. It is no wall's face along
-    that line."""
+    that line. One within CURB_OFF_IN of any line that stops there is the same face drawn as a skin, and stays: a wall is as thick as drawn."""
     out = {}
     skin, far = LAYER_GAP_IN * ppi + 0.5, max_t_in * ppi
     for ax in ("h", "v"):
         by = _spans_by_coord([ln for ln in ink[ax] if ln[2] - ln[1] >= MIN_FACE_IN * ppi], 0.5)
         drop: Dict[float, List[Tuple[float, float]]] = defaultdict(list)
         cs = sorted(by)
+        ends = defaultdict(list)                          # where the strokes of a line begin and end
+        for c, a, b in ink[ax]:
+            ends[round(c, 2)] += [a, b]
+        at = lambda c, x: any(abs(z - x) <= 1.0 for z in ends[round(c, 2)])                 # noqa: E731
         for c in cs:
             for (a0, g0), (g1, b1) in zip(by[c], by[c][1:]):
                 if g1 - g0 < WINDOW_MIN_IN * ppi:
                     continue
-                near = [c2 for c2 in cs if c2 != c and abs(c2 - c) <= skin and any(
-                    a <= g0 - 1.0 and b >= g1 + 1.0 for a, b in by[c2])]
+                runs = [c2 for c2 in cs if any(a <= g0 - 1.0 and b >= g1 + 1.0 for a, b in by[c2])]
+                near = [c2 for c2 in runs if abs(c2 - c) <= skin and not any(
+                    abs(c2 - c3) <= CURB_OFF_IN * ppi and c3 not in runs and any(abs(b - g0) <= 1.0 for _a, b in by[c3]) for c3 in cs)
+                        and not (at(c2, g0) and at(c2, g1))]       # (wall, window, wall in one line: the face itself)
                 if near and _span_len(_union((max(a, g0), min(b, g1)) for y, a, b in glass[ax]
                                              if abs(y - c) <= far and min(b, g1) > max(a, g0))) >= OPENING_SPAN_SHARE * (g1 - g0):
                     for c2 in near:                    # ... and beside every stretch of that face, not only at the window

@@ -141,6 +141,22 @@ class AnOpeningIsNeverSolidWall(unittest.TestCase):
                 self.assertAlmostEqual(solid(res), want, delta=0.05, msg=(n, gaps, k))
 
 
+class AThinStripAlongTheFaceIsNoColumn(unittest.TestCase):
+
+    def test_a_property_line_drawn_as_filled_strips_on_the_face_hides_no_window(self):
+        g = (450.0, 540.0)
+        for off in (-0.8, T * Q - 0.8):
+            strips = [{"layer": "A-PROPERTY LINE", "filled": True, "fill": (0, 0, 0), "colour": (0, 0, 0), "stroke": None, "width": 0.0,
+                       "items": [], "rect": (x, Y + off, x + 45, Y + off + 1.5)} for x in range(300, 880, 54)]
+            res = E.read([wall([g], through=("top", "bottom")), window(*g), *strips], [])
+            self.assertAlmostEqual(solid(res), (600 - 90) / 18, delta=0.05, msg=off)
+        # ... and a column that fills the wall's depth behind a line of glass is wall still
+        col = {"layer": "S-COLS", "filled": True, "fill": (0, 0, 0), "colour": (0, 0, 0), "stroke": None, "width": 0.0, "items": [],
+               "rect": (g[0], Y, g[1], Y + T * Q)}
+        res = E.read([wall([g], through=("top", "bottom")), window(*g), col], [])
+        self.assertAlmostEqual(solid(res), 600 / 18, delta=0.05)
+
+
 class AWindowThatFillsItsWholeBay(unittest.TestCase):
 
     def test_glass_from_column_to_column_is_no_wall(self):
@@ -157,6 +173,29 @@ class AWindowThatFillsItsWholeBay(unittest.TestCase):
 
 
 class ACurbIsNoFace(unittest.TestCase):
+
+    def test_a_line_a_hair_from_the_breaking_face_is_that_faces_skin(self):
+        # the outer line runs through the window, 1/4 inch off one that breaks at the jambs: the wall is as thick as drawn
+        g = (450.0, 540.0)
+        for off in (0.2, 0.28, 0.45):
+            y = Y + off * Q
+            res = E.read([wall([g], through=("top",)), window(*g), seg(L, (300.0, y, g[0], y), (g[1], y, 900.0, y))], [])
+            self.assertEqual({round(w["thick_in"], 2) for w in res["walls"]}, {T}, off)
+            self.assertAlmostEqual(solid(res), (600 - 90) / 18, delta=0.05, msg=off)
+            # ... whatever other skins of the wall stop at the jambs farther in
+            more = [seg(L, (300.0, y + k, g[0], y + k), (g[1], y + k, 900.0, y + k)) for k in (0.7, 1.9)]
+            res = E.read([wall([g], through=("top",)), window(*g), seg(L, (300.0, y, g[0], y), (g[1], y, 900.0, y)), *more], [])
+            self.assertEqual({round(w["thick_in"], 2) for w in res["walls"]}, {T}, off)
+
+    def test_an_outer_face_drawn_in_strokes_that_end_at_the_jambs_is_the_walls_face(self):
+        # wall, window, wall: three strokes in one line, 0.8 inch outside the wall's next skin
+        g = (450.0, 540.0)
+        for off in (0.55, 0.8, 1.5):
+            y = Y + off * Q
+            face = seg(L, (300.0, Y, g[0], Y), (g[0], Y, g[1], Y), (g[1], Y, 900.0, Y))
+            res = E.read([wall([g]), face, window(*g), seg(L, (300.0, y, g[0], y), (g[1], y, 900.0, y))], [])
+            self.assertEqual({round(w["thick_in"], 2) for w in res["walls"]}, {T}, off)
+            self.assertAlmostEqual(solid(res), (600 - 90) / 18, delta=0.05, msg=off)
 
     def test_a_line_running_past_the_jambs_beside_the_true_face_is_a_curb(self):
         # the inner face stops at each window's jambs, 1/2" outside it a sill line runs on past them all
