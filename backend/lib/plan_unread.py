@@ -4,11 +4,12 @@ Listed one by one, so only what is sure (ruling 2026-12-24): a shape with an out
 of a member's size, that is
 
   fill      painted, or with ink of its own standing everywhere in it: a colour, hatching, dots, any pattern
-  outline   empty, and joined to something that is concrete: it stands round it, touches it, or has its very size
+  outline   empty, and joined to something that is concrete: it stands round it, touches it, runs from one to the next, or has
+            its very size
 
 What is written, pointed at or measured, a bar, a stair flight, a shaft crossed by its diagonals, a table and the architect's
-light lines are none. What is drawn in any other way is not listed, and the clash list says so for the sheet
-(plan_clash_concrete.style_notes).
+light lines are none. An arrow, a dimension or a bubble on a filled shape does not make it less of one. What is drawn in any
+other way, or cannot be told, is not listed, and the clash list says so for the sheet (plan_clash_concrete.style_notes).
 
 Limits are inches on the building, or multiples of the sheet's own lettering height. Nothing here knows a project."""
 from __future__ import annotations
@@ -28,14 +29,16 @@ from lib import plan_unread_outlines as O
 LOOK_S = 15.0
 #: the smallest thing that counts, both ways, in inches on the building
 LEAST_IN = 6.0
-#: an outline with more room than this inside is a room or a slab, not a member (inches)
-MEMBER_MAX_IN = 62.0
-#: ... and an empty one wider than this is a landing, a balcony or a slab step
-EMPTY_MAX_IN = 48.0
-#: ... unless it is painted, or stands round a column: a pile cap, a footing, a drop panel
+#: a shape with more room than this inside is a room or a slab, not a footing (inches)
 CAP_IN = 124.0
+#: a fill in one wider than this has its marks no further apart than SPREAD_IN from any point: joists in a bay are none
+MEMBER_MAX_IN, SPREAD_IN = 62.0, 4.0
+#: an empty outline wider than this is a landing, a balcony or a slab step, unless it stands round a column
+EMPTY_MAX_IN = 48.0
 #: a line drawing this much lighter than black is the architect's background (0 black, 255 paper)
 BACKGROUND_LUM = 190.0
+#: ... and one in plain grey may be that from here on: an empty outline drawn so says nothing
+GREY_LUM = 110.0
 #: paper, in the printed picture
 PAPER = 246
 #: the treads of a stair stand this far apart, and are this long (inches)
@@ -67,7 +70,7 @@ def lum(c) -> float:
 
 class Mark:
     """One stroke or one filled ring."""
-    __slots__ = ("p", "z", "obj", "closed", "curved", "fill", "style", "box", "size", "straight", "len", "why", "row")
+    __slots__ = ("p", "z", "obj", "closed", "curved", "fill", "style", "box", "size", "straight", "len", "why", "row", "stops")
 
     def __init__(self, p, obj, closed, curved, fill):
         self.p, self.obj, self.z, self.closed, self.curved, self.fill = p, obj, obj.z, closed, curved, fill
@@ -79,6 +82,16 @@ class Mark:
         self.style = ("f", obj.fill) if fill else ("s", obj.stroke, round(obj.pen, 2))
         self.why = None                                    # what this mark was proven to be
         self.row = None                                    # the row of lettering it stands in
+        self.stops = None                                  # its corners and the middles between them, as shapely points
+
+
+def _stops(marks: Sequence[Mark]) -> None:
+    """Sets `stops`, for all the marks at once."""
+    from shapely import points
+    q = [np.vstack([m.p, (m.p[1:] + m.p[:-1]) / 2]) for m in marks]
+    every, k = points(np.vstack(q)) if q else (), 0
+    for m, v in zip(marks, q):
+        m.stops, k = every[k:k + len(v)], k + len(v)
 
 
 def _drawn(marks: Sequence[Mark]) -> np.ndarray:
@@ -367,7 +380,7 @@ def lettering(marks: Sequence[Mark], near, clock) -> None:
             runs[sets.top(i)].append(i)
     rows: List[Tuple[float, List[np.ndarray], List[Mark]]] = []
     shapes: List[np.ndarray] = []
-    asked = near.query([box(*marks[i].box) for i in range(n)], predicate="intersects")[0] if n else ()
+    asked = near.query(box(*B.T), predicate="intersects")[0]
     at = np.zeros(n, dtype=bool)
     at[asked] = True
     for run in runs.values():
@@ -589,7 +602,7 @@ def _marks(objs: Sequence[U.Obj], img: np.ndarray) -> List[Mark]:
                 if lum(o.fill) < BACKGROUND_LUM:                  # a line drawn as a filled strip
                     marks.append(Mark(axis[0], U.Obj(o.z, "strip", [(axis[0], False, False)], None, o.fill, axis[1], 0), False, False, False))
                 continue
-            if o.fill and min(o.fill) < 235 and not (o.stroke and len(p) < 4):
+            if o.fill and min(o.fill) < (235 if max(o.fill) - min(o.fill) < 8 else PAPER) and not (o.stroke and len(p) < 4):
                 marks.append(Mark(p, o, closed, curved, True))
             elif o.stroke and min(o.stroke) < PAPER:              # (white on white is nothing)
                 marks.append(Mark(p, o, closed, curved, False))
@@ -606,7 +619,7 @@ def _marks(objs: Sequence[U.Obj], img: np.ndarray) -> List[Mark]:
         elif m.straight and not m.fill and share > 0:
             q, i = S[a:b, :2], np.flatnonzero(seen[a:b])
             for part in np.split(i, np.flatnonzero(np.diff(i) > 3) + 1):
-                if len(part) > 1:
+                if len(part) > (5 if m.len > 12.0 else 1):        # (a bit of a cut off line under the ink of another is no line)
                     left.append(Mark(np.array([q[part[0]], q[part[-1]]]), m.obj, False, False, False))
         elif share >= 0.34:
             left.append(m)
@@ -637,7 +650,7 @@ def _painted(objs: Sequence[U.Obj], marks: Sequence[Mark], img: np.ndarray, leas
     from shapely import LineString, Polygon, contains_xy
     out = []
 
-    def shows(g, paint) -> bool:
+    def shows(g, paint, share=0.03) -> bool:
         if g.is_empty:
             return False
         x0, y0, x1, y1 = [int(v * PX) for v in g.bounds]
@@ -649,7 +662,7 @@ def _painted(objs: Sequence[U.Obj], marks: Sequence[Mark], img: np.ndarray, leas
         inside = contains_xy(g, (X.ravel() + 0.5) / PX, (Y.ravel() + 0.5) / PX)
         v = img[Y.ravel()[inside], X.ravel()[inside]]
         # (a pale colour prints hardly darker than paper: there its own tone is looked for)
-        return len(v) > 0 and float((v <= max(PAPER - 1, min(lum(paint) + 1.5, 253.0) if paint else 0)).mean()) >= 0.03
+        return len(v) > 0 and float((v <= max(PAPER - 1, min(lum(paint) + 1.5, 253.0) if paint else 0)).mean()) >= share
     by_obj = defaultdict(list)
     for m in marks:
         if m.fill and m.why is None and m.size >= least * 0.9:
@@ -668,13 +681,15 @@ def _painted(objs: Sequence[U.Obj], marks: Sequence[Mark], img: np.ndarray, leas
                 g = Polygon(m.p).buffer(0)
                 if g.is_empty or not _two_ways(g, least):
                     continue
+                hole = False
                 if len(o.subs) <= 60:
                     for p, _c, _u in o.subs:
                         if p is not m.p and len(p) > 3:
                             h = Polygon(p).buffer(0)
                             if h.area < g.area and g.contains(h):
                                 g = g.difference(h)
-                if shows(g, o.fill):
+                            hole = hole or h.area > g.area and h.contains(g)
+                if shows(g, o.fill, 0.5 if hole else 0.03):
                     out.append(g)
     return [g for g in out if g.buffer(-0.5 * wide).is_empty]
 
@@ -730,11 +745,13 @@ def _outlines(marks: Sequence[Mark], ls: Sequence[O.Line], img: np.ndarray, text
 
 
 #: what is written on a member: its mark, its size, its bars, or a word for what it is
-_MARK = re.compile(r"[A-Z]{1,4}[-. ]?\d{1,2}[A-Z]?")
+_MARK = re.compile(r"\d{0,2}[A-Z]{1,4}[-. ]?\d{1,2}[A-Z]?")
 _SIZE = re.compile(r"\d+[\"'\u201d]?[ ]?[X\u00d7][ ]?\d+[\"'\u201d]?.*|\(?\d*\)?-?#\d+.*")
 _WORD = re.compile(r"\b(CONC|CONCRETE|WALLS?|COLS?|COLUMNS?|PIERS?|BEAMS?|GIRDERS?|CAPS?|PILES?|FOOTINGS?|FTGS?|FDN|FOUNDATION|LINTEL|HEADER|SHEAR|CMU|CORE)\b")
 #: the heading of a table or a list has the same words
 _HEADING = re.compile(r"\b(SCHEDULES?|NOTES?|LEGEND|DETAILS?|TYPICAL|TYP|MARK|TYPE|SIZE|PLAN|SECTION)\b")
+#: the neighbour's house, in a shape wider than any member
+_NEXT_DOOR = re.compile(r"\b(ADJACENT|ADJ|NEIGHBOU?R\w*|BUILDING|BLDG|STORY|LOT|N\.?I\.?C)\b")
 #: a note is longer than what is written on a member
 _LABEL_WORDS = 8
 
@@ -750,18 +767,29 @@ def _member_name(words: Sequence[Optional[str]]) -> bool:
 
 def _inside(g, own: Sequence[Mark], thick: float) -> List[Mark]:
     """What stands in the outline and is no part of it: some of its corners, or the middle of a side, is off the outline's own line."""
-    from shapely import distance, points
-    if not own:
+    return _off(g, own, max(0.45, 0.05 * thick))
+
+
+def _off(g, ms: Sequence[Mark], far: float) -> List[Mark]:
+    """The marks that come further than that from an outline's line."""
+    from shapely import distance
+    if not ms:
         return []
-    q = [np.vstack([m.p, (m.p[1:] + m.p[:-1]) / 2]) for m in own]
-    d = distance(points(np.vstack(q)), g.boundary)
-    return [m for m, far in zip(own, np.maximum.reduceat(d, np.cumsum([0] + [len(v) for v in q[:-1]]))) if far > max(0.45, 0.05 * thick)]
+    d = distance(np.concatenate([m.stops for m in ms]), g.boundary)
+    return [m for m, v in zip(ms, np.maximum.reduceat(d, np.cumsum([0] + [len(m.stops) for m in ms[:-1]]))) if v > far]
 
 
 def _trimmed(m: Mark) -> np.ndarray:
     """A straight stroke without its last point at each end: one cut off at an outline shows as far as the outline's own ink."""
     u = (m.p[-1] - m.p[0]) / m.len if m.straight and m.len > 3.0 else 0.0
     return np.array([m.p[0] + u, m.p[-1] - u]) if m.straight and m.len > 3.0 else m.p
+
+
+def _strokes(ms: Sequence[Mark]) -> np.ndarray:
+    """The marks as shapely lines."""
+    from shapely import linestrings
+    ps = [_trimmed(m) for m in ms]
+    return linestrings(np.vstack(ps), indices=np.repeat(np.arange(len(ps)), [len(p) for p in ps])) if ps else np.array([])
 
 
 def _pieces_of(ms: Sequence[Mark]) -> int:
@@ -774,9 +802,9 @@ def _ways(ms: Sequence[Mark]) -> int:
     return 0 if not len(a) else max(int((np.diff(a, append=a[0] + 180.0) > 4.0).sum()), 1)
 
 
-def _full(g, ms: Sequence[Mark], thick: float, sided: bool) -> bool:
+def _full(g, ms: Sequence[Mark], spread: float, share: float, sided: bool) -> bool:
     """Has the shape a fill of its own: four pieces or more of one pen, standing all over it (what is written in the middle of a
-    bubble does not), no part of it further from them than half its thickness? A few pieces are a fill only as hatching or a net: the
+    bubble does not), hardly any part of it further from them than `spread`? A few pieces are a fill only as hatching or a net: the
     arrow in a north sign runs every way. `sided`: only its long sides are drawn as such; what
     runs along with them (bars, the steps of a facade) is then no fill."""
     from scipy import ndimage as N
@@ -785,7 +813,7 @@ def _full(g, ms: Sequence[Mark], thick: float, sided: bool) -> bool:
     if sided:
         e, _a, _b = _axes(g)
         ms = [m for m in ms if not (m.straight and m.len > 2.0 and abs((m.p[-1] - m.p[0]) @ e) >= 0.97 * m.len)]
-    by = defaultdict(list)
+    by, rim = defaultdict(list), 0.2 * min(g.area / (0.5 * g.length), _axes(g)[2])
     for m in ms:
         by[m.style[1:]].append(m)
     x0, y0, x1, y1 = g.bounds
@@ -793,9 +821,15 @@ def _full(g, ms: Sequence[Mark], thick: float, sided: bool) -> bool:
     size = int((x1 - x0) / unit) + 3, int((y1 - y0) / unit) + 3
     at = lambda q: [((x - x0) / unit + 1, (y - y0) / unit + 1) for x, y in q]
     for one in by.values():
-        if _pieces_of(one) < 4 or convex_hull(multipoints(np.vstack([m.p for m in one]))).intersection(g).area < 0.65 * g.area:
+        if _pieces_of(one) < 4 or convex_hull(multipoints(np.vstack([m.p for m in one]))).intersection(g).area < 0.6 * g.area:
             continue
         if _pieces_of(one) < 12 and _ways(one) > 2:
+            continue
+        ends = np.array([(m.p[0], m.p[-1]) for m in one if m.straight and m.len > 3.0])
+        if len(ends) > 3 and (np.hypot(*(ends - ends[0, :, None, None]).transpose(3, 0, 1, 2)).min(axis=2) < 1.5).mean(axis=1).max() > 0.9:
+            continue                                               # (the spokes of a wheel, a winding stair)
+        # (a second line along the edge is a border)
+        if _pieces_of(_off(g, one, rim)) < 2:
             continue
         im, room = Image.new("1", size, 0), Image.new("1", size, 0)
         d, r = ImageDraw.Draw(im), ImageDraw.Draw(room)
@@ -805,7 +839,7 @@ def _full(g, ms: Sequence[Mark], thick: float, sided: bool) -> bool:
         for m in one:
             d.line(at(m.p), fill=1)
         v = (N.distance_transform_edt(~np.array(im)) * unit)[np.array(room)]
-        if len(v) and float((v <= max(0.5 * thick, 4.5)).mean()) >= 0.8:
+        if len(v) and float((v <= max(spread, 4.5)).mean()) >= share:
             return True
     return False
 
@@ -836,6 +870,10 @@ def _flights(ls: Sequence[O.Line], marks: Sequence[Mark], ppi: float) -> List[Tu
     v = M[j] - M[i]
     along, off = np.abs((v * E[i]).sum(axis=1)), np.abs(v[:, 0] * E[i][:, 1] - v[:, 1] * E[i][:, 0]) / ppi
     alike = (np.abs((E[i] * E[j]).sum(axis=1)) > 0.999) & (along <= 0.06 * n[i]) & (np.abs(n[i] - n[j]) <= 0.12 * n[i])
+    close = np.zeros(len(L), dtype=bool)                           # (hatching: its lines stand closer than any treads)
+    for k in (i, j):
+        close[k[alike & (off > 0.25 * TREAD_IN[0]) & (off < 0.85 * TREAD_IN[0])]] = True
+    alike &= ~(close[i] | close[j])
     s, step = _Sets(len(L)), {}
     for a, b, o in zip(*(k[alike & (off >= TREAD_IN[0]) & (off <= TREAD_IN[1])].tolist() for k in (i, j, off))):
         s.join(a, b)
@@ -851,8 +889,9 @@ def _flights(ls: Sequence[O.Line], marks: Sequence[Mark], ppi: float) -> List[Tu
     for a, b in zip(i[alike].tolist(), j[alike].tolist()):
         if a in tread and b in tread:
             s.join(a, b)
-    return [(MultiLineString([P[k] for k in r]).convex_hull.buffer(1.0), len(r))
-            for r in runs() if r[0] in tread]
+    out = [(MultiLineString([P[k] for k in r]).convex_hull.buffer(1.0), len(r), E[r[0]]) for r in runs() if r[0] in tread]
+    # (what is ruled across as well is a mat of bars or a net)
+    return [(f, n) for f, n, e in out if not any(abs(float(e @ u)) < 0.1 and f.intersection(g).area >= 0.6 * f.area for g, _n, u in out)]
 
 
 def _crossed(g, ms: Sequence[Mark]) -> bool:
@@ -997,8 +1036,9 @@ def find(page, ppi: Optional[float], known: Sequence = (), solid: Optional[Seque
     clock.check()
     # an outline drawn twice is looked at once
     rings = list({tuple(round(v) for v in (*g.bounds, g.area / 8)): (how, g) for how, g in reversed(rings)}.values())
-    if rings:
-        lettering(dark, STRtree([box(*g.bounds) for _h, g in rings]), clock)
+    near = [box(*g.bounds) for _h, g in rings] + [box(*m.box) for m in dark if m.fill and m.size >= 0.9 * least]
+    if near:
+        lettering(dark, STRtree(near), clock)
         rows = defaultdict(list)
         for m in dark:
             if m.why == "text":
@@ -1010,58 +1050,104 @@ def find(page, ppi: Optional[float], known: Sequence = (), solid: Optional[Seque
     known_u = [Polygon(k).buffer(0) for k in known if len(k) >= 3]
     hard = known_u if solid is None else [Polygon(k).buffer(0) for k in solid if len(k) >= 3]
     found, empty = _sure(rings, paint, marks, texts, words, stairs, text_pt, ppi, clock)
-    found += _joined_on(empty, hard + [g for _w, g in found], ppi)
+    grey = [m for m in dark if not m.fill and max(m.obj.stroke) - min(m.obj.stroke) < 8 and lum(m.obj.stroke) >= GREY_LUM]
+    # (what stands in an opening that was read is no concrete to join)
+    void = [k for k in known_u if not any(k.equals(h) for h in hard)] if hard else []
+    found += _joined_on(empty, hard + [g for _w, g in found if not any(k.intersection(g).area >= 0.5 * g.area for k in void)], grey, ppi)
     if seen is not None:
         seen += [g for _w, g in found]
     return _together(_beside_known(found, known_u, ppi, least), ppi)
 
 
 def _sure(rings: Sequence[Tuple[str, object]], paint: Sequence, marks: Sequence[Mark], texts: Sequence, words: Sequence, stairs: Sequence,
-          text_pt: float, ppi: float, clock: _Clock) -> Tuple[List[Tuple[str, object]], List]:
-    """(the painted and the filled shapes, the empty ones that could be a member)."""
+          text_pt: float, ppi: float, clock: _Clock) -> Tuple[List[Tuple[str, object]], List[Tuple[str, object]]]:
+    """(the painted and the filled shapes, the empty ones that could be a member: ["cap" (only round a column), "faces" (only from
+    one piece of concrete to the next), "strip" (not round a column) or "any", shape])."""
     from shapely import LineString, STRtree, unary_union
     least, most = LEAST_IN * ppi, MEMBER_MAX_IN * ppi
     free = [m for m in marks if m.why in (None, "dimension", "arrowhead")]
-    at = STRtree([LineString(_trimmed(m)) for m in free])
+    _stops(free)
+    at = STRtree(_strokes(free))
     tt = STRtree(list(texts)) if texts else None
-    # a round outline up to a bubble's size with lettering in it, or with a pointer painted on it, is a symbol, and so is its pointer
+    has = lambda g, share: [i for i in (tt.query(g, predicate="intersects").tolist() if tt is not None else ()) if texts[i].intersection(g).area >= share * texts[i].area]
+    # a round outline up to a bubble's size with lettering in it, or with a pointer painted across its rim, is a symbol
     round_ = [g for _h, g in rings if g.area >= 0.94 * g.convex_hull.area and max(_axes(g)[1:]) <= 7 * text_pt and g.area <= 0.9 * g.minimum_rotated_rectangle.area
-              and (tt is not None and any(texts[i].intersection(g).area >= 0.6 * texts[i].area for i in tt.query(g, predicate="intersects"))
-                   or any(q.intersects(g) and q.intersection(g).area < 0.6 * g.area for q in paint))]
-    rt = STRtree([g.buffer(0.6) for g in round_]) if round_ else None
-    found, empty, tables = [], [], []
-    sure_stairs = [f for f in stairs if f[1] > 3]                  # (a wall beside a beam as wide is three lines too)
-    for g in paint:
-        if rt is not None and len(rt.query(g, predicate="intersects")):
-            continue
-        # painted ground wider than a member is one only round a column
-        empty.append(g) if not g.buffer(-0.5 * most).is_empty else found.append(("fill", g))
+              and (has(g, 0.6) or any(q.intersects(g.exterior) and q.intersection(g).area < 0.6 * g.area for q in paint))]
+    rt = STRtree(round_) if round_ else None
+
+    def pointer(g) -> bool:
+        """The painted part of a symbol: no larger than its circle, standing at it, and neither the circle itself nor a ring round it."""
+        return rt is not None and any(g.area <= q.area and g.intersection(q).area < 0.6 * q.area and not type(g)(g.exterior).buffer(0.6).contains(q)
+                                      and g.intersection(q.buffer(1.5 * text_pt)).area >= 0.8 * g.area for q in (round_[i] for i in rt.query(g, predicate="dwithin", distance=0.6)))
+    found, empty, tables = [("fill", g) for g in paint if g.geom_type != "Polygon" or not pointer(g)], [], []
+    treads = [f for f, n in stairs if n > 3]                       # (a wall beside a beam as wide is three lines too)
+    whole = [g for how, g in rings if how == "closed"]
+    wt = STRtree(whole) if whole else None
     for how, g in rings:
         clock.check()
         wide = not g.buffer(-0.5 * most).is_empty
-        if any(g is q for q in round_) or wide and how not in ("closed", "strip") or how == "faces" and not g.buffer(-0.5 * EMPTY_MAX_IN * ppi).is_empty:
+        if wide and how not in ("closed", "strip"):
             continue
-        thick = _thick(g, least, CAP_IN * ppi)
-        ms = _inside(g, [free[i] for i in at.query(g.buffer(0.4), predicate="contains")], thick)
-        if 0 < sum(m.why is not None for m in ms) <= 6 and thick > 2 * text_pt or _crossed(g, ms) or _stair(g, thick, sure_stairs, ppi):
-            continue                                               # (a dimension stands in it, or it is no solid)
+        thick, sided = _thick(g, least, CAP_IN * ppi), how in ("faces", "strip")
+        on_it = _inside(g, [free[i] for i in at.query(g.buffer(0.4), predicate="contains")], thick)
+        noted = [m for m in on_it if m.why is not None]
         # (more "dimensions" than that side by side in one member are the lines of a net)
-        if ms and _table(g, ms, thick, ppi):
+        ms = on_it if len(noted) > 6 else [m for m in on_it if m.why is None]
+        if _crossed(g, ms):
+            continue
+        if _table(g, ms, thick, len(has(g, 0.6)), ppi):
             tables.append(g)
             continue
-        if not wide and _full(g, ms, thick, how in ("faces", "strip")):
-            found.append(("fill", g))
+        inner = [q for i in wt.query(g, predicate="contains") if (q := whole[i]).area < 0.98 * g.area and not q.buffer(-0.44 * least).is_empty] if how == "closed" else []
+        body, fill = _between(g, inner, ms, least)
+        if body is None:
+            continue                                               # (the outer line of a double frame)
+        for f in treads:
+            fill = [m for m in fill if not f.contains(LineString(m.p))] if f.intersects(body) else fill
+        wide = not body.buffer(-0.5 * most).is_empty
+        if wide and any(words[i] and _NEXT_DOOR.search(words[i].upper()) for i in has(g, 0.6)):
             continue
-        if how == "faces" or _stair(g, thick, stairs, ppi) or ms and g.area < 0.94 * g.minimum_rotated_rectangle.area and 5 <= len(_corners(np.array(g.exterior.coords))) <= 8 and g.area >= 0.98 * g.convex_hull.area:
-            continue                                               # (a tag of six sides with something in it)
+        if _full(body, fill, *((SPREAD_IN * ppi, 0.95) if wide else (2 * SPREAD_IN * ppi, 0.8)), sided):
+            found.append(("fill", body))
+            continue
+        if rt is not None and any(g is q for q in round_) or _stair(g, thick, stairs, ppi) or any(m.why == "dimension" for m in noted) or len(noted) > 2:
+            continue                                               # (a symbol, a landing, or something that is measured)
         near = tt.query(g, predicate="intersects").tolist() if tt is not None else []
         if any(texts[i].intersection(g).area >= 0.6 * g.area for i in near):
             continue                                               # (two letters stand side by side like a box)
-        on = [i for i in near if texts[i].intersection(g).area >= 0.75 * texts[i].area]
-        if on and not _member_name([words[i] for i in on]) and (unary_union([texts[i] for i in on]).area >= 0.2 * g.area or g.area < 0.97 * g.minimum_rotated_rectangle.area):
+        on, square = has(g, 0.75), g.area >= 0.97 * g.minimum_rotated_rectangle.area
+        named = _member_name([words[i] for i in on])
+        if on and not named and unary_union([texts[i] for i in on]).area >= 0.2 * g.area:
             continue                                               # (a frame round a note, a tag)
-        empty.append(g)
-    return found, [g for g in empty if not any(t.distance(g) < 1.0 for t in tables)]
+        six = ms and not square and 5 <= len(_corners(np.array(g.exterior.coords))) <= 8 and g.area >= 0.98 * g.convex_hull.area
+        if g.area < 0.8 * g.convex_hull.area and 2 * g.area / g.length < 0.6 * thick:
+            continue                                               # (now wide, now narrow: what lies between the slab's edge and the lot line)
+        # (with a second outline in it, it may be a bath or a bed)
+        bath = sum(q.area for q in inner) >= 0.3 * g.area
+        empty.append(("cap" if noted or six or bath or on and not named else "any" if how == "closed" or how == "curved" else how, g))
+    return found, [(k, g) for k, g in empty if not any(t.distance(g) < 1.0 for t in tables)]
+
+
+def _between(g, inner: Sequence, ms: Sequence[Mark], least: float) -> Tuple[Optional[object], Sequence[Mark]]:
+    """(what an outline and the outlines in it have between them, the marks there) where the fill stands only there: a core, a
+    tube. (None, ()) for the outer line of a double frame. Else the outline itself with all its marks."""
+    from shapely import contains, intersects, prepare, unary_union
+    if not inner:
+        return g, ms
+    body = g.difference(unary_union(inner))
+    if body.buffer(-0.3 * least).is_empty:
+        return None, ()
+    if body.geom_type != "Polygon" or not ms:
+        return g, ms
+    ground, deep, lines = body.buffer(0.4), body.buffer(-0.4), _strokes(ms)
+    prepare(ground)
+    prepare(deep)
+    on = contains(ground, lines)
+    there = [m for m, k in zip(ms, on) if k]
+    # (a line that runs on through the inner outline fills both)
+    if _pieces_of(there) >= 4 and not intersects(deep, lines[~on]).any():
+        return body, there
+    return g, ms
 
 
 def _stair(g, thick: float, stairs: Sequence, ppi: float) -> bool:
@@ -1069,32 +1155,80 @@ def _stair(g, thick: float, stairs: Sequence, ppi: float) -> bool:
     return any(f.intersects(g) and (f.intersection(g).area >= 0.6 * g.area or thick >= TREAD_LONG_IN[0] * ppi) for f, _n in stairs)
 
 
-def _table(g, ms: Sequence[Mark], thick: float, ppi: float) -> bool:
-    """Ruled both ways along its own sides, and wider than a wall: a table."""
-    if thick < TREAD_LONG_IN[0] * ppi or not all(m.straight for m in ms):
+def _table(g, ms: Sequence[Mark], thick: float, texts: int, ppi: float) -> bool:
+    """Ruled both ways along its own sides, wider than a wall, and written in: a table."""
+    if texts < 3 or not ms or thick < TREAD_LONG_IN[0] * ppi:
         return False
     e, _a, _b = _axes(g)
-    c = [abs(float((m.p[-1] - m.p[0]) @ e)) / m.len for m in ms]
-    return min(c) <= 0.02 and max(c) >= 0.99 and all(v <= 0.02 or v >= 0.99 for v in c)
+    c = [abs(float((m.p[-1] - m.p[0]) @ e)) / m.len if m.straight else 0.5 for m in ms]
+    along, across = (sum(m.len for m, v in zip(ms, c) if ok(v)) for ok in (lambda v: v >= 0.99, lambda v: v <= 0.02))
+    return min(along, across) > 0 and along + across >= 0.9 * sum(m.len for m in ms)
 
 
-def _joined_on(empty: Sequence, hard: Sequence, ppi: float) -> List[Tuple[str, object]]:
-    """The empty outlines that are joined to concrete: round it, touching it, or of the very size of something else that is. One wider
-    than a beam or a wall only round it."""
-    from shapely import STRtree
+def _joined_on(empty: Sequence[Tuple[str, object]], hard: Sequence, grey: Sequence[Mark], ppi: float) -> List[Tuple[str, object]]:
+    """The empty outlines that are joined to concrete: round it, touching it, of the very size of something else that is, or two faces
+    that run from one piece of it to the next. One wider than a beam or a wall only round it. One drawn in the background's grey never."""
+    from shapely import Polygon, STRtree, points, unary_union
     if not empty or not len(hard):
         return []
-    row, tree = _in_a_row(empty, ppi), STRtree(list(hard))
+    tree, gs = STRtree(list(hard)), [g for k, g in empty if k != "faces"]
+    row = {id(gs[k]) for k in _in_a_row(gs, ppi)} if len(gs) > 1 else set()
+    gt = STRtree(_drawn(grey)) if grey else None
     sizes = np.array([_axes(h)[1:] if h.area >= 0.95 * h.minimum_rotated_rectangle.area else (0, 0) for h in hard if not h.is_empty])
     out = []
-    for k, g in enumerate(empty):
-        if k in row:
+    for kind, g in empty:
+        if id(g) in row:
             continue
         near = [hard[i] for i in tree.query(g, predicate="dwithin", distance=O.CORNER_IN * ppi)]
-        size = np.array(_axes(g)[1:])
-        if any(g.contains(h.centroid) and h.area < 0.8 * g.area for h in near) or g.buffer(-0.5 * EMPTY_MAX_IN * ppi).is_empty and (
-                near or bool((np.abs(sizes - size) <= 0.04 * size).all(axis=1).any())):
-            out.append(("outline", g))
+        size, narrow = np.array(_axes(g)[1:]), g.buffer(-0.5 * EMPTY_MAX_IN * ppi).is_empty
+        # (one that lies along a whole side is a wall, with the line that measures it)
+        cap = kind != "strip" and any(h.geom_type == "Polygon" and Polygon(h.exterior).area < 0.8 * g.area and h.intersection(g).area >= 0.9 * h.area
+                                      and not (_axes(h)[1] >= 0.7 * size[0] and g.exterior.intersection(h.buffer(1.0)).length >= 0.7 * size[0]) for h in near)
+        if kind == "faces":
+            got = _from_to(g, near, ppi) if narrow and len(near) > 1 else []
+        else:
+            got = [g] if cap or kind != "cap" and narrow and (
+                near or bool((np.abs(sizes - size) <= 0.04 * size).all(axis=1).any())) else []
+        if kind != "faces" and got and not cap and g.exterior.intersection(unary_union(near).buffer(0.6)).length >= 0.75 * g.exterior.length:
+            continue                                               # (the inside of a core)
+        for q in got:
+            if gt is not None:
+                on = points(_steps([np.array(q.exterior.coords)], 1.0)[0][:, :2])
+                if len(set(gt.query(on, predicate="dwithin", distance=0.6)[0].tolist())) >= 0.5 * len(on):
+                    continue
+            out.append(("outline", q))
+    return out
+
+
+def _over(h, o, N, c0: float, c1: float) -> float:
+    """How far a shape reaches out past two faces."""
+    from shapely import get_coordinates
+    v = (get_coordinates(h) - o) @ N
+    return max(c0 - float(v.min()), float(v.max()) - c1)
+
+
+def _from_to(g, hard: Sequence, ppi: float) -> List:
+    """The parts of the ground between two faces that run from one piece of concrete to the next, each standing across it."""
+    from shapely import Polygon, get_coordinates
+    e, long_, wide = _axes(g)
+    N, o = np.array([-e[1], e[0]]), np.array(g.minimum_rotated_rectangle.exterior.coords)[0]
+    c = (get_coordinates(g.exterior) - o) @ N
+    c0, c1, ends = c.min(), c.max(), []
+    for h in hard:
+        q = h.intersection(g.buffer(O.CORNER_IN * ppi))
+        if q.is_empty:
+            continue
+        p = get_coordinates(q) - o
+        a, b = float((p @ N).min()) - c0, c1 - float((p @ N).max())
+        # it takes up most of the width, or stands inside it: what it only laps over is another line's business
+        if wide - a - b >= 0.55 * wide or wide - a - b >= 0.33 * wide and _over(h, o, N, c0, c1) <= 0.15 * wide:
+            ends.append((float((p @ e).min()), float((p @ e).max())))
+    ends.sort()
+    out, stop = [], None
+    for a, b in ends:
+        if stop is not None and a - stop >= LEAST_IN * ppi:
+            out.append(Polygon([o + e * u + N * v for u, v in ((stop, c0), (a, c0), (a, c1), (stop, c1))]))
+        stop = b if stop is None else max(stop, b)
     return out
 
 

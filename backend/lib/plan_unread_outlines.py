@@ -14,7 +14,7 @@ import numpy as np
 #: how far (inches on the building) the ends of an outline's sides may stand apart or run past each other
 CORNER_IN = 1.6
 #: the widest gap between two dashes (points)
-DASH_GAP_PT = 8.0
+DASH_GAP_PT = 10.0
 
 
 class Line:

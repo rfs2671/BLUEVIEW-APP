@@ -2286,7 +2286,7 @@ def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
     out: List[dict] = []
     for t, res in (results or {}).items():
         for p in ((res or {}).get("summary") or {}).get("pairs") or []:
-            if not p.get("unread_areas") and p.get("reader") != "concrete":
+            if not p.get("unread_areas") and p.get("reader") != "concrete" and p.get("ink_looked") is None:
                 continue
             out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
                         "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),

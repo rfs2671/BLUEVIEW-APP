@@ -62,6 +62,7 @@ import numpy as np
 
 from lib import plan_registration as reg
 from lib import plan_sheet as PS
+from lib import plan_unread
 from lib.plan_derive import title_ordinal
 from lib.plans.level_suggestion import tokens_in
 
@@ -1142,9 +1143,14 @@ def read_structure(page) -> Dict[str, Any]:
     framing) when the drawing names layers, else the geometry reader for a concrete frame
     (lib.plan_structural_concrete) - a sheet with no layer names offers `read_elements` nothing
     to select by."""
-    if any(d.get("layer") for d in page.drawings):
-        return read_elements(page)
     from lib import plan_structural_concrete as SC
+    if any(d.get("layer") for d in page.drawings):
+        got = read_elements(page)
+        # what else is surely drawn as something solid, on a layer this reader does not go by. (A joist bay is a floor, no thing.)
+        # A framing wall is no concrete: an empty outline counts only where it joins a shape with a fill
+        named = [e["polygon"] for e in got["elements"] if not e["element"].startswith("joist")]
+        got["ink_areas"] = plan_unread.areas(page, SC.sheet_pt_per_in(page), named, [])
+        return got
     return SC.read_concrete(page)
 
 
@@ -1581,6 +1587,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             pair_summary.update(typical=True, levels=levels)
         if got.get("skipped") is not None:
             pair_summary["skipped"] = got["skipped"]
+        pair_summary.update(ink_looked=got.get("ink_areas") is not None, unread_areas=got.get("ink_areas") or [])
         if got.get("texture_pieces") is not None:
             # settled on the members as they STAND: after a member drawn below was corroborated or dropped
             from lib import plan_structural_concrete as SC
@@ -1589,7 +1596,6 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                 got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around + (got.get("fill_areas") or []) \
                 + SC.ink_left(got, els)
             pair_summary["reader"] = "concrete"
-            pair_summary["ink_looked"] = got.get("ink_areas") is not None
             pair_summary["note_symbols"] = got.get("note_symbols") or 0
             pair_summary["untied_marks"] = got.get("untied_marks") or []
             pair_summary.update(marks_checked=bool(got.get("marks_checked")), ppi=(got.get("evidence") or {}).get("ppi"),

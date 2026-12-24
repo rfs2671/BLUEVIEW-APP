@@ -165,6 +165,213 @@ def test_a_hatched_wall_that_runs_on_past_its_faces_is_listed(tmp_path, ppi):
     assert listed(tmp_path, faces + hatch(mid(L, t)), ppi, [(210, 180), (210 + L / 4, 180)]) == {0, 1}
 
 
+# ───────────── what is written on, pointed at or touches a filled shape does not hide it ─────────────
+
+def arrow(tip, tail, filled=True):
+    a = math.atan2(tip[1] - tail[1], tip[0] - tail[0])
+    b = [(tip[0] - 6 * math.cos(a + s), tip[1] - 6 * math.sin(a + s)) for s in (-0.17, 0.17)]
+    return line(tail, tip, w=0.3) + (path([tip, *b], True, col="0 g", op="f") if filled else line(tip, b[0], w=0.3) + line(tip, b[1], w=0.3))
+
+
+def measured_across(x0, x1, y):
+    return line((x0, y), (x1, y), w=0.25) + "".join(line((x - 2, y + 2), (x + 2, y - 2), w=0.7) for x in (x0, x1))
+
+
+def bubble(x, y, t="4", r=9):
+    return path(ring(r, x, y), True) + text(x, y, t, 7)
+
+
+def angle(p, t=14):
+    """An L-shaped wall, and a point in its long leg."""
+    q = [(-60, -50), (-60 + t, -50), (-60 + t, 60 - t), (60, 60 - t), (60, 60), (-60, 60)]
+    return [(210 + x * p, 180 + y * p) for x, y in q], (210 + 20 * p, 180 + (60 - t / 2) * p)
+
+
+OVER = {
+    "an arrow into a pier": lambda p, k: (k, arrow((210 + 8 * p, 180 - 6 * p), (210 + 60 * p, 180 - 50 * p)), (210 - 8 * p, 180 + 8 * p)),
+    "an open arrow into a pier": lambda p, k: (k, arrow((210 + 8 * p, 180 - 6 * p), (210 + 60 * p, 180 - 50 * p), False), (210 - 8 * p, 180 + 8 * p)),
+    "a dimension across a pier": lambda p, k: (k, measured_across(210 - 18 * p, 210 + 18 * p, 180 + 6 * p), (210, 180 - 8 * p)),
+    "an arrow into the other leg": lambda p, k: (angle(p)[0], arrow((210 - 53 * p, 180 - 20 * p), (210, 180 - 60 * p)), angle(p)[1]),
+    "a bubble that touches a wall": lambda p, k: (mid(180 * p, 14 * p), bubble(210 + 60 * p, 180 - 7 * p - 8), (210 - 50 * p, 180)),
+    "a grid bubble at a corner": lambda p, k: (angle(p)[0], bubble(210 - 53 * p, 180 - 50 * p - 9, "B", 11), angle(p)[1]),
+    "its own mark in a round column": lambda p, k: (ring(15 * p), text(210, 180, "C3", 6), (210 + 9 * p, 180 + 6 * p)),
+}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("fill", ["a grey tone", "hatching", "dots"])
+@pytest.mark.parametrize("over", sorted(OVER))
+def test_a_note_on_a_filled_shape_does_not_hide_it(tmp_path, over, fill, ppi):
+    q, note, at = OVER[over](ppi, mid(36 * ppi, 36 * ppi))
+    assert listed(tmp_path, FILLS[fill](q) + path(q, True) + note, ppi, [at]) == {0}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_a_painted_tube_is_listed_and_its_inside_is_not(tmp_path, ppi):
+    out, in_ = ring(20 * ppi), ring(12 * ppi)
+    d = lambda p: " ".join(f"{x:.2f} {y:.2f} {'l' if i else 'm'}" for i, (x, y) in enumerate(p)) + " h "
+    body = "0.7 g " + d(out) + d(in_) + "f*\n" + path(out, True) + path(in_, True)
+    assert listed(tmp_path, body, ppi, [(210 + 16 * ppi, 180), (210, 180)]) == {0}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("how", ["closed", "strokes"])
+def test_a_hatched_core_drawn_as_two_outlines_is_listed_and_its_inside_is_not(tmp_path, how, ppi):
+    from shapely import Polygon
+    a, b = mid(110 * ppi, 96 * ppi), mid(86 * ppi, 72 * ppi)
+    g, body = Polygon(a, [b]), ""
+    for k in range(-90, 91):
+        from shapely import LineString
+        cut = LineString([(210 + 4 * k - 300, 180 - 300), (210 + 4 * k + 300, 180 + 300)]).intersection(g)
+        body += "".join(line(*q.coords, w=0.25) for q in getattr(cut, "geoms", [cut]) if q.geom_type == "LineString" and q.length > 0.3)
+    body += "".join(path(q, True) if how == "closed" else strokes(q) for q in (a, b))
+    assert listed(tmp_path, body, ppi, [(210 - 49 * ppi, 190), (210, 180)]) == {0}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("size", [64, 84, 116])
+@pytest.mark.parametrize("fill", ["a grey tone", "hatching", "a net", "dots"])
+def test_a_filled_footing_up_to_ten_feet_is_listed(tmp_path, fill, size, ppi):
+    q = mid(size * ppi, 0.8 * size * ppi)
+    assert listed(tmp_path, FILLS[fill](q) + path(q, True), ppi, [(213, 181)]) == {0}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("size", [30, 36, 48])
+@pytest.mark.parametrize("step", [2.5, 3.0, 4.0])
+@pytest.mark.parametrize("ways", [(0,), (90,), (0, 90)])
+def test_a_fill_along_the_sides_is_no_stair_and_no_table(tmp_path, ways, step, size, ppi):
+    q = mid(size * ppi, size * ppi)
+    assert listed(tmp_path, "".join(hatch(q, step, a) for a in ways) + path(q, True), ppi, [(211, 181)]) == {0}
+
+
+CAPS = {
+    "an arrow": lambda p: (mid(60 * p, 60 * p), arrow((210 + 22 * p, 180 - 20 * p), (210 + 60 * p, 180 - 55 * p))),
+    "its bars": lambda p: (mid(60 * p, 60 * p), "".join(line((210 - 27 * p, 180 + v), (210 + 27 * p, 180 + v), w=0.4) + line((210 + v, 180 - 27 * p), (210 + v, 180 + 27 * p), w=0.4)
+                                                        for v in (-20 * p, -10 * p, 10 * p, 20 * p))),
+    "six sides": lambda p: (ring(34 * p, n=6), ""),
+    "a round one": lambda p: (ring(24 * p), ""),
+}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("cap", sorted(CAPS))
+def test_a_cap_is_listed_with_what_is_drawn_in_it_and_in_any_shape(tmp_path, cap, ppi):
+    col, (q, inside) = mid(16 * ppi, 16 * ppi), CAPS[cap](ppi)
+    body = path(col, True, col="0 g", op="f") + path(q, True) + inside
+    assert listed(tmp_path, body, ppi, [(210 + 15 * ppi, 180 + 2 * ppi)], known=[col], r=0.8) == {0}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("dash", ["", "9 4"])
+@pytest.mark.parametrize("wide", [14, 24, 36])
+def test_two_faces_from_column_to_column_are_a_wall_or_a_beam_also_where_they_run_on(tmp_path, wide, dash, ppi):
+    t, x = wide * ppi / 2, 210
+    cols = [mid(14 * ppi, 27 * ppi, x, 180 + s * 70 * ppi) for s in (-1, 1)]
+    body = "".join(hatch(c, 3) + path(c, True) for c in cols) \
+        + line((x - t, 180 - 100 * ppi), (x - t, 180 + 110 * ppi), dash=dash) + line((x + t, 180 - 84 * ppi), (x + t, 180 + 90 * ppi), dash=dash)
+    assert listed(tmp_path, body, ppi, [(x, 180), (x, 180 + 100 * ppi), (x + 40 * ppi, 180)], known=cols) == {0}
+
+
+@pytest.mark.parametrize("col", ["0.96 0.92 1 rg", "0.93 0.96 1 rg", "1 0.93 0.93 rg"])
+def test_a_very_pale_colour_in_an_outline_is_a_fill(tmp_path, col):
+    q = mid(30, 30)
+    assert listed(tmp_path, path(q, True, col=col, op="f") + path(q, True), 1.125, [(210, 180)]) == {0}
+
+
+# ───────────── and lettering, frames and the background are none, whatever they stand against ─────────────
+
+GLYPHS = {                                                         # (letters as filled outlines, in boxes of 5 x 7)
+    "S": [(0, 0), (5, 0), (5, 1.4), (1.4, 1.4), (1.4, 2.8), (5, 2.8), (5, 7), (0, 7), (0, 5.6), (3.6, 5.6), (3.6, 4.2), (0, 4.2)],
+    "L": [(0, 0), (1.4, 0), (1.4, 5.6), (5, 5.6), (5, 7), (0, 7)], "T": [(0, 0), (5, 0), (5, 1.4), (3.2, 1.4), (3.2, 7), (1.8, 7), (1.8, 1.4), (0, 1.4)],
+    "E": [(0, 0), (5, 0), (5, 1.4), (1.4, 1.4), (1.4, 2.8), (4, 2.8), (4, 4.2), (1.4, 4.2), (1.4, 5.6), (5, 5.6), (5, 7), (0, 7)],
+    "F": [(0, 0), (5, 0), (5, 1.4), (1.4, 1.4), (1.4, 2.8), (4, 2.8), (4, 4.2), (1.4, 4.2), (1.4, 7), (0, 7)],
+}
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("high", [9, 12, 18])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_word_of_filled_letters_is_no_place(tmp_path, turned, high, ppi):
+    k, body, at = high / 7, "", []
+    for i, c in enumerate("STEELSLEFT"):
+        x, y = 40 + i * 6.6 * k, 180
+        q = [(x + u * k, y + v * k) for u, v in GLYPHS[c]]
+        q = [(y, x) for x, y in q][::-1] if turned else q
+        body += path(q, True, col="0 g", op="f")
+        at.append((x + 0.7 * k, y + 0.7 * k) if not turned else (y + 0.7 * k, x + 0.7 * k))
+    assert listed(tmp_path, body, ppi, at) == set()
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_a_note_in_a_double_frame_is_no_place(tmp_path, ppi):
+    body = rect(171, 158, 78, 44) + rect(174, 161, 72, 38) + "".join(text(210, 167 + 9 * k, t) for k, t in enumerate(("SEE SCHEDULE", "MIN OPENING", "COORDINATE", "NOTE 4")))
+    assert listed(tmp_path, body, ppi, [(210, 176), (200, 185), (172.5, 180)]) == set()
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_a_thickness_tag_against_a_wall_is_no_place(tmp_path, ppi):
+    wall = mid(140 * ppi, 12 * ppi, 210, 180 - 12 - 6 * ppi)
+    body = hatch(wall, 3) + path(wall, True) + path(ring(12, n=4), True) + text(210, 180, '8"', 6)
+    assert listed(tmp_path, body, ppi, [(213, 184)], known=[wall]) == set()
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_a_balcony_with_a_second_line_along_its_edge_is_no_place(tmp_path, ppi):
+    w, h, e = 31 * ppi, 104 * ppi, 3.5 * ppi
+    x, y = 210 - w / 2 + e, 180 - h / 2 + e
+    edge = "".join(line((x, y + k * (h - 2 * e) / 12), (x, y + (k + 0.8) * (h - 2 * e) / 12)) for k in range(12)) \
+        + line((x, y), (x + w - 2 * e, y)) + line((x + w - 2 * e, y), (x + w - 2 * e, y + h - 2 * e)) + line((x, y + h - 2 * e), (x + w - 2 * e, y + h - 2 * e))
+    assert listed(tmp_path, path(mid(w, h), True) + edge, ppi, [(210, 170)]) == set()
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_a_wall_and_the_line_with_its_name_beside_it_are_no_wider_wall(tmp_path, ppi):
+    wall, y = mid(160 * ppi, 10 * ppi), 180 + 24 * ppi
+    x0, x1 = 210 - 80 * ppi, 210 + 80 * ppi
+    body = hatch(wall, 3) + path(wall, True) + line((x0, y), (x1, y)) + line((x0, 180), (x0, y)) + line((x1, 180), (x1, y)) + text(210, 180 + 15 * ppi, "LENGTH OF WALL", 6)
+    assert listed(tmp_path, body, ppi, [(210 + 60 * ppi, 180 + 14 * ppi)], known=[wall]) == set()
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_a_table_and_a_bath_against_a_hatched_wall_are_no_place(tmp_path, ppi):
+    """The wall's hatching is cut off at the wall when the sheet is printed: its lines run on, unseen, through what stands beside it."""
+    wall = mid(140 * ppi, 12 * ppi, 210, 100)
+    y = 100 + 6 * ppi + 1
+    table = "".join(line((150, y + 10 * k), (270, y + 10 * k)) for k in range(8)) + "".join(line((x, y), (x, y + 70)) for x in (150, 185, 230, 270)) \
+        + "".join(text(x, y + 5 + 10 * k, t, 5.5) for k in range(7) for x, t in ((167, f"F{k}"), (207, "4x4x12"), (250, "5-#5")))
+    bath = rect(210 - 30 * ppi, y, 60 * ppi, 30 * ppi) + path([(210 + 26 * ppi * math.cos(a / 16 * math.pi), y + 15 * ppi + 12 * ppi * math.sin(a / 16 * math.pi)) for a in range(32)], True)
+    cut = clipped(wall, "".join(line((x, 0), (x + 360, 360), w=0.25) for x in range(-360, 420, 4))) + path(wall, True)
+    assert listed(tmp_path, cut + table, ppi, [(207, y + 40)]) == set()
+    assert listed(tmp_path, cut + bath, ppi, [(210 + 10 * ppi, y + 15 * ppi)], known=[wall]) == set()
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_what_lies_between_the_slab_edge_and_the_lot_line_is_no_place(tmp_path, ppi):
+    i = lambda v: v * ppi                                          # noqa: E731
+    gap = [(100, 60), (100 + i(200), 60), (100 + i(200), 60 + i(8)), (100 + i(8), 60 + i(8)), (100 + i(8), 60 + i(60)), (100 + i(40), 60 + i(60)), (100 + i(40), 60 + i(180)), (100, 60 + i(180))]
+    col = box(100 + i(40), 60 + i(100), i(20), i(20))
+    body = path(gap, True) + hatch(col, 3) + path(col, True)
+    assert listed(tmp_path, body, ppi, [(100 + i(20), 60 + i(90))], known=[col]) == set()
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+def test_the_bars_round_an_opening_that_was_read_are_no_place(tmp_path, ppi):
+    hole, col = mid(110 * ppi, 20 * ppi), box(20, 20, 20 * ppi, 20 * ppi)
+    page = sheet(tmp_path, hatch(hole) + path(hole, True) + path(mid(170 * ppi, 34 * ppi), True, w=1.4) + path(col, True))
+    assert plan_unread.find(page, ppi, [col, hole], [col]) == []
+    assert plan_unread.find(page, ppi, [col, hole], [col, hole])
+
+
+@pytest.mark.parametrize("ppi", SCALES)
+@pytest.mark.parametrize("grey", ["0.8 G", "0.65 G", "0.55 G"])
+def test_a_room_of_the_grey_background_beside_a_column_is_no_place(tmp_path, grey, ppi):
+    col, room = mid(20 * ppi, 20 * ppi), box(210 + 10 * ppi, 160, 44 * ppi, 40 * ppi)
+    body = path(col, True, col="0 g", op="f") + path(room, True, col=grey, w=0.3)
+    assert listed(tmp_path, body, ppi, [(210 + 30 * ppi, 180)], known=[col]) == set()
+    assert listed(tmp_path, body.replace(grey, "0.5 0.5 0.9 RG"), ppi, [(210 + 30 * ppi, 180)], known=[col]) == {0}
+
+
 # ───────────── an empty outline that is joined to concrete ─────────────
 
 @pytest.mark.parametrize("ppi", SCALES)
@@ -267,7 +474,17 @@ TAGS = {
     "a level in a box": lambda p: (rect(188, 173, 44, 14) + text(210, 180, "T/S 42.50", 7), [(210, 180)]),
     "a note in a frame": lambda p: (rect(170, 160, 80, 40) + "".join(text(210, 168 + 8 * k, t) for k, t in enumerate(("SEE NOTE 4", "ON SHEET", "FOR DETAIL", "TYPICAL"))), [(210, 180), (180, 172)]),
 }
-NONE = {"a stair flight": flight, "bars side by side": bars, "a shaft crossed by its diagonals": shaft, "the architect's light rooms": rooms, "the cells of a table": table,
+def winding(p):
+    r = 36 * p
+    return path(ring(r), True) + "".join(line((210, 180), q, w=0.4) for q in ring(r, n=16)), [(210 + 0.6 * r, 180 + 0.25 * r)]
+
+
+def small_lot(p):
+    q = mid(170 * p, 118 * p)
+    return hatch(q, 5) + path(q, True) + rect(160, 174, 100, 12, col="1 g", op="f") + text(210, 180, "EXIST. BUILDING N.I.C.", 7), [(210 + 50 * p, 180 + 30 * p)]
+
+
+NONE = {"a stair flight": flight, "a winding stair": winding, "a neighbour's small house": small_lot, "bars side by side": bars, "a shaft crossed by its diagonals": shaft, "the architect's light rooms": rooms, "the cells of a table": table,
         "the neighbour's lot": lot, "a slab edge": slab_edge, "a north sign": north, "the flag of a section cut": cut_flag, "a dimension": dimension, **TAGS}
 
 

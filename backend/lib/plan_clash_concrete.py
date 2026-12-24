@@ -687,17 +687,16 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
                 polys = [S.to_arch(k["square"], reg)]
                 shape = polys[0]
             by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "style": k.get("style"), "ink": k.get("ink"),
-                                       "ink_shape": " ".join(f"{v:.0f}" for v in b) if k.get("ink") else None, "levels": set(pr.get("levels") or []),
+                                       "ink_shape": " ".join(f"{v:.0f}" for v in b) if k.get("ink") or k.get("style") else None, "levels": set(pr.get("levels") or []),
                                        "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
     rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     return by, rows
 
 
-FILL_WHAT = "Hatched or filled area the app could not identify"
 INK_WHAT = "Check on site"
 #: this many places are listed one by one on one structural sheet; the rest share one line and one picture
 INK_MOST = 3
-INK_KIND = {"fill": "a filled shape", "outline": "an empty outline"}
+INK_KIND = {"fill": "a filled shape", "outline": "an empty outline", "hatched": "a hatched shape"}
 INK_LOOK = "The app does not know this drawing style: look at it on the structural plan"
 
 
@@ -760,7 +759,7 @@ def _ink_over(items: List[dict]) -> List[dict]:
                f"The app does not know their drawing style: look at them on the structural plan, {sheet}.")
         more.append(dict(first, reason=why, floors=floors, floors_text=C.floors_words(floors), level=level_name(floors[0]),
                          place=f"plan {first['crop']['sheet']}", crosses=sorted({c for it in rest for c in it["crosses"]}), crop=crop,
-                         places=n, ink_place=sum(it["ink_place"] for it in rest), id=C._flag_id("unread more", track, sheet)))
+                         places=n, ink_place=sum(it["ink_place"] for it in rest), id=C._flag_id("unread more", track, sheet), fill_style=None))
     return [it for it in items if id(it) not in gone] + more
 
 
@@ -777,14 +776,11 @@ def style_notes(skips: Sequence[dict]) -> List[dict]:
     return out
 
 
-STYLES_LOOKED_FOR = ("the app looks for concrete in the styles it knows, for painted, hatched and dotted shapes with an outline, and for empty "
-                     "outlines joined to concrete. Shapes drawn in any other style are not listed.")
+STYLES_LOOKED_FOR = ("the app looks for concrete in the styles it knows, for painted, hatched and dotted shapes up to about 10 feet wide, and for "
+                     "plain outlines that join such concrete. A shape in any other style, or one the app cannot tell for sure, is not listed: "
+                     "look for it on the structural plan.")
 STYLES_NOT_LOOKED = ("the app could not go through everything drawn here, so shapes in a style it does not know are not listed. Look for them on "
                      "the structural plan.")
-
-
-def _fill_words(style: str) -> str:
-    return "a hatched area" if "hatching" in style else ("a filled area" if "fill" in style else "a marked area")
 
 
 def unread_line(row: dict) -> str:
@@ -937,16 +933,14 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         crosses = sorted(f["labels"])
         what, why = UNREAD_WHAT, AROUND_WHY if z.get("ring") else UNREAD_WHY
         style = z.get("style")
-        if style and crosses:
-            what = FILL_WHAT
-            why = f"Check on site: goes through {_fill_words(style)} the app could not identify."
-        elif style:
+        kind = z.get("ink") or (crosses and style and ("hatched" if "hatching" in style else "fill"))
+        if style and not crosses:
             what = f"{style[0].upper()}{style[1:]} not checked as concrete"
             why = f"{style[0].upper()}{style[1:]} ({f.get('n', 1)} area{'s' if f.get('n', 1) != 1 else ''}) " \
                   "was not checked as concrete."
-        if z.get("ink"):
-            what, why = INK_WHAT, ink_words(_plain_sheet_no(z["s_sheet"]), z["ink"], crosses)
-        if z.get("ink") and pts:                 # one picture holds every mark of the place
+        if kind:
+            what, why = INK_WHAT, ink_words(_plain_sheet_no(z["s_sheet"]), kind, crosses)
+        if kind and pts:                 # one picture holds every mark of the place
             x0, x1, y0, y1 = min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts)
             hw, hh = max(hw, (x1 - x0) / 2 + 40.0), max(hh, (y1 - y0) / 2 + 40.0)
             crop["box"] = [round((x0 + x1) / 2 - hw, 1), round((y0 + y1) / 2 - hh, 1), round((x0 + x1) / 2 + hw, 1), round((y0 + y1) / 2 + hh, 1)]
@@ -960,10 +954,8 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         item["id"] = C._flag_id("unread", track, a_pid, cx, cy)
         if style:
             item["fill_style"] = style
-        if (z.get("ink") or style) and crosses:
-            item["ink_place"] = len(f["marks"]) + len(f["runs"])
-            if z.get("ink"):
-                item["ink_shape"] = z["ink_shape"]
+        if kind:
+            item.update(ink_place=len(f["marks"]) + len(f["runs"]), ink_shape=z["ink_shape"])
         out.append(item)
     return _ink_over(_ink_once(out))
 

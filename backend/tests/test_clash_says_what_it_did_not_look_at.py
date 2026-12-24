@@ -127,9 +127,9 @@ def notes(looked, areas=(), plumbing=()):
 def test_nothing_found_never_stands_without_the_styles_that_are_looked_for():
     said, out = notes([True, True], plumbing=[stack(300, 300, 2.0)])
     assert out["items"] == [] and len(said) == 1 and said[0]["style_note"] == "kinds" and said[0]["track"] == "t"
-    assert "S-202 and S-203" in said[0]["why"] and "any other style are not listed" in said[0]["why"]
+    assert "S-202 and S-203" in said[0]["why"] and "any other style, or one the app cannot tell for sure, is not listed" in said[0]["why"]
     front = front_page(out)
-    assert any("S-202 and S-203" in v and "any other style are not listed" in v for v in front)
+    assert any("S-202 and S-203" in v and "any other style, or one the app cannot tell for sure, is not listed" in v for v in front)
     assert "may be concrete" not in json.dumps(out)
 
 

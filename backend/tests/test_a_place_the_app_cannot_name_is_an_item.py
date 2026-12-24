@@ -23,20 +23,26 @@ PAIR_REG = dict(REG, dx=0.0, dy=0.0)
 ONE = "A pipe goes through what looks like a filled shape on S-202. The app does not know this drawing style: look at it on the structural plan, S-202."
 
 
-def sheet(tmp_path, body: str):
+def sheet(tmp_path, body: str, layer: str = "", name: str = "sheet"):
+    """`layer`: the CAD layer everything in the body is on."""
+    body = f"/OC /L0 BDC\n{body}EMC\n" if layer else body
     text = "".join(f"BT /F1 9 Tf 1 0 0 1 {x} {H - 660} Tm ({t}) Tj ET\n" for t, x in (('3/16"', 700), ("=", 728), ("1'-0\"", 740)))
     data = (text + f"q 1 0 0 -1 0 {H} cm\n" + body + "Q\n").encode()
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".encode(),
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {'/Properties << /L0 6 0 R >>' if layer else ''} >> >>".encode(),
             b"<< /Length %d >>\nstream\n" % len(data) + data + b"\nendstream", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
-    out, at = b"%PDF-1.4\n", []
+    if layer:
+        objs[0] = b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] /ON [6 0 R] >> >> >>"
+        objs.append(f"<< /Type /OCG /Name ({layer}) >>".encode())
+    out, at = b"%PDF-1.5\n", []
     for i, o in enumerate(objs, 1):
         at.append(len(out))
         out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
     x = len(out)
-    out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % a for a in at)
-    f = tmp_path / "sheet.pdf"
-    f.write_bytes(out + b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % x)
+    n = len(objs) + 1
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % n + b"".join(b"%010d 00000 n \n" % a for a in at)
+    f = tmp_path / f"{name}.pdf"
+    f.write_bytes(out + b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (n, x))
     return plan_page.open_page(str(f), 1)
 
 
@@ -172,3 +178,54 @@ def test_the_place_of_a_member_that_was_dropped_is_looked_at_again():
 def test_a_page_with_no_drawing_file_behind_it_is_said_not_to_be_looked_at():
     from tests.test_a_concrete_frame_is_read_from_its_own_geometry import FakePage, column_at
     assert SC.read_concrete(FakePage(column_at(100, 100)))["ink_areas"] is None
+
+
+@pytest.mark.parametrize("layer", ["", "S-FOOTING"])
+def test_a_sheet_with_layer_names_is_looked_at_like_one_without(tmp_path, monkeypatch, layer):
+    """Through the pass itself: the sheets are paired by title, read, and handed to the clash check."""
+    from lib import plan_structural as S
+    pages = [{"page_id": "a3", "sheet_number": "A-103", "sheet_title": "3RD FLOOR PLAN"}, {"page_id": "s3", "sheet_number": "S-202.00", "sheet_title": "3RD FLOOR FRAMING PLAN"}]
+    monkeypatch.setattr(S, "register_pair", lambda *a, **k: dict(PAIR_REG))
+    got = S.run_track(pages, lambda p: sheet(tmp_path, grey(300, 300) if p["page_id"] == "s3" else grey(10, 10), layer, str(p["page_id"])), track="t")
+    (pair,) = got["summary"]["pairs"]
+    assert pair["ink_looked"] is True and len([a for a in pair["unread_areas"] if a.get("ink")]) == 1
+    pair["registration"] = dict(PAIR_REG)
+    rows = [dict(struct("column", [[900, 600], [920, 600], [920, 620], [900, 620]]), s_sheet=dict(S3), track="t")]
+    skips = C.skipped_shapes({"t": {"rows": rows, "summary": got["summary"]}})
+    res = C.check_gated(rows, [dict(stack(313, 313, 2.0), track="t")], PAGES, scales=SCALES, skips=skips)
+    (it,), served = shown(res)
+    assert it["why"].startswith(ONE)
+    assert any(n.get("style_note") == "kinds" and "S-202" in n["why"] for n in C.route_payload(served)["not_checked"])
+
+
+def test_a_layered_sheet_that_prints_no_scale_is_said_not_to_be_looked_at(tmp_path, monkeypatch):
+    from lib import plan_structural as S
+    page = sheet(tmp_path, grey(300, 300), "S-FOOTING")
+    assert S.read_structure(page)["ink_areas"]
+    monkeypatch.setattr(SC, "printed_scales", lambda page: set())
+    assert S.read_structure(page)["ink_areas"] is None
+
+
+def dashed_band(x, y, w=50, h=14):
+    """Hatching between dashed edges: the older reader has a name for this one."""
+    out = f"[9 3] 0 d 0.5 w 0 G {x} {y} {w} {h} re S [] 0 d 0.12 w\n"
+    for k in range(x - h + 6, x + w, 6):
+        a, b = max(k, x), min(k + h, x + w)
+        out += f"{a} {y + h - (a - k)} m {b} {y + h - (b - k)} l S\n" if b - a > 1 else ""
+    return out
+
+
+@pytest.mark.parametrize("draw, words", [(dashed_band, "a hatched shape"), (lambda x, y: black((x, y), (x + 18, y), (x + 18, y + 27), (x, y + 27)), "a filled shape")])
+def test_hatched_and_black_areas_share_the_three_places_and_their_words(tmp_path, draw, words):
+    at = [(80 + 110 * i, 150 + 60 * (i % 3)) for i in range(5)]
+    got, res = check(tmp_path, "".join(draw(x, y) for x, y in at) + grey(300, 450) + grey(500, 450),
+                     [stack(x + 9, y + 7, 1.5, tag=f"SS-{i}") for i, (x, y) in enumerate(at)] + [stack(313, 463, 1.5, tag="G1"), stack(513, 463, 1.5, tag="G2")])
+    assert len(got["fill_areas"]) == 5
+    items, rows = shown(res)
+    one, more = [i for i in items if not i.get("places")], [i for i in items if i.get("places")]
+    assert len(one) == 3 and [m["places"] for m in more] == [4] and "through 7 shapes on S-202" in more[0]["why"]
+    assert all("The app does not know this drawing style: look at it on the structural plan, S-202." in i["why"] for i in one)
+    assert C.route_payload(rows)["summary"]["headline"] == "Nothing found yet, 7 places to check on site"
+    assert any("7 places to check on site" in g for g in floor3(res)["gaps"])
+    alone, _rows = shown(check(tmp_path, draw(80, 150), [stack(89, 157, 1.5)])[1])
+    assert len(alone) == 1 and alone[0]["what"].startswith("Check on site: ") and f"what looks like {words} on S-202" in alone[0]["why"]
