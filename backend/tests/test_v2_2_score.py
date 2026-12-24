@@ -29,7 +29,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
 os.environ.setdefault("DB_NAME", "smoke_test")
@@ -622,6 +622,9 @@ class TestGetRiskScoreFiltersModelVersion(unittest.TestCase):
         # exactly db.risk_scores.find(...).sort(...).limit(...).
         stub_db = MagicMock()
         stub_db.risk_scores = risk_scores
+        # The route checks the project's company before it reads a score.
+        stub_db.projects.find_one = AsyncMock(return_value={
+            "_id": "P1", "company_id": "co_a", "status": "active"})
 
         client, restore = _setup_authed_client()
         try:
@@ -715,6 +718,9 @@ class TestGetRiskScoreHistoryFiltersModelVersion(unittest.TestCase):
 
         stub_db = MagicMock()
         stub_db.risk_scores = risk_scores
+        # The route checks the project's company before it reads a score.
+        stub_db.projects.find_one = AsyncMock(return_value={
+            "_id": "P1", "company_id": "co_a", "status": "active"})
 
         client, restore = _setup_authed_client()
         try:
