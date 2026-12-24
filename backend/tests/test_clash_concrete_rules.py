@@ -458,7 +458,7 @@ class RoundThreeWording(unittest.TestCase):
 
     def test_the_crop_route_carries_the_same_access_rule_as_the_list(self):
         src = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "server.py"), encoding="utf-8").read()
-        i = src.index('"/projects/{project_id}/plan-clash/{item_id}/crop"')
+        i = src.index('"/projects/{project_id}/plan-clash/{item_id:printed}/crop"')
         head = src[i:i + 400]
         self.assertIn("require_project_access", head)
         self.assertIn("get_project_admin_user", head)
