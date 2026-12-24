@@ -344,6 +344,12 @@ def title_below(box: Tuple[float, float, float, float], titles: Sequence[Dict[st
     return min(below, key=lambda t: (t["y"] - cy) + ACROSS_WEIGHT * abs(t.get("cx", t["x0"]) - cx))
 
 
+def _two_kinds_of_floor(levels: Sequence[str]) -> bool:
+    """One drawing title naming a numbered floor AND another level ("CELLAR & 1ST FLOOR"): not a typical plan, so its tags
+    are never counted once per floor, and which of the two a tag is on is not known."""
+    return len({str(lv).isdigit() for lv in levels}) > 1
+
+
 def _drawings_of(tags: List[Dict[str, Any]], titles: Sequence[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
     """{title index: {"title", "levels", "marks": Counter, "tags": [...]}} - every tag put under the
     drawing whose title is below it in its column; a tag under none is {-1: ...}."""
@@ -438,6 +444,10 @@ def read_plan(page, heater_tags: Iterable[str] = ()) -> Dict[str, Any]:
     spec = Counter(w[0].upper().replace("-", "") for w in words if _SPEC.match(w[0].upper())
                    and (edge is None or (w[1] + w[3]) / 2 <= edge))
     orphans = got.pop(-1, None)
+    for i in [i for i, d in got.items() if _two_kinds_of_floor(d["levels"])]:
+        d = got.pop(i)
+        orphans = orphans or {"marks": Counter()}
+        orphans["marks"].update(d["marks"])
     return {"drawings": [dict(d, index=i) for i, d in sorted(got.items())],
             "orphans": orphans["marks"] if orphans else Counter(), "ignored": ignored, "spec": spec,
             "titles": titles, "edge": edge, "rules": rules, "words": words}
@@ -453,7 +463,7 @@ def room_labels(page, word: str) -> Dict[str, int]:
     titles = drawing_titles(words, edge, plan_word=False)
     out: Dict[str, int] = defaultdict(int)
     for d in _drawings_of(tags, titles).values():
-        for lv in d["levels"]:
+        for lv in [] if _two_kinds_of_floor(d["levels"]) else d["levels"]:
             out[lv] += len(d["tags"])
     return dict(out)
 
@@ -626,7 +636,7 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
     for m, n in sorted(orphans.items()):
         if m in FIXTURES or m in DRAINS:
             rows.append(dict(base, scope="tag", status="refused", mark=m, item=_item(m), level=None,
-                             refused=(f"{m}: {_n(n, 'tag')} {'is' if n == 1 else 'are'} printed under no drawing title, so "
+                             refused=(f"{m}: {_n(n, 'tag')} {'is' if n == 1 else 'are'} printed under no drawing title that says which one floor it is, so "
                                       f"{'its' if n == 1 else 'their'} floor is not known and "
                                       f"{'it is' if n == 1 else 'they are'} not counted"), places=[], check=""))
     return rows

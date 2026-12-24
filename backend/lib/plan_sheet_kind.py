@@ -56,7 +56,7 @@ _LEVEL_WORD = re.compile(r"\b(FLOORS?|FLRS?|LEVELS?|ROOF|MEZZANINE|PENTHOUSE|BUL
 
 #: combined sheets: one number, two disciplines
 _COMBINED = {"MEP": ("P", "M"), "MP": ("P", "M")}
-_LETTERS = re.compile(r"^([A-Z]{1,3})\s*[-.]?\s*\d", re.I)
+_LETTERS = R._NUM
 #: a plan sheet number: letters (any prefix), an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
 PLAN_NUMBER = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)\.?(\d\d)(?:\.(\d\d))?$")
 

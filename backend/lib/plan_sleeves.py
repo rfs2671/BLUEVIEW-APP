@@ -921,12 +921,6 @@ def read_note(boxes, phrase: str) -> Optional[Dict[str, Any]]:
                      max(x["bbox"][2] for x in part), max(x["bbox"][3] for x in part)]}
 
 
-def _revision_dates(words) -> List[str]:
-    """Dates printed on the sheet, as printed (the revision block's date is among them)."""
-    return sorted({str(w[0] if isinstance(w, (tuple, list)) else w.get("text")) for w in words
-                   if _DATE.match(str(w[0] if isinstance(w, (tuple, list)) else w.get("text")))})
-
-
 __all__ = ["sheet_labels", "sheet_facts", "sheet_dates", "read_note", "plan_scales", "read_redraw", "redraw_rows", "REDRAW_SOURCE", "EMIT_VERSION", "RECORD_SLEEVE", "RECORD_SHEET", "LEGEND_NAMES", "ROUND_SYSTEMS", "OPENING_SYSTEMS",
            "read_legend", "is_sleeve_sheet", "title_of_page", "floors_of_title", "read_sheet", "page_scale",
            "ScaledPage", "a_plans_by_floor", "candidate_pages", "sleeve_rows", "sheet_row",

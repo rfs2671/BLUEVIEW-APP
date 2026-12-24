@@ -247,6 +247,7 @@ _SEE_FLOOR = re.compile(r"\bSEE\b.{0,40}?\b(?:\d{1,3}\s?(?:ST|ND|RD|TH)|" + "|".
 
 def _unbracketed(title: Any) -> str:
     t = _SEE_BRACKET.sub(" ", str(title or ""))
+    t = re.sub(r"\bTHRU\.", "THRU", t, flags=re.I)
     return _COMPOUND_RX.sub(lambda m: _digits(_TENS[m.group(1).upper()] + _UNIT_ORD[m.group(2).upper()]), t)
 
 
@@ -1161,6 +1162,28 @@ def undeclared_forms(title: Any) -> List[str]:
     return [name for name, rx in _DELETED_FORMS.items() if re.search(rx, t)]
 
 
+#: a drawing of PART of a floor, said in words the grammar does not read (NORTH WING, AREA 1, WEST HALF, 2ND FLOOR EAST
+#: PLAN). What only looks like one (an area schedule, a flood zone, a block wall, a tax block) is taken out first.
+_NO_PART = re.compile(
+    r"\bBLOCK\s*[:#]?\s*\d+\W+(?:AND\s+)?LOTS?\b|\b(?:FLOOR|FLOOD)\s+(?:AREAS?|ZONES?)\b|\bWING\s+WALLS?\b|\bSIDE\s+YARDS?\b"
+    r"|\bAREA\s+(?:DRAINS?|SCHEDULES?|CALC[A-Z]*|TABLES?|TABULATIONS?|DIAGRAMS?)\b|\bHALF\s+(?:BATHS?|HEIGHT|SIZE|SCALE)\b")
+_DIRECTION = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
+_PART_OF = re.compile(
+    r"\b(?:WINGS?|HALF|HALVES|AREA|ZONE|SECTOR|QUADRANT|PORTION|SEGMENT|SIDE)\b|\b(?:PHASE|BLOCK)\s*-?\s*(?:[A-Z]|\d{1,2}|II|III|IV|ONE|TWO|THREE)\b"
+    r"|\b(?:FLOORS?|FLRS?|FL|LEVEL)\.?\s+" + _DIRECTION + r"\s+(?:[A-Z]+\s+)?PLANS?\b|\bPLANS?\W+" + _DIRECTION + r"\W*$"
+    r"|^\W*" + _DIRECTION + r"\s+\d{1,2}(?:ST|ND|RD|TH)\s+FL")
+
+
+_A_FLOOR = re.compile(r"\b(?:FLOORS?|FLRS?|FL|LEVELS?|ROOF|CELLAR|BASEMENT|MEZZ(?:ANINE)?|PENTHOUSE|BULKHEAD|ATTIC)\b")
+
+
+def _part_of(title: Any) -> Optional[str]:
+    """The words that say a plan draws only part of its floor, in a title the grammar does not read, else None."""
+    t = _NO_PART.sub(" ", re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip())
+    m = _PART_OF.search(t) if _A_FLOOR.search(t) else None
+    return m.group(0).strip() if m else None
+
+
 def _coverage(title: Any) -> tuple:
     """(whole | partial | unknown, reason). `whole`: the title names its floors and nothing limits them. `partial`: it says it covers only
     PART of them (an area qualifier, PARTIAL, ENLARGED, PART n OF m, n OF m). `unknown`: the title cannot settle it (not read, names no
@@ -1169,6 +1192,8 @@ def _coverage(title: Any) -> tuple:
     t = re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()
     if re.search(r"\bKEY\s+PLANS?\b", t):
         return "unknown", "the sheet carries a key plan, so the floor may be split"
+    if p["status"] != "named" and _part_of(title):
+        return "partial", f"the words {_part_of(title)}"
     if p["status"] == "unparsed":
         return "unknown", "the title is not read: " + (p["unparsed"][0] if p["unparsed"] else "unreadable")
     if p["status"] != "named":
@@ -1187,6 +1212,103 @@ def _coverage(title: Any) -> tuple:
     if "PART" in words:
         return "partial", "the word PART"
     return "whole", "names its floors and nothing that limits them"
+
+
+# ── THE NUMBERED FLOORS OF ANY TITLE, FOR EVERY READER ─────────────────────
+#
+# plan_sheet_roles.title_levels and plan_takeoff_plain.floor_keys both ask here. The closed grammar above is the
+# authority. A title it does not read names a floor only when nothing in it can move that floor: one number, printed with
+# its own floor word. Anything else is UNKNOWN (None), and the sheet is asked about: a wrong floor is worse.
+
+#: a floor under a name no number can be put to (GROUND may be 1; LEVEL 2 may be floor 1)
+_NO_NUMBER = re.compile(r"\b(?:GROUND|LOBBY|STREET|MAIN|LOWER|UPPER)\s+(?:FLOORS?|FLRS?|LEVELS?)\b|\bGROUND\b(?=\s*(?:[,&/+]|AND\b|PLANS?\b|$))"
+                        r"|\b(?:LEVELS?|LVLS?)\s*-?\s*\d{1,2}\b|\b(?:ATTIC|PODIUM)\b", re.I)
+#: the same names in brackets after a numbered floor say it again: "1ST FLOOR PLAN (GROUND LEVEL)"
+_SAID_AGAIN = re.compile(r"\(\s*(?:AT\s+)?(?:GROUND|MAIN|STREET|LOBBY)(?:\s+(?:FLOOR|LEVEL))?\s*\)", re.I)
+#: a roof that is not the main roof
+OTHER_ROOF = re.compile(r"\b(?:LOW|LOWER|UPPER|HIGH|HIGHER|SETBACK)\s+ROOFS?\b|\bROOF\s+TERRACES?\b", re.I)
+#: "FLOOR 3 PLAN", "FLOORS 3 THRU 6": bare numbers after the word; where the grammar does not read them
+_FLOOR_N = re.compile(r"\bFLOORS?\s*#?\s*\d{1,2}\b", re.I)
+_L_NUMBER = re.compile(r"^\W*L\s?-?\d{1,2}\b", re.I)
+_FLOOR_ABBR = re.compile(r"\b(?:FLRS?|FLS?)\b\.?", re.I)
+#: words that say what a floor's plan is for and never which floor: the title is read again without them. CLOSED.
+_HARMLESS = re.compile(r"\b(?:PARTITIONS?|DIMENSION(?:ED|S)?|WALLS?|CONSTRUCTION|EQUIPMENT|PIPING|DUCTWORK|HEATING|COOLING|FURNITURE|"
+                       r"REFLECTED|CEILINGS?|DEMOLITION|DEMO|FINISH(?:ES)?|LAYOUT|GENERAL|RESIDENTIAL|COMMERCIAL|TENANT|AMENDED|REVISED|APARTMENTS?|TYPICAL|TYP\.?)\b", re.I)
+#: some of the floors a title counts, and not the others: the ones meant are not known
+_SOME_OF = re.compile(r"\b(?:EXCEPT(?:ING)?|EXCL(?:UDING|UDES|\.)?|EVEN|ODD|BUT|OTHER)\b|\bALTERNAT(?:E|ING)\s+(?:FLOOR|LEVEL)S?\b", re.I)
+#: "5TH FLOOR AND ABOVE"
+_AND_UP = re.compile(r"(?:\bAND\b|&|\bOR\b)\s*(?:ABOVE|BELOW|UP|UPWARDS?|HIGHER|LOWER|OVER)\b", re.I)
+#: a word in front of a number that makes it a pointer to another floor, not this drawing's floor
+_POINTS = re.compile(r"\b(?:REFER|REF|SEE|MATCH(?:ES|ING)?|CONT(?:INUED|INUES|INUATION)?|SAME|LIKE|SIM(?:ILAR)?|PER|FROM|BETWEEN|EXCEPT|"
+                     r"EXCLUDING|ABOVE|BELOW|OVER|UNDER|BENEATH|TO|THRU|THROUGH)\b", re.I)
+_NTH = re.compile(r"\b(\d{1,2})\s?(?:ST|ND|RD|TH)\b", re.I)
+_ITS_FLOOR_WORD = re.compile(r"\s*(?:(?:PROPOSED|NEW)\s+)?(?:FLOORS?|LEVELS?|LVLS?)\b", re.I)
+#: a number with no floor word counts something else only when a word of its own follows it (9TH AV., 2ND ISSUE); before a
+#: mark, the end, or one of these it may be one more floor of a list, a range or a clause
+_COUNTS_SOMETHING_ELSE = re.compile(r"\s*(?!(?:AND|OR|TO|THRU|THROUGH|UP|UNTIL|TILL|PLUS|AS|SIM(?:ILAR)?|TYP(?:ICAL)?|PLANS?|FRAMING|SLABS?|"
+                                    r"STRUCTURAL)\b)[A-Z]{2,}", re.I)
+_PARTS = re.compile(r"&|\bAND\b|[,;/+]", re.I)
+
+
+def unnumbered_floor(title: Any) -> bool:
+    """The title says it is a floor, under a name no number can be put to: GROUND FLOOR, LOWER LEVEL, LEVEL 3, L3, LOW ROOF."""
+    t = _SAID_AGAIN.sub(" ", str(title or ""))
+    return bool(_NO_NUMBER.search(re.sub(r"\b(?:CELLAR|BASEMENT)\s+LEVEL\s+\d\b", " ", t, flags=re.I)) or OTHER_ROOF.search(t)
+                or _L_NUMBER.search(t) or (_FLOOR_N.search(t) and numbered_floors(title) == []))
+
+
+def _named_floors(title: str) -> Optional[set]:
+    r = parse(title)
+    return {int(k[6:]) for k in r["tokens"] if k.startswith("FLOOR_")} if r["status"] == "named" else None
+
+
+def _numbered_floors(title: str) -> Optional[tuple]:
+    if TITLE_CUT in title or floor_unknown(title):
+        return None
+    t = _FLOOR_ABBR.sub("FLOOR ", _SAID_AGAIN.sub(" ", readable(title, digits=True)))
+    t = re.sub(r"[\u2013\u2014\u2212\u2026]|\.{2,}", "-", t)
+    numbers = _NTH.findall(t)
+    beside = re.sub(r"\b(?:CELLAR|BASEMENT)\s+LEVEL\s+\d\b", " ", t, flags=re.I)
+    if _NO_NUMBER.search(beside):
+        # "GROUND & 2ND FLOOR PLAN", "CELLAR & GROUND FLOOR PLAN": one of the floors drawn has no number
+        return None if numbers or re.search(r"\b(?:CELLAR|BASEMENT|ROOF|MEZZ(?:ANINE)?|PENTHOUSE|BULKHEAD)\b", t, re.I) else ()
+    if len(numbers) > 1 and _SOME_OF.search(t):
+        return None
+    for words in (_FLOOR_ABBR.sub("FLOOR ", title), t, re.sub(r"\s+", " ", _HARMLESS.sub(" ", t))):
+        got = _named_floors(words)
+        if got is not None:
+            return tuple(sorted(got))
+    if not numbers:
+        return ()
+    # several plans on one sheet, each part of the title a floor of its own: "1ST FLOOR PLAN & 2ND FLOOR PLAN"
+    parts = [x for x in _PARTS.split(t) if x.strip()]
+    each = [_named_floors(x) for x in parts]
+    if len(parts) > 1 and all(g is not None for g in each) and not any(_POINTS.search(x) for x in parts if " - " not in x):
+        return tuple(sorted(set().union(*each)))
+    if _AND_UP.search(t):
+        return None
+    found = set()
+    for m in _NTH.finditer(t):
+        after = t[m.end():]
+        if _ITS_FLOOR_WORD.match(after):
+            if _POINTS.search(t[:m.start()]):
+                return None
+            found.add(int(m.group(1)))
+        elif not _COUNTS_SOMETHING_ELSE.match(after):
+            return None
+    return tuple(found) if len(found) <= 1 else None
+
+
+_numbered_cached = functools.lru_cache(maxsize=4096)(_numbered_floors)
+
+
+def numbered_floors(title: Any) -> Optional[List[int]]:
+    """The numbered floors a title names, [] when it names none, None when it speaks of floors that cannot be told. Total."""
+    try:
+        got = _numbered_cached(str(title or "")[:MAX_TITLE])
+    except Exception:                                       # noqa: BLE001 - total by contract
+        return None
+    return None if got is None else list(got)
 
 
 # ── TOTAL FUNCTIONS: nothing in this module raises on any title; an internal failure reads as "unparsed" ───────────────────────

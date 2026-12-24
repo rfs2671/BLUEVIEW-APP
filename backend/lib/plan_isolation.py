@@ -27,6 +27,7 @@ WHAT = {
     "tags": "the tag symbols on this plan could not be read",
     "schedule": "the shear wall schedule on this sheet could not be read",
     "framing": "this framing plan could not be read against its architectural plan",
+    "floors": "the floors drawn on this sheet could not be told apart, so nothing on it is counted",
     "level": "this plan could not be lined up with the floor below",
 }
 FATAL = (PlanFileUnavailable, MemoryError)

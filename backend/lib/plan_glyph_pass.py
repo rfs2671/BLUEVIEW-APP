@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from lib.plan_isolation import FATAL, sheet_failed, sheet_name
+from lib.plan_isolation import FATAL, WHAT, sheet_failed, sheet_name
 from lib import plan_derive as derive
 from lib import plan_emit as emit
 from lib import plan_stairs
@@ -183,6 +183,11 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     for page, why, role in paired["refused"]:
         rows += emit.refusal_rows([(page, why, role)])
         summary["refused_sheets"].append([page.get("sheet_number"), why, role])
+        if role == derive.ROLE_ARCHITECTURAL and len((page.get("sheet_reading") or {}).get("levels") or []) > 1:
+            # the sheet is the floors' own plan and none of them is read off it: every total it would add to says so
+            failures.append({"sheet": page.get("sheet_number"), "file_name": page.get("file_name"),
+                             "page_number": page.get("page_number"), "step": "floors",
+                             "why": f"{sheet_name(page)}: {WHAT['floors']}", "error": None})
 
     door = {"inches": None, "doors": {}, "why": "no door schedule in the set"}
     tell(progress, "stage", stage="door")

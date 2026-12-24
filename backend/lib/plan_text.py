@@ -1166,8 +1166,10 @@ _SHEET_POSITION_RE = re.compile(r"(?<![\d.])(\d{1,3})\s*OF\s*(\d{1,3})(?!\d)", r
 # MEASURED BEFORE CHANGING, against all 173 sheet numbers the corpus holds:
 # zero become unfindable, zero become invalid. The six shapes above stop being
 # accepted, and `A.0.1` starts being both found and valid.
+#: 'SP/SD-002.00': two trades on one sheet. The same closed list as plan_sheet_roles.TWO_TRADES (this module imports nothing of it)
+_TWO_TRADES = r"(?:SP|SD|FP|FA|PL|ME|MH|EL|ST|AR)"
 _SHEET_NUMBER_RE = re.compile(
-    r"^(?:[A-Z]{1,3}-\d{3}(?:\.\d{2}|[A-Z]?)"
+    r"^(?:(?:" + _TWO_TRADES + r"/" + _TWO_TRADES + r"|[A-Z]{1,3})-\d{3}(?:\.\d{2}|[A-Z]?)"
     r"|[A-Z]{1,3}\.\d{1,2}(?:\.\d{1,2})+)$")
 
 
@@ -2364,6 +2366,10 @@ def discipline_for_page(sheet_number: str = "", sheet_title: str = "",
     if by_number and (n is None or n >= 2):
         return by_number
     by_title = discipline_from_title(sheet_title)
+    # "FIRST FLOOR PLAN" names no trade: a number that names one (P-201, SP/SD-002) says whose plan it is
+    if by_number in ("ME", "PL", "ST", "SP", "FA", "EL") and by_title == "AR" \
+            and discipline_from_title(re.sub(r"\bFLOOR\s+PLANS?\b", " ", str(sheet_title or ""), flags=re.I)) != "AR":
+        return by_number
     # A PAGE WITH NO SHEET NUMBER, IN A FILE WHOSE OTHER SHEETS PRINT ONE TRADE: "FIRST FLOOR PLAN" in a plumbing set is that
     # trade's plan, not the architect's. A title that names a trade of its own still wins.
     if file_trade and not str(sheet_number or "").strip() and by_title in (None, "AR"):

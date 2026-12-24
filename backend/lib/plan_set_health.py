@@ -199,7 +199,8 @@ def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=
     try:
         pg = _pp.PlanPage(path, page_number, cache_dir=cache_dir)
         stems = set(bubble_references(pg.directed_words, pg.drawings))
-    except Exception:                           # a page that cannot be read: text only
+    except Exception as e:                      # not read HERE (it may be the worker's memory): the caller reads it again
+        logger.warning("set_health bubble read: page %s was not read by a worker (%r)", page_number, e)
         stems = None
     finally:
         if pg is not None:
@@ -295,7 +296,8 @@ _MIN_PAGES_FOR_WORKERS = 4
 
 
 def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any]):
-    """Per page (in order): the callout-bubble stems, or None for a page that could not be read; or None
+    """Per page (in order): the callout-bubble stems, UNREAD for a page no worker read (the caller reads it once more,
+    alone), None for a page that could not be opened; or None
     when the pages cannot be read in worker processes at all (the caller then runs the serial loop, which
     is the code this replaces). `open_page` is still called in THIS process, once per page and in page
     order, as the serial loop did - it is what fetches a file - and only the page's path and number go
@@ -362,7 +364,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                 slowest = (took, i)
             if fresh is not None:
                 _pp._WORDS.put(key, fresh)      # the cache the serial loop would have filled
-            out.append(stems)
+            out.append(UNREAD if stems is None else stems)
         if failed is None:
             logger.info("set_health bubble read: %d worker processes, %d pages, slowest page %.1fs (index %s), "
                         "%.1fs in all", workers, len(pages), slowest[0], slowest[1], time.monotonic() - started)
@@ -449,8 +451,8 @@ def missing_references(pages: Sequence[dict], present: Set[str],
                 pg = open_page(p)
                 for s in bubble_references(pg.directed_words, pg.drawings):
                     refs.setdefault(s, "callout bubble")
-            except Exception:                   # a page that cannot be read: text only
-                pass
+            except Exception as e:              # a page that cannot be read: text only
+                logger.warning("set_health bubble read: %s is read by its text alone (%r)", src, e)
             finally:
                 if pg is not None and hasattr(pg, "close"):
                     pg.close()
@@ -592,22 +594,29 @@ _BULKHEAD_SHORT = ("A", "S")
 _TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
 
 
+_LEVEL_WORD = {"subcellar": "sub-cellar"}
+
+
 def floors_said(floors: Sequence[str]) -> str:
     """"floors 3, 4 and the roof"."""
     nums = [f for f in floors if f.isdigit()]
     out = [("floor " if len(nums) == 1 else "floors ") + ", ".join(nums)] if nums else []
-    out += [f"the {f.replace('_', ' ')}" for f in floors if not f.isdigit()]
+    out += [f"the {_LEVEL_WORD.get(f, f.replace('_', ' '))}" for f in floors if not f.isdigit()]
     return out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
 
 
-def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels: Sequence[str] = ()) -> List[dict]:
+def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels: Sequence[str] = (),
+                answered: Iterable[str] = ()) -> List[dict]:
     """What the ledger of sheets (lib.plan_sheet_ledger) says: one item per current sheet that is not read or not used
     (and a used one whose floor is named only by a drawing's caption), and one per trade that has no used plan for a
-    floor the building has."""
+    floor the building has. With several drawing sets an item that is not true of all of them alike carries its set in
+    "track": only that set's totals are "at least" for it."""
     from lib import plan_sheet_ledger as ledger
 
     out = []
-    entries, missing = ledger.read(pages, tracks, levels)
+    tracks = [(t, list(ps)) for t, ps in tracks] if tracks is not None else None
+    entries, gaps = ledger.read(pages, tracks, levels, answered)
+    n_sets = len(tracks or ())
     for e in entries:
         step = e["step"]
         if not step:
@@ -625,11 +634,21 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
             detail = f"{where}: {NOTES[step].lower()}"
         else:
             detail = f"{e['name']}: {what}. Not used."
-        out.append({"kind": SHEET_NOT_READ, "sheet": e["name"], "track": None, "subject": f"{step} {where}",
-                    "file": p.get("file_name"), "reason": what, "floors": e["floors"], "structural": e["structural"],
-                    "trades": e["trades"], "own": sorted(e["own"] or ()), "can_hold": bool(e["trades"]),
-                    "detail": detail})
-    for t, floors in sorted(missing.items()):
+        short = e["short"]
+        alike = step == "paper" or n_sets < 2 or (len(short) == n_sets and len({tuple(v) for v in short.values()}) == 1)
+        for track, trades in ([(None, e["trades"])] if alike or not short else short.items()):
+            out.append({"kind": SHEET_NOT_READ, "sheet": e["name"], "track": track, "subject": f"{step} {where}",
+                        "file": p.get("file_name"), "reason": what, "floors": e["floors"], "structural": e["structural"],
+                        "trades": trades, "own": sorted(e["own"] or ()), "can_hold": bool(trades), "detail": detail})
+    alike_gaps = {(g["trade"], tuple(g["floors"]), g["roof"]) for g in gaps}
+    alike_gaps = {k for k in alike_gaps if n_sets < 2 or sum((g["trade"], tuple(g["floors"]), g["roof"]) == k for g in gaps) == n_sets}
+    seen = set()
+    for g in gaps:
+        t, floors, k = g["trade"], g["floors"], (g["trade"], tuple(g["floors"]), g["roof"])
+        if k in alike_gaps and k in seen:
+            continue
+        seen.add(k)
+        track = None if k in alike_gaps else g["track"]
         # a bulkhead with no plan of its own is said of every trade; only architectural and structural totals are "at
         # least" for it (what stands in a bulkhead for the others is drawn on the floors below and the roof)
         aside = [f for f in floors if f == "bulkhead" and t not in _BULKHEAD_SHORT]
@@ -637,10 +656,13 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
             if not part:
                 continue
             word, said = _TRADE_WORD[t], floors_said(part)
-            out.append({"kind": SHEET_NOT_READ, "sheet": f"the {word} {name}", "track": None,
+            detail = f"No {word} plan is used for {said}: what is there is not counted"
+            if not short and g["roof"]:       # a used roof plan may well draw it, in shapes no words name
+                detail = f"No {word} plan is titled for {said}: check that the roof plan shows it"
+            out.append({"kind": SHEET_NOT_READ, "sheet": f"the {word} {name}", "track": track,
                         "subject": f"gap {t} {name}", "file": None, "reason": f"no {word} plan is used for {said}",
                         "floors": part, "structural": t == "S", "trades": [t] if short else [], "own": [t],
-                        "can_hold": short, "detail": f"No {word} plan is used for {said}: what is there is not counted"})
+                        "can_hold": short, "detail": detail})
     return out
 
 
@@ -662,12 +684,12 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
         if step == "paper":
             key: tuple = (step,)
         elif step == "second":
-            key = (step, u.get("reason"))
+            key = (step, u.get("reason"), u.get("track"))
         elif step == "gap":
-            key = (step, u["sheet"])
+            key = (step, u["sheet"], u.get("track"))
         else:
             key = (step, u.get("file"), None if step == "conflict" else u.get("reason"),
-                   u["sheet"] if step == "conflict" else None, tuple(u.get("trades") or ()), u["quantity"])
+                   u["sheet"] if step == "conflict" else None, tuple(u.get("trades") or ()), u["quantity"], u.get("track"))
         g = by.get(key)
         if g is None:
             g = by[key] = dict(u, sheets=[], trades=list(u.get("trades") or []), own=list(u.get("own") or []),
@@ -683,7 +705,9 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
             g["why"] = f"{NOTES['paper']} ({n} page{'s' if n != 1 else ''})"
         elif n > 1 and g["step"] not in ("second", "gap"):
             said = str(g.get("reason") or g["note"])
-            g["why"] = f"{g.get('file')}: {n} sheets ({_listed(g['sheets'])}): {said}. Not used."
+            g["why"] = f"{g.get('file')}: {n} sheets ({_listed(g['sheets'])}): {said}"
+            if g["step"] != "caption":       # its floor is read from its caption, and it IS used
+                g["why"] += ". Not used."
     return out
 
 
@@ -701,14 +725,15 @@ def structure_not_read(results: Dict[str, dict], error: Optional[BaseException] 
 
 
 def unread_list(items: Iterable[dict]) -> List[dict]:
-    """[{"sheet", "step", "track", "why", "quantity"}], one per sheet, step and track, from stored health items."""
+    """[{"sheet", "step", "track", "why", "quantity"}], one per page, step and track, from stored health items. Two pages
+    may carry one number, in two files or in one: each is named."""
     out, seen = [], set()
     for it in items or ():
         if it.get("kind") != SHEET_NOT_READ:
             continue
         step = (str(it.get("subject") or "").split() or ["plan"])[0]
         name = str(it.get("sheet") or "").strip() or " ".join(str(it.get("subject") or "a sheet").split()[1:])
-        key = (name, step, it.get("track"))
+        key = (name, str(it.get("subject") or ""), it.get("track"))
         if key not in seen:
             seen.add(key)
             out.append({"sheet": name, "step": step, "track": it.get("track"),

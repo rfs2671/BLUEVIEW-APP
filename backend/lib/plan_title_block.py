@@ -26,6 +26,7 @@ import re
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from lib.plan_sheet_roles import TWO_TRADES
 from lib.plan_title_floors import TITLE_CUT
 
 log = logging.getLogger(__name__)
@@ -140,7 +141,8 @@ def _slim(page: Dict[str, Any]) -> Dict[str, Any]:
 # ── what a line is ───────────────────────────────────────────────────────
 
 # 'A-101', 'A-101.00', 'A101', 'A.101', 'A1.01', 'FA-001', 'DM-101.01', 'S-2'
-_NUMBER = re.compile(r"[A-Z]{1,3}(?:[-.]\d{1,4}(?:\.\d{1,3}){0,2}|\d{3}(?:\.\d{1,3})?|\d\.\d{1,3})[A-Z]?")
+# or two trades' codes on one sheet, 'SP/SD-002.00' (plan_sheet_roles.TWO_TRADES)
+_NUMBER = re.compile(rf"(?:{TWO_TRADES}/{TWO_TRADES}(?=[-.])|[A-Z]{{1,3}})" + r"(?:[-.]\d{1,4}(?:\.\d{1,3}){0,2}|\d{3}(?:\.\d{1,3})?|\d\.\d{1,3})[A-Z]?")
 _NUMBER_LABEL = re.compile(r"^(?:SHEET|DRAWING|DWG)\.?\s*(?:NO|NUMBER|NUM|#)\.?\s*:?$", re.I)
 _TITLE_LABEL = re.compile(r"^(?:(?:SHEET|DRAWING|DWG)\.?\s*)?(?:TITLE|NAME)\s*[:\-]?\s*(.*)$", re.I)
 _LABEL = re.compile(

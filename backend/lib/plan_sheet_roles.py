@@ -46,7 +46,9 @@ _NUMBER_PREFIX = (("SP", "SP"), ("SD", "SP"), ("FA", "FA"), ("EN", "GN"), ("EL",
                   ("A", "A"), ("M", "M"), ("P", "P"), ("S", "S"), ("E", "E"),
                   ("G", "G"), ("Z", "Z"), ("T", "G"), ("H", "M"), ("F", "FA"),
                   ("L", "L"), ("C", "C"))
-_NUM = re.compile(r"^([A-Z]{1,3})\s*[-.]?\s*\d", re.I)
+#: two trades on one sheet, by their two-letter codes: "SP/SD-002" is sprinkler. Only these: "A/S-101" is a detail bubble.
+TWO_TRADES = r"(?:SP|SD|FP|FA|PL|ME|MH|EL|ST|AR)"
+_NUM = re.compile(rf"^(?=[A-Z]{{1,3}}\s*[-.]?\s*\d|{TWO_TRADES}\s*/)([A-Z]{{1,3}})(?:\s*/\s*{TWO_TRADES})?\s*[-.]?\s*\d", re.I)
 #: the index's discipline codes -> ours
 _INDEX_DISC = {"AR": "A", "A": "A", "ME": "M", "M": "M", "MECH": "M", "MECHANICAL": "M",
                "PL": "P", "ST": "S", "SP": "SP", "FA": "FA", "EL": "E", "GN": "G"}
@@ -71,52 +73,39 @@ _PLAN_WORD = re.compile(r"\bPLANS?\b", re.I)
 
 # ── levels ─────────────────────────────────────────────────────────────────
 
-_ORD_WORDS = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6,
-              "SEVENTH": 7, "EIGHTH": 8, "NINTH": 9, "TENTH": 10, "ELEVENTH": 11,
-              "TWELFTH": 12}
-_ORD = r"(?:(?P<w>" + "|".join(_ORD_WORDS) + r")|(?P<n>\d{1,2})\s*(?:ST|ND|RD|TH))"
-_ORD_RE = re.compile(r"\b" + _ORD + r"\b", re.I)
-_RANGE_RE = re.compile(
-    r"\b" + _ORD.replace("?P<w>", "?P<w1>").replace("?P<n>", "?P<n1>")
-    + r"\s*(?:FLOORS?|FLRS?\.?|FL\.?|LEVELS?)?\s*(?:TO|THRU|THROUGH|-|–)\s*"
-    + _ORD.replace("?P<w>", "?P<w2>").replace("?P<n>", "?P<n2>") + r"\b", re.I)
 _NAMED = (("roof", re.compile(r"\bROOF\b", re.I)),
           ("mezzanine", re.compile(r"\bMEZZ(ANINE)?\b", re.I)),
-          ("cellar", re.compile(r"\b(CELLAR|BASEMENT|UNDERGROUND|SUB-?CELLAR)\b", re.I)),
+          ("cellar", re.compile(r"\b(CELLAR|BASEMENT|UNDERGROUND)\b", re.I)),
           ("penthouse", re.compile(r"\bPENTHOUSE\b", re.I)),
           ("bulkhead", re.compile(r"\bBULKHEAD\b", re.I)))
 _TYPICAL = re.compile(r"\b(TYP\.?|TYPICAL)\b", re.I)
-_BELOW = re.compile(r"\b(UNDERGROUND|CELLAR|BASEMENT)\b", re.I)
-
-
-def _n(m, w="w", n="n") -> Optional[int]:
-    if m.group(w):
-        return _ORD_WORDS[m.group(w).upper()]
-    return int(m.group(n)) if m.group(n) else None
+_UNDERGROUND = re.compile(r"\bUNDERGROUND\b", re.I)
+#: the level below the cellar: a level of its own
+_SUBCELLAR = re.compile(r"\bSUB[- ]?(CELLAR|BASEMENT)\b|\b(CELLAR|BASEMENT)\s+LEVEL\s+[2-9]\b"
+                        r"|\b[2-9]\s?(ND|RD|TH)\s+(CELLAR|BASEMENT)\b", re.I)
 
 
 def title_levels(title: Optional[str]) -> List[str]:
     """The levels a sheet title names, as sorted strings ("1", "2", ..,
-    "cellar", "mezzanine", "penthouse", "roof", "bulkhead"); [] when it names
-    none. "FIRST UNDERGROUND FLOOR" is the cellar, not floor 1."""
-    from lib.plan_title_floors import TITLE_CUT, floor_unknown, readable
+    "subcellar", "cellar", "mezzanine", "penthouse", "roof", "bulkhead"); []
+    when it names none, or when which floors it means cannot be told
+    (plan_title_floors.numbered_floors, the ONE reader of the numbers).
+    "CELLAR & 1ST FLOOR" is two levels; "FIRST UNDERGROUND FLOOR" is the
+    cellar, not floor 1. A low roof or a roof terrace is not the roof."""
+    from lib.plan_title_floors import OTHER_ROOF, TITLE_CUT, floor_unknown, numbered_floors, readable
     if TITLE_CUT in str(title or "") or floor_unknown(title):
         return []
     t = readable(title, digits=True)
-    below = bool(_BELOW.search(t))
     got = set()
-    spans = []
-    for m in _RANGE_RE.finditer(t):
-        a, b = _n(m, "w1", "n1"), _n(m, "w2", "n2")
-        if a and b and 0 < a <= b <= 40:
-            got |= {str(k) for k in range(a, b + 1)}
-            spans.append(m.span())
-    for m in _ORD_RE.finditer(t):
-        if any(s <= m.start() < e for s, e in spans):
-            continue
-        k = _n(m)
-        if k and not below:
-            got.add(str(k))
+    if not _UNDERGROUND.search(t):
+        numbers = numbered_floors(title)
+        if numbers is None:
+            return []
+        got = {str(n) for n in numbers}
+    if _SUBCELLAR.search(t):
+        t = _SUBCELLAR.sub(" ", t)
+        got.add("subcellar")
+    t = OTHER_ROOF.sub(" ", t)
     # "TOP OF BULKHEAD" is its own level: it is not the bulkhead floor, so the two plans never compete
     from lib.plan_title_floors import OWN_BULKHEADS, TOP_OF_BULKHEAD
     for token, rx in OWN_BULKHEADS:

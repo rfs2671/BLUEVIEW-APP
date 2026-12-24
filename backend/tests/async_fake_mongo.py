@@ -9,7 +9,7 @@ AN OPERATOR IT DOES NOT KNOW RAISES rather than matching or not matching: a
 fake that silently answers "no match" to a filter it cannot read is how a
 security test goes green on a query that never ran.
 
-NOT A REAL SERVER: no indexes, no projections beyond pass-through, no
+NOT A REAL SERVER: no indexes, no operator projections (plain ones are honoured), no
 concurrency. Use it to prove who REACHES a handler, not how Mongo behaves.
 """
 from __future__ import annotations
@@ -92,6 +92,55 @@ def matches(doc, flt) -> bool:
     return True
 
 
+def _kept(doc, paths):
+    """`doc` with only these dotted paths, as an inclusion projection returns it (a list keeps every element, cut the same way)."""
+    out = {}
+    for k in dict.fromkeys(p[0] for p in paths):
+        if k not in doc:
+            continue
+        rest = [p[1:] for p in paths if p[0] == k]
+        v = doc[k]
+        if any(not r for r in rest):
+            out[k] = v
+        elif isinstance(v, dict):
+            out[k] = _kept(v, rest)
+        elif isinstance(v, list):
+            out[k] = [_kept(x, rest) for x in v if isinstance(x, dict)]
+    return out
+
+
+def _dropped(doc, paths):
+    out = {}
+    for k, v in doc.items():
+        rest = [p[1:] for p in paths if p[0] == k]
+        if any(not r for r in rest):
+            continue
+        if rest and isinstance(v, dict):
+            v = _dropped(v, rest)
+        elif rest and isinstance(v, list):
+            v = [_dropped(x, rest) if isinstance(x, dict) else x for x in v]
+        out[k] = v
+    return out
+
+
+def project(doc, projection):
+    """THE FIELDS A QUERY ASKS FOR AND NO OTHERS, as Mongo returns them. A fake that hands back the whole row hides a field
+    the code reads and never asked for: 39 letters were listed as unread sheets on the live server and in no test. An
+    operator projection ($slice, $elemMatch) is passed through whole."""
+    if not projection:
+        return doc
+    if isinstance(projection, (list, tuple)):
+        projection = {k: 1 for k in projection}
+    if any(isinstance(v, (dict, str)) for v in projection.values()):
+        return doc
+    if projection.get("_id", 1):
+        doc.setdefault("_id", ObjectId())       # a stored document always has one, also one a test put in `docs` itself
+    keep = [k.split(".") for k, v in projection.items() if v and k != "_id"]
+    if keep or projection.get("_id"):
+        return _kept(doc, keep + ([["_id"]] if projection.get("_id", 1) else []))
+    return _dropped(doc, [k.split(".") for k, v in projection.items() if not v])
+
+
 class _Result:
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -133,12 +182,12 @@ class AsyncFakeCollection:
         self.writes: list = []
 
     def find(self, flt=None, projection=None, **kw):
-        return _Cursor([d for d in self.docs if matches(d, flt)])
+        return _Cursor([project(d, projection) for d in self.docs if matches(d, flt)])
 
     async def find_one(self, flt=None, projection=None, **kw):
         for d in self.docs:
             if matches(d, flt):
-                return copy.deepcopy(d)
+                return copy.deepcopy(project(d, projection))
         return None
 
     async def count_documents(self, flt=None, **kw):
