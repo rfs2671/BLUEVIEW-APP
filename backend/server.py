@@ -31799,6 +31799,15 @@ async def get_project_logbooks(
         return await paginated_query(
             db.logbooks, query, sort_field="date", limit=limit, skip=skip,
             projection=LOGBOOK_STATUS_FIELDS)
+    if view == "text":
+        rows = await _rows_with_short_pictures(
+            db.logbooks, query, LOGBOOK_PICTURE_SITES,
+            {"$sort": {"date": -1}}, {"$skip": skip}, {"$limit": limit})
+        if rows is not None:
+            total = await db.logbooks.count_documents(query)
+            return {"items": [_light_logbook(serialize_id(row)) for row in rows],
+                    "total": total, "limit": limit, "skip": skip,
+                    "has_more": (skip + limit) < total}
     result = await paginated_query(db.logbooks, query, sort_field="date", limit=limit, skip=skip)
     if view == "text":
         result["items"] = [_light_logbook(row) for row in result["items"]]
@@ -31830,6 +31839,74 @@ LOGBOOK_STATUS_FIELDS = {
     "created_at": 1, "updated_at": 1, "project_id": 1,
     "data.worker_id": 1, "data.worker_name": 1,
 }
+
+
+# ── AND THE PICTURES STAY IN THE DATABASE ────────────────────────────────────
+#
+# Taking them out here still meant reading every one of them first: 8 MB from
+# the database to this server for the list of orientations.
+#
+# THE RULE FOR WHAT A PICTURE IS STAYS IN ONE PLACE, _light_logbook. The
+# database is not asked "did he sign"; it only sends the first characters of
+# each picture instead of all of it, and those are enough for _light_logbook to
+# give the answer it gives for the whole one. A value it does not shorten (a
+# blank, an object, anything that does not start like a picture) comes whole.
+# So a site missing from this table costs speed and cannot change an answer.
+PICTURE_STAND_IN = 24
+#: (list under `data` or None, list inside each of those or None, field).
+#: The signature sites are added where SIGNATURE_IMAGE_SITES is declared.
+LOGBOOK_PICTURE_SITES = (
+    ("activities", "photos", "thumb_base64"),
+    ("activities", "photos", "base64"),
+)
+
+
+def _short_picture(field: str) -> dict:
+    """Mongo expression: the start of `field` when it is a picture, else `field`."""
+    return {"$cond": [
+        {"$eq": [{"$type": field}, "string"]},
+        {"$cond": [{"$regexMatch": {"input": field, "regex": "^[A-Za-z0-9+/]"}},
+                   {"$substrCP": [field, 0, PICTURE_STAND_IN]}, field]},
+        field]}
+
+
+def _short_pictures_stage(sites, root: str = "data.") -> dict:
+    """The `$set` stage that shortens every picture at `sites`."""
+    def each(path, var, change):
+        # A list is walked; a row that is not an object is left as it is.
+        return {"$cond": [{"$isArray": path}, {"$map": {"input": path, "as": var, "in": {
+            "$cond": [{"$eq": [{"$type": f"$${var}"}, "object"]},
+                      {"$mergeObjects": [f"$${var}", change]}, f"$${var}"]}}}, path]}
+
+    out, lists = {}, {}
+    for listname, inner, field in sites:
+        if listname is None:
+            out[f"{root}{field}"] = _short_picture(f"${root}{field}")
+        else:
+            lists.setdefault(listname, {}).setdefault(inner, []).append(field)
+    for listname, inners in lists.items():
+        change = {}
+        for inner, fields in inners.items():
+            if inner is None:
+                change.update({f: _short_picture(f"$$row.{f}") for f in fields})
+            else:
+                change[inner] = each(f"$$row.{inner}", "item",
+                                     {f: _short_picture(f"$$item.{f}") for f in fields})
+        out[f"{root}{listname}"] = each(f"${root}{listname}", "row", change)
+    return {"$set": out}
+
+
+async def _rows_with_short_pictures(collection, query, sites, *stages, root="data."):
+    """The records `query` finds, each picture cut to its first characters.
+    None when the database would not do it; the caller then reads them whole,
+    which is slower and gives the same answer."""
+    from pymongo.errors import OperationFailure
+    try:
+        return [dict(row) async for row in collection.aggregate(
+            [{"$match": query}, *stages, _short_pictures_stage(sites, root)])]
+    except OperationFailure as e:
+        logger.warning("short pictures: the database refused, reading whole records: %r", e)
+        return None
 
 
 def _logbook_view(view):
@@ -31941,16 +32018,19 @@ async def get_logbook(
     repo is logbooksAPI.getById (frontend/src/utils/api.js:815-818), which has
     no call sites.
     """
-    logbook = await db.logbooks.find_one({
-        "_id": to_query_id(logbook_id), "is_deleted": {"$ne": True},
-    })
+    this_one = {"_id": to_query_id(logbook_id), "is_deleted": {"$ne": True}}
+    light = _logbook_view(view) == "text"
+    rows = await _rows_with_short_pictures(
+        db.logbooks, this_one, LOGBOOK_PICTURE_SITES, {"$limit": 1}) if light else None
+    logbook = (await db.logbooks.find_one(this_one) if rows is None
+               else rows[0] if rows else None)
     if not logbook:
         raise HTTPException(status_code=404, detail="Logbook not found")
     project_id = str(logbook.get("project_id") or "")
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if not project or not user_can_act_on_project(project, project_id, current_user):
         raise HTTPException(status_code=403, detail="Not authorized for this logbook")
-    if _logbook_view(view) == "text":
+    if light:
         logbook = _light_logbook(logbook)
     return serialize_id(logbook)
 
@@ -37078,11 +37158,21 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
     # row below uses.
     _legacy_wids = list(dict.fromkeys(
         c.get("worker_id") for c in legacy if c.get("worker_id")))
-    _worker_by_wid = dict(zip(_legacy_wids, await asyncio.gather(*(
-        db.workers.find_one({"_id": to_query_id(w)}, {
-            "name": 1, "company": 1, "osha_number": 1,
-            "certifications": 1, "signature": 1,
-        }) for w in _legacy_wids))))
+    _worker_fields = {"name": 1, "company": 1, "osha_number": 1,
+                      "certifications": 1, "signature": 1}
+    # Without the pictures, one question for all of them, and the pictures stay
+    # in the database (see _rows_with_short_pictures).
+    _short = None if signatures is not False or not _legacy_wids else (
+        await _rows_with_short_pictures(
+            db.workers, {"_id": {"$in": [to_query_id(w) for w in _legacy_wids]}},
+            ((None, None, "signature"),), {"$project": _worker_fields}, root=""))
+    if _short is not None:
+        _by_id = {str(w["_id"]): w for w in _short}
+        _worker_by_wid = {w: _by_id.get(str(w)) for w in _legacy_wids}
+    else:
+        _worker_by_wid = dict(zip(_legacy_wids, await asyncio.gather(*(
+            db.workers.find_one({"_id": to_query_id(w)}, _worker_fields)
+            for w in _legacy_wids))))
 
     seen_legacy_wids: set = set()
     for c in legacy:
@@ -41601,6 +41691,8 @@ SIGNATURE_IMAGE_SITES = (
     ("attendees", "signature"),
     (None, "worker_signature"),
 )
+LOGBOOK_PICTURE_SITES += tuple(
+    (listname, None, field) for listname, field in SIGNATURE_IMAGE_SITES)
 
 # The sibling flag. `<field>_deferred` rather than a sentinel VALUE on the field
 # itself, and that is the whole safety argument of this change -- see

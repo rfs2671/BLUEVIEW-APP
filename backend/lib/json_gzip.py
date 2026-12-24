@@ -19,7 +19,9 @@ it says no-transform.
 from __future__ import annotations
 
 import asyncio
+import os
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 from starlette.datastructures import Headers, MutableHeaders
 
@@ -37,6 +39,10 @@ THREAD_BYTES = 32 * 1024
 #: time level 1 spends looking for repeats that are not there. A body is taken
 #: for pictures when level 1 leaves this much of a sample of it.
 PICTURES = 0.7
+#: Compression's own threads. The default pool also carries file storage, PDFs
+#: and drawing reads; with all of its threads busy, a list waited behind them.
+_POOL = ThreadPoolExecutor(max_workers=max(2, min(4, os.cpu_count() or 2)),
+                           thread_name_prefix="gzip")
 
 
 def wants_gzip(accept_encoding: str) -> bool:
@@ -107,8 +113,9 @@ class JsonGzipMiddleware:
             if packer is None:
                 packer = packer_for(chunk, int(Headers(raw=start["headers"])["content-length"]))
             if chunk:
-                packed.append(await asyncio.to_thread(packer.compress, chunk)
-                              if len(chunk) >= THREAD_BYTES else packer.compress(chunk))
+                packed.append(await asyncio.get_running_loop().run_in_executor(
+                    _POOL, packer.compress, chunk)
+                    if len(chunk) >= THREAD_BYTES else packer.compress(chunk))
             if message.get("more_body", False):
                 return
             packed.append(packer.flush())

@@ -8,8 +8,10 @@ import json
 import os
 import random
 import sys
+import threading
 import unittest
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -18,6 +20,7 @@ os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
 os.environ.setdefault("DB_NAME", "smoke_test")
 os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
 
+import httpx  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
 from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
 from starlette.middleware.cors import CORSMiddleware  # noqa: E402
@@ -128,6 +131,27 @@ class TextIsCompressed(unittest.TestCase):
         for value, want in (("gzip, deflate, br", True), ("br;q=1, gzip;q=0.5", True), ("GZIP", True),
                             ("gzip; q=0", False), ("gzip;q=0.0", False), ("br", False), ("", False)):
             self.assertIs(wants_gzip(value), want, value)
+
+
+class OtherSlowWorkDoesNotHoldAListUp(unittest.TestCase):
+
+    def test_with_every_ordinary_thread_busy(self):
+        """File storage, PDFs and drawing reads share the default pool."""
+        async def go():
+            loop = asyncio.get_running_loop()
+            free = threading.Event()
+            busy = ThreadPoolExecutor(max_workers=1)
+            loop.set_default_executor(busy)
+            held = loop.run_in_executor(None, free.wait, 20)
+            try:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=APP), base_url="http://t") as c:
+                    r = await asyncio.wait_for(c.get("/huge", headers={"Accept-Encoding": "gzip"}), 5)
+            finally:
+                free.set()
+                await held
+            return r
+        r = asyncio.run(go())
+        self.assertEqual((r.headers["content-encoding"], r.json()), ("gzip", HUGE))
 
 
 class TheServerUsesIt(unittest.TestCase):
