@@ -103,7 +103,7 @@ class ASyncThatChangesNothingBuildsNothing(X._Whole):
             await self.ask()
             deck = await server._deck_fingerprint(PID)
             for _ in range(3):
-                self.assertEqual(await self.sync({"AR.pdf": "h1", "AR 2.pdf": "h2"}), {"last_synced_at"})
+                self.assertEqual(await self.sync({"AR.pdf": "h1", "AR 2.pdf": "h2"}), {"last_synced_at", "copy_failed"})
                 await self.ask()
                 self.assertEqual(self.builds, {"model": 1, "takeoff": 1})
                 self.assertEqual(await server._deck_fingerprint(PID), deck, "the wall height questions are read again")
@@ -167,6 +167,9 @@ class AStoreIsKeptAgainstWhatItIsMadeFrom(X._Whole):
                   "document_page_index": {"model": server._MODEL_PAGE_FIELDS,
                                           "takeoff": server._TAKEOFF_PAGE_FIELDS}}[collection][which]
         build, ask = self.BUILDS[which]
+        # a new version of the file being put in place: the build finishes that first (server._finish_switches)
+        values = {"switching": {"old": {}, "read_hash": "h9", "read_at": None, "read_version_at": None,
+                                "read_r2_key": None}, **values}
 
         async def go():
             await self.seed()
@@ -175,9 +178,10 @@ class AStoreIsKeptAgainstWhatItIsMadeFrom(X._Whole):
             self.assertEqual(sorted(made_from), sorted(listed))
             row = {"_id": self.db[collection].docs[0]["_id"]}
             await ask()
-            for f in sorted(made_from | set(values)):
+            for f in sorted(made_from | set(values) - {"switching"}):
                 if f == "file_id":
                     continue                                    # which file a page belongs to never changes
+                await ask()                                     # settled again after the one before
                 before = self.builds[which]
                 await self.db[collection].update_one(row, {"$set": {f: values.get(f, "changed")}})
                 await ask()

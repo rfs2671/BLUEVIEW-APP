@@ -377,8 +377,8 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
             self.assertIsNone(await server._unkept_copy_refusal(job.pid), "the copy is the one read")
             look, seen = server._glyph_pages, []
 
-            async def then_deleted(pid):
-                got = await look(pid)
+            async def then_deleted(pid, **kw):
+                got = await look(pid, **kw)
                 if not seen:
                     seen.append(1)
                     await job.delete(copy)

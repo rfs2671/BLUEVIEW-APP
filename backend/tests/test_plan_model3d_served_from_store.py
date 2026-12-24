@@ -89,12 +89,17 @@ class EveryCollectionTheBuildReadsRebuildsIt(_Harness):
             seen = await self.read_by(build)
             self.assertLessEqual(at_least, seen, "the build no longer reads what this test thinks it reads")
             await ask()
+            # one row each, and only what the counts are checked against in it (server._read_after_counts)
+            one = {server.PLAN_READ_FILES: {"read_at": "2026-12-22T10:00:00", "sheets": [], "counted": []},
+                   server.GLYPH_PASS_RUNS: {"result": "ok", "started_at": "2026-12-19T10:00:00"}}
             for coll in sorted(seen - {"projects"}):          # the project row: its settings, below
                 before = self.builds[which]
                 await ask()
                 self.assertEqual(self.builds[which], before, f"{coll}: built again for nothing")
+                if coll in one:
+                    await self.db[coll].delete_many({"project_id": PID})
                 await self.db[coll].insert_one({"project_id": PID, "created_at": "2026-12-21T10:00:00",
-                                                "status": "answered", "answer": "yes", "kind": "made_up"})
+                                                "status": "answered", "answer": "yes", "kind": "made_up", **one.get(coll, {})})
                 await ask()
                 self.assertEqual(self.builds[which], before + 1, f"a new row in {coll} did not rebuild it")
                 await self.db[coll].insert_one({"project_id": OTHER, "created_at": "2026-12-22T10:00:00"})
@@ -276,6 +281,9 @@ class AFailedReadIsNeverKept(_Whole):
 
         async def go():
             await self.seed()
+            await ask()                                  # the first build ever also writes down what it found out once
+            self.clear()
+            state["n"] = 0
             good = await ask()
             reads, served, wrong = state["n"], 0, []
             for i in range(1, reads + 1):
@@ -355,8 +363,10 @@ class AFailedReadIsNeverKept(_Whole):
         seen, todo, found, silent = set(), ["_model3d_inputs", "_takeoff_summary_build"], 0, []
         while todo:
             name = todo.pop()
-            if name in seen or name not in fns or name.startswith("_review_queue"):    # the queue's writes: not a read,
-                continue                                                               # and not in the kept build
+            # the queue's writes: not a read, and not in the kept build. Nor is putting a new version in place: it is
+            # done whole or it raises SwitchStuck, and what it tries on the way out is no read of the build.
+            if name in seen or name not in fns or name.startswith("_review_queue") or name == "_finish_marked":
+                continue
             seen.add(name)
             todo += sorted(called(fns[name]))
             for t in [n for n in ast.walk(fns[name]) if isinstance(n, ast.Try)]:
@@ -427,7 +437,7 @@ class OneBuildForEverybody(_Harness):
                 await server._warm_model3d(PID)
         asyncio.run(go())
         body = Path(server.__file__).read_text(encoding="utf-8")
-        self.assertIn("await _warm_takeoff_summary(pid)\n                await _warm_model3d(pid)", body)
+        self.assertIn("await _warm_takeoff_summary(pid)\n            await _warm_model3d(pid)", body)
 
     def test_a_persons_count_or_wall_answer_does_not_make_the_building_wait(self):
         """The model reads none of them. (If one day it does, the census above finds the collection and fails.)"""

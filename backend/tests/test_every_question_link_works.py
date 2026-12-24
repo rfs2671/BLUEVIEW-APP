@@ -205,7 +205,7 @@ class World:
         async def items(_pid):
             return [], {}, {}
 
-        async def pages(_pid):
+        async def pages(_pid, **_kw):
             return [], {}
 
         async def pdf(*_a, **_k):
