@@ -42,9 +42,9 @@ class Sheet:
         return next((v for v in self.viewports if v.bbox[0] <= x <= v.bbox[2] and v.bbox[1] <= y <= v.bbox[3]), None)
 
 
-def plan(framed, concrete, tags=(), sample_paint=True, plan_paint=True, rooms=()):
+def plan(framed, concrete, tags=(), sample_paint=True, plan_paint=True, rooms=(), plain=()):
     """A printed sheet: the legend's samples at the left, then the plan. `framed` / `concrete`: lists of shapes, each a list
-    of rings [(x, y)...] (even-odd). `tags`: (text, x, y, (leader end) or None)."""
+    of rings [(x, y)...] (even-odd); `plain`: shapes of the concrete's grey with none of its dots. `tags`: (text, x, y, (leader end) or None)."""
     import fitz
     from lib.plan_page import PlanPage
     W, H = 1500, 1000
@@ -90,6 +90,8 @@ def plan(framed, concrete, tags=(), sample_paint=True, plan_paint=True, rooms=()
         shape(r, GRY, plan_paint)
         if plan_paint:
             dots(r)
+    for r in plain:
+        shape(r, GRY)
     for text, x, y, end in tags:
         for a, b in (((x, y - 11), (x + 11, y)), ((x + 11, y), (x, y + 11)), ((x, y + 11), (x - 11, y)), ((x - 11, y), (x, y - 11))):
             line(a, b, .4)

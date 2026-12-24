@@ -5201,6 +5201,18 @@ def _in_box(x: float, y: float, b) -> bool:
     return b[0] <= x <= b[2] and b[1] <= y <= b[3]
 
 
+def tag_mismatch(c: Dict[str, Any], page: Dict[str, Any]) -> Dict[str, Any]:
+    """The question of a painted wall whose tag is drawn otherwise (lib.plan_layer_questions MISMATCH_Q), or {}: a tag of
+    another KIND of wall is the architect's to settle, and an entry with several thicknesses gives none to ask about."""
+    if not c.get("wall_kind") or (c["wall_kind"] == "concrete") != (c.get("legend_kind") == "concrete") or len(c.get("legend_in") or ()) != 1:
+        return {}
+    t = round(float(c["measured_in"]) * 2) / 2.0
+    return {"tag_mismatch": {"tag": c["tag"], "drawn_in": c["measured_in"],
+                             "legend": {"sheet": page.get("sheet_number"), "page": page.get("page_number"), "thick_in": c["legend_in"][0],
+                                        "thick_from": "the legend printed on that sheet"}},
+            "mismatch_key": f"MISMATCH:{c['tag']}:{t:g}" + (":concrete" if c["wall_kind"] == "concrete" else "")}
+
+
 def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
               track: Optional[str] = None) -> List[Dict[str, Any]]:
     """The rows one plan writes (floor_walls' result, the page it cites):
@@ -5309,6 +5321,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                            **({"lf_on_column_faces": w["lf_on_column_faces"]} if w.get("lf_on_column_faces") else {}),
                            "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by"),
                            **({"tag_conflict": w["tag_conflict"]} if w.get("tag_conflict") else {}),
+                           # tagged a type of the same kind that the legend draws in another thickness: asked, as on layers
+                           **(tag_mismatch(w["tag_conflict"], page) if w.get("tag_conflict") and w["status"] == UNTYPED else {}),
                            # a painted wall whose type the drawing does not show: the legend entries of its thickness, quoted
                            **({"type_options": w["type_options"] if w.get("type_options") is not None else
                                                [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or ""}

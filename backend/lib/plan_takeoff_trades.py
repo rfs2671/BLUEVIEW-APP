@@ -779,7 +779,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 why = "no length on the row"
             elif not ppi:
                 why = f"no verified scale recorded on the row ({p.get('scale_text') or 'blank'})"
-            if why and r.get("status") == "untyped" and p.get("proof_by") and p.get("type_options") is not None and lf and lf > 0 and ppi:
+            if why and not said.held and r.get("status") == "untyped" and p.get("proof_by") and p.get("type_options") is not None and lf and lf > 0 and ppi:
                 # A PAINTED wall whose LENGTH the architect's shading proves and whose TYPE the drawing does not show: its length
                 # is stated by thickness, with the legend's entries of that thickness quoted - never as any one type
                 kk = (label, track, sheet, level, p.get("wall_kind") or "partition", round(float(p.get("thick_in") or 0) * 2) / 2.0)
@@ -809,7 +809,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                         f"between walls tagged {' and '.join(btw)}, not tagged itself" if btw else
                         f"tagged {' and '.join(tg_)}, which do not agree" if tg_ else
                         _SHORT_WHY.get(why.split(" (")[0], why.split(" (ambiguous")[0]))}
-                    hk = held_agg.setdefault((label, track, sheet, level, str(wt or ""), hd["key"], bool(hd["open"])), {
+                    hk = held_agg.setdefault((label, track, sheet, level, str(wt or hd.get("tag") or ""), hd["key"], bool(hd["open"])), {
                         "lf": 0.0, "n": 0, "say": hd["say"], "whys": [], "left": [], "file": first.get("file_name"),
                         "page": first.get("page_number"), "scale": p.get("scale_text")})
                     hk["lf"] += lf
@@ -864,7 +864,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 a["unlayered"] = True
                 if p.get("type_by"):                  # HOW the type was got, in feet: a tag says nothing; every other way says so
                     a.setdefault("by_how", defaultdict(float))[p["type_by"]] += lf
-                elif p.get("type_note"):
+                elif p.get("type_note") and not by_answer:
                     a.setdefault("type_notes", set()).add(p["type_note"])
             a.setdefault("mtags", []).extend(mtags.get(rid, []))
             seen_t = {x[3] for x in a.setdefault("touch", [])}

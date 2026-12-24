@@ -55,7 +55,7 @@ class TheLegendIsComparedWithAllOfIt(unittest.TestCase):
         self.assertFalse(r[0]["payload"].get("legend_mismatch"))
         said = A.wt.Read(r, {}).of(r[0])
         self.assertEqual((said.type, said.why), ("1", ""))
-        self.assertIn('12" between', said.note)
+        self.assertIn("drawn 1'-0\" between its two face lines", said.note)
 
     def test_a_line_at_no_printed_layers_distance_closes_nothing(self):
         self.assertTrue(rows([{"in": 3.0, "layer": "THIN-LINE"}])[0]["payload"].get("legend_mismatch"))

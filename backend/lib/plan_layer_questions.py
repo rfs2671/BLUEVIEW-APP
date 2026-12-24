@@ -101,7 +101,7 @@ def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     mm: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     for r in wall_rows:
         p = r.get("payload") or {}
-        if p.get("kind") == "wall" and p.get("legend_mismatch"):
+        if p.get("kind") == "wall" and (p.get("legend_mismatch") or p.get("tag_mismatch")):
             mm[(_track(r), mismatch_key(p))].append(r)
     for (tr, key), rs in sorted(mm.items()):
         p0 = rs[0]["payload"]
@@ -110,14 +110,16 @@ def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         geo = hashlib.sha1(repr([key, sorted((str(r.get("file_hash")), r.get("page_number"), tuple(r["payload"].get("rect") or ()))
                                              for r in rs)]).encode()).hexdigest()[:16]
         first = rs[0]
+        tm = p0.get("tag_mismatch") or {}
+        lg0 = p0.get("legend") if p0.get("legend_mismatch") else tm.get("legend")
         # EVERY PLAN IT COVERS IS PICTURED, and the answer is for exactly the walls shown (2026-12-24): the same mechanism
         # as the question per thickness (covers, history, dispute, asked again for a wall not on the list)
         out.append({"id": question_id(tr, key), "kind": MISMATCH_Q, "track": tr, "key": key,
-                    "tag": str(p0["wall_type"]), "layer": "", "legend": p0.get("legend"),
-                    "drawn_in": p0.get("drawn_in") if p0.get("drawn_in") is not None else p0.get("thick_in"),
+                    "tag": str(tm["tag"] if tm else p0["wall_type"]), "layer": "", "legend": lg0,
+                    "drawn_in": tm["drawn_in"] if tm else p0.get("drawn_in") if p0.get("drawn_in") is not None else p0.get("thick_in"),
                     "sheets": sheets, "lf": lf, "n": len(rs), "paired_lf": lf, "geometry_hash": geo,
                     "covers": sorted(wall_sig(r) for r in rs), "options": {},
-                    "places": [dict(p0.get("legend") or {}, **{k: first.get(k) for k in ("file_hash",)})],
+                    "places": [dict(lg0 or {}, **{k: first.get(k) for k in ("file_hash",)})],
                     "pages": _pages_of(rs)})
     return out
 

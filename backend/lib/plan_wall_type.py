@@ -109,6 +109,27 @@ class Read:
         """The set's legend entry of a tag, for a plan (LEGEND keys of lib.plan_wall_legend), or None."""
         return self.by_tag.get((track, str(tag), str(page_id))) or self.by_tag.get((track, str(tag))) or None
 
+    def _tagged_otherwise(self, r: Dict[str, Any], p: Dict[str, Any], track: str) -> Said:
+        """A PAINTED WALL WHOSE TAG THE LEGEND DRAWS OTHERWISE (2026-12-24): "tagged X, drawn N", held out of every total, as on
+        a layered set; a tag of another kind of wall is the architect's to settle and is not asked."""
+        lq, tm, c = self.lq, p.get("tag_mismatch"), p["tag_conflict"]
+        said = str(p.get("type_note") or "") or f"tagged {c['tag']}, drawn {float(c.get('measured_in') or 0):g} inches thick: type not chosen"
+        if not tm:
+            return Said("untyped", None, said, {"key": "mismatch", "say": "the legend draws that tag otherwise: ask the architect",
+                                                "open": False, "tag": c["tag"]})
+        key = lq.mismatch_key(p)
+        a = self.mismatch_says.get((track, key, lq.wall_sig(r))) or ("", "")
+        if a[0] == "yes":
+            return Said("typed", str(tm["tag"]), by_answer=f"typed {tm['tag']} by {a[1] or 'a person'}'s answer: tagged so and drawn "
+                        f"{float(tm['drawn_in']):g} inches thick, the legend gives {float(tm['legend']['thick_in']):g}", legend=tm["legend"])
+        if a[0] == "no":
+            return Said("untyped", None, "", None, f"tagged {tm['tag']}, which a person said it is not (drawn {float(tm['drawn_in']):g} "
+                        f"inches thick, the legend gives {float(tm['legend']['thick_in']):g})")
+        not_asked = lq.question_id(track, key) in self.left_out
+        return Said("untyped", None, said + (f" (not asked: the set's {lq.MAX_PER_SET} questions with the most feet are asked)" if not_asked
+                                             else ", not counted until a person answers"),
+                    {"key": "mismatch", "say": "drawn thickness differs from the legend", "open": not not_asked, "tag": str(tm["tag"])})
+
     def of(self, r: Dict[str, Any]) -> Said:
         from lib.plan_wall_legend import _fi
         lq = self.lq
@@ -117,6 +138,8 @@ class Read:
         why = by = note = two = ""
         held: Optional[Dict[str, Any]] = None
         legend, stored = p.get("legend"), wt
+        if p.get("source") == "unlayered" and p.get("tag_conflict") and p.get("kind") == "wall" and status == "untyped":
+            return self._tagged_otherwise(r, p, track)
         if p.get("source") == "unlayered" or p.get("kind") != "wall":
             return Said(status, wt, legend=legend)
         sig = lq.wall_sig(r)

@@ -820,14 +820,47 @@ def _inner_marks(poly, marks: np.ndarray) -> Tuple[int, float]:
     return int(shapely.contains_xy(inner, marks[:, 0], marks[:, 1]).sum()), inner.area
 
 
+#: a small piece shows the hatch on its own only with at least this many dots (a stray mark or two is none)
+DOTS_MIN = 3
+
+
+def _rects_of(poly) -> List[Tuple[float, float, float, float, float]]:
+    """(angle, u0, u1, n0, n1) of every rectangle a body is made of, each along its own run."""
+    got = cut_rectangles(poly)
+    if got is None:
+        return []
+    th, rs = got
+    out = []
+    for ax, u0, n0, u1, n1 in rs:
+        ang = _ang_of(th, ax)
+        out.append((ang,) + tuple(_proj(_corners(th, u0, n0, u1, n1), ang)))
+    return out
+
+
+def _in_line(poly, band: Tuple[float, float, float, float, float], ppi: float):
+    """The piece as a rectangle along the band's wall when it carries that wall on past an opening: square to it, between the
+    same two faces, and no farther along than a rule may reach past an opening (LINE_GAP_IN). Else None."""
+    ang, u0, u1, n0, n1 = band
+    a0, a1, b0, b1 = _proj(list(poly.exterior.coords)[:-1], ang)
+    tol = max(0.5, 0.5 * ppi)
+    if abs(b0 - n0) > tol or abs(b1 - n1) > tol or max(a0 - u1, u0 - a1) > LINE_GAP_IN * ppi:
+        return None
+    if poly.area < 0.95 * (a1 - a0) * (b1 - b0):
+        return None
+    return ang, a0, a1, b0, b1
+
+
 def _too_small_for_the_hatch(shapes: Sequence[Dict[str, Any]], concrete: Sequence[Tuple[int, int, int]],
-                             marks: np.ndarray) -> List[Dict[str, Any]]:
+                             marks: np.ndarray, ppi: float) -> List[Dict[str, Any]]:
     """The shapes that are wall paint by their fill: every shape of a non-concrete colour; a concrete-coloured shape that
     carries the stipple (_stippled); and a concrete-coloured shape that touches a stippled body of its own colour (a jamb's
     return filled as a piece of its own) and either is TOO SMALL TO SHOW THE HATCH (at that body's own density of marks it
     would hold fewer than STIPPLE_MARKS) or SHOWS IT (its own marks are at least HATCH_SHARE of that body's density): it
-    takes the kind of the body it belongs to. A concrete-coloured shape that touches no stippled body (a table's header
-    cell), or is big enough to show the hatch and does not, is not wall paint."""
+    takes the kind of the body it belongs to. The same holds for a piece that touches none and STANDS IN LINE with one, as
+    thick as it, past an opening (2026-12-24: the pier between two doors, _in_line), and for a small piece that shows its own
+    dots as close together as the drawing's hatched bodies do: how many dots a piece holds says how big it is, never what it
+    is. A concrete-coloured shape that is none of these (a table's header cell), or is big enough to show the hatch and does
+    not, is not wall paint."""
     from shapely.strtree import STRtree
     conc = set(concrete)
     keep, doubt, hatched = [], [], []
@@ -856,7 +889,31 @@ def _too_small_for_the_hatch(shapes: Sequence[Dict[str, Any]], concrete: Sequenc
             if dens[k] * a_in < STIPPLE_MARKS or n_in >= HATCH_SHARE * dens[k] * a_in:
                 took.add(id(s))
                 break
-    kept = {id(s) for s in keep}
+    own = set()
+    if len(took) < len(doubt):
+        mine = [(_inner_marks(h["poly"], marks), h) for h in hatched]
+        typical = float(np.median([n / a for (n, a), _h in mine if a > 0] or [0.0]))
+        bands = [(h["colour"], r, n / a) for (n, a), h in mine if a > 0 for r in _rects_of(h["poly"])]
+        left = [s for s in doubt if id(s) not in took]
+        for s in left:
+            n_in, a_in = _inner_marks(s["poly"], marks)
+            if n_in >= DOTS_MIN and n_in >= HATCH_SHARE * typical * a_in:
+                own.add(id(s))
+        grow = True
+        while grow:                       # (a pier in line with a pier in line with the wall)
+            grow = False
+            for s in left:
+                if id(s) in took or id(s) in own:
+                    continue
+                n_in, a_in = _inner_marks(s["poly"], marks)
+                for col, r, d in bands:
+                    got = _in_line(s["poly"], r, ppi) if col == s["colour"] else None
+                    if got and (d * a_in < STIPPLE_MARKS or n_in >= HATCH_SHARE * d * a_in):
+                        took.add(id(s))
+                        bands.append((col, got, d))
+                        grow = True
+                        break
+    kept = {id(s) for s in keep} | own
     return [dict(s, hatch_of_neighbour=True) if id(s) in took else s for s in shapes if id(s) in kept or id(s) in took]
 
 
@@ -878,17 +935,13 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
     # (a concrete colour is wall paint only where it carries the stipple: the same grey fills a table's header cells)
     marks = stipple_marks(page)
     every = inside
-    inside = _too_small_for_the_hatch(inside, paint["concrete"], marks)
-    # ... and what is left out that has a wall's form and stands against wall paint is named with its feet, never dropped
-    from shapely.strtree import STRtree
+    inside = _too_small_for_the_hatch(inside, paint["concrete"], marks, ppi)
+    # ... and what is left out that has a wall's form is named with its feet, wherever it stands, never dropped (2026-12-24)
     kept_ = {id(s["poly"]) for s in inside}
-    body_ = [s["poly"] for s in inside if s["colour"] in paint["core"]]
-    tree_ = STRtree(body_) if body_ else None
     undotted = []
     for c_ in sorted(paint["concrete"]):
         for g in wall_form_bodies([s["poly"] for s in every if s["colour"] == c_ and id(s["poly"]) not in kept_], ppi, THICK_MAX_IN + 2.0):
-            if tree_ is not None and any(body_[i].distance(g) <= LAYER_GAP_PT for i in tree_.query(g.buffer(LAYER_GAP_PT))):
-                undotted.append({"poly": g, "colour": c_})
+            undotted.append({"poly": g, "colour": c_})
     inside = _under_concrete(inside, paint["concrete"])
     core = sorted(paint["core"])
     finish = sorted(paint["finish"])
@@ -1771,11 +1824,15 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                     unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
                                        "why": f"the legend gives {t['text']} as {'/'.join(f'{w_:g}' for w_ in want)}\" and the wall "
                                               f"it reaches measures {got:.1f}\""})
-                    if rows[i]["kind"] == "concrete":
-                        # a leader that lands on a CONCRETE wall and names another thickness: said on the wall, and nothing is chosen from it
-                        kinds = sorted({p_["kind"] for p_ in pats if p_["tag"] == t["text"]}) or ["framed"]
-                        rows[i]["tag_conflict"] = {"tag": t["text"], "legend_in": sorted(want), "legend_kind": kinds[0], "measured_in": round(got, 1)}
-                        rows[i]["tag_note"] = conflict_words(rows[i]["tag_conflict"])
+                    # A TAG THAT REACHES THE WALL STAYS ON IT (2026-12-24): a leader that ends in a wall drawn in another
+                    # thickness than the legend gives its type is said on the wall - "tagged X, drawn N" - and nothing is
+                    # chosen for it, from the tag, its paint, its thickness or the wall its line goes on to
+                    kinds = sorted({p_["kind"] for p_ in pats if p_["tag"] == t["text"]}) or ["framed"]
+                    kd = ("concrete" if "concrete" in kinds else kinds[0]) if rows[i]["kind"] == "concrete" else (
+                        next((x for x in kinds if x != "concrete"), "concrete"))
+                    rows[i]["tag_conflict"] = {"tag": norm_tag_text(t["text"]), "legend_in": sorted(want), "legend_kind": kd,
+                                               "measured_in": round(got, 1), "wall_kind": rows[i]["kind"]}
+                    rows[i]["tag_note"] = conflict_words(rows[i]["tag_conflict"])
                     continue
             tagged[i].append(t["text"])
             if want:
@@ -1877,7 +1934,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                         known = True
                         w["skin"] = True
                         break
-        w["thick_known"] = bool(known)
+        # (a wall whose tag is of another thickness is asked by that tag: nothing about it waits on its thickness)
+        w["thick_known"] = bool(known) or bool(w.get("tag_conflict"))
         w["legend_thick_in"] = None
         used_f = frozenset(c for p in r["pieces"] for _u0, _u1, c in p["layers"]) - frozenset([None])
         # how it is painted: what two walls of one type have in common (rival_types)
@@ -1903,6 +1961,10 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             w["tag_conflict"] = {"tag": ts[0], "legend_in": sorted({p_["thickness_in"] for p_ in pats if p_["tag"] == ts[0]}),
                                  "legend_kind": "framed", "measured_in": round(t_in, 1)}
             w["type_note"] = conflict_words(w["tag_conflict"])
+        elif ts and w.get("tag_conflict") and (kind != "concrete" or w["tag_conflict"]["legend_kind"] == "concrete"):
+            ts = sorted(set(ts) | {w["tag_conflict"]["tag"]})
+            w["status"], w["type"], w["why"], w["tags"] = AMBIGUOUS, None, "tags of different types: " + ", ".join(ts), ts
+            w.pop("tag_conflict")
         elif len(ts) == 1:
             w["status"], w["type"], w["why"] = TYPED, ts[0], ""
             w["tags"] = ts
@@ -1911,7 +1973,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             w["status"], w["type"], w["why"], w["tags"] = AMBIGUOUS, None, "tags of different types: " + ", ".join(ts), ts
         elif w.get("tag_conflict"):
             # THE DRAWINGS DISAGREE: a tag's leader lands on this concrete wall and the legend draws that tag as another kind or
-            # thickness. Neither the tag nor the paint is believed over the other: no type is chosen (the note says ask the architect).
+            # thickness. Neither the tag nor the paint is believed over the other: no type is chosen (it is asked, or the note says
+            # ask the architect).
             w["status"], w["type"], w["why"] = UNTYPED, None, ""
             w["tags"] = []
         else:
@@ -2065,6 +2128,24 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
                 from shapely.geometry import Point
                 if u_["poly"].distance(Point(float(ld[2]), float(ld[3]))) <= LEADER_END_PT:
                     un["why"] = f"the wall it reaches is {why_}"
+    # A CONCRETE BOX BETWEEN TWO WALLS OF ITS THICKNESS, IN THEIR LINE, is a pier of that wall or a column: which, nobody has
+    # drawn, so its feet are in no figure and are named (2026-12-24; the layered reader says the same)
+    lines_ = [(c_["ang"], p_["u0"], p_["u1"], p_["n0"], p_["n1"]) for c_ in cl["concrete"] for p_ in c_["pieces"]]
+    boxes_ = []
+    for _c, g_ in bodies:
+        sides = set()
+        for b_ in lines_:
+            got_ = _in_line(g_, b_, ppi)
+            if got_ and (got_[1] >= b_[2] - 0.5 or got_[2] <= b_[1] + 0.5):
+                sides.add(got_[1] >= b_[2] - 0.5)
+                along_ = got_[2] - got_[1]
+        if len(sides) == 2:
+            boxes_.append((g_, along_ / ppi / 12.0))
+    if boxes_:
+        not_measured.append({"what": "box in line with a wall", "why": "a concrete box as thick as the wall on both sides of it, too "
+                             "short to be a wall run: a pier of that wall or a column, not in any figure",
+                             "lf": round(sum(f_ for _g, f_ in boxes_), 2), "n": len(boxes_),
+                             "places": [[round(float(v), 1) for v in g_.bounds] for g_, _f in boxes_], "viewport": viewport})
     cols += round_columns(rounds, cover_all + [g for _c, g in bodies], ppi, viewport, bbox)
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
             "cl": cl, "corner_pieces": absorbed, "not_measured": not_measured}
@@ -2590,7 +2671,9 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
     tr = read["tr"]
-    paint_polys = []
+    # (what is painted like a wall and was not read as one is wall paint too: it is in the account, under no wall)
+    not_read = [u_["poly"] for u_ in tr.get("undotted") or ()]
+    paint_polys = list(not_read)
     cores = read["paint"]["core"]
     for s in tr["inside"]:
         if s["colour"] in cores:
@@ -2627,7 +2710,8 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
             "share": round(under / total, 4) if total else 1.0,
             "slivers": len(read["cl"].get("slivers", ())), "corner_pieces": len(read.get("corner_pieces", ())),
             "leftovers": len(left), "leftovers_over_speck": len(big),
-            "leftover_pt2": round(sum(l["area_pt2"] for l in left), 2)}
+            "leftover_pt2": round(sum(l["area_pt2"] for l in left), 2),
+            "not_read_pt2": round(sum(p.area for p in not_read), 2)}
 
 
 # -- the type, from what the drawing itself says --------------------------------
@@ -2643,7 +2727,7 @@ FLOOR_THICK_IN = 0.3
 
 def _eligible(w: Dict[str, Any]) -> bool:
     return (w.get("proof_by") == PROOF_BY and w.get("kind") in ("partition", "concrete", "chase") and not w.get("quads")
-            and w.get("status") in ("typed", "untyped") and not w.get("stub")
+            and w.get("status") in ("typed", "untyped") and not w.get("stub") and not w.get("tag_conflict") and not w.get("no_guess")
             and not (w.get("unattached_near") and w.get("type_by") != "tag"))
 
 
@@ -2736,8 +2820,11 @@ def is_wall_type_symbol(u: Dict[str, Any], legend: Dict[str, Any]) -> bool:
 
 
 def conflict_words(c: Dict[str, Any]) -> str:
-    """A tag whose leader lands on a CONCRETE wall that the legend draws as another kind or thickness: the drawings disagree."""
+    """A tag whose leader lands on a wall that the legend draws as another kind or thickness: the drawings disagree."""
     leg = "/".join(f"{x:g}" for x in c.get("legend_in") or []) or "?"
+    if c.get("wall_kind") and (c["wall_kind"] != "concrete" or c.get("legend_kind") == "concrete"):
+        return (f"tagged {c['tag']}, drawn {c['measured_in']:g} inches thick; the legend gives {c['tag']} as {leg} inches: "
+                f"type not chosen")
     return (f"tag {c['tag']} points at this concrete wall, but the legend gives {c['tag']} as a {leg} inch {c.get('legend_kind') or 'framed'} wall "
             f"and this wall is {c['measured_in']:g} inch concrete: type not chosen, ask the architect")
 
@@ -2852,10 +2939,44 @@ def guess_among_the_tagged(floors: Sequence[Sequence[Dict[str, Any]]]) -> List[D
     return back
 
 
+def hold_back_guesses(walls: Sequence[Dict[str, Any]], ppi: float) -> int:
+    """NO GUESS TYPES A WALL ITS OWN TAG DOES NOT FIT, NOR THE WALL ITS LINE GOES ON TO (2026-12-24): from every wall whose tag
+    is of another thickness (tag_conflict), along its line past the openings, each wall with no tag of its own is left with no
+    type and marked "no_guess" (the tag): not by its paint, its thickness, its line, its room or another floor."""
+    n = 0
+    for a in walls:
+        if not a.get("tag_conflict") or a.get("quads") or a.get("axis") not in ("h", "v"):
+            continue
+        chain, grow = [a], True
+        while grow:
+            grow = False
+            for b in walls:
+                if any(b is c for c in chain) or b.get("axis") != a["axis"] or b.get("quads") or b.get("kind") != a.get("kind"):
+                    continue
+                if abs(b["center_pt"] - a["center_pt"]) > 1.0 or abs(b["thick_in"] - a["thick_in"]) > 0.5:
+                    continue
+                if min(max(b["from_pt"] - c["to_pt"], c["from_pt"] - b["to_pt"]) for c in chain) <= LINE_GAP_IN * ppi:
+                    chain.append(b)
+                    grow = True
+        tag = a["tag_conflict"]["tag"]
+        for b in chain[1:]:
+            if b.get("tag_conflict") or b.get("type_by") == "tag" or b.get("status") not in ("typed", "untyped"):
+                continue
+            b["no_guess"] = tag
+            b["status"], b["type"], b["type_by"], b["why"] = "untyped", None, None, ""
+            if b.get("type_options") and not any(norm_tag_text(o["tag"]) == tag for o in b["type_options"]):
+                b["type_options"] = list(b["type_options"]) + [{"tag": tag, "says": "tagged on the wall this one goes on from"}]
+            b["type_note"] = (f"type not chosen: it goes on the line of a wall tagged {tag} that is drawn in another thickness than "
+                              f"the legend's {tag}")
+            n += 1
+    return n
+
+
 def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float, near_tags: Optional[Sequence[Tuple[str, float, float]]] = None) -> int:
     """A wall with no tag of its own that runs on through the SAME LINE as a tagged wall - same direction, same centre line,
     same thickness, same kind, pieces apart by no more than a door or window (LINE_GAP_IN), nothing else between them on the
     line - is that wall: it takes its type. Two different tags on one such chain: nothing is taken. -> how many typed."""
+    hold_back_guesses(walls, ppi)
     items = [w for w in walls if _eligible(w) and w["axis"] in ("h", "v")]
     done = 0
     used = set()

@@ -1398,7 +1398,7 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] as plan_walls.read_tags
     gives them, from geometry alone: a wall-type word with four black
     diagonal strokes round it (the diamond), and the leader - the longest
-    black axis-aligned stroke that starts at one of the diamond's corners and
+    black straight stroke, at any angle, that starts at one of the diamond's corners and
     ends outside it. A word with no diamond (the oval window tag W1) is no
     wall tag."""
     words = [b for b in boxes if b[5] == "ltr" and is_wall_tag(b[0])]
@@ -1420,6 +1420,10 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
             elif max(dx, dy) <= 6 and (dx >= 0.1 or dy >= 0.1):
                 diag.append((x1, y1, x2, y2, 0))        # a rounded corner's arc piece: joins the diagonals
             elif (dx < 0.1) != (dy < 0.1) and max(dx, dy) > 1:
+                axial.append((x1, y1, x2, y2))
+            # A LEADER IS READ AT ANY ANGLE (2026-12-24): any line leaving a corner of the diamond (its own sides end inside
+            # its box and are none)
+            if dx >= 0.1 and dy >= 0.1 and max(dx, dy) > 6:
                 axial.append((x1, y1, x2, y2))
     if not diag:
         return []

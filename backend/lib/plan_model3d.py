@@ -936,7 +936,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         said = typed_by.of(w)
         # stated only while nothing about it is open; a parapet and an unproven wall keep their own status
         stated = said.type if said.status == "typed" and not said.why else None
-        if p.get("source") == "unlayered" or w.get("status") not in ("typed", "untyped", "ambiguous"):
+        if (p.get("source") == "unlayered" and not p.get("tag_conflict")) or w.get("status") not in ("typed", "untyped", "ambiguous"):
             stated = p.get("wall_type")
         tagged = str(said.type) if said.why and said.type else ""
         st = said.status if said.status != "typed" or stated else "untyped"
