@@ -1855,10 +1855,13 @@ def underground_sheets(plumbing: Sequence[dict]) -> List[Tuple[Any, str]]:
 
 
 def _underground_rows(result: Dict[str, Any]) -> List[dict]:
-    """One line of the list per underground plumbing plan, by the sheet's number."""
+    """One line of the list per underground plumbing plan, by the sheet's number; none for a plan the page by page list names itself, which
+    says it with the reason."""
+    no = lambda s: re.sub(r"\.00$", "", str(s or "").strip())
+    named = {(r.get("track"), no(r.get("sheet"))) for r in result.get("more") or () if r.get("record_type") == "clash_page" and r.get("state") == "not_compared"}
     return [_not_checked(UNDERGROUND, sheet, track, "below slab", None,
                          f"the pipes on {_sheet_plain(sheet)}, the underground plumbing plan, are not compared with foundation walls, footings "
-                         "or grade beams", plumbing_sheet=sheet) for track, sheet in result.get("underground") or ()]
+                         "or grade beams", plumbing_sheet=sheet) for track, sheet in result.get("underground") or () if (track, no(sheet)) not in named]
 
 
 def _sheet_plain(sheet: Any) -> str:

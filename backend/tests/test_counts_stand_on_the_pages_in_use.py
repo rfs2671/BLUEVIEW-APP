@@ -324,7 +324,7 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
 
     def test_a_file_no_reading_uses(self):
         for sheet in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
-                      ("S-501.00", "STEEL DETAILS"), ("E-101.00", "ELECTRICAL FLOOR PLAN")):
+                      ("S-501.00", "BRACED FRAME ISOMETRIC"), ("E-101.00", "ELECTRICAL FLOOR PLAN")):
             for way in self.WAYS:
                 with self.subTest(sheet=sheet, way=way):
                     self.assertIsNone(self.refusal(sheets=[sheet, sheet], **way))
@@ -334,7 +334,7 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
         for sheet in (("A-101.00", "FIRST FLOOR PLAN"), (None, "FIRST FLOOR PLAN"), ("M-102.00", "THIRD FLOOR HVAC PLANS"),
                       ("P-201.00", "1ST FLOOR PLUMBING PLAN"), ("P-501.00", "RISER DIAGRAM"),
                       ("P-601.00", "PLUMBING SCHEDULES"), ("S-101.00", "FIRST FLOOR FRAMING PLAN"),
-                      ("S-301.00", "SHEAR WALL SCHEDULE"), ("A-601.00", "DOOR SCHEDULE"),
+                      ("S-301.00", "SHEAR WALL SCHEDULE"), ("S-501.00", "STEEL DETAILS"), ("A-601.00", "DOOR SCHEDULE"),
                       ("A-601.00", "WALL SECTIONS", "DOOR SCHEDULE D1 3'-0\"")):
             for way in self.WAYS:
                 with self.subTest(sheet=sheet, way=way):

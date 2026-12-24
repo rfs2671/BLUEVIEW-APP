@@ -316,7 +316,7 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
         elif any(r.get("level") == "BELOW_SLAB" for r in mine) or (role == "plumbing" and re.search(r"UNDERGROUND|UNDER ?SLAB|BELOW ?SLAB", title.upper())):
             ref = next((r.get("placement_refused") for r in mine if r.get("placement_refused")), None)
             why = ("it shows the pipes in the ground under the lowest floor" + (f", and {plain_reason(ref)}" if ref else "")
-                   + ": those pipes were not compared with footings, walls or columns")
+                   + ": those pipes were not compared with foundation walls, footings, grade beams or columns")
         else:
             ref = next((r.get("placement_refused") for r in mine if r.get("placement_refused")), None)
             on = next((stopped[(t, a_)] for a_ in laid_on.get((t, pid)) or []), None)

@@ -44,6 +44,9 @@ from PIL import Image  # noqa: E402
 
 import server  # noqa: E402
 from async_fake_mongo import AsyncFakeDB  # noqa: E402
+from lib import plan_clash as pc  # noqa: E402
+from lib import plan_clash_concrete as pcc  # noqa: E402
+from lib import plan_clash_more as pcm  # noqa: E402
 from lib import plan_deck_height as dh  # noqa: E402
 from lib import plan_disagree as pd  # noqa: E402
 from lib import plan_set_questions as setq  # noqa: E402
@@ -139,6 +142,19 @@ def seed_disagreement(db, pid, word):
                                        [pd._place(page, [1, 2, 3, 4], word, "flagged")]), "_id": ObjectId(), "project_id": pid})
 
 
+CLASH_PAGE = {"page_id": "clash-page", "file_id": "f", "file_hash": "h", "page_number": 1}
+
+
+def seed_clash(db, pid, word):
+    """One place of the list whose stored id is the drawing's own word, one as the checks make them, and a place not read."""
+    crop = {"page_id": CLASH_PAGE["page_id"], "sheet": word, "box": [0, 0, 30, 20], "marks": []}
+    made = pcm.item(kind="test", key=(word, "P-1"), track="filed", floors=["2"], sheets=[word], title=f"A pipe by {word}", place=word, story=["Look here."],
+                    status=pcm.SITE, rank=pcm.OTHER, crop=crop)
+    rows = pc.pass_rows({"items": [], "not_checked": [pc._not_checked(word, word, "filed", None, None, "not known", id=f"spot {word}", crop=crop, ink_place=1)], "summary": {},
+                         "more": [made, dict(made, id=f"{word}", title="Another pipe")]}, project_id=pid, company_id=CO, now=NOW)
+    db[pc.COLLECTION].docs.extend(dict(r, _id=ObjectId()) for r in rows)
+
+
 # ── every kind: how it is listed, how the app builds its links, what it sends ───────────────────────────────────────────
 
 class Kind:
@@ -172,6 +188,8 @@ KINDS = {
     "disagreement": Kind("drawing-disagreements", "findings", ids=("key",),
                          picture=lambda q: f"drawing-disagreements/{seg(q['key'])}/{q['places'][0]['n']}/crop",
                          routes=("drawing-disagreements/{key}/{n}/crop",)),
+    "clash": Kind("plan-clash", "items", picture=lambda q: f"plan-clash/{seg(q['id'])}/crop", routes=("plan-clash/{item_id}/crop",)),
+    "clash place not read": Kind("plan-clash", "not_checked", picture=lambda q: f"plan-clash/{seg(q['id'])}/crop"),
 }
 
 
@@ -192,6 +210,7 @@ class World:
         seed_spot(self.db, pid, word)
         seed_set(self.db, pid, word)
         seed_disagreement(self.db, pid, word)
+        seed_clash(self.db, pid, word)
 
     async def _rows(self, pid, _collection, **_how):
         return copy.deepcopy(self.walls.get(str(pid), []))
@@ -206,7 +225,7 @@ class World:
             return [], {}, {}
 
         async def pages(_pid):
-            return [], {}
+            return [("filed", [CLASH_PAGE])] if "plan-clash" in path else [], {}
 
         async def pdf(*_a, **_k):
             return "unused.pdf"
@@ -225,6 +244,7 @@ class World:
                     patch.object(wc, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
                     patch.object(psq, "render_crop", lambda *a, **k: _png()), patch.object(psq, "render_floor", lambda *a, **k: _png()), \
                     patch.object(pd, "render_place", lambda *a, **k: _png()), \
+                    patch.object(pcc, "render_crop", lambda *a, **k: Image.new("RGB", (30, 20))), \
                     patch.object(dh, "render_crop_info", lambda *a, **k: (_png(), True)):
                 # httpx's ASGI transport hands the app the DECODED path, as uvicorn does: %2F arrives as "/"
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
@@ -235,7 +255,7 @@ class World:
     def questions(self, kind, project=PROJ):
         r = self.ask("GET", kind.listed, project=project)
         assert r.status_code == 200, (kind.listed, r.status_code, r.text[:300])
-        return r.json()[kind.rows]
+        return [q for q in r.json()[kind.rows] if kind.rows != "not_checked" or q.get("crop")]      # that list holds plain sentences too
 
 
 class EveryKindIsWalked(unittest.TestCase):
@@ -276,6 +296,15 @@ class EveryKindIsWalked(unittest.TestCase):
 
     def test_disagreements(self):
         self._walk("disagreement")
+
+    def test_clash_places(self):
+        self._walk("clash")
+        self._walk("clash place not read")
+
+    def test_a_clash_list_opened_before_the_update_still_gets_its_picture(self):
+        for word in HARD:
+            with self.subTest(printed=word):
+                self.assertEqual(World(word).ask("GET", f"plan-clash/{seg(f'spot {word}')}/crop").status_code, 200)
 
     def test_every_id_a_list_hands_out_is_plain_letters(self):
         bad = [(name, q[field]) for word in HARD for w in (World(word),) for name, kind in KINDS.items()
@@ -375,6 +404,7 @@ class NothingElseIsReached(unittest.TestCase):
                 ("POST", "/spot-questions/prepare", "prepare_spot_questions"),
                 ("GET", "/deck-height-questions/q/crop", "deck_height_crop"), ("POST", "/deck-height-questions/q/answer", "answer_deck_height_question"),
                 ("GET", "/drawing-disagreements/k/0/crop", "drawing_disagreement_crop"),
+                ("GET", "/plan-clash", "get_plan_clash"), ("GET", "/plan-clash.xlsx", "get_plan_clash_xlsx"), ("GET", "/plan-clash/a/b/crop", "get_plan_clash_crop"),
                 ("POST", "/plan-set-questions/q/answer", "answer_plan_set_question"),
                 ("GET", "/wall-questions/a/b/crop", "wall_question_crop"), ("POST", "/wall-questions/a/b/answer", "answer_wall_question")):
             with self.subTest(path=path):

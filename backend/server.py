@@ -69919,13 +69919,6 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 paths[fid] = path
             return PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
 
-        def look_for_sleeves(page):
-            """A page without a number or a title, opened to see whether it is a
-            sleeve sheet. Never one whose own PDF is gone (`unkept`)."""
-            if str(page.get("page_id")) in unkept:
-                raise FileNotFoundError(f"no copy of the PDF {page.get('file_name')} was read from")
-            return look_at(page)
-
         def open_page(page):
             """A page the reading takes something from. The warnings about the
             set look at every page (`look_at`): that alone is not a use."""
@@ -69936,6 +69929,13 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 if str(page["file_id"]) not in paths:
                     unfetched.add(str(page["file_id"]))
                 raise
+
+        def look_for_sleeves(page):
+            """A page without a number or a title, opened to see whether it is a
+            sleeve sheet. Never one whose own PDF is gone (`unkept`)."""
+            if str(page.get("page_id")) in unkept:
+                raise FileNotFoundError(f"no copy of the PDF {page.get('file_name')} was read from")
+            return look_at(page)
 
         sweeps: Dict[Any, Any] = {}
         rows: List[dict] = []
@@ -92342,12 +92342,19 @@ def _clash_list(rows: List[dict]) -> dict:
     """IN A THREAD: {"payload", "body" (its JSON), "by_id" (every item, place and unread place)} of one project's stored rows."""
     from fastapi.encoders import jsonable_encoder
     from lib import plan_clash as _clash
+    from lib.question_links import link_id as _link_id
     payload = _clash.route_payload(rows)
     lines = payload.get("items") or []
     by_id: Dict[str, dict] = {}
+    for i in payload.get("inconsistencies") or []:                                      # the same name as in the list
+        i.update(id=_link_id(i["id"]) if i.get("id") else None)
     for i in [*lines, *(p for i in lines for p in i.get("places") or []),             # a line can hold several places
               *(payload.get("not_checked") or [])]:                                   # a place not read has one too
-        by_id.setdefault(str(i.get("id")), i)
+        if i.get("id"):                                 # in a link: plain letters only (lib/question_links)
+            stored = str(i["id"])
+            i["id"] = _link_id(stored)
+            by_id.setdefault(i["id"], i)
+            by_id.setdefault(stored, i)                 # a screen opened before the update
     return {"payload": payload, "by_id": by_id,
             "body": json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")}
 
@@ -92400,7 +92407,7 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
 _CLASH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
 
 
-@api_router.get("/projects/{project_id}/plan-clash/{item_id}/crop",
+@api_router.get("/projects/{project_id}/plan-clash/{item_id:printed}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depends(get_project_admin_user)):
     """The picture of one concrete clash item: the real architectural plan cut round the place, the concrete tinted, the member
