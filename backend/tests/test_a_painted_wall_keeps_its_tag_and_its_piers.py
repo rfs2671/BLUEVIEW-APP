@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -36,6 +37,20 @@ class ASmallConcretePieceIsKept(unittest.TestCase):
             res = read(INSIDE, [[R(420, 150, 700, 165)], [R(760, 150, x1, 165)], [R(x1 + 60, 150, 1200, 165)]])
             got = concrete_feet(res) + named(res, "box in line with a wall")
             self.assertAlmostEqual(got, (280 + (x1 - 760) + (1200 - x1 - 60)) / 18, delta=0.15, msg=inches)
+
+    def test_a_framed_pier_narrower_than_its_wall_is_thick_is_read_along_its_wall(self):
+        for inches in (4, 5, 8):
+            x1 = 560 + inches * 1.5
+            res = read(INSIDE + [[R(420, 250, 512, 259)], [R(560, 250, x1, 259)], [R(x1 + 48, 250, 900, 259)]], [])
+            mine = [w for w in res["walls"] if 245 < w["pieces"][0][1] < 262]
+            self.assertEqual({(w["axis"], round(w["thick_in"], 1)) for w in mine}, {("h", 6.0)}, inches)
+            self.assertAlmostEqual(sum(w["lf"] for w in mine), (92 + (x1 - 560) + 900 - x1 - 48) / 18, delta=0.05, msg=inches)
+
+    def test_a_short_wall_across_another_line_keeps_its_direction(self):
+        # a 4 inch wall from one wall to another passes the line of a third: it is one wall, up and down
+        res = read(INSIDE + [[R(420, 250, 512, 259)], [R(600, 180, 606, 250)], [R(600, 250, 606, 259)], [R(600, 259, 606, 330)]], [])
+        got = [(w["axis"], round(w["lf"], 1)) for w in res["walls"] if 595 < w["pieces"][0][0] < 610 and w["pieces"][0][1] < 335]
+        self.assertEqual(got, [("v", 8.3)])
 
     def test_a_grey_cell_in_no_walls_line_is_no_wall(self):
         res = read(INSIDE, [[R(420, 150, 700, 165)]])
@@ -77,6 +92,22 @@ class ATagStaysOnTheWallItReaches(unittest.TestCase):
         self.assertTrue(all("P1 or P2" in l.item for l in lines), [l.item for l in lines])
         self.assertFalse([l for l in t.lines if l.item == "Wall type P1" and l.qty])
         self.assertAlmostEqual(sum(l.held_lf or 0 for l in t.refused if l.held_tag == "P2"), 200 / 18, delta=0.1)
+
+
+    def test_a_persons_yes_types_it_and_a_no_leaves_it_among_the_types_not_shown(self):
+        u = [q for q in lq.units(self.rows) if q["kind"] == lq.MISMATCH_Q][0]
+        for ans, typed, open_ in (("yes", 200 / 18, 0.0), ("no", 0.0, 200 / 18)):
+            a = {u["id"]: dict(lq.make_answer("p", "c", u, ans, user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 1)), rev=1)}
+            t = TT.build(wall_rows=self.rows, layer_answers=a)
+            self.assertAlmostEqual(sum(l.qty for l in t.lines if l.item == "Wall type P2" and l.basis.startswith("Gross")),
+                                   6 * 300 / 18 + typed, delta=0.1, msg=ans)
+            self.assertAlmostEqual(sum(l.qty for l in t.lines if "4 inch" in l.item), 146 / 18 + open_, delta=0.1, msg=ans)
+            self.assertFalse([l for l in t.refused if l.held_tag == "P2"], ans)
+
+    def test_two_tags_that_disagree_on_one_wall_leave_it_open(self):
+        res = read(INSIDE + [[R(500, 250, 700, 256)]], [], [("P-2", 560, 200, (560, 253)), ("P-1", 640, 200, (640, 253))])
+        got = [w for w in res["walls"] if abs(w["pieces"][0][1] - 250) < 2]
+        self.assertEqual([(w["status"], w["tags"]) for w in got], [("ambiguous", ["P1", "P2"])])
 
 
 class ALeaderIsReadAtAnyAngle(unittest.TestCase):

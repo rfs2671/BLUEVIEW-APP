@@ -714,8 +714,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     pk["tags"].append(str(p["wall_type"]))
                 continue
             tc = p.get("tag_conflict")
-            if tc:
-                ck = (label, tc.get("tag"), tuple(tc.get("legend_in") or ()), tc.get("legend_kind"), round(float(tc.get("measured_in") or 0)))
+            if tc and not p.get("tag_mismatch"):       # (one that is asked is on its own line, with its feet: said.held)
+                wk_ = tc.get("wall_kind") or "concrete"
+                ck = (label, tc.get("tag"), tuple(tc.get("legend_in") or ()), tc.get("legend_kind"), round(float(tc.get("measured_in") or 0)),
+                      "framed" if wk_ == "partition" else wk_)
                 c_ = conflicts.setdefault(ck, {"walls": 0, "lf": 0.0, "sheets": []})
                 c_["walls"] += 1
                 c_["lf"] += lf or 0.0
@@ -973,14 +975,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            "wall paint read against the legend's samples + verified viewport scale",
                            _src(sheet_, tn["file"], tn["page"]), f"{tn['n']} piece(s)", VERIFIED,
                            "shown for completeness: not a wall, not in any type's length, not a line to order from", ""))
-    for (label_, tag_, leg_, kind_, meas_), c_ in sorted(conflicts.items(), key=lambda kv: str(kv[0])):
+    for (label_, tag_, leg_, kind_, meas_, wk_), c_ in sorted(conflicts.items(), key=lambda kv: str(kv[0])):
         legw = "/".join(f"{x:g}" for x in leg_) or "?"
-        refused.append(TLine(WALLS, f"Drawings disagree: tag {tag_}", f"tag {tag_} points at concrete walls",
+        refused.append(TLine(WALLS, f"Drawings disagree: tag {tag_}", f"tag {tag_} points at {wk_} walls",
                              "tag", "", ", ".join(c_["sheets"]), label_, None, "LF",
                              "wall-type tag leaders + wall paint read against the legend's samples", "",
                              f"{c_['walls']} wall piece(s), {_r2(c_['lf'])} LF, on {len(c_['sheets'])} sheet(s)", REFUSED, "",
-                             f"the drawings disagree: tag {tag_} points at concrete walls, but the legend gives {tag_} as a {legw} inch "
-                             f"{kind_} wall and these walls are {meas_:g} inch concrete ({c_['walls']} walls, {_r2(c_['lf'])} LF on "
+                             f"the drawings disagree: tag {tag_} points at {wk_} walls, but the legend gives {tag_} as a {legw} inch "
+                             f"{kind_} wall and these walls are {meas_:g} inch {wk_} ({c_['walls']} walls, {_r2(c_['lf'])} LF on "
                              f"{', '.join(c_['sheets'])}): type not chosen, ask the architect"))
     # untyped LF beside each sheet's typed figures
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):

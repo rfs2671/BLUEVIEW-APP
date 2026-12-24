@@ -850,6 +850,33 @@ def _in_line(poly, band: Tuple[float, float, float, float, float], ppi: float):
     return ang, a0, a1, b0, b1
 
 
+def along_their_wall(rects: List[Dict[str, Any]], ppi: float) -> List[Dict[str, Any]]:
+    """A PIER SHORTER THAN ITS WALL IS THICK IS READ ALONG ITS WALL (2026-12-24): a rectangle drawn across, no longer than
+    another wall of its colour is thick and standing between that wall's two faces in its line (_in_line), is that wall's
+    pier between two openings, not a wall across it as thick as the pier is wide. A piece that a wall of its own direction
+    goes on from at either end is that wall's and is left as it is."""
+    from shapely.geometry import Polygon
+    out = []
+    for r in rects:
+        t, L = r["n1"] - r["n0"], r["u1"] - r["u0"]
+        best = None
+        if L < 2.0 * t:
+            for b in rects:
+                if (b is r or b["colour"] != r["colour"] or abs(abs(b["ang"] - r["ang"]) - 90.0) > 0.5
+                        or b["u1"] - b["u0"] < 2.0 * (b["n1"] - b["n0"]) or t > L + 0.5):
+                    continue
+                got = _in_line(Polygon(r["quad"]), (b["ang"], b["u0"], b["u1"], b["n0"], b["n1"]), ppi)
+                if got and (best is None or b["u1"] - b["u0"] > best[0]):
+                    best = (b["u1"] - b["u0"], got)
+        if best and not any(o is not r and o["colour"] == r["colour"] and abs(o["ang"] - r["ang"]) <= 0.5
+                            and min(o["n1"], r["n1"]) - max(o["n0"], r["n0"]) >= 0.5 * t
+                            and (abs(o["u0"] - r["u1"]) <= LAYER_GAP_PT or abs(o["u1"] - r["u0"]) <= LAYER_GAP_PT) for o in rects):
+            ang, u0, u1, n0, n1 = best[1]
+            r = dict(r, ang=ang, u0=u0, u1=u1, n0=n0, n1=n1)
+        out.append(r)
+    return out
+
+
 def _too_small_for_the_hatch(shapes: Sequence[Dict[str, Any]], concrete: Sequence[Tuple[int, int, int]],
                              marks: np.ndarray, ppi: float) -> List[Dict[str, Any]]:
     """The shapes that are wall paint by their fill: every shape of a non-concrete colour; a concrete-coloured shape that
@@ -946,6 +973,7 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
     core = sorted(paint["core"])
     finish = sorted(paint["finish"])
     crects, odd = cut_shapes(inside, core)
+    crects = along_their_wall(crects, ppi)
     frects, _fodd = cut_shapes(inside, finish)
     fmax = paint.get("finish_max_in") or {}
     frects = [r for r in frects if (r["n1"] - r["n0"]) <= fmax.get(r["colour"], 1e9) * ppi]
@@ -1821,9 +1849,6 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                 # (a concrete wall's legend thickness may be with its furring)
                 fur = sum(rows[k]["thick_in"] for k, rr in enumerate(rows) if rr.get("furring_of") == i)
                 if not any(abs(got + fur - w_) <= tol_ for w_ in want):
-                    unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
-                                       "why": f"the legend gives {t['text']} as {'/'.join(f'{w_:g}' for w_ in want)}\" and the wall "
-                                              f"it reaches measures {got:.1f}\""})
                     # A TAG THAT REACHES THE WALL STAYS ON IT (2026-12-24): a leader that ends in a wall drawn in another
                     # thickness than the legend gives its type is said on the wall - "tagged X, drawn N" - and nothing is
                     # chosen for it, from the tag, its paint, its thickness or the wall its line goes on to
@@ -1897,7 +1922,7 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     # INFERRED for a wall such a tag of another type stands beside; and when the tag stands beside ONE wall only and the
     # legend row it names is that wall's kind and thickness, it is taken as that wall's own tag, said so.
     from shapely.geometry import Point
-    loose_tags = [u for u in unattached if not str(u.get("why") or "").startswith("the legend gives") and is_wall_type_symbol(u, legend)]
+    loose_tags = [u for u in unattached if is_wall_type_symbol(u, legend)]
     tag_walls: Dict[int, List[Tuple[float, int]]] = {}
     for j, u in enumerate(loose_tags):
         pt = Point(u["x"], u["y"])
@@ -1961,7 +1986,7 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             w["tag_conflict"] = {"tag": ts[0], "legend_in": sorted({p_["thickness_in"] for p_ in pats if p_["tag"] == ts[0]}),
                                  "legend_kind": "framed", "measured_in": round(t_in, 1)}
             w["type_note"] = conflict_words(w["tag_conflict"])
-        elif ts and w.get("tag_conflict") and (kind != "concrete" or w["tag_conflict"]["legend_kind"] == "concrete"):
+        elif ts and w.get("tag_conflict"):
             ts = sorted(set(ts) | {w["tag_conflict"]["tag"]})
             w["status"], w["type"], w["why"], w["tags"] = AMBIGUOUS, None, "tags of different types: " + ", ".join(ts), ts
             w.pop("tag_conflict")
