@@ -72,7 +72,7 @@ ok(/drawing A-1\b/.test(P.planLine(plans, 'F1')) && /do not read sizes/.test(P.p
 ok(/did not download/.test(P.planLine(plans, 'F1', ['/1'])) && !/Under the model/.test(P.planLine(plans, 'F1', ['/1'])), 'a drawing that did not come down is said so, not called one that does not fit');
 ok(/could not line/.test(P.planLine(plans, 'F2')) && P.planLine([], 'F2') === '' && P.planLine(plans, null) === '', 'a floor with no drawing under it says so');
 ok(/planAt\[i\]\.url !== url \|\| !studio\.boards\[i\]\) continue;\s*\n\s*studio\.setPlan\(i, tex, planAt\[i\]\.box\)/.test(SCENE), 'the viewer prints a drawing only on its own floor, in the place the server gave');
-ok(SCENE.indexOf('setTimeout(fetchPlans, 0)') > SCENE.indexOf('const firstFrame = performance.now()') && SCENE.indexOf('const firstFrame = performance.now()') > SCENE.indexOf("setView(first, { instant: true"), 'the building is on screen before any other drawing is asked for');
+ok(SCENE.indexOf('begun = true; queue.go(); }, 0)') > SCENE.indexOf('const firstFrame = performance.now()') && SCENE.indexOf('const firstFrame = performance.now()') > SCENE.indexOf("setView(first, { instant: true"), 'the building is on screen before any other drawing is asked for');
 ok(/pt\.high = pt\.slot < NF/.test(SCENE) && /pickPart\(o1, ray\.d, tapParts\(i\), to\.cut === 0 && i < NF \? baseY\[i\] \+ CUT_FT : Infinity\)/.test(SCENE), 'with the walls cut low, the piece over a door cannot be tapped (pickPart is told where the cut is)');
 
 const L = loadEsm('src/components/modelViewerLook.js');

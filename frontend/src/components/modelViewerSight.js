@@ -28,3 +28,24 @@ export function sizeChanged(was, now, typing = false) {
   if (typing) return false;
   return now.w !== was.w || Math.abs(now.h - was.h) > 110;
 }
+
+/**
+ * Do the buttons stand beside the picture: on a wide window, and on a phone on its side, where under it they would leave a strip too low to
+ * see a building in.
+ */
+export function besideOf(w, h) {
+  return w >= 1000 || (w >= 480 && w > h * 1.15);
+}
+
+/**
+ * Where the buttons and cards on the picture stand now, with a little room round each. Always taken from the things themselves: the browser
+ * tells when one of them gets another size, not when a narrower picture has moved it.
+ */
+export function standingAt(els) {
+  return els.map((e) => ({ l: e.offsetLeft - 4, t: e.offsetTop - 4, r: e.offsetLeft + e.offsetWidth + 4, b: e.offsetTop + e.offsetHeight + 4 }));
+}
+
+/** How wide the buttons' column is beside the picture of a phone on its side: less than half of a narrow window, never more than they need. */
+export function sideWidth(w) {
+  return Math.min(322, Math.max(200, Math.round(w * 0.43)));
+}

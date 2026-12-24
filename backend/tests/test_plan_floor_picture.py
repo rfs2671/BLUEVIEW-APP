@@ -180,6 +180,52 @@ class ThePlanGoesOnPastWhatWasRead(unittest.TestCase):
         self.assertAlmostEqual(dark[0] / k, 100, delta=1.5)            # and it stands where it stood
         self.assertLess(dark[-1] / k, 481 + 1.7 * 12)                   # of the house next door only what lies within the margin
 
+    def test_a_side_reached_only_across_doorways_is_part_of_the_plan(self):
+        """A shop front: the far wall stands apart from the rest, with a double door at each corner. Nothing that was read touches it; the
+        long walls stop at the doors, and on the other side of each door a piece of wall goes on in the same line."""
+        def d_(d):
+            for y in (100, 300):
+                for x0, x1 in ((240, 480), (560, 620)):
+                    rect(d, x0, y, x1, y + 1)
+                    rect(d, x0, y + 7, x1, y + 8)
+            for x in (240, 612):
+                rect(d, x, 100, x + 1, 308)
+                rect(d, x + 7, 100, x + 8, 308)
+        a = shade(F.picture(page(d_), DPI, (0, 0, 700, 400), core_pt=(222, 82, 430, 326), ppf=12.0))
+        k = a.shape[1] / 700
+        self.assertGreater((a[round(120 * k):round(290 * k), round(610 * k):round(622 * k)] < 120).sum(), 200)
+
+    def test_a_far_wall_joined_by_glass_alone_is_part_of_the_plan(self):
+        """The back wall runs on to the far corner, past a cross wall; the far wall itself stands between two glass fronts, in line with nothing that was read."""
+        def d_(d):
+            for y, x1 in ((100, 620), (300, 480)):
+                rect(d, 240, y, x1, y + 1)
+                rect(d, 240, y + 7, x1, y + 8)
+            for x, y0, y1 in ((240, 100, 308), (540, 100, 160), (606, 150, 274)):
+                rect(d, x, y0, x + 1, y1)
+                rect(d, x + 7, y0, x + 8, y1)
+            rect(d, 100, 340, 640, 341)                                    # and below it a long wall of some other drawing
+            rect(d, 100, 347, 640, 348)
+        a = shade(F.picture(page(d_), DPI, (0, 0, 700, 400), core_pt=(222, 82, 430, 306), ppf=12.0))
+        k = a.shape[1] / 700
+        self.assertGreater((a[round(160 * k):round(265 * k), round(604 * k):round(616 * k)] < 120).sum(), 200)
+        self.assertEqual((a[round(338 * k):round(350 * k), round(520 * k):] < 200).sum(), 0)
+
+    def test_the_next_plan_on_the_sheet_is_not_reached_across_the_paper_between(self):
+        """Two plans side by side, their long walls in one line and the paper between them no wider than a big door: each is shut by its own end wall."""
+        def d_(d):
+            for y in (100, 300):
+                for x0, x1 in ((120, 340), (430, 640)):
+                    rect(d, x0, y, x1, y + 1)
+                    rect(d, x0, y + 7, x1, y + 8)
+            for x in (120, 332, 430, 632):
+                rect(d, x, 100, x + 1, 308)
+                rect(d, x + 7, 100, x + 8, 308)
+        a = shade(F.picture(page(d_), DPI, (0, 0, 700, 400), core_pt=(102, 82, 358, 326), ppf=12.0))
+        k = a.shape[1] / 700
+        self.assertEqual((a[:, round(385 * k):] < 200).sum(), 0)
+        self.assertGreater((a[:, round(330 * k):round(342 * k)] < 120).sum(), 200)
+
     def test_the_sheets_title_block_is_no_part_of_the_plan(self):
         def d2(d):
             self.drawn(d)
@@ -466,6 +512,61 @@ class Route(unittest.TestCase):
         self.assertEqual(b.content, a.content)
         self.assertEqual((len(kept), len(fetched)), (1, 1))
         self.assertTrue(next(iter(kept)).startswith(f"plans/p1/{self.FID}/"))
+
+    def _slow(self, hold, asks, store=True, fail=False):
+        """Ask for the picture `asks` times on one event loop while it is held back in the making; then let it be made and ask again."""
+        import asyncio
+        import threading
+        import httpx
+        import server
+        c, kept, fetched = self._client()
+        u = self._named(c)
+        go = threading.Event()
+        self.addCleanup(go.set)
+        made = []
+        real = F.picture
+
+        def held(*a, **k):
+            made.append(1)
+            go.wait(20)
+            if fail:
+                raise ValueError("no")
+            return real(*a, **k)
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app, raise_app_exceptions=False), base_url="http://t") as h:
+                first = await asyncio.gather(*(h.get(u) for _ in range(asks)))
+                go.set()
+                for _ in range(200):
+                    if not server._MODEL3D_MAKING:
+                        break
+                    await asyncio.sleep(0.02)
+                return first, await h.get(u)
+        with patch.object(F, "picture", held), patch.object(server, "_MODEL3D_HOLD_S", hold, create=True), \
+                patch.object(server, "_MODEL3D_MAKING", {}, create=True), patch.object(server, "_MODEL3D_MADE", OrderedDict(), create=True), \
+                patch.object(server, "_MODEL3D_DRAWING", asyncio.Semaphore(1)), \
+                patch.object(server, "_r2_client", server._r2_client if store else None):
+            first, then = asyncio.run(asyncio.wait_for(run(), 30))
+        return first, then, len(made), kept
+
+    def test_a_picture_still_being_made_is_said_to_be_coming(self):
+        """A big drawing takes longer to make than a line is held open: the answer is that it is coming, and it is made once however many ask."""
+        first, then, made, kept = self._slow(0.2, 3)
+        for r in first:
+            self.assertEqual(r.status_code, 202, r.text)
+            self.assertEqual(r.content, b"")
+            self.assertIn("no-store", r.headers["cache-control"])
+        self.assertEqual((then.status_code, then.headers["content-type"]), (200, "image/webp"))
+        self.assertIn("immutable", then.headers["cache-control"])
+        self.assertEqual((made, len(kept)), (1, 1))
+
+    def test_it_is_handed_over_also_where_it_cannot_be_stored(self):
+        _first, then, made, kept = self._slow(0.2, 1, store=False)
+        self.assertEqual((then.status_code, made), (200, 1))
+
+    def test_one_that_cannot_be_made_is_an_error_not_coming_for_ever(self):
+        first, then, _made, _kept = self._slow(0.2, 1, fail=True)
+        self.assertEqual((first[0].status_code, then.status_code), (202, 500))
 
     def test_a_drawing_that_does_not_fit_under_the_parts_is_never_shown(self):
         self.DRAWN = [(x0 + 15, y0, x1 + 15, y1) for x0, y0, x1, y1 in self.DRAWN]        # the sheet sits a foot and a half off

@@ -179,14 +179,14 @@ export function fitDistance(corners, center, dir, vfov, aspect, fill = 0.9) {
 
 /**
  * THE POSE THAT HOLDS `corners` IN THE FREE PART OF THE PICTURE, looking along -dir: { x, y, z, dist }, the point the camera looks at and how
- * far back it sits. `w` x `h` dots, `free` { top, bottom, right } the dots along its edges that something else stands on, `fill` how much
+ * far back it sits. `w` x `h` dots, `free` { top, bottom, left, right } the dots along its edges that something else stands on, `fill` how much
  * of the free part is used. Worked out for the free part itself, corner by corner: a thing is never fitted to the middle and then pushed
  * aside, because its near end moves further than its middle and would go over the edge. It ends up in the middle of the free part as it is seen.
  */
 export function fitFrame(corners, dir, vfov, w, h, free, fill = 0.94, least = 0) {
-  const { top = 0, bottom = 0, right = 0 } = free || {};
+  const { top = 0, bottom = 0, left = 0, right = 0 } = free || {};
   const dot = (2 * Math.tan(vfov / 2)) / h;                         // one dot, for something one foot away
-  const ky = Math.min(1, (0.6 * h) / Math.max(top + bottom, 1e-9)); const kx = Math.min(1, (0.6 * w) / Math.max(right, 1e-9));
+  const ky = Math.min(1, (0.6 * h) / Math.max(top + bottom, 1e-9)); const kx = Math.min(1, (0.6 * w) / Math.max(left + right, 1e-9));
   const n = Math.hypot(dir.x, dir.z);
   const rx = n < 1e-9 ? 1 : dir.z / n; const rz = n < 1e-9 ? 0 : -dir.x / n;
   const ux = dir.y * rz; const uy = dir.z * rx - dir.x * rz; const uz = -dir.y * rx;
@@ -197,7 +197,7 @@ export function fitFrame(corners, dir, vfov, w, h, free, fill = 0.94, least = 0)
     const mid = (from + to) / 2; const half = ((to - from) / 2) * fill;
     return { at, lo: mid - half, hi: mid + half };
   };
-  const side = axis(corners.map((p) => (p.x - o.x) * rx + (p.z - o.z) * rz), (-w / 2) * dot, (w / 2 - right * kx) * dot);
+  const side = axis(corners.map((p) => (p.x - o.x) * rx + (p.z - o.z) * rz), (left * kx - w / 2) * dot, (w / 2 - right * kx) * dot);
   const high = axis(corners.map((p) => (p.x - o.x) * ux + (p.y - o.y) * uy + (p.z - o.z) * uz), (bottom * ky - h / 2) * dot, (h / 2 - top * ky) * dot);
   const past = (q, k, pick) => pick(...q.at.map((v, i) => v + k * deep[i]));
   const need = (q) => (past(q, q.hi, Math.max) - past(q, q.lo, Math.min)) / (q.hi - q.lo);

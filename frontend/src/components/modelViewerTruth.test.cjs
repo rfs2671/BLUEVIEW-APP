@@ -42,6 +42,12 @@ group('floor names', () => {
 group('what is told', () => {
   ok(W.legendNote('Walls', 404, 'FLOOR_3') === 'The walls on the 3rd floor are lit up.' && !/\d+ drawn/.test(W.legendNote('Shear walls (extra-strong walls)', 12, 'FLOOR_3')), 'pieces of wall are never told as a number of walls');
   ok(W.legendNote('Doors', 3, 'FLOOR_1').startsWith('Doors: 3 drawn on the 1st floor.') && !/94/.test(W.legendNote('Columns (concrete)', 94, null)), 'things are counted on one floor; the same column on seven floors is not seven');
+  const doors = (n, l, m) => W.legendNote('Doors', n, l, m);
+  ok(doors(3, 'FLOOR_1', { marked: 17, drawn: 3 }) === 'Doors: 3 drawn on the 1st floor. Most doors are not drawn.', `asked about the doors, the answer is the same as under the picture: ${doors(3, 'FLOOR_1', { marked: 17, drawn: 3 })}`);
+  ok(doors(20, null, { marked: 90, drawn: 20 }) === 'Doors: 20 drawn in the whole building. Most doors are not drawn.', 'for the whole building too');
+  ok(doors(15, 'FLOOR_1', { marked: 17, drawn: 15 }) === 'Doors: 15 drawn on the 1st floor. The drawings may show more.' && doors(3, 'FLOOR_1') === 'Doors: 3 drawn on the 1st floor. The drawings may show more.', 'not said where most of them are drawn, or nothing is known');
+  ok(doors(0, 'FLOOR_2', { marked: 17, drawn: 0 }) === 'Doors: none drawn on the 2nd floor. The drawings show some.', `none drawn where the drawings mark some: ${doors(0, 'FLOOR_2', { marked: 17, drawn: 0 })}`);
+  ok(W.legendNote('Windows', 3, 'FLOOR_1', { marked: 17, drawn: 3 }) === 'Windows: 3 drawn on the 1st floor. The drawings may show more or fewer.', 'the door marks say nothing of windows');
   const names = W.legendRows(new Map([['bearing wall', '#1'], ['shear wall', '#2']])).map((r) => r.label);
   ok(names[1].startsWith('Load-bearing walls') && W.kindWords(['bearing wall'])[0] === 'load-bearing walls', 'one part has one name');
   ok(G.shortGaps(['wall', 'door', 'window'], [], 'here', { marks: { marked: 20, drawn: 2 } }).startsWith('Most doors are not drawn.') && G.shortGaps(['wall', 'door'], [], 'here', { marks: { marked: 20, drawn: 18 } }).includes('Some doors may be missing.'), 'most doors missing is said as that');
@@ -60,6 +66,43 @@ group('what is not shown', () => {
   const rows = W.notShownRows(some);
   ok(rows.length === 2 && rows[0].text === 'Some walls (drawing A-6)' && rows[1].text === '279 columns (drawing A-1)', `nor in More detail: ${rows.map((r) => r.text).join('; ')}`);
   ok(W.notShownLine([{ what: '10 shear wall on A-6', why: 'x' }, { what: '4 bearing wall on A-6', why: 'x' }]) === 'Some parts are not shown yet (some shear walls, some load-bearing walls).', 'the strong walls too');
+});
+
+group('every floor of the stack is named, none under the tour button', () => {
+  // the tour button stands over the right half of the picture's top; names beside the stack on that side start under it (76)
+  const side = (n, h, o) => L.namesSide(n, h, o);
+  ok(side(7, 400) === 'right' && side(2, 228) === 'right', 'where the names fit under the button they stand on the right');
+  ok([208, 212, 228, 248].every((h) => side(7, h) === 'left') && side(8, 248) === 'left', 'where they do not, they stand on the other side, which has the whole height');
+  ok(side(8, 208) === 'some' && side(30, 400) === 'some', 'a stack too high for either has some without a name, and says so');
+  ok(side(7, 228, { widest: 90, free: 84 }) === 'some' && side(7, 228, { widest: 90, free: 90 }) === 'left' && side(4, 228, { widest: 90, free: 20 }) === 'right', 'nor do they stand there where the button reaches over them');
+  ok(side(7, 212, { foot: 44 }) === 'some' && side(7, 230, { foot: 44 }) === 'left', 'the tag in the corner is kept clear of');
+  let bad = 0;
+  for (let n = 2; n <= 24; n += 1) for (let h = 150; h <= 520; h += 1) {
+    const s = side(n, h); if (s === 'some') continue;
+    const ys = Array.from({ length: n }, (_, i) => h - 14 - (i * (h - 80)) / Math.max(1, n - 1));
+    const r = L.floorNames(ys, ys.map((_, i) => `FLOOR_${i + 1}`), { gap: 27, high: h, ...L.namesRoom(s, h) });
+    const at = [...r.at.values()].sort((a, b) => a - b);
+    if (r.left || at.length !== n || at.some((y, i) => i && y - at[i - 1] < 26.9) || at[0] < 14 || at[n - 1] > h - 14 || (s === 'right' && at[0] < 76)) bad += 1;
+  }
+  ok(bad === 0, `2 to 24 floors, 150 to 520 dots high: every name is there, apart, on the picture and clear of the button (${bad} bad)`);
+});
+
+group('a phone on its side', () => {
+  const S = loadEsm('src/components/modelViewerSight.js');
+  ok([[568, 320], [580, 360], [620, 320], [533, 320], [480, 320], [640, 300], [844, 390]].every(([w, h]) => S.besideOf(w, h)), 'the buttons go beside the picture, so the building is not a speck');
+  ok([[390, 844], [360, 640], [430, 400], [600, 700], [768, 1024]].every(([w, h]) => !S.besideOf(w, h)) && S.besideOf(1000, 1200), 'a phone held up keeps them under it; a wide window has them beside it');
+  let bad = 0;
+  for (let w = 480; w < 1000; w += 1) { const c = S.sideWidth(w); if (c < 200 || c > 322 || w - c - 92 < 180) bad += 1; }
+  ok(bad === 0, `both columns have room at every width (${bad} bad)`);
+  // The browser tells of a new size, never of a new place: a window that narrows moves the tour button and leaves its size alone.
+  const go = { offsetLeft: 200, offsetTop: 10, offsetWidth: 90, offsetHeight: 48 };
+  const at = S.standingAt([go])[0]; go.offsetLeft = 90;
+  ok(at.l === 196 && at.r === 294 && at.t === 6 && at.b === 62 && S.standingAt([go])[0].l === 86, 'what stands on the picture is taken where it stands now');
+  const scene = fs.readFileSync(path.join(__dirname, 'modelViewerScene.js'), 'utf8');
+  ok(/setOver:[^\n]*side !== namesOnSide\(\)\) refitNow\(\)/.test(scene), 'names that change sides because the button got shorter move the building too');
+  const free = L.noteFree; const walls = { l: 6, r: 140, t: 156, b: 194 };
+  ok(free([walls], { w: 230, h: 200, foot: 44 }) && !free([walls], { w: 230, h: 200, foot: 8 }) && !free([{ l: 6, r: 220, t: 120, b: 194 }], { w: 230, h: 200, foot: 44 }) && free([], { w: 230, h: 200, foot: 8 }), '"Some floor names do not fit" stands above "Walls not drawn", not instead of nothing');
+  ok(/W\.w = w; W\.h = h;\s+blocks = standing\(\);/.test(scene), 'and taken again whenever the picture gets another size');
 });
 
 group('stairs', () => {

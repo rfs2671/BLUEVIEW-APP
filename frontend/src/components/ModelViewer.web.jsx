@@ -23,7 +23,7 @@ import { lighterNote } from './modelViewerLook';
 import { buildTour, lengthWords, nextFloorStart, stairsSay, stepAt, tickMs, timeline } from './modelViewerTour';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, guideLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
-import { SIGHT_MS, inSight, moveFor, sizeChanged } from './modelViewerSight';
+import { SIGHT_MS, besideOf, inSight, moveFor, sideWidth, sizeChanged, standingAt } from './modelViewerSight';
 import { readModelFile } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
 import { SCROLL_UP_DOWN, makeScene } from './modelViewerScene';
@@ -237,7 +237,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   themeRef.current = { look, dark: isDark };
   const { width: winW, height: winH } = useWindowDimensions();
   const wide = winW >= 1000;
-  const beside = wide || (winW >= 640 && winW > winH * 1.15);      // a phone on its side: the buttons go beside the picture, or they would lie under it
+  const beside = besideOf(winW, winH);      // a phone on its side: the buttons go beside the picture, or they would lie under it
   const besideRef = useRef(beside);
   besideRef.current = beside;
   const [phase, setPhase] = useState('loading');     // loading | ready | error
@@ -699,11 +699,10 @@ const ModelViewer = forwardRef(function ModelViewer(
   const over = useRef(new Map());
   const tellOver = useCallback(() => {
     if (!ctlRef.current) return;
-    ctlRef.current.setOver([...over.current.values()]);
+    ctlRef.current.setOver(() => standingAt([...over.current.values()]));
   }, []);
   const standing = (key) => (e) => {
-    const { x, y, width, height: h } = e.nativeEvent.layout;
-    over.current.set(key, { l: x - 4, t: y - 4, r: x + width + 4, b: y + h + 4 });
+    over.current.set(key, e.nativeEvent.target);
     tellOver();
   };
   const shownKeys = [];                              // filled as the picture's own cards are laid out below
@@ -717,7 +716,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const countsHere = info.counts.get(lvl == null ? '' : lvl) || new Map();
   const noteRow = view.kind ? legend.find((r) => r.label === view.kind) : null;
   const note = view.kind
-    ? legendNote(view.kind, noteRow ? noteRow.kinds.filter((k) => k !== 'stair treads').reduce((n, k) => n + (countsHere.get(k) || 0), 0) : 0, lvl)
+    ? legendNote(view.kind, noteRow ? noteRow.kinds.filter((k) => k !== 'stair treads').reduce((n, k) => n + (countsHere.get(k) || 0), 0) : 0, lvl, lvl == null ? allMarks(marks) : marks.get(lvl))
     : '';
   const notShown = notShownLine(refused);
   const missingLine = missingLevelsLine(levels && levels.missing);
@@ -1083,7 +1082,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         {wide ? underView : null}
       </View>
       {beside ? (
-        <View style={[styles.sideCol, wide ? null : styles.sideColSlim]}>
+        <View style={[styles.sideCol, wide ? null : [styles.sideColSlim, { width: sideWidth(winW) }]]}>
           {tourView}
           {restView}
           {floorPicker}
@@ -1113,7 +1112,7 @@ const styles = StyleSheet.create({
   stageCol: { flex: 1, minWidth: 0, gap: spacing.sm },
   tallCol: { alignSelf: 'stretch' },              // as long as the buttons beside it, so the picture can stay while they are scrolled
   sideCol: { width: 344, gap: spacing.md },
-  sideColSlim: { width: 322, gap: spacing.sm + 2 },
+  sideColSlim: { gap: spacing.sm + 2 },
   sticky: { position: 'sticky', top: 0, zIndex: 5 },
   gapS: { gap: spacing.sm },
   gapM: { gap: spacing.sm + 2 },
@@ -1160,7 +1159,7 @@ const styles = StyleSheet.create({
   toolRow: { flexDirection: 'row', gap: 6 },
   toolWrap: { flexWrap: 'wrap', gap: spacing.sm },
   tool: { flexGrow: 1, flexShrink: 0, flexBasis: 60, minHeight: 72, paddingVertical: 7, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 4 },
-  toolHalf: { flexBasis: 130, minHeight: 52, flexDirection: 'row', gap: 10 },      // beside the picture: two and two, its picture before its word
+  toolHalf: { flexBasis: 110, minHeight: 52, flexDirection: 'row', gap: 10 },      // beside the picture: two and two, its picture before its word
   toolText: { fontSize: 16, lineHeight: 20, fontWeight: '600', letterSpacing: -0.2, textAlign: 'center', ...LONGEST_WORD },
   wayBtn: { flexGrow: 1, flexBasis: 184, minHeight: 50, paddingHorizontal: 6 },
   homeBtn: { flexGrow: 1, flexBasis: 120, minHeight: 50, paddingHorizontal: 6 },

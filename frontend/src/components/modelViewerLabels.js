@@ -171,6 +171,29 @@ export function floorNames(ys, floors, { gap = 36, top = -Infinity, bottom = Inf
   return { at: new Map(some.map((i) => [i, ys[i]])), left: n - some.length, lead: false };
 }
 
+/**
+ * ON WHICH SIDE OF THE STACK THE FLOOR NAMES STAND. On the right they start under the tour button. Where the picture is too low for all of
+ * them there, they stand on the left, which has its whole height; where it is too low for that too, 'some' of them stand on the right and
+ * the viewer says that some do not fit. Decided from the picture's height `h` alone, so turning the building moves no name across.
+ * `foot` what is kept free at the bottom (a tag or a note stands in the left corner). `widest` the widest of the topmost names, `free` what the
+ * button leaves of the picture's width: on a narrow picture it reaches over to the left side, and a name must not run under it.
+ */
+const NAMES_UNDER = 76; const NAMES_FIRST = 18; const NAMES_END = 15;      // the highest name's middle: under the button, or at the top; and the lowest one's, from the bottom
+export function namesSide(n, h, { gap = 27, foot = NAMES_END, widest = 0, free = Infinity } = {}) {
+  const need = (n - 1) * gap;
+  if (need <= h - NAMES_UNDER - NAMES_END) return 'right';
+  return widest <= free && need <= h - NAMES_FIRST - Math.max(foot, NAMES_END) ? 'left' : 'some';
+}
+/** Is the place free where the picture says that some names do not fit? In the bottom left corner, `foot` dots up, `w` wide. */
+export function noteFree(blocks, { w, h, foot }) {
+  return !blocks.some((b) => b.l < w && b.b > h - foot - 31 && b.t < h - foot - 2);
+}
+
+/** From where to where on that side: { top, bottom }, for floorNames. */
+export function namesRoom(side, h, { foot = NAMES_END } = {}) {
+  return { top: side === 'left' ? NAMES_FIRST : NAMES_UNDER, bottom: h - (side === 'right' ? NAMES_END : Math.max(foot, NAMES_END)) };
+}
+
 /** "Stair 1", "Stairs 1 and 2", "Stairs 1, 2 and 3". */
 export function stairsTag(nos) {
   const n = [...new Set(nos)].sort((a, b) => a - b);

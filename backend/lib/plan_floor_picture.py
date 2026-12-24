@@ -21,7 +21,7 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: raised whenever `picture` would draw the same patch differently: it is part of the stored name, so an old one is never served
-PICTURE_VERSION = 6
+PICTURE_VERSION = 7
 #: the longest side of the picture, in dots
 MAX_EDGE = 2048
 #: the patch reaches this far past the parts of the model, in feet
@@ -129,6 +129,44 @@ def _boxed(m) -> bool:
             and all(c.any() for c in (m[:2, :2], m[:2, -2:], m[-2:, :2], m[-2:, -2:])))
 
 
+def _grown(m, n: int):
+    """The mask, `n` dots bigger up, down and to both sides."""
+    for _ in range(n):
+        out = m.copy()
+        out[1:] |= m[:-1]
+        out[:-1] |= m[1:]
+        out[:, 1:] |= m[:, :-1]
+        out[:, :-1] |= m[:, 1:]
+        m = out
+    return m
+
+
+def _runs(m, n: int, axis: int):
+    """What of the mask lies in a straight run of `n` dots or more along `axis`. Runs are doubled, not walked dot by dot: a whole
+    sheet is looked at in a few steps."""
+    import numpy as np
+    cut = (lambda a, i, j: a[i:j]) if axis == 0 else (lambda a, i, j: a[:, i:j])      # noqa: E731
+    out = np.zeros(m.shape, bool)
+    size = m.shape[axis]
+    if size < n:
+        return out
+    here, long_ = m.astype(bool, copy=False), 1
+    while long_ < n:                             # here[i]: the `long_` dots from i on are all in the mask
+        by = min(long_, n - long_)
+        k = here.shape[axis]
+        here = cut(here, 0, k - by) & cut(here, by, k)
+        long_ += by
+    if not here.any():
+        return out
+    cut(out, 0, size - n + 1)[...] = here
+    long_ = 1
+    while long_ < n:                             # and those dots are in the run
+        by = min(long_, n - long_)
+        cut(out, by, size)[...] |= cut(out, 0, size - by).copy()
+        long_ += by
+    return out
+
+
 def _marks(dark):
     import numpy as np
     from scipy import ndimage
@@ -141,13 +179,12 @@ def _touching_letters(dark, gone, k: float):
     was kept with the line. The straight lines are lifted off, and what is left standing in line with the word, as tall as its letters
     and right beside them, is a letter. Anything else that touches a line stays. Returns where they are."""
     import numpy as np
-    from scipy import ndimage
     lo, hi, gap, run = LETTER_PT[0] * k, LETTER_PT[1] * k, max(2, int(4 * k)), max(3, int(LINE_PT * k))
     out = np.zeros_like(dark)
     left = dark & ~gone
     lines = np.zeros_like(dark)
     for ax in (0, 1):
-        lines |= ndimage.maximum_filter1d(ndimage.minimum_filter1d(left.view(np.uint8), run, axis=ax), run, axis=ax).astype(bool)
+        lines |= _runs(left, run, ax)
     left &= ~lines
     lab, found = _marks(left)
     words, letters = _marks(dark & gone)
@@ -178,7 +215,7 @@ def _touching_letters(dark, gone, k: float):
         if not more:
             break
     # the grey rim of the letter goes with it; the line it stood on does not
-    return ndimage.binary_dilation(out, iterations=2) & ~lines
+    return _grown(out, 2) & ~lines
 
 
 def _tag_round(ink, word, most: float, stroke: int):
@@ -202,8 +239,8 @@ def _tag_round(ink, word, most: float, stroke: int):
     out = np.zeros_like(ink)
     out[max(0, y0 - stroke):y1 + stroke, max(0, x0 - stroke):x1 + stroke] = True
     whole = ndimage.binary_closing(np.pad(held, stroke), iterations=stroke)[stroke:-stroke, stroke:-stroke]
-    near = ndimage.binary_dilation(whole, iterations=stroke)
-    round_ = ndimage.binary_dilation(near, iterations=2 * stroke) & ~near
+    near = _grown(whole, stroke)
+    round_ = _grown(near, 2 * stroke) & ~near
     if ink[round_].mean() > 0.35:                  # it stands in a shaded or hatched thing (a counter, a wall), not in an outline
         return None
     return out & near
@@ -224,7 +261,6 @@ def _printed(dark, words, k: float):
     mark too big to be told from the drawing by looking. The straight lines are lifted off, and what lies inside a word's place goes.
     Whatever reaches out of it (a door's leaf, a wall, a hatch) is drawn and stays."""
     import numpy as np
-    from scipy import ndimage
     out = np.zeros_like(dark)
     short = max(3, int(7.5 * k))                   # longer than a letter's upright
     run, over, most = max(3, int(LINE_PT * k)), max(1, int(1.5 * k)), BUBBLE_PT * k
@@ -240,8 +276,7 @@ def _printed(dark, words, k: float):
         for ax in (0, 1):
             if d.shape[ax] <= run:
                 continue
-            one = ndimage.maximum_filter1d(ndimage.minimum_filter1d(d.view(np.uint8), run, axis=ax, mode="constant"), run, axis=ax,
-                                           mode="constant").astype(bool)
+            one = _runs(d, run, ax)
             if one.any():
                 held, runs = _marks(one)               # a stroke that ends with the word is the word's own
                 for i, s in enumerate(runs, 1):
@@ -253,14 +288,13 @@ def _printed(dark, words, k: float):
         keep = np.zeros(len(found) + 1, bool)
         for i, s in enumerate(found, 1):
             keep[i] = inside(s)
-        goes = ndimage.binary_dilation(keep[lab], iterations=2) & ~lines & ~(left & ~keep[lab])
+        goes = _grown(keep[lab], 2) & ~lines & ~(left & ~keep[lab])
         tag = _tag_round(d & ~keep[lab], (iy, ix, ey, ex), most, over) if x1 - x0 <= most else None
         if tag is not None:
-            tag &= ndimage.binary_dilation(d, iterations=2)      # its ink: the shading of the counter it stands on is not its
+            tag &= _grown(d, 2)      # its ink: the shading of the counter it stands on is not its
             through = lines.copy()                              # nor is a line that runs on past the outline: a wall it stands across
             for ax in (0, 1):
-                through |= ndimage.maximum_filter1d(ndimage.minimum_filter1d(d.view(np.uint8), short, axis=ax, mode="constant"), short,
-                                                    axis=ax, mode="constant").astype(bool)
+                through |= _runs(d, short, ax)
             goes |= tag & ~_runs_on(through, tag)
         out[a] |= goes
     return out
@@ -286,7 +320,7 @@ def _bubbles(dark, gone, k: float):
         _, held = _marks(inked[s] & inside)
         if any(lo <= q[0].stop - q[0].start <= hi or lo <= q[1].stop - q[1].start <= hi for q in held):
             out[s] |= ring
-    return ndimage.binary_dilation(out, iterations=2)
+    return _grown(out, 2)
 
 
 def _writing(dark, k: float, words: Sequence[Sequence[int]] = ()):
@@ -331,7 +365,7 @@ def _writing(dark, k: float, words: Sequence[Sequence[int]] = ()):
             if drop[i] and ((s[0].start == 0 and y0 > 0) or (s[0].stop == y1 - y0 and y1 < h)):
                 drop[i] = False
         out = drop[lab]
-        lost = ndimage.binary_dilation(out, iterations=2) & (out | (lab == 0))
+        lost = _grown(out, 2) & (out | (lab == 0))
         lost |= touching | known
         lost |= _bubbles(dark[y0:y1], lost, k)
         # what the band's own edge cuts through is left to the next band, which sees it whole
@@ -340,53 +374,114 @@ def _writing(dark, k: float, words: Sequence[Sequence[int]] = ()):
     return gone
 
 
+def _openings(wall, runs, piers):
+    """The doorways between two pieces of wall that stand in one line: gaps up to ten feet (an inch a dot), as a mask, with the short
+    piers at their ends. A shop's front or a garage is often joined to the rest of its building by nothing else. A pier (`piers`, a foot
+    or more of wall) counts only where it is joined to a wall: a mark or a letter leads nowhere. Where a wall runs across at BOTH ends of
+    the gap nothing is open: those are two buildings, or two drawings on one sheet, side by side."""
+    import numpy as np
+    from scipy import ndimage
+    near = ndimage.maximum_filter(wall.view(np.uint8), 19, mode="constant").astype(bool)
+    out = np.zeros_like(wall)
+    for i, lay in ((0, 1), (1, 0)):                # the walls that run across the sheet, and those that run up it
+        lab, _ = _marks(piers[i])
+        ids = np.unique(lab[near])
+        r = (runs[i] & wall) | np.isin(lab, ids[ids > 0])
+        gap = ~r & ~_runs(~r, 121, lay)
+        shut = _runs(runs[1 - i] & wall, 60, 1 - lay)
+        size = wall.shape[lay]
+        for s in _marks(gap)[1]:
+            a, b = s[lay].start, s[lay].stop
+            if a == 0 or b == size or b - a < 18 or s[1 - lay].stop - s[1 - lay].start > 30:
+                continue
+            ends = []
+            for lo, hi in ((a - 20, a + 6), (b - 6, b + 20)):
+                at = [slice(max(0, s[1 - lay].start - 6), s[1 - lay].stop + 6)] * 2
+                at[lay] = slice(max(0, lo), hi)
+                ends.append(shut[tuple(at)].any())
+            if not all(ends):
+                wide = list(s)
+                wide[lay] = slice(max(0, a - 1), b + 1)
+                out[tuple(wide)] |= gap[tuple(wide)]
+        if i == 0:
+            first = r
+    return out, first | r
+
+
 def whole_plan(grey, core: Sequence[float], per_ft: float, words: Sequence[Sequence[float]] = ()):
     """Where on a sheet the plan is that the `core` rectangle is a part of, as a mask over `grey` (paper white). A wall is two lines up to
-    14 inches apart, or a filled strip: those are followed from the core on, across gaps up to a foot and a half, and what they stand
-    round is the plan. A single line (the lot's edge, a dimension) leads nowhere; an area hatched or filled more than 30 inches each way
+    14 inches apart, or a filled strip: those are followed from the core on, across gaps up to a foot and a half and across the doorways in
+    them, and what they stand round is the plan. A single line (the lot's edge, a dimension) leads nowhere; an area hatched or filled more than 30 inches each way
     (the house next door, a title's black box) is no wall; and another drawing on the sheet stands clear of this one. The walls are followed
     from what was read, not from the empty margin round it that the core carries: a table printed close by reaches into that. An arm that
-    runs more than ten feet past what was read with no wall across it closes nothing: a pipe in the street, a lot line and its curb."""
+    runs more than ten feet past what was read with no wall across it, and on past the rest of the plan, closes nothing: a pipe in the street, a
+    lot line and its curb."""
     import numpy as np
     from PIL import Image
-    from scipy import ndimage
     q = 12.0 / per_ft                              # looked at small, an inch a dot
     h, w = max(8, round(grey.shape[0] * q)), max(8, round(grey.shape[1] * q))
     small = np.array(Image.fromarray(grey).resize((w, h), Image.BOX))
     for x0, y0, x1, y1 in words:
         small[max(0, int(y0 * q)):max(0, int(y1 * q) + 1), max(0, int(x0 * q)):max(0, int(x1 * q) + 1)] = 255
-    ink = (small < 205).astype(np.uint8)
-    runs = []                                      # the walls that run across the sheet, and those that run up it
+    return _plan_of(small < 205, [int(round(v * q)) for v in core]), q
+
+
+def _plan_of(ink, c: Sequence[int]):
+    """whole_plan, on the sheet's ink an inch a dot; `c` the core there."""
+    import numpy as np
+    from scipy import ndimage
+    h, w = ink.shape
+    ink = ink.astype(np.uint8)
+    runs, piers = [], []                           # the walls that run across the sheet, and those that run up it; and the short ones
     for ax in (0, 1):
         shut = ndimage.minimum_filter1d(ndimage.maximum_filter1d(ink, 15, axis=ax, mode="constant"), 15, axis=ax, mode="constant")
-        thick = ndimage.maximum_filter1d(ndimage.minimum_filter1d(shut, 4, axis=ax, mode="constant"), 4, axis=ax, mode="constant", origin=-1)
-        long_ = ndimage.maximum_filter1d(ndimage.minimum_filter1d(thick, 30, axis=1 - ax, mode="constant"), 30, axis=1 - ax, mode="constant", origin=-1)
-        runs.append(long_.astype(bool))
+        thick = _runs(shut, 4, ax)
+        runs.append(_runs(thick, 30, 1 - ax))
+        piers.append(_runs(thick, 12, 1 - ax))
     wall = runs[0] | runs[1]
     box = lambda m, n, f: f(m.view(np.uint8), n, mode="constant").astype(bool)      # noqa: E731
-    wall &= ~box(box(wall, 30, ndimage.minimum_filter), 37, ndimage.maximum_filter)
-    c = [int(round(v * q)) for v in core]
+    solid = box(box(piers[0] | piers[1], 30, ndimage.minimum_filter), 37, ndimage.maximum_filter)      # a table, a title bar: no wall
+    wall &= ~solid
+    piers = [p & ~solid for p in piers]
     inside = np.zeros((h, w), bool)
     inside[max(0, c[1]):max(0, c[3]), max(0, c[0]):max(0, c[2])] = True
     m = int(round(MARGIN_FT * 12))
     read = np.zeros((h, w), bool)
     read[max(0, c[1] + m):max(0, c[3] - m), max(0, c[0] + m):max(0, c[2] - m)] = True
-    lab, _ = ndimage.label(box(wall, 19, ndimage.maximum_filter) | read)
+    doorways, pieces = _openings(wall, runs, piers)
+    lab, _ = ndimage.label(box(wall | doorways | (pieces & box(doorways, 3, ndimage.maximum_filter)), 19, ndimage.maximum_filter) | read)
     ids = np.unique(lab[read])
     plan = np.isin(lab, ids[ids > 0])
     far = 120 - m                                  # ten feet, an inch a dot; looked at from outside the margin, clear of the building's own outer wall
     x0, y0, x1, y1 = (max(0, v) for v in c)
-    for past_, ax in ((np.s_[:, :x0], 1), (np.s_[:, x1:], 1), (np.s_[:y0], 0), (np.s_[y1:], 0)):
+    loose = []
+    for past_, ax, way in ((np.s_[:, :x0], 1, -1), (np.s_[:, x1:], 1, 1), (np.s_[:y0], 0, -1), (np.s_[y1:], 0, 1)):
         arms, found = _marks(plan[past_])
         across = runs[ax][past_] & wall[past_]
         for i, s in enumerate(found, 1):
             arm = arms[s] == i
             if s[ax].stop - s[ax].start > far and not (across[s] & arm).any():
-                plan[past_][s][arm] = False
+                loose.append((past_, s, arm, ax, way))
+    rest = plan.copy()
+    for past_, s, arm, _ax, _way in loose:
+        rest[past_][s] &= ~arm
+    for past_, s, arm, ax, way in loose:           # one that ends where the rest of the plan ends is a wall of it, whatever closes it there
+        ends = np.where(rest.any(axis=1 - ax))[0]
+        off = {1: x1, 0: y1}[ax] if way > 0 else 0
+        if not len(ends) or (off + s[ax].stop > ends[-1] + 18 if way > 0 else s[ax].start < ends[0] - 18):
+            plan[past_][s] &= ~arm
+    # a wall of ten feet or more that stands wholly within the plan's own length and width is a wall of it: only glass may join it to the rest
+    ys, xs = (np.where((plan | read).any(axis=i))[0] for i in (1, 0))
+    if len(ys) and len(xs):
+        lab, found = _marks(box(wall, 5, ndimage.maximum_filter))
+        for i, s in enumerate(found, 1):
+            long_ = max(v.stop - v.start for v in s) >= 120
+            if long_ and s[0].start >= ys[0] and s[0].stop <= ys[-1] + 1 and s[1].start >= xs[0] and s[1].stop <= xs[-1] + 1:
+                plan[s] |= lab[s] == i
     plan = box(plan, 19, ndimage.maximum_filter) | inside
     # a room is not lost through its own open side: what stands between two walls of the plan, across or up and down, is inside
     past = lambda m, ax: np.maximum.accumulate(m, axis=ax) & np.flip(np.maximum.accumulate(np.flip(m, ax), axis=ax), ax)      # noqa: E731
-    return past(plan, 0) | past(plan, 1), q
+    return past(plan, 0) | past(plan, 1)
 
 
 def frame_round(page, core: Sequence[float]) -> Tuple[float, float, float, float]:

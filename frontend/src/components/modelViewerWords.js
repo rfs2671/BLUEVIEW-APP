@@ -298,15 +298,20 @@ export function orderFloors(levels, elevation) {
   return list.sort((a, b) => elevation.get(a) - elevation.get(b) || rank(a, b));
 }
 
+/** The drawings mark many more doors than are drawn here: that is not "some". `m` { marked, drawn }. */
+export const mostDoorsGone = (m) => Boolean(m && m.marked >= 4 && m.drawn * 2 < m.marked);
+
 /**
  * What a tapped legend row says: "Posts: 45 drawn on the 2nd floor." It is what is DRAWN, never the floor's own count: a door or a
  * window the reader missed is on the drawing all the same, and the answer says so. A number is said only of things a person can count:
- * a wall is drawn in as many pieces as its lines have, and one column stands on every floor of the building.
+ * a wall is drawn in as many pieces as its lines have, and one column stands on every floor of the building. `marks` how many doors the
+ * drawings mark there and how many are drawn: asked about the doors, the answer is the one that stands under the picture.
  */
-export function legendNote(label, count, level) {
+export function legendNote(label, count, level, marks = null) {
   const name = String(label).replace(/\s*\(.*\)\s*$/, '');
   const where = level == null ? 'in the whole building' : `on the ${floorName(level).toLowerCase() === 'roof' ? 'roof' : floorName(level).replace(/^./, (c) => c.toLowerCase())}`;
-  const missed = /^(Doors|Windows|Openings in walls)$/.test(name) ? ` The drawings may show more${name === 'Windows' ? ' or fewer' : ''}.` : '';
+  const missed = name === 'Doors' && marks && marks.marked > 0 && !count ? ' The drawings show some.' : name === 'Doors' && mostDoorsGone(marks) ? ' Most doors are not drawn.'
+    : /^(Doors|Windows|Openings in walls)$/.test(name) ? ` The drawings may show more${name === 'Windows' ? ' or fewer' : ''}.` : '';
   const things = /^(Doors|Windows|Openings in walls)$/.test(name) || (level != null && /^(Columns|Posts|Pipes going up through floors)$/.test(name));
   if (count > 0 && !things) return `The ${name.replace(/^./, (c) => c.toLowerCase())} ${where} are lit up.`.replace(/framing (.*) are lit/, 'framing $1 is lit');
   return count > 0 ? `${name}: ${count} drawn ${where}.${missed}` : `${name}: none drawn ${where}.${missed}`;

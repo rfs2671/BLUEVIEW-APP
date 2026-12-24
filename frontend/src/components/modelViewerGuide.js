@@ -12,7 +12,7 @@
  * NO NUMBER ON THE SCREEN READS AS THE FLOOR'S COUNT. What is drawn is what could be read; a door that was missed is on the drawing all
  * the same. So the kinds are named without figures, and a figure is only ever "3 drawn", on a tap.
  */
-import { KIND_WORDS, andWords, floorName, kindWords } from './modelViewerWords';
+import { KIND_WORDS, andWords, floorName, kindWords, mostDoorsGone } from './modelViewerWords';
 import { partsLine, thePhrase } from './modelViewerTour';
 
 const list = (kinds) => (kinds instanceof Map ? [...kinds.keys()] : [...(kinds || [])]);
@@ -95,8 +95,6 @@ export function noWallsTag(kinds) {
 export function allMarks(marks) {
   return [...((marks && marks.values()) || [])].reduce((a, m) => ({ marked: a.marked + m.marked, drawn: a.drawn + m.drawn }), { marked: 0, drawn: 0 });
 }
-/** The drawings mark many more doors than are drawn here: that is not "some". */
-const mostDoorsGone = (m) => Boolean(m && m.marked >= 4 && m.drawn * 2 < m.marked);
 
 /**
  * The line that is never folded away: a floor with three doors drawn must not look like a floor that has three doors. `marks` how many

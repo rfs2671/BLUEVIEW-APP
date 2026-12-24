@@ -90189,12 +90189,22 @@ async def _model3d_kept(pid: str) -> dict:
 _MODEL3D_DRAWING = asyncio.Semaphore(1)
 #: what is stored in place of a picture that was looked at and does not line up
 _MODEL3D_NOT_SHOWN = b"does not line up"
+#: the answer while a picture is still being made. A request is held open so many seconds at most, less than the app waits for
+#: it, so the app always hears that a picture is coming and never has to guess that it failed
+_MODEL3D_COMING = b"coming"
+_MODEL3D_HOLD_S = 40.0
+#: the pictures being made now {key: Task}: however many ask, each is made once, also when nobody waits for it any more
+_MODEL3D_MAKING: Dict[str, asyncio.Task] = {}
+#: the last few pictures that could not be stored, or the next one to ask would have them made again
+_MODEL3D_MADE: "OrderedDict[str, bytes]" = OrderedDict()
+_MODEL3D_MADE_MAX = 24
 
 
-async def _model3d_floor_picture(pid: str, page_id: str, name: str) -> Optional[bytes]:
+async def _model3d_floor_picture(pid: str, page_id: str, name: str, hold: Optional[float] = None) -> Optional[bytes]:
     """One floor's plan drawing, from the store or made now and kept there. None when there is no such picture or it cannot
-    be made; _MODEL3D_NOT_SHOWN when it was made and does not fit under the parts drawn on it. The picture must be one the
-    project's own model asks for: a page of another project, or a name nobody handed out, is None."""
+    be made; _MODEL3D_NOT_SHOWN when it was made and does not fit under the parts drawn on it; _MODEL3D_COMING when it is not
+    made within `hold` seconds (it goes on being made). The picture must be one the project's own model asks for: a page of
+    another project, or a name nobody handed out, is None."""
     from bson import ObjectId as _Oid
     from lib import plan_floor_picture as _fp
     if not _fp.clean_name(name) or not _Oid.is_valid(page_id):
@@ -90212,6 +90222,8 @@ async def _model3d_floor_picture(pid: str, page_id: str, name: str) -> Optional[
     key = f"plans/{pid}/{page['file_id']}/page_{n}_floor_{drawn_from}_{name}.webp"
 
     async def stored() -> Optional[bytes]:
+        if key in _MODEL3D_MADE:
+            return _MODEL3D_MADE[key]
         if not (_r2_client and R2_BUCKET_NAME):
             return None
         try:
@@ -90228,30 +90240,50 @@ async def _model3d_floor_picture(pid: str, page_id: str, name: str) -> Optional[
     place = kept["plans"].get((page_id, name))
     if not place:
         return None
-    async with _MODEL3D_DRAWING:
-        got = await stored()              # somebody else made it while this one waited
-        if got:
-            return got
-        jpeg = await _fetch_page_jpeg(page)
-        if not jpeg:
-            return None
-        dpi = _render_dpi_for(page.get("file_name") or rec.get("name") or "", n)
 
-        def make():
-            pic = _fp.picture(jpeg, dpi, place["box_pt"], words=place.get("words") or (),
-                              core_pt=place.get("core_pt"), ppf=place.get("ppf"))
-            return (pic, _fp.lines_up(pic, place["box_ft"], place["solids"])) if pic else (None, None)
-        made, look = await asyncio.to_thread(make)
-        if not made:
-            return None
-        if not look[0]:
-            logger.warning("floor picture %s of %s is not shown: it does not line up %s", place["sheet"], pid, look[1])
-            made = _MODEL3D_NOT_SHOWN
-        try:
-            await asyncio.to_thread(_upload_to_r2, made, key, "image/webp")
-        except Exception as e:
-            logger.warning("floor picture %s not kept: %r", key, e)
-    return made
+    async def make_and_keep() -> Optional[bytes]:
+        async with _MODEL3D_DRAWING:
+            got = await stored()              # somebody else made it while this one waited
+            if got:
+                return got
+            jpeg = await _fetch_page_jpeg(page)
+            if not jpeg:
+                return None
+            dpi = _render_dpi_for(page.get("file_name") or rec.get("name") or "", n)
+
+            def make():
+                pic = _fp.picture(jpeg, dpi, place["box_pt"], words=place.get("words") or (),
+                                  core_pt=place.get("core_pt"), ppf=place.get("ppf"))
+                return (pic, _fp.lines_up(pic, place["box_ft"], place["solids"])) if pic else (None, None)
+            made, look = await asyncio.to_thread(make)
+            if not made:
+                return None
+            if not look[0]:
+                logger.warning("floor picture %s of %s is not shown: it does not line up %s", place["sheet"], pid, look[1])
+                made = _MODEL3D_NOT_SHOWN
+            try:
+                if not (_r2_client and R2_BUCKET_NAME):
+                    raise RuntimeError("no store")
+                await asyncio.to_thread(_upload_to_r2, made, key, "image/webp")
+            except Exception as e:
+                logger.warning("floor picture %s not kept: %r", key, e)
+                _MODEL3D_MADE[key] = made
+                while len(_MODEL3D_MADE) > _MODEL3D_MADE_MAX:
+                    _MODEL3D_MADE.popitem(last=False)
+        return made
+
+    task = _MODEL3D_MAKING.get(key)
+    if task is None:
+        task = _MODEL3D_MAKING[key] = asyncio.create_task(make_and_keep())
+
+        def over(t):
+            if _MODEL3D_MAKING.get(key) is t:
+                del _MODEL3D_MAKING[key]
+            if not t.cancelled() and t.exception():      # whoever still waits gets it too; the next one to ask has it tried again
+                logger.warning("floor picture %s was not made: %r", key, t.exception())
+        task.add_done_callback(over)
+    done, _ = await asyncio.wait({task}, timeout=hold)
+    return task.result() if done else _MODEL3D_COMING
 
 
 _MODEL3D_TASKS: set = set()
@@ -90328,12 +90360,15 @@ async def get_project_plan_model3d_floor(project_id: str, page_id: str, v: str =
                                          current_user=Depends(get_project_admin_user)):
     """A floor's own plan drawing, cut to the patch the 3D floor covers and cleaned of small writing (lib/plan_floor_picture.py).
     The page image the indexer already stored is the only thing read. Made once, off the event loop, then kept beside the
-    plan's other pictures. 409 when it does not fit under the parts the model drew: it is never shown in the wrong place."""
-    got = await _model3d_floor_picture(str(project_id), page_id, v)
+    plan's other pictures. 409 when it does not fit under the parts the model drew: it is never shown in the wrong place. 202,
+    with nothing in it, while it is still being made: it is asked for again."""
+    got = await _model3d_floor_picture(str(project_id), page_id, v, hold=_MODEL3D_HOLD_S)
     if got is None:
         raise HTTPException(status_code=404, detail="no such floor picture")
     if got == _MODEL3D_NOT_SHOWN:
         raise HTTPException(status_code=409, detail="this drawing does not line up with the model, so it is not shown")
+    if got is _MODEL3D_COMING:
+        return Response(status_code=202, headers={"Cache-Control": "private, no-store", "Retry-After": "1"})
     return Response(content=got, media_type="image/webp",
                     headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
