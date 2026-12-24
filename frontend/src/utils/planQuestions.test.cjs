@@ -52,7 +52,7 @@ ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.
 ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
 const api = read('src/utils/api.js');
 ok(['spotQuestions', 'spotPrepare', 'spotCrop', 'spotAnswer'].every((n) => api.includes(`${n}: async`)), 'the four calls exist');
-ok(/spot-questions\/\$\{groupId\}\/\$\{spotId\}\/answer`, \{ answer \}/.test(api), 'an answer is sent as { answer }');
+ok(/spot-questions\/\$\{encodeURIComponent\(groupId\)\}\/\$\{encodeURIComponent\(spotId\)\}\/answer`, \{ answer \}/.test(api), 'an answer is sent as { answer }');
 const screen = read('app/projects/[id]/plan-questions.jsx');
 ok(/canUsePlanTools\(user\)/.test(screen), 'the screen is for who may use plan tools');
 ok(/q\.buttons\.yes/.test(screen) && /q\.buttons\.no/.test(screen) && /q\.buttons\.not_sure/.test(screen) && /big/.test(screen), 'three big buttons: yes, no, not sure');
@@ -93,7 +93,7 @@ const said = (code, detail) => M.failWords({ response: { status: 409, data: { co
 ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_other', 'Someone else just answered this. Ann.') === 'Someone else just answered this. Ann.'
   && said('refresh', 'Please close and reopen.') === 'Please close and reopen.' && said(undefined, 'x').startsWith('This question is no longer open'),
   'each refusal has its own words');
-ok(/\$\{q\.evidence \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
+ok(M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e1' }) !== M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e2' }) && /const k = pictureKey\(q\);/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
   'a picture is kept for the evidence it was fetched with');
 
 // ── no floor is "already worked out": a person always confirms, so the screen has no such card ──
@@ -210,5 +210,34 @@ ok(/drawings changed|newQuestionWords/.test(noSlabScreen) && /'Answer it'/.test(
 ok(/setUnread/.test(read('src/components/DrawingsDisagree.jsx')), 'a failed comparison is said on Takeoff & Model');
 ok(M.bannerFor(nothing, { questions: [], no_slab: [] }) === null && M.bannerFor(null, null) === null, 'nothing, no box');
 ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions would finish X' } }, null).words === '2 quick questions would finish X', 'the server words come first');
+
+// ── nobody gets stuck: a picture that did not load, an answer that was not taken, "Skip this one" ──────────────────────
+{
+  const L = (...a) => a.map((answer, i) => ({ group_id: 'g', spot_id: `s${i}`, answer }));
+  const sk = (list, ...i) => new Set(i.map((n) => M.pictureKey(list[n])));
+  const three = L(null, null, null);
+  ok(M.nextAfterSkip(three, 1, sk(three, 0)) === 1 && M.nextAfterSkip(three, 2, sk(three, 1)) === 2 && M.nextAfterSkip(three, 3, sk(three, 2)) === 0, 'a skip goes on to the next open question, round once');
+  ok(M.nextAfterSkip(three, 0, sk(three, 0, 1, 2)) === -1 && M.nextAfterSkip([], 0, new Set()) === -1, 'every one skipped: the end screen');
+  const mix = L('yes', null, 'not_sure', null);
+  ok(M.nextAfterAnswer(mix, 0, new Set()) === M.nextToAnswer(mix, 0), 'nothing skipped: the order is as it was');
+  ok(M.nextAfterAnswer(mix, 0, sk(mix, 1)) === 3 && M.nextAfterAnswer(mix, 0, sk(mix, 1, 3)) === -1, 'a skipped question does not come back by itself, and no Not sure is asked in its place');
+  ok(M.skippedOpen(mix, sk(mix, 0, 1)).length === 1, 'an answered question is not a skipped one');
+  ok(M.skippedOpen([{ ...three[0], geometry_hash: 'new' }], sk(three, 0)).length === 0, 'its walls changed since it was skipped: it is asked again');
+  ok(M.skippedWords(1).title === 'You skipped 1 question.' && /It is still open\. You can answer it now/.test(M.skippedWords(1).body) && M.skippedWords(2).title === 'You skipped 2 questions.' && /They are still open/.test(M.skippedWords(2).body), 'the end screen says how many are open');
+  const said = (status) => M.notTakenWords(status ? { response: { status, data: {} } } : { message: 'Network Error' });
+  ok([0, 400, 403, 404, 409, 500].every((c) => /not (be )?saved|company admin/i.test(said(c)) && said(c).includes(`"${M.SKIP}"`)), 'an answer that was not taken is said, with the way on that always works');
+  ok(/may not be saved.*internet may be off/.test(said(0)) && !/internet/.test(said(404)) && !/internet/.test(said(500)), 'the internet is blamed only when there was no reply');
+  ok(!/Not sure/.test(zoomSrc) && !/Not sure/.test(M.pictureFailedWords(false) + M.pictureFailedWords(true)), 'a picture that did not load never tells a person to tap Not sure');
+  ok(/title="Try again" onPress=\{onRetry\}/.test(zoomSrc) && /onError=\{onBroken\}/.test(zoomSrc), 'it offers Try again, and a picture that cannot be drawn is one that did not load');
+  const code = screen.replace(/\/\/.*$/gm, '');
+  const skipFn = /const skip = useCallback\(([\s\S]*?)\n  \}, \[/.exec(code)[1];
+  ok(!/planToolsAPI|await|load\(|if \(saving/.test(skipFn), 'Skip this one sends nothing and waits for nothing');
+  const skips = [...code.matchAll(/<(AnswerButton|PlanButton)[^>]*(text|title)=\{SKIP\}[^>]*>/g)].map((m) => m[0]);
+  ok(skips.length === 3 && skips.every((b) => !/disabled|busy/.test(b)), 'it is on every question, phone and laptop, and is never greyed out');
+  ok(['yes', 'no'].every((v) => new RegExp(`savingKey === '${v}'\\}\\s*disabled=\\{saving \\|\\| blind\\} onPress=\\{\\(\\) => answer\\('${v}'\\)`).test(code)), 'Yes and No need their picture on the screen');
+  const picks = [...code.matchAll(/onPress=\{\(\) => answer\((o\.id|sameAs\.option_id)[^\n]*/g)].map((m) => code.slice(code.lastIndexOf('<PlanButton', m.index), m.index));
+  ok(picks.length === 6 && picks.every((b) => /blind/.test(b)), 'so does every thickness');
+  ok(/encodeURIComponent\(key\)\}\/\$\{n\}\/crop/.test(api) && !/(questions|disagreements)\/\$\{(?!encodeURIComponent)/.test(api), 'every id is written into its link safely');
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

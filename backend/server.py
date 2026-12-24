@@ -67466,6 +67466,7 @@ async def _handle_project_info(project_id: str, *,
 
 
 from lib.app_urls import APP_BASE_URL  # single definition; see lib/app_urls.py
+from lib import question_links
 
 
 def _permit_renewal_deep_link(project_id: str, permit_id: str) -> str:
@@ -89707,7 +89708,8 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     from lib import plan_wall_confirm as wc
     inp = await _wall_inputs(str(project_id))
     qs = inp["built"]["questions"]
-    out = [wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1)]
+    # an id made from the drawing's words goes out as a name that is safe in a link (lib.question_links)
+    out = question_links.linked(wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1))
     t = wc.takeoff(inp["rows"], inp["answers"])
     return {"state": "ready" if out else "none", "questions": out, "summary": {
                 "apartments": t["apartments"], "settled": t["apartments_settled"], "by_drawings": t["by_drawings"],
@@ -89716,7 +89718,9 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
                 "headline": wc.headline(t)}}
 
 
-@api_router.get("/projects/{project_id}/wall-questions/{question_id}/crop",
+# ":path": the stored id of a wall question holds the floor's printed title, which may hold a "/". A screen opened before the
+# list handed out link names still sends it. Nothing but this picture and this answer sits under wall-questions/.
+@api_router.get("/projects/{project_id}/wall-questions/{question_id:path}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def wall_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
     """The picture of one question: the walls of the apartment (or the core) in ONE blue over the faded drawing,
@@ -89724,9 +89728,10 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
     from lib import plan_wall_confirm as wc
     pid = str(project_id)
     inp = await _wall_inputs(pid)
-    u = next((x for x in inp["built"]["units"] if x["id"] == question_id), None)
+    u = question_links.find(inp["built"]["units"], question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
+    question_id = u["id"]                 # from here on the stored id, whichever of the two was sent
     ck = (pid, question_id, u["geometry_hash"])
     if ck in _WALL_CROPS:
         _WALL_CROPS.move_to_end(ck)
@@ -89752,7 +89757,7 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
     return out
 
 
-@api_router.post("/projects/{project_id}/wall-questions/{question_id}/answer",
+@api_router.post("/projects/{project_id}/wall-questions/{question_id:path}/answer",
                  dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def answer_wall_question(project_id: str, question_id: str, body: WallAnswer,
                                current_user=Depends(get_project_admin_user)):
@@ -89764,9 +89769,10 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
         raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
     inp = await _wall_inputs(pid)
-    u = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
+    u = question_links.find(inp["built"]["questions"], question_id)
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or its walls changed since the picture was made")
+    question_id = u["id"]                 # the answer is filed under the stored id, whichever of the two was sent
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     doc = wc.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
@@ -89776,7 +89782,7 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
     await db[wc.COLLECTION].update_one({"project_id": pid, "question_id": question_id}, {"$set": doc}, upsert=True)
     await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
                     {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"]})
-    return {"id": question_id, "answer": body.answer, "provenance": wc.provenance(doc) if body.answer == wc.YES else "",
+    return {"id": question_links.link_id(question_id), "answer": body.answer, "provenance": wc.provenance(doc) if body.answer == wc.YES else "",
             "reason": "" if body.answer == wc.YES else wc.REASON[wc.MISSING if body.answer == wc.NO else wc.NOT_CONFIRMED]}
 
 

@@ -267,6 +267,7 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=noslab_retry',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
+  '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -914,6 +915,19 @@ function apiHandler(req, res) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
   }
+  // NOBODY GETS STUCK (?pt=stuck): one question of each kind and two more walls; the pictures and answers named in
+  // seen.stuck fail as they did on the live app (404), get no reply at all (a lost line), or never come back.
+  else if (current.pt === 'stuck' && seen.stuck && /-questions\/.*\/(crop|answer)(\?|$)/.test(url)) {
+    const s = seen.stuck;
+    if (/\/answer/.test(url)) {
+      s.sent += 1;
+      if (s.hang) return undefined;
+      if (s.lost) return req.socket.destroy();
+      if (s.refuse) { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
+      body = { answer: 'yes', provenance: '', reason: '' };
+    } else if (s.noPicture.test(url)) { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
+    else body = { image: WALL_PNG, width: 800, height: 960 };
+  }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
     body = { image: SPOT_PNG, width: 900 };
@@ -1010,6 +1024,10 @@ function apiHandler(req, res) {
   }
   else if (/\/(logbooks|checkins|nfc|site-devices|documents|reports|notifications|annotations|admins|companies)/.test(url)) body = [];
   res.writeHead(200, cors);
+  if (current.pt === 'stuck' && body && Array.isArray(body.questions)) {
+    const open = body.questions.filter((q) => !q.answer);
+    body = { ...body, no_slab: [], questions: /wall-questions/.test(url) ? open : open.slice(0, 1) };
+  }
   if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall)-questions(\?|$)/.test(url)) {
     body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
   }
@@ -1089,6 +1107,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.floorRefused = false;
       seen.listFails = false;
       seen.stored = false;
+      seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
@@ -1096,6 +1115,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
+        if (seen.stuck && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
@@ -1494,6 +1514,98 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await pickThickness(page, errors, 'no-slab picker', { inches: 8, use: true });
           const entered = (seen.deckPosts || []).map((p) => p.choice);
           if (!entered.includes('slab:8')) errors.push(`floors with no slab question: the answer sent was ${JSON.stringify(entered)}, not slab:8`);
+        }
+        if (route === '/projects/p1/plan-questions?pt=stuck') {
+          // Live, 2026-12-23: a picture and every answer to it gave 404, and there was no way past it.
+          const s = seen.stuck;
+          const body = () => page.evaluate(() => document.body.innerText || '');
+          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 8000 }).then(() => page.waitForTimeout(300)).catch(() => errors.push(`stuck: the screen never showed ${w}`));
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          const tap = (w) => page.getByText(w, { exact: true }).first().click({ timeout: 4000 }).catch(() => errors.push(`stuck: could not tap ${w}`));
+          // every button on the page: can it be pressed, and is it on the screen
+          const buttons = () => page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((b) => {
+            const r = b.getBoundingClientRect();
+            return { t: (b.getAttribute('aria-label') || b.textContent || '').trim(), off: b.getAttribute('aria-disabled') === 'true', w: Math.round(r.width), h: Math.round(r.height), seen: r.top >= 0 && r.bottom <= window.innerHeight };
+          }));
+          const phone = (await page.evaluate(() => window.innerWidth)) < 768;
+          const noPicture = async (what, blocked) => {
+            await until('The picture did not load.');
+            const b = await buttons();
+            const held = b.filter((x) => blocked.test(x.t));
+            if (!held.length || held.some((x) => !x.off)) errors.push(`stuck, ${what}: an answer can be given to a picture that is not there (${JSON.stringify(held)})`);
+            for (const w of ['Try again', 'Skip this one']) {
+              const x = b.find((y) => y.t === w);
+              if (!x || x.off || x.h < 48) errors.push(`stuck, ${what}: no working ${w} (${JSON.stringify(x)})`);
+              else if (phone && !x.seen) errors.push(`stuck, ${what}: ${w} is not on the first screen`);
+            }
+            if (/Tap "Not sure"/.test(await body())) errors.push(`stuck, ${what}: still says to tap Not sure`);
+          };
+          // an answer that was not taken: said beside the buttons, on the screen, over nothing, and the question stays
+          const notTaken = async (what, words) => {
+            await until(words);
+            const g = await page.evaluate(() => {
+              const al = document.querySelector('[role="alert"]'); if (!al) return null;
+              const a = al.getBoundingClientRect();
+              const over = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom - 1 && a.bottom > r.top + 1;
+              const btn = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Yes|No|Not sure|Skip this one)/.test(b.getAttribute('aria-label') || '')).map((b) => b.getBoundingClientRect());
+              return { text: al.textContent, seen: a.top >= 0 && a.bottom <= window.innerHeight, over: [...document.querySelectorAll('[role="button"]')].some((b) => over(b.getBoundingClientRect())),
+                       gap: Math.round(Math.min(...btn.map((r) => r.top)) - a.bottom) };
+            });
+            if (!g || !g.seen || g.over || g.gap < 0 || g.gap > 60) errors.push(`stuck, ${what}: the refusal is not beside the buttons (${JSON.stringify(g)})`);
+            else if (!g.text.includes('Tap "Skip this one"') && !g.text.includes('tap "Skip this one"')) errors.push(`stuck, ${what}: the refusal does not say how to go on`);
+          };
+          // 1. a tag: no picture; Try again brings it; the answer is refused; skip
+          await noPicture('tag', /^(Yes|No),/);
+          await bannedWords(page, errors, 'stuck: no picture');
+          await grab('stuck-1-no-picture');
+          s.noPicture = /deck-height|wall-questions.*3M/;
+          await tap('Try again');
+          await page.waitForFunction(() => [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40), null, { timeout: 8000 }).catch(() => errors.push('stuck: Try again did not bring the picture'));
+          await page.waitForTimeout(400);
+          await page.locator('[role="button"][aria-label^="Yes,"]').first().click({ timeout: 4000 }).catch(() => errors.push('stuck: Yes cannot be pressed under its picture'));
+          await notTaken('refused', 'The app could not take it.');
+          if (!(await body()).includes('Is this a D36 door?')) errors.push('stuck: the question did not stay after a refusal');
+          await grab('stuck-2-refused');
+          await tap('Skip this one');
+          await until('Skipped. It stays open.');
+          await grab('stuck-3-skipped');
+          // 2. a slab question: no thickness without its picture
+          await noPicture('slab', /^(Yes, )?\d+(\.\d+)?" slab$|^Another thickness$/);
+          await grab('stuck-4-slab-no-picture');
+          const sentBefore = s.sent;
+          await tap('Skip this one');
+          // 3. a wall question with no picture: Not sure is allowed, and is refused too
+          await until('Do the blue lines cover every wall');
+          await noPicture('wall', /^(Yes|No),/);
+          await grab('stuck-5-wall-no-picture');
+          if (s.sent !== sentBefore) errors.push('stuck: a skip sent something to the server');
+          await tap('Not sure');
+          await notTaken('Not sure refused', 'The app could not take it.');
+          await grab('stuck-6-wall-refused');
+          await tap('Skip this one');
+          // 4. the line is lost
+          await until('Question 2 of 3');
+          s.lost = true;
+          await tap('Not sure');
+          await notTaken('line lost', 'The internet may be off.');
+          await grab('stuck-7-line-lost');
+          await tap('Skip this one');
+          // 5. the answer never comes back: skipping does not wait for it
+          await until('Question 3 of 3');
+          s.lost = false; s.hang = true;
+          await tap('Not sure');
+          await page.waitForTimeout(400);
+          await tap('Skip this one');
+          // the end: every one is still open, and that is what it says
+          await until('You skipped 5 questions.');
+          const end = await body();
+          for (const w of ['They are still open.', 'Answer them now', 'Back to Takeoff & Model']) if (!end.includes(w)) errors.push(`stuck: the end screen did not show ${w}`);
+          if (/All done|Thank you/.test(end)) errors.push('stuck: says All done over skipped questions');
+          await bannedWords(page, errors, 'stuck: end');
+          await grab('stuck-8-end');
+          s.hang = false; s.refuse = false; s.noPicture = /nothing/;
+          await tap('Answer them now');
+          await until('Is this a D36 door?');
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);

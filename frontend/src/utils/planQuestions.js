@@ -241,7 +241,7 @@ export function failWords(error) {
   const data = (error && error.response && error.response.data) || {};
   if (status === 409 && data.code === 'drawings_changed') return DRAWINGS_CHANGED;
   if (status === 409 && (data.code === 'answered_by_other' || data.code === 'refresh') && typeof data.detail === 'string') return data.detail;
-  if (status === 409) return 'This question is no longer open. The drawings may have changed. Going back to the list.';
+  if (status === 409) return 'This question is no longer open, so your answer was not saved. The drawings may have changed.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';
 }
@@ -290,4 +290,62 @@ export function toggleTap(taps, tap, near = 0.03) {
 export function tapWords(n) {
   if (!n) return 'No places marked yet.';
   return `${n} place${n === 1 ? '' : 's'} marked. Tap a marker to take it away.`;
+}
+
+// ── nobody gets stuck: "Skip this one", and what is said when an answer was not taken ───────────────────────────────────
+
+/** Which picture this is: the question, the walls it was drawn with (geometry_hash) and the slab notes it shows (evidence).
+ * A question that was skipped is remembered by it too, so one whose drawing changed is asked again. */
+export const pictureKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
+
+/** The button that always works: it sends nothing, so it needs neither the server nor the internet. */
+export const SKIP = 'Skip this one';
+
+/** The questions the person skipped that nobody has answered. `skipped`: a Set of pictureKey. */
+export const skippedOpen = (questions, skipped) => (Array.isArray(questions) ? questions : [])
+  .filter((q) => !q.answer && skipped.has(pictureKey(q)));
+
+/** The question to show after an answer: as nextToAnswer, but never one the person skipped. When only skipped ones have no
+ * answer yet it is -1 (the end screen, which names them) and a "Not sure" is not asked again in front of them. */
+export function nextAfterAnswer(questions, from, skipped) {
+  if (!skippedOpen(questions, skipped).length) return nextToAnswer(questions, from);
+  return nextAfterSkip(questions, from, skipped);
+}
+
+/** The question to show after a skip: the next one nobody answered or skipped, going round once; -1 for the end screen. */
+export function nextAfterSkip(questions, from, skipped) {
+  const qs = Array.isArray(questions) ? questions : [];
+  for (let k = 0; k < qs.length; k += 1) {
+    const i = (from + k) % qs.length;
+    if (!qs[i].answer && !skipped.has(pictureKey(qs[i]))) return i;
+  }
+  return -1;
+}
+
+/** The end screen when questions were skipped. */
+export function skippedWords(n) {
+  const one = n === 1;
+  return {
+    title: `You skipped ${n} question${one ? '' : 's'}.`,
+    body: `${one ? 'It is' : 'They are'} still open. `
+      + `You can answer ${one ? 'it' : 'them'} now, or the next time you open this page.`,
+    button: one ? 'Answer it now' : 'Answer them now',
+  };
+}
+
+/** In the picture's place when it did not load. `what`: what cannot be given without it. */
+export const pictureFailedWords = (deck) => (deck
+  ? 'The picture did not load. You cannot confirm a thickness without it.'
+  : 'The picture did not load. You need it to answer Yes or No.');
+
+export const NO_PICTURE = 'There is no picture for this question.';
+
+/** Beside the buttons when an answer was not taken: what happened, and the way on that always works. */
+export function notTakenWords(error) {
+  const status = error && error.response && error.response.status;
+  const on = `Tap "${SKIP}" to go on.`;
+  if (status === 409 || status === 403) return `${failWords(error)} ${on}`;
+  if (status) return `Your answer was not saved. The app could not take it. Try again, or tap "${SKIP}".`;
+  // no reply at all: it may have arrived. Answering again is safe, the latest answer counts
+  return `Your answer may not be saved. The internet may be off. Try again, or tap "${SKIP}".`;
 }
