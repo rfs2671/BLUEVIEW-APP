@@ -3345,13 +3345,15 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
         sheets that were not read). A figure that was READ and is the same is one source, whatever its sheet. Several figures keep the
         floor by itself: nothing says which is for which floor, one sheet may hold a plan of each.
         The sheets that were not read are the same sheets for each floor, WHATEVER kind they are: a floor's own plan keeps it apart, a general notes or details sheet that is shown on every floor keeps none apart.
-        Ruled 2026-12-22: floors no structural sheet says anything for are never one question because their choices match."""
-        unread = tuple(sorted({str(u.get("page_id")) for u in q.get("unread_structural") or [] if u.get("structural", True)}))
+        Ruled 2026-12-22: floors no structural sheet says anything for are never one question because their choices match: with nothing
+        read, only an unread floor or framing plan (`plan`) joins them, never a notes sheet or a plan with neither floor nor note read."""
+        sheets = [u for u in q.get("unread_structural") or [] if u.get("structural", True)]
+        unread = tuple(sorted({str(u.get("page_id")) for u in sheets}))
         read = tuple({x["slab_in"] for x in q.get("struct") or []})
         # a bare TYPICAL plan's figure, read: the same sheet for every floor it is put on
         typical = tuple(sorted({(o["slab_in"], str(f.get("page_id"))) for o in q["options"] for f in o.get("facts") or []
                                 if f.get("proposed") and not f.get("seen_only")}))
-        if floor_key(q) in split or len(read) > 1 or not (read or typical or unread):
+        if floor_key(q) in split or len(read) > 1 or not (read or typical or any(u.get("plan") for u in sheets)):
             return ("own", floor_key(q))
         return ("sheets", read or typical, unread, q.get("why_not"))
 
@@ -3917,7 +3919,10 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         if pic:
             why += " The app read the thickness on " + ", ".join(pic) + " from a picture of the sheet, so check it against the drawing."
         where = _why_asked(q, unread)                 # a figure that was turned down is told in `changed`, with the name
-        help_ = "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer."
+        # two printed figures: the box in the first picture is on one of them only
+        two = sum(any(_on_structural(f) and not f.get("seen_only") for f in o.get("facts") or []) for o in q["options"]) > 1
+        help_ = (f"Look at each picture, then tap the thickness for {'these floors' if many_ else 'this floor'}." if two else
+                 "Look at the yellow box, then tap the thickness it says.") + " Not sure leaves it open; nothing is counted until you answer."
 
     def slab_of(o):
         return o["slab_in"]

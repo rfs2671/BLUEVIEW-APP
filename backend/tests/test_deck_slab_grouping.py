@@ -222,6 +222,62 @@ def test_an_unread_line_on_a_notes_sheet_keeps_no_floor_apart():
     assert groups(job([arch("8.5")], ivs)) == [["2"], ["3"], ["4"]]
 
 
+@pytest.mark.parametrize("line", ("SLAB THICKNESS SEE PLAN", "SLAB THICKNESS AT FLOOR, U.O.N.:"))
+def test_a_notes_sheet_joins_no_floors_that_have_no_plan(line):
+    """plans for the 2nd and 3rd floors only: a general sheet says nothing of the other floors, so one Yes to the architect's
+    figure never counts on all of them (ruled 2026-12-22)"""
+    ivs, recs = [iv(n - 1, n) for n in range(2, 8)], [read("S-202", 8, 2), read("S-203", 8, 3), arch("8.5")]
+    want = [["1", "2"], ["3"], ["4"], ["5"], ["6"]]
+    assert sorted(groups(job(recs, ivs))) == want
+    j = job(recs + [notes_sheet(line)], ivs)
+    assert sorted(groups(j)) == want
+    Screen(j, next(a for a in j.plan()["asks"] if dh.floor_key(j.qs[5]) in a["floor_keys"])).tap(j, "o1")
+    assert [a and a["picked_slab_in"] for a in j.applied()] == [None] * 5 + [8.5]
+
+
+def test_plans_the_app_can_tie_to_no_floor_join_no_floors():
+    """each floor has its own plan, under a title the app cannot read and with no note it can read: the architect's figure is asked
+    floor by floor"""
+    pages = [{"sheet_number": f"S-20{n}", "sheet_title": f"{ORD[n]} FL. FRAMING PLAN", "_id": f"p{n}", "discipline": "ST"} for n in range(2, 6)]
+    j = Job().build([arch("8.5")], [iv(n - 1, n) for n in range(2, 6)], pages)
+    assert groups(j) == [["1"], ["2"], ["3"], ["4"]]
+    assert all("S-203" in s["unread_note"] for s in j.screen())
+
+
+def test_property_a_notes_sheet_changes_no_grouping():
+    """a general sheet is on every floor: with it or without it the same floors are asked together, whatever plans there are"""
+    joined = 0
+    for seed in range(300):
+        R = random.Random(seed)
+        n, recs = R.randint(3, 7), []
+        for a in range(2, n + 1):
+            if R.random() < .6:
+                b = R.randint(a, n)
+                recs.append((unread(f"S-2{a}{b}", a, b if b > a else None) if R.random() < .4 else
+                             read(f"S-2{a}{b}", R.choice((8, 8, 10)), a, b if b > a else None)))
+        recs += [TYPICAL_8] * (R.random() < .3) + [arch(R.choice(("8", "8.5")))] * (R.random() < .8)
+        if not recs:
+            continue
+        ivs = [iv(x - 1, x) for x in range(2, n + 1)]
+        before, after = sorted(groups(job(recs, ivs))), sorted(groups(job(recs + [notes_sheet()], ivs)))
+        assert after == before, seed
+        joined += any(len(g) > 1 for g in before)
+    assert joined > 100
+
+
+@pytest.mark.parametrize("recs,floors", (
+    ([read("S-203", 8, 3, 4), read("S-203", 10, 3, 4)], "this floor"),
+    ([read("S-202", 8, 3, 4), read("S-303", 10, 3, 4)], "this floor"),
+    ([rec("S-210", "TYPICAL FLOOR FRAMING PLAN", f'SLAB THICKNESS AT FLOOR, U.O.N.: {t}"', "S-210") for t in (8, 10)]
+     + [read("S-202", 8, 2)], "these floors")))
+def test_two_printed_figures_are_not_told_as_the_one_in_the_yellow_box(recs, floors):
+    """the first picture's box is on one of them only"""
+    for s in [x for x in job(recs, [iv(1, 2)] * (len(recs) == 3) + [iv(2, 3), iv(3, 4)]).screen() if len(x["options"]) > 1]:
+        assert len(s["pictures"]) == 2 and s["help"].startswith(f"Look at each picture, then tap the thickness for {floors}."), s["help"]
+    s, = job([read("S-203", 8, 3, 4), arch("9")], [iv(2, 3), iv(3, 4)]).screen()
+    assert s["help"].startswith("Look at the yellow box.")
+
+
 def test_a_taller_storey_is_no_question_of_its_own():
     """a person confirms a THICKNESS: one tap for the typical plan, and every floor's walls come from its own floor to floor"""
     ivs = [iv(2, 3, 144), iv(3, 4), iv(4, 5)]
