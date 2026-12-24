@@ -88828,6 +88828,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     doors_asked = sq.limit(wq.every(pid, wq.items_of(health_now), await _width_answers(pid))
                            + sq.every(pid, sq.items_of(health_now), await _size_answers(pid)))
     questions = questions + [q for q in doors_asked if q["answer"] not in ("yes", "no")]
+    answered_sizes = [q for q in doors_asked if q["kind"] == sq.KIND and q["answer"] == "yes"]     # to see again, and change
     # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
     # of its rows) is asked again too, with both readings: the only way the app can settle it
     by_id = {g["_id"]: g for g in any_reader}
@@ -88842,7 +88843,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live}
     more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
                for i in items)
-    if not raw and not live and not not_asked and not questions and not unbuilt:
+    if not raw and not live and not not_asked and not questions and not unbuilt and not answered_sizes:
         st = "none"
     elif pending or pid in _SPOT_RUNNING:
         st = "preparing"
@@ -88855,7 +88856,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     banner = psq.banner(open_n, finish)
     return {"state": st, "questions": questions,
             "progress": _spot_eta(groups, now) if (pending or pid in _SPOT_RUNNING) else None,
-            "not_counted": sc.not_counted(checks),
+            "not_counted": sc.not_counted(checks), "answered_sizes": answered_sizes,
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),

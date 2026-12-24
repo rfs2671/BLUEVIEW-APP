@@ -373,11 +373,11 @@ def test_not_sure_settles_nothing(tmp_path):
 
 def test_a_size_label_beside_a_window_tag_is_asked_the_same_way():
     label = {"kind": "drawings_disagree_size", "basis": "schedule", "tag": "W2", "track": "filed", "sheet": "A-101", "subject": 'W2 40" x 60"',
-             "agreed": '42" x 60"', "printed": '40" x 60"', "detail": "A-101: window W2 is labelled", "content": {"A-900": "a", "A-101": "b"},
+             "agreed": "42 in x 60 in", "printed": "40 in x 60 in", "detail": "A-101: window W2 is labelled", "content": {"A-900": "a", "A-101": "b"},
              "places": [{"sheet": "A-101", "box": [1, 2, 3, 4], "role": "flagged"}, {"sheet": "A-900", "box": [5, 6, 7, 8], "role": "reference"}]}
     (q,) = sq.every("p", [label])
-    assert q["question"].startswith("Window type W2. The window schedule says 3'-6\" wide. The floor plan says 40\".")
-    assert not sq.every("p", [dict(label, printed='42" x 72"')])           # the height alone is not this question
+    assert q["question"].startswith("Window type W2. The window schedule says 42\" wide. The floor plan says 40\".")
+    assert not sq.every("p", [dict(label, printed="42 in x 72 in")])           # the height alone is not this question
     unit = {"kind": "schedule_unit_size", "subject": "W2", "family": "WINDOW SCHEDULE", "detail": "d"}
     got = _doubts(sq.apply("p", [unit, label], {}))
     assert got[0]["family"] == "WINDOW SCHEDULE" and "Size to settle" in got[0]["detail"]

@@ -31,7 +31,11 @@ import {
   isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
-import { isSizeQuestion, sizeRows, sizeWords, withPicked } from '../../../src/utils/planSizeQuestion';
+import {
+  isSizeQuestion, sizeRows, sizeWords, withPicked, isWaiting, waitingOf, answeredSizes, sizeUnsureWords, sizeDoneWords, reopened,
+  isAnsweredSize, SIZE_NOT_SURE,
+} from '../../../src/utils/planSizeQuestion';
+import { AnsweredSizes, ArchitectLine, AskedArchitect, WaitingWords } from '../../../src/components/SizeAnswers';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
 // ONE picture, ONE question, big buttons. The picture is the exact spot on the drawing with
@@ -73,7 +77,7 @@ function AnswerWords({ text, color, size = 20 }) {
 
 // An answer button. Yes and No are built from this one part, so they cannot differ in size, weight or colour: nothing
 // on the screen leans toward Yes. A button that holds the question's saved answer is marked with a tick and a rim.
-function AnswerButton({ text, note, onPress, busy, disabled, selected, minHeight = 56, grow = 1, icon, small }) {
+function AnswerButton({ text, note, onPress, busy, disabled, selected, minHeight = 56, grow = 1, icon, small, onHeight }) {
   const { colors, isDark } = useTheme();
   const off = !!disabled && !busy;
   const bg = selected ? withAlpha(colors.primary, isDark ? 0.30 : 0.18) : colors.glass.backgroundHover;
@@ -81,6 +85,7 @@ function AnswerButton({ text, note, onPress, busy, disabled, selected, minHeight
   return (
     <Pressable
       onPress={onPress}
+      onLayout={onHeight ? (e) => onHeight(e.nativeEvent.layout.height) : undefined}
       disabled={!!disabled || !!busy}
       accessibilityRole="button"
       accessibilityLabel={`${note ? `${text}, ${note}` : text}${selected ? '. This is your saved answer.' : ''}`}
@@ -263,6 +268,10 @@ export default function PlanQuestionsScreen() {
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
+  const [asked, setAsked] = useState(null);         // a size put to the architect just now: { q, to } while the line to send is shown
+  const [stackFor, setStackFor] = useState('');     // a size question whose buttons need the whole width (large letters, a long size)
+  const [freeFor, setFreeFor] = useState('');       // a size question whose buttons are too tall to pin on this phone
+  const [restH, setRestH] = useState(80);           // phone: the height of its other answers, kept clear under the picture
   const seq = useRef(0);
   const sideSeq = useRef(0);   // the pictures a button opens: their own count, so opening one never drops the question's picture
   const keepId = useRef('');                        // after a refresh stay on this question (its drawing was read again)
@@ -355,6 +364,8 @@ export default function PlanQuestionsScreen() {
   const phone = win.width < PHONE_MAX;
   // a new question starts at the top: the picture first (the buttons are far below it, so the page was left scrolled down)
   useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.id]);
+  // and so does a size put back on screen, the words for the architect, and the closing screen
+  useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [finished, !!asked]);
   // the line after an answer goes by itself
   useEffect(() => {
     if (!saved) return undefined;
@@ -419,6 +430,42 @@ export default function PlanQuestionsScreen() {
     const to = nextToAnswer(questions, index + 1);
     if (to >= 0 && to !== index && !isFloorQuestion(questions[to])) fetchCrop(questions[to]).catch(() => null);
   }, [image.state, index]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Every question has an answer: the finished screen, where the sizes that were chosen can be changed. (Questions that came up
+  // since are shown instead.)
+  const finishSizes = useCallback(async () => {
+    startedFor.current = '';
+    const d = await load();
+    if (!d) return;
+    const list = d.questions || [];
+    startedFor.current = list.map((x) => x.spot_id).join(',');
+    setIndex(Math.max(0, nextToAnswer(list, 0)));
+    setFinished(allAnswered(list));
+  }, [load]);
+
+  const afterArchitect = useCallback(async () => {
+    const a = asked;
+    if (!a || saving) return;
+    setSaving(true);
+    try {
+      if (a.to < 0) await finishSizes(); else setIndex(a.to);
+      setAsked(null);
+    } finally {
+      setSaving(false);
+    }
+  }, [asked, saving, finishSizes]);
+
+  // "Change my answer", or what the architect said: the question is put on screen again with its saved answer marked.
+  const openSize = useCallback((x) => {
+    const d = reopened(data, x);
+    const list = dropReadByApp(d.questions, d.summary);
+    startedFor.current = list.map((y) => y.spot_id).join(',');
+    setData(d);
+    setIndex(list.length - 1);
+    setNoteFor('');
+    setChangedWords('');
+    setFinished(false);
+  }, [data]);
 
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
@@ -485,6 +532,11 @@ export default function PlanQuestionsScreen() {
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       if (isSizeQuestion(q)) next = withPicked(next, index, picked);
       const to = nextToAnswer(next, index + 1);
+      if (isSizeQuestion(q) && picked === 'architect') {      // the words to send first, then on
+        setData((d) => ({ ...d, questions: next }));
+        setAsked({ q: next[index], to: allAnswered(next) ? -1 : to });
+        return;
+      }
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : isSizeQuestion(q) ? `Saved: ${sizeWords(q, picked)}.` : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
@@ -493,6 +545,8 @@ export default function PlanQuestionsScreen() {
         return;
       }
       // the last answer, with floors that have no slab question: on to the finished screen (read again, it lists them)
+      const sizesDone = isSizeQuestion(q) && allAnswered(next);     // nothing new to show: never round and round the "Not sure" ones
+      if (sizesDone) { await finishSizes(); return; }
       if (to < 0 || (allAnswered(next) && noSlabRows(data).length)) {
         // The batch is finished: ask the server for what comes next (or "all done").
         startedFor.current = '';
@@ -519,7 +573,7 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
       setSavingKey('');
     }
-  }, [q, saving, questions, index, projectId, load, data]);
+  }, [q, saving, questions, index, projectId, load, data, finishSizes]);
 
   // After a No: send the places tapped (optional), then go on to the next question.
   const finishFollow = useCallback(async (send) => {
@@ -678,8 +732,19 @@ export default function PlanQuestionsScreen() {
       }} />);
 
   // ── nothing to ask / all answered ─────────────────────────────────────────
+  if (asked) {
+    return wrap(
+      <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
+        <AskedArchitect q={asked.q} busy={saving} onGo={afterArchitect} />
+      </GlassCard>);
+  }
+  const otherSizes = { answered_sizes: answeredSizes(data).filter((x) => !q || x.group_id !== q.group_id) };    // not the one on screen
+  const chosenSizes = answeredSizes(otherSizes).length ? <AnsweredSizes data={otherSizes} onOpen={openSize} disabled={saving} /> : null;
   if (finished || data.state === 'none' || data.state === 'done' || !q) {
-    const words = data.state === 'none' ? { ...NOTHING_TO_ASK, extra: '' } : doneWords(data);
+    const sizeDone = sizeDoneWords(data);
+    const words = sizeDone ? { ...doneWords(data), ...sizeDone } : data.state === 'none' ? { ...NOTHING_TO_ASK, extra: '' } : doneWords(data);
+    const unsureTags = unsureCount(questions.filter((x) => !isSizeQuestion(x)));
+    const unsureSizes = sizeUnsureWords(questions);
     const open = questions.findIndex((x) => !x.answer);          // -1: every question has some answer
     // never "All done" over an open question, however this screen was reached
     const pending = open >= 0;
@@ -699,7 +764,9 @@ export default function PlanQuestionsScreen() {
         </View>
         <Text style={[styles.body2, sub]}>{words.body}</Text>
         {words.extra ? <Text style={[styles.body2, sub]}>{words.extra}</Text> : null}
-        {unsureCount(questions) ? <Text style={[styles.body2, sub]}>{`${unsureCount(questions)} left as Not sure. Nothing is counted for ${unsureCount(questions) === 1 ? 'it' : 'them'}.`}</Text> : null}
+        {unsureTags ? <Text style={[styles.body2, sub]}>{`${unsureTags} left as Not sure. Nothing is counted for ${unsureTags === 1 ? 'it' : 'them'}.`}</Text> : null}
+        {unsureSizes ? <Text style={[styles.body2, sub]}>{unsureSizes}</Text> : null}
+        <AnsweredSizes data={data} waiting={waitingOf(questions)} onOpen={openSize} disabled={saving} />
         <ReadByApp summary={data.summary} sub={sub} colors={colors} />
         {notCounted}
         <PlanButton big variant="primary" title="Back to Takeoff & Model" onPress={() => router.back()} />
@@ -712,11 +779,12 @@ export default function PlanQuestionsScreen() {
   }
 
   // ── ONE QUESTION ───────────────────────────────────────────────────────────
-  const unsure = unsureCount(questions);
+  const unsure = unsureCount(questions.filter((x) => !isSizeQuestion(x)));
+  const sizeQ = isSizeQuestion(q);
   const deck = isDeckQuestion(q);
   const wall = isWallQuestion(q);
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
-  const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
+  const side = (wall || sizeQ) && isDesktop;   // on a laptop the picture stands beside the question, both on the first screen
   const following = !!follow && image.state === 'ok' && (follow.floor ? follow.id === q.group_id : wall && follow.id === q.id);
   // ONE number for every question of the flow (tags, floors, heights and walls): how many are still to be shown. Never also
   // "Question 1 of 6" or "12 of 64 answered".
@@ -735,13 +803,13 @@ export default function PlanQuestionsScreen() {
 
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
-  const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
+  const avail = (vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4) - (sizeQ ? restH + 16 : 0);
   const slabQ = deck && (q.one_figure || q.slab_ask);
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
-  const picHeight = phone ? phoneH : isSizeQuestion(q) ? Math.round(win.height * 0.34) : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
-  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${isSizeQuestion(q) ? sizeWords(q, q.picked) : WORD[q.answer] || q.answer}.`) : '';
+  const picHeight = phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
+  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isWaiting(q) ? '' : `You answered: ${sizeQ ? sizeWords(q, q.picked) : WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 
   const group = isGroupQuestion(q);
@@ -751,7 +819,7 @@ export default function PlanQuestionsScreen() {
       uri={here ? image.uri : ''}
       state={here ? image.state : 'loading'}
       width={image.width} height={image.height}
-      startZoom={isFloorQuestion(q) ? 2 : 1}
+      startZoom={isFloorQuestion(q) ? 2 : sizeQ ? 'whole' : 1}
       bigName={bigName}
       label={picAlt}
     />);
@@ -762,15 +830,32 @@ export default function PlanQuestionsScreen() {
   const goBackButton = phone ? (
     <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.5}
                   icon={(c) => <ArrowLeft size={18} color={c} strokeWidth={2.4} />} />) : null;
-  const answerRow = isSizeQuestion(q) ? (
+  // On a phone the sizes, "Go back" and "Not sure" are pinned and the other two answers stand under the picture; where the letters
+  // are so large that the pinned part would cover the question, nothing but "Go back" and "Not sure" is pinned.
+  const sizeKey = `${q.group_id}|${win.width}x${win.height}`;
+  const stacked = stackFor === sizeKey;
+  const free = freeFor === sizeKey;
+  const sizeRow = (row, i, rows) => (
+    <View key={`row:${row[0].value}`} style={styles.pairRow}>
+      {i === rows.length - 1 && row[0].value === 'not_sure' ? goBackButton : null}
+      {row.map((c) => (
+        <AnswerButton key={c.value} small={!c.size} text={c.text} note={c.note} minHeight={c.size ? 84 : 56} selected={q.picked === c.value}
+                      onHeight={c.size && !stacked ? (h) => { if (h > 118) setStackFor(sizeKey); } : undefined}
+                      busy={saving && savingKey === c.value} disabled={saving} onPress={() => answer(c.value)} />))}
+    </View>);
+  const sizeAnswers = sizeQ ? sizeRows(q, stacked) : [];
+  const sizesOnly = sizeAnswers.filter((r) => r[0].size), others = sizeAnswers.filter((r) => !r[0].size && r[0].value !== 'not_sure');
+  const lastRow = sizeAnswers.slice(-1);
+  const answerRow = sizeQ ? (
     <View style={styles.answers}>
-      {sizeRows(q).map((row, i, rows) => (
-        <View key={`row:${row[0].value}`} style={styles.pairRow}>
-          {i === rows.length - 1 ? goBackButton : null}
-          {row.map((c) => (
-            <AnswerButton key={c.value} small={!c.size} text={c.text} note={c.note} minHeight={c.size ? 84 : 56} selected={q.picked === c.value}
-                          busy={saving && savingKey === c.value} disabled={saving} onPress={() => answer(c.value)} />))}
-        </View>))}
+      {phone ? (
+        <>
+          {free ? null : (
+            <View style={styles.answers} onLayout={(e) => { const h = e.nativeEvent.layout.height; if (h > win.height * 0.24 || win.height - h < 490) setFreeFor(sizeKey); }}>
+              {sizesOnly.map(sizeRow)}
+            </View>)}
+          {lastRow.map(sizeRow)}
+        </>) : sizeAnswers.map(sizeRow)}
     </View>) : (
     <View style={styles.answers}>
       {q.marks ? (
@@ -843,11 +928,20 @@ export default function PlanQuestionsScreen() {
       {alsoBlock}
     </View>
   ) : null;
-  const sizeOnPhone = phone && isSizeQuestion(q);   // its other places are listed under the picture, so the picture gets the room
+  // a phone: the answers of a size question that are not pinned
+  const sizeRest = phone && sizeQ ? (
+    <View style={[styles.answers, styles.afterPic]}>
+      {free ? sizesOnly.map(sizeRow) : null}
+      <View style={styles.answers} onLayout={(e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - restH) > 2) setRestH(h); }}>
+        {others.map(sizeRow)}
+      </View>
+    </View>) : null;
+  const sizeOnPhone = phone && sizeQ;   // its other places are listed under the picture, so the picture gets the room
   // the question's words (and what else the page says about it)
   const words = (
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
-      <Text style={[phone ? styles.questionPhone : styles.question, text]}>{q.question}</Text>
+      {isWaiting(q) ? <WaitingWords q={q} /> : null}
+      <Text style={[phone ? styles.questionPhone : side && sizeQ ? styles.questionSide : styles.question, text]}>{q.question}</Text>
       {phone ? (
         <View style={styles.whereRow}>
           <Text style={[styles.wherePhone, styles.grow, sub]}>{q.where}</Text>
@@ -863,16 +957,19 @@ export default function PlanQuestionsScreen() {
       {sizeOnPhone ? null : phone && deck ? null : notesBlock}
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
-      {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
+      {myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
     </View>);
 
   const extras = (
     <View style={styles.extras}>
+      {isAnsweredSize(q) ? <PlanButton title="Keep this answer" disabled={saving} onPress={finishSizes} /> : null}
+      {isWaiting(q) ? <ArchitectLine line={q.architect_line} /> : null}
       {sizeOnPhone ? notesBlock : null}
-      {myNote && !phone ? <Notice tone="error">{myNote}</Notice> : null}
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
       {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
+      {sizeQ ? <Text style={[styles.small, sub]}>{`"Not sure": ${SIZE_NOT_SURE.charAt(0).toLowerCase()}${SIZE_NOT_SURE.slice(1).replace('doors', /^window/i.test(q.question) ? 'windows' : 'doors')}`}</Text> : null}
+      {chosenSizes ? <View style={styles.chosen}>{chosenSizes}</View> : null}
       <ReadByApp summary={data.summary} sub={sub} colors={colors} />
     </View>);
 
@@ -1065,6 +1162,7 @@ export default function PlanQuestionsScreen() {
                 <View>
                   {words}
                   <View style={styles.picGap}>{picture}</View>
+                  {sizeRest}
                   {deckBlock}{proposalBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
@@ -1106,12 +1204,12 @@ export default function PlanQuestionsScreen() {
   const asking = (
     <View>
       {words}
-      <Text style={[styles.body2, sub]}>{q.help}</Text>
+      {sizeQ ? null : <Text style={[styles.body2, sub]}>{q.help}</Text>}
       {yesNo ? <View style={styles.buttons}>{answerRow}</View> : <View>{deckBlock}{proposalBlock}</View>}
       {picker}
       {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
-      {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}
+      {sizeQ ? <Text style={[styles.body2, sub]}>{q.help}</Text> : null}
       {extras}
       {index > 0 ? (
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={goBack} />
@@ -1119,7 +1217,14 @@ export default function PlanQuestionsScreen() {
     </View>);
   return wrap(
     <View>
-      <Text style={[styles.step, text]}>{heading}{answeredWords ? `  ·  ${answeredWords}` : ''}</Text>
+      <View style={styles.stepRow}>
+        <Text style={[styles.step, text]}>{heading}{answeredWords ? `  ·  ${answeredWords}` : ''}</Text>
+        {saved ? (
+          <View style={styles.savedRow} accessibilityLiveRegion="polite">
+            <Check size={22} color={colors.status.success} strokeWidth={3} />
+            <Text style={[styles.body2, styles.savedText, text]}>{saved.text}</Text>
+          </View>) : null}
+      </View>
       <Bar share={share} colors={colors} />
       {side ? (
         <View style={styles.sideBySide}>
@@ -1209,6 +1314,8 @@ const styles = StyleSheet.create({
   whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
   zoomBtn: { minHeight: 48, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
   zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800' },
+  questionSide: { fontSize: 26, lineHeight: 32, fontWeight: '800', letterSpacing: -0.3 },
+  stepRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.lg },
   wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },
   helpPhone: { fontSize: 17, lineHeight: 25, marginTop: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },
@@ -1220,6 +1327,7 @@ const styles = StyleSheet.create({
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
   optionBox: { gap: spacing.xs, marginBottom: spacing.sm },
   extras: { gap: spacing.sm, marginTop: spacing.md },
+  chosen: { marginVertical: spacing.md },
   groupGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start', gap: 8 },
   groupCell: { marginBottom: 6 },
   groupCap: { fontSize: 16, lineHeight: 22, fontWeight: '700', marginTop: 2 },
@@ -1235,7 +1343,7 @@ const styles = StyleSheet.create({
   sendBtn: { flexGrow: 2, flexBasis: 0, minHeight: 56 },
   // the phone's frame
   topBar: { paddingHorizontal: PAD, paddingTop: 4, paddingBottom: spacing.sm, gap: 6 },
-  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  topRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' },
   topBack: { minHeight: 48, minWidth: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 8 },
   topHelp: { paddingHorizontal: 10, borderRadius: 14 },
   topStep: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center', flexShrink: 1 },

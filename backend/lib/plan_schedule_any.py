@@ -393,7 +393,8 @@ def _read_down(name: str, headers: List[str], rows: Sequence[Sequence[Any]], can
         for k in ("size", "width", "height"):
             cells[f"{k}_head"] = headers[at[k]] if at[k] is not None else ""
         words = " ".join(c for i, c in enumerate(row) if i != cand["column"])
-        out.append(_entry(mark, note, name, subs.get(n), cand["header"], cells, words))
+        out.append(dict(_entry(mark, note, name, subs.get(n), cand["header"], cells, words),
+                        cells=[(h, c) for i, (h, c) in enumerate(zip(headers, row)) if c and i != cand["column"]]))
     return out
 
 
@@ -432,7 +433,8 @@ def _read_across(name: str, rows: Sequence[Sequence[Any]]) -> Tuple[List[Dict[st
             for key in ("size", "width", "height"):
                 cells[f"{key}_head"] = heads.get(key, "")
             words = " ".join(r[j] for r in grid[i + 1:end] if j < len(r))
-            out.append(_entry(mark, note, name, None, "", cells, words))
+            out.append(dict(_entry(mark, note, name, None, "", cells, words),
+                            cells=[(next((c for c in r if c), ""), r[j]) for r in grid[i + 1:end] if j < len(r) and r[j]]))
     if len({e["mark"] for e in out}) != len(out):
         return [], "a mark is listed twice across the table"
     return out, None

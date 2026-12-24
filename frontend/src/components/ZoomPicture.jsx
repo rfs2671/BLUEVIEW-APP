@@ -21,12 +21,13 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
-  const [zoom, setZoom] = useState(startZoom);
+  const whole = startZoom === 'whole';               // the smallest view shows ALL of the picture, on a wide screen too
+  const [zoom, setZoom] = useState(whole ? 1 : startZoom);
   const lastTap = useRef(0);
   useImperativeHandle(ref, () => ({ open: () => setOpen(true) }));
   const ratio = width && height ? width / height : 900 / 625;
   const ready = state === 'ok' && !!uri;
-  const viewW = Math.max(280, win.width - 8);
+  const viewW = Math.max(280, whole ? Math.min(win.width - 8, (win.height - 200) * ratio) : win.width - 8);
   const w = zoomWidth(viewW, zoom);
   let fit = null;
   if (fitWidth && maxHeight) {
@@ -65,7 +66,7 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
           </View>
           {title ? <Text style={styles.title} numberOfLines={2}>{title}</Text> : null}
           <Text style={styles.hint}>Slide the picture with your finger to look around. Tap it twice to zoom in and out.</Text>
-          <ScrollView style={styles.flex} contentContainerStyle={{ width: w }} bounces={false} nestedScrollEnabled>
+          <ScrollView style={styles.flex} contentContainerStyle={{ width: w, ...(whole && w < win.width ? { alignSelf: 'center' } : null) }} bounces={false} nestedScrollEnabled>
             <ScrollView horizontal bounces={false} contentContainerStyle={{ width: w }} nestedScrollEnabled>
               <Pressable onPress={flip} accessibilityLabel={label}>
                 <Image source={{ uri }} style={{ width: w, height: w / ratio, backgroundColor: '#ffffff' }} resizeMode="contain" />

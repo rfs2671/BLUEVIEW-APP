@@ -22,7 +22,30 @@ ok(M.sizeWords(q, 'schedule') === '3\'-2"' && M.sizeWords(q, 'architect') === 'A
 const next = M.withPicked([{ a: 1 }, q], 1, 'plan');
 ok(next[1].picked === 'plan' && !('picked' in next[0]) && q.picked === null, 'the tapped button is kept on its question only');
 ok(!M.isSizeQuestion({ kind: 'spot' }) && !M.isSizeQuestion(null) && M.sizeRows({ kind: 'spot' }).length === 0, 'no other question is one');
+ok(M.sizeRows(q, true).every((r) => r.length === 1) && M.sizeRows(q, true).flat().length === 5, 'large letters: every button on its own row');
+
+// ── asked the architect, and changing an answer ──
+const asked = M.withPicked([{ ...q, answer: 'not_sure' }], 0, 'architect');
+ok(asked[0].waiting === true && M.isWaiting(asked[0]) && !M.isWaiting(M.withPicked(asked, 0, 'plan')[0]), 'a question put to the architect waits, until a size is given');
+ok(M.waitingOf([...asked, q]).length === 1 && M.sizeUnsureWords(asked) === '', 'it is not counted as "Not sure"');
+const unsure = [{ ...q, answer: 'not_sure', picked: 'not_sure' }];
+ok(M.sizeUnsureWords(unsure) === '1 size left as Not sure. The doors are counted. The size stays "to settle" on the order list.', '"Not sure" about a size never says the doors are not counted');
+ok(/^1 size left as Not sure\. The windows are counted\./.test(M.sizeUnsureWords([{ ...unsure[0], question: 'Window type W2. x' }])), 'and says windows for windows');
+const chosen = { ...q, answer: 'yes', picked: 'plan', chosen: 'Door type D-2: 36", 4 doors', chosen_by: 'Ann A' };
+const over = { state: 'done', questions: [], answered_sizes: [chosen], summary: { groups: 0 } };
+ok(M.answeredSizes(over).length === 1 && M.answeredSizes(null).length === 0 && M.answeredSizes({ answered_sizes: [q] }).length === 0, 'only a chosen size is listed to change');
+ok(/The sizes you chose are on the order list\./.test(M.sizeDoneWords(over).body) && !/confirmed by a person/.test(M.sizeDoneWords(over).body), 'the closing words fit a size');
+ok(M.sizeDoneWords({ questions: asked, summary: {} }).title === 'Saved. One size is waiting for the architect.', 'and say when one waits for the architect');
+ok(!/you chose/.test(M.sizeDoneWords({ questions: unsure, summary: {} }).body), 'and speak of chosen sizes only when one was chosen');
+ok(M.sizeDoneWords({ questions: [{ kind: 'spot' }], summary: {} }) === null, 'no size: the other words stand');
+const back = M.reopened(over, chosen);
+ok(back.state === 'ready' && back.questions.length === 1 && back.questions[0].picked === 'plan' && M.isAnsweredSize(back.questions[0]), 'a chosen size comes back with its saved answer marked');
+ok(M.reopened({ questions: asked }, asked[0]).questions.length === 1, 'one that is on the list already is not there twice');
+const P = loadEsm('src/utils/planQuestions.js');
+const box = P.bannerFor(over, null);
+ok(box && box.words === '1 size chosen by a person' && !box.primary, 'Takeoff & Model keeps a way back to the chosen sizes');
+ok(P.bannerFor({ state: 'done', questions: [], summary: {} }, null) === null, 'and says nothing when there are none');
 const screen = read('app/projects/[id]/plan-questions.jsx');
-ok(/isSizeQuestion\(q\) \? \(/.test(screen) && /sizeRows\(q\)\.map/.test(screen) && /withPicked\(next, index, picked\)/.test(screen), 'the screen draws the rows and keeps the tap');
+ok(/sizeRows\(q, stacked\)/.test(screen) && /<AskedArchitect/.test(screen) && /<AnsweredSizes data=\{data\}/.test(screen) && /withPicked\(next, index, picked\)/.test(screen), 'the screen draws the rows and keeps the tap');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

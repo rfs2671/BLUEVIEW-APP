@@ -8,6 +8,8 @@
  * used an app.
  */
 
+import { sizesBanner } from './planSizeQuestion';
+
 export const STATES = ['none', 'needs_prepare', 'preparing', 'ready', 'done'];
 
 /** "3 of 8" - the question being shown (1-based) out of the batch. */
@@ -112,7 +114,7 @@ export function bannerFor(spot, deck) {
     return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
   }
   const n = noSlabRows(mergeDeck(null, deck)).length;
-  if (!n) return null;
+  if (!n) return sizesBanner(spot);
   return { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
     small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' };
 }

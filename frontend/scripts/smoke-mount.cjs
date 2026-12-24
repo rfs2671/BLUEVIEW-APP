@@ -921,15 +921,20 @@ function apiHandler(req, res) {
       try { seen.size.posts.push(JSON.parse(raw)); } catch (e) { /* not json */ }
       const v = (seen.size.posts[seen.size.posts.length - 1] || {}).verdict;
       res.writeHead(200, cors);
-      res.end(JSON.stringify({ answer: v === 'not_sure' ? 'not_sure' : 'yes', picked: v, seen: `v${seen.size.posts.length}`, reset_completeness: false }));
+      res.end(JSON.stringify({ answer: v === 'not_sure' || v === 'architect' ? 'not_sure' : 'yes', picked: v, seen: `v${seen.size.posts.length}`, reset_completeness: false }));
     });
     return undefined;
   }
+  else if (seen.size && seen.size.alone && /\/(deck-height|wall)-questions(\?|$)/.test(url)) body = { state: 'none', questions: [], no_slab: [], summary: {} };
   else if (/\/spot-questions(\?|$)/.test(url) && seen.size) {
     const last = (seen.size.posts[seen.size.posts.length - 1] || {}).verdict;
     const other = { ...PLAN_TOOLS.spot_questions.questions[0], number: 2, of: 2 };
-    const qs = [...(last && last !== 'not_sure' ? [] : [{ ...seen.size.q, answer: last || null, picked: last || null }]), other];
-    body = { ...PLAN_TOOLS.spot_questions, questions: qs, summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length } };
+    const open = !last || last === 'not_sure' || last === 'architect';
+    const mine = { ...seen.size.q, answer: last ? (open ? 'not_sure' : 'yes') : null, picked: last || null, waiting: last === 'architect', seen: `v${seen.size.posts.length}` };
+    const qs = [...(open ? [mine] : []), ...(seen.size.alone ? [] : [other])];
+    body = { ...PLAN_TOOLS.spot_questions, state: qs.length ? 'ready' : 'done', questions: qs,
+      answered_sizes: open ? [] : [{ ...mine, chosen: 'Door type D-2: 36", 4 doors', chosen_by: 'Ann A, admin' }],
+      summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length, ...(seen.size.alone ? { groups: 0 } : {}) } };
   }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/answer-many(\?|$)/.test(url)) {
@@ -1743,6 +1748,32 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const back = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((e) => e.getAttribute('aria-label') || '').filter((l) => /saved answer/.test(l)));
             if (!(back.length === 1 && back[0].startsWith(sizeTexts[0]))) errors.push(`size question: going back does not mark the saved size (${JSON.stringify(back)})`);
           }
+          // THE ARCHITECT, AND A CHANGED MIND: the words to send come up at once, the question waits on the list, and the size that
+          // is then given can be seen and changed from the closing screen.
+          const says = async (what, words) => {
+            await page.waitForFunction((x) => (document.body.innerText || '').replace(/\u2011/g, '-').includes(x), words, { timeout: 8000 }).catch(() => errors.push(`size question: ${what}: "${words}" is not on the screen`));
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-${what.replace(/\W+/g, '-')}-${VIEW_W}-${theme}.png`), fullPage: false });
+          };
+          const press = (name) => page.getByRole('button', { name }).last().click({ timeout: 8000 }).catch(() => errors.push(`size question: no button ${name}`));
+          seen.size = { posts: [], q: PLAN_TOOLS.size_question, alone: true };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText('Which size will you order?').first().waitFor({ timeout: 20000 }).catch(() => null);
+          await press(/^Ask the architect/);
+          await says('asked the architect', 'Door type D-2: the door schedule on sheet A-900 says');
+          await press(/^Go on/);
+          await says('waiting', 'One size is waiting for the architect.');
+          await press(/^Say what the architect said/);
+          await says('architect answered', 'You asked the architect. What did they say?');
+          await press(/^36"/);
+          await says('chosen', 'Door type D-2: 36", 4 doors');
+          const end = await page.evaluate(() => document.body.innerText || '');
+          if (/Nothing to ask|confirmed by a person from the drawing|Nothing is counted/.test(end)) errors.push('size question: the closing words are about counts');
+          await press(/^Change my answer/);
+          await says('change', 'Keep this answer');
+          const marked = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((e) => e.getAttribute('aria-label') || '').filter((l) => /saved answer/.test(l)));
+          if (!(marked.length === 1 && marked[0].startsWith('36"'))) errors.push(`size question: the saved size is not marked when it is changed (${JSON.stringify(marked)})`);
+          await press(/^Keep this answer/);
+          await says('kept', 'Sizes that were chosen');
           seen.size = null;
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {

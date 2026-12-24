@@ -113,6 +113,30 @@ def test_a_size_is_listed_pictured_answered_once_and_reaches_the_evidence():
     _run(db, steps)
 
 
+def test_the_architects_question_waits_and_a_chosen_size_can_be_changed():
+    db = _db()
+    admin = _as(db, "admin")
+
+    async def steps(c):
+        (q,) = _mine(await c.get(BASE, headers=admin))
+        one = f"{BASE}/{q['group_id']}/{q['spot_id']}/answer"
+        asked = await c.post(one, headers=admin, json={"verdict": "architect", "shown": q["shown"], "seen": q["seen"]})
+        assert asked.status_code == 200 and asked.json()["answer"] == "not_sure" and asked.json()["picked"] == "architect", asked.text[:300]
+        listed = (await c.get(BASE, headers=admin)).json()
+        (waits,) = [x for x in listed["questions"] if x["kind"] == "size"]
+        assert listed["state"] == "ready" and listed["summary"]["open"] == 1 and waits["waiting"] and not listed["answered_sizes"]
+        assert "Door type D-2" in waits["architect_line"] and "Which width is right?" in waits["architect_line"]
+        assert (await c.post(one, headers=admin, json={"verdict": "plan", "shown": waits["shown"], "seen": waits["seen"]})).status_code == 200
+        listed = (await c.get(BASE, headers=admin)).json()
+        (done,) = listed["answered_sizes"]
+        assert listed["state"] == "done" and not listed["questions"] and done["picked"] == "plan"
+        assert done["chosen"] == 'Door type D-2: 36", 4 doors' and "Ann A" in done["chosen_by"]
+        again = {"verdict": "schedule", "shown": done["shown"], "seen": done["seen"]}
+        assert (await c.post(one, headers=admin, json=again)).status_code == 200
+        assert (await c.get(BASE, headers=admin)).json()["answered_sizes"][0]["picked"] == "schedule"
+    _run(db, steps)
+
+
 def test_a_changed_sheet_asks_again():
     db = _db()
     admin = _as(db, "admin")

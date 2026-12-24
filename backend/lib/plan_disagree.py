@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 KIND_SIZE = "drawings_disagree_size"
@@ -441,7 +441,8 @@ def size_findings(reads: Sequence[dict], kind_of: Dict[str, str], schedule_sheet
                 refs_sorted = sorted(refs, key=lambda x: (x[0]["label"] not in sched, _sheet_sort_key(x[0]["label"])))
                 places += [_place(pg, p["box"], p["text"], "reference") for pg, p in refs_sorted[:MAX_PLACES - len(places)]]
                 items.append(_item(KIND_SIZE, fl_sheets[0], f"{tag} {_inch(*sz)}", track, sentence, places,
-                                   tag=tag, printed=_inch(*sz), agreed=_inch(*ref), basis=how))
+                                   tag=tag, printed=_inch(*sz), agreed=_inch(*ref), basis=how, counts=_per_sheet(flagged),
+                                   agree_counts=_per_sheet([(pg, p) for pg, p in refs if pg["label"] not in sched])))
         else:
             first, second = sizes[0], sizes[1]
             sh1, sh2 = sheets_of[first], sheets_of[second]
@@ -455,6 +456,11 @@ def size_findings(reads: Sequence[dict], kind_of: Dict[str, str], schedule_sheet
             items.append(_item(KIND_SIZE, sh1[0], f"{tag} " + " / ".join(_inch(*s) for s in sizes), track, sentence,
                                places, tag=tag, printed=_inch(*first), agreed=None, basis="tie"))
     return items
+
+
+def _per_sheet(got: Sequence[Tuple[dict, dict]]) -> Dict[str, int]:
+    """{sheet: how many labels}: every one of them, not only the places kept for a picture."""
+    return dict(sorted(Counter(str(pg["label"]) for pg, _p in got).items()))
 
 
 def _item(kind: str, sheet: Optional[str], subject: str, track: str, sentence: str,
