@@ -259,6 +259,15 @@ def boxed_tags_beside_marked_columns(s):
         sh.path([[(x + 31, y + 25.5), (x + 49, y + 25.5), (x + 49, y + 34.5), (x + 31, y + 34.5)]], w=0.4)
 
 
+# ── a small bay between the last column and the slab's edges is as large as an outline may be ──
+
+@case
+def a_column_at_the_corner_of_a_small_bay(s):
+    s.ppi, s.style, s.size = 1.125, "plain", {m: (12, 30) for m in s.marks}
+    s.schedule()
+    grid(s, s.plan(slab=False), 250, 250, 5, 2, where="beside")
+
+
 # ══════════════════════════════════════════════════════════════════════════
 
 def run(s, tmp_path):

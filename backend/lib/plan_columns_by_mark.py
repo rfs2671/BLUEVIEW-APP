@@ -1269,10 +1269,14 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
         cx, cy = _centre(s["box"])
         b = s["box"]
         solid = INK.inked(s)
+        # what stands in an outline that has its entry is part of it: another line of it, or something in it too small for a column.
+        # A column's outline inside a much larger one (a bay between two beams) is not
+        own_size = scheduled_size(s) if ppi else min(s["sides"]) >= PLAN_MIN_PT
         inside_of = any(_box_gap(b, shapes[j]["box"]) <= 0 and (_in_shape(shapes[j], cx, cy) or _same_box(shapes[j]["box"], b))
-                        and (shape_state[j][0] == "counted" or not solid or area(shapes[j]["box"]) <= 4 * area(b)) for j in taken)
+                        and (area(shapes[j]["box"]) <= 4 * area(b) or not own_size and (shape_state[j][0] == "counted" or not solid))
+                        for j in taken)
         if inside_of or any(_box_gap(b, shapes[j]["box"]) <= 0 and _in_shape(s, *_centre(shapes[j]["box"])) and
-                            (not solid or shape_state[j][0] == "counted") for j in taken):
+                            (shape_state[j][0] == "counted" or not solid and area(b) <= 4 * area(shapes[j]["box"])) for j in taken):
             part(k)
             continue
         inside = [w for w in loose if id(w) not in word_state and _in_shape(s, *_centre(w["box"]))]
@@ -1693,14 +1697,16 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False, s
     if found != set(at_floor) and not off:
         off = [{"mark": m} for m in sorted(found ^ set(at_floor), key=_natural)]
     cert = [
-        CERT.proof(CERT.ONE_DRAWING, not plan["one"], "; ".join(plan["one"]) or f"all {len(confirmed)} stand in the one plan drawn on the sheet"),
+        CERT.proof(CERT.ONE_DRAWING, not plan["one"], "; ".join(plan["one"]) or
+                   (f"all {len(confirmed)} stand in the one plan drawn on the sheet" if confirmed else "the sheet draws one plan")),
         CERT.proof(CERT.NOTHING_LEFT_OUT, not odd, _count_words(odd) if odd else
                    f"{len(left)} other outlines of a column's size are each left out for two reasons"),
         CERT.proof(CERT.SCHEDULE_AGREES, not off and not gaps and above is not None,
                    "the schedule and the plan do not show the same marks here: " + ", ".join(dict.fromkeys(str(n["mark"]) for n in off)) if off else
                    "a line of the schedule could not be placed at a floor" if gaps else
                    f"the schedule has no line that starts at the {the_floor(level)}" if above is None else
-                   f"the {len(at_floor)} marks the schedule starts at the {the_floor(level)} are the marks found"),
+                   f"the {len(at_floor)} marks the schedule starts at the {the_floor(level)} are the marks found" if at_floor else
+                   f"the schedule starts no column at the {the_floor(level)}, and none was counted"),
         scale]
     return {"level": level, "count": len(confirmed), "by_mark": dict(Counter(c["mark"] for c in confirmed)),
             "by_size": dict(Counter(c["size"] or (f"{SIZE_TO_SETTLE}, {c['to_settle']}" if c["to_settle"] else SIZE_OPEN)
