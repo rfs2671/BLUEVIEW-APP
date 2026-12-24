@@ -46,6 +46,7 @@ import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 import { useCover } from '../../../src/hooks/useCover';
 import Only from '../../../src/components/Only';
 import { useTapFirst } from '../../../src/hooks/useTapFirst';
+import { backOr } from '../../../src/utils/goBack';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -736,7 +737,7 @@ export default function ProjectPlanToolsScreen() {
 
   const header = (
     <View style={styles.header}>
-      <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
+      <Pressable onPress={() => backOr(router, `/project/${projectId}`)} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <ArrowLeft size={24} strokeWidth={2} color={text.color} />
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>

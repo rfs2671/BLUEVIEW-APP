@@ -101,6 +101,7 @@ import InfoTooltip from '../../src/components/InfoTooltip';
 import SectionLabel from '../../src/components/SectionLabel';
 import { SoftBox } from '../../src/components/SoftPanel';
 import CardSheen from '../../src/components/CardSheen';
+import { backOr } from '../../src/utils/goBack';
 // ── Static select options ────────────────────────────────────────
 
 const DELIVERY_OPTIONS = [
@@ -1208,7 +1209,7 @@ const ProjectsList = ({
 
 const Header = ({ router, colors, styles }) => (
   <View style={styles.header}>
-    <Pressable onPress={() => router.back()} style={styles.backBtn}>
+    <Pressable onPress={() => backOr(router, '/settings')} style={styles.backBtn}>
       <ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />
     </Pressable>
     <Text style={styles.headerTitle}>Notifications</Text>

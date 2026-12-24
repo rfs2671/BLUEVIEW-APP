@@ -36,6 +36,7 @@ import { lastKey, readLast, keepLast, dropLast } from '../../../src/utils/lastKn
 import { readingSeen } from '../../../src/utils/readingWatch';
 import { afterPaint } from '../../../src/utils/afterPaint';
 import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
+import { backOr } from '../../../src/utils/goBack';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
 // ONE picture, ONE question, big buttons. The picture is the exact spot on the drawing with
@@ -798,10 +799,10 @@ export default function PlanQuestionsScreen() {
 
   const header = (
     <View style={styles.header}>
-      <SoftPebble onPress={() => router.back()} accessibilityLabel="Back" hitSlop={10}>
+      <SoftPebble onPress={() => backOr(router, `/projects/${projectId}/plan-tools`)} accessibilityLabel="Back" hitSlop={10}>
         <ArrowLeft size={20} strokeWidth={1.5} color={text.color} />
       </SoftPebble>
-      <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
+      <Pressable onPress={() => backOr(router, `/projects/${projectId}/plan-tools`)} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
       <HeaderBrand />
@@ -921,7 +922,7 @@ export default function PlanQuestionsScreen() {
               <PlanButton key={title} big title={title} disabled={saving} onPress={calm(go)} variant={quiet ? 'plain' : i === lead ? 'primary' : 'tonal'} />))}
           </GlassCard>))}
         {waiting && !finished ? null : (
-          <PlanButton big variant={lead >= 0 ? 'plain' : 'primary'} title="Back to Takeoff & Model" onPress={calm(() => router.back())} style={styles.cardGap} />)}
+          <PlanButton big variant={lead >= 0 ? 'plain' : 'primary'} title="Back to Takeoff & Model" onPress={calm(() => backOr(router, `/projects/${projectId}/plan-tools`))} style={styles.cardGap} />)}
         <NoSlabFloors projectId={projectId} rows={waiting && !finished ? [] : noSlabRows(data)} saving={saving} onUse={enterSlab} text={text} sub={sub} />
         {note.text && !waiting ? <Notice tone="error">{note.text}</Notice> : null}
       </View>);
@@ -1254,7 +1255,7 @@ export default function PlanQuestionsScreen() {
     const topBar = (
       <View style={styles.topBar}>
         <View style={styles.topRow}>
-          <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back to Takeoff & Model" style={styles.topBack}>
+          <Pressable onPress={() => backOr(router, `/projects/${projectId}/plan-tools`)} accessibilityRole="button" accessibilityLabel="Back to Takeoff & Model" style={styles.topBack}>
             <ArrowLeft size={24} color={text.color} strokeWidth={2.2} />
             <Text style={[styles.label, text]}>Back</Text>
           </Pressable>

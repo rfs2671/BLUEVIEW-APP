@@ -37,6 +37,7 @@ import { spacing, borderRadius, typography } from '../../src/styles/theme';
 import { semantic, withAlpha } from '../../src/styles/semanticColors';
 import { useTheme } from '../../src/context/ThemeContext';
 import HeaderBrand from '../../src/components/HeaderBrand';
+import { backOr } from '../../src/utils/goBack';
 
 export default function CheckInScreen() {
   const { colors, isDark } = useTheme();
@@ -193,7 +194,7 @@ export default function CheckInScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, '/')}
             />
             <HeaderBrand />
           </View>

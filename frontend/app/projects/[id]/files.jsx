@@ -98,6 +98,7 @@ import {
 } from '../../../src/utils/fileDownloadPlan';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ConfirmDialog from '../../../src/components/ConfirmDialog';
+import { backOr } from '../../../src/utils/goBack';
 
 const DROPBOX_BLUE = '#0061FF';
 // The same brand blue, lifted just enough to clear the 3:1 icon floor on the dark theme's navy surfaces (#0061FF is 2.4:1 there).
@@ -990,7 +991,7 @@ export default function ProjectFilesScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, `/project/${projectId}`)}
             />
             <HeaderBrand />
           </View>

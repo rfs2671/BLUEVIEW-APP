@@ -48,6 +48,7 @@ import { isAffirmedSignature, affirmationHintKey } from '../../src/utils/signatu
 import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
 import { chooseEditableLog } from '../../src/utils/logbookEditable';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * OSHA / SST CERTIFICATION REGISTER — on the shared stepper.
@@ -616,7 +617,7 @@ export default function OshaLogBook() {
         t('submittedTitle'),
         savedId ? t('submittedBody') : t('submittedOfflineBody'),
       );
-      router.back();
+      backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error(t('saveFailedTitle'), t('saveFailedTitle'));

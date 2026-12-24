@@ -43,6 +43,7 @@ import { spacing, borderRadius, outdoor, touchTarget } from '../../src/styles/th
 import { isAffirmedSignature, affirmationHintKey } from '../../src/utils/signatureAffirmed';
 import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * TOOL BOX TALK — NYC DOB §3301.12.3 / OSHA 29 CFR 1926.21 — on the shared
@@ -654,7 +655,7 @@ export default function ToolboxTalkLog() {
         t('submittedTitle'),
         savedId ? t('submittedBody') : t('submittedOfflineBody'),
       );
-      router.back();
+      backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error(t('saveFailedTitle'), t('saveFailedTitle'));

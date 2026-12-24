@@ -22,6 +22,7 @@ import {
 } from '../../src/utils/filedPhotoQueue';
 import { useT } from '../../src/i18n';
 import { outdoor, spacing, borderRadius, typography } from '../../src/styles/theme';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * PHOTOGRAPHS FOR A LOG THAT IS ALREADY FILED.
@@ -251,7 +252,7 @@ export default function LogbookPhotosScreen() {
         style={s.barBack}
         accessibilityRole="button"
         accessibilityLabel={t('back')}
-        onPress={() => router.back()}
+        onPress={() => backOr(router, '/logbooks')}
       >
         <ArrowLeft size={24} strokeWidth={2} color={outdoor.onBar} />
       </Pressable>

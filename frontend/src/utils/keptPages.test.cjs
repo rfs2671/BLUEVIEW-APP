@@ -89,6 +89,11 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(heard[1] === 'p1 ended' && heard.length === 2, 'the end is said');
     W.readingSeen('p1', { running: false, last_written_at: 'wednesday' });
     ok(heard[2] === 'p1 ended' && heard.length === 3, 'read by somebody else in between: that is an end too');
+    const sorted = { running: false, last_written_at: 'wednesday' };
+    W.readingSeen('p1', { ...sorted, reindex_in_flight: [{ job_id: 1 }] }); W.readingSeen('p1', { ...sorted, reindex_in_flight: [{ job_id: 1 }] });
+    ok(heard[3] === 'p1 started' && heard.length === 4 && W.readingRunning('p1'), 'changed drawings being sorted in after a sync: like a reading');
+    W.readingSeen('p1', { ...sorted, reindex_in_flight: [] });
+    ok(heard[4] === 'p1 ended' && heard.length === 5 && !W.readingRunning('p1'), 'they are in: the lists on the screen are about the old ones');
   });
 
   await section('the questions asked for before it ended', async () => {

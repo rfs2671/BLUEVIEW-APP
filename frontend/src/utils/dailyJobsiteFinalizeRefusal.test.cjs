@@ -301,7 +301,8 @@ async function run({ pushError, savedId = 'log123', saveFailed = false, locale =
     // test, the outer catch swallows it into a generic toast, and every
     // assertion below then measures the harness instead of the screen.
     setAutosaveFailed: (v) => { calls.autosaveFailed.push(v); },
-    router: { back: () => { calls.back += 1; } },
+    router: {},
+    backOr: (_r, home) => { calls.back += 1; calls.home = home; },
     // .error too: handleSubmitAndSign's outer catch uses it, and a console
     // stub missing a method turns a real assertion into a TypeError.
     console: {
