@@ -17,7 +17,8 @@ import { readNow } from './readNow';
  *   - somebody else signing in removes them (api.js: setToken);
  *   - an answer that comes back after that is not kept (mayKeep: whose request was it?);
  *   - they are read before the first drawing only when they are this person's (areMine).
- * What is UNSENT is not a page and is not touched here.
+ * What is UNSENT is not a page and is not touched here. A screen that shows it makes it from the send queue each time it
+ * opens, so a list that is removed here takes nothing unsent off the screen (orientationRows, checkins.jsx).
  *
  * THE PLANS SAVED FOR OFFLINE ARE NOT PAGES EITHER, and on the phone app a job's file list is a part of them: it is how a
  * plan is found with no signal, and the only record of which files on the phone are to be kept (docCache.sweepDocCache

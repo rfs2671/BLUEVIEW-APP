@@ -160,6 +160,16 @@ export async function stampDraftOwner(key) {
   } catch (_e) { /* the queue-owner record still covers it */ }
 }
 
+/** Would this pending draft be sent as the person signed in now? Looks only: claims nothing, drops nothing. */
+export async function mayISend(key) {
+  try {
+    const owners = await readJson(DRAFT_OWNER_KEY, {});
+    return replayVerdict(owners[key] || null, await currentOwner(), await AsyncStorage.getItem(QUEUE_OWNER_KEY)) === SEND;
+  } catch (_e) {
+    return false;
+  }
+}
+
 // Bumped by every clear. A drain that started before the clear sees it change
 // and stops WRITING BACK — otherwise its final persist would put the cleared
 // account's items back on disk for the next account's drain.

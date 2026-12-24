@@ -63,7 +63,12 @@ function device({ phone = false } = {}) {
   const api = load('src/utils/api.js', { ...kept, './projectCache': cache, './lastKnown': last });
   const docs = load('src/utils/docCache.js', { ...kept, './api': { __esModule: true, default: {}, getToken: api.getToken } });
   const refused = (status, data = { detail: 'no' }) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data, headers: {} } });
-  return { store, disk, net, api, cache, docs, last, pages: kept['./keptPages'], refused };
+  // the send queue, and the rows the Orientation screen makes of it
+  const more = { ...kept, './api': { __esModule: true, default: {}, logbooksAPI: {}, getToken: api.getToken }, '@react-native-community/netinfo': { __esModule: true, default: {} } };
+  const drafts = load('src/utils/logbookDrafts.js', more);
+  const rows = read('src/utils/orientationRows.js') ? load('src/utils/orientationRows.js', more)
+    : { unsentOrientations: async () => [], withUnsent: (list) => list, withServer: (server, shown) => [...shown.filter((o) => o._pending), ...server] };
+  return { store, disk, net, api, cache, docs, last, drafts, rows, pages: kept['./keptPages'], refused };
 }
 const JOBS = [{ id: 'j1', name: 'Job one' }];
 const PAGES = ['bv_project:j1', 'bv_projects_cache', 'bv_checkins_today:j1', 'bv_checkins:2026-01-01', 'bv_worker:w1', 'bv_worker_osha:w1', 'bv_orientations:j1', 'bv_doclist:plans:j1', 'bv_last:anna:j1:cover-files'];
@@ -174,6 +179,66 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     ok(left(d).length === PAGES.length, 'her own session made longer: everything stays');
     await d.api.setToken(jwt('anna', 'c9'));
     ok(!d.cache.peekCachedProject('j1') && !d.cache.peekCachedProjectList().length, 'the same person in another company: that company\'s jobs are other ones');
+  });
+
+  await section('a worker recorded on this device and not yet on the server', async () => {
+    // as the screen does it: his draft, the list with his row in it, and the draft into the send queue
+    const LIST = 'bv_orientations:j1'; const ink = { paths: [1], signer_name: 'Anna' };
+    const data = { worker_id: 'w1', worker_name: 'Test Man', worker_company: 'Test Sub', worker_trade: '' };
+    const key = (d, w = 'w1', job = 'j1') => d.drafts.draftKey({ projectId: job, logType: 'subcontractor_orientation', date: '2026-01-02', workerId: w });
+    const record = async (d) => {
+      await d.api.setToken(A);
+      await d.drafts.writeDraft(key(d), { data, cp_signature: ink, cp_name: 'Anna', status: 'submitted', finalized: true });
+      await d.pages.keepPage(LIST, [{ _local_id: 'w1', project_id: 'j1', date: '2026-01-02', data, cp_signature: ink, cp_name: 'Anna', status: 'submitted', is_locked: true, _pending: true }], d.pages.asking());
+      await d.drafts.markPending(key(d));
+    };
+    const open = async (d, server) => {
+      const unsent = await d.rows.unsentOrientations('j1');
+      const shown = d.rows.withUnsent((await d.pages.readPage(LIST)) || [], unsent);
+      return server ? d.rows.withServer(server, shown, unsent, await d.rows.unsentOrientations('j1')) : shown;
+    };
+    const isHe = (l) => l.length === 1 && l[0].data.worker_name === 'Test Man' && l[0]._pending === true && l[0].status === 'submitted' && l[0].is_locked === true && l[0].cp_signature.signer_name === 'Anna';
+    const ranOut = async (d) => { d.store.set('blueview_token', jwt('anna', 'c1', NOW - 60)); d.net.answer = async () => { throw d.refused(401, { detail: 'Token expired' }); };
+      await d.api.projectsAPI.getAll().catch(() => {}); await tick(); };
+
+    let d = device(); await record(d);
+    ok(isHe(await open(d)) && isHe(await open(d, [])), 'he is on the screen, said to be only on this device, and once');
+    d.store.delete('bv_pages_owner'); await d.cache.cacheProjectList(JOBS);
+    let l = await open(d, []);
+    ok(isHe(l), `the version before this one left no owner, and the first answer is kept: he is still there (${l.length})`);
+    d = device(); await record(d); await ranOut(d);
+    ok(!d.store.has(LIST) && d.store.has(key(d)), 'the session ran out: the list goes, his orientation stays in the queue');
+    await d.api.setToken(jwt('anna', 'c1', NOW + 7200)); l = await open(d, []);
+    ok(isHe(l), `the same person signs in again: he is still there (${l.length})`);
+    ok(isHe(await open(d)), 'and with no answer from the server');
+    d = device(); await record(d); await ranOut(d); await d.api.setToken(B);
+    ok(!(await open(d)).length && !(await open(d, [])).length, 'somebody else signs in: he is not shown him');
+    d = device(); await record(d); await d.api.clearAuth(); await d.api.setToken(A);
+    ok(!(await open(d, [])).length, 'she signed out, which empties the queue: he is gone from the screen as well');
+    d = device(); await record(d);
+    await d.drafts.markPending(key(d, 'w1', 'j2')); await d.drafts.writeDraft(key(d, 'w1', 'j2'), { data });
+    ok(isHe(await open(d, [])), 'another job\'s are not mixed in');
+
+    // a signature, or a trade, put on an orientation the server already has
+    const srv = { id: 's1', date: '2026-01-01', data: { ...data }, cp_signature: null, status: 'draft' };
+    d = device(); await d.api.setToken(A);
+    const k1 = d.drafts.draftKey({ projectId: 'j1', logType: 'subcontractor_orientation', date: srv.date, workerId: 'w1' });
+    await d.drafts.writeDraft(k1, { data: { ...data, worker_trade: 'Concrete' }, status: 'draft' }); await d.drafts.markPending(k1);
+    l = await open(d, [srv, { id: 's2', data: { worker_id: 'w2' }, status: 'draft' }]);
+    ok(l.length === 2 && l[0].id === 's1' && l[0].data.worker_trade === 'Concrete' && l[0]._pending && !l[1]._pending, 'the trade given with no signal is on it, in its place');
+    l = await open(d, [{ ...srv, status: 'submitted', cp_signature: ink, is_locked: true }]);
+    ok(l.length === 1 && l[0].status === 'submitted' && !l[0]._pending, 'signed on the server in the meantime: it is not shown as unsigned');
+    await d.drafts.writeDraft(k1, { cp_signature: ink, cp_name: 'Anna', status: 'submitted' });
+    l = await open(d, [srv]);
+    ok(l.length === 1 && l[0].id === 's1' && l[0].status === 'submitted' && l[0]._pending, 'so is the signature');
+    // it is sent while the server is answering the screen: the answer may be from before
+    const before = await d.rows.unsentOrientations('j1'); const shown = d.rows.withUnsent([], before); await d.drafts.clearPending(k1);
+    const done = { ...srv, data: { ...data, worker_trade: 'Concrete' }, status: 'submitted', cp_signature: { ...ink } };
+    ok(d.rows.withServer([srv], shown, before, [])[0].status === 'submitted' && !d.rows.withServer([done], shown, before, [])[0]._pending, 'an older answer does not make it look unsigned; the newer one ends the note');
+    await d.pages.keepPage(LIST, shown, d.pages.asking());
+    ok(!(await open(d, [done]))[0]._pending, 'and the note does not stay once nothing is waiting');
+    const s = code('app/logbooks/subcontractor_orientation.jsx');
+    ok(/withUnsent\(await readCachedList\(projectId\), unsent\)/.test(s) && /withServer\([^;]*, cached, unsent, await unsentOrientations\(projectId\)\)/.test(s), 'the screen opens that way');
   });
 
   await section('the plans saved for offline outlive the session', async () => {

@@ -41,6 +41,7 @@ import { draftKey, readDraft, writeDraft, setDraftBackendId, markPending, clearP
 import { freezeIfImmediate } from '../../src/utils/logbookTiming';
 import { settleFetch, isOfflineError } from '../../src/utils/offlineState';
 import { asking, keepPage, readPage } from '../../src/utils/keptPages';
+import { unsentOrientations, withServer, withUnsent } from '../../src/utils/orientationRows';
 import { useCpProfile } from '../../src/hooks/useCpProfile';
 import { recordSignatureEvent } from '../../src/utils/signatureAudit';
 import { colors, spacing, borderRadius, typography } from '../../src/styles/theme';
@@ -186,36 +187,6 @@ async function writeDraftPointer(projectId, ptr) {
     if (ptr) await AsyncStorage.setItem(DRAFT_PTR_PREFIX + projectId, JSON.stringify(ptr));
     else await AsyncStorage.removeItem(DRAFT_PTR_PREFIX + projectId);
   } catch (_e) { /* non-fatal — the draft itself is already safe locally */ }
-}
-
-/**
- * Fold a fresh server list over the local one. Records written offline are the
- * whole point, so they must NOT be wiped by the first successful refresh:
- *   • a pending record the server has never seen  -> kept, still flagged
- *   • a pending edit the server has now caught up on -> flag cleared, server
- *     copy wins (this is how a card stops saying "not yet synced" after the
- *     Phase B reconnect flush drained it)
- *   • a pending edit the server has NOT caught up on -> the local copy wins
- *     (otherwise a signature captured in a dead zone visibly disappears the
- *     moment the phone finds signal)
- */
-function mergeWithPending(serverList, localList) {
-  const pendingByWorker = new Map();
-  localList.forEach((o) => {
-    const w = workerIdOf(o);
-    if (o?._pending && w) pendingByWorker.set(w, o);
-  });
-  const merged = serverList.map((srv) => {
-    const w = workerIdOf(srv);
-    const local = w ? pendingByWorker.get(w) : null;
-    if (!local) return srv;
-    pendingByWorker.delete(w);
-    const synced = srv.status === local.status
-      && (srv.cp_signature || null) === (local.cp_signature || null);
-    if (synced) return srv;
-    return { ...srv, ...local, id: recordIdOf(srv), _id: srv._id, _pending: true };
-  });
-  return [...pendingByWorker.values(), ...merged];
 }
 
 export default function SubcontractorOrientation() {
@@ -376,8 +347,10 @@ export default function SubcontractorOrientation() {
     openedBy.current = asking();
     try {
       // Cache-first: paint the locally cached roster before touching the network,
-      // so the gate screen is usable immediately and stays truthful offline.
-      const cached = await readCachedList(projectId);
+      // so the gate screen is usable immediately and stays truthful offline. What is still waiting to be sent comes from
+      // the send queue, not from that list: the list goes with the session, the queue does not.
+      const unsent = await unsentOrientations(projectId);
+      const cached = withUnsent(await readCachedList(projectId), unsent);
       // COLLAPSED HERE TOO. The offline path set the cached list raw, so a
       // CP with no signal saw the six uncollapsed rows and a header counting
       // documents — the exact bug, reachable by losing signal.
@@ -415,7 +388,7 @@ export default function SubcontractorOrientation() {
       setFetchState(r.status);
       if (r.status === 'ok') {
         const merged = collapseChains(
-          mergeWithPending(Array.isArray(r.data) ? r.data : [], cached),
+          withServer(Array.isArray(r.data) ? r.data : [], cached, unsent, await unsentOrientations(projectId)),
         );
         setOrientations(merged);
         await writeCachedList(projectId, merged, openedBy.current);
