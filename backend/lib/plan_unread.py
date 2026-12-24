@@ -1148,6 +1148,10 @@ def _outlines(live: Sequence[Mark], ls: Sequence[O.Line], img: np.ndarray, text_
     out = O.joined([(l.p, l.gap) for l in ls if l.len >= 0.25 * least] + bent, base)
     ink = N.binary_dilation(img < PAPER, structure=np.ones((3, 3))).astype(np.uint8)
     out += O.strips(ls, ppi, text_pt, ink, PX, least, most)
+    # lines of far-off dashes with dots between are mostly grid and lot lines: two of them are one member only where they stand
+    # close to each other for the gaps they have
+    far = [l for l in O.lines(open_, lambda a, b: False, text_pt, live) if l.gap > O.DASH_GAP_PT]
+    out += O.strips(far, ppi, text_pt, ink, PX, least, min(most, 2 * max([l.gap for l in far], default=0.0)))
     out += O.loops(open_, text_pt)
     return out
 
@@ -1421,12 +1425,15 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
             near = [known_u[i] for i in kt.query(g)]
             if near:
                 g = g.difference(unary_union(near).buffer(0.12 * least + 1.0))
-                if g.is_empty or g.buffer(-0.4 * least).is_empty:
+                # what is left must be a thing itself: the teeth and slivers along the edge of what was read are not
+                wide_ = g.buffer(-0.4 * least)
+                if wide_.is_empty:
                     continue
+                g = g.intersection(wide_.buffer(0.4 * least + 1.0))
             left.append((why, g))
         found = left
-    # what covers the same ground is one place, and so are pieces that touch; but two fills lying along each other are two: a
-    # stair beside a wall
+    # what covers the same ground is one place, and so are pieces of a fill that touch; but two fills lying along each other
+    # are two: a stair beside a wall
     out: List[dict] = []
     if found:
         gs = [g for _w, g in found]
@@ -1442,10 +1449,12 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
         whole = {k: (unary_union([gs[i] for i in c]), any(found[i][0] != "outline" for i in c)) for k, c in parts.items()}
         for i, j in {(min(p), max(p)) for x, y in near if len(set(p := (s.top(x), s.top(y)))) == 2}:
             (g, fill), (o, fill_) = whole[i], whole[j]
-            if fill and fill_:
-                along = g.buffer(0.6).intersection(o.boundary).length
-                if along > 0.3 * min(g.length, o.length) / 2 and along > 2 * least:
-                    continue
+            along = g.buffer(0.6).intersection(o.boundary).length
+            side = along > 0.3 * min(g.length, o.length) / 2 and along > 2 * least
+            # outlines with a side in common are one drawing (the treads of a stair); where one ends on another or crosses it
+            # they are two members, and so are an outline and the filled thing beside it
+            if side if fill and fill_ else fill or fill_ or not side:
+                continue
             s.join(i, j)
         parts = defaultdict(list)
         for i in range(len(gs)):
@@ -1483,7 +1492,7 @@ def pieces(shape) -> List[List[List[float]]]:
         g = left.pop()
         holes = [h for h in g.interiors if h.length > 2.0]         # (one of a point or less is a stroke's edge)
         if not holes:
-            q = g.simplify(0.3)
+            q = g.buffer(0.15, join_style="mitre").simplify(0.15)          # (fewer points, and never less than the shape)
             q = q if q.geom_type == "Polygon" and not q.is_empty else g
             out.append([[round(x, 2), round(y, 2)] for x, y in q.exterior.coords[:-1]])
             continue
@@ -1507,7 +1516,8 @@ def areas(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float
     got = find(page, ppi, known, edge, debug)
     if seen is not None:
         seen += [g for _w, g in debug.get("found") or []]
-    return [{"ink": "outline" if a["why"] == ["outline"] else "fill", "box": [round(v, 2) for v in a["box"]], "size_in": a["size_in"],
+    kind = lambda why: "fill" if {"tone", "painted"} & set(why) else "outline" if why == ["outline"] else "lines"
+    return [{"ink": kind(a["why"]), "box": [round(v, 2) for v in a["box"]], "size_in": a["size_in"],
              "polys": pieces(a["shape"])} for a in got]
 
 

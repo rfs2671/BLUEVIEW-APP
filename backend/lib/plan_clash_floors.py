@@ -268,7 +268,7 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             reasons = list(dict.fromkeys(why_s + extra))
             bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) \
                 + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) \
-                + ([f"{spots} place{'s' if spots != 1 else ''} to check on site: a pipe goes through an area the app cannot name"]
+                + ([f"{spots} place{'s' if spots != 1 else ''} to check on site: a pipe or sleeve goes through an area the app cannot name"]
                    if spots else []) \
                 + reasons \
                 + [g for g in _gaps(covs, areas, hatched)

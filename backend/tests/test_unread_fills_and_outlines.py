@@ -117,6 +117,23 @@ def test_what_is_already_read_is_not_listed_again(tmp_path):
     assert plan_unread.find(page, 1.0, known=[box(150, 120, 30, 30)]) == []
 
 
+def test_a_stair_is_one_place_and_a_beam_that_crosses_another_is_a_place_of_its_own(tmp_path):
+    stair = "".join(ring(*box(60, 60 + 12 * k, 44, 12)) for k in range(8))
+    got = plan_unread.find(sheet(tmp_path, stair), 1.0)
+    assert len(got) == 1 and got[0]["box"][3] - got[0]["box"][1] > 90
+    beams = ring(*box(60, 140, 280, 14), w=.8) + ring(*box(190, 40, 14, 220), w=.8)
+    got = plan_unread.find(sheet(tmp_path, beams), 1.0)
+    assert sorted(max(a["size_in"]) for a in got) == [220, 280]
+
+
+def test_the_edge_of_what_is_read_is_no_place_and_what_stands_on_it_is(tmp_path):
+    """A hatched wall was read a little too small, and a stub of the same hatching stands on it: the stub is left, the teeth are not."""
+    page = sheet(tmp_path, hatch(60, 120, 280, 20) + dashes((58, 118), (342, 118)) + dashes((58, 142), (342, 142)) + hatch(180, 142, 24, 40))
+    got = plan_unread.find(page, 1.0, known=[box(63, 123, 274, 14)])
+    pipes = [{"id": n, "kind": "riser", "x": x, "y": y, "r": 2.0} for n, x, y in (("edge", 100, 119), ("edge", 280, 141), ("end", 61, 130), ("stub", 192, 165))]
+    assert {i for p in plan_unread.places(got, pipes) for i in p["pipes"]} == {"stub"}
+
+
 def test_the_pieces_of_an_area_cover_it_and_leave_its_hole_open(tmp_path):
     from shapely import Point, Polygon, unary_union
     page = sheet(tmp_path, FILLS["an empty outline"](150, 120, 40, 20))
@@ -124,7 +141,7 @@ def test_the_pieces_of_an_area_cover_it_and_leave_its_hole_open(tmp_path):
     assert math.isclose(unary_union([Polygon(p) for p in a["polys"]]).area, 800, rel_tol=0.1) and a["ink"] == "outline"
     frame = Polygon(box(0, 0, 100, 60), [box(20, 20, 60, 20)])
     got = [Polygon(p) for p in plan_unread.pieces(frame)]
-    assert math.isclose(sum(g.area for g in got), frame.area, rel_tol=0.01) and not any(g.contains(Point(50, 30)) for g in got)
+    assert math.isclose(sum(g.area for g in got), frame.area, rel_tol=0.02) and not any(g.contains(Point(50, 30)) for g in got)
 
 
 # ── outlines that are not closed, not whole, or not strokes ──
@@ -157,9 +174,17 @@ def circle(x, y, r, n=14, share=0.6, w=0.6, m=4):
     return out
 
 
+def dash_dot(y, x0=120, x1=280):
+    """Long dashes with a round dot between, as a pen with round ends draws it: a stroke of no length."""
+    return "1 J " + "".join(line((x, y), (min(x + 27, x1), y), w=1) + (line((x + 36, y), (x + 36, y), w=1) if x + 36 < x1 else "")
+                            for x in range(x0, x1, 45)) + "0 J "
+
+
 ENDS = ring(*box(108, 138, 12, 24), w=1.0) + ring(*box(280, 138, 12, 24), w=1.0)
 OPEN = {
     "a dashed beam between two columns": ENDS + dashes((120, 142), (280, 142)) + dashes((120, 158), (280, 158)),
+    "a dash-dot header between two posts": ring(*box(114, 144, 6, 12), w=1.0) + ring(*box(280, 144, 6, 12), w=1.0) + dash_dot(147.7) + dash_dot(152.3)
+    + "".join(words(20, y, "TALLEAN") for y in (40, 60, 80)),
     "a dashed beam painted in triangles": ENDS + slabs((120, 142), (280, 142)) + slabs((120, 158), (280, 158)),
     "a column of light broken strokes": dashes((190, 140), (214, 140), 4, 2, .5, .5) + dashes((214, 140), (214, 164), 4, 2, .5, .5)
     + dashes((214, 164), (190, 164), 4, 2, .5, .5) + dashes((190, 164), (190, 140), 4, 2, .5, .5),

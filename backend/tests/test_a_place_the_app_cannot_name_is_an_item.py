@@ -91,6 +91,13 @@ def test_an_empty_outline_is_called_an_outlined_area(tmp_path):
     assert [i["why"].split(" Crosses")[0] for i in items] == [ONE.replace("a shaded", "an outlined")]
 
 
+def test_one_picture_holds_every_mark_of_a_large_area(tmp_path):
+    _got, res = check(tmp_path, grey(100, 300, 700, 40), [stack(110, 320, 2.0), stack(780, 320, 2.0, tag="SS-2")])
+    (it,), _rows = shown(res)
+    b = it["crop"]["box"]
+    assert len(it["crop"]["marks"]) == 2 and all(b[0] < x < b[2] and b[1] < y < b[3] for x, y, _r in it["crop"]["marks"])
+
+
 def test_a_place_no_pipe_crosses_is_no_item_and_the_floor_line_does_not_name_it(tmp_path):
     _got, res = check(tmp_path, grey(300, 300), [stack(500, 313, 2.0)])
     assert shown(res)[0] == []
@@ -101,7 +108,7 @@ def test_the_floor_line_says_so_when_such_a_place_exists(tmp_path):
     _got, res = check(tmp_path, grey(300, 300) + grey(400, 300), [stack(313, 313, 2.0), stack(413, 313, 2.0)])
     f = floor3(res)
     assert f["status"] == "partial"
-    assert any("2 places to check on site: a pipe goes through an area the app cannot name" in g for g in f["gaps"])
+    assert any("2 places to check on site: a pipe or sleeve goes through an area the app cannot name" in g for g in f["gaps"])
 
 
 def test_a_ninth_place_and_more_share_one_line_and_one_picture_and_none_is_dropped(tmp_path):

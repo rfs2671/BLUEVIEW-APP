@@ -695,6 +695,7 @@ FILL_WHAT = "Hatched or filled area the app could not identify"
 INK_WHAT = "Check on site"
 #: this many places are listed one by one on one sheet; the rest share one line and one picture
 INK_MOST = 8
+INK_KIND = {"fill": "a shaded", "lines": "a hatched or dashed", "outline": "an outlined"}
 
 
 def ink_words(sheet: str, kind: str, crosses: Sequence[str], n: int = 1) -> str:
@@ -702,7 +703,7 @@ def ink_words(sheet: str, kind: str, crosses: Sequence[str], n: int = 1) -> str:
     who = "A pipe" if any("pipe" in c or "riser" in c for c in crosses) or not crosses else ("An opening" if any("opening" in c for c in crosses) else "A sleeve")
     if n > 1:
         return f"Pipes or sleeves go through {n} more areas on {sheet} that the app cannot name. All {n} are marked on the picture. Check what they are."
-    return f"{who} goes through {'an outlined' if kind == 'outline' else 'a shaded'} area on {sheet} that the app cannot name. Check what it is."
+    return f"{who} goes through {INK_KIND.get(kind, 'a shaded')} area on {sheet} that the app cannot name. Check what it is."
 
 
 def _ink_over(items: List[dict]) -> List[dict]:
@@ -872,6 +873,10 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
                   "was not checked as concrete."
         if z.get("ink"):
             what, why = INK_WHAT, ink_words(_plain_sheet_no(z["s_sheet"]), z["ink"], crosses)
+        if z.get("ink") and pts:                 # one picture holds every mark of the place
+            x0, x1, y0, y1 = min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts)
+            hw, hh = max(hw, (x1 - x0) / 2 + 40.0), max(hh, (y1 - y0) / 2 + 40.0)
+            crop["box"] = [round((x0 + x1) / 2 - hw, 1), round((y0 + y1) / 2 - hh, 1), round((x0 + x1) / 2 + hw, 1), round((y0 + y1) / 2 + hh, 1)]
         if z.get("ink") or style:                # (only the pieces in the picture: a large area can be thousands)
             b_ = crop["box"]
             crop["tint"] = [t for t in crop["tint"] if max(q[0] for q in t) >= b_[0] and min(q[0] for q in t) <= b_[2]

@@ -13,8 +13,8 @@ import numpy as np
 
 #: how far (inches on the building) the ends of an outline's sides may stand apart or run past each other
 CORNER_IN = 1.6
-#: the widest gap between two dashes, and between the ends of round dashes (points)
-DASH_GAP_PT = 8.0
+#: the widest gap between two dashes, and between the ends of round dashes: points, or heights of the sheet's own lettering
+DASH_GAP_PT, DASH_GAP_TEXT = 8.0, 1.4
 
 
 class Line:
@@ -44,10 +44,29 @@ def _sides(marks) -> Dict[tuple, List[tuple]]:
     return out
 
 
-def lines(marks, stands) -> List[Line]:
-    """Pieces in one line are one line where they touch, where only a dash gap lies between them, or where lettering stands in
-    the gap (`stands(a, b)`)."""
+def _widest(dots, p, q) -> float:
+    """How far the pen is lifted at most from p to q, with the dots of a dash-dot line that lie between."""
+    d = math.dist(p, q)
+    if dots is None or d < 1.0:
+        return d
+    e = (q - p) / d
+    at = [float((dots.data[j] - p) @ e) for j in dots.query_ball_point((p + q) / 2, d / 2)
+          if abs((dots.data[j] - p) @ np.array([-e[1], e[0]])) <= 0.35]
+    at = [0.0] + sorted(at) + [d]
+    return max(b - a for a, b in zip(at, at[1:]))
+
+
+def lines(marks, stands, text_pt: float = 0.0, dots: Sequence = ()) -> List[Line]:
+    """Pieces in one line are one line where they touch, where only a dash gap lies between them (dots count: `_widest`), or
+    where lettering stands in the gap (`stands(a, b)`)."""
+    from scipy.spatial import cKDTree
     out: List[Line] = []
+    most_gap = max(DASH_GAP_PT, DASH_GAP_TEXT * text_pt)
+    spots = defaultdict(list)
+    for m in dots:
+        if not m.fill and m.len <= m.obj.pen and max(m.box[2] - m.box[0], m.box[3] - m.box[1]) <= m.obj.pen:
+            spots[(m.obj.stroke, round(m.obj.pen, 1))].append(m.p[0])
+    spots = {k: cKDTree(np.array(v)) for k, v in spots.items()}
     for style, g in _sides(marks).items():
         A, B = np.array([x[0] for x in g]), np.array([x[1] for x in g])
         d = B - A
@@ -76,7 +95,9 @@ def lines(marks, stands) -> List[Line]:
                     a0, a1 = u0[o][j], u1[o][j]
                     gap = max(a0 - hi, lo - a1)
                     if gap > 0.05:
-                        if gap <= min(DASH_GAP_PT, 1.6 * max(a1 - a0, 0.5 * gap) + 0.2):
+                        if gap > 1.0 and style in spots:
+                            gap = _widest(spots[style], e * (hi if a0 > hi else a1) + n * c, e * (a0 if a0 > hi else lo) + n * c)
+                        if gap <= min(most_gap, 1.6 * max(a1 - a0, 0.5 * gap) + 0.2):
                             slack = max(slack, gap)
                         elif not stands(e * (hi if a0 > hi else a1) + n * c, e * (a0 if a0 > hi else lo) + n * c):
                             break
