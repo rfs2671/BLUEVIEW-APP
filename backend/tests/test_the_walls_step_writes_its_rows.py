@@ -233,7 +233,8 @@ class OnBoyland(unittest.TestCase):
             k = (r["payload"]["kind"], r["status"])
             kinds[k] = kinds.get(k, 0) + 1
         # the hatch is listed as one not-counted row that holds no length (ruled 2026-12-23); the walls are as before
-        self.assertEqual(kinds, {("wall", "typed"): 26, ("wall", "untyped"): 10,
+        # (26 typed until 2026-12-24: each bedroom wall is now one row with the stretch past its doors, 4 fewer rows)
+        self.assertEqual(kinds, {("wall", "typed"): 22, ("wall", "untyped"): 10,
                                  ("unattached_tag", "unattached"): 1, ("fill", "not_counted"): 1})
         p2 = sorted(r["payload"]["lf"] for r in rows if r["payload"].get("wall_type") == "P2"
                     and r["payload"]["axis"] == "h")

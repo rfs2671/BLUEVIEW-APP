@@ -463,17 +463,29 @@ class FiledSecondFloor(unittest.TestCase):
         # 8'-0" bath + 6" P2 + 8'-0" bath = 16'-6" between the rooms' faces,
         # and at each end the 4" head it carries between the bath and the
         # bedroom doors (by eye, T1/ov_a101_bathtop.png): 16'-6" + 2 x 4"
+        # ONCE EACH (2026-12-24): the 6" crossing is the P2's own (its 28'-4" runs through it) and each head, 8" along the
+        # bedroom wall's line and 4" thick, is that wall's: this wall is the two 8'-0" rooms. Counting them in both put
+        # 1.31 sf of this floor in two walls (sum of length x thickness against the union)
+        from lib import plan_walls_area as area
+        got = area.identity(self.r["walls"], 1.5)
+        self.assertAlmostEqual(got["ratio"], 1.0, delta=0.0005)
+        self.assertLess(abs(got["double_sf"]) + abs(got["missing_sf"]), 0.1)
         p3v = sorted(round(w["lf"], 2) for w in typed(self.r, "P3") if w["axis"] == "v" and w["lf"] > 10)
-        self.assertEqual(p3v, [17.17, 17.17])
+        self.assertEqual(p3v, [16.0, 16.0])
 
     def test_a_bedroom_wall_stops_at_its_door_and_never_crosses_the_stair(self):
         # each bedroom's P3 wall runs 11'-2" from the W1 face to its door.
         # A doorway joins two pieces only across a gap no wider than the
         # widest scheduled door: unbounded, door strokes in the 29-foot gap
         # across the stair joined it to the far bedroom's wall (measured)
-        p3h = [w["lf"] for w in typed(self.r, "P3") if w["axis"] == "h"]
-        self.assertEqual(p3h.count(11.17), 4, p3h)
-        self.assertLess(max(p3h), 12)
+        # 2026-12-24: the bedroom's and the bath's doors stand side by side on this line, a head between them: one wall,
+        # its 11'-2", the 8" head and the 1'-10" past the doors, the two 3'-0" doorways in its openings and not in its
+        # length (they were in no figure). It ends at the shaft, long before the stair (1282 to 1399)
+        p3h = [w for w in typed(self.r, "P3") if w["axis"] == "h"]
+        self.assertEqual([(w["lf"], w["opening_lf"]) for w in p3h], [(13.67, 6.0)] * 4)
+        for w in p3h:
+            self.assertEqual(round(max(max(q[2] - q[0] for q in w["pieces"]) / 18, 0), 2), 11.17)
+            self.assertTrue(w["to_pt"] < 1282 or w["from_pt"] > 1399, (w["from_pt"], w["to_pt"]))
 
     def test_the_stairs_middle_wall_carries_no_tag_and_is_refused(self):
         un = [w for w in self.r["walls"] if w["status"] == "untyped"]

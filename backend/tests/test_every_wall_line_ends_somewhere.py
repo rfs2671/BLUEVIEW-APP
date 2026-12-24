@@ -95,6 +95,83 @@ class TwoWallsNeverBecomeOne(unittest.TestCase):
                 self.assertEqual(res["unattached"], [])
 
 
+class AHeadIsNoWallOfItsOwn(unittest.TestCase):
+    """Where walls meet, the square is often drawn wider than the wall that ends in it (a head between two doors, a corner
+    with its own outline, a finish wrapped round it). It is that junction's square: never a wall of another thickness."""
+
+    def test_a_wider_head_in_line_with_a_wall_across_is_the_end_of_the_wall_it_is_on(self):
+        for out in (1.0, 2.0):
+            o = out * Q
+            head = G._draw(L, G._seg(600, 640, 600 - o, 640), G._seg(600 - o, 640, 600 - o, 634), G._seg(600 - o, 634, 606 + o, 634),
+                           G._seg(606 + o, 634, 606 + o, 640), G._seg(606 + o, 640, 606, 640))
+            dr = [G._draw(L, G._seg(600, 640, 600, 900), G._seg(606, 640, 606, 900)), head,
+                  box(300, 634, 546, 640), box(660, 634, 900, 640)]                  # a 4" wall across, past a door each side
+            for _f, res in everywhere(dr, []):
+                self.assertEqual(sorted(round(w["thick_in"], 1) for w in res["walls"]), [4.0] * len(res["walls"]), out)
+                self.assertAlmostEqual(feet(res), (266 + 246 + 240) / 18, delta=0.05)
+
+    def test_a_crossing_drawn_wider_does_not_cut_the_wall(self):
+        # a 6" wall with a wall across it whose square carries a finish 2" proud of one face
+        dr = [G._draw(L, G._seg(300, 500, 500, 500), G._seg(506, 500, 900, 500), G._seg(300, 509, 500, 509), G._seg(506, 509, 900, 509)),
+              G._draw(L, G._seg(500, 500, 500, 497), G._seg(500, 497, 506, 497), G._seg(506, 497, 506, 500)),
+              G._draw(L, G._seg(500, 509, 500, 800), G._seg(506, 509, 506, 800))]
+        for _f, res in everywhere(dr, []):
+            self.assertEqual(sorted((round(w["thick_in"], 1), round(w["lf"], 1)) for w in res["walls"]), [(4.0, 16.2), (6.0, 33.3)])
+
+    def test_a_stub_that_stands_far_out_of_a_wall_leaves_the_wall_whole_and_typed(self):
+        # a 6" wall, and against its face the 4" stub beside a door, standing out any distance
+        for out in (2.0, 3.8, 6.0):
+            x = 509 + out * Q
+            dr = [G._draw(L, G._seg(500, 300, 500, 460), G._seg(500, 460, 509, 460), G._seg(509, 460, 509, 436), G._seg(509, 436, x, 436),
+                          G._seg(x, 436, x, 430), G._seg(x, 430, 509, 430), G._seg(509, 430, 509, 300), G._seg(509, 300, 500, 300))]
+            d, w = tag("2", 440, 380, 440, 380)
+            d = G.tag("2", 440, 380, leader_to=(500, 380))[0]
+            d = G._draw(d["layer"], *[G._seg(*a, *b) for _k, a, b in d["items"][:-1]], G._seg(450, 380, 500, 380))
+            for _f, res in everywhere(dr + [d], [w]):
+                main = [w_ for w_ in res["walls"] if w_["type"] == "2"]
+                self.assertEqual([(round(w_["thick_in"], 1), round(w_["lf"], 1)) for w_ in main], [(6.0, 8.9)], out)
+                self.assertLessEqual(feet(res) - main[0]["lf"], out / 12 + 0.05, out)
+
+    def test_a_short_return_at_a_walls_end_is_counted_once(self):
+        # a 4" wall whose end turns back 3": the wall whole to its end, the return at most its own 3"
+        dr = [G._draw(L, G._seg(560, 500, 506, 500), G._seg(506, 500, 506, 495.5), G._seg(506, 495.5, 500, 495.5),
+                      G._seg(500, 495.5, 500, 506), G._seg(500, 506, 560, 506), G._seg(560, 506, 560, 500))]
+        for _f, res in everywhere(dr, []):
+            got = sorted((round(w["thick_in"], 1), round(w["lf"], 2)) for w in res["walls"])
+            self.assertIn((4.0, 3.33), got)
+            self.assertLessEqual(sum(f for _t, f in got), 3.33 + 0.26, got)
+
+    def test_a_type_change_at_a_junction_drawn_wide_is_cut_at_the_junction(self):
+        # one 6" line, type 2 above and 2A below a wall that crosses it; the square there stands 2" out of the line
+        for reach in (3.0, 60.0):                       # what crosses: a 2" nub, or a wall
+            dr = [G._draw(L, G._seg(500, 200, 500, 600), G._seg(500, 600, 509, 600), G._seg(509, 600, 509, 346),
+                          G._seg(509, 346, 509 + reach, 346), G._seg(509 + reach, 346, 509 + reach, 337), G._seg(509 + reach, 337, 509, 337),
+                          G._seg(509, 337, 509, 200), G._seg(509, 200, 500, 200)),
+                  box(560, 337, 800, 346)]
+            words = []
+            for t, y in (("2", 260), ("2A", 500)):
+                d, w = G.tag(t, 440, y, leader_to=(440, y + 20))
+                dr.append(G._draw(d["layer"], *[G._seg(*a, *b) for _k, a, b in d["items"][:-1]], G._seg(450, y, 500, y)))
+                words.append(w)
+            for _f, res in everywhere(dr, words):
+                got = {t: round(sum(w["lf"] for w in res["walls"] if w["type"] == t), 1) for t in ("2", "2A")}
+                self.assertAlmostEqual(got["2"], 141.5 / 18, delta=0.3, msg=(reach, got))
+                self.assertAlmostEqual(got["2A"], 258.5 / 18, delta=0.3, msg=(reach, got))
+
+    def test_a_nib_at_a_walls_end_is_named_and_the_wall_keeps_its_thickness(self):
+        # an 8" wall, its last 4" standing 4" out of one face
+        dr = [G._draw(L, G._seg(512, 300, 512, 500), G._seg(512, 500, 494, 500), G._seg(494, 500, 494, 494), G._seg(494, 494, 500, 494),
+                      G._seg(500, 494, 500, 300), G._seg(500, 300, 512, 300))]
+        seen = set()
+        for _f, res in everywhere(dr, []):
+            got = [(round(w["thick_in"], 1), round(w["lf"], 1)) for w in res["walls"]]
+            self.assertIn((8.0, 11.1), got)
+            nib = sum(w["lf"] for w in res["walls"] if w["thick_in"] < 5) + sum(m["lf"] for m in named(res))
+            self.assertAlmostEqual(nib, 0.33, delta=0.02)                 # the nib once: counted or named, never both
+            seen.add(tuple(sorted(got)))
+        self.assertEqual(len(seen), 1, seen)                              # ... and the same whichever way it is drawn
+
+
 class ATagNamesTheWallItEndsIn(unittest.TestCase):
 
     def test_sliding_a_leader_along_a_wall_across_a_joint_never_changes_the_wall(self):
@@ -128,6 +205,18 @@ class ATagNamesTheWallItEndsIn(unittest.TestCase):
             self.assertAlmostEqual(feet(res), (250 + 314) / 18, delta=0.05)
             at = [m for m in named(res) if m["what"] == "wall at a column"]
             self.assertEqual([(m["tags"], m["lf"]) for m in at], [(["6"], 2.0)])
+
+    def test_a_structural_outline_round_rooms_is_no_place_a_leader_ends_in(self):
+        # a core's outline on the structural layer, a junction in its side far from the leader: the tag names its own wall
+        core = box(380, 290, 760, 440, layer="S-COLS")
+        side = [G._draw(L, G._seg(300, 290, 460, 290), G._seg(469, 290, 900, 290), G._seg(300, 299, 460, 299), G._seg(469, 299, 900, 299)),
+                G._draw(L, G._seg(460, 299, 460, 296), G._seg(460, 296, 469, 296)), vb(460, 200, 290, 6.0)]
+        inner = hb(360, 420, 700, 4.0)
+        for x in (440, 560, 680):
+            d, w = tag("1", x, 330, x, 385)
+            for _f, res in everywhere(side + [inner, core, d], [w]):
+                self.assertEqual([round(w_["lf"], 1) for w_ in res["walls"] if w_["type"] == "1"], [15.6], x)
+                self.assertEqual(res["unattached"], [], x)
 
 
 class ATypeChangeIsCutWhereItIsDrawn(unittest.TestCase):

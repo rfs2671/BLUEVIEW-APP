@@ -804,12 +804,13 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece], run_of: Optional[Sequen
 
 
 def _joint_over(ld, col, pieces: Sequence[Piece], joints) -> Optional[tuple]:
-    """The joint of the wall across the leader that lies over the column `col`."""
+    """The joint of the wall across the leader that lies over the column `col`, where the leader ends: a joint of that
+    line elsewhere on a larger outline (a core, a pit) is not the leader's."""
     axis = "h" if abs(ld[2] - ld[0]) < 0.1 else "v"
     c0, c1, d0, d1 = (col[0], col[2], col[1], col[3]) if axis == "h" else (col[1], col[3], col[0], col[2])
     for q in joints or ():
         p, r = pieces[q[0]], pieces[q[1]]
-        if q[2] != "opening" and p.axis == axis and c0 - 1.0 <= (p.b + r.a) / 2 <= c1 + 1.0 and r.a - p.b > EPS_PT \
+        if q[2] != "opening" and p.axis == axis and p.b - 1.0 <= ld[2 if axis == "h" else 3] <= r.a + 1.0 and c0 - 1.0 <= (p.b + r.a) / 2 <= c1 + 1.0 and r.a - p.b > EPS_PT \
                 and min(max(p.e, r.e), d1) - max(min(p.s, r.s), d0) > EPS_PT and not _drawn_in(q[0], q[1], (p.b + r.a) / 2, pieces):
             return q
     return None
@@ -1422,7 +1423,7 @@ def _overlaps(a, b, e: float = 0.5) -> bool:
 
 def join_runs(pieces: Sequence[Piece], ppi: float, openings: Sequence[tuple],
               lines: Dict[str, Sequence[tuple]], max_t_in: float,
-              widest_door_in: Optional[float], windows: Sequence[tuple] = ()
+              widest_door_in: Optional[float], windows: Sequence[tuple] = (), bridges: Sequence[Piece] = ()
               ) -> Tuple[List[int], List[Tuple[int, int, str, float]]]:
     """(run id per piece, joints [(i, j, why, gap_in)]): collinear pieces of
     one thickness joined across the gaps the drawing explains. A gap that is a window cut out of a wall (`windows`,
@@ -1459,7 +1460,8 @@ def join_runs(pieces: Sequence[Piece], ppi: float, openings: Sequence[tuple],
         why = None
         if g1 - g0 <= small:
             why = "drafting gap"
-        elif face_covers(p.axis, p.s, g0, g1) or face_covers(p.axis, p.e, g0, g1):
+        elif face_covers(p.axis, p.s, g0, g1) or face_covers(p.axis, p.e, g0, g1) or any(
+                b.axis == p.axis and abs(b.a - g0) <= small and abs(b.b - g1) <= small and abs(b.c - p.c) <= ctol for b in bridges):
             why = "one face continues"
         elif g1 - g0 <= 2 * (max_t_in + THICK_TOL_IN) * ppi:
             meet = [(r.s, r.e) for r in pieces if r.axis != p.axis and r.a - ctol <= hi_e and r.b + ctol >= lo_s
@@ -1536,8 +1538,41 @@ def absorb_short(short: Sequence[Piece], pieces: Sequence[Piece], run_of: Sequen
     return got, left
 
 
+#: a junction's square is in line with the wall that crosses there, at most this far (inches) from its end: past a door
+HEAD_REACH_IN = 48.0
+
+
+def at_junction(q: Piece, pieces: Sequence[Piece], ppi: float) -> bool:
+    """Is the piece the square of a junction: as long as a wall across it is thick, in that wall's own band, touching it
+    or past a door from its end. Its outline may be drawn wider than either wall (a head, a corner's finish): it is no
+    stretch of another thickness."""
+    small = SMALL_GAP_IN * ppi
+    return any(r.axis != q.axis and abs(r.s - q.a) <= small and abs(r.e - q.b) <= small
+               and max(r.a - q.e, q.s - r.b) <= HEAD_REACH_IN * ppi for r in pieces)
+
+
+def runs_through(q: Piece, pieces: Sequence[Piece], short: Sequence[Piece], ppi: float
+                 ) -> Tuple[Optional[Piece], bool]:
+    """A WALL KEEPS ITS OWN BAND PAST WHAT STANDS OUT OF IT. The short piece q is drawn as thick as the wall it is in line
+    with AND what butts that wall there (the stub beside a door, a return, a finish). It is that wall's own stretch, in
+    the wall's band, where the wall goes on past it, where it is no longer than the wall is thick (a nib at its end), or
+    where it is a junction's square (at_junction). What stands out is its own piece (ends_of_a_wall). -> (that stretch, does the wall go on past it); (None, False): q is something else (a step of the
+    wall, a wall by itself)."""
+    small, ctol, ttol = SMALL_GAP_IN * ppi, CENTER_TOL_IN * ppi, THICK_TOL_IN * ppi
+    on = [p for p in pieces if p is not q and p.axis == q.axis and q.s <= p.s + small and q.e >= p.e - small
+          and q.t > p.t + small and (abs(p.b - q.a) <= small or abs(q.b - p.a) <= small)]
+    if not on:
+        return None, False
+    p = max(on, key=lambda p: (p.length, -p.a))
+    past = any(o is not p and abs(o.c - p.c) <= ctol and abs(o.t - p.t) <= ttol and (o.a < q.a) != (p.a < q.a) for o in on)
+    others = [o for o in short if o is not q and o.axis != q.axis]
+    if past or q.length <= p.t + small or at_junction(q, list(pieces) + others, ppi):
+        return Piece(q.axis, p.s, p.e, q.a, q.b, q.vp, True), past
+    return None, False
+
+
 def ends_of_a_wall(short: Sequence[Piece], pieces: Sequence[Piece], openings: Sequence[tuple], tips: Sequence[Tuple[float, float]],
-                   ppi: float) -> Tuple[List[Piece], List[Piece]]:
+                   ppi: float, bridges: Optional[List[Piece]] = None) -> Tuple[List[Piece], List[Piece]]:
     """(the short pieces that are wall, the rest). SHORTER THAN IT IS THICK is tested on the whole wall, never on a piece
     of it (2026-12-24): a piece in line with a wall of its thickness past a drawn opening (the pier between a window and
     a corner), or touching the end of a wall it lies in line with (the wall steps round a column), is that wall; and a
@@ -1545,6 +1580,20 @@ def ends_of_a_wall(short: Sequence[Piece], pieces: Sequence[Piece], openings: Se
     ctol, ttol, small = CENTER_TOL_IN * ppi, THICK_TOL_IN * ppi, SMALL_GAP_IN * ppi
     got, left = [], []
     for q in short:
+        through, past = runs_through(q, pieces, short, ppi)
+        if through is not None:
+            # between two stretches of one wall it is their joint (a type may change there), joined by join_runs
+            if past and bridges is not None:
+                bridges.append(through)
+            else:
+                got.append(through)
+            # what stands out of the wall and no other piece draws is a short piece of its own: named, never dropped
+            for a, b in ((q.s, through.s), (through.e, q.e)):
+                nib = Piece("v" if q.axis == "h" else "h", q.a, q.b, a, b, q.vp)
+                if b - a > LAYER_GAP_IN * ppi + 0.5 and not any(
+                        o is not q and _overlaps(o.rect(), nib.rect(), 0.5) for o in list(pieces) + list(short)):
+                    left.append(nib)
+            continue
         r = q.rect()
         area = max((r[2] - r[0]) * (r[3] - r[1]), 1e-9)
 
@@ -1561,6 +1610,8 @@ def ends_of_a_wall(short: Sequence[Piece], pieces: Sequence[Piece], openings: Se
             g0, g1 = (q.b, p.a) if q.b <= p.a + EPS_PT else (p.b, q.a)
             if g1 < g0 - EPS_PT:
                 continue
+            if g1 - g0 <= small and q.s >= p.s - p.t / 2 - 0.25 and q.e <= p.e + p.t / 2 + 0.25 and at_junction(q, pieces, ppi):
+                continue                                 # the head this wall ends in (absorb_short), not a wall of its own
             if g1 - g0 <= small and q.length >= 0.25 * q.t:
                 is_wall = abs(p.c - q.c) > ctol or abs(p.t - q.t) > ttol    # (as thick: absorb_short / join_runs take it)
             elif abs(p.c - q.c) <= ctol and abs(p.t - q.t) <= ttol:
@@ -3449,7 +3500,8 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         pieces = [p for p in pieces if not any(p is g for g in gaps_)]
         short = [p for p in pieces if p.length < p.t and not p.jamb]
         pieces = [p for p in pieces if p.length >= p.t or p.jamb]
-        got_, short = ends_of_a_wall(short, pieces, kin_openings + vp_windows, tips, ppi)
+        bridges: List[Piece] = []
+        got_, short = ends_of_a_wall(short, pieces, kin_openings + vp_windows, tips, ppi, bridges)
         pieces = pieces + got_
         boxes_ = column_like(pieces, short, ink, kin_openings + vp_windows, tips, ppi)
         col_rects = [pieces[i].rect() for i in boxes_] + [p.rect() for p in gaps_]
@@ -3461,7 +3513,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                            "lf": None, "axis": p.axis, "thick_in": round(p.t / ppi, 2),
                                            "rect": [round(z, 1) for z in p.rect()], "viewport": v.title})
             pieces = [p for i, p in enumerate(pieces) if i not in set(boxes_)]
-        run_of, joints = join_runs(pieces, ppi, openings, ink, max_t_in, widest_door_in, vp_windows)
+        run_of, joints = join_runs(pieces, ppi, openings, ink, max_t_in, widest_door_in, vp_windows, bridges)
         ends, short = absorb_short(short, pieces, run_of, ppi)
         stub_legs = list(short)                         # not a lone jamb return: those never take a corner
         # a jamb return that joined no wall is a short piece: listed, counted nowhere

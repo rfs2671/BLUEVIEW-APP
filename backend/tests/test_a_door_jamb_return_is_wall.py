@@ -183,12 +183,14 @@ class TheFirstFloorEastDoorD2(unittest.TestCase):
     def _check(self, name):
         w = _east_w1(_boyland(name, 1))
         ys = sorted(round(18 * 0 + (OY - (r[1] + r[3]) / 2) / 18, 2) for r in w["pieces"])
-        # six pieces: 4.27-5.77, 6.27-11.27, 11.77-19.77, 20.27-30.61 and the two 1" jamb returns
-        self.assertEqual(len(w["pieces"]), 6, ys)
+        # seven pieces: 4.27-5.77, 6.27-11.27, 11.77-19.77, 20.27-30.61, D2's two 1" jamb returns, and the 2" return at
+        # the far jamb of the 40" doorway at the wall's other end (2026-12-24: it and its doorway were in no figure)
+        self.assertEqual(len(w["pieces"]), 7, ys)
+        self.assertTrue(any(abs(y - 0.86) < 0.05 for y in ys), ys)
         self.assertTrue(any(abs(y - 31.15) < 0.05 for y in ys), ys)       # south jamb return
         self.assertTrue(any(abs(y - 34.56) < 0.05 for y in ys), ys)       # north jamb return
-        self.assertEqual(w["lf"], 27.0, w)
-        self.assertEqual(w["opening_lf"], 3.33, w)                        # D2's 40" doorway, reported not counted
+        self.assertAlmostEqual(w["lf"], 27.0 + 2 / 12, delta=0.02)
+        self.assertEqual(w["opening_lf"], 6.67, w)                        # the two 40" doorways, reported not counted
 
     def test_filed_gas_change(self):
         self._check("AR - 6.9.26 (Gas change).pdf")
