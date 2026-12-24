@@ -333,3 +333,16 @@ def test_a_number_in_a_six_sided_ring_stays_a_tag(tmp_path):
     body = ring(*[(200 + 9 * math.sin(math.pi * k / 3), 150 - 9 * math.cos(math.pi * k / 3)) for k in range(6)]) + words(195.6, 146.5, "ZO") + ring(*box(20, 20, 360, 260))
     areas = plan_unread.find(sheet(tmp_path, body), 1.125)
     assert plan_unread.places(areas, [{"id": 1, "kind": "riser", "x": 200.0, "y": 150.0, "r": 2.0}]) == []
+
+
+def test_equal_lines_drawn_with_changing_pens_are_a_fill(tmp_path):
+    body = "".join(line((170, 125 + 4.2 * k), (230, 125 + 4.2 * k), w=(.1, .2, .35, .5)[k % 4], g=(.55, .4, .2, 0)[k % 4]) for k in range(12))
+    areas = plan_unread.find(sheet(tmp_path, body), 1.125)
+    assert plan_unread.places(areas, [{"id": 1, "kind": "riser", "x": 200.0, "y": 150.0, "r": 2.0}])
+
+
+def test_a_number_in_a_leaning_triangle_is_a_tag(tmp_path):
+    two = [(196, 147.5), (196.6, 146.2), (198, 145.6), (199.6, 146), (200.2, 147.2), (199.8, 148.6), (196, 152.4), (200.6, 152.4)]
+    body = turned(ring((190.4, 154), (206.4, 154), (198.4, 140), w=.45) + line(*two, w=.4), 24)
+    areas = plan_unread.find(sheet(tmp_path, body), 1.125)
+    assert plan_unread.places(areas, [{"id": 1, "kind": "riser", "x": 199.0, "y": 149.5, "r": 1.0}]) == []

@@ -928,6 +928,49 @@ def _wide_lines(marks: Sequence[Mark], width: float, height: float, pitch: float
     return out
 
 
+def _any_pen(marks: Sequence[Mark], pitch: float, texts: Sequence, least: float) -> List:
+    """Equal strokes side by side at one spacing, whatever pens they are drawn with: six or more in a row."""
+    from shapely import STRtree, convex_hull, multipoints
+    left = [m for m in marks if m.why is None and m.straight and not m.fill and m.len >= least]
+    if len(left) < 6:
+        return []
+    A, B = np.array([m.p[0] for m in left]), np.array([m.p[-1] for m in left])
+    d, mid = B - A, (A + B) / 2
+    n = np.hypot(*d.T)
+    turn = np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 180.0
+    tree = STRtree(list(texts)) if len(texts) else None
+    out, seen = [], set()
+    for shift in (0.0, 0.5):                                       # (strokes on the edge of one class stand in the middle of the other)
+        by = defaultdict(list)
+        for i in range(len(left)):
+            by[int(turn[i] / 2.0 + shift) % 90, int(math.log(n[i]) / 0.1 + shift)].append(i)
+        for ids in by.values():
+            if len(ids) < 6 or len({left[i].style for i in ids}) < 2:
+                continue
+            e = d[ids[0]] / n[ids[0]]
+            u, v = mid[ids] @ e, mid[ids] @ np.array([-e[1], e[0]])
+            rest = [ids[k] for k in np.lexsort((u, v))]
+            at = {i: (float(a), float(b)) for i, a, b in zip(ids, u, v)}
+            while len(rest) >= 6:
+                run, over, gap = [rest[0]], [], None
+                for i in rest[1:]:
+                    step, off = at[i][1] - at[run[-1]][1], abs(at[i][0] - at[run[-1]][0])
+                    if off <= 0.1 * n[i] and step > 0.4 and step <= pitch and (gap is None or gap / 1.5 <= step <= 1.5 * gap):
+                        run.append(i)
+                        gap = step
+                    else:
+                        over.append(i)
+                rest = over
+                if len(run) < 6 or len({left[i].style for i in run}) < 2 or tuple(sorted(run)) in seen:
+                    continue
+                seen.add(tuple(sorted(run)))
+                g = convex_hull(multipoints(np.vstack([A[run], B[run]])))
+                rows = sum(1 for i in tree.query(g, predicate="intersects") if texts[i].intersection(g).area >= 0.5 * texts[i].area) if tree is not None else 0
+                if rows < 0.4 * len(run) and _two_ways(g, least):
+                    out.append(g)
+    return out
+
+
 def _scattered(marks: Sequence[Mark], ls: Sequence[O.Line], pitch: float, reach: float, least: float, done: np.ndarray) -> List:
     """Small marks of any pen standing together further apart than like marks do: eight or more, about evenly, and clearly closer
     than the thin scatter of dots that is drawn all over a slab."""
@@ -1386,7 +1429,7 @@ def _empty(marks: Sequence[Mark], ls: Sequence[O.Line], texts: Sequence, text_bo
         round_ = [i for i in tt.query(g.buffer(0.3), predicate="intersects")] if tt is not None else []
         it = [t if part >= 0.97 * t.area else t.intersection(g) for t in (texts[i] for i in round_)
               if (part := t.intersection(g).area) >= (0.75 if len(p) > 12 else 0.97) * t.area]      # (a word may touch its bubble)
-        im = [live[i] for i in mt.query(g, predicate="contains") if live[i].p is not p]
+        im = [live[i] for i in at.query(g, predicate="contains") if live[i].p is not p]
         end = _steps([p[-2:]], 0.5)[0] if math.dist(p[-2], p[-1]) > 1.5 * text_pt else None      # (closed by us over a label's gap: no tag)
         # (a frame round lettering is drawn whole; a dashed outline is something hidden, whatever is written in it)
         if (end is None or _shows(img, end).mean() > 0.5) and _shows(img, _steps([p], 0.4)[0]).mean() > 0.96 and _tag(g, it, im, text_pt) \
@@ -1501,6 +1544,7 @@ def find(page, ppi: Optional[float], known: Sequence = (), edge: Optional[float]
     _side_by_side(marks, W * _CELL, page.height, pitch, region)
     found += [("lines", g) for g in _opened(region, least, marks)]
     found += [("lines", g) for g in _wide_lines(marks, W * _CELL, page.height, wide, region, texts, least)]
+    found += [("lines", g) for g in _any_pen(marks, wide, texts, least)]
     region[:] = False
     _side_by_side([m for m in marks if not m.closed and not m.fill and not m.straight and len(m.p) >= 6 and math.dist(m.p[0], m.p[-1]) >= max(least, 0.3 * m.len)],
                   W * _CELL, page.height, wide, region, 1.5, True)
