@@ -413,6 +413,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     f"{x.get('sheet')} calls it \"{x.get('title')}\"" for x in p_.get("places") or [])
     disagree: Dict[tuple, Dict[str, Any]] = {}       # walls of a two-material type: their LF on the "drawings disagree" line
     untagged: Dict[tuple, Dict[str, Any]] = {}       # layered walls no tag reaches: their LF under "type not shown"
+    asked_ut: Dict[tuple, Dict[str, Any]] = {}       # ... and walls a tag reaches that it does not settle
     parapets: Dict[tuple, Dict[str, Any]] = {}       # walls their own printed PARAPET note names: a line per height
     agg_notes: Dict[tuple, set] = defaultdict(set)
     lines: List[TLine] = []
@@ -710,8 +711,13 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             status = r.get("status")
             leg_note = ""
             by_answer = ""
-            pick = tag_picks.get((track, _lq.wall_sig(r))) if layered and status == "untyped" else None
+            pick = tag_picks.get((track, _lq.wall_sig(r))) if layered and status in ("untyped", "ambiguous") else None
             bp = between_picks.get((track, _lq.wall_sig(r))) if layered and status == "ambiguous" else None
+            if bp and pick and bp[0] != pick[0]:
+                # a wall between two types that a loose tag's leader also reaches: two answers that disagree type nothing
+                why = (f"two answers disagree: {bp[1] or 'a person'} said this wall is type {bp[0]}, {pick[1] or 'a person'} "
+                       f"said tag {pick[0]} names it - not counted as any type until it is settled")
+                bp = pick = None
             if bp:
                 wt, status = bp[0], "typed"
                 by_answer = (f"typed {bp[0]} by {bp[1] or 'a person'}'s answer: a wall between walls tagged "
@@ -765,10 +771,15 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                                   else f"not counted as {wt} until a person answers"))
             if why is None and layered and status == "untyped" and not p.get("proof_by") and lf and lf > 0 and ppi:
                 # A WALL NO TAG REACHES is never typed by its look: its LF counts under "type not shown", a line of the
-                # floor's total (2026-12-23)
-                ut = untagged.setdefault((label, track, sheet, level), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
-                                                                        "page": first.get("page_number"), "scale": p.get("scale_text"),
-                                                                        "open": 0.0, "door": 0.0, "nd": 0})
+                # floor's total (2026-12-23). A GUESS NEVER BEATS A TAG (lib.plan_walls.guess_never_beats_a_tag): a wall a
+                # tag's leader reaches without settling it is in the floor's total too, on a line of its own that says why
+                reached = bool(p.get("tag_reach") or p.get("guess_refused"))
+                ut = (asked_ut if reached else untagged).setdefault(
+                    (label, track, sheet, level), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
+                                                   "page": first.get("page_number"), "scale": p.get("scale_text"),
+                                                   "open": 0.0, "door": 0.0, "nd": 0, "whys": []})
+                if reached and p.get("why") and p["why"] not in ut["whys"]:
+                    ut["whys"].append(str(p["why"]))
                 ut["lf"] += lf
                 ut["n"] += 1
                 o_, d_, n_ = _openings_left_out(p, open_lf)
@@ -828,6 +839,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["net"] += net
             # SOLID AND GROSS BOTH KEPT (ruled 2026-12-23): the solid feet and the windows cut from the wall drawing
             a["solid"] = a.get("solid", 0.0) + lf
+            # THE CORNERS SAID (2026-12-23): a corner square is counted once, in one of the two walls that meet there
+            a["corner_in"] = a.get("corner_in", 0.0) + (_f(p.get("corner_lf")) or 0.0)
+            a["corner_trim"] = a.get("corner_trim", 0.0) + (_f(p.get("corner_trim_lf")) or 0.0)
             a["window"] = a.get("window", 0.0) + min(_f(p.get("window_lf")) or 0.0, open_lf)
             a["col_faces"] = a.get("col_faces", 0.0) + on_cols
             a["matched"] += matched
@@ -854,6 +868,17 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             seen_t = {x[3] for x in a.setdefault("touch", [])}
             a["touch"].extend(x for x in touch.get(rid, []) if x[3] not in seen_t)
 
+    for (label_, track_, sheet_, level_), ut in sorted(asked_ut.items(), key=lambda kv: (kv[0][1], kv[0][2])):
+        lines.append(TLine(WALLS, "Walls, type asked", "walls a tag's leader reaches without saying which wall it names, or "
+                           "that a guess would have typed against a tag: never typed until a person answers",
+                           "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",
+                           "wall-layer faces (plan_walls) + wall-type tag leaders; scale " + str(ut["scale"])
+                           + " verified for the drawing",
+                           _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); " + "; ".join(ut["whys"][:4]),
+                           VERIFIED,
+                           "; ".join(x for x in ("part of the floor's wall total; not any type's figure until the tag's "
+                                                 "question is answered", _left_out_words(ut["open"], ut["door"], ut["nd"]))
+                                     if x), ""))
     for (label_, track_, sheet_, level_), ut in sorted(untagged.items(), key=lambda kv: (kv[0][1], kv[0][2])):
         lines.append(TLine(WALLS, "Walls, type not shown", "walls no wall-type tag reaches: never typed by their look",
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",
@@ -954,6 +979,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                          f"{_r2(a['gross'] - a.get('solid', 0.0))} LF"
                          + (f" (of which {_r2(a['window'])} LF windows where the wall's fill stops at the jambs; "
                             "deducted from the net only where a window symbol is matched)" if a.get("window") else "")]
+        if a.get("corner_in", 0.0) > 0.005 or a.get("corner_trim", 0.0) > 0.005:
+            gnote = gnote + ["corners counted once: " + ", ".join(x for x in (
+                f"{_r2(a['corner_in'])} LF of corner squares are in these runs" if a.get("corner_in", 0.0) > 0.005 else "",
+                f"{_r2(a['corner_trim'])} LF trimmed off these runs where the wall they meet holds the corner"
+                if a.get("corner_trim", 0.0) > 0.005 else "") if x)]
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
                            basis=gross_basis, qty=_r2(a["gross"]),

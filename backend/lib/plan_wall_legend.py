@@ -778,6 +778,13 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
             p["thickness_options"] = []
             p["options_why"] = f"a structural wall mark ({p['struct_mark']}) is on it: the structural rule settles it"
             continue
+        if p.get("tag_reach"):
+            # A TAG THAT NAMES NO WALL REACHES IT (lib.plan_walls.guess_never_beats_a_tag): asked in that tag's question
+            # (which wall it names), never in its thickness's - until it is answered it is no type
+            p["thickness_options"] = []
+            p["options_why"] = (f"tag {p['tag_reach'][0]}'s leader reaches it and it is not settled which wall the tag "
+                                "names: asked in that tag's question")
+            continue
         title = str(r.get("sheet_title") or "")
         near = []
         for t in tags:

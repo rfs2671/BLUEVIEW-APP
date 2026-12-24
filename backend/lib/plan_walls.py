@@ -487,11 +487,27 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
         coord, along = (qy, qx) if vertical else (qx, qy)
         hits = [i for i, p in enumerate(pieces) if p.axis == axis
                 and p.s - tol <= coord <= p.e + tol and p.a - tol <= along <= p.b + tol]
+        # A LEADER INTO A WALL'S END (end-on: it runs along the wall and stops inside its end, coming from outside it)
+        lo, hi = sorted((py, qy)) if vertical else sorted((px, qx))
+        start = py if vertical else px
+        on = [i for i, p in enumerate(pieces) if p.axis != axis and p.s - tol <= along <= p.e + tol
+              and p.a + tol < coord < p.b - tol and not (p.a <= start <= p.b)]
+        if on:
+            # ... that crosses another wall on the way (a T: the stem's end, the bar it crosses at the joint where the
+            # stem meets it) names neither: both are asked (ruled 2026-12-23), never chosen
+            stems = [pieces[i] for i in on]
+            crossed = [i for i, p in enumerate(pieces) if p.axis == axis and p.e >= lo - tol and p.s <= hi + tol
+                       and (p.a - tol <= along <= p.b + tol
+                            or any(abs(p.b - st.s) <= tol or abs(p.a - st.e) <= tol for st in stems))]
+            if crossed or hits:
+                return None, "its leader crosses one wall and ends in the end of another: which it names is asked"
+            if len(on) == 1:
+                return on[0], "leader ends in its end"
+            return None, f"its leader ends in {len(on)} walls"
         if len(hits) == 1:
             return hits[0], "leader ends in it"
         if len(hits) > 1:
             return None, f"its leader ends in {len(hits)} walls"
-        lo, hi = sorted((py, qy)) if vertical else sorted((px, qx))
         hits = [i for i, p in enumerate(pieces) if p.axis == axis
                 and p.e >= lo - tol and p.s <= hi + tol and p.a - tol <= along <= p.b + tol]
         if len(hits) == 1:
@@ -905,6 +921,74 @@ def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple
                          why=f"between walls tagged {types[0]} and {types[1]} past drawn doors or windows: asked")
 
 
+def _segment_meets_box(ld: Sequence[float], box: Sequence[float], tol: float) -> bool:
+    """The segment (x0, y0, x1, y1) meets the box (x0, y0, x1, y1) grown by tol: it ends in it, crosses it or touches it."""
+    x0, y0, x1, y1 = (float(z) for z in ld)
+    bx0, by0, bx1, by1 = box[0] - tol, box[1] - tol, box[2] + tol, box[3] + tol
+    t0, t1 = 0.0, 1.0
+    for p_, q_ in ((-(x1 - x0), x0 - bx0), (x1 - x0, bx1 - x0), (-(y1 - y0), y0 - by0), (y1 - y0, by1 - y0)):
+        if abs(p_) < 1e-12:
+            if q_ < 0:
+                return False
+            continue
+        r_ = q_ / p_
+        if p_ < 0:
+            t0 = max(t0, r_)
+        else:
+            t1 = min(t1, r_)
+        if t0 > t1:
+            return False
+    return True
+
+
+#: A GUESS NEVER BEATS A TAG (ruled 2026-12-23): a wall no tag of its own types - typed along its line past an opening,
+#: or any other inference - is not typed when ANY tag's leader ends in it, crosses it or touches it end-on and that tag
+#: is unattached (it is not settled which wall it names), of a type the legend does not define, or of another type. Its
+#: true reason is said. Layered set B: a 2A leader crosses a 6" wall and ends in the end of the wall below it; the crossed
+#: wall was typed 2 from its line.
+LEADER_REACH_PT = 1.0
+
+
+def guess_never_beats_a_tag(walls: List[Dict[str, Any]], tag_leaders: Sequence[Tuple[str, Sequence[Sequence[float]], str]]
+                            ) -> None:
+    """In place. `tag_leaders` = [(text, leaders, state)] with state "named" (it names a wall), "unattached" or
+    "unknown" (the legend does not define it). A wall without its own tag that a guess typed goes back to untyped when a
+    leader of such a tag reaches it; every untyped wall an unattached tag's leader reaches is marked `tag_reach` (it is
+    asked in that tag's question, never in its thickness's)."""
+    if not tag_leaders:
+        return
+    for w in walls:
+        if not w.get("pieces"):
+            continue
+        # the wall's box: its pieces and what lies between them on its line (the joint a wall meets it at, a column, a
+        # doorway it runs on across) - the same reach tag_candidates offers a person
+        bx = _box(w["pieces"])
+        reach = [(t, st) for t, lds, st in tag_leaders if any(_segment_meets_box(ld, bx, LEADER_REACH_PT) for ld in lds)]
+        if not reach:
+            continue
+        guessed = w.get("status") == TYPED and (not w.get("tags") or w.get("type_from") == "opening")
+        if guessed:
+            bad = sorted({(t, st) for t, st in reach if st != "named" or t != w.get("type")})
+            if bad:
+                t, st = bad[0]
+                was = w.get("type")
+                w.update(status=UNTYPED, type=None, type_from=None,
+                         why=(f"tag {t}'s leader reaches this wall, and it is not settled which wall it names"
+                              if st == "unattached" else
+                              f"tag {t}'s leader reaches this wall, and the legend does not define {t}: not typed"
+                              if st == "unknown" else
+                              f"tag {t}'s leader reaches this wall: it is not typed {was} by a guess from its line"),
+                         guess_refused=was)
+        if w.get("status") in (UNTYPED, AMBIGUOUS):
+            # (a wall between two types too: the tag may name it - it is offered in that tag's question as well)
+            un = sorted({t for t, st in reach if st == "unattached"})
+            if un:
+                w["tag_reach"] = un
+                if not w.get("guess_refused") and w.get("status") == UNTYPED:
+                    w["why"] = (f"tag {un[0]}'s leader reaches this wall, and it is not settled which wall it names: "
+                                "asked in that tag's question")
+
+
 def _holds(box, ax: str, lo: float, hi: float, g0: float, g1: float, tol: float) -> bool:
     """Does the wall in `box` hold the band lo..hi across (within tol) and lie along inside the gap g0..g1."""
     x0, y0, x1, y1 = box
@@ -1177,6 +1261,7 @@ def fill_strokes(lines: Dict[str, Sequence[Tuple[float, float, float]]], ppi: fl
     a wall's face (see HATCH_MIN_STROKES)."""
     out: Dict[str, set] = {"h": set(), "v": set()}
     lo_g, hi_g = HATCH_GAP_IN[0] * ppi, HATCH_GAP_IN[1] * ppi
+    fams: List[Tuple[str, float, float, float, float, float]] = []     # (axis, pitch, first, last, start, end)
     for ax, ls in lines.items():
         keyed: Dict[Tuple[int, int], List[int]] = defaultdict(list)
         for i, (c, a, b) in enumerate(ls):
@@ -1215,6 +1300,9 @@ def fill_strokes(lines: Dict[str, Sequence[Tuple[float, float, float]]], ppi: fl
             def close(r):
                 if len(r) >= HATCH_MIN_STROKES:
                     out[ax].update(i for sl in r for i in sl)
+                    cs = [ls[sl[0]][0] for sl in r]
+                    fams.append((ax, (cs[-1] - cs[0]) / (len(cs) - 1), cs[0], cs[-1],
+                                 min(ls[i][1] for sl in r for i in sl), max(ls[i][2] for sl in r for i in sl)))
             for sl in slots[1:]:
                 d = ls[sl[0]][0] - ls[run[-1][0]][0]
                 if not (lo_g <= d <= hi_g):
@@ -1229,6 +1317,29 @@ def fill_strokes(lines: Dict[str, Sequence[Tuple[float, float, float]]], ppi: fl
                         continue
                 run.append(sl)
             close(run)
+    # A FAMILY CUT SHORT IN THE MIDDLE (where a tag's leader runs through it): two families of one pitch and one band
+    # on one lattice, one to three strokes apart; the strokes between them, on the lattice and starting or ending with
+    # the families, are the pattern cut short - fill, never two faces of a wall (layered set B: two cross-hatch strokes
+    # cut short at a 2A leader read as a 2" wall inside a 6" one). Beyond a family's last stroke nothing is taken: a
+    # wall's end line one pitch past the hatch is its face.
+    for f in fams:
+        for g in fams:
+            ax, pitch, _c0, c1, a0, b0 = f
+            if g[0] != ax or g[2] <= c1 or abs(g[1] - pitch) > max(0.2, HATCH_EVEN_SHARE * pitch) \
+                    or abs(g[4] - a0) > HATCH_END_PT or abs(g[5] - b0) > HATCH_END_PT:
+                continue
+            tol = max(0.2, HATCH_EVEN_SHARE * pitch)
+            k_gap = (g[2] - c1) / pitch
+            if abs(k_gap - round(k_gap)) * pitch > tol or not (2 <= round(k_gap) <= 4):
+                continue
+            for i, (c, a, b) in enumerate(lines.get(ax) or ()):
+                if i in out[ax] or not (c1 < c < g[2]) or b - a >= HATCH_STROKE_MAX_IN * ppi:
+                    continue
+                k = (c - c1) / pitch
+                if abs(k - round(k)) * pitch > tol or a < a0 - HATCH_END_PT or b > b0 + HATCH_END_PT:
+                    continue
+                if abs(a - a0) <= HATCH_END_PT or abs(b - b0) <= HATCH_END_PT:
+                    out[ax].add(i)
     return out
 
 
@@ -2074,6 +2185,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         tags_on: Dict[int, List[str]] = defaultdict(list)
         mates: List[Tuple[int, str]] = []
         unknown_on: Dict[int, List[Tuple[str, str]]] = defaultdict(list)
+        vp_leaders: List[Tuple[str, List[Tuple[float, float, float, float]], str]] = []
         for ti, t in enumerate(tags):
             if ti in claimed:
                 continue
@@ -2083,6 +2195,10 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             claimed.add(ti)
             named, how = attach_all(t, pieces, run_of)
             i = named[0][0] if named else None
+            lds_ = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+            if lds_:
+                vp_leaders.append((t["text"], [tuple(ld) for ld in lds_],
+                                   "unattached" if i is None else "unknown" if t.get("not_in_legend") else "named"))
             if i is None:
                 out["unattached"].append({"text": t["text"], "x": round(t["x"], 1),
                                           "y": round(t["y"], 1), "why": how,
@@ -2172,6 +2288,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         vp_walls = take_corners(vp_walls, ppi, space, stub_legs)
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
         share_through_openings(vp_walls, kin_openings + vp_windows, hatch_pts + fill_at, ppi, max_t_in, legend_tags)
+        guess_never_beats_a_tag(vp_walls, vp_leaders)
         for rect in credit_windows(vp_walls, vp_windows, ppi):
             for n_ in out["not_counted"]:
                 if n_.get("why", "").startswith("window:") and n_.get("rect") == [round(z, 1) for z in rect]:
@@ -2214,7 +2331,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     # person (2026-12-23), never guessed
     for u in out["unattached"]:
         if u.get("leaders"):
-            u["candidates"] = tag_candidates(u["leaders"], out["walls"])
+            u["candidates"] = tag_candidates(u["leaders"], out["walls"], u["text"])
     out["parapet_notes"] = [{k: v for k, v in n.items() if k != "_wall"} for n in notes]
     for n, src in zip(out["parapet_notes"], notes):
         n["wall"] = src["_wall"]["id"] if src.get("_wall") is not None else None
@@ -2238,17 +2355,23 @@ TAG_REACH_PT = 1.0
 TAG_CANDIDATE_MIN_LF = 1.0
 
 
-def tag_candidates(leaders: Sequence[Sequence[float]], walls: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """[{"wall", "axis", "thick_in", "lf", "rect", "pieces"}]: the walls without a type a tag's leaders reach."""
+def tag_candidates(leaders: Sequence[Sequence[float]], walls: Sequence[Dict[str, Any]],
+                   text: Optional[str] = None) -> List[Dict[str, Any]]:
+    """[{"wall", "axis", "thick_in", "lf", "rect", "pieces"}]: the walls without a type a tag's leaders reach (with
+    `text`, also a wall between two types that guess_never_beats_a_tag found that tag's leader on)."""
     out = []
     for w in walls:
-        if w.get("status") != UNTYPED or float(w.get("lf") or 0) < TAG_CANDIDATE_MIN_LF or not w.get("pieces"):
+        if w.get("status") not in (UNTYPED, AMBIGUOUS) or float(w.get("lf") or 0) < TAG_CANDIDATE_MIN_LF \
+                or not w.get("pieces"):
+            continue
+        if w.get("status") == AMBIGUOUS and (text is None or text not in (w.get("tag_reach") or ())):
             continue
         xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
         ys = [r[1] for r in w["pieces"]] + [r[3] for r in w["pieces"]]
-        box = (min(xs) - TAG_REACH_PT, min(ys) - TAG_REACH_PT, max(xs) + TAG_REACH_PT, max(ys) + TAG_REACH_PT)
-        for px, py, qx, qy in leaders:
-            if min(px, qx) <= box[2] and max(px, qx) >= box[0] and min(py, qy) <= box[3] and max(py, qy) >= box[1]:
+        box = (min(xs), min(ys), max(xs), max(ys))
+        for ld in leaders:
+            # (the reach guess_never_beats_a_tag uses: a wall offered here is never asked by its thickness)
+            if _segment_meets_box(ld, box, TAG_REACH_PT):
                 out.append({"wall": w.get("id"), "axis": w["axis"], "thick_in": w["thick_in"], "lf": w["lf"],
                             "rect": [min(xs), min(ys), max(xs), max(ys)], "pieces": w["pieces"]})
                 break
@@ -2882,6 +3005,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                           if w.get("suggested_type") and w.get("status") == UNTYPED else {}),
                        # tagged with a type the legend does not define (14A beside 14): named, never typed
                        **({"unknown_tags": w["unknown_tags"]} if w.get("unknown_tags") else {}),
+                       # a tag that names no wall reaches it (guess_never_beats_a_tag): asked in that tag's question
+                       **({"tag_reach": w["tag_reach"]} if w.get("tag_reach") else {}),
+                       **({"guess_refused": w["guess_refused"]} if w.get("guess_refused") else {}),
                        # windows cut out of it (window_stretches): in opening_lf, never in lf - gross = lf + opening_lf
                        **({"window_lf": w["window_lf"]} if w.get("window_lf") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),

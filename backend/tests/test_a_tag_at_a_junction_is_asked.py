@@ -85,7 +85,9 @@ class TheWallsItReachesAreOffered(unittest.TestCase):
         self.assertEqual(len(us), 1)
         q = lq().person_question(us[0], {}, 1, 1)
         self.assertIn("Which wall does tag 2A name?", q["question"])
-        self.assertEqual(len(q["choices"]), 2)
+        # this wall / that wall / both (ruled 2026-12-23, "a leader that crosses one wall and ends in another")
+        self.assertEqual(len(q["choices"]), 3)
+        self.assertEqual(q["choices"][-1]["value"], lq().TAG_ALL)
         self.assertIsNone(q["prefill"])
         self.assertEqual(q["buttons"]["no"], "None of these walls")
         self.assertEqual(len(lq().crop_targets(us[0])), 2)          # a picture of each wall it reaches
@@ -95,7 +97,7 @@ class TheWallsItReachesAreOffered(unittest.TestCase):
 
     def test_a_piece_under_a_foot_is_never_offered(self):
         q = lq().person_question(tag_units(junction(sliver=True))[0], {}, 1, 1)
-        self.assertEqual(len(q["choices"]), 2)
+        self.assertEqual(len(q["choices"]), 3)                     # the two walls, and both (no sliver)
 
     def test_one_wall_reached_is_prefilled(self):
         # the wall that meets it is a stub under a foot (never offered): only the east-west wall is
@@ -122,7 +124,9 @@ class APickTypesThatWall(unittest.TestCase):
         a = answer(self.u, "yes", choice=east_west(self.u))
         got, res = figures(self.rows, {self.u["id"]: a})
         self.assertAlmostEqual(got["Wall type 2A"], 22.22, places=1)
-        self.assertAlmostEqual(got["Walls, type not shown"], before["Walls, type not shown"] - 22.22, places=1)
+        # the walls its leader reaches stand on the floor's "type asked" line until answered (ruled 2026-12-23: a guess
+        # never beats a tag - they are not walls "no tag reaches")
+        self.assertAlmostEqual(got["Walls, type asked"], before["Walls, type asked"] - 22.22, places=1)
         line = next(l for l in res.lines if l.item == "Wall type 2A")
         self.assertIn("Ann", line.note)
         self.assertIn("not tagged", line.note)

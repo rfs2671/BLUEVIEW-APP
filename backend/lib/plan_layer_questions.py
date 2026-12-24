@@ -341,6 +341,7 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
                 "kind": u["kind"], "tag": u.get("tag") or "", "thickness_in": u.get("thickness_in"),
                 "geometry_hash": u["geometry_hash"],
                 "covers": list(u["covers"]), "options": dict(u["options"]),
+                **({"choice_covers": {k: list(v) for k, v in u["choice_covers"].items()}} if u.get("choice_covers") else {}),
                 "settles": bool(prior) and _said({**prior})["disputed"], "history": hist,
                 "evidence": [{"sheet": pg.get("sheet"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
                               "lf": pg.get("paired_lf")} for pg in u["pages"]],
@@ -731,7 +732,8 @@ def _day(when: Any) -> str:
 def thickness_state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """_said for the question, plus "stale": the question now shows walls its standing answer did not cover."""
     a = answer_of(u, answers)
-    st = _said(a, dict({k: f"the wall {v}" for k, v in (u.get("options") or {}).items()}, **{"": "said none of these walls"})
+    st = _said(a, dict({k: (v if k == TAG_ALL else f"the wall {v}") for k, v in (u.get("options") or {}).items()},
+                       **{"": "said none of these walls"})
                if u.get("kind") == TAG_Q else None)
     st["stale"] = bool(a) and not set(u.get("covers") or ()) <= set(a.get("covers") or ())
     return st
@@ -760,7 +762,9 @@ def tag_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tuple[
             continue
         st = _said(a)
         if not st["disputed"] and st["answer"] == YES and st["choice"]:
-            out[(str(a.get("track")), str(st["choice"]))] = (str(a.get("tag")), st["who"])
+            # the walls the pick names: that wall on every floor of the question, or every wall offered (TAG_ALL)
+            for sig in (a.get("choice_covers") or {}).get(str(st["choice"])) or [str(st["choice"])]:
+                out[(str(a.get("track")), str(sig))] = (str(a.get("tag")), st["who"])
     return out
 
 
@@ -843,8 +847,79 @@ def _sig_of(r: Dict[str, Any], c: Dict[str, Any]) -> str:
                      "payload": {"axis": c.get("axis"), "rect": c.get("rect")}})
 
 
+#: the answer "every wall offered" of a tag question (ruled 2026-12-23: this wall / that wall / both)
+TAG_ALL = "*"
+
+
+def _same_tag_look(a: Dict[str, Any], b: Dict[str, Any], off: Tuple[float, float]) -> Optional[List[int]]:
+    """b is a's question on another floor - the same tag, its box at a's shifted by off, and each wall offered on the
+    same place, of the same thickness and length (to 0.1 ft): b's candidate for each of a's (in a's order), else None."""
+    if a["tag"] != b["tag"] or len(a["candidates"]) != len(b["candidates"]) or a["track"] != b["track"]:
+        return None
+    if abs(a["at"][0] + off[0] - b["at"][0]) > SAME_PLACE_PT or abs(a["at"][1] + off[1] - b["at"][1]) > SAME_PLACE_PT:
+        return None
+    got: List[int] = []
+    for c in a["candidates"]:
+        m = [j for j, d in enumerate(b["candidates"]) if j not in got and abs(float(c["lf"]) - float(d["lf"])) <= 0.1
+             and same_place({"axis": c["axis"], "thick_in": c["thick_in"], "rect": c["rect"]},
+                            {"axis": d["axis"], "thick_in": d["thick_in"], "rect": d["rect"]}, off)]
+        if len(m) != 1:
+            return None
+        got.append(m[0])
+    return got
+
+
 def tag_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """One question per tag that names no wall and reaches at least one wall without a type."""
+    """One question per tag that names no wall and reaches at least one wall without a type. With two or more walls
+    offered, "every one of them" (TAG_ALL) is an answer too. THE SAME LOOK ON OTHER FLOORS (the same tag at the same place,
+    the same walls of the same sizes, the floors registered by their walls - floor_offset) is one question: an answer
+    covers that wall on every one of those floors."""
+    one = _tag_units_each(wall_rows)
+    if len(one) < 2:
+        return one
+    walls_on: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") == "wall" and p.get("source") != "unlayered" and p.get("rect"):
+            walls_on[str(r.get("page_id"))].append(p)
+    offs: Dict[Tuple[str, str], Optional[Tuple[float, float]]] = {}
+    used, out = set(), []
+    for i, u in enumerate(one):
+        if i in used:
+            continue
+        used.add(i)
+        group = [(u, list(range(len(u["candidates"]))))]
+        for j in range(i + 1, len(one)):
+            v = one[j]
+            if j in used or v["pages"][0]["page_id"] == u["pages"][0]["page_id"]:
+                continue
+            k = (str(u["pages"][0]["page_id"]), str(v["pages"][0]["page_id"]))
+            if k not in offs:
+                offs[k] = floor_offset(walls_on[k[0]], walls_on[k[1]])
+            if offs[k] is None:
+                continue
+            m = _same_tag_look(u, v, offs[k])
+            if m is not None:
+                used.add(j)
+                group.append((v, m))
+        if len(group) == 1:
+            out.append(u)
+            continue
+        cc = {c["sig"]: [g[0]["candidates"][g[1][n]]["sig"] for g in group] for n, c in enumerate(u["candidates"])}
+        if TAG_ALL in u["choice_covers"]:
+            cc[TAG_ALL] = sorted(x for v_ in cc.values() for x in v_)
+        pages = [pg for g in group for pg in g[0]["pages"]]
+        key = u["key"] + "".join(f"+{g[0]['pages'][0]['page_number']}" for g in group[1:])
+        lf = round(sum(g[0]["lf"] for g in group), 2)
+        covers = sorted({x for v_ in cc.values() for x in v_})
+        out.append(dict(u, id=question_id(u["track"], key), key=key, pages=pages, lf=lf, covers=covers, choice_covers=cc,
+                        floors_same=len(group),
+                        geometry_hash=hashlib.sha1(repr([key, covers]).encode()).hexdigest()[:16]))
+    out.sort(key=lambda u: (-u["lf"], u["key"]))
+    return out
+
+
+def _tag_units_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     for r in wall_rows:
         p = r.get("payload") or {}
@@ -862,8 +937,13 @@ def tag_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                           "rect": [min(rc[0], box[0]), min(rc[1], box[1]), max(rc[2], box[2]), max(rc[3], box[3])],
                           "pieces": c.get("pieces") or [rc], "box": box,
                           "label": f"{r.get('sheet_number') or ''}: picture {i}"})
+        opts = {c["sig"]: f"{_inches(c['thick_in'])}, {float(c['lf']):,.0f} ft" for c in cands}
+        cc = {c["sig"]: [c["sig"]] for c in cands}
+        if len(cands) > 1:
+            opts[TAG_ALL] = "every wall shown" if len(cands) > 2 else "both walls"
+            cc[TAG_ALL] = sorted(c["sig"] for c in cands)
         out.append({"id": question_id(tr, key), "kind": TAG_Q, "track": tr, "key": key, "tag": tag, "layer": "",
-                    "options": {c["sig"]: f"{_inches(c['thick_in'])}, {float(c['lf']):,.0f} ft" for c in cands},
+                    "options": opts, "choice_covers": cc,
                     "candidates": cands, "tiles": tiles, "at": at,
                     "pages": [{"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
                                "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
@@ -889,19 +969,31 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
     standing = a if (a and not st["stale"]) else None
     cs = u["candidates"]
     one = len(cs) == 1
+    sheets = list(dict.fromkeys(str(pg.get("sheet") or "") for pg in u["pages"]))
+    many = len(sheets) > 1
+    where = sheet + (f" (the same tag and walls on {', '.join(sheets[1:])})" if many else "")
+    choices = [{"value": c["sig"], "text": (f"The wall in red{'' if one else f' in picture {i}'}: "
+                                            f"{_inches(c['thick_in'])} thick, {float(c['lf']):,.0f} ft"
+                                            + (f" on each of {len(sheets)} floors" if many else ""))}
+               for i, c in enumerate(cs, 1)]
+    if TAG_ALL in (u.get("options") or {}):
+        choices.append({"value": TAG_ALL, "text": ("Both walls" if len(cs) == 2 else f"All {len(cs)} walls")
+                        + f": {sum(float(c['lf']) for c in cs):,.0f} ft" + (" on each floor" if many else "")})
     return {"kind": TAG_Q, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
             "title": f"tag {tag} on {sheet}", "layer": "", "track": u["track"], "tag": tag,
-            "question": f"Which wall does tag {tag} name? Its leader ends where walls meet on {sheet}.",
-            "where": sheet,
+            "question": f"Which wall does tag {tag} name? Its leader ends where walls meet on {where}.",
+            "where": where,
             "help": ("The tag's leader ends where walls meet, so the drawing does not say which wall it names. "
                      + ("The picture shows the wall it reaches in red, the tag boxed. " if one else
                         f"Each of the {len(cs)} pictures shows one wall it reaches in red, the tag boxed. ")
-                     + "Pick the wall the tag names, or press None of these walls."),
+                     + ("Until it is answered none of them is counted as any type. " if not one else "")
+                     + "Pick the wall the tag names" + (", or both" if len(cs) == 2 else ", or all of them" if not one else "")
+                     + ", or press None of these walls."
+                     + (f" The same tag reaches the same walls on {', '.join(sheets[1:])}: your answer counts there too."
+                        if many else "")),
             "finishes": ("Your pick counts that wall as type " + tag + ", as your answer, never as a tag on the drawing."),
-            "plans": [{"sheet": sheet, "lf": u["lf"]}], "floors": [sheet], "sheets": [sheet], "lf": u["lf"],
-            "choices": [{"value": c["sig"], "text": (f"The wall in red{'' if one else f' in picture {i}'}: "
-                                                     f"{_inches(c['thick_in'])} thick, {float(c['lf']):,.0f} ft")}
-                        for i, c in enumerate(cs, 1)],
+            "plans": [{"sheet": sh, "lf": u["lf"]} for sh in sheets], "floors": sheets, "sheets": sheets, "lf": u["lf"],
+            "choices": choices,
             "evidence": [], "prefill": cs[0]["sig"] if one else None,
             "buttons": dict(TAG_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
@@ -984,7 +1076,7 @@ def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], num
             **({"callout": " ".join(callout)} if callout else {})}
 
 
-__all__ = ["BETWEEN_Q", "between_units", "between_says", "TAG_Q", "tag_units", "tag_says", "MAX_PER_SET", "asked", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
+__all__ = ["BETWEEN_Q", "between_units", "between_says", "TAG_Q", "TAG_ALL", "tag_units", "tag_says", "MAX_PER_SET", "asked", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
            "COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
            "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
            "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "legend_says", "mismatch_key"]

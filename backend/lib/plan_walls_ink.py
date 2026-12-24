@@ -1625,12 +1625,37 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     unattached = []
     tagged: Dict[int, List[str]] = defaultdict(list)
     tag_thick = set()              # walls whose tag names a legend thickness that the wall measures about
+    by_tag_ = legend.get("by_tag") or {}
     for t in tags:
         # A TAG WITH SEVERAL LEADERS NAMES EVERY WALL A LEADER REACHES (walls_its_leaders_reach, ruled 2026-12-23)
         named, how = walls_its_leaders_reach(t, allpoly)
+        # A GUESS NEVER BEATS A TAG: every wall any of its leaders ends in, crosses or touches is told so
+        # (enforce_inference_rules takes back a type a guess gave it)
+        lds_ = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+        reached_: List[int] = []
+        if lds_:
+            from shapely.geometry import LineString
+            segs_ = [LineString([(float(ld[0]), float(ld[1])), (float(ld[2]), float(ld[3]))]) for ld in lds_]
+            sb_ = [sg.bounds for sg in segs_]
+            for j, pg_ in enumerate(allpoly):
+                b_ = pg_.bounds
+                if any(b_[0] - LEADER_END_PT <= q[2] and q[0] <= b_[2] + LEADER_END_PT and b_[1] - LEADER_END_PT <= q[3]
+                       and q[1] <= b_[3] + LEADER_END_PT for q in sb_) \
+                        and any(pg_.distance(sg) <= LEADER_END_PT for sg in segs_):
+                    reached_.append(j)
+
+        def said_(t=t, reached_=reached_):
+            # what this tag is to each wall a leader reaches, once its own walls are settled
+            mine_ = {j for j in named if t["text"] in tagged.get(j, [])}
+            st_ = ("unknown" if by_tag_ and norm_tag_text(t["text"]) not in by_tag_ and t["text"] not in by_tag_ else
+                   "unattached" if not mine_ else None)
+            for j in reached_:
+                rows[j].setdefault("tag_leaders", []).append(
+                    (norm_tag_text(t["text"]), st_ or ("names it" if j in mine_ else "other")))
         if not named:
             unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how,
                                "box": [round(v, 1) for v in (t.get("box") or ())]})
+            said_()
             continue
         for i in named:
             want = (legend.get("by_tag") or {}).get(t["text"])
@@ -1654,6 +1679,7 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             tagged[i].append(t["text"])
             if want:
                 tag_thick.add(i)
+        said_()
     # an end meets something
     allp = []
     meta = []
@@ -2635,6 +2661,25 @@ def enforce_inference_rules(walls: Sequence[Dict[str, Any]], legend: Dict[str, A
     ext = {r["tag"] for r in (legend or {}).get("rows") or [] if r.get("exterior")}
     back = []
     for w in walls:
+        # A GUESS NEVER BEATS A TAG (ruled 2026-12-23): a type this wall's own tag did not give is taken back when a leader
+        # of a tag that names no wall, that the legend does not define, or of another type reaches it
+        # (furring is a kind, not a type a tag gives: a leader to the wall behind it crosses it)
+        if w.get("type") and w.get("type") != "furring" and w.get("type_by") not in (None, "tag") \
+                and w.get("status") == "typed":
+            bad = sorted({(t, st) for t, st in w.get("tag_leaders") or ()
+                          if st in ("unattached", "unknown") or t != w["type"]})
+            if bad:
+                t, st = bad[0]
+                back.append({"rect": [round(v, 1) for v in w["pieces"][0]], "type": w["type"], "by": w["type_by"],
+                             "lf": round(w["lf"], 2)})
+                w["type_note"] = (f"type not chosen: tag {t}'s leader reaches this wall, and it is not settled which wall it "
+                                  f"names" if st == "unattached" else
+                                  f"type not chosen: tag {t}'s leader reaches this wall, and the legend does not define {t}"
+                                  if st == "unknown" else
+                                  f"type not chosen: tag {t}'s leader reaches this wall, so it is not typed {w['type']} by "
+                                  f"{w['type_by']}")
+                w["status"], w["type"], w["type_by"], w["why"] = "untyped", None, None, ""
+                continue
         if w.get("type") in ext and w.get("type_by") in INFERRED_BY and w.get("proof_by") == PROOF_BY and rooms_both_sides(w):
             back.append({"rect": [round(v, 1) for v in w["pieces"][0]], "type": w["type"], "by": w["type_by"], "lf": round(w["lf"], 2)})
             w["type_note"] = (f"type not chosen: {w['type']} is an outside wall in the legend (its words say EXT. or STUCCO), and this wall has a "
