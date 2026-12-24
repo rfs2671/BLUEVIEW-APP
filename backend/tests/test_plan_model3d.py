@@ -527,7 +527,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
         self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical",
-                                                "bytes", "floor_plans"})
+                                                "bytes", "floor_plans", "door_marks"})
         self.assertEqual(s["tracks"][0]["bytes"], len(out[s["tracks"][0]["track"]]["glb"]))
         self.assertTrue(s["tracks"][0]["url"].split("?v=")[0].endswith("/plan-model3d/filed.glb"))
 
@@ -885,17 +885,17 @@ class LayerlessScale(unittest.TestCase):
         self.assertEqual(m["status"], "ready", m["reason"])
         (w,) = [x for x in m["not_drawn"] if x["kind"] == "wall"]
         self.assertEqual(w["what"], "Walls")
-        self.assertEqual(w["why"], "these drawings have no wall layers, so no wall is read from them")
+        self.assertEqual(w["why"], "these drawings do not tell walls from other lines, so we could not read them")
 
     def test_a_wall_refusal_for_another_reason_is_named_as_it_is_not_as_no_layer(self):
         m = self.build_with_walls([self.refused_sheet("FLOOR_1", "no wall legend on this sheet")])
         (w,) = [x for x in m["not_drawn"] if x["kind"] == "wall"]
         self.assertIn("no wall legend on this sheet", w["why"])
-        self.assertNotIn("no wall layers", w["why"])
+        self.assertNotIn("do not tell walls", w["why"])
 
     def test_no_wall_row_at_all_is_said_without_a_reason_that_was_not_read(self):
         (w,) = [x for x in self.build_with_walls([])["not_drawn"] if x["kind"] == "wall"]
-        self.assertEqual(w["why"], "no wall was read from these drawings")
+        self.assertEqual(w["why"], "no wall could be read from these drawings")
 
     def test_a_model_that_draws_walls_does_not_say_walls_are_missing(self):
         W, S, K, A = rows()
@@ -909,7 +909,7 @@ class LayerlessScale(unittest.TestCase):
         rows_ = {r["kind"]: r for r in M.not_drawn({"shear wall": 70, "column": 235}, why, [{"element": "shear_wall"}], [])}
         self.assertEqual(list(rows_), ["wall", "door", "stack"])
         self.assertEqual(rows_["wall"]["what"], "Room walls")
-        self.assertIn("no wall layers", rows_["wall"]["why"])
+        self.assertIn("do not tell walls from other lines", rows_["wall"]["why"])
         self.assertEqual(rows_["door"]["what"], "Doors and windows")
         self.assertEqual(rows_["stack"]["what"], "Pipes")
         self.assertIn("no plumbing drawing", rows_["stack"]["why"])
@@ -979,13 +979,13 @@ class TypicalFloorSheet(unittest.TestCase):
         self.assertEqual(sorted(e["level"] for e in a), ["FLOOR_2", "FLOOR_3"])
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]), "every element id is unique")
         for e in a:
-            self.assertEqual(e["typical_note"], "typical floor - drawn once, shown on floors 2, 3")
+            self.assertEqual(e["typical_note"], "floors 2 and 3 share one drawing")
 
     def test_the_typical_stair_makes_a_shaft_per_floor_and_carries_the_note(self):
         m = self.build()
         sh = sorted((e["level"], e["level_to"]) for e in m["elements"] if e["kind"] == "stair")
         self.assertEqual(sh, [("FLOOR_1", "FLOOR_2"), ("FLOOR_2", "FLOOR_3")])
-        self.assertTrue(all("typical floor - drawn once" in e.get("typical_note", "")
+        self.assertTrue(all("share one drawing" in e.get("typical_note", "")
                             for e in m["elements"] if e["kind"] == "stair" and e["level"] == "FLOOR_2"))
 
     def test_a_typical_sheet_that_does_not_register_is_refused_by_name_on_every_floor_it_names(self):
@@ -996,7 +996,7 @@ class TypicalFloorSheet(unittest.TestCase):
 
     def test_the_model_says_in_one_sentence_that_the_floors_share_one_plan(self):
         m = self.build()
-        self.assertEqual(m["typical"], ["Floors 2, 3 share one plan, A-T: it is one drawing, shown on each of them."])
+        self.assertEqual(m["typical"], ["Floors 2 and 3 share one drawing, A-T. It is shown on each of them."])
         self.assertEqual(M.summary({"filed": m}, "p1")["tracks"][0]["typical"], m["typical"])
 
     def test_the_rows_are_counted_once_however_many_floors_they_stand_on(self):

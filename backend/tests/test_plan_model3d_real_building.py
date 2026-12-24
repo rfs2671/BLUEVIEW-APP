@@ -180,7 +180,7 @@ class DoorsWhereSwingsAreDrawn(unittest.TestCase):
         self.assertEqual(len(doors), 1)
         e = doors[0]
         self.assertEqual(e["swing"], "drawn")
-        self.assertEqual(e["width_in"], 36.0)
+        self.assertEqual(e["gap_in"], 36.0)                          # measured: kept as what it is, never as the size
         self.assertEqual((e["sheet"], e["level"]), ("A-2", "FLOOR_2"))
         self.assertIn("not confirmed", e["height_status"])          # no printed height: one nominal, said so
         heads = [x for x in _walls_of(m) if x.get("above_opening")]
@@ -334,7 +334,7 @@ class TypicalPlanOnEveryNamedFloor(unittest.TestCase):
         top = {e["level"]: e["z_bottom_ft"] for e in m["elements"] if e["sheet"] == "A-2" and e["kind"] == "wall"
                and e["status"] == "untyped"}
         self.assertGreater(top["FLOOR_3"], top["FLOOR_2"])
-        self.assertTrue(all("typical floor" in e["typical_note"] for e in m["elements"]
+        self.assertTrue(all("share one drawing" in e["typical_note"] for e in m["elements"]
                             if e["sheet"] == "A-2" and (e["kind"] == "apartment label" or e["status"] in ("window", "untyped")
                                                         and e.get("label") != "untyped wall" or e["id"].endswith(("@FLOOR_2", "@FLOOR_3")))))
 

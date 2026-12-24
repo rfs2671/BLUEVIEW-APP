@@ -257,6 +257,29 @@ def verified_stair_scales(stair_rows: Sequence[dict]) -> Dict[str, set]:
 # levels: printed marks only
 # ══════════════════════════════════════════════════════════════════════════
 
+#: the floors under the ground, by the word a drawing prints. The rest of the app files a basement under CELLAR; here each is a floor of its own.
+_UNDER = (("SUB_CELLAR", r"SUB[\s-]*CELLAR", "Sub-cellar"), ("SUB_BASEMENT", r"SUB[\s-]*BASEMENT", "Sub-basement"),
+          ("CELLAR", r"(?<!SUB)(?<!SUB[\s-])CELLAR", "Cellar"), ("BASEMENT", r"(?<!SUB)(?<!SUB[\s-])BASEMENT", "Basement"))
+_UNDER_LABEL = {tok: label for tok, _rx, label in _UNDER}
+
+
+def _under_name(text: Any) -> Optional[str]:
+    """The ONE floor under the ground a name or a sheet's title names, by its own word; None when it names none, two, or a floor above as well."""
+    t = str(text or "").upper()
+    hit = [tok for tok, rx, _label in _UNDER if re.search(rx, t)]
+    if len(hit) != 1:
+        return None
+    from lib.plans.level_suggestion import tokens_in
+    return hit[0] if set(tokens_in(t)[0]) <= {"CELLAR", "SUB_CELLAR"} else None
+
+
+def level_words(level: Any) -> str:
+    """A level's name, as a person reads it: "1st Floor", "Sub-cellar", "Basement"."""
+    from lib.plan_floor_to_floor import level_label
+    from lib.plans.level_suggestion import LABELS
+    return _UNDER_LABEL.get(str(level)) or level_label(level) or LABELS.get(level, str(level))
+
+
 def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     """{"ok": True, "levels": {token: {bottom, top, bottom_mark, top_mark,
     first_storey_from_datum}}, "marks": [...], "sheet": str, "basis": str} or
@@ -278,7 +301,12 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     marks = [m for m in p.get("levels") or [] if m.get("elevation_ft") is not None]
     if len(marks) < 2:
         return {"ok": False, "reason": "fewer than two level marks are printed"}
-    marks = sorted(marks, key=lambda m: float(m["elevation_ft"]))
+    marks = sorted((dict(m) for m in marks), key=lambda m: float(m["elevation_ft"]))
+    for i, m in enumerate(marks):
+        own = _under_name(m.get("name"))
+        # (a sub-cellar mark right under the 2nd floor is the lowest mark of a first storey, not a floor)
+        if own and (m.get("token") or (i + 1 < len(marks) and marks[i + 1].get("token") != "FLOOR_2")):
+            m["token"] = own
     sheet = str(level_record.get("sheet_number") or level_record.get("file_name") or "a section")
     out: Dict[str, Dict[str, Any]] = {}
     # a pair the section could not state (a printed level between them was not read): the lower level's
@@ -300,6 +328,7 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
             gapped[tok] = {"bottom": float(m["elevation_ft"]), "why": cut[m.get("name")]}
             continue
         out[tok] = {"bottom": float(m["elevation_ft"]), "top": float(nxt["elevation_ft"]),
+                    **({"datum": True} if str(m.get("name") or "") in NOT_A_STOREY else {}),
                     "bottom_mark": _mark_text(m), "top_mark": _mark_text(nxt),
                     "first_storey_from_datum": False}
     first = marks[0]
@@ -613,6 +642,14 @@ def _sheet_of(row: dict) -> str:
 
 
 def _level_of(row: dict) -> Optional[str]:
+    """The floor a row stands on. A floor under the ground is the one its sheet's own title names: a basement is not the cellar."""
+    got = _stored_level(row)
+    if got in (None, "CELLAR", "SUB_CELLAR"):
+        return _under_name((row.get("a_sheet") or {}).get("sheet_title") or row.get("sheet_title")) or got
+    return got
+
+
+def _stored_level(row: dict) -> Optional[str]:
     from lib import plan_walls
     rt = row.get("record_type")
     if rt == RECORD_DOORS:
@@ -628,7 +665,13 @@ def _level_of(row: dict) -> Optional[str]:
     return plan_walls.floor_of(row.get("sheet_title"))
 
 
-TYPICAL_NOTE = "typical floor - drawn once, shown on floors {names}"
+TYPICAL_NOTE = "floors {names} share one drawing"
+
+
+def _names(xs: Sequence[Any]) -> str:
+    """5, 6 and 7."""
+    xs = [str(x) for x in xs]
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
 def _levels_of(row: dict) -> List[Optional[str]]:
@@ -645,7 +688,7 @@ def _levels_of(row: dict) -> List[Optional[str]]:
 def _typical_note(row: dict) -> Optional[str]:
     tl = (row.get("payload") or {}).get("typical_levels")
     if tl and all(str(n).strip().isdigit() for n in tl):
-        return TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+        return TYPICAL_NOTE.format(names=_names([int(str(n).strip()) for n in tl])) if len(tl) > 1 else None
     return None
 
 
@@ -786,7 +829,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 level_record: Optional[dict], registrations: Sequence[dict],
                 wall_height: Optional[dict] = None, label: Optional[str] = None,
                 floor_to_floor: Optional[dict] = None, stair_rows: Sequence[dict] = (),
-                door_rows: Sequence[dict] = ()) -> Dict[str, Any]:
+                door_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
+                opening_schedules: Sequence[dict] = ()) -> Dict[str, Any]:
     """One track's model: {"track", "label", "status": "ready"|"refused",
     "reason", "elements": [...], "refused": [...] (grouped), "refused_detail":
     [...], "counts": {kind: n}, "rows": {...}, "heights_basis", "glb": bytes}.
@@ -825,6 +869,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     ftf_ok = ftf_check["state"] == "agrees"
     ltl = FLOOR_TO_FLOOR if ftf_ok else LEVEL_TO_LEVEL
     res["levels"] = lv["levels"]
+    # A section that prints one floor under the ground and a sheet that uses the other word mean the same floor.
+    under = [k for k in ("CELLAR", "BASEMENT") if k in lv["levels"] or k in (lv.get("gapped") or {})]
+    same_floor = {k: under[0] for k in ("CELLAR", "BASEMENT")} if len(under) == 1 else {}
     regs = {str(r.get("page_id")): r for r in registrations
             if r.get("record_type") == RECORD_REGISTRATION and r.get("track") == track}
     base = next((r for r in regs.values() if r.get("is_base")), None)
@@ -878,6 +925,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     def place(row, kind, ppf_override=None, level=None):
         """(dx, dy, ppf, level_info) for a row, or None after recording why."""
         pid, sheet, level = _page_of(row), _sheet_of(row), level or _level_of(row)
+        level = same_floor.get(level, level)
         what = kind
         if level is None:
             refused.add(kind, _rid(row), sheet, None, "the sheet's title names no level", what)
@@ -1050,9 +1098,11 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                              "ppf": ppf, **({"rid": f"{_rid(a)}@{level}", "extra": {"typical_note": note}} if note else {})})
 
     # doors and openings: read off each plan's drawn swings (door_rows), drawn where the walls have a gap --------------
-    _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h)
+    marks_on = _opening_marks([r for r in opening_rows if ((r.get("payload") or {}).get("track") or track) == track])
+    _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h, marks_on, _printed_sizes(opening_schedules))
     _spread_typical(elements, lv)
     _open_strong_walls(elements)
+    _strong_walls_win(elements, refused)
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(
             f"{g['what']}: {g['why']}" for g in refused.grouped()[:3]),
@@ -1171,12 +1221,20 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # ── the origin: the base level's wall outline, SW corner ──────────────
     bw = [e for e in elements if e["kind"] == "wall" and _page_of(e["row"]) == str(base.get("page_id"))]
     pool = bw or [e for e in elements if _page_of(e["row"]) == str(base.get("page_id"))] or elements
+    # a part read far away from everything else says nothing about where the building ends
+    away = stray([_el_box(e) for e in elements], base_ppf, [id(e["row"]) for e in elements])
+    lost = {id(elements[i]) for i in away}
+    pool = [e for e in pool if id(e) not in lost] or pool
     xs = [v for e in pool for sh in e["shapes"] for v in _xs(sh)]
     ys = [v for e in pool for sh in e["shapes"] for v in _ys(sh)]
     x_min, x_max, y_min, y_max = min(xs), max(xs), min(ys), max(ys)
     ppf = base_ppf
     outline = {"x0": 0.0, "x1": (x_max - x_min) / ppf, "z0": (y_min - y_max) / ppf, "z1": 0.0,
                "from": "the base level's walls" if bw else "the base level's elements"}
+    # The ground the plan pictures cover: every floor's walls, columns and doors, for an upper floor can reach past the base floor.
+    all_of = [_el_box(e) for e in elements if id(e) not in lost and e["kind"] in ("wall", "shear_wall", "bearing_wall", "braced_frame", "column", "door", "opening")]
+    plan_ft = {"x0": min([0.0] + [(b[0] - x_min) / ppf for b in all_of]), "x1": max([outline["x1"]] + [(b[2] - x_min) / ppf for b in all_of]),
+               "z0": min([outline["z0"]] + [(b[1] - y_max) / ppf for b in all_of]), "z1": max([0.0] + [(b[3] - y_max) / ppf for b in all_of])}
 
     def _col_key(col):      # stairs are numbered from the lowest floor, west to east, then north to south
         c = min((cands[q["lo"]] for q in stair_made if q["col"] == col),
@@ -1305,7 +1363,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                       "label", "tag", "z_bottom_ft", "z_top_ft", "height_confirmed",
                                                       "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to",
                                                       "run_sheets", "outline_read", "read_text", "proven_by", "typical_note",
-                                                      "width_in", "swing", "swing_side", "hinge", "open_deg", "leaves",
+                                                      "width_in", "gap_in", "size_w_in", "size_h_in", "size_from", "size_sheet", "size_other_w_in",
+                                                      "size_other_h_in", "size_other_sheet", "door_type", "window_type", "swing", "swing_side", "hinge", "open_deg", "leaves",
                                                       "above_opening", "shape") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
@@ -1318,11 +1377,12 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
                 "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows),
                 "typical": typical_sentences(outs),
+                "door_marks": door_marks(marks_on, outs, list(regs.values()), list(door_rows) + list(walls) + list(areas), same_floor),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
                 "writing": {str(r.get("page_id")): r["writing"] for r in door_rows if r.get("record_type") == RECORD_DOORS and r.get("writing")},
-                "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline, "solids": solids,
+                "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline, "plan_ft": plan_ft, "solids": solids,
                 "origin_pt": {"x": x_min, "y": y_max, "pt_per_ft": ppf, "frame": f"{base.get('sheet_number')} display points"},
                 "registrations": [{k: r.get(k) for k in ("page_id", "created_at", "sheet_number", "level", "is_base", "usable", "dx", "dy",
                                                          "anchors", "margin", "anchor_fraction", "refused")}
@@ -1337,7 +1397,7 @@ def typical_sentences(drawn: Sequence[dict]) -> List[str]:
         note = (e.get("extra") or {}).get("typical_note") or (e.get("extras") or {}).get("typical_note")
         if note and e.get("sheet") and e["sheet"] not in seen:
             seen[e["sheet"]] = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
-    return [f"Floors {', '.join(lv)} share one plan, {sh}: it is one drawing, shown on each of them." for sh, lv in seen.items() if lv]
+    return [f"Floors {_names(lv)} share one drawing, {sh}. It is shown on each of them." for sh, lv in seen.items() if len(lv) > 1]
 
 
 def scale_sentence(scale: Optional[dict]) -> str:
@@ -1362,24 +1422,24 @@ def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows:
                        if (r.get("payload") or {}).get("kind") != "wall"} - {""})
         if not any((r.get("payload") or {}).get("kind") == "wall" for r in wall_rows) and whys \
                 and all("no wall layer" in w for w in whys):
-            why = "these drawings have no wall layers, so no wall is read from them"
+            why = "these drawings do not tell walls from other lines, so we could not read them"
         elif whys:
             why = "no wall could be read: " + "; ".join(whys)
         else:
-            why = "no wall was read from these drawings"
+            why = "no wall could be read from these drawings"
         strong = any(k in counts for k in ("shear wall", "bearing wall", "braced frame"))
         out.append({"kind": "wall", "what": "Room walls" if strong else "Walls", "why": why})
         if "door" not in counts and "window" not in counts:
             out.append({"kind": "door", "what": "Doors and windows",
-                        "why": "each one is placed in the wall it stands in, and no such wall was read"})
+                        "why": "we place each one in its wall, and the room walls could not be read"})
     if not any(k in counts for k in ("structural post", "post", "beam", "header", "joist bay", "hold-down zone")) \
             and not structure_rows:
         out.append({"kind": "structure", "what": "Posts, beams and braces",
-                    "why": "no structural drawing was read into this model"})
+                    "why": "we have no drawing of them in this set"})
     if "plumbing stack" not in counts:
         out.append({"kind": "stack", "what": "Pipes",
                     "why": "none of them could be placed on the floor plans" if stack_rows
-                    else "no plumbing drawing was read into this model"})
+                    else "we have no plumbing drawing in this set"})
     return out
 
 
@@ -1394,13 +1454,10 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
      "note": str | None}. Levels bottom to top, as the marks print them. A
     level with no element and no row that names it is missing because no plan
     of it was read; one whose rows were all refused says that refusal."""
-    from lib.plan_floor_to_floor import level_label
-    from lib.plans.level_suggestion import LABELS
     drawn = {e.get("level") for e in elements if e.get("level")}
-    def label(tok: str) -> str:
-        return level_label(tok) or LABELS.get(tok, tok)
-    items = [(tok, info["bottom"], None, label(tok)) for tok, info in lv["levels"].items()]
-    items += [(tok, g["bottom"], g["why"], label(tok)) for tok, g in (lv.get("gapped") or {}).items()]
+    items = [(tok, info["bottom"], None, level_words(tok)) for tok, info in lv["levels"].items()
+             if tok in drawn or not info.get("datum")]            # a mark that is only a height is no missing floor
+    items += [(tok, g["bottom"], g["why"], level_words(tok)) for tok, g in (lv.get("gapped") or {}).items()]
     items += [(u["name"], u["bottom"], "no plan of this level was read: the drawings print its height, "
                                        "but no sheet for it has been read into the model",
                str(u["name"]).title()) for u in lv.get("unplaced") or []]
@@ -1427,8 +1484,8 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
     if missing:
         names = [m["label"] for m in missing]
         lst = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-        note = (f"The drawings print these levels, but they are not in this model: {lst}. "
-                "Only the levels shown were read from the plans.")
+        note = (f"The drawings show {'these floors, but they are' if len(names) > 1 else 'this floor, but it is'} not in this model: {lst}. "
+                "Only the floors shown could be read from the plans.")
     return {"shown": shown, "missing": missing, "note": note}
 
 
@@ -1680,7 +1737,8 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
               area_rows: Sequence[dict], level_records: Dict[str, Optional[dict]],
               registrations: Sequence[dict], wall_heights: Optional[Dict[str, dict]] = None,
               labels: Optional[Dict[str, str]] = None, floor_to_floor: Optional[dict] = None,
-              stair_rows: Sequence[dict] = (), door_rows: Sequence[dict] = ()) -> Dict[str, Dict[str, Any]]:
+              stair_rows: Sequence[dict] = (), door_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
+              opening_schedules: Any = ()) -> Dict[str, Dict[str, Any]]:
     """{track: build_track(...)} for every track that has a stored row. The
     tracks are built from their own rows only: a row is never read for a
     track that does not carry it. `level_records` / `wall_heights`: by track."""
@@ -1699,7 +1757,10 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
             level_record=(level_records or {}).get(t), registrations=registrations,
             wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t),
             floor_to_floor=floor_to_floor, stair_rows=[r for r in stair_rows if track_of(r) == t],
-            door_rows=[r for r in door_rows if track_of(r) == t])
+            door_rows=[r for r in door_rows if track_of(r) == t],
+            opening_rows=[r for r in opening_rows if track_of(r) == t],
+            # {track: schedules}, or one list for all: a set's doors are sized by its own schedules
+            opening_schedules=opening_schedules.get(t, ()) if isinstance(opening_schedules, dict) else opening_schedules)
     return out
 
 
@@ -1712,7 +1773,8 @@ def file_name(model: Dict[str, Any]) -> str:
 
 def floor_plans(model: Dict[str, Any], project_id: str) -> List[Dict[str, Any]]:
     from lib.plan_floor_picture import address, placements
-    return [{"level": p["level"], "sheet": p["sheet"], "box_ft": p["box_ft"], "url": address(project_id, p)} for p in placements(model)]
+    return [{"level": p["level"], "sheet": p["sheet"], "box_ft": p["box_ft"], "url": address(project_id, p), **({"searched": True} if p.get("core_pt") else {})}
+            for p in placements(model)]
 
 
 def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any]:
@@ -1735,6 +1797,8 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
                        "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},
                        "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale")),
                        "typical": m.get("typical") or [],
+                       # how many doors the drawing marks on each floor and how many of them are drawn here
+                       "door_marks": m.get("door_marks") or [],
                        # the file's size, so a page can show honest progress while the file comes down squeezed
                        "bytes": len(m.get("glb") or b""),
                        # each floor's own plan drawing, for the floors whose sheet is proven to line up (lib/plan_floor_picture.py)
@@ -1756,7 +1820,7 @@ def _level_key(level: Optional[str]) -> Tuple[int, int]:
     n = floor_number(level)
     if n is not None:
         return (1, n)
-    return {"CELLAR": (0, 0), "GROUND": (0, 1), "MEZZANINE": (2, 0), "ROOF": (3, 0),
+    return {"SUB_BASEMENT": (-1, 0), "SUB_CELLAR": (-1, 1), "CELLAR": (0, 0), "BASEMENT": (0, 1), "GROUND": (0, 2), "MEZZANINE": (2, 0), "ROOF": (3, 0),
             "BULKHEAD": (4, 0)}.get(level, (8, 0))
 
 
@@ -1842,6 +1906,7 @@ DOOR_LEAF_THICK_FT = 1.75 / 12.0
 #: an opening is marked on the floor by a strip this high (feet)
 OPENING_MARK_FT = 0.05
 DOOR_HEIGHT_PRINTED = "door height {h:g} in, as printed beside the door ({sheet})"
+DOOR_HEIGHT_SCHEDULE = "door height {h:g} in, as printed in the door schedule ({sheet})"
 DOOR_HEIGHT_NOMINAL = "nominal door height {h:g} in - " + HEIGHT_NOT_CONFIRMED
 OPENING_HEIGHT_NOMINAL = "nominal opening height {h:g} in - " + HEIGHT_NOT_CONFIRMED
 _SIDE_WORDS = {"h": {1: "south", -1: "north"}, "v": {1: "east", -1: "west"}}
@@ -1949,7 +2014,7 @@ def _spread_typical(elements: List[dict], lv: dict) -> None:
         floors = [f"FLOOR_{int(str(n).strip())}" for n in tl]
         if len(floors) < 2:
             continue
-        note = TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+        note = TYPICAL_NOTE.format(names=_names([int(str(n).strip()) for n in tl]))
         base_level = e["level"]
         rid = e.get("rid") or _rid(row)
         names = None
@@ -1978,8 +2043,107 @@ def _spread_typical(elements: List[dict], lv: dict) -> None:
     elements.extend(out)
 
 
+def _opening_marks(opening_rows: Sequence[dict]) -> Dict[str, List[Dict[str, Any]]]:
+    """{page_id: [{"label", "kind": "door"|"window", "x", "y"}]}: the door and window marks a plan prints, each once, where it stands."""
+    out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    seen = set()
+    for r in opening_rows:
+        p = r.get("payload") or {}
+        at = p.get("symbol_at") or p.get("label_at")
+        if p.get("kind") != "opening" or not at or len(at) != 2:
+            continue
+        kind = "window" if re.search(r"WINDOW", str(p.get("family") or ""), re.I) else "door"
+        key = (str(r.get("page_id")), kind, r.get("label"), round(float(at[0])), round(float(at[1])))
+        if key in seen:
+            continue
+        seen.add(key)
+        out[key[0]].append({"label": r.get("label"), "kind": kind, "x": float(at[0]), "y": float(at[1])})
+    return out
+
+
+def _printed_sizes(schedules: Sequence[dict]) -> Dict[Tuple[str, str], Tuple[float, float, str]]:
+    """{(kind, mark): (width in, height in, sheet)} from the door and window schedules, ONLY where the page's own text prints both figures
+    in the mark's row. A mark two schedules size differently has none here."""
+    from lib.plan_takeoff_trades import opening_sizes
+    found: Dict[Tuple[str, str], Dict[Tuple[float, float], str]] = defaultdict(dict)
+    for sc in schedules or ():
+        pl = sc.get("payload") if isinstance(sc.get("payload"), dict) else sc
+        name = str(pl.get("name") or "")
+        kind = "window" if re.search(r"WINDOW", name, re.I) else "door" if re.search(r"DOOR", name, re.I) else None
+        if kind is None:
+            continue
+        own = pl.get("sizes") if (sc.get("tier") or pl.get("tier")) == "text_layer" else None
+        got = dict(opening_sizes([sc]), **{k: v for k, v in (own or {}).items() if isinstance(v, (list, tuple)) and len(v) == 2})
+        for mark, (w, h) in got.items():
+            found[(kind, str(mark))].setdefault((float(w), float(h)), str(sc.get("sheet_number") or pl.get("sheet_number") or ""))
+    return {k: (*next(iter(v)), next(iter(v.values()))) for k, v in found.items() if len(v) == 1}
+
+
+#: a mark belongs to a door it stands within this many feet of, when no other door is nearer and no other mark is about as near (feet)
+_MARK_REACH_FT, _MARK_CLEAR_FT = 3.0, 0.5
+
+
+def _marks_of(items: Sequence[dict], marks: Sequence[dict], ppf: float) -> List[Optional[str]]:
+    """The mark that names each door (or window) of one page, or None."""
+    from lib import plan_doors as PD
+
+    def far(d, m):
+        x, y = PD._frame_fns(float(d.get("frame_deg") or 0.0))[0]((m["x"], m["y"]))
+        a, c = (x, y) if d["axis"] == "h" else (y, x)
+        return math.hypot(max(float(d["a0"]) - a, a - float(d["a1"]), 0.0), c - float(d["c"]))
+    dist = [[far(d, m) for m in marks] for d in items]
+    out: List[Optional[str]] = []
+    for i, row in enumerate(dist):
+        order = sorted(range(len(marks)), key=lambda k: row[k])
+        if not order or row[order[0]] > _MARK_REACH_FT * ppf:
+            out.append(None)
+            continue
+        k = order[0]
+        mine = [n for n, m in enumerate(marks) if m["label"] != marks[k]["label"] and row[n] - row[k] < _MARK_CLEAR_FT * ppf]
+        nearer = any(dist[j][k] < row[k] or (dist[j][k] == row[k] and j != i) for j in range(len(items)))
+        out.append(None if mine or nearer else marks[k]["label"])
+    return out
+
+
+def _size_said(d: dict, mark: Optional[str], kind: str, sheet: str, sizes: Dict[Tuple[str, str], Tuple[float, float, str]]) -> Dict[str, Any]:
+    """The size the DRAWINGS PRINT for a door or window, and where: beside it, or in the schedule's row of its mark. What the gap measures is
+    never one of them. When the two are printed and differ, both are here."""
+    out: Dict[str, Any] = {"door_type": mark} if mark and kind == "door" else {"window_type": mark} if mark else {}
+    row = sizes.get((kind, str(mark))) if mark else None
+    if d.get("width_label_in"):
+        out.update(size_w_in=float(d["width_label_in"]), size_from="beside", size_sheet=sheet)
+        if d.get("height_in"):
+            out["size_h_in"] = float(d["height_in"])
+        if row and (abs(row[0] - out["size_w_in"]) > 0.5 or ("size_h_in" in out and abs(row[1] - out["size_h_in"]) > 0.5)):
+            out.update(size_other_w_in=row[0], size_other_h_in=row[1], size_other_sheet=row[2])
+    elif row:
+        out.update(size_w_in=row[0], size_h_in=row[1], size_from="schedule", size_sheet=row[2])
+    return out
+
+
+def door_marks(marks_on: Dict[str, List[dict]], drawn: Sequence[dict], regs: Sequence[dict], rows: Sequence[dict],
+               same_floor: Dict[str, str]) -> List[Dict[str, Any]]:
+    """[{"level", "marked", "drawn"}]: how many doors the plan of a floor marks, and how many are drawn in the model. Only a floor whose
+    plan prints door marks is here: with none, nothing is known."""
+    typical = {str(r.get("page_id")): r for r in rows if (r.get("payload") or {}).get("typical_levels") or r.get("typical_levels")}
+    out: Dict[str, int] = defaultdict(int)
+    for reg in regs:
+        pid = str(reg.get("page_id"))
+        n = sum(1 for m in marks_on.get(pid, ()) if m["kind"] == "door")
+        if not n:
+            continue
+        row = typical.get(pid)
+        tl = ((row.get("payload") or {}).get("typical_levels") or row.get("typical_levels")) if row else None
+        for lvl in ([f"FLOOR_{int(str(q))}" for q in tl] if tl and all(str(q).strip().isdigit() for q in tl) else [reg.get("level")]):
+            out[same_floor.get(lvl, lvl)] += n
+    have = {e["level"] for e in drawn}
+    return [{"level": lvl, "marked": n, "drawn": sum(1 for e in drawn if e["kind"] == "door" and e["level"] == lvl)}
+            for lvl, n in out.items() if lvl in have]
+
+
 def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_Refusals", place, lv: dict,
-                   printed_h_in, ltl: str, wall_h: dict) -> None:
+                   printed_h_in, ltl: str, wall_h: dict, marks_on: Optional[Dict[str, List[dict]]] = None,
+                   sizes: Optional[Dict[Tuple[str, str], Tuple[float, float, str]]] = None) -> None:
     """Add the door, opening and header elements (in the base frame's points, like every element) for each stored
     door row whose page is placed. A door is its leaf, drawn open at the angle the plan draws it, hinged on the
     end the plan hinges it on, opening to the side the plan opens it to; above it the wall is drawn up to the
@@ -1995,6 +2159,9 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
             continue
         dx, dy, ppf, li, level = got
         sheet = _sheet_of(row)
+        here = (marks_on or {}).get(str(row.get("page_id"))) or []
+        said = {k: [_size_said(d, m, k, sheet, sizes or {}) for d, m in zip(row.get(k + "s") or [], _marks_of(
+            row.get(k + "s") or [], [q for q in here if q["kind"] == k], ppf))] for k in ("door", "window")}
         if printed_h_in:
             wall_top = li["bottom"] + printed_h_in / 12.0
         else:
@@ -2024,7 +2191,7 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                              "z0": li["bottom"], "z1": wall_top, "level": level, "sheet": sheet, "ppf": ppf,
                              "derived": True, "status": "window", "wall_type": None, "rid": f"win:{row.get('page_id')}:{n}",
                              "height_status": ltl, "label": "window",
-                             "extra": {"width_in": round(float(d.get("width_in") or 0), 1), "above_opening": False,
+                             "extra": {**said["window"][n], "above_opening": False,
                                        "read_text": "window read where sash lines are drawn across a gap in the wall - display only"}})
         for kind, items in (("door", row.get("doors") or []), ("opening", row.get("openings") or [])):
             for n, d in enumerate(items):
@@ -2047,9 +2214,11 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                 rid = f"{kind}:{row.get('page_id')}:{n}"
                 width_in = float(d.get("width_in") or (a1 - a0) / ppf * 12.0)
                 if kind == "door":
-                    if d.get("height_in"):
-                        h_in = float(d["height_in"])
-                        hs = DOOR_HEIGHT_PRINTED.format(h=h_in, sheet=sheet)
+                    size = said["door"][n]
+                    if size.get("size_h_in") or d.get("height_in"):
+                        h_in = float(size.get("size_h_in") or d["height_in"])
+                        hs = DOOR_HEIGHT_PRINTED.format(h=h_in, sheet=sheet) if size.get("size_from") != "schedule" else \
+                            DOOR_HEIGHT_SCHEDULE.format(h=h_in, sheet=size["size_sheet"])
                     else:
                         h_in, hs = PD.NOMINAL_DOOR_IN, DOOR_HEIGHT_NOMINAL.format(h=PD.NOMINAL_DOOR_IN)
                 else:
@@ -2076,7 +2245,8 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                     elements.append({**base_el, "kind": "door", "gap": _bbox([pos(a_, c_) for a_ in (a0, a1) for c_ in (c - t / 2, c + t / 2)]),
                                      "gap_axis": ax if abs(th) <= 8.0 else None, "shapes": shapes, "z0": li["bottom"], "z1": top,
                                      "status": "swing drawn", "height_status": hs, "rid": rid, "label": "door",
-                                     "extra": {"width_in": round(width_in, 1), "swing": "drawn",
+                                     # gap_in: what the gap between the wall ends measures. It is not the door's size and is never said as one.
+                                     "extra": {"gap_in": round(width_in, 1), **size, "swing": "drawn",
                                                "swing_side": _SIDE_WORDS[ax][side], "open_deg": d.get("open_deg"),
                                                "hinge": d.get("hinge"), "hinge_text": hinge_word, "leaves": leaves,
                                                "arc_drawn": bool(d.get("arc")),
@@ -2138,6 +2308,135 @@ def _open_strong_walls(elements: List[dict]) -> None:
         if shapes:
             e["shapes"] = shapes
     elements.extend(over)
+
+
+#: what is left of a plain wall on the face of a strong one, thinner than this, is the strong wall's own finish and no wall
+_SKIN_FT = 1.0 / 3.0
+
+
+def _clip(poly: Sequence[Tuple[float, float]], k: int, at: float, above: bool) -> List[Tuple[float, float]]:
+    """The part of a convex shape on one side of the line where coordinate `k` is `at`."""
+    out: List[Tuple[float, float]] = []
+    inside = lambda q: q[k] >= at if above else q[k] <= at       # noqa: E731
+    for a, b in zip(poly, list(poly[1:]) + [poly[0]]):
+        if inside(a):
+            out.append(a)
+        if inside(a) != inside(b):
+            t = (at - a[k]) / (b[k] - a[k])
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+    return out
+
+
+def _span(poly, k):
+    return (min(q[k] for q in poly), max(q[k] for q in poly)) if poly else (0.0, 0.0)
+
+
+def _uncovered(poly: List[Tuple[float, float]], strong: Sequence[Tuple[float, float]], skin: float) -> Optional[List[List[Tuple[float, float]]]]:
+    """What is left of a plain wall's shape where a strong wall's outline stands, or None when the two are not in one place. Everything is
+    looked at along the strong wall: first past its two ends, then to either side of it."""
+    ends = list(zip(strong, list(strong[1:]) + [strong[0]]))
+    (ax, ay), (bx, by) = max(ends, key=lambda e: math.hypot(e[1][0] - e[0][0], e[1][1] - e[0][1]))
+    ln = math.hypot(bx - ax, by - ay) or 1.0
+    ux, uy = (bx - ax) / ln, (by - ay) / ln
+    turn = lambda q: (q[0] * ux + q[1] * uy, -q[0] * uy + q[1] * ux)            # noqa: E731
+    back = lambda q: (q[0] * ux - q[1] * uy, q[0] * uy + q[1] * ux)             # noqa: E731
+    p, s_ = [turn(q) for q in poly], [turn(q) for q in strong]
+    (s0, s1), (t0, t1), (u0, u1), (v0, v1) = _span(s_, 0), _span(s_, 1), _span(p, 0), _span(p, 1)
+    if min(s1, u1) - max(s0, u0) <= _SLIVER_PT or min(t1, v1) - max(t0, v0) <= _SLIVER_PT:
+        return None
+    mid = _clip(_clip(p, 0, s0, True), 0, s1, False) if len(p) > 2 else []
+    if len(mid) < 3:
+        return None
+    m0, m1 = _span(mid, 1)
+    along = u1 - u0 > v1 - v0
+    if along and min(t1, m1) - max(t0, m0) < 0.5 * (m1 - m0):                   # it runs beside the strong wall, not in it
+        return None
+    left = [_clip(p, 0, s0, False), _clip(p, 0, s1, True)]
+    left += [q for q in (_clip(mid, 1, t0, False), _clip(mid, 1, t1, True)) if len(q) > 2 and _span(q, 1)[1] - _span(q, 1)[0] >= skin]
+    return [[back(q) for q in part] for part in left
+            if len(part) > 2 and _span(part, 0)[1] - _span(part, 0)[0] >= 1.0 and _span(part, 1)[1] - _span(part, 1)[0] >= _SLIVER_PT]
+
+
+def _strong_walls_win(elements: List[dict], refused: "_Refusals") -> None:
+    """The architect draws a plain wall where the engineer draws a strong one: it is ONE wall, and it is the strong one. The plain wall is
+    taken away where a shear or bearing wall of the same floor covers it from bottom to top, and kept where it does not."""
+    strong: Dict[Any, List[dict]] = defaultdict(list)
+    for e in elements:
+        if e["kind"] in ("shear_wall", "bearing_wall"):
+            strong[e["level"]].append(e)
+    as_poly = lambda sh: [(sh[1], sh[2]), (sh[3], sh[2]), (sh[3], sh[4]), (sh[1], sh[4])] if sh[0] == "rect" else list(sh[1])      # noqa: E731
+    gone: List[dict] = []
+    for e in elements:
+        if e["kind"] != "wall" or e.get("status") == "window" or not strong.get(e["level"]):
+            continue
+        shapes, cut = list(e["shapes"]), False
+        for st in strong[e["level"]]:
+            if st["z0"] > e["z0"] + 0.1 or st["z1"] < e["z1"] - 0.1:
+                continue
+            for sh in st["shapes"]:
+                if sh[0] not in ("rect", "prism"):
+                    continue
+                nxt: List[tuple] = []
+                for q in shapes:
+                    left = _uncovered(as_poly(q), as_poly(sh), _SKIN_FT * e["ppf"]) if q[0] in ("rect", "prism") else None
+                    if left is None:
+                        nxt.append(q)
+                        continue
+                    cut = True
+                    nxt += [("rect",) + _bbox(w) if q[0] == "rect" and len(w) == 4 and _axis_rect(w) else ("prism", w) for w in left]
+                shapes = nxt
+        if cut:
+            e["shapes"] = shapes
+        if not shapes:
+            gone.append(e)
+    if gone:
+        lost = {id(e) for e in gone}
+        elements[:] = [e for e in elements if id(e) not in lost]
+        kept = {id(e["row"]) for e in elements if not e.get("derived")}
+        for e in gone:
+            if not e.get("derived") and id(e["row"]) not in kept:
+                refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
+                            "the same wall is on the engineer's drawing as a strong wall: it is drawn once, as the strong wall", "wall")
+
+
+def _el_box(e: dict) -> Tuple[float, float, float, float]:
+    xs = [v for sh in e["shapes"] for v in _xs(sh)]
+    ys = [v for sh in e["shapes"] for v in _ys(sh)]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def stray(boxes: Sequence[Tuple[float, float, float, float]], ppf: float = 1.0, rows: Optional[Sequence[Any]] = None) -> set:
+    """Which of many boxes stand far away from all the rest: at most two of them (or one in a hundred) together, across an empty strip wider
+    than 25 feet and a third of everything else. A second building on the plan is many boxes: it is none of these. `rows` says which boxes
+    are one drawn thing shown on several floors: it counts once."""
+    of = list(rows) if rows is not None else list(range(len(boxes)))
+    left = set(range(len(boxes)))
+    away: set = set()
+    if len(set(of)) < 8:
+        return away
+    few = max(2, len(set(of)) // 100)
+    more = True
+    while more:
+        more = False
+        for k in (0, 1):
+            order = sorted(left, key=lambda i: boxes[i][k])
+            groups, end = [[order[0]]], boxes[order[0]][k + 2]
+            for i in order[1:]:
+                if boxes[i][k] - end > 25.0 * ppf:
+                    groups.append([])
+                groups[-1].append(i)
+                end = max(end, boxes[i][k + 2])
+            if len(groups) < 2:
+                continue
+            big = max(groups, key=lambda g: len({of[i] for i in g}))
+            lo, hi = min(boxes[i][k] for i in big), max(boxes[i][k + 2] for i in big)
+            for g in groups:
+                gap = max(lo - max(boxes[i][k + 2] for i in g), min(boxes[i][k] for i in g) - hi)
+                if g is not big and len({of[i] for i in g}) <= few and gap > (hi - lo) / 3.0:
+                    away |= set(g)
+                    left -= set(g)
+                    more = True
+    return away
 
 
 def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=None, refused=None,

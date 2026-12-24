@@ -93,6 +93,52 @@ class Placement(unittest.TestCase):
             self.assertIsNone(F.clean_name(bad), bad)
 
 
+class WhereTheRoomWallsAreNotRead(unittest.TestCase):
+    """The parts read then reach only as far as the strong walls: the plan drawn on the sheet goes on past them, and all of it must show."""
+
+    def strong(self, **kw):
+        return dict(model([reg("A-1", "p1")], [{"level": "FLOOR_1", "sheet": "A-1", "kind": "shear wall"}]), **kw)
+
+    def test_the_patch_is_wide_and_says_where_the_known_part_is(self):
+        (p,) = F.placements(self.strong())
+        m = F.MARGIN_FT
+        self.assertEqual(p["core_pt"], (100 - 10 * m, 100 - 10 * m, 500 + 10 * m, 400 + 10 * m))
+        self.assertLess(p["box_ft"]["x0"], -20)
+        self.assertGreater(p["box_ft"]["x1"], 60)
+        self.assertEqual(p["ppf"], 10.0)
+        (q,) = F.placements(model([reg("A-1", "p1")], [{"level": "FLOOR_1", "sheet": "A-1", "kind": "wall"}]))
+        self.assertNotIn("core_pt", q)                       # room walls are read: they say how far the plan goes
+
+    def drawn(self, d):
+        """Twelve points a foot. The known part is 240..480; the plan runs on to 100 on the left, with a room across a hall; a detail and a title stand apart."""
+        for y in (100, 300):
+            rect(d, 100, y, 480, y + 1)
+            rect(d, 100, y + 7, 480, y + 8)                  # the two faces of a long wall
+        for x in (100, 240, 473):
+            rect(d, x, 100, x + 1, 308)
+            rect(d, x + 7, 100, x + 8, 308)
+        rect(d, 20, 20, 21, 380)                             # a lone line: the lot's edge
+        rect(d, 486, 120, 600, 290)                          # the filled house next door, right against its wall
+        for x in (620, 640):
+            rect(d, x, 150, x + 1, 250)
+            rect(d, x + 7, 150, x + 8, 250)                  # another drawing, away from this one
+
+    def test_the_whole_plan_is_found_and_what_is_not_the_plan_is_left_out(self):
+        box, core = (0, 0, 700, 400), (240, 95, 485, 315)
+        a = shade(F.picture(page(self.drawn), DPI, box, core_pt=core, ppf=12.0))
+        k = a.shape[1] / 700
+        self.assertGreater((a[:, round(98 * k):round(110 * k)] < 120).sum(), 200)          # its far wall is there
+        self.assertEqual((a[:, :round(70 * k)] < 200).sum(), 0)
+        self.assertEqual((a[:, round(560 * k):] < 200).sum(), 0)
+        dark = np.where((a < 120).any(axis=0))[0]
+        self.assertAlmostEqual(dark[0] / k, 100, delta=1.5)            # and it stands where it stood
+        self.assertAlmostEqual(dark[-1] / k, 481, delta=1.5)
+
+    def test_a_plan_with_nothing_more_to_find_keeps_the_known_part(self):
+        a = shade(F.picture(page(lambda d: rect(d, 250, 150, 257, 250)), DPI, (0, 0, 700, 400), core_pt=(240, 95, 485, 315), ppf=12.0))
+        self.assertGreater((a < 120).sum(), 50)
+
+
 class Picture(unittest.TestCase):
     def test_the_patch_is_exactly_the_one_asked_for(self):
         # a thick wall whose left edge is at 200 pt: in a patch from 150 to 350 it starts a quarter of the way across

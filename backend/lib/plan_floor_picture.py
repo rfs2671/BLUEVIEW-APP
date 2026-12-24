@@ -21,11 +21,15 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: raised whenever `picture` would draw the same patch differently: it is part of the stored name, so an old one is never served
-PICTURE_VERSION = 4
+PICTURE_VERSION = 5
 #: the longest side of the picture, in dots
 MAX_EDGE = 2048
 #: the patch reaches this far past the parts of the model, in feet
 MARGIN_FT = 1.5
+#: where the room walls are not read, nothing says how far the plan goes: the picture looks this many feet past the known part for the rest of it
+SEARCH_FT = 30.0
+#: and may be this many dots long, most of them empty paper the viewer cuts off
+SEARCH_EDGE = 3072
 #: loose marks smaller than this both ways (sheet points) are writing, ticks and dots: they are left out
 SMALL_MARK_PT = 15.0
 #: darker than this is ink. A counter's or a wall's light shading is lighter: it is left as it is, never taken for specks of writing
@@ -61,7 +65,7 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     whose sheet is proven to line up. `result` is build_track's; every floor gets the same patch of the building, so the
     boards of a stack are all one size."""
     o = result.get("origin_pt") or {}
-    out = result.get("outline_ft") or {}
+    out = result.get("plan_ft") or result.get("outline_ft") or {}
     if not o.get("pt_per_ft") or not all(k in out for k in ("x0", "x1", "z0", "z1")):
         return []
     ppf = float(o["pt_per_ft"])
@@ -73,6 +77,10 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     for r in result.get("registrations") or []:
         regs.setdefault(str(r.get("sheet_number")), []).append(r)
     ft = {"x0": out["x0"] - MARGIN_FT, "z0": out["z0"] - MARGIN_FT, "x1": out["x1"] + MARGIN_FT, "z1": out["z1"] + MARGIN_FT}
+    core = None
+    if not any(e.get("kind") == "wall" and e.get("status") != "window" and not e.get("above_opening") for e in result.get("elements") or []):
+        core = ft                         # only strong walls, posts and doors are known: the plan may go on past them
+        ft = {"x0": out["x0"] - SEARCH_FT, "z0": out["z0"] - SEARCH_FT, "x1": out["x1"] + SEARCH_FT, "z1": out["z1"] + SEARCH_FT}
     stands = result.get("solids") or {}
     said: Dict[str, List[Tuple[int, int, int, int]]] = {}
     rows = []
@@ -88,6 +96,9 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
             said[pid] = unpack_words((result.get("writing") or {}).get(pid))
         rows.append({"words": [q for q in said[pid] if q[0] < box[2] and q[2] > box[0] and q[1] < box[3] and q[3] > box[1]], "level": level, "sheet": sheet, "page_id": pid, "solids": sorted(map(tuple, stands.get(level) or [])),
                      "box_pt": tuple(round(v, 1) for v in box), "box_ft": {k: round(v, 3) for k, v in ft.items()}})
+        if core:
+            rows[-1].update(ppf=ppf, core_pt=tuple(round(v, 1) for v in (core["x0"] * ppf + o["x"] + dx, core["z0"] * ppf + o["y"] + dy,
+                                                                        core["x1"] * ppf + o["x"] + dx, core["z1"] * ppf + o["y"] + dy)))
     # One sheet may be the plan of several floors: they share one picture, looked at with the parts of all of them.
     for p in rows:
         p["solids"] = sorted({q for o_ in rows if (o_["page_id"], o_["box_pt"]) == (p["page_id"], p["box_pt"]) for q in o_["solids"]})
@@ -99,6 +110,7 @@ def digest(p: Dict[str, Any]) -> str:
     another name, and the same ones give the same name after a new reading of the drawings."""
     said = "|".join([str(PICTURE_VERSION), p["page_id"], *(f"{v:.1f}" for v in p["box_pt"]),
                      *(f"{v:.2f}" for q in p.get("solids") or () for v in q)]
+                    + (["core", *(f"{v:.1f}" for v in p["core_pt"])] if p.get("core_pt") else [])
                     + (["words", pack_words(p["words"])] if p.get("words") else []))
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
@@ -331,11 +343,46 @@ def _writing(dark, k: float, words: Sequence[Sequence[int]] = ()):
     return gone
 
 
-def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge: int = MAX_EDGE,
-            words: Sequence[Sequence[float]] = ()) -> Optional[bytes]:
+def whole_plan(grey, core: Sequence[float], per_ft: float, words: Sequence[Sequence[float]] = ()):
+    """Where on a sheet the plan is that the `core` rectangle is a part of, as a mask over `grey` (paper white). A wall is two lines up to
+    14 inches apart, or a filled strip: those are followed from the core on, across gaps up to a foot and a half, and what they stand
+    round is the plan. A single line (the lot's edge, a dimension) leads nowhere; an area hatched or filled more than 30 inches each way
+    (the house next door, a title's black box) is no wall; and another drawing on the sheet stands clear of this one."""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    q = 12.0 / per_ft                              # looked at small, an inch a dot
+    h, w = max(8, round(grey.shape[0] * q)), max(8, round(grey.shape[1] * q))
+    small = np.array(Image.fromarray(grey).resize((w, h), Image.BOX))
+    for x0, y0, x1, y1 in words:
+        small[max(0, int(y0 * q)):max(0, int(y1 * q) + 1), max(0, int(x0 * q)):max(0, int(x1 * q) + 1)] = 255
+    ink = (small < 205).astype(np.uint8)
+    wall = np.zeros((h, w), bool)
+    for ax in (0, 1):
+        shut = ndimage.minimum_filter1d(ndimage.maximum_filter1d(ink, 15, axis=ax, mode="constant"), 15, axis=ax, mode="constant")
+        thick = ndimage.maximum_filter1d(ndimage.minimum_filter1d(shut, 4, axis=ax, mode="constant"), 4, axis=ax, mode="constant", origin=-1)
+        long_ = ndimage.maximum_filter1d(ndimage.minimum_filter1d(thick, 30, axis=1 - ax, mode="constant"), 30, axis=1 - ax, mode="constant", origin=-1)
+        wall |= long_.astype(bool)
+    box = lambda m, n, f: f(m.view(np.uint8), n, mode="constant").astype(bool)      # noqa: E731
+    wall &= ~box(box(wall, 30, ndimage.minimum_filter), 37, ndimage.maximum_filter)
+    c = [int(round(v * q)) for v in core]
+    inside = np.zeros((h, w), bool)
+    inside[max(0, c[1]):max(0, c[3]), max(0, c[0]):max(0, c[2])] = True
+    lab, _ = ndimage.label(box(wall, 19, ndimage.maximum_filter) | inside)
+    ids = np.unique(lab[inside])
+    plan = np.isin(lab, ids[ids > 0])
+    plan = box(plan, 19, ndimage.maximum_filter)
+    # a room is not lost through its own open side: what stands between two walls of the plan, across or up and down, is inside
+    past = lambda m, ax: np.maximum.accumulate(m, axis=ax) & np.flip(np.maximum.accumulate(np.flip(m, ax), axis=ax), ax)      # noqa: E731
+    return past(plan, 0) | past(plan, 1), q
+
+
+def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge: Optional[int] = None,
+            words: Sequence[Sequence[float]] = (), core_pt: Optional[Sequence[float]] = None, ppf: Optional[float] = None) -> Optional[bytes]:
     """The patch `box_pt` (sheet points, top left origin) of a page image rendered at `dpi`, as a small lossless WebP of a few
     greys: paper is white, ink is dark. `words` are the places (sheet points) of the words printed on the page: their ink goes. A patch that reaches past the sheet's edge is paper there, so the picture always covers
-    exactly the patch asked for. None when nothing of the patch is on the page."""
+    exactly the patch asked for. With `core_pt` (and the sheet's points a foot) the patch is wider than the plan: the plan is found by
+    following its walls from that known part, and the rest of the patch is paper. None when nothing of the patch is on the page."""
     import numpy as np
     from PIL import Image
     img = Image.open(io.BytesIO(page_image))
@@ -352,10 +399,27 @@ def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge:
     a[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0] = np.asarray(img.crop((cx0, cy0, cx1, cy1)))
     del img
     at = [(int(q[0] * k) - x0, int(q[1] * k) - y0, int(q[2] * k) + 1 - x0, int(q[3] * k) + 1 - y0) for q in words]
-    a[_writing(a < INK, k, [q for q in at if q[2] > 0 and q[3] > 0 and q[0] < a.shape[1] and q[1] < a.shape[0]])] = 255
+    at = [q for q in at if q[2] > 0 and q[3] > 0 and q[0] < a.shape[1] and q[1] < a.shape[0]]
+    h, w = a.shape
+    r = max(h, w) / float(max_edge or (SEARCH_EDGE if core_pt else MAX_EDGE))
+    left = top = 0
+    if core_pt and ppf:
+        plan, q = whole_plan(a, [v * k - o for v, o in zip(core_pt, (x0, y0, x0, y0))], float(ppf) * k, at)
+        ys, xs = np.where(plan.any(axis=1))[0], np.where(plan.any(axis=0))[0]
+        if len(ys):
+            # only the piece with the plan on it is worked on; its corner stands on a whole dot of the finished picture
+            step = max(1.0, r)
+            left, top = int(int(xs[0] / q) / step), int(int(ys[0] / q) / step)
+            bx, by = int(round(left * step)), int(round(top * step))
+            a = a[by:min(h, int((ys[-1] + 1) / q) + 1), bx:min(w, int((xs[-1] + 1) / q) + 1)]
+            rows, cols = (np.minimum(((np.arange(n) + o) * q).astype(int), m - 1) for n, o, m in zip(a.shape, (by, bx), plan.shape))
+            for i in range(0, a.shape[0], 512):
+                a[i:i + 512][~plan[rows[i:i + 512]][:, cols]] = 255
+            at = [(u0 - bx, v0 - by, u1 - bx, v1 - by) for u0, v0, u1, v1 in at if u1 > bx and v1 > by and u0 < bx + a.shape[1] and v0 < by + a.shape[0]]
+    full = (max(1, round(w / r)), max(1, round(h / r))) if r > 1 else (w, h)
+    a[_writing(a < INK, k, at)] = 255
     a[a > 235] = 255
     h, w = a.shape
-    r = max(h, w) / float(max_edge)
     im = Image.fromarray(a)
     # a hairline thinner than a dot has gone grey in the scaling: it is brought back up, evenly for every line
     up = 1.9 if r > 1 else 1.0
@@ -363,8 +427,13 @@ def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge:
     lut = [255 - int(round(round(255 * min(1.0, ((255 - v) / 255.0) * up) ** (0.8 if r > 1 else 1.0) / step) * step)) for v in range(256)]
     if r > 1:
         im = im.resize((max(1, round(w / r)), max(1, round(h / r))), Image.BOX)
+    im = im.point(lut)
+    if im.size != full:
+        sheet = Image.new("L", full, 255)
+        sheet.paste(im, (left, top))
+        im = sheet
     buf = io.BytesIO()
-    im.point(lut).save(buf, format="WEBP", lossless=True, quality=60, method=4)
+    im.save(buf, format="WEBP", lossless=True, quality=60, method=4)
     return buf.getvalue()
 
 

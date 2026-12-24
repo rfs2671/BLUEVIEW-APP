@@ -90086,6 +90086,18 @@ async def _model3d_inputs(pid: str) -> dict:
     stairs = await rows(_ps.COLLECTION) if _ps.enabled() else []
     regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
     doors = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS})
+    # What the drawings PRINT about doors and windows: the marks beside them, and the schedules those marks are rows of.
+    marks = await db[PLAN_RECORDS].find(
+        {**q, "record_type": "glyph", "payload.kind": "opening"},
+        {"_id": 0, "page_id": 1, "label": 1, "glyph_status": 1, "payload.kind": 1, "payload.track": 1, "payload.family": 1,
+         "payload.label_at": 1, "payload.symbol_at": 1}).to_list(20000)
+    schedules: Dict[str, List[dict]] = {}
+    try:                                  # a set's doors are sized by its own schedules only
+        for track in ("filed", "post_co"):
+            schedules[track] = await _opening_schedules_for_questions(
+                pid, await _current_record_page_ids(pid, retrieval=True, owner_set=(track == "post_co")), [])
+    except Exception as e:
+        logger.warning("model3d door schedules unreadable for %s: %r", pid, e)
     for coll in (walls, struct, stacks, areas, stairs, regs, doors):
         for r in coll:
             r["_id"] = str(r.get("_id"))
@@ -90114,7 +90126,7 @@ async def _model3d_inputs(pid: str) -> dict:
     except Exception as e:
         logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
     return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas, "stairs": stairs,
-            "registrations": regs, "doors": doors, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
+            "registrations": regs, "doors": doors, "opening_marks": marks, "opening_schedules": schedules, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
 
 
 async def _model3d_build(inp: dict) -> Dict[str, Dict[str, Any]]:
@@ -90123,7 +90135,8 @@ async def _model3d_build(inp: dict) -> Dict[str, Dict[str, Any]]:
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
         wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
-        stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [])
+        stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [],
+        opening_rows=inp.get("opening_marks") or [], opening_schedules=inp.get("opening_schedules") or {})
 
 
 #: THE BUILT MODEL IS KEPT. Opening the 3D building asks for the summary and then for the file, and each used to build the
@@ -90225,7 +90238,8 @@ async def _model3d_floor_picture(pid: str, page_id: str, name: str) -> Optional[
         dpi = _render_dpi_for(page.get("file_name") or rec.get("name") or "", n)
 
         def make():
-            pic = _fp.picture(jpeg, dpi, place["box_pt"], words=place.get("words") or ())
+            pic = _fp.picture(jpeg, dpi, place["box_pt"], words=place.get("words") or (),
+                              core_pt=place.get("core_pt"), ppf=place.get("ppf"))
             return (pic, _fp.lines_up(pic, place["box_ft"], place["solids"])) if pic else (None, None)
         made, look = await asyncio.to_thread(make)
         if not made:
