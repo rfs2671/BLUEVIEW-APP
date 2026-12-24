@@ -10,12 +10,12 @@
  *   every change        colours, theme, highlight and the stair that glows are rows in a small table of paints
  */
 import { floorName, legendRows, orderFloors } from './modelViewerWords';
-import { FADE_MS, MOVE_MS, explodeOffsets, middleShift, progressOf, screenUp, targetsFor, viewDirection } from './modelViewerMotion';
-import { apartmentName, boxCorners, fitAspect, fitDistance, nameTags, openingFloor, paintOf, partStyle, roomName } from './modelViewerLook';
+import { FADE_MS, MOVE_MS, explodeOffsets, progressOf, targetsFor, viewDirection } from './modelViewerMotion';
+import { apartmentName, boxCorners, fitAspect, fitDistance, fitFrame, nameTags, openingFloor, paintOf, partStyle, roomName } from './modelViewerLook';
 import { arrivingStairs } from './modelViewerTour';
 import { boundsOf } from './modelViewerFile';
 import { mergeParts, pickPart } from './modelViewerMerge';
-import { bestTags, keepTags, floorNames, stairPlaces, stairsTag } from './modelViewerLabels';
+import { bestTags, keepTags, floorNames, namesTurn, stairPlaces, stairsTag } from './modelViewerLabels';
 import { strayParts } from './modelViewerBulk';
 import { BAR_FT, BAR_Z, BOARD_MARGIN, BOARD_T, makeStudio } from './modelViewerStudio';
 import { CUT_FT, fetchOrder, planOf, retryWait } from './modelViewerPlans';
@@ -35,6 +35,7 @@ const NEAR = [5, 11].flatMap((d) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => [Math.co
 const MAX_PIXEL_RATIO = 1.5;         // a mid phone has 3x pixels it cannot afford to fill every frame
 const MORE_NAMES = 'Zoom in for more names.'; const NO_ROOM = 'Some names do not fit.'; const NO_FLOOR_ROOM = 'Some floor names do not fit.';
 const SLIM_GAP = 27; const NAMES_TOP = 76;      // how far apart short floor names stand, and how high up: under the tour button
+const NAMES_END = 15; const NAMES_LAST = 18;    // the lowest name's middle, from the picture's bottom, and the highest one's when there is no room under the button
 const PLAN_WAIT_MS = 20000;          // a drawing that has not come by now no longer holds up the others
 const FONT = '700 16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
 
@@ -183,7 +184,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   floors.forEach((f, i) => {
     if (!floorBox[i].isEmpty()) return;
     const p = planOf(plans, f);
-    if (p && !p.searched) { floorBox[i].min.set(p.box.x0, baseY[i], p.box.z0); floorBox[i].max.set(p.box.x1, baseY[i], p.box.z1); return; }
+    const g = p && (p.searched ? p.known : p.box);
+    if (g) { floorBox[i].min.set(g.x0, baseY[i], g.z0); floorBox[i].max.set(g.x1, baseY[i], g.z1); return; }
     for (const pt of bySlot[i]) { floorBox[i].expandByPoint(pt.box.min); floorBox[i].expandByPoint(pt.box.max); }
   });
   // The model proves no outline for a floor, so what a floor stands on is a card board, one size for the whole building, never
@@ -204,7 +206,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const got = p && !p.box && early ? early(p.url) : null;
     if (got && got.box) for (const q of planAt) if (q && q.url === p.url) q.box = got.box;
   }
-  for (const p of planAt) if (p && p.box) holds(p.box);
+  for (const p of planAt) if (p && (p.box || p.known)) holds(p.box || p.known);
   const whole = new THREE.Box3();
   const lay = () => {
     whole.makeEmpty();
@@ -462,28 +464,12 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   const shown = { box: new THREE.Box3(), mid: new THREE.Vector3(), corners: [], r: 1, stack: false };      // what the camera has to hold
   /**
    * How far back the camera must sit to hold what is on show in the free part of the picture, looking along `d`. Leaves in `c` the point
-   * it must then look at: the middle of the thing as it is SEEN, moved over so that it sits between the buttons.
+   * it must then look at: the middle of the thing as it is SEEN, moved over so that it sits between the buttons (fitFrame).
    */
   const fitAt = (d) => {
-    c.copy(shown.mid);
-    const half = Math.tan((camera.fov * Math.PI) / 360);
-    const freeH = Math.max(0.4, (W.h - inset.top - inset.bottom) / W.h);
-    const freeW = Math.max(0.4, (W.w - inset.right) / W.w);
-    const vf = 2 * Math.atan(half * freeH);
-    const aspect = (camera.aspect * freeW) / freeH;
-    const up = screenUp(d);
-    let dist = fitDistance(shown.corners, c, d, vf, aspect, 0.94);
-    for (let turn = 0; turn < 3; turn++) {              // put the thing itself in the middle, then fit it again from there
-      const m = middleShift(shown.corners, c, d, dist);
-      c.set(c.x + up.x * m, c.y + up.y * m, c.z + up.z * m);
-      dist = fitDistance(shown.corners, c, d, vf, aspect, 0.94);
-    }
-    dist = Math.max(dist, shown.r * 0.35);
-    const dot = (dist * half) / W.h;                      // feet, at the middle, for half a dot of the picture
-    const rise = (inset.top - inset.bottom) * dot;
-    const flat = Math.hypot(d.x, d.z) || 1; const over = inset.right * dot;
-    c.set(c.x + up.x * rise + (d.z / flat) * over, c.y + up.y * rise, c.z + up.z * rise - (d.x / flat) * over);
-    return dist;
+    const r = fitFrame(shown.corners, d, (camera.fov * Math.PI) / 180, W.w, W.h, inset, 0.94, shown.r * 0.35);
+    c.set(r.x, r.y, r.z);
+    return r.dist;
   };
   const reach = () => {
     camera.near = Math.max((fitD * Math.min(zoomK, 1)) / 200, 1e-3);
@@ -510,7 +496,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const stack = v.split && v.floor == null;                  // a pulled-apart stack: beside it the floors' names stand
     const small = W.w < 600;
     inset.top = small || W.h < 420 ? 62 : 54;                    // the floor's name and the tour button stand along the top
-    inset.bottom = (stack && (NF - 1) * SLIM_GAP > W.h - NAMES_TOP - 18) || (noWalls && (stack || v.floor != null)) ? 46 : v.floor == null ? 12 : small ? 42 : 22;      // the note about the names, or that no walls are drawn
+    inset.bottom = (stack && (NF - 1) * SLIM_GAP > W.h - NAMES_LAST - NAMES_END) || (noWalls && (stack || v.floor != null)) ? 46 : v.floor == null ? 12 : small ? 42 : 22;      // the note about the names, or that no walls are drawn
     inset.right = stack ? Math.max(...labels.map((L) => (small || slimStack ? L.short : L.full))) + (small || slimStack ? 26 : 14) : 0;
     return true;
   };
@@ -713,11 +699,11 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     }
   };
   // Every floor is named where the picture is high enough: beside its own floor, or in a column with a line to it. The names start under
-  // the tour button, or, when that room is missed, at the very top.
+  // the tour button, or, when that room is missed, only as much higher as they need.
   const stackNames = (short) => {
-    const opt = { gap: short ? SLIM_GAP : 36, bottom: W.h - 18 };
+    const opt = { gap: short ? SLIM_GAP : 36, bottom: W.h - NAMES_END, high: W.h };
     const r = floorNames(spotY, floors, { ...opt, top: NAMES_TOP });
-    const most = r.left ? floorNames(spotY, floors, { ...opt, top: 18 }) : r;
+    const most = r.left ? floorNames(spotY, floors, { ...opt, top: Math.max(NAMES_LAST, Math.min(NAMES_TOP, opt.bottom - (NF - 1) * opt.gap)) }) : r;
     return most.at.size > r.at.size ? most : r;
   };
   // Long names or short ones, for the whole of this view: looked at from where the camera comes to rest.
@@ -796,10 +782,11 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     // Not every apartment's name fits on a small picture: say so, so nobody thinks one is missing. The note's own place is kept free from the start.
     if (aptTotal && !tour && !litTag) OBSTACLES.push({ l: 0, t: W.h - noteH - (noWalls ? 48 : 12), r: noteW + 14, b: W.h, note: true });
     // While the picture moves a name keeps its side, so nothing jumps about. Once it rests, a fresh try is taken when it names more homes.
+    // A picture that stands still keeps every name where it is, whatever glows or fades on it (namesTurn).
     const pose = [view.floor, W.w, W.h, namesOn, tour ? tour.no : '', ...camera.position.toArray().map((v) => v.toFixed(2)), ...controls.target.toArray().map((v) => v.toFixed(2))].join();
-    const same = resting && !hand && atRest && pose === settled && !(coveredThen && !blocks.length);
-    const anew = resting && !hand && !same && !litTag;
-    const got = same ? keepTags(atRest, items, { w: W.w, h: W.h, blocks: OBSTACLES }) : bestTags(items, { w: W.w, h: W.h, blocks: OBSTACLES, was: sides, max: W.w < 600 ? 14 : 60 }, anew);
+    const how = namesTurn({ pose, settled, rest: atRest, resting, hand, lit: litTag, covered: blocks.length > 0, coveredThen });
+    const anew = how === 'anew';
+    const got = how === 'keep' ? keepTags(atRest, items, { w: W.w, h: W.h, blocks: OBSTACLES }) : bestTags(items, { w: W.w, h: W.h, blocks: OBSTACLES, was: sides, max: W.w < 600 ? 14 : 60 }, anew);
     if (anew) { settled = pose; atRest = got; coveredThen = blocks.length > 0; }
     const next = new Map(sides);
     let aptShown = 0;

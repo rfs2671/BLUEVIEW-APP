@@ -30,7 +30,7 @@ import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
-import { LONGEST_WORD, wordColumn } from '../../../src/styles/wordWidth';
+import { LONGEST_WORD, typedName, wordColumn } from '../../../src/styles/wordWidth';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
@@ -723,7 +723,7 @@ export default function ProjectPlanToolsScreen() {
               <View style={styles.bandRow}>
                 <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
                 <View style={styles.jobWords}>
-                  {projectName ? <Text style={[styles.jobName, text]}>{projectName}</Text>
+                  {projectName ? <Text style={[styles.jobName, text]}>{typedName(projectName)}</Text>
                     : projectRes.loadState === 'loading'
                       ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
                       : <Text style={[styles.jobName, text]}>This job</Text>}

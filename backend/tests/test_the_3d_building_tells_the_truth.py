@@ -129,6 +129,14 @@ class AStrongWallWins(unittest.TestCase):
             self.assertEqual(m["rows"]["walls"]["drawn"] + m["rows"]["walls"]["refused"], m["rows"]["walls"]["rows"])
             (why,) = [r["why"] for r in m["refused_detail"] if r["id"].endswith("w9FLOOR_2filed")]
             self.assertIn("drawn once", why)
+            # it IS on the picture, as the strong wall: it is not among the parts a person is told are not shown
+            self.assertEqual([r for r in m["refused"] if "wall" in r["what"]], [], element)
+
+    def test_a_wall_read_twice_is_drawn_once_and_not_told_as_missing(self):
+        m = build(extra_walls=[T.wall(9, "FLOOR_2", (300, 400, 600, 418)), T.wall(10, "FLOOR_2", (310, 400, 590, 418))])
+        self.assertEqual(len([r for r in m["refused_detail"] if "not drawn twice" in r["why"]]), 1)
+        self.assertEqual([r for r in m["refused"] if "wall" in r["what"]], [])
+        self.assertEqual(m["rows"]["walls"]["drawn"] + m["rows"]["walls"]["refused"], m["rows"]["walls"]["rows"])
 
     def test_the_plain_wall_is_kept_where_the_strong_one_does_not_cover_it(self):
         m = build(extra_walls=[T.wall(9, "FLOOR_2", (300, 400, 780, 418))], structure=[self.shear((300, 400, 600, 418))])
@@ -241,7 +249,7 @@ class ThePlanPicturesGround(unittest.TestCase):
         self.assertAlmostEqual(m["outline_ft"]["x1"], 60.0, places=1)
         self.assertGreater(m["plan_ft"]["x1"], 70.0)
         from lib import plan_floor_picture as F
-        self.assertTrue(all(p["box_ft"]["x1"] > 71.0 for p in F.placements(dict(m, registrations=T.REGS))))
+        self.assertTrue(all(p["core_ft"]["x1"] > 71.0 for p in F.placements(dict(m, registrations=T.REGS))))
 
     def test_a_stray_part_does_not_stretch_it(self):
         m = build(extra_walls=[T.wall(9, "FLOOR_2", (6000, 5000, 6100, 5010))])

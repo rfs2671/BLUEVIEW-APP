@@ -75,16 +75,38 @@ ok(/planAt\[i\]\.url !== url \|\| !studio\.boards\[i\]\) continue;\s*\n\s*studio
 ok(SCENE.indexOf('setTimeout(fetchPlans, 0)') > SCENE.indexOf('const firstFrame = performance.now()') && SCENE.indexOf('const firstFrame = performance.now()') > SCENE.indexOf("setView(first, { instant: true"), 'the building is on screen before any other drawing is asked for');
 ok(/pt\.high = pt\.slot < NF/.test(SCENE) && /pickPart\(o1, ray\.d, tapParts\(i\), to\.cut === 0 && i < NF \? baseY\[i\] \+ CUT_FT : Infinity\)/.test(SCENE), 'with the walls cut low, the piece over a door cannot be tapped (pickPart is told where the cut is)');
 
-// aiming at the middle of what is seen
-const dir = M.viewDirection({ floor: 'a', split: false, above: false, kind: null }, 0.3, false);
-const pts = [];
-for (const x of [-60, 60]) for (const y of [0, 5]) for (const z of [-50, 50]) pts.push({ x, y, z });
-const span = (at, dist) => { const u = M.screenUp(dir); let lo = 9; let hi = -9; for (const p of pts) { const q = { x: p.x - at.x, y: p.y - at.y, z: p.z - at.z }; const k = (q.x * u.x + q.y * u.y + q.z * u.z) / (dist - (q.x * dir.x + q.y * dir.y + q.z * dir.z)); lo = Math.min(lo, k); hi = Math.max(hi, k); } return Math.abs(hi + lo) / (hi - lo); };
-let at = { x: 0, y: 2.5, z: 0 };
-const before = span(at, 260);
-for (let i = 0; i < 3; i++) { const m = M.middleShift(pts, at, dir, 260); const u = M.screenUp(dir); at = { x: at.x + u.x * m, y: at.y + u.y * m, z: at.z + u.z * m }; }
-ok(before > 0.05 && span(at, 260) < 0.01, `a floor seen at a slant is put in the middle of the picture (off by ${(before * 100).toFixed(0)}% before, ${(span(at, 260) * 100).toFixed(1)}% after)`);
-ok(M.middleShift([], at, dir, 100) === 0, 'nothing to look at: no move');
+const L = loadEsm('src/components/modelViewerLook.js');
+// WHAT IS ON SHOW FITS THE FREE PART OF THE PICTURE, whatever its shape, whichever way it is looked at, whatever stands on the picture.
+{
+  const seenAt = (corners, r, dir, w, h, vfov) => {        // where each corner lands, in dots from the picture's top left
+    const n = Math.hypot(dir.x, dir.z); const rt = { x: dir.z / n, z: -dir.x / n }; const up = M.screenUp(dir); const f = h / 2 / Math.tan(vfov / 2);
+    return corners.map((p) => {
+      const q = { x: p.x - r.x, y: p.y - r.y, z: p.z - r.z }; const deep = r.dist - (q.x * dir.x + q.y * dir.y + q.z * dir.z);
+      return { x: w / 2 + (f * (q.x * rt.x + q.z * rt.z)) / deep, y: h / 2 - (f * (q.x * up.x + q.y * up.y + q.z * up.z)) / deep, deep };
+    });
+  };
+  const vfov = (40 * Math.PI) / 180; let bad = ''; let n = 0; let loose = 0; let off = 0;
+  for (const [sx, sy, sz] of [[40, 5, 40], [400, 5, 20], [20, 30, 400], [300, 60, 12], [12, 200, 12], [140, 90, 60], [1, 1, 1]]) {
+    const corners = L.boxCorners({ min: { x: -sx / 2 + 7, y: 0, z: -sz / 2 - 3 }, max: { x: sx / 2 + 7, y: sy, z: sz / 2 - 3 } });
+    for (const [w, h] of [[390, 420], [300, 320], [750, 330], [1100, 560], [1900, 700]]) for (const free of [{}, { top: 62, bottom: 46, right: 84 }, { top: 54, bottom: 12, right: 150 }]) {
+      for (let az = -3; az < 3.2; az += 0.4) for (const view of [{ floor: 'a' }, { floor: 'a', above: true }, { floor: null, split: true }]) for (const tall of [true, false]) {
+        const dir = M.viewDirection(view, az, view.floor == null, tall);
+        const f = { top: 0, bottom: 0, right: 0, ...free };
+        const r = L.fitFrame(corners, dir, vfov, w, h, f, 0.94);
+        const at = seenAt(corners, r, dir, w, h, vfov); n += 1;
+        const l = Math.min(...at.map((q) => q.x)); const rr = Math.max(...at.map((q) => q.x)); const t = Math.min(...at.map((q) => q.y)); const b = Math.max(...at.map((q) => q.y));
+        if (!at.every((q) => q.deep > 0) || l < -0.01 || rr > w - f.right + 0.01 || t < f.top - 0.01 || b > h - f.bottom + 0.01) bad = bad || `${sx}x${sy}x${sz} on ${w}x${h}, turned ${az.toFixed(1)}: ${[l, rr, t, b].map(Math.round)}`;
+        const full = Math.max((rr - l) / ((w - f.right) * 0.94), (b - t) / ((h - f.top - f.bottom) * 0.94)); if (full < 0.999) loose += 1;
+        off = Math.max(off, Math.abs(l + rr - (w - f.right)) / w, Math.abs(t + b - f.top - (h - f.bottom)) / h);
+      }
+    }
+  }
+  ok(!bad, `every corner is on the picture and clear of what stands on it, ${n} cases (${bad || 'none cut off'})`);
+  ok(!loose && off < 0.01, `and it is as big as it can be, in the middle of the free part (${loose} too small, ${(off * 100).toFixed(1)}% off)`);
+  const tiny = L.fitFrame(L.boxCorners({ min: { x: 0, y: 0, z: 0 }, max: { x: 9, y: 9, z: 9 } }), M.viewDirection({ floor: 'a' }, 0, false), vfov, 200, 100, { top: 62, bottom: 46, right: 190 }, 0.94);
+  ok(tiny.dist > 0 && Number.isFinite(tiny.x + tiny.y + tiny.z + tiny.dist), 'a picture too small for its buttons still shows something');
+  ok(/fitFrame\(shown\.corners/.test(SCENE), 'the viewer frames with it');
+}
 
 (async () => {
   // THE CONTROL: the same file through the general loader gives the same parts in the same order with the same numbers.

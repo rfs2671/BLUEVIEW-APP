@@ -137,15 +137,24 @@ function plural(noun, n) {
   return `${noun}s`;
 }
 
-/** "3 shear wall on S-104" -> "3 shear walls on S-104". */
-export function partsText(what) {
+/** "3 shear wall on S-104" -> { n: 3, noun: "shear wall", m: the parts of the text }, or null. */
+function partsOf(what) {
   const m = String(what == null ? '' : what).trim().match(/^(\d+)\s+(.*?)(\s+on\s+.+)?$/i);
-  if (!m) return String(what == null ? '' : what).trim();
-  const n = Number(m[1]);
+  if (!m) return null;
   const rest = m[2].toLowerCase();
-  const hit = NOUNS.find(([re]) => new RegExp(`^${re.source}$`).test(rest));
-  const noun = hit ? hit[1] : rest;
-  return `${n} ${plural(noun, n)}${m[3] ? m[3].replace(/^\s+on\s+/i, ' (drawing ') + ')' : ''}`;
+  const hit = NOUNS.find(([re]) => new RegExp(`^(?:${re.source})$`).test(rest));
+  return { n: Number(m[1]), noun: hit ? hit[1] : rest, m };
+}
+
+/** How many: "3 beams". A wall is read in as many pieces as its lines have, so pieces of wall are "some walls", never a number of them. */
+const howMany = (n, noun) => (n > 1 && /\bwall$/.test(noun) ? `some ${plural(noun, n)}` : `${n} ${plural(noun, n)}`);
+
+/** "3 beam on S-104" -> "3 beams (drawing S-104)". */
+export function partsText(what) {
+  const p = partsOf(what);
+  if (!p) return String(what == null ? '' : what).trim();
+  const { n, noun, m } = p;
+  return `${howMany(n, noun).replace(/^s/, 'S')}${m[3] ? m[3].replace(/^\s+on\s+/i, ' (drawing ') + ')' : ''}`;
 }
 
 /** The server's reason for leaving a part out, said plainly. */
@@ -165,7 +174,6 @@ export function whyText(why) {
   if (/apartment table|no position in the room/.test(t)) return 'its size is printed in a table, not on the room itself, so it has no place to draw';
   if (/no pipe circle/.test(t)) return 'we could not follow the pipe from its tag to the pipe itself';
   if (/below the slab/.test(t)) return 'they are under the lowest floor, and the drawings give no height there';
-  if (/covered by other walls/.test(t)) return 'they are the same walls, drawn twice';
   if (/does not register|not placed on the architectural plan|registration not/.test(t)) return 'we could not line this drawing up with the floors under it';
   if (/no model of this kind/.test(t)) return 'we do not draw this kind of part yet';
   if (/names no level/.test(t)) return 'the drawing does not say which floor it is';
@@ -178,22 +186,28 @@ export function whyText(why) {
   return 'the drawing does not give enough yet';
 }
 
+/**
+ * The server's rows for what is really not on the picture. A wall that is drawn as the strong wall in its place, or once instead of twice, IS
+ * on it (a server from before this was told apart still sends such rows).
+ */
+const leftOut = (refused) => (Array.isArray(refused) ? refused : [])
+  .filter((r) => r && (r.what || r.why) && !/drawn once|not drawn twice/i.test(String(r.why || '')));
+
 /** One calm line: "Some parts are not shown yet (3 beams, 2 posts)." or '' when nothing is left out. */
 export function notShownLine(refused) {
-  const rows = Array.isArray(refused) ? refused.filter((r) => r && (r.what || r.why)) : [];
+  const rows = leftOut(refused);
   if (!rows.length) return '';
   // One figure for each kind, whatever drawings it is on; the parts of the building first, the most of them first, and the printed
   // names last: what a person would miss is what is said.
   const by = new Map();
   for (const r of rows) {
-    const t = partsText(r.what).replace(/\s*\(drawing [^)]*\)/, '');
-    const m = t.match(/^(\d+)\s+(.*)$/);
-    const noun = m ? (NOUNS.find(([, w]) => w === m[2] || plural(w, 2) === m[2]) || [null, m[2]])[1] : t;
+    const m = partsOf(r.what);
+    const noun = m ? m.noun : String(r.what == null ? '' : r.what).trim();
     if (!by.has(noun)) by.set(noun, { noun, n: 0, bare: !m });
-    by.get(noun).n += m ? Number(m[1]) : 0;
+    by.get(noun).n += m ? m.n : 0;
   }
   const names = [...by.values()].sort((a, b) => /label|tag$/.test(a.noun) - /label|tag$/.test(b.noun) || b.n - a.n)
-    .map((q) => (q.bare ? q.noun : `${q.n} ${plural(q.noun, q.n)}`)).filter(Boolean);
+    .map((q) => (q.bare ? q.noun : howMany(q.n, q.noun))).filter(Boolean);
   const shown = names.slice(0, 3).join(', ');
   return `Some parts are not shown yet${shown ? ` (${shown}${names.length > 3 ? ', and more' : ''})` : ''}.`;
 }
@@ -245,7 +259,7 @@ export function whatIsHere(kinds) {
 
 /** The rows under "More detail": [{ text, why }]. */
 export function notShownRows(refused) {
-  return (Array.isArray(refused) ? refused : []).filter((r) => r && (r.what || r.why))
+  return leftOut(refused)
     .map((r) => ({ text: partsText(r.what), why: whyText(r.why) }));
 }
 

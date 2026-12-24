@@ -51,6 +51,17 @@ group('what is told', () => {
   ok(/One wall on the 1st floor stands far away from the building/.test(G.strayLine([{ kind: 'wall', level: 'FLOOR_1' }])) && G.strayLine([]) === '', 'a stray part is named');
 });
 
+group('what is not shown', () => {
+  // a wall drawn as the strong wall, or once instead of twice, IS on the picture
+  const on = [{ what: '71 wall on A-1, A-2', why: "the same wall is on the engineer's drawing as a strong wall: it is drawn once, as the strong wall" }, { what: '13 wall on A-1', why: 'wholly covered by other walls read at the same place: not drawn twice' }];
+  ok(W.notShownLine(on) === '' && W.notShownRows(on).length === 0, `what is drawn is not said to be missing: ${W.notShownLine(on)}`);
+  const some = [...on, { what: '32 wall on A-6', why: 'the sheet does not register to the base plan: x' }, { what: '279 column on A-1', why: 'no model of this kind of element exists' }];
+  ok(W.notShownLine(some) === 'Some parts are not shown yet (279 columns, some walls).', `pieces of wall are not a number of walls: ${W.notShownLine(some)}`);
+  const rows = W.notShownRows(some);
+  ok(rows.length === 2 && rows[0].text === 'Some walls (drawing A-6)' && rows[1].text === '279 columns (drawing A-1)', `nor in More detail: ${rows.map((r) => r.text).join('; ')}`);
+  ok(W.notShownLine([{ what: '10 shear wall on A-6', why: 'x' }, { what: '4 bearing wall on A-6', why: 'x' }]) === 'Some parts are not shown yet (some shear walls, some load-bearing walls).', 'the strong walls too');
+});
+
 group('stairs', () => {
   const s = (no, x) => ({ kind: 'stair', stair_no: no, run_from: 'FLOOR_1', run_to: 'FLOOR_7', run_sheets: ['a', 'b', 'c', 'd', 'e'], outline_read: true, typical_note: 'floors 5, 6 and 7 share one drawing', ...x });
   const said = T.stairsSay([s(1), s(2)]);
@@ -110,6 +121,14 @@ group('names', () => {
     const open = L.keepTags ? L.keepTags(rest, all, { ...o, blocks: card }) : new Map();
     ok(open.size >= 5 && open.size <= rest.size && [...open].every(([k, p]) => p.x === rest.get(k).x && p.y === rest.get(k).y && p.y + 26 <= 220), 'an answer that opens moves no name: it only covers some');
     const named = L.keepTags ? L.keepTags(rest, all.map((q) => (q.id === 'h6' ? { ...q, force: true, ay: 200 } : q)), { ...o, blocks: card }) : new Map();
+    // what is lit glows for a while: every frame of it is drawn with the picture standing still, and no name may move in any of them
+    const how = L.namesTurn || (() => 'none');
+    const still = { pose: 'p', settled: 'p', rest: true, hand: false, lit: true, covered: true, coveredThen: false };
+    ok(how({ ...still, resting: false }) === 'keep' && how({ ...still, resting: true }) === 'keep', 'the names stay while what was tapped glows');
+    ok(how({ ...still, hand: true, resting: false }) === 'keep', 'and while a finger only rests on the picture');
+    ok(how({ ...still, pose: 'q', resting: false, lit: false }) === 'follow' && how({ ...still, pose: 'q', resting: true, lit: false }) === 'anew', 'a turned picture takes its names along, and settles them once it rests');
+    ok(how({ ...still, pose: 'q', resting: true, lit: true }) === 'follow', 'with something lit nothing is settled anew');
+    ok(how({ ...still, resting: true, lit: false, covered: false, coveredThen: true }) === 'anew', 'names first placed round an answer are placed again when it closes');
     ok(named.has('h6') && named.get('h6').y + 26 <= 220 && [...named].every(([k, p]) => k === 'h6' || (p.x === rest.get(k).x && p.y === rest.get(k).y)), 'what was tapped is named where the answer is not, and no other name moves for it');
   }
   const f7 = Array.from({ length: 7 }, (_, i) => `FLOOR_${i + 1}`);
@@ -117,6 +136,20 @@ group('names', () => {
   ok(r.at.size === 7 && r.left === 0 && r.lead === true, 'floors that lie close together are all named, with a line from each name');
   const ys = [...r.at.keys()].sort((a, b) => a - b).map((k) => r.at.get(k));
   ok(ys.every((y, i) => y >= 18 && y <= 250 && (!i || ys[i - 1] - y >= 26.9)), 'and no two names touch');
+  {
+    // a phone held sideways: the top floors stand higher on the picture than the names may start
+    let bad = '';
+    for (let h = 300; h <= 420; h += 5) for (let step = 12; step <= 40; step += 1) for (const top of [76, 18]) {
+      const at = f7.map((_, i) => h - 30 - i * step);
+      const seen = at.filter((y) => y >= 0 && y <= h).length;
+      const q = L.floorNames(at, f7, { gap: 27, top, bottom: h - 18, high: h });
+      if (q.at.size + q.left !== seen) bad = bad || `${h} high, ${step} apart, names from ${top}: ${seen} floors on the picture, ${q.at.size} named, ${q.left} said to be missing`;
+      if ((seen - 1) * 27 <= h - 18 - top && q.left) bad = bad || `${h} high, ${step} apart: room for all, ${q.left} left out`;
+      const l = [...q.at].sort((a, b) => a[0] - b[0]).map((e) => e[1]);
+      if (l.some((y, i) => y < top - 0.1 || y > h - 17.9 || (i && l[i - 1] - y < 26.9))) bad = bad || `${h} high, ${step} apart: names at ${l.map(Math.round).join()}`;
+    }
+    ok(!bad, `every floor on the picture has its name, or is said not to (${bad || 'none missed'})`);
+  }
   ok(!L.floorNames(f7.map((_, i) => 600 - i * 60), f7, { gap: 27, top: 18, bottom: 700 }).lead, 'where there is room no line is needed');
 });
 
@@ -131,6 +164,11 @@ group('the plan picture', () => {
   const q = P.inkBox(g, w, h, { x0: 0, z0: 0, x1: 50, z1: 40 }, 1);
   ok(Math.abs(q.box.x0 - 9) < 0.01 && q.box.x1 === 50 && Math.abs(q.box.z0 - 4) < 0.01 && Math.abs(q.box.z1 - 31.5) < 0.01, `the board is the plan's own size: ${JSON.stringify(q)}`);
   ok(q.cut.join() === 'right' && /goes on past the right side/.test(P.planCutLine(q.cut)) && P.planCutLine([]) === '', 'a plan that runs off its picture says on which side');
+  // what was read reaches from 12 to 47 ft across and 3 to 32 down: the board has that size from the start and only grows where the plan goes on
+  const kn = { x0: 12, z0: 3, x1: 47, z1: 32 };
+  const u = P.inkBox(g, w, h, { x0: 0, z0: 0, x1: 50, z1: 40 }, 1, kn);
+  ok(Math.abs(u.box.x0 - 9) < 0.01 && u.box.x1 === 50 && Math.abs(u.box.z0 - 3) < 0.01 && Math.abs(u.box.z1 - 32) < 0.01, `where the plan ends inside what was read the board stands still: ${JSON.stringify(u.box)}`);
+  ok(P.planOrder([{ level: 'F', url: 'u', searched: true, known_ft: kn, box_ft: { x0: 0, z0: 0, x1: 50, z1: 40 } }])[0].known.x1 === 47, 'the server says which part is known');
   ok(P.inkBox(new Uint8Array(100).fill(255), 10, 10, { x0: 0, z0: 0, x1: 5, z1: 5 }, 1) === null, 'an empty picture has no size of its own');
 });
 
@@ -147,6 +185,17 @@ group('one stray part', () => {
     const set = B.strayParts([...house.map((b) => ({ min: { x: b.min.x * s, z: 0 }, max: { x: b.max.x * s, z: 30 * s } })), { min: { x: 41 * s + d, z: 5 }, max: { x: 42 * s + d, z: 6 } }]);
     ok(set.size === (d > 25 && d > (41 * s) / 3 ? 1 : 0), `size ${s}, ${d} ft away`);
   }
+});
+
+group('a very long word', () => {
+  const S = loadEsm('src/utils/softWords.js');
+  const parts = (t) => t.split(/[\s\u00ad-]+/);
+  for (const t of ['Pneumonoultramicroscopicsilicovol', 'A'.repeat(80), '12 Extraordinarilylongstreetnameburg Avenue']) {
+    const q = S.softWords(t);
+    ok(q.replace(/\u00ad/g, '') === t && parts(q).every((x) => x.length <= S.LONGEST), `${t.slice(0, 20)}: may be parted, nothing is lost`);
+    ok(parts(q).every((x) => x.length >= 4 || t.includes(` ${x}`) || t.startsWith(`${x} `)), 'never down to a few letters');
+  }
+  ok(S.softWords('Boulevard Apartments, Building 4') === 'Boulevard Apartments, Building 4' && S.softWords(null) === '', 'an ordinary name is left as it is');
 });
 
 group('wired', () => {

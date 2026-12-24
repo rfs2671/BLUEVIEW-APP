@@ -56,8 +56,8 @@ class Placement(unittest.TestCase):
     def test_a_floor_is_placed_by_its_own_shift(self):
         got = {p["level"]: p for p in F.placements(model([reg("A-1", "p1"), reg("A-2", "p2", 5.0, -7.0)]))}
         m = F.MARGIN_FT
-        self.assertEqual(got["FLOOR_1"]["box_ft"], {"x0": -m, "z0": -30 - m, "x1": 40 + m, "z1": m})
-        self.assertEqual(got["FLOOR_1"]["box_pt"], (100 - 10 * m, 100 - 10 * m, 500 + 10 * m, 400 + 10 * m))
+        self.assertEqual(got["FLOOR_1"]["core_ft"], {"x0": -m, "z0": -30 - m, "x1": 40 + m, "z1": m})
+        self.assertEqual(got["FLOOR_1"]["core_pt"], (100 - 10 * m, 100 - 10 * m, 500 + 10 * m, 400 + 10 * m))
         self.assertEqual(got["FLOOR_2"]["box_ft"], got["FLOOR_1"]["box_ft"])          # one board size for the whole stack
         self.assertEqual(got["FLOOR_2"]["box_pt"][0] - got["FLOOR_1"]["box_pt"][0], 5.0)
         self.assertEqual(got["FLOOR_2"]["box_pt"][1] - got["FLOOR_1"]["box_pt"][1], -7.0)
@@ -93,8 +93,8 @@ class Placement(unittest.TestCase):
             self.assertIsNone(F.clean_name(bad), bad)
 
 
-class WhereTheRoomWallsAreNotRead(unittest.TestCase):
-    """The parts read then reach only as far as the strong walls: the plan drawn on the sheet goes on past them, and all of it must show."""
+class ThePlanGoesOnPastWhatWasRead(unittest.TestCase):
+    """The parts read reach only as far as they were read: the plan drawn on the sheet can go on past them, and all of it must show."""
 
     def strong(self, **kw):
         return dict(model([reg("A-1", "p1")], [{"level": "FLOOR_1", "sheet": "A-1", "kind": "shear wall"}]), **kw)
@@ -106,8 +106,23 @@ class WhereTheRoomWallsAreNotRead(unittest.TestCase):
         self.assertLess(p["box_ft"]["x0"], -20)
         self.assertGreater(p["box_ft"]["x1"], 60)
         self.assertEqual(p["ppf"], 10.0)
-        (q,) = F.placements(model([reg("A-1", "p1")], [{"level": "FLOOR_1", "sheet": "A-1", "kind": "wall"}]))
-        self.assertNotIn("core_pt", q)                       # room walls are read: they say how far the plan goes
+
+    def test_a_room_wall_read_somewhere_does_not_cut_the_plan_back_to_what_was_read(self):
+        """How far a plan goes is on its own drawing. One wall read (or all of them, or a wall of another floor) says nothing of it."""
+        two = [reg("A-1", "p1"), reg("A-2", "p2")]
+        strong = [{"level": lv, "sheet": sh, "kind": "shear wall"} for lv, sh in (("FLOOR_1", "A-1"), ("FLOOR_2", "A-2"))]
+        want = [(p["level"], p["box_ft"], p["core_ft"]) for p in F.placements(model(two, strong))]
+        self.assertEqual(len(want), 2)
+        for walls in ([("FLOOR_2", "A-2")], [("FLOOR_1", "A-1")], [("FLOOR_1", "A-1")] * 40 + [("FLOOR_2", "A-2")] * 40):
+            els = strong + [{"level": lv, "sheet": sh, "kind": "wall"} for lv, sh in walls]
+            self.assertEqual([(p["level"], p["box_ft"], p["core_ft"]) for p in F.placements(model(two, els))], want, len(walls))
+
+    def test_the_viewer_is_told_the_known_part_so_the_ground_stands_still(self):
+        from lib import plan_model3d as M
+        (row,) = M.floor_plans(self.strong(), "p")
+        m = F.MARGIN_FT
+        self.assertIs(row["searched"], True)
+        self.assertEqual(row["known_ft"], {"x0": -m, "z0": -30 - m, "x1": 40 + m, "z1": m})
 
     def drawn(self, d):
         """Twelve points a foot. The known part is 240..480; the plan runs on to 100 on the left, with a room across a hall; a detail and a title stand apart."""
@@ -122,6 +137,37 @@ class WhereTheRoomWallsAreNotRead(unittest.TestCase):
         for x in (620, 640):
             rect(d, x, 150, x + 1, 250)
             rect(d, x + 7, 150, x + 8, 250)                  # another drawing, away from this one
+
+    def test_a_table_printed_close_beside_the_plan_is_not_followed(self):
+        """Its black title bar is as thick as a wall and reaches the empty margin round what was read, but it touches nothing that was read."""
+        def d_(d):
+            self.drawn(d)
+            rect(d, 502, 180, 690, 200)                      # the bar: 20 inches high, 14 points past the plan's right wall
+            for y in range(215, 330, 15):
+                rect(d, 502, y, 690, y + 1)                  # and the table's lines under it
+        box, core = (0, 0, 700, 400), (222, 82, 499, 326)     # what was read is 240..481 across: the core is 18 points wider all round
+        a = shade(F.picture(page(d_), DPI, box, core_pt=core, ppf=12.0))
+        k = a.shape[1] / 700
+        self.assertGreater(a[round(178 * k):round(335 * k), round(504 * k):round(695 * k)].min(), 230)
+        self.assertGreater((a[:, round(98 * k):round(110 * k)] < 120).sum(), 200)          # the plan's own far wall still is
+
+    def test_a_pair_of_lines_that_runs_off_and_closes_nothing_is_not_followed(self):
+        """A pipe in the street or a lot line and a curb: two lines as far apart as a wall's faces, along the house and on past it. A wall that
+        runs on past what was read has a wall across it somewhere; a short one (a rail) is let be."""
+        def d_(end):
+            def d(p):
+                self.drawn(p)
+                for y in (84, 93):
+                    rect(p, 100, y, 690 if end != "short" else 560, y + 1)
+                if end == "closed":
+                    for x in (640, 648):
+                        rect(p, x, 84, x + 1, 390)
+            return d
+        for end, shown in (("open", False), ("closed", True), ("short", True)):
+            a = shade(F.picture(page(d_(end)), DPI, (0, 0, 700, 400), core_pt=(240, 80, 485, 315), ppf=12.0))
+            k = a.shape[1] / 700
+            self.assertEqual((a[round(82 * k):round(96 * k), round(505 * k):round(555 * k)] < 160).sum() > 20, shown, end)
+            self.assertGreater((a[:, round(98 * k):round(110 * k)] < 120).sum(), 200, end)
 
     def test_the_whole_plan_is_found_and_what_is_not_the_plan_is_left_out(self):
         box, core = (0, 0, 700, 400), (240, 95, 485, 315)

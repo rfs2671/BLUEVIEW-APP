@@ -177,6 +177,44 @@ export function fitDistance(corners, center, dir, vfov, aspect, fill = 0.9) {
   return need;
 }
 
+/**
+ * THE POSE THAT HOLDS `corners` IN THE FREE PART OF THE PICTURE, looking along -dir: { x, y, z, dist }, the point the camera looks at and how
+ * far back it sits. `w` x `h` dots, `free` { top, bottom, right } the dots along its edges that something else stands on, `fill` how much
+ * of the free part is used. Worked out for the free part itself, corner by corner: a thing is never fitted to the middle and then pushed
+ * aside, because its near end moves further than its middle and would go over the edge. It ends up in the middle of the free part as it is seen.
+ */
+export function fitFrame(corners, dir, vfov, w, h, free, fill = 0.94, least = 0) {
+  const { top = 0, bottom = 0, right = 0 } = free || {};
+  const dot = (2 * Math.tan(vfov / 2)) / h;                         // one dot, for something one foot away
+  const ky = Math.min(1, (0.6 * h) / Math.max(top + bottom, 1e-9)); const kx = Math.min(1, (0.6 * w) / Math.max(right, 1e-9));
+  const n = Math.hypot(dir.x, dir.z);
+  const rx = n < 1e-9 ? 1 : dir.z / n; const rz = n < 1e-9 ? 0 : -dir.x / n;
+  const ux = dir.y * rz; const uy = dir.z * rx - dir.x * rz; const uz = -dir.y * rx;
+  const o = { x: 0, y: 0, z: 0 };
+  for (const p of corners) { o.x += p.x / corners.length; o.y += p.y / corners.length; o.z += p.z / corners.length; }
+  const deep = corners.map((p) => (p.x - o.x) * dir.x + (p.y - o.y) * dir.y + (p.z - o.z) * dir.z);
+  const axis = (at, from, to) => {
+    const mid = (from + to) / 2; const half = ((to - from) / 2) * fill;
+    return { at, lo: mid - half, hi: mid + half };
+  };
+  const side = axis(corners.map((p) => (p.x - o.x) * rx + (p.z - o.z) * rz), (-w / 2) * dot, (w / 2 - right * kx) * dot);
+  const high = axis(corners.map((p) => (p.x - o.x) * ux + (p.y - o.y) * uy + (p.z - o.z) * uz), (bottom * ky - h / 2) * dot, (h / 2 - top * ky) * dot);
+  const past = (q, k, pick) => pick(...q.at.map((v, i) => v + k * deep[i]));
+  const need = (q) => (past(q, q.hi, Math.max) - past(q, q.lo, Math.min)) / (q.hi - q.lo);
+  const dist = Math.max(need(side), need(high), least);
+  const middle = (q) => {
+    let a = past(q, q.hi, Math.max) - q.hi * dist; let b = past(q, q.lo, Math.min) - q.lo * dist;
+    for (let i = 0; i < 30; i++) {
+      const s = (a + b) / 2; let l = Infinity; let r = -Infinity;
+      for (let k = 0; k < deep.length; k++) { const t = (q.at[k] - s) / (dist - deep[k]); if (t < l) l = t; if (t > r) r = t; }
+      if (l + r > q.lo + q.hi) a = s; else b = s;
+    }
+    return (a + b) / 2;
+  };
+  const sx = middle(side); const sy = middle(high);
+  return { x: o.x + rx * sx + ux * sy, y: o.y + uy * sy, z: o.z + rz * sx + uz * sy, dist };
+}
+
 /** The eight corners of a box {min,max}. */
 export function boxCorners(b) {
   const out = [];

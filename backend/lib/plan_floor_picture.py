@@ -21,12 +21,12 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: raised whenever `picture` would draw the same patch differently: it is part of the stored name, so an old one is never served
-PICTURE_VERSION = 5
+PICTURE_VERSION = 6
 #: the longest side of the picture, in dots
 MAX_EDGE = 2048
 #: the patch reaches this far past the parts of the model, in feet
 MARGIN_FT = 1.5
-#: where the room walls are not read, nothing says how far the plan goes: the picture looks this many feet past the known part for the rest of it
+#: what was read of a building never says how far its plan goes on the sheet: the picture looks this many feet past it for the rest of the plan
 SEARCH_FT = 30.0
 #: and may be this many dots long, most of them empty paper the viewer cuts off
 SEARCH_EDGE = 3072
@@ -61,9 +61,10 @@ def unpack_words(packed: Any) -> List[Tuple[int, int, int, int]]:
 
 
 def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """[{level, sheet, page_id, box_pt: (x0, y0, x1, y1) on that sheet, box_ft: {x0, z0, x1, z1} in the model}], one per floor
-    whose sheet is proven to line up. `result` is build_track's; every floor gets the same patch of the building, so the
-    boards of a stack are all one size."""
+    """[{level, sheet, page_id, box_pt: (x0, y0, x1, y1) on that sheet, box_ft: {x0, z0, x1, z1} in the model, core_pt, core_ft}], one per
+    floor whose sheet is proven to line up. `result` is build_track's; every floor gets the same patch of the building. The patch reaches
+    well past the parts that were read (`core_pt`, `core_ft`), whatever they are: only the drawing says how far its plan goes, never the
+    parts, which may have been read on some sheets and not on others. `picture` finds the plan there and leaves the rest paper."""
     o = result.get("origin_pt") or {}
     out = result.get("plan_ft") or result.get("outline_ft") or {}
     if not o.get("pt_per_ft") or not all(k in out for k in ("x0", "x1", "z0", "z1")):
@@ -76,11 +77,8 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     regs: Dict[str, List[dict]] = {}
     for r in result.get("registrations") or []:
         regs.setdefault(str(r.get("sheet_number")), []).append(r)
-    ft = {"x0": out["x0"] - MARGIN_FT, "z0": out["z0"] - MARGIN_FT, "x1": out["x1"] + MARGIN_FT, "z1": out["z1"] + MARGIN_FT}
-    core = None
-    if not any(e.get("kind") == "wall" and e.get("status") != "window" and not e.get("above_opening") for e in result.get("elements") or []):
-        core = ft                         # only strong walls, posts and doors are known: the plan may go on past them
-        ft = {"x0": out["x0"] - SEARCH_FT, "z0": out["z0"] - SEARCH_FT, "x1": out["x1"] + SEARCH_FT, "z1": out["z1"] + SEARCH_FT}
+    reach = lambda by: {"x0": out["x0"] - by, "z0": out["z0"] - by, "x1": out["x1"] + by, "z1": out["z1"] + by}      # noqa: E731
+    core, ft = reach(MARGIN_FT), reach(SEARCH_FT)
     stands = result.get("solids") or {}
     said: Dict[str, List[Tuple[int, int, int, int]]] = {}
     rows = []
@@ -90,15 +88,14 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
         if len(got) != 1 or got[0].get("dx") is None or got[0].get("dy") is None:
             continue                      # not proven to line up, or two pages carry the number: no picture
         dx, dy = float(got[0]["dx"]), float(got[0]["dy"])
-        box = (ft["x0"] * ppf + o["x"] + dx, ft["z0"] * ppf + o["y"] + dy, ft["x1"] * ppf + o["x"] + dx, ft["z1"] * ppf + o["y"] + dy)
+        on_sheet = lambda r: (r["x0"] * ppf + o["x"] + dx, r["z0"] * ppf + o["y"] + dy, r["x1"] * ppf + o["x"] + dx, r["z1"] * ppf + o["y"] + dy)      # noqa: E731
+        box = on_sheet(ft)
         pid = str(got[0]["page_id"])
         if pid not in said:
             said[pid] = unpack_words((result.get("writing") or {}).get(pid))
         rows.append({"words": [q for q in said[pid] if q[0] < box[2] and q[2] > box[0] and q[1] < box[3] and q[3] > box[1]], "level": level, "sheet": sheet, "page_id": pid, "solids": sorted(map(tuple, stands.get(level) or [])),
-                     "box_pt": tuple(round(v, 1) for v in box), "box_ft": {k: round(v, 3) for k, v in ft.items()}})
-        if core:
-            rows[-1].update(ppf=ppf, core_pt=tuple(round(v, 1) for v in (core["x0"] * ppf + o["x"] + dx, core["z0"] * ppf + o["y"] + dy,
-                                                                        core["x1"] * ppf + o["x"] + dx, core["z1"] * ppf + o["y"] + dy)))
+                     "box_pt": tuple(round(v, 1) for v in box), "box_ft": {k: round(v, 3) for k, v in ft.items()},
+                     "ppf": ppf, "core_pt": tuple(round(v, 1) for v in on_sheet(core)), "core_ft": {k: round(v, 3) for k, v in core.items()}})
     # One sheet may be the plan of several floors: they share one picture, looked at with the parts of all of them.
     for p in rows:
         p["solids"] = sorted({q for o_ in rows if (o_["page_id"], o_["box_pt"]) == (p["page_id"], p["box_pt"]) for q in o_["solids"]})
@@ -347,7 +344,9 @@ def whole_plan(grey, core: Sequence[float], per_ft: float, words: Sequence[Seque
     """Where on a sheet the plan is that the `core` rectangle is a part of, as a mask over `grey` (paper white). A wall is two lines up to
     14 inches apart, or a filled strip: those are followed from the core on, across gaps up to a foot and a half, and what they stand
     round is the plan. A single line (the lot's edge, a dimension) leads nowhere; an area hatched or filled more than 30 inches each way
-    (the house next door, a title's black box) is no wall; and another drawing on the sheet stands clear of this one."""
+    (the house next door, a title's black box) is no wall; and another drawing on the sheet stands clear of this one. The walls are followed
+    from what was read, not from the empty margin round it that the core carries: a table printed close by reaches into that. An arm that
+    runs more than ten feet past what was read with no wall across it closes nothing: a pipe in the street, a lot line and its curb."""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
@@ -357,21 +356,34 @@ def whole_plan(grey, core: Sequence[float], per_ft: float, words: Sequence[Seque
     for x0, y0, x1, y1 in words:
         small[max(0, int(y0 * q)):max(0, int(y1 * q) + 1), max(0, int(x0 * q)):max(0, int(x1 * q) + 1)] = 255
     ink = (small < 205).astype(np.uint8)
-    wall = np.zeros((h, w), bool)
+    runs = []                                      # the walls that run across the sheet, and those that run up it
     for ax in (0, 1):
         shut = ndimage.minimum_filter1d(ndimage.maximum_filter1d(ink, 15, axis=ax, mode="constant"), 15, axis=ax, mode="constant")
         thick = ndimage.maximum_filter1d(ndimage.minimum_filter1d(shut, 4, axis=ax, mode="constant"), 4, axis=ax, mode="constant", origin=-1)
         long_ = ndimage.maximum_filter1d(ndimage.minimum_filter1d(thick, 30, axis=1 - ax, mode="constant"), 30, axis=1 - ax, mode="constant", origin=-1)
-        wall |= long_.astype(bool)
+        runs.append(long_.astype(bool))
+    wall = runs[0] | runs[1]
     box = lambda m, n, f: f(m.view(np.uint8), n, mode="constant").astype(bool)      # noqa: E731
     wall &= ~box(box(wall, 30, ndimage.minimum_filter), 37, ndimage.maximum_filter)
     c = [int(round(v * q)) for v in core]
     inside = np.zeros((h, w), bool)
     inside[max(0, c[1]):max(0, c[3]), max(0, c[0]):max(0, c[2])] = True
-    lab, _ = ndimage.label(box(wall, 19, ndimage.maximum_filter) | inside)
-    ids = np.unique(lab[inside])
+    m = int(round(MARGIN_FT * 12))
+    read = np.zeros((h, w), bool)
+    read[max(0, c[1] + m):max(0, c[3] - m), max(0, c[0] + m):max(0, c[2] - m)] = True
+    lab, _ = ndimage.label(box(wall, 19, ndimage.maximum_filter) | read)
+    ids = np.unique(lab[read])
     plan = np.isin(lab, ids[ids > 0])
-    plan = box(plan, 19, ndimage.maximum_filter)
+    far = 120 - m                                  # ten feet, an inch a dot; looked at from outside the margin, clear of the building's own outer wall
+    x0, y0, x1, y1 = (max(0, v) for v in c)
+    for past_, ax in ((np.s_[:, :x0], 1), (np.s_[:, x1:], 1), (np.s_[:y0], 0), (np.s_[y1:], 0)):
+        arms, found = _marks(plan[past_])
+        across = runs[ax][past_] & wall[past_]
+        for i, s in enumerate(found, 1):
+            arm = arms[s] == i
+            if s[ax].stop - s[ax].start > far and not (across[s] & arm).any():
+                plan[past_][s][arm] = False
+    plan = box(plan, 19, ndimage.maximum_filter) | inside
     # a room is not lost through its own open side: what stands between two walls of the plan, across or up and down, is inside
     past = lambda m, ax: np.maximum.accumulate(m, axis=ax) & np.flip(np.maximum.accumulate(np.flip(m, ax), axis=ax), ax)      # noqa: E731
     return past(plan, 0) | past(plan, 1), q

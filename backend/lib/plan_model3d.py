@@ -705,19 +705,21 @@ def _rid(row: dict) -> str:
 
 
 class _Refusals:
-    """Refusals, grouped by (kind, why); the per-element detail is kept."""
+    """Refusals, grouped by (kind, why); the per-element detail is kept. `drawn`: the row makes no part of its own because the very same thing
+    IS drawn (a wall read twice, or an architect's wall where the strong wall stands). It is in the detail, never among what is missing."""
 
     def __init__(self):
         self.items: List[Dict[str, Any]] = []
 
-    def add(self, kind: str, row_id: str, sheet: str, level: Optional[str], why: str, what: str = ""):
+    def add(self, kind: str, row_id: str, sheet: str, level: Optional[str], why: str, what: str = "", drawn: bool = False):
         self.items.append({"kind": kind, "id": row_id, "sheet": sheet, "level": level,
-                           "what": what or kind, "why": why})
+                           "what": what or kind, "why": why, **({"drawn": True} if drawn else {})})
 
     def grouped(self) -> List[Dict[str, str]]:
         g: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
         for it in self.items:
-            g[(it["kind"], it["why"])].append(it)
+            if not it.get("drawn"):
+                g[(it["kind"], it["why"])].append(it)
         out = []
         for (kind, why), its in sorted(g.items()):
             sheets = sorted({str(i["sheet"]) for i in its if i["sheet"]})
@@ -795,7 +797,7 @@ def _trim_walls(elements: List[dict], refused: "_Refusals") -> None:
             if not kept:
                 drop.add(i)
                 refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
-                            "wholly covered by other walls read at the same place: not drawn twice", "wall")
+                            "wholly covered by other walls read at the same place: not drawn twice", "wall", drawn=True)
                 continue
             e["shapes"] = kept
     if drop:
@@ -1773,7 +1775,8 @@ def file_name(model: Dict[str, Any]) -> str:
 
 def floor_plans(model: Dict[str, Any], project_id: str) -> List[Dict[str, Any]]:
     from lib.plan_floor_picture import address, placements
-    return [{"level": p["level"], "sheet": p["sheet"], "box_ft": p["box_ft"], "url": address(project_id, p), **({"searched": True} if p.get("core_pt") else {})}
+    # `searched`: the picture reaches past the building and the viewer trims it to its plan; `known_ft` is the ground of what was read
+    return [{"level": p["level"], "sheet": p["sheet"], "box_ft": p["box_ft"], "url": address(project_id, p), "searched": True, "known_ft": p["core_ft"]}
             for p in placements(model)]
 
 
@@ -2396,7 +2399,7 @@ def _strong_walls_win(elements: List[dict], refused: "_Refusals") -> None:
         for e in gone:
             if not e.get("derived") and id(e["row"]) not in kept:
                 refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
-                            "the same wall is on the engineer's drawing as a strong wall: it is drawn once, as the strong wall", "wall")
+                            "the same wall is on the engineer's drawing as a strong wall: it is drawn once, as the strong wall", "wall", drawn=True)
 
 
 def _el_box(e: dict) -> Tuple[float, float, float, float]:

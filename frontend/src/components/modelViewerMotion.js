@@ -163,23 +163,3 @@ export function screenUp(dir) {
   const n = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
   return { x: ux / n, y: uy / n, z: uz / n };
 }
-
-/**
- * How far up the screen (in feet, along screenUp) the picture's middle is from the target, for points seen from `dist` away along
- * `dir`. A thing seen at a slant is nearer at its bottom and so looks lower and bigger there: aiming at the middle of its box
- * leaves an empty band above it. Moving the target by this much puts the thing itself in the middle.
- */
-export function middleShift(points, target, dir, dist) {
-  const u = screenUp(dir);
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const p of points || []) {
-    const x = p.x - target.x; const y = p.y - target.y; const z = p.z - target.z;
-    const depth = dist - (x * dir.x + y * dir.y + z * dir.z);
-    if (!(depth > 0)) continue;
-    const t = (x * u.x + y * u.y + z * u.z) / depth;
-    if (t < lo) lo = t;
-    if (t > hi) hi = t;
-  }
-  return hi >= lo ? ((lo + hi) / 2) * dist : 0;
-}

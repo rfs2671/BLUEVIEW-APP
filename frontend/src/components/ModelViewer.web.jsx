@@ -120,8 +120,8 @@ async function readWithLoader({ THREE, GLTFLoader }, bytes) {
 const wait = (ms) => new Promise((r) => { setTimeout(() => r(null), ms); });
 
 /**
- * A plan drawing as the scene wants it: { bmp, box, cut }. Where the room walls were not read the server sends a picture that reaches well
- * past the building: it is trimmed here to the plan that is drawn on it, and `box` is the ground that plan really covers.
+ * A plan drawing as the scene wants it: { bmp, box, cut }. The server sends a picture that reaches well past what was read of the building,
+ * so that the whole plan is on it: it is trimmed here to that plan, and `box` is the ground it really covers.
  */
 async function planPicture(blob, plan) {
   const bmp = await window.createImageBitmap(blob);
@@ -135,7 +135,7 @@ async function planPicture(blob, plan) {
   const rgba = g.getImageData(0, 0, c.width, c.height).data;
   const grey = new Uint8Array(c.width * c.height);
   for (let i = 0; i < grey.length; i += 1) grey[i] = rgba[i * 4];
-  const ink = inkBox(grey, c.width, c.height, plan.box);
+  const ink = inkBox(grey, c.width, c.height, plan.box, 1.5, plan.known);
   if (!ink) return { bmp, box: plan.box, cut: [] };
   const [x0, y0, x1, y1] = ink.px.map((v) => Math.round(v / k));
   const w = Math.min(x1, bmp.width) - x0; const h = Math.min(y1, bmp.height) - y0;

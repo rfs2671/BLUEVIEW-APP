@@ -114,6 +114,17 @@ export function keepTags(rest, items, opt = {}) {
   return out;
 }
 
+/**
+ * What becomes of the names in this frame: 'keep' them where they were settled, let them 'follow' the picture, each on its own side, or
+ * settle them 'anew'. As long as the picture stands as it did when they were settled (`pose` is `settled`) they are kept, also while
+ * something on it glows or fades: a frame being drawn is not a picture that moves. Only names settled round an answer (`coveredThen`)
+ * are settled again when that answer is gone.
+ */
+export function namesTurn({ pose, settled, rest, resting, hand, lit, covered, coveredThen }) {
+  if (rest && pose === settled && !(coveredThen && !covered)) return 'keep';
+  return resting && !hand && !lit ? 'anew' : 'follow';
+}
+
 const floorNo = (l) => { const m = /(\d+)/.exec(String(l == null ? '' : l)); return m ? Number(m[1]) : null; };
 /**
  * WHICH FLOORS OF THE STACK ARE NAMED. `ys` where each floor's name would stand (its middle, in dots), bottom floor first. A name is
@@ -138,11 +149,13 @@ export function namedFloors(ys, floors, { gap = 36, top = -Infinity, bottom = In
  * WHERE EACH FLOOR'S NAME STANDS beside the stack: { at: Map(floor -> its middle), left: how many floors have no name, lead }. Every floor
  * is named when the picture is high enough for all the names. Where one stands more than half way to the next floor, `lead` is true: a
  * line goes from each name to its own floor. Only a tower too high for that has some floors without a name, as namedFloors chooses.
+ * `top` and `bottom` are where names may stand, `high` the picture's whole height: a floor seen above or below the names' own room is on
+ * the picture all the same, and is named (its line leads to it) or counted as left out.
  */
-export function floorNames(ys, floors, { gap = 36, top = -Infinity, bottom = Infinity } = {}) {
-  const inside = (ys || []).map((y, i) => i).filter((i) => ys[i] >= top && ys[i] <= bottom);
+export function floorNames(ys, floors, { gap = 36, top = -Infinity, bottom = Infinity, high = null } = {}) {
+  const inside = (ys || []).map((y, i) => i).filter((i) => (high == null ? ys[i] >= top && ys[i] <= bottom : ys[i] >= 0 && ys[i] <= high));
   const n = inside.length;
-  if (n > 1 && (n - 1) * gap <= bottom - top) {
+  if (n && (n - 1) * gap <= bottom - top) {
     // The nearest places that keep the names apart: neighbours that push each other settle around their common middle.
     const heap = [];
     inside.forEach((i, k) => {

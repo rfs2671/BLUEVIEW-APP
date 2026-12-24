@@ -13,12 +13,13 @@ export const CUT_FT = 4.5;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
 
 /** The usable rows of the server's `floor_plans`: { level, url, sheet, box: { x0, z0, x1, z1 }, searched }. A row missing
- * anything is dropped. `searched`: the room walls were not read, so the picture reaches well past the building and is trimmed to its plan. */
+ * anything is dropped. `searched`: the picture reaches well past what was read of the building, to hold the whole plan, and is trimmed to
+ * it here. `known`: the ground of what was read (every floor's the same), or null. */
 export function planOrder(rows) {
   return (Array.isArray(rows) ? rows : []).map((r) => {
     const b = r && r.box_ft;
     if (!r || !r.level || !r.url || !b || ![b.x0, b.z0, b.x1, b.z1].every(num) || b.x1 - b.x0 < 1 || b.z1 - b.z0 < 1) return null;
-    return { level: String(r.level), url: String(r.url), sheet: r.sheet ? String(r.sheet) : '', box: { x0: b.x0, z0: b.z0, x1: b.x1, z1: b.z1 }, searched: r.searched === true };
+    return { level: String(r.level), url: String(r.url), sheet: r.sheet ? String(r.sheet) : '', box: { x0: b.x0, z0: b.z0, x1: b.x1, z1: b.z1 }, searched: r.searched === true, known: r.known_ft && ['x0', 'z0', 'x1', 'z1'].every((k) => num(r.known_ft[k])) ? r.known_ft : null };
   }).filter(Boolean);
 }
 
@@ -82,9 +83,10 @@ export function planTag(plans, level, failed = [], refused = [], here = null) {
 /**
  * THE PLAN'S OWN SIZE inside a picture that reaches past it. `grey` w x h dots of light, `box` the feet the whole picture covers, `margin`
  * the feet left round the plan. { box: the plan's own feet, px: [x0, y0, x1, y1] its dots, cut: the sides where its lines run off the
- * picture }, or null for an empty one.
+ * picture }, or null for an empty one. With `known` (the feet of what was read, its margin counted in) the size is never less than that,
+ * and is that very size on every side where the plan does not go on past it: the ground under the building then stands still.
  */
-export function inkBox(grey, w, h, box, margin = 1.5) {
+export function inkBox(grey, w, h, box, margin = 1.5, known = null) {
   let x0 = w; let x1 = -1; let y0 = h; let y1 = -1;
   const edge = { left: 0, right: 0, top: 0, bottom: 0 };
   for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) {
@@ -98,9 +100,14 @@ export function inkBox(grey, w, h, box, margin = 1.5) {
     if (y === 0) edge.top += 1;
     if (y === h - 1) edge.bottom += 1;
   }
-  if (x1 < 0) return null;
+  if (x1 < 0 && !known) return null;
   const fx = w / (box.x1 - box.x0); const fz = h / (box.z1 - box.z0);
-  const px = [Math.max(0, x0 - margin * fx), Math.max(0, y0 - margin * fz), Math.min(w, x1 + 1 + margin * fx), Math.min(h, y1 + 1 + margin * fz)];
+  let px = x1 < 0 ? null : [x0 - margin * fx, y0 - margin * fz, x1 + 1 + margin * fx, y1 + 1 + margin * fz];
+  if (known) {
+    const k = [(known.x0 - box.x0) * fx, (known.z0 - box.z0) * fz, (known.x1 - box.x0) * fx, (known.z1 - box.z0) * fz];
+    px = px ? [x0 >= k[0] - 0.5 ? k[0] : px[0], y0 >= k[1] - 0.5 ? k[1] : px[1], x1 + 1 <= k[2] + 0.5 ? k[2] : px[2], y1 + 1 <= k[3] + 0.5 ? k[3] : px[3]] : k;
+  }
+  px = [Math.max(0, px[0]), Math.max(0, px[1]), Math.min(w, px[2]), Math.min(h, px[3])];
   return {
     box: { x0: box.x0 + px[0] / fx, z0: box.z0 + px[1] / fz, x1: box.x0 + px[2] / fx, z1: box.z0 + px[3] / fz },
     px, cut: ['left', 'right', 'top', 'bottom'].filter((k) => edge[k] >= 2),
