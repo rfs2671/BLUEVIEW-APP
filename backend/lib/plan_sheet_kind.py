@@ -126,6 +126,8 @@ def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[
     from lib import plan_title_floors as TF
     r = TF.parse(title)
     st, toks = r["status"], tuple(r["tokens"])
+    if st == "named" and TF.numbered_floors(title) is None:
+        return "unparsed", (), TF.floors_unread_why(title)        # the one reader refuses it ("3RD FLOOR & MECHANICAL FLOOR FRAMING PLAN")
     if st == "named" and _numbered(toks) and len(_numbered(toks)) != len(toks):
         return "unparsed", (), f"it names a numbered floor together with {', '.join(t for t in toks if not t.startswith('FLOOR_')).lower()}: no one set of floors"
     if st == "named" and r.get("other_levels"):

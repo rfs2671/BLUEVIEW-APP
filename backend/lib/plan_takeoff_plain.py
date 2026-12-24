@@ -597,7 +597,9 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
             have = [t for t in trades if any(r.set_key == sk and r.trade == t for r in rows)]
             if note:
                 of = u.get("trades") if short_of else u.get("own")
-                hit = [t for t in have if code[t] in (of or ())] or [t for t in trades if code[t] in (of or ())][:1] \
+                only = u.get("only") or ()        # the one quantity the sheet is about, when it is not the whole trade
+                hit = [t for t in have if code[t] in (of or ()) and (not only or t in only)] \
+                    or [t for t in trades if code[t] in (of or ()) and (not only or t in only)][:1] \
                     or [NO_TRADE]
             else:
                 may = _trades_of_step(u["sheet"], u["step"], trades, code)
@@ -614,6 +616,11 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
                 said = f"sheet {u['sheet']}{': ' + note if note else read}" \
                        + (", so a total is at least what it says" if short_of else "")
             places += [(sk, t) for t in hit]
+            if not short_of and u["step"] == "caption":       # where the floor's name came from is said on the floor, whatever the total
+                for i, r in enumerate(rows):
+                    named = {f for f, _q in r.floors} & {_row_floor(f) for f in u.get("floors") or ()}
+                    if r.set_key == sk and r.trade in hit and r.qty is not None and named:
+                        floored[i].setdefault(note, set()).update(named)
             if not short_of:
                 continue
             for i, r in enumerate(rows):
@@ -639,6 +646,9 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
         whole = (before.rstrip(".") + "; " if before.startswith(lead) else lead) + "; ".join(said)
         rows[i] = rows[i]._replace(checked=False, minimum=True, minimum_why=whole,
                                    caveat="; ".join(x for x in [rows[i].caveat] + cav if x))
+    for i in set(floored) - set(short):
+        cav = [f"{floors_phrase(sorted(f, key=_floor_order))}: {note}" for note, f in floored[i].items()]
+        rows[i] = rows[i]._replace(caveat="; ".join(x for x in [rows[i].caveat] + cav if x))
     return rows, out
 
 
@@ -654,6 +664,20 @@ def _with_title_only(rows: List["Item"], title_only: Sequence[tuple]) -> List["I
             r = r._replace(caveat="; ".join(x for x in (r.caveat, said) if x))
         out.append(r)
     return out
+
+
+def _risers_missing(trades: Any, t: Any) -> str:
+    """WHICH riser tags a stack total lacks, how many, and on which sheets: the other tags on those sheets ARE in it. A total of
+    distinct stacks lacks only a tag that is placed on no floor."""
+    placed = {x.item for x in trades.lines if x.trade == t.trade and x.track == t.track} if "Distinct" in t.item else set()
+    by: Dict[str, List[str]] = defaultdict(list)
+    for x in trades.refused:
+        if x.trade == t.trade and x.track == t.track and x.item not in placed:
+            by[str(x.item).replace("Stack ", "", 1)].append(re.sub(r"\.0\d$", "", str(x.sheet)))
+    n = sum(map(len, by.values()))
+    bits = [f"{tag} on {_names(sorted(set(on)))}" for tag, on in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+    return (f"At least this many - {_plural(n, 'riser tag', 'riser tags')} not counted: " + "; ".join(bits[:6])
+            + (f"; and {len(bits) - 6} more" if len(bits) > 6 else ""))
 
 
 def plain(takeoff, height: Optional[dict] = None) -> Plain:
@@ -770,8 +794,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 continue
             short = bool(t.missing) and t.trade == "Plumbing stacks"
             rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what, _r(t.qty), _unit(t.unit), not short, "", minimum=short,
-                             minimum_why="At least this many - riser tags on " + ", ".join(sorted(set(re.findall(
-                                 r"\bP[A-Z]{0,2}-?[\d.]*\d\b", " ".join(re.findall(r"\[([^\]]*)\]", t.missing)))))) + " are not in it" if short else ""))
+                             minimum_why=_risers_missing(tr, t) if short else ""))
     rows, unread = _with_unread(rows, getattr(takeoff, "not_read", ()) or ())
     rows = _with_title_only(rows, getattr(takeoff, "title_only", ()) or ())
     order = {v: i for i, v in enumerate(TRADE_NAME.values())}
@@ -1038,6 +1061,15 @@ def _left_words(ns: Sequence["NotChecked"], has_rows: bool) -> str:
     return "; ".join(parts)
 
 
+#: over the pages that are named and leave nothing out (a letter, a used sheet with a note)
+NAMED_TITLE = "Pages that leave no number above short"
+
+
+def left_out_count(entries: Iterable["NotChecked"]) -> int:
+    """How much is left out of the numbers: a page only named (kind "named") leaves nothing out, and a complete set is Ready with it."""
+    return sum(n.count for n in entries if n.kind != "named")
+
+
 def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
     """The numbers the screen's Quantities card says, counted from the SAME Plain the PDF and the workbook's first
     sheet are printed from: `checked` = rows whose number is shown as checked ("Yes"), `not_checked` = the PDF's
@@ -1046,8 +1078,8 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
     sets = [k for k in SET_ORDER if any(a.set_key == k for a in p.areas)]
     areas = [dict(zip(("set", "rooms", "sf", "unread", "disagree"), (k, t["rooms"], t["sf"], t["unread"], t["disagree"])))
              for k in sets for t in [area_totals(p, k)]]
-    return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": sum(n.count for n in p.not_checked),
-            # one entry per Not-checked entry, in the page's own plain words (the counts add up to `not_checked`)
+    return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": left_out_count(p.not_checked),
+            # one entry per Not-checked entry, in the page's own plain words (those that leave something out add up to `not_checked`)
             "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
                          for t in tallies(p, heights)],
@@ -1210,8 +1242,14 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
         for note in floor_notes(p, k):
             out.append(f"<div class='hdrnote'>{e(note)}</div>")
     nc = [n for n in p.not_checked if n.in_set(only)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
-    for n in nc:
+    below = ("The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings."
+             if left_out_count(nc) or not nc else "Nothing below is missing from them.")
+    out.append(f"<h2>Not checked ({left_out_count(nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked))} above. {below}</p><ul>")
+    left, named = [n for n in nc if n.kind != "named"], [n for n in nc if n.kind == "named"]
+    for n in left + [None] * bool(named) + named:
+        if n is None:
+            out.append(f"</ul><h3>{e(NAMED_TITLE)}</h3><ul>")
+            continue
         out.append(f"<li><b>{(e(n.sets_said()) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul></body></html>")
     return "".join(out)

@@ -161,6 +161,7 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             plans[disc].append((pn[1], p))
         if disc != arch and _K.is_discipline(p, arch) and pn[0] == arch_series:
             plans[arch].append((pn[1], p))
+    from lib.plan_sheet_ledger import not_its_floors_plan
     refused: List[dict] = []
     for p in pages:                       # a plan of this discipline whose number the series rule cannot read is refused BY NAME
         if ((_K.is_discipline(p, disc) or _K.is_discipline(p, arch)) and _K.floor_plan_info(p)
@@ -197,6 +198,10 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         part = _K.part_why(p)
         if part:
             refused.append({"page": p, "reason": f"{sn} ({title}): {part}"})
+            continue
+        purpose = not_its_floors_plan(title)            # a demolition framing plan is not the floor's: the page list asks the same question
+        if purpose:
+            refused.append({"page": p, "reason": f"{sn} ({title}): it is {purpose}, not the floor's own plan"})
             continue
         lvs = title_levels(title)
         if lvs is None:
@@ -259,6 +264,24 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         if k is not None:
             votes[k] += 1
     offset = next((k for k, v in votes.items() if 2 * v > len(matched)), None)
+    if numbered_by_floor and matched and votes.get(offset, 0) < len(matched):
+        # A TYPICAL PLAN STANDS FOR SEVERAL PLACES: one number for floors 3-5 moves every later number up by two. The one
+        # offset is asked again with each number put back where a plan for every floor would have it, and holds only if more
+        # sheets agree on it than on the plain numbers.
+        def places(rows):
+            wide = {}
+            for i, p in rows:
+                wide[i] = max(wide.get(i, 0), len(title_levels(p.get("sheet_title")) or ()) - 1)
+            return lambda i: i + sum(w for j, w in wide.items() if j < i)
+        at_s, at_a = places(plans.get(disc, [])), places(in_series)
+        num = {id(p): i for i, p in in_series + plans.get(disc, [])}
+        again = [(at_s(num[id(s)]) - at_a(num[id(a)]), s, a, lvs) for _k, s, a, lvs in matched]
+        said = defaultdict(int)
+        for k, *_ in again:
+            said[k] += 1
+        best = next((k for k, v in said.items() if 2 * v > len(again)), None)
+        if best is not None and said[best] > votes.get(offset, 0):
+            matched, votes, offset = again, said, best
     pairs = []
     for k, s, a, lvs in matched:
         lv = level_text(lvs)

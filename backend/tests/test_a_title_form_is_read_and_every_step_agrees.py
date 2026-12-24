@@ -392,7 +392,7 @@ def test_a_page_added_to_a_set_after_the_pass_is_not_a_symbol_not_found(stored):
     assert late == {"post_co": {"b": "M-106"}}
     items = H.later_items(ps, late)
     assert [i["detail"] for i in items] == ["M-106: not read for this drawing set yet"] and items[0]["track"] == "post_co"
-    assert H.unread_list(items)[0]["quantity"] is False       # it shortens no total
+    assert H.unread_list(items)[0]["quantity"] is True        # what is on it is in no number of that set yet
 
 
 def test_a_sheet_every_set_was_read_for_is_never_called_unread():

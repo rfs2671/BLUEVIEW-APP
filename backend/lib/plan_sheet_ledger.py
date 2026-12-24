@@ -47,11 +47,36 @@ _PURPOSE = ((r"\b(DEMOLITION|DEMO)\b", "a demolition plan"),
             (r"\b(KITCHEN|BATHROOM)S?\b", "an enlarged room plan"), (r"\bSLEEVES?\b", "a sleeve drawing"),
             (r"\bGRIDLINES?\b", "a gridline sheet"), (r"\b(MAP\s+OF|FLOOD\s+INSURANCE)\b", "a survey or map"),
             (r"\bFIRE\s+SAFETY\b", "a fire safety plan"))
+
+
+#: a trade's plan of the whole floor with what else is marked on it: "2ND FLOOR PLUMBING PLAN - ADA", "SANITARY PLAN WITH FURNITURE LAYOUT"
+_MARKED_ON_A_TRADES_PLAN = re.compile(
+    r"(\b(?:PLUMBING|SANITARY|WATER|WASTE|VENT|GAS|STORM|PIPING|HVAC|MECHANICAL|DUCTWORK|FRAMING|STRUCTURAL|SLAB)\s+PLAN)"
+    r"\s*(?:(?:[-:,(]|WITH\b|W/)\s*(?:ADA|ACCESSIBILITY|ACCESSIBLE|FURNITURE)(?:\s+(?:LAYOUT|PLAN|COMPLIANT|NOTES?))?"
+    r"|(?:&|AND\b|[,/+])\s*(?:[A-Z]+\s+){1,2}(?:DETAILS?|SECTIONS?|SCHEDULES?|NOTES?|LEGENDS?))\s*\)?\s*$")
+
+
+def not_its_floors_plan(title: Any) -> Optional[str]:
+    """`purpose_of`, but None where the title also names a floor's own plan ("1ST FLOOR & SITE PLAN"): what the structure step asks."""
+    from lib import plan_title_floors as TF
+    said = purpose_of(title)
+    return None if said and _shares_a_floor_plan(TF.without_pointer(TF.readable(title)).upper()) else said
+
+
+def purpose_of(title: Any) -> Optional[str]:
+    """What a plan is made for when it is not a floor's own plan ("a demolition plan"), else None: asked by the fixture count too, so that a
+    sheet set aside here is counted nowhere."""
+    from lib import plan_title_floors as TF
+    up = re.sub(r"\bSECTIONS?\s+\d+\b", " ", TF.without_pointer(TF.readable(title)).upper())        # SECTION 504 is a clause of a law
+    up = _MARKED_ON_A_TRADES_PLAN.sub(r"\1", up)
+    return next((said for rx, said in _PURPOSE if re.search(rx, up)), None)
+
+
 #: what other trades draw of a whole floor: such a plan proves that the building has the floor
 _POWER = next(rx for rx, said in _PURPOSE if said == "a power or lighting plan")
 _WHOLE_FLOOR = _POWER + r"|\bFIRE\s+ALARM\b"
 #: a floor's name with its PLAN right behind it: the title is a floor's plan, whatever stands around it
-_CLEAN_PLAN = r"\b(?:FLOOR|FLR|FL|CELLAR|BASEMENT|ROOF)\b\.?\s+(?:(?:HVAC|MECHANICAL|PLUMBING|FRAMING)\s+)?PLANS?\b"
+_CLEAN_PLAN = r"\b(?:FLOOR|FLR|FL|CELLAR|BASEMENT|ROOF)\b\.?\s+(?:(?:HVAC|MECHANICAL|PLUMBING|FRAMING|DUCTWORK|SANITARY|DOMESTIC|WATER|WASTE|VENT|GAS|STORM|PIPING|AND|&|STRUCTURAL|SLAB)\s+){0,4}PLANS?\b"
 #: a room or a part of the building, whose name in front of PLANS makes them that part's: "STAIR FLOOR PLANS", "APARTMENT TYPE A PLAN"
 _PART = r"(?:STAIR(?:S|CASES?|WAYS?)?|ELEVATORS?|ELEV\.?|APARTMENTS?|APTS?\.?|UNITS?|BATHROOMS?|KITCHENS?|TOILETS?)"
 _PART_PLAN = (r"^\W*(?:(?:PROPOSED|NEW|EXISTING|TYPICAL|TYP\.?|ENLARGED|ARCHITECTURAL|ACCESSIBLE|DWELLING|RESIDENTIAL|EGRESS|MAIN|PASSENGER)\s+)*"
@@ -431,7 +456,8 @@ def _missing(cov: Dict[str, Any], t: str) -> List[str]:
     return sorted((f for f in cov["known"] if not _has(have, f)), key=_floor_order)
 
 
-def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[str], track: Optional[str] = None) -> Dict[str, Any]:
+def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[str], track: Optional[str] = None,
+             mine: Optional[set] = None) -> Dict[str, Any]:
     """What ONE drawing set's used plans cover: {"covers": {trade: floors}, "known": the floors the building has, by this
     set's plans and the section, "floorless": trades with a used plan that names no floor, "told": {trade: floors known
     only from a sheet of that trade that is itself named as not used}, "run": {(trade, number system): the used plans'
@@ -463,11 +489,14 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
             elif not pipe_only:
                 floorless.add(t)
     known = set().union(*covers.values()) | set(_levels(levels))
-    numbered = [int(f) for f in known if f.isdigit()]
-    if numbered:
-        # every floor between the lowest and the highest, but many buildings have no 13th: only when something names it
-        said = known.union(*(e["floors"] for e in entries))
-        known |= {str(n) for n in range(min(numbered), max(numbered) + 1) if n != 13 or "13" in said}
+    place = {int(m.group(1)): f for f in sorted(known, reverse=True) if (m := re.match(r"(?:level )?(\d+)$", f))}
+    if place:
+        # every floor between the lowest and the highest, under the name its neighbours have; over a cellar the lowest is the 1st.
+        # Many buildings have no 13th: only when something names it
+        said = known.union(*(e["floors"] for e in entries), *(_named_floors(e["page"].get("sheet_title")) for e in entries))
+        word = "" if any(f.isdigit() for f in place.values()) else "level "
+        first = 1 if "cellar" in known else min(place)
+        known |= {f"{word}{n}" for n in range(first, max(place)) if n not in place and (n != 13 or said & {"13", "level 13"})}
     # A FLOOR ONE TRADE ALONE DRAWS IS A FLOOR OF THE BUILDING, whether or not that trade's plan is used: a plan named as not
     # used, or a fire alarm or a sprinkler plan, proves it for the others
     told: Dict[str, set] = {t: set() for t in _QUANTITY_TRADES}
@@ -481,7 +510,8 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
                 or (e["group"] == ASIDE and e["own"] != frozenset() and not other) \
                 or not re.search(r"\bPLANS?\b", up) or re.search(_PART_PLAN, up) or re.search(_GROUND_WORK, up) \
                 or any(re.search(rx, up) for rx, _s in _PURPOSE + _DOCUMENT if not (other and rx == _POWER)) \
-                or (TF.purpose(title) == "secondary" and not other):
+                or (TF.purpose(title) == "secondary" and not other) \
+                or (mine is not None and e["key"] not in mine):       # another set's sheet, read with this one
             continue
         by_name = set(_named_floors(title, top))
         for f in set(_levels([title])) | by_name:
@@ -504,7 +534,22 @@ def _covered(entries: Sequence[dict], partner: Dict[str, set], levels: Sequence[
         at = _numbered(e)
         for t in (e["own"] or ()) if at and e["group"] == USED else ():
             run.setdefault((t, at[0]), set()).add(at[1])
-    return {"covers": covers, "known": known, "floorless": floorless, "told": told, "run": run}
+    # the sheets nobody could read that go on from a run's ends, number by number
+    dark = {_numbered(e) for e in entries if e["step"] in ("title", "failed", "cut")}
+    ends: Dict[Tuple[str, str], Tuple[set, set]] = {}
+    for (t, sys_), nums in run.items():
+        up, down = set(), set()
+        n = max(nums) + 1
+        while (sys_, n) in dark:
+            up.add(n)
+            n += 1
+        n = min(nums) - 1
+        while (sys_, n) in dark:
+            down.add(n)
+            n -= 1
+        ends[t, sys_] = (up, down)
+    below = any(e["group"] == USED and e["what"] == "the below-slab plumbing plan" for e in entries)
+    return {"below": below, "covers": covers, "known": known, "floorless": floorless, "told": told, "run": run, "ends": ends}
 
 
 def _numbered(e: dict) -> Optional[Tuple[str, int]]:
@@ -519,7 +564,24 @@ def _in_the_run(e: dict, cov: Dict[str, Any], t: str) -> bool:
     at = _numbered(e) if e["step"] in ("title", "failed", "cut") else None
     run = cov["run"].get((t, at[0]), ()) if at else ()
     have = cov["covers"][t]
+    if at and (t, at[0]) in cov["ends"]:
+        up, down = cov["ends"][t, at[0]]
+        below = {"cellar", "subcellar", "lower level", "basement"}
+        others = any(have2 and k != t for k, have2 in cov["covers"].items())
+        if at[1] in up and "roof" not in have and sum(f not in below for f in have) > 1:
+            return True            # the plans go on after the last one read, and none of them is the roof's
+        if at[1] in down and not (have & below) and not others and any(_has(have, x) for x in ("1",)):
+            return True            # the usual place of a cellar, and no other trade's plans say that there is none
     return any(n > at[1] for n in run) and (any(n < at[1] for n in run) or (at[1] + 1 in run and not _has(have, "1") and any(f.isdigit() for f in have)))
+
+
+def _below_the_run(e: dict, cov: Dict[str, Any]) -> bool:
+    """A plumbing sheet with no title read, numbered next below the set's first plumbing plan, while no underground plan is
+    used: it may be that plan, which only the pipe stacks are counted from."""
+    plumbing = e["own"] is None or "P" in e["own"]
+    at = _numbered(e) if plumbing and e["step"] in ("title", "failed", "cut") and can_hold_a_floor(e["page"]) else None
+    run = cov["run"].get(("P", at[0]), ()) if at else ()
+    return bool(run) and at[1] + 1 == min(run) and not cov["below"]
 
 
 def _typical_unnamed(title: Any) -> bool:
@@ -533,7 +595,13 @@ def _typical_unnamed(title: Any) -> bool:
 def _short(e: dict, cov: Dict[str, Any]) -> List[str]:
     """The trades whose totals a named sheet may leave short in one drawing set."""
     from lib import plan_title_floors as TF
-    if e["step"] in ("caption", "floor"):
+    if e["step"] == "caption":       # a used sheet whose floor is known: short only where the trade's plans do not show every floor
+        def whole(t):
+            have = cov["covers"][t]
+            return "roof" in have and _has(have, "1") and t not in cov["floorless"] and not [
+                f for f in _missing(cov, t) if f not in _ON_THE_ROOF or t in BULKHEAD_SHORT]
+        return sorted(t for t in (_QUANTITY_TRADES if e["own"] is None else e["own"]) if not whole(t))
+    if e["step"] == "floor":
         return sorted(_QUANTITY_TRADES if e["own"] is None else e["own"])
     if e["step"] in (None, "paper") or not (e["floor_plan"] or can_hold_a_floor(e["page"])):
         return []
@@ -548,7 +616,7 @@ def _short(e: dict, cov: Dict[str, Any]) -> List[str]:
     for t in sorted(_QUANTITY_TRADES if e["own"] is None else e["own"]):
         have = cov["covers"][t]
         whole = bool("roof" in have and _has(have, "1") and t not in cov["floorless"] and not _missing(cov, t))
-        if t in e["never_counted"]:
+        if t in e["never_counted"] and not (e["less"] and e["floors"] and not a_floor and all(_has(have, f) for f in e["floors"])):
             short = True               # the step that counts this trade says it does not take this sheet
         elif only_part:
             short = any(not _has(have, n) for n in parts)
@@ -565,12 +633,14 @@ def _short(e: dict, cov: Dict[str, Any]) -> List[str]:
 
 
 def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]]] = None, levels: Sequence[str] = (),
-         answered: Iterable[str] = (), included: Iterable[str] = ()) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+         answered: Iterable[str] = (), included: Iterable[str] = (),
+         fixture_rows: Optional[Sequence[dict]] = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """(one entry per page of `pages`, the floors a trade has no used plan for). `pages` are the project's current index
     rows; `tracks` is what the pass reads, per drawing track (server._glyph_track_pages), without it the pages are one
     set; `levels` are level names the building section prints; `answered` the keys of the pages the office's answers left
-    out, `included` those its answers put in. An entry: {"page", "key", "name", "group", "what", "step", "trades" (the totals it may
-    leave short, in any set),
+    out, `included` those its answers put in; `fixture_rows` what the fixture step stored (lib.plan_plumbing_fixtures), None when
+    nobody asked it. An entry: {"page", "key", "name", "group", "what", "step", "trades" (the totals it may
+    leave short, in any set), "only" (the one quantity of its trade it is about, when not the whole trade: "fixtures", "stacks"),
     "short" ({track: those trades}), "own", "floors" (the floors it may be), "structural", "never_counted" (trades whose
     own step says it does not take the sheet), "not_in" (the sets a used sheet is not used in)}. `step` is the kind of thing
     said about the sheet, None when nothing is. A gap: {"track", "trade", "floors", "roof" (the trade has a used roof plan),
@@ -579,6 +649,7 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     from lib import plan_sheet_roles as R
     from lib import plan_title_block as tb
     from lib import plan_title_floors as TF
+    from lib.plan_plumbing_fixtures import why_nothing
     from lib.plan_stacks import below_slab_title
 
     pages = TF.without_set_count(pages or ())
@@ -592,6 +663,7 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     used, refused, partner = _used_by_pairing(tracks)
     framing = _framing(tracks)
     fixtures, stacks = _plumbing(tracks)
+    own_sets = {k: list(v) for k, v in sets_of.items()}
     for k, by_set in framing.items():       # a set with no framing plan of its own is read with another set's
         if k in sets_of:
             sets_of[k] += [tk for tk in by_set if tk not in sets_of[k]]
@@ -602,7 +674,8 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         e = {"page": p, "key": _key(p), "name": _name(p), "group": group, "what": what, "step": step,
              "own": own if own is not None else frozenset() if step == "paper" else sheet_trades(p), "trades": [], "short": {},
              "floor_plan": own is not None, "floors": _levels(_candidates(p)), "structural": "S" in K.disciplines_of(p),
-             "never_counted": frozenset(), "not_in": frozenset()}
+             "never_counted": frozenset(), "not_in": frozenset(),
+             "less": bool(K.part_why(p)) or bool(re.search(r"\b(ALT(ERNATE)?|OPTION|BULLETIN)\b", str(p.get("sheet_title") or "").upper()))}
         out.append(e)
         return e
 
@@ -635,6 +708,11 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         if p.get("is_spec_page"):
             put(p, ASIDE, "a specification or text page, not a drawing")
             continue
+        if not title and k in used:        # it IS read, beside the plan of its number; what it shows is not proved
+            why = ("the page could not be read" if p.get("index_state") == "failed" else _conflict(p) if status == tb.CONFLICT
+                   else "its title could not be read")
+            put(p, NAMED, f"read as a mechanical plan by its number alone: {why}", "floor")
+            continue
         if not title:
             if p.get("index_state") == "failed":
                 put(p, NAMED, "the page could not be read", "failed")
@@ -642,9 +720,7 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
                 aside = _aside_by_every_name(p)
                 put(p, ASIDE if aside else NAMED, aside or _conflict(p), None if aside else "conflict")
             else:
-                by_number = k in used        # it IS read; what it shows is not proved
-                put(p, NAMED, "read as a mechanical plan by its number alone: its title could not be read" if by_number
-                    else "its title could not be read", "floor" if by_number else "title")
+                put(p, NAMED, "its title could not be read", "title")
             continue
         if tb.TITLE_CUT in title:
             put(p, NAMED, "part of its title could not be read", "cut")
@@ -656,7 +732,7 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         is_plan = bool(info["plan"] or TF.sheet_role(title) == "plan")
         floor_plan = is_plan and bool(floors)
         up = re.sub(r"\bSECTIONS?\s+\d+\b", " ", TF.without_pointer(title).upper())     # SECTION 504 is a clause of a law
-        purpose = next((said for rx, said in _PURPOSE if re.search(rx, up)), None)
+        purpose = purpose_of(title)
         if "S" in own and re.search(r"\bFOUNDATION\b", up) and re.search(r"\bPLANS?\b", up) and not purpose \
                 and not re.search(r"\b(DETAILS?|SECTIONS?|SCHEDULES?|NOTES?)\b", up):
             if discs == {"A"}:       # an architect's sheet makes no structural set; the floor it draws beside the foundation is a floor's
@@ -738,7 +814,11 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
                              "unused"))
             continue
         if k in fixtures and not floors and not purpose and "P" in own and not _says_it_is_a_floor([title]) and not _typical_unnamed(title):
-            put(p, USED, "plumbing fixtures are counted by the floor each drawing on it is titled for", "by_drawing")
+            nothing = why_nothing(p, fixture_rows) if fixture_rows is not None else None       # what the step DID, when it is known
+            if nothing:
+                put(p, NAMED, nothing, "uncounted")
+            else:
+                put(p, USED, "plumbing fixtures are counted by the floor each drawing on it is titled for", "by_drawing")
             continue
         why = TF.floor_reason(title) if not info["levels"] else None
         if floor_plan and (K.part_why(p) or K.coverage_of(title) == "partial"):
@@ -751,13 +831,15 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         put(p, NAMED, (None if why else _say_why(refused.get(k))) or f"titled {p.get('sheet_title')!r}: {why or _word_in_the_way(title) or 'no step reads it'}", "unused")
 
     # ── what each trade has a used plan for, one drawing set at a time ─────
-    cov = {tk: _covered([e for e in out if tk in sets_of.get(e["key"], ())], partner, levels, tk) for tk, _ps in tracks}
+    cov = {tk: _covered([e for e in out if tk in sets_of.get(e["key"], ())], partner, levels, tk,
+                        {e["key"] for e in out if tk in own_sets.get(e["key"], ())}) for tk, _ps in tracks}
     gaps: List[Dict[str, Any]] = []
     for tk, c in cov.items():
         for t, have in sorted(c["covers"].items()):
             # a sheet of its own that says so is named already, and a roof sheet that is not used speaks for what stands on the roof
             named = {f for e in out if (e["group"] == NAMED or tk in e["not_in"]) and t in (e["own"] or ()) and tk in sets_of.get(e["key"], ())
-                     for f in set(e["floors"]) | set(_named_floors(e["page"].get("sheet_title")))}
+                     for f in set(e["floors"]) | set(_named_floors(e["page"].get("sheet_title")))
+                     | (partner.get(e["key"], set()) if e["step"] == "floor" else set())}
             named |= c["told"][t] | (_ON_THE_ROOF if "roof" in named else set())
             short = [f for f in _missing(c, t) if not _has(named, f)]
             if have and t not in c["floorless"] and short:
@@ -798,6 +880,10 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     for e in out:
         e["short"] = {tk: _short(e, cov[tk]) if not e["not_in"] or tk in e["not_in"] else [] for tk in sets_of.get(e["key"], ())}
         e["trades"] = sorted({t for ts in e["short"].values() for t in ts})
+        if e["step"] in ("by_drawing", "uncounted"):
+            e["only"] = "fixtures"
+        elif not e["trades"] and any(_below_the_run(e, cov[tk]) for tk in e["short"]):
+            e.update(only="stacks", trades=["P"], short={tk: ["P"] * _below_the_run(e, cov[tk]) for tk in e["short"]})
     return out, gaps
 
 

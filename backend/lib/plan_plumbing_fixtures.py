@@ -130,6 +130,10 @@ _SPEC = re.compile(r"^P-?\d$")
 
 NO_TAGS = ("the plumbing plans ({sheets}) print no fixture tag (WC, LAV, BT, KS) in their text, "
            "so no fixture is counted from them")
+#: the status of a row that says a sheet was read and nothing is counted from it, and why
+NOTHING = "nothing"
+NO_TAG = "it prints no fixture tag, so no fixture is counted from it"
+NO_TITLE = "its fixture tags stand under no drawing title that says which one floor it is, so no fixture is counted from it"
 _TITLE_NOT = re.compile(r"KEY\s+PLAN|\bSITE\b|\bRCP\b|REFLECTED|CEILING|RISER|ENLARGED|DEMOLITION|"
                         r"\bDETAIL|SECTION|ELEVATION|SCHEMATIC|\bDIAGRAM", re.I)
 
@@ -188,10 +192,33 @@ def sheet_kind(p: Dict[str, Any]) -> Optional[str]:
     a_floor = K.is_plumbing_plan(p) and bool(title_levels(title))
     seen = re.sub(r"\b(DETAILS?|SECTIONS?|ELEVATIONS?)\b", " ", title, flags=re.I) if a_floor else title
     if (a_floor or re.search(r"\bPLANS?\b", title, re.I)) and not _TITLE_NOT.search(seen):
-        return None if K.part_why(p) else "plan"      # part of a floor is never counted as the floor
+        from lib.plan_sheet_ledger import purpose_of
+        return None if K.part_why(p) or purpose_of(title) else "plan"      # part of a floor, or a demolition plan, is never counted as the floor
     if re.search(r"SCHEDULE|DETAIL", title, re.I):
         return "schedule"
     return None
+
+
+def why_nothing(p: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """Why the last reading counted nothing from this sheet, by the rows the pass itself wrote; None when a count cites the sheet."""
+    if not rows:
+        return "its fixtures are not read yet"
+    def at(x):
+        return str(x.get("file_id") or x.get("file_name")), int(x.get("page_number") or 0)
+    here = [r for r in rows if any(at(x) == at(p) for x in r.get("places") or [] if isinstance(x, dict))]
+    if any(r.get("status") == "counted" for r in here):
+        return None
+    said = next((str(r.get("refused")) for r in here if r.get("status") == NOTHING), None)
+    if said:
+        return said
+    whys = " ".join(str(r.get("refused") or "") for r in here)
+    if "product marks" in whys:
+        return "it marks the fixtures P1, P2 and not by name (WC, LAV), so no fixture is counted from it"
+    if "print no fixture tag" in whys:
+        return NO_TAG
+    if "could not be read" in whys:
+        return "it could not be read for its fixtures, so none is counted from it"
+    return "the last reading counted no fixture from it"
 
 
 def is_arch_plan(p: Dict[str, Any]) -> bool:
@@ -639,6 +666,17 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
     # ── water heaters ────────────────────────────────────────────────────
     if sched["tags"]:
         rows += _heater_rows(base, sched, sched_page, all_d, read)
+    # ── the sheets nothing is counted from, beside others that are ────────
+    silent = [(p, r) for p, r in read if not any(d["marks"].get(m) for d in r["drawings"] for m in (*FIXTURES, *DRAINS, *heater_marks))]
+    specs = sorted({m for _p, r in silent for m, n in r["spec"].items() if n >= SPEC_MIN})
+    marked = [(p, r) for p, r in silent if any(r["spec"].get(m, 0) >= SPEC_MIN for m in specs)]
+    if marked:
+        rows.append(dict(base, scope="sheet", status="refused", mark="(product marks)", item="Plumbing fixtures", level=None,
+                         places=[_cite(p) for p, _r in marked], check="", refused=_spec_reason(specs, marked, kinds, track)))
+    for p, r in silent:       # no line of the takeoff: the ledger of sheets says it where a sheet names no floor
+        if not any(p is q for q, _r in marked):
+            rows.append(dict(base, scope="sheet", status=NOTHING, mark=None, item=None, level=None, places=[_cite(p)], check="",
+                             refused=NO_TITLE if any(m in FIXTURES or m in DRAINS for m in r["orphans"]) else NO_TAG))
     for m, n in sorted(orphans.items()):
         if m in FIXTURES or m in DRAINS:
             rows.append(dict(base, scope="tag", status="refused", mark=m, item=_item(m), level=None,
@@ -951,7 +989,7 @@ def run_plumbing(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                          "refused": f"the plumbing read failed for this set ({type(e).__name__}: {str(e)[:120] or 'no detail'}): "
                                     "nothing is counted"})
     counted = sum(1 for r in rows if r.get("status") == "counted")
-    return {"rows": rows, "summary": {"counted_rows": counted, "refused_rows": len(rows) - counted}}
+    return {"rows": rows, "summary": {"counted_rows": counted, "refused_rows": sum(1 for r in rows if r.get("status") == "refused")}}
 
 
 def unavailable(exc: BaseException, now: Any, project_id: Any = None) -> Dict[str, Any]:

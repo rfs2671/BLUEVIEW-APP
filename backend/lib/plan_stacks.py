@@ -1812,7 +1812,8 @@ def is_plan(page: dict) -> bool:
     for the floor (plan_sheet_kind.not_whole_why / other_purpose_why): pair_by_title_level asks that of every A sheet."""
     from lib import plan_sheet_kind as K
     from lib import plan_title_floors as TF
-    return K.is_plumbing_plan(page) if K.is_discipline(page, "P") else TF.sheet_role(str(page.get("sheet_title") or "")) == "plan"
+    from lib.plan_sheet_ledger import purpose_of
+    return (K.is_plumbing_plan(page) and not purpose_of(page.get("sheet_title"))) if K.is_discipline(page, "P") else TF.sheet_role(str(page.get("sheet_title") or "")) == "plan"
 
 
 def _K_is_arch(page: dict) -> bool:

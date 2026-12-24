@@ -1150,12 +1150,19 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
 
     wn = wb.create_sheet(NOT_CHECKED_SHEET)
     nc = [n for n in p.not_checked if n.in_set(only)]
-    wn.append([f"Not checked ({sum(n.count for n in nc)})"])
+    wn.append([f"Not checked ({_pl.left_out_count(nc)})"])
     wn["A1"].font = Font(bold=True, size=16)
-    wn.append(["These are NOT in the numbers on the first sheet. Please check them by hand on the drawings."])
+    wn.append(["These are NOT in the numbers on the first sheet. Please check them by hand on the drawings." if _pl.left_out_count(nc) or not nc
+               else "Nothing here is missing from the numbers on the first sheet."])
     wn.cell(row=wn.max_row, column=1).font = Font(bold=True, color="7A1818")
     head(wn, ["Drawings", "Trade", "How many", "Why"])
-    for n in nc:
+    named = [n for n in nc if n.kind == "named"]
+    for n in [n for n in nc if n.kind != "named"] + [None] * bool(named) + named:
+        if n is None:
+            wn.append([])
+            wn.append([_pl.NAMED_TITLE])
+            wn.cell(row=wn.max_row, column=1).font = Font(bold=True)
+            continue
         wn.append([n.sets_said(), n.trade, n.count if n.kind == "gap" else None, n.what])
     for col, w in zip("ABCD", (24, 26, 10, 80)):
         wn.column_dimensions[col].width = w

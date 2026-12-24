@@ -70419,7 +70419,7 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
     except Exception as e:                                   # noqa: BLE001 - the ledger's own lines still stand
         logger.warning("sheets added since the last reading could not be told (%r)", e)
         late = []
-    return list(failed) + late + _health.title_items(pages, tracks, levels, answered, included)
+    return list(failed) + late + _health.title_items(pages, tracks, levels, answered, included, await _plumbing_evidence(pid))
 
 
 async def _write_set_health(project_id: str, items: List[dict]) -> int:

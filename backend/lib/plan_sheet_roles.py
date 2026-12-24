@@ -301,6 +301,10 @@ def floor_claims(arch: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], taken: D
 
 # ── generic pairing ────────────────────────────────────────────────────────
 
+_DISC_WORD = {"A": "an architectural", "M": "a mechanical", "S": "a structural", "P": "a plumbing", "E": "an electrical",
+              "FA": "a fire alarm", "SP": "a sprinkler", "G": "a general", "L": "a landscape", "C": "a civil", "Z": "a zoning"}
+
+
 def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTURAL,
                  role_m: str = ROLE_MECHANICAL, partner_by_floor: bool = False) -> Dict[str, Any]:
     """The pairing's answer for a set not numbered A-1xx.yy:
@@ -385,8 +389,10 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
         unpaired.append(q)
     for p, i in unknown:
         label = str(p.get("sheet_number") or "").strip() or f"{p.get('file_name')} p{p.get('page_number')}"
-        refused.append((p, f"{label} ({p.get('sheet_title')}) is titled as a plan but its discipline "
-                           f"cannot be read [{i['why']}]", role_m))
+        two = re.search(r"number \S+ says (\w+) but the title says (\w+)", i["why"])
+        said = (f"is titled as {_DISC_WORD.get(two.group(2), 'another trade')} plan under {_DISC_WORD.get(two.group(1), 'another')} "
+                "sheet's number: no step reads it" if two else "is titled as a plan but its discipline cannot be read")
+        refused.append((p, f"{label} ({p.get('sheet_title')}) {said} [{i['why']}]", role_m))
     pairs: List[tuple] = []
     if partner_by_floor:
         # ONE floor, ONE plan of each: placement is still proven sheet by sheet

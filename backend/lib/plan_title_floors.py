@@ -276,18 +276,41 @@ _WORK = (r"(?=[A-Z&/,\s]*\b(?:KITCHENS?|BATH(?:ROOM)?S?|TOILETS?|LAUNDRY|LOBBY|C
          r"(?:RENOVATIONS?|ALTERATIONS?|REMODEL(?:ING)?|CONVERSION|REHABILITATION)")
 _JOB = re.compile(r"(?<=\bPLAN)\s*[-:,(\s]\s*" + _WORK + r"\s*\)?\s*$"
                   r"|^\W*" + _WORK + r"\s*[-:]\s*(?=.*\bPLAN)"
+                  r"|^\W*\d{1,3}[\s-]?(?:UNIT|FAMILY)\s+(?:RESIDENTIAL\s+|APARTMENT\s+)?(?:BUILDING|BLDG\.?|HOUSE|DWELLING|RESIDENCE)\s*[-:]\s*(?=.*\bFL.*\bPLAN)"
+                  r"|(?<=\bPLAN)\s*[-:,(]\s*ACCESSIBLE\s+(?:UNITS|APARTMENTS)\s*\)?\s*$"
                   r"|(?<=\bPLAN)\s*[-:,(]\s*(?:(?:MIXED|RESIDENTIAL|COMMERCIAL|BUSINESS|[A-Z]-?\d)\s+OCCUPANCY|OCCUPANCY\s+(?:GROUP|CLASS)\s+"
                   r"[A-Z](?:-?\d)?)\s*\)?\s*$"
                   r"|[\s,(-]{0,4}\bUSE\s+GROUP\s+[A-Z](?:-?\d)?\b\s*\)?"
+                  r"|(?<=\bPLAN)\s*[-:,(]\s*\d(?:\s*1/2)?[\s-]*(?:HRS?|HOURS?)\b\.?\s+(?:FIRE[\s-]+)?RATED\s+(?:WALLS?|PARTITIONS?|CONSTRUCTION)\s*\)?\s*$"
                   r"|(?<=\bPLAN)\s*(?:[-:,(]|W/|WITH\b)\s*SMOKE\s+(?:DETECTORS?|ALARMS?)\s*\)?\s*$"
                   r"|[\s,(-]{0,4}(?:\b(?:SHEET|SHT|PAGE|DWG|DRAWING)\.?\s*)?\b1\s+OF\s+1\b\s*\)?", re.I)
 #: one site of a job of several, as BUILDING 2 is one building: "SITE 2 - 1ST FLOOR PLAN"
 _ONE_SITE = re.compile(r"^\W*SITE\s*[-#]?\s*(?:\d{1,2}|[A-Z])\b\s*[-:,]\s*(?=.*\b(?:FL(?:OO)?R?S?|CELLAR|BASEMENT|ROOF)\b.*\bPLAN)", re.I)
 
 
+#: what the name of a job or its street ends with. A compass word, SIDE, END, HALF or WING inside such a name is no part of a floor
+_NAME_ENDS = (r"(?:STREET|AVENUE|AVE\.?|ROAD|RD\.?|BOULEVARD|BLVD\.?|PLACE|DRIVE|LANE|PARKWAY|HIGHWAY|SCHOOL|COLLEGE|ACADEMY|HOTEL|HOSPITAL|CHURCH|TEMPLE|"
+              r"LIBRARY|CENT(?:ER|RE)|LOFTS|APARTMENTS|RESIDENCES|CONDOMINIUMS?|HOMES|HOUSES|TOWERS?|MANOR|VILLAGE|BUILDING|BLDG\.?|HOUSE)")
+_COMPASS = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
+_NAME = (r"(?=[^:|()\n]*\b(?:NORTH|SOUTH|EAST|WEST|NORTHEAST|NORTHWEST|SOUTHEAST|SOUTHWEST|HALF|WING)\b)(?!(?:[^:|()\n]*\W)?" + _COMPASS + r"\s+WINGS?\b)"
+         r"(?:(?!\b(?:FL(?:OO)?R?S?|LEVELS?|PLANS?|ROOF|CELLAR|BASEMENT|PART(?:IAL)?|ENLARGED|PHASE|AREA|ZONE|SECTOR|PORTION|OF)\b)[^:|()\n])*?\b" + _NAME_ENDS)
+_NAMED_JOB = re.compile(r"^\W*" + _NAME + r"\s*(?:\s[-\u2013\u2014]\s*|[:|]\s*)(?=.*\b(?:FL(?:OO)?R?S?|LEVELS?|CELLAR|BASEMENT|ROOF|MEZZANINE|PENTHOUSE|BULKHEAD)\b)"
+                        r"|(?<=\bPLAN)\s*[-\u2013\u2014:,(]\s*" + _NAME + r"\s*\)?\s*$", re.I)
+#: which building of the job, by the compass: as BUILDING 2, it narrows no floor
+_BUILDING_BY_COMPASS = re.compile(r"\b" + _COMPASS + r"\s+(?=(?:TOWER|BUILDING|BLDG|HOUSE)\b)|(?<=\bTOWER)\s+" + _COMPASS + r"\b(?!\s+(?:WING|SIDE|END|HALF|PART))"
+                                  r"|(?<=\bBUILDING)\s+" + _COMPASS + r"\b(?!\s+(?:WING|SIDE|END|HALF|PART))", re.I)
+
+
 def _of_the_job(t: str) -> str:
     """The title without what it says of the job; one too long to be a title is left as it is."""
-    return _ONE_SITE.sub("", _JOB.sub("", t)) if len(t) <= MAX_TITLE and _A_FLOOR.search(t.upper()) else t
+    if len(t) > MAX_TITLE or not _A_FLOOR.search(t.upper()):
+        return t
+    return _ONE_SITE.sub("", _JOB.sub("", t))
+
+
+def _no_job_name(t: str) -> str:
+    """The title without the name of its job, its street or its tower, for a reader that asks what part of the floor is drawn."""
+    return _BUILDING_BY_COMPASS.sub("", _NAMED_JOB.sub("", t)) if len(t) <= MAX_TITLE and _A_FLOOR.search(t.upper()) else t
 
 
 def without_pointer(title: Any) -> str:
@@ -981,7 +1004,7 @@ def same_floor(a: str, b: str) -> tuple:
 def _area(title: Any) -> Optional[str]:
     """The area qualifier of a title (EAST, NORTHWEST ...) when it is the LAST word of the title (after an optional hyphen), else None:
     "EAST 176TH STREET" is not an area. A single letter counts only after a hyphen. The plan covers only PART of the floor."""
-    toks = _tokens(title)
+    toks = _tokens(_no_job_name(str(title or "")))
     if not toks or toks[-1][0] != "word" or toks[-1][1] not in AREA_QUALIFIERS:
         return None
     if len(toks[-1][1]) == 1 and not (len(toks) >= 2 and toks[-2] == ("range", "-")):
@@ -1175,13 +1198,22 @@ _NO_PART = re.compile(
     r"|\bAREA\s+(?:DRAINS?|SCHEDULES?|CALC[A-Z]*|TABLES?|TABULATIONS?|DIAGRAMS?)\b|\bHALF\s+(?:BATHS?|HEIGHT|SIZE|SCALE)\b")
 _DIRECTION = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
 _LABEL = r"['\"\u2018\u2019\u201c\u201d]?(?:[A-Z]|\d{1,2}(?![\d,.])[A-Z]?|[A-Z]\d{1,2}|II|III|IV|ONE|TWO|THREE)\b"
+#: what may stand between a floor or a room and its PLAN: the trade that draws it
+_TRADES = (r"(?:HVAC|MECHANICAL|PLUMBING|SPRINKLER|ELECTRICAL|FRAMING|FLOOR|DUCTWORK|PIPING|SANITARY|DOMESTIC|WATER|WASTE|VENT|GAS|STORM|SLAB|"
+           r"STRUCTURAL|DIMENSION|CONSTRUCTION|PARTITION|LIGHTING|POWER)")
 _PART_OF = re.compile(
     r"\b(?:WINGS?|HALF|HALVES|SECTORS?|QUADRANT|QUAD|PORTION|SEGMENT|PARTIAL|ENLARGED|BLOW-?UP)\b"
-    r"|^\W*PART\s+(?:OF\s+)?(?=(?:THE\s+)?(?:\d|[A-Z]+\s+(?:FL|PLAN)))|\bPART\s+PLANS?\b"
-    r"|\b" + _DIRECTION + r"\s+OF\s+(?:(?:COLUMN|COL\.?|GRID)\s+)?LINE\b"
+    r"|^\W*(?:PART\.?|PT\.)\s+(?:OF\s+)?(?=(?:THE\s+)?(?:\d|FL|[A-Z]+\s+(?:FL|PLAN)))|\bPART\.?\s+(?:" + _TRADES + r"\s+)*PLANS?\b"
+    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:PART\.?|PERIMETER)\s*\)?\s*$|(?<=\bPLAN)\s*\(?\s*[A-H]\s+OF\s+[A-H]\b"
+    r"|\bFL(?:OO)?R?\b\.?\s+(?:\d{1,2}\s+)?" + _DIRECTION + r"\s+(?:" + _TRADES + r"\s+)*PLANS?\b"
+    r"|\b" + _DIRECTION + r"\s+OF\s+(?:(?:(?:COLUMN|COL\.?|GRID)\s+)?LINE|GRID|(?:EXPANSION|SEISMIC|BUILDING)\s+JOINT)\b"
+    r"|(?<=\bPLAN)\s*[-:,(]?\s*ENLARGEMENTS?\b|(?<=\bPLAN)\s+AT\s+(?:ENTRANCE|ELEVATORS?|STAIRS?|LOBBY|CORE)\b"
+    r"|(?<=\bPLAN)\s*[-:,(]?\s*[\x22\x27\u2018\u201c][A-H][\x22\x27\u2019\u201d]|^\W*(?:LARGE|(?:3/8|1/2|3/4|1)\s*[\"\u201d\u2033])[\s-]+SCALE\b"
+    r"|\b(?:" + _DIRECTION + r"|[NS]\.?[EW]\.?|LEFT|RIGHT|FRONT|REAR)\s+(?:CORNER|ANNEX)\b|(?<=\bPLAN)\s*[-:,(]\s*(?:UPPER|LOWER)\s+(?:LEFT|RIGHT)\b"
+    r"|(?<=\bPLAN)\s*[-,(]\s*(?:1/2|2/2|[1-3]/3|[1-4]/4)\s*\)?\s*$|(?<=\bPLAN)\s*[-:,(]\s*(?:TENANT|SEG\.?)\s+" + _LABEL + r"\s*\)?\s*$"
     r"|(?<=\bPLAN)\s*[-:,(]\s*(?:FRONT|REAR|LEFT|RIGHT|CENTRAL|CENTER|MIDDLE|SIDE\s+[A-Z\d])\s*\)?\s*$"
     # a room and nothing else of the floor; "FOR REFERENCE ONLY" is a whole plan
-    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:LOBBY|KITCHENS?|BATHROOMS?|TOILETS?|CORRIDORS?|STORES?|APARTMENTS?|EXTENSION|ADDITION|ANNEX)\s+ONLY\s*\)?\s*$"
+    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:LOBBY|KITCHENS?|BATHROOMS?|TOILETS?|CORRIDORS?|STORES?|APARTMENTS?|EXTENSION|ADDITION|ANNEX|CORE|STAIRS?|SHAFTS?|TERRACES?)\s+ONLY\s*\)?\s*$"
     r"|(?<!& )(?<!AND )\b(?:AREA|ZONE|PART|BLOCK|POD|SPACE|SECTION|CLUSTER)[\s-]+" + _LABEL +
     r"|\b(?:SUITE|STE)\.?\s*#?\s*(?:\d+[A-Z]?|[A-Z])\b"
     r"|\b[NS]\.\s?[EW]\b\.?"
@@ -1203,27 +1235,27 @@ _A_FLOOR = re.compile(r"\b(?:FLOORS?|FLRS?|FL|LEVELS?|ROOF|CELLAR|BASEMENT|MEZZ(
 
 #: one room or part of a floor, by name ("- OAK TERRACE" is a street)
 _ROOM = (r"(?:LOBBY|TOILETS?(?:\s+ROOMS?)?|BATHROOMS?|KITCHENS?|CORRIDORS?|STAIRS?|STAIRCASES?|ELEVATORS?|RAMPS?|SHAFTS?|CORE|GYM|"
-         r"LAUNDRY(?:\s+ROOM)?|AUDITORIUM|CAFETERIA|CLASSROOMS?|(?:(?<!\w )|(?<=FLOOR ))TERRACES?|BALCON(?:Y|IES)|(?:TENANT|RETAIL)\s+SPACE)")
+         r"RESTROOMS?|GYMNASIUM|COURTYARD|DAYCARE|POOL(?:\s+AREA)?|LAUNDRY(?:\s+ROOM)?|AUDITORIUM|CAFETERIA|CLASSROOMS?|(?:(?<!\w )|(?<=FLOOR ))TERRACES?|BALCON(?:Y|IES)|PATIO|(?:TENANT|RETAIL|AMENITY)\s+SPACE)")
 #: that room's own plan, whatever trade draws it: named behind the plan ("2ND FLOOR HVAC PLAN - ELEVATOR LOBBY", "- STAIR A"), or
 #: between the floor and its PLAN ("2ND FLOOR KITCHEN HVAC PLAN"). An "&", a WITH or a comma joins one more thing to the whole floor
 _ROOM_PLAN = re.compile(
     r"\bPLANS?\s*[-:(\s]\s*(?:(?!AND\b|WITH\b|SEE\b|REFER\b|FOR\b|AT\b|INCL)[A-Z]+\s+){0,3}(?:ROOMS?|" + _ROOM + r")"
     r"(?:\s+[-#]?(?:[A-Z]|\d{1,4}[A-Z]?))?\s*\)?\s*$"
-    r"|\bFL(?:OO)?R?\b\.?\s+(?:(?:(?:MAIN|PUBLIC|COMMON|RESIDENTIAL|ELEVATOR|MEN'?S|WOMEN'?S)\s+)?" + _ROOM + r"|"
-    r"(?:MECHANICAL|ELECTRICAL|BOILER|METER|PUMP|TRASH|EQUIPMENT|MACHINE|BIKE|COMMUNITY)\s+(?:RM\.?|ROOMS?))\s+"
-    r"(?:(?:HVAC|MECHANICAL|PLUMBING|SPRINKLER|ELECTRICAL|FRAMING|FLOOR|DUCTWORK|PIPING)\s+)*PLANS?\b", re.I)
+    r"|\b(?:FL(?:OO)?R?|LEVEL)\b\.?\s+(?:\d{1,2}\s+)?(?:(?:(?:MAIN|PUBLIC|COMMON|RESIDENTIAL|ELEVATOR|MEN'?S|WOMEN'?S)\s+)?" + _ROOM + r"|"
+    r"(?:[A-Z]+\s+)?(?:RM\.?|ROOMS?|SUITE))\s+"
+    r"(?:" + _TRADES + r"\s+)*PLANS?\b", re.I)
 
 
 def _part_of(title: Any) -> Optional[str]:
     """The words that say a plan draws only part of its floor, in a title the grammar does not read, else None."""
-    t = _NO_PART.sub(" ", re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip())
+    t = _NO_PART.sub(" ", _no_job_name(re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()))
     m = _PART_OF.search(t) or _ROOM_PLAN.search(t) if _A_FLOOR.search(t) else None
     return m.group(0).strip(" -(),:") if m else None
 
 
 def part_reason(title: Any) -> str:
     """Why a plan `coverage` calls partial is not taken as its floor's, in words for a person."""
-    t = _NO_PART.sub(" ", re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip())
+    t = _NO_PART.sub(" ", _no_job_name(re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()))
     m = re.search(r"\b(?:(SHEET|SHT|PAGE|PART|DWG|DRAWING)\.?\s*)?(\d+\s+OF\s+\d+)\b", t)
     if m:
         word = {"SHT": "sheet ", "DWG": "drawing "}.get(m.group(1), (m.group(1) or "").lower() + " " if m.group(1) else "")
@@ -1276,7 +1308,7 @@ def levels_said(title: Any) -> tuple:
     PLAN"): its numbered floors, or its one named level. () when it cannot tell, when a numbered floor stands beside a named level or a
     foundation, and when the title says it draws only part of the floor."""
     said = floors_read(title)
-    t = re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper())
+    t = re.sub(r"\s+", " ", _no_job_name(PHRASE.without_scale(str(title or "")[:MAX_TITLE].upper())))
     if len(str(title or "")) > MAX_TITLE or said.numbers is None or _part_of(title) or _A_PART.search(_ON_A_STREET.sub("", t)) \
             or re.search(r"\bFOUNDATIONS?\b", t) or (re.search(r"\bUNDERGROUND\b", t) and not re.search(r"\b(?:CELLAR|BASEMENT)\b", t)):
         return ()
@@ -1295,7 +1327,7 @@ def _coverage(title: Any) -> tuple:
     t = re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()
     if re.search(r"\bKEY\s+PLANS?\b", t):
         return "unknown", "the sheet carries a key plan, so the floor may be split"
-    part = _part_of(title) if p["status"] != "named" else None
+    part = _part_of(title)
     if part:
         return "partial", f"the word{'s' if ' ' in part else ''} {part}"
     if p["status"] == "unparsed" and len(t) < MAX_TITLE and p["unparsed"][:1] != ["internal error reading the title"] and not _A_ROOM.search(t) and levels_said(title):
