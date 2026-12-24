@@ -261,7 +261,7 @@ class Reading:
         self.titles: Dict[int, str] = {}
         self.copies: List[int] = []
         self.at: List[int] = []
-        self.under: List[Tuple[str, tuple]] = []           # small titles of other plans, printed in the floor's own drawing
+        self.under: List[Tuple[str, tuple]] = []           # titles of other plans: a column right over one may be that plan's
         self.drawings: Optional[Drawings] = None
 
 
@@ -376,10 +376,10 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
         if not k and not h["strong"]:
             continue
         r.why.append(f"the sheet also draws {h['text']}")
-        if k == main and k and not h["strong"]:
-            r.under.append((h["text"], h["box"]))
         # where that plan is was not found, or it is linked to the floor's own: a mark that stands twice may stand once in each
         key = re.search(r"\bKEY ?PLAN\b", h["text"]) and not k
+        if not key:
+            r.under.append((h["text"], h["box"]))
         if k in (0, main) and h["strong"] and columns and not key and (
                 k and k not in named or max(Counter(c["mark"] for c in columns).values()) > 1):
             r.no_count = f"the sheet also draws {h['text']}, and the two drawings could not be told apart"
