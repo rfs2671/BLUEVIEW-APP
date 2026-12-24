@@ -156,11 +156,52 @@ ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /fin
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
 ok(require('./esmHarness.cjs').loadEsm('src/utils/planQuestions.js').preparingWords({ waiting: 'Your drawings are next.' }) === 'Your drawings are next. This starts by itself.', 'queued questions say where they are in line');
-// the slab note lists, and "Your earlier answer" above its button so No is directly below Yes
+// the slab note lists, and "An earlier answer" above its button so No is directly below Yes
 const at = (t, from = 0) => screen.indexOf(t, from);
 const block = screen.slice(at('const proposalBlock'), at('const deckBlock'));
-ok(block.indexOf('Your earlier answer') >= 0 && block.indexOf('Your earlier answer') < block.indexOf('<PlanButton big variant="primary"'),
-  'the earlier answer is said above its button, never between Yes and No');
+ok(block.indexOf('An earlier answer') >= 0 && block.indexOf('An earlier answer') < block.indexOf('<PlanButton big variant="primary"') && !/Your earlier answer/.test(screen),
+  'the earlier answer is said above its button, never between Yes and No, and never as "yours": it can be another person\'s');
+// ── a saved answer reads as saved, with a tick on its button, and is not asked again one floor at a time ──
+const asked0 = { kind: 'deck_height', id: 'g', answer: null, where: 'Then the full-height walls are 9\'-8". Nothing is counted until you confirm it.', help: 'Look at the yellow box.',
+  finishes: 'Until you answer, no wall square feet are shown for floors 2 and 3.', changed: 'Ann said 9". Please check it again.', earlier_option: 'o2', floor_revs: { a: 0 } };
+const saved0 = M.withSaved ? { ...M.withSaved(asked0, { answer: 'yes', saved: { where: 'Saved: 8" slab (Bo, Dec 22, 2026).', help: 'This is saved. To change it, tap another answer.' }, floor_revs: { a: 1 }, provenance: 'height picked by Bo' }), answer: 'yes' } : {};
+ok(/^Saved: 8" slab/.test(saved0.where) && !saved0.changed && !saved0.finishes && saved0.earlier_option === null && saved0.floor_revs.a === 1
+  && !/Nothing is counted|Until you answer/.test(JSON.stringify([saved0.where, saved0.help, saved0.finishes])), 'after Yes the question says what was saved, not that nothing is counted');
+const unsure0 = M.withSaved ? M.withSaved(saved0, { answer: 'not_sure', floor_revs: { a: 2 } }) : {};
+ok(unsure0.where === asked0.where && unsure0.finishes === asked0.finishes && /Saved as Not sure/.test(unsure0.changed || '') && !unsure0.provenance, 'after Not sure its own words are back');
+ok(/\.\.\.withSaved\(q, res\), answer: value/.test(screen), 'the question as it was asked is what is kept, not the one already marked as answered');
+ok(!!M.withSaved && M.withSaved({ kind: 'deck_height', answer: 'yes', where: 'Saved: 8" slab (Bo).', help: 'h', finishes: '' }, { answer: 'not_sure' }).where === '', 'Not sure on a floor that was opened as saved no longer says a thickness is saved');
+ok((block.match(/tick\(isPicked\(o\)\)/g) || []).length === 4 && (block.match(/tick\(q\.tapped === 'not_sure'\)/g) || []).length === 2 && /<Check /.test(screen), 'the saved answer has a tick on every kind of button');
+const place = /const place = useCallback\(([\s\S]*?)\n  \}, \[/.exec(screen)[1];
+ok(/nextOpen\(list, from, visit\.skipped, visit\.seen\)/.test(place) && /else if \(to < 0 && list\.length\) setFinished\(true\)/.test(place) && !/setIndex\(0\)/.test(screen)
+  && /if \(to < 0\) await afterLast\(\)/.test(screen) && (screen.match(/await goOn\(/g) || []).length === 2, 'after the last answer: the finished screen, never question 1 again');
+ok(/if \(kept >= 0\) \{ setIndex\(kept\); return; \}\s*place\(data, 0\);/.test(screen), 'opening the screen with everything answered says so');
+// floors just left "Not sure" never come back as if they were asked again, also when the server asks them together with others
+const left = { kind: 'deck_height', floor_keys: ['a', 'b'], answer: 'not_sure' };
+ok(M.leftUnsure(left, new Set(['a', 'b', 'c'])) && !M.leftUnsure(left, new Set(['a'])) && !M.leftUnsure({ ...left, answer: null }, new Set(['a', 'b'])) && !M.leftUnsure({ ...left, floor_keys: [] }, new Set())
+  && !M.leftUnsure({ kind: 'spot', answer: 'not_sure' }, new Set()), 'only a question whose every floor was left Not sure just now, and is saved so');
+ok(/leftUnsure\(x, visit\.unsure\)\) visit\.seen\.set\(pictureKey\(x\), 'not_sure'\)/.test(screen), 'and it is not shown a second time in one visit');
+// ── several sheets behind one question: every picture says which floors it is for ──
+const sheets2 = { kind: 'deck_height', pictures: [{ sheet: 'S-204', floors: 'the 3rd floor' }, { sheet: 'S-205', floors: 'the 4th floor' }] };
+ok(!!M.picCaption && M.picCaption(sheets2) === 'Sheet S-204, the 3rd floor. The other sheet is under the answers.', 'the first picture is named with its floors when it is not for all of them');
+const oneSheet = (question, sheet = 'S-204') => M.picCaption({ kind: 'deck_height', question, pictures: [{ sheet, floors: '' }] });
+ok(oneSheet('Floors 3 to 8: 8.5" slab, read from A-601. Correct?') === 'Sheet S-204.' && oneSheet('The 3rd floor: how thick is the slab?') === 'Sheet S-204.',
+  'the picture is named when the question names another sheet, or none');
+ok(oneSheet('Floors 3 to 8: 8" slab, read from S-204. Correct?') === '' && oneSheet('The roof: 8" slab, read from S-206.00. Correct?', 'S-206.00') === ''
+  && oneSheet('Floors 2 and 3: 8" slab, read from S\u2011203 and S\u2011204. Correct?') === '', 'and not a second time when the question names it');
+ok(oneSheet('The 3rd floor: 8" slab, read from S-2045. Correct?') === 'Sheet S-204.' && oneSheet('The 3rd floor: 8" slab, read from S-204.01. Correct?') === 'Sheet S-204.'
+  && oneSheet('The 3rd floor: 8" slab, read from FS-204. Correct?') === 'Sheet S-204.', 'a longer sheet number is another sheet');
+ok(M.picCaption({ kind: 'spot', pictures: [{ sheet: 'S-204' }] }) === '' && M.picCaption({ kind: 'deck_height', pictures: [] }) === '', 'no picture, no caption');
+// ── a tap that was refused is never followed by "All done" ──
+const again = [{ kind: 'spot', answer: null }, { kind: 'deck_height', floor_keys: ['a', 'b'], answer: 'yes' }, { kind: 'deck_height', floor_keys: ['c'], answer: null }];
+ok(!!M.questionForFloors && M.questionForFloors(again, ['a']) === 1 && M.questionForFloors(again, ['b', 'c']) === 2 && M.questionForFloors(again, ['x']) === -1
+  && M.questionForFloors(again, undefined) === -1, 'after a refusal the question about her floors is found: an open one first, else what was saved');
+ok(/questionForFloors\(questions, floors\)/.test(screen) && /questionForFloors\(d\.questions, q\.floor_keys\)/.test(screen) && /keepFloors\.current = q\.floor_keys \|\| \[\]/.test(screen)
+  && /if \(kept >= 0\) \{ setIndex\(kept\); return; \}/.test(screen), 'and it is shown instead of the finished screen');
+ok(/refusedOver = deck && !!q\.answer && !!myNote/.test(screen) && /title="Leave it as it is"/.test(screen) && (screen.match(/\{leaveButton\}/g) || []).length === 2, 'with a way on that keeps the other answer, on a phone and on a laptop');
+// ── the tick on "Not sure" is for a person who tapped it: a No is saved as "no answer" too ──
+ok(!/tick\(q\.answer === 'not_sure'\)/.test(screen) && unsure0.tapped === 'not_sure' && saved0.tapped === null, '"Not sure" has a tick only where it was tapped');
+ok(/See it on sheet \$\{sheetWords\(p\)\}/.test(screen), 'and so are the other pictures\' buttons');
 ok(/q\.general_line/.test(screen) && /q\.also_line/.test(screen) && /q\.also_notes/.test(screen) && /q\.general_notes/.test(screen),
   'the screen shows the counted notes, the general ones and the list of notes with no thickness');
 // a slab question never falls back to the wall drawing, and a picture opened by a button never drops the question's own
@@ -179,6 +220,9 @@ ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLine
 // the earlier figure can be kept on a conflict, and Not sure on a floor that had a yes turns nothing down
 ok(block.indexOf('options.filter((o) => o.keep)') > 0 && block.indexOf('options.filter((o) => o.keep)') < block.indexOf("answer('unsure')")
   && /answer\(q\.answer === 'yes' \? 'unsure' : 'not_sure'\)/.test(block), 'a conflict offers to keep the earlier figure after Yes');
+// several floors can share a question that differs from the structural plan, or one figure: both screens can take them apart
+ok((block.match(/\{splitButton\}/g) || []).length === 2 && /deck && q\.split \?/.test(screen) && /choice === 'split'/.test(screen),
+  'floors asked together can be taken apart on the one-figure screen and on the ask');
 // ── floors with no slab question are never silent ───────────────────────────
 const row = { floor: '3rd floor', line: 'The 3rd floor: no structural plan for this floor was found in the set.', question_id: 'x', other: { label: 'Enter the slab thickness' } };
 const none = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: [], no_slab: [row] });

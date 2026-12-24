@@ -92,7 +92,8 @@ def test_4_a_no_becomes_the_ordinary_ask_showing_what_the_app_read():
     g = next(a for a in plan["asks"] if "2ND FLOOR#1" in a["floor_keys"])
     assert not g.get("proposal") and g["app_read"] == '8" slab (S-202.00 and S-203.00)'
     pq = dh.person_question(g, ans, 1, 1)
-    assert "The app read" in pq["why"] and "not used" in pq["why"] and 'You said 8" was not right.' in pq["where"]
+    assert "The app read" in pq["why"] and "not used" in pq["why"]
+    assert pq["changed"] == 'Ann did not confirm 8".' and "confirm" not in pq["where"]        # a row of this kind cannot tell a No from a Not sure: words true of both
     # then a person's pick settles it, and it stays a pick
     p = dh.make_answer("P", "c", g, "o1", user_id="u", name="Ann", role="pm", now=NOW + timedelta(hours=1))
     both = {**ans, p["_id"]: p}
@@ -191,7 +192,7 @@ def test_10_a_no_over_the_route_turns_the_floors_into_the_ordinary_ask():
     after = R.run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
     assert not [x for x in after if x["proposal"] and x["id"] == q["id"]]
     ask = next(x for x in after if "The app read" in x["why"])
-    assert 'You said 8" was not right.' in ask["where"] and "The app read" not in ask["where"]
+    assert ask["changed"] == 'Admin said 8" was not right.' and "You" not in ask["where"] and "The app read" not in ask["where"]
 
 
 def test_11_the_yes_button_answers_the_question_asked():
@@ -229,7 +230,7 @@ def test_13_the_ask_after_a_no_asks_the_slab_in_two_short_lines():
     pq = _ask_after_no()
     assert pq["slab_ask"] is True and pq["question"].endswith(": how thick is the slab?") and "full-height" not in pq["question"]
     # ruled 2026-12-22: the reason is said in the drawings' own terms, sheet by sheet
-    assert pq["where"] == ('S-202.00 and S-203.00 print 8". The architect\'s A-401.00 prints 8.5". You said 8" was not right.')
+    assert pq["where"] == ('S-202.00 and S-203.00 print 8". The architect\'s A-401.00 prints 8.5".') and pq["changed"] == 'Ann did not confirm 8".'
     assert "The app read" in pq["why"]
     labels = [o["label"] for o in pq["options"]]
     assert labels == ['8" slab', '8.5" slab'], labels

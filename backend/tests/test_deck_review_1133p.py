@@ -103,7 +103,7 @@ def test_no_on_a_one_figure_screen_turns_the_floor_into_the_ask():
         assert row["rejected_slab_in"] == 8.0 and row["picked_slab_in"] is None, name
         pq = dh.person_question(j.plan()["asks"][0], j.a)
         assert pq["question"] == "The 1st floor: how thick is the slab?" and 'You said 8" slab' not in pq["question"], name
-        assert pq["slab_ask"] and not pq["one_figure"] and 'was not right' in pq["where"], (name, pq["where"])
+        assert pq["slab_ask"] and not pq["one_figure"] and 'was not right' in pq["changed"] and "You" not in pq["where"], (name, pq["changed"])
         # "Not sure" on the ask keeps the No; picking the figure then stands
         j.answer(j.plan()["asks"][0], dh.NOT_SURE)
         assert dh.person_question(j.plan()["asks"][0], j.a)["rejected"], name

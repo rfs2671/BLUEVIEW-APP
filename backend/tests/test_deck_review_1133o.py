@@ -189,7 +189,7 @@ def test_a_notes_own_list_number_is_not_counted():
 
 def test_every_slab_question_carries_the_general_line():
     g = rec("S-500", "TYPICAL CONCRETE DETAILS", "ALL SLABS SHALL BE 10 U.O.N.", "S-500")
-    j = Job().build([note("S-202", 2, 8), note("S-203", 3, 8), g], [iv(1, 2), iv(2, 3, 130)])
+    j = Job().build([note("S-202", 2, 8), note("S-203", 3, 9), g], [iv(1, 2), iv(2, 3)])
     lines = [pq["general_line"] for pq in j.screen()]
     assert lines == ["1 general slab note for every floor"] * 2
     j.answer(j.plan()["asks"][0], dh.NOT_SURE)

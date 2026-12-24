@@ -21,6 +21,12 @@ assert.strictEqual(P.wallHeight(124, 10, 0), '9\'-6"');
 assert.strictEqual(P.wallHeight(124, 10, 0.25), '9\'-5 3/4"');
 assert.strictEqual(P.wallHeight(30, 30, 0), null);
 assert.strictEqual(P.wallHeight(30, 36, 0), null);
+// one thickness on floors of several heights: each height is said for its own floors, and a floor left with no wall refuses it
+assert.strictEqual(P.wallWords(124, undefined, 8, 0), 'Walls would be 9\'-8" tall (floor to floor 10\'-4").');
+const two = [{ floors: 'the 1st floor', floor_to_floor_in: 144 }, { floors: 'floors 2 to 9', floor_to_floor_in: 124 }];
+assert.strictEqual(P.wallWords(124, two, 8, 0), 'Walls would be 11\'-4" on the 1st floor and 9\'-8" on floors 2 to 9.');
+assert.strictEqual(P.wallWords(30, [two[0], { floors: 'the roof', floor_to_floor_in: 30 }], 30, 0), null);
+assert.strictEqual(P.wallWords(124, [124, 130, 136, 144].map((h) => ({ floors: 'x', floor_to_floor_in: h })), 8, 0), 'Walls would be 9\'-8" to 11\'-4" tall, by floor.');
 // the picker never opens showing a number it would not send
 assert.deepStrictEqual(P.prefillParts(10), { whole: 10, frac: 0 });
 assert.deepStrictEqual(P.prefillParts(10.75), { whole: 10, frac: 0.75 });

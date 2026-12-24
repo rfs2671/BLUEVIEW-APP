@@ -96,7 +96,7 @@ def test_a1_a_second_sheet_printing_10_is_asked_again_and_says_so():
     j.build([note("S-202", 2, 8), note("S-212", 2, 10)])
     assert j.applied() == [None]
     pq = j.screen()[0]
-    assert pq["answer"] is None and 'Ann said 8".' in pq["changed"] and 'S-212 now prints 10".' in pq["changed"], pq["changed"]
+    assert pq["answer"] is None and 'Ann said 8".' in pq["changed"] and 'S-212 was added for this floor and prints 10".' in pq["changed"], pq["changed"]
 
 
 def test_a2_the_floor_to_floor_and_the_slab_growing_together_is_not_the_same_answer():
@@ -321,7 +321,7 @@ def test_c3_of_two_concurrent_first_answers_exactly_one_is_saved_and_the_other_i
     assert sorted([a.status_code, b.status_code]) == [200, 409], (a.text, b.text)
     assert len(h.db[dh.COLLECTION].docs) == 1 and h.db[dh.COLLECTION].docs[0]["rev"] == 1
     loser = a if a.status_code == 409 else b
-    assert loser.json()["code"] == "answered_by_other" and loser.json()["detail"].startswith("Someone else just answered this.")
+    assert loser.json()["code"] == "answered_by_other" and loser.json()["detail"].startswith("Someone else just answered this, so your answer was not saved.")
 
 
 def test_c4_of_two_concurrent_changes_to_one_revision_exactly_one_is_saved():
@@ -362,4 +362,4 @@ def test_c6_an_answer_to_a_floor_someone_else_saved_names_who_answered():
     ask = next(x for x in _listed(R, h) if x["rejected"])
     assert _post(R, h, "pm_full", ask, "o1").status_code == 200
     r = _post(R, h, "admin", q, "o1", revs=no.json()["floor_revs"])
-    assert r.status_code == 409 and r.json()["detail"].startswith("Someone else just answered this. Pm_Full chose"), r.text
+    assert r.status_code == 409 and r.json()["detail"].startswith("Someone else just answered this, so your answer was not saved. Pm_Full chose"), r.text

@@ -240,9 +240,9 @@ def test_k8_a_rejection_is_not_spread_to_a_floor_nobody_said_no_to():
     extra = rec("S-203", "3RD FLOOR FRAMING PLAN", 'PROVIDE 12" SLAB AT CORE', "S-203")
     j = Job().build([note("S-202", 2, 8), note("S-203", 3, 8), extra], ivs)
     j.answer(next(q for q in j.plan()["asks"] if q.get("proposal")), dh.NOT_SURE)
-    rejected = [x for x in j.screen() if "was not right" in x["where"]]
-    assert len(rejected) == 1 and rejected[0]["floor"] == "the 1st floor", [(x["floor"], x["where"]) for x in j.screen()]
-    assert all("was not right" not in x["where"] for x in j.screen() if x["floor"] != "the 1st floor")
+    rejected = [x for x in j.screen() if "was not right" in x["changed"]]
+    assert len(rejected) == 1 and rejected[0]["floor"] == "the 1st floor", [(x["floor"], x["changed"]) for x in j.screen()]
+    assert all("was not right" not in x["changed"] for x in j.screen() if x["floor"] != "the 1st floor")
 
 
 def test_k9_changed_drawings_are_not_called_someone_elses_answer():

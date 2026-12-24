@@ -91361,7 +91361,7 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     from lib import plan_deck_height as dh
     inp = await _deck_inputs(str(project_id))
     plan = dh.plan_asks(str(project_id), inp["built"]["questions"], inp["answers"])
-    shown = plan["asks"] + [q for q, _r in plan["answered"]]
+    shown = dh.shown_questions(plan)
     out = [dh.person_question(q, inp["answers"], i, len(shown)) for i, q in enumerate(shown, 1)]
     # the floors the structural plans settle: nobody is asked; each says how its height was worked out
     settled = [{"floor": q["floor"], "height": r["answer"]["height_text"], "how": r["answer"]["provenance"]}
@@ -91430,7 +91430,10 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
     if none_ is not None:
         return none_
     plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
-    hit = next((a for a in plan["asks"] if a["id"] == question_id), None)
+    hit = next((a for a in dh.shown_questions(plan) if a["id"] == question_id), None)
+    if hit is None:
+        # still on somebody's screen though other floors joined it since: its answer is taken, so its pictures open
+        hit = next((a for a in dh.asks_before_joined(plan, inp["answers"]) if a["id"] == question_id), None)
     if hit is not None:
         return hit
     # A group the screen has already presented and a person has answered: its floors left `asks` for `answered`, but the
@@ -91455,14 +91458,19 @@ def _deck_rebuild_answered(pid, inp, question_id, dh):
     members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys]
     if not members:
         return None
-    made = [dh.group_question(str(pid), members)]
+    made = members + [dh.group_question(str(pid), members)]       # one floor's own question, changed from the list, is its own id
     props = [q for q in members if q.get("settled")]
     if props:
         made.append(dh.confirm_question(str(pid), props))
-    for q in members:
-        if q.get("settled") or q.get("struct"):
-            made += [dh.conflict_question(str(pid), q, {"height_in": o["inches"], "height_text": o["text"], "cite": o.get("cite"),
-                                                        "slab_in": o.get("slab_in")}) for o in q["options"]]
+    # the figure the structural plan was held against: one the drawings offer, or one a person's row still holds
+    kept = [dh.pick_of(e, members[0]) for row in rows for e in [row] + list(row.get("replaced") or [])]
+    kept = [{"height_in": p["height_in"], "height_text": p["height_text"], "cite": p["cite"], "slab_in": p["picked_slab_in"]}
+            for p in kept if p.get("height_in") is not None]
+    for ms in [[q] for q in members] + ([members] if len(members) > 1 else []):
+        if all(q.get("settled") or q.get("struct") for q in ms):
+            q = dh.difference_group(str(pid), ms)
+            made += [dh.conflict_question(str(pid), q, p) for p in [
+                {"height_in": o["inches"], "height_text": o["text"], "cite": o.get("cite"), "slab_in": o.get("slab_in")} for o in q["options"]] + kept]
     return next((c for c in made if c["id"] == question_id), None)
 
 
@@ -91632,7 +91640,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         if res.matched_count:
             break
     else:
-        return refuse("answered_by_other", "Someone else just answered this. Look at the question again.")
+        return refuse("answered_by_other", "Someone else just answered this, so your answer was not saved. Look at the question again.")
     rows = [e for e in doc["floors"] if e["key"] in body.floor_revs]
     row = rows[0] if rows else {}
     picked = body.choice not in (dh.NOT_SURE, dh.UNSURE, dh.SPLIT)
@@ -91640,9 +91648,13 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
                         {"project_id": pid, "floors": sorted(body.floor_revs), "answer": dh.PICK if picked else dh.NOT_SURE,
                          "against_structural_slab_in": row.get("against_structural_slab_in"), "split": body.choice == dh.SPLIT,
+                         "tapped": None if picked else dh.SPLIT if body.choice == dh.SPLIT else row.get("tapped"),
                          "picked_slab_in": row.get("picked_slab_in") if picked else None, "evidence": body.evidence})
     at = next((q for q in floors if picked and dh.floor_key(q) == row.get("key")), None)
-    return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows},
+    # the screen keeps the question (Back): it then says what was saved, never "nothing is counted"
+    here = [q for q in floors if dh.floor_key(q) in body.floor_revs]
+    saved = dh.saved_words({"members": here}, dh.from_stored(row, str(row.get("key") or ""))) if at else None
+    return {"id": question_id, "saved": saved, "floor_revs": {e["key"]: e["rev"] for e in rows},
             "answer": "split" if body.choice == dh.SPLIT else "yes" if picked else "not_sure",
             "picked": dh.pick_of(row, at).get("height_text") if at else None, "provenance": dh.provenance(row) if picked else ""}
 

@@ -30,7 +30,7 @@ def _after_no(recs):
 def test_the_ask_names_the_sheets_that_print_each_figure_and_puts_the_structural_button_first():
     pq = _after_no([note("S-202", 2, 8), note("S-212", 2, 8), arch("8.5")])
     assert pq["slab_ask"]
-    assert pq["where"] == 'S-202 and S-212 print 8". The architect\'s A-601 prints 8.5". You said 8" was not right.', pq["where"]
+    assert pq["where"] == 'S-202 and S-212 print 8". The architect\'s A-601 prints 8.5".' and 'said 8" was not right.' in pq["changed"], (pq["where"], pq["changed"])
     assert [o["label"] for o in pq["options"]] == ['8" slab', '8.5" slab']
     assert [o["source"] for o in pq["options"]] == ["S-202 and S-212", "architect's A-601"]
 
@@ -62,7 +62,7 @@ def test_a_rejected_proposal_still_names_the_sheets_and_says_it_was_rejected():
     j = Job().build([note("S-202", 2, 8)])
     j.answer(j.plan()["asks"][0], "not_sure")
     pq = j.screen()[0]
-    assert pq["where"] == 'S-202 prints 8". You said 8" was not right.', pq["where"]
+    assert pq["where"] == 'S-202 prints 8".' and 'said 8" was not right.' in pq["changed"], (pq["where"], pq["changed"])
 
 
 @pytest.mark.parametrize("recs", [

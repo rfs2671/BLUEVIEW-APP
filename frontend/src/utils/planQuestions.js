@@ -55,6 +55,45 @@ export function withAnswer(questions, index, value, resetCompleteness) {
   });
 }
 
+/** A slab question after its answer was saved: `res` is what the server said. A saved thickness reads as saved (never "nothing is
+ * counted until you confirm it"); after "Not sure" the question's own words are back. `asked`: its words before any answer. */
+export function withSaved(q, res) {
+  const r = res || {};
+  const asked = q.asked || (q.answer === 'yes' ? { where: '', help: q.help, finishes: '' } : { where: q.where, help: q.help, finishes: q.finishes });
+  const words = r.answer === 'yes' ? { ...(r.saved || { where: 'Saved.', help: '' }), finishes: '', changed: '', tapped: null }
+    : { ...asked, changed: 'Saved as Not sure. Nothing is counted for it.', tapped: 'not_sure' };
+  return { ...q, ...words, asked, earlier_option: null, provenance: r.provenance || '', floor_revs: r.floor_revs || q.floor_revs };
+}
+
+/** 'S-204' or, for a sheet that is not for all the floors of the question, 'S-204, the 3rd floor' */
+export const sheetWords = (p) => `${p.sheet}${p.floors ? `, ${p.floors}` : ''}`;
+
+/** The line under a slab question's first picture: the sheet it shows, unless the question itself names that sheet for all its
+ * floors. A heading that names the architect's sheet over a structural plan would else say the picture is the architect's. */
+export function picCaption(q) {
+  const pics = (isDeckQuestion(q) && q.pictures) || [];
+  if (!pics.length) return '';
+  const p = pics[0];
+  if (!p.floors) return namesSheet(q.question, p.sheet) ? '' : `Sheet ${p.sheet}.`;
+  return `Sheet ${sheetWords(p)}.${pics.length > 1 ? ` The other sheet${pics.length > 2 ? 's are' : ' is'} under the answers.` : ''}`;
+}
+
+/** Whether some words name this very sheet ('S-20' is not in 'S-204', nor in 'S-20.01'). */
+function namesSheet(words, sheet) {
+  const plain = (t) => String(t || '').replace(/\u2011/g, '-');
+  const s = plain(sheet).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return !!s && new RegExp(`(^|[^A-Za-z0-9.-])${s}(?![A-Za-z0-9-]|\\.\\d)`).test(plain(words));
+}
+
+/** Where the question about these floors is in a list that was read again: one still open first, else the one that holds what
+ * was saved for them; -1 when none is about them. */
+export function questionForFloors(questions, floorKeys) {
+  const mine = floorKeys || [];
+  const about = (questions || []).map((x, i) => [x, i]).filter(([x]) => isDeckQuestion(x) && (x.floor_keys || []).some((k) => mine.includes(k)));
+  const hit = about.find(([x]) => !x.answer) || about[0];
+  return hit ? hit[1] : -1;
+}
+
 export const isDeckQuestion = (q) => !!q && q.kind === 'deck_height';
 
 /** The server's spot list with the deck-height questions (one per floor) after it. A deck list that failed or is
@@ -385,6 +424,11 @@ export function nextOpen(questions, from = 0, skipped = new Set(), seen = new Se
   const i = find((q, key) => !q.answer && !skipped.has(key));
   return i >= 0 ? i : find((q, key) => q.answer === 'not_sure' && !seen.has(key));
 }
+
+/** A slab question that comes back "Not sure" for floors the person left "Not sure" in this visit (`floors`: a Set of floor keys): it was
+ * seen, also when an answer to other floors changed which floors are asked together, and so its name. */
+export const leftUnsure = (q, floors) => isDeckQuestion(q) && q.answer === 'not_sure' && !!(q.floor_keys || []).length
+  && q.floor_keys.every((k) => floors.has(k));
 
 /** Calls about ONE question reach the server in the order they were given, however slow the line: the next leaves when the one
  * before it has come back. (A slow Yes must not land after the No that corrected it.) `queue`: a Map; `send`: makes the call. */
