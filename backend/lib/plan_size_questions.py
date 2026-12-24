@@ -1055,10 +1055,11 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool) -> Dict[s
         else:
             notes.append((own["v"], f"{text} is printed at it and not used: {drawn}"))
     for x in spare:
-        if agrees(x) and (out["width_in"] is None or any(_fits(out, w, metric) for w in could)):
+        settled = out["width_in"] is not None and any(_fits(out, w, metric) for w in could)
+        if agrees(x) and (out["width_in"] is None or settled):
             continue                                # the schedule's own size once more
-        if own and own["fits"] and out["width_in"] is not None and (x.get("sure") or x["v"] > pw.WIDEST_LEAF_IN * d["leaves"]):
-            continue                                # this door has its width: the other is drawn at another door, or no leaf is that wide
+        if settled and own["fits"] and (x.get("sure") or x["v"] > pw.WIDEST_LEAF_IN * d["leaves"]):
+            continue                                # the door has the schedule's size printed and drawn: the other is another door's, or no leaf is that wide
         why = {"clear": "it is a clear or a least opening", "bare": "it has no inch mark", "wide": "one leaf is drawn, and no leaf is that wide",
                "untagged": "it is as near to a door that has no mark",
                "second": f"{_as_text(own['text']) or _inch(own['v'])} is printed at the door itself" if own else ""}.get(x["why"]) or "it is not certain that it is this door's"

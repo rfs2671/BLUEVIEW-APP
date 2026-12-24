@@ -425,7 +425,7 @@ def _inches_in(text):
     return {round(v, 1) for v in got if v} | {round(2 * v, 1) for v in got if v}
 
 
-@pytest.mark.parametrize("seed", range(60))
+@pytest.mark.parametrize("seed", [*range(60), 532, 567])
 def test_no_printed_width_disappears_and_the_widths_of_a_line_add_up(tmp_path, seed):
     rnd = random.Random(seed)
     notes = {"": 3, "WIDTH V.I.F.": 4, "HEIGHT V.I.F.": 1, "FRAME V.I.F.": 1}
