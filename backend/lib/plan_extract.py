@@ -988,6 +988,10 @@ async def extract_page(*, image_b64: str, page_text: str, vlm_call: VlmCall,
             "retried_after:" + before[0].split(":", 1)[-1]]
 
     fields = merge_sections(sections)
+    # EVERY section of this page came from the vision model (a scanned page has no text layer to read): its notes are the
+    # model's reading of a picture, not the sheet's own words. Said once, here, and carried onto every record the page yields
+    # (plan_records.build_records), so a reader that must have the sheet's own text (the slab/deck-height proof) can refuse it.
+    fields["read_by"] = "vision"
     # A COUNT WITH NO BASIS IS WHAT WE REMOVED EVERYWHERE ELSE. On a scanned
     # page the elements section IS the vision model — there is no text layer to
     # build them from — so they arrive with a count and no account of where it

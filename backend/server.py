@@ -49430,13 +49430,17 @@ async def _set_whatsapp_company_fields(company_id: Any, fields: dict, actor: str
     return after
 
 
-async def _project_company_id(project_id: Any, row: Optional[dict] = None) -> Optional[str]:
+async def _project_company_id(project_id: Any, row: Optional[dict] = None, *, strict: bool = False) -> Optional[str]:
     if row and row.get("company_id"):
         return str(row["company_id"])
     try:
         p = await db.projects.find_one({"_id": to_query_id(project_id)}, {"company_id": 1})
     except Exception:
+        if strict:
+            raise
         p = None
+    if strict and not p:
+        raise DeckReadFailed()                  # the project exists (the gate read it): nothing back is a failed read
     return str(p["company_id"]) if p and p.get("company_id") else None
 
 
@@ -54278,9 +54282,11 @@ async def _chase_owner_messages(group_id: str, item: dict, after: datetime,
     if not ids:
         return []
     try:
+        job = (await _group_job_branches(item["project_id"], [group_id])
+               if item.get("project_id") else [{}])
         rows = await db.whatsapp_messages.find(
             {"group_id": group_id, "sender": {"$in": sorted(ids)},
-             "created_at": {"$gt": after, "$lte": until}}).sort(
+             "created_at": {"$gt": after, "$lte": until}, "$or": job}).sort(
             [("created_at", 1)]).to_list(200)
     except Exception:
         return []
@@ -56083,6 +56089,45 @@ DM_SCOPE_NEUTRAL = "none"
 DM_ACCT_PICK_STATE = "dm_acct_pick"
 #: The open questions an answer belongs to the account that asked them.
 _DM_ACCT_FLOW_KINDS = ("dm_action", "dm_menu", "dm_clarify", "upcoming_remind", "dm_more")
+
+
+async def _dm_may_still_open(dm_chat: str, jobs: Optional[list]) -> bool:
+    """True when every one of these jobs is still open to this chat."""
+    if not jobs:
+        return False
+    open_now = {str(p.get("_id")) for i in await _dm_identities(dm_chat)
+                for p in i["projects"]}
+    return open_now.issuperset(str(j) for j in jobs)
+
+
+async def _dm_row_stamp(dm_chat: str, scope: Any = None) -> dict:
+    """What a stored DM row is stamped with: the account(s) it belongs to and
+    the jobs they could open then. {} when that cannot be told."""
+    try:
+        idents = await _dm_identities(dm_chat)
+        if scope and str(scope) not in (DM_SCOPE_MULTI, DM_SCOPE_NEUTRAL):
+            idents = [i for i in idents
+                      if wa_security.same_company(i.get("company_id"), scope)]
+        if not idents:
+            return {}
+        jobs = sorted({str(p.get("_id")) for i in idents for p in i["projects"]})
+        return {"dm_accounts": sorted(i["user_id"] for i in idents),
+                **({"dm_projects": jobs} if jobs else {})}
+    except Exception as e:
+        logger.warning(f"[dm] row stamp failed: {type(e).__name__}")
+        return {}
+
+
+async def _dm_history_allowed(rows: list, dm_chat: str) -> list:
+    """The stored DM rows this chat's account(s) may still be answered from:
+    stamped with one of them, and written while no job now closed to them was
+    in it. A row with no stamp (stored before rows carried one) is not read."""
+    idents = await _dm_identities(dm_chat)
+    users = {i["user_id"] for i in idents}
+    jobs = {str(p.get("_id")) for i in idents for p in i["projects"]}
+    return [r for r in rows
+            if users.intersection(r.get("dm_accounts") or [])
+            and jobs.issuperset(r.get("dm_projects") or [])]
 
 
 def _dm_history_narrow(q: dict) -> None:
@@ -58004,6 +58049,7 @@ async def _dm_send_one_photo(dm_chat: str, short: str, jpeg: bytes, caption: str
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[Photo] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **await _dm_row_stamp(dm_chat, _DM_SCOPE.get()),
             **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
@@ -60567,16 +60613,17 @@ async def _memory_embed_one(text: str) -> Optional[list]:
     return got[0] if got else None
 
 
-async def _voice_rows_newest_first(company_id: str, gids: List[str], page: int = 80,
-                                   max_rows: int = 2000):
-    """The groups' voice-note rows, newest first, a page at a time (a
+async def _voice_rows_newest_first(company_id: str, project_id: str, gids: List[str],
+                                   page: int = 80, max_rows: int = 2000):
+    """This job's voice-note rows in the groups, newest first, a page at a time (a
     person's last note may be far down a busy job's history). Stops at
     max_rows."""
     before = None
     seen = 0
+    job = await _group_job_branches(project_id, gids)
     while seen < max_rows:
         q = {"group_id": {"$in": gids}, "company_id": _company_id_filter(company_id),
-             "has_audio": True, "sender": {"$ne": "bot"}}
+             "has_audio": True, "sender": {"$ne": "bot"}, "$or": job}
         if before is not None:
             q["created_at"] = {"$lt": before}
         batch = await db.whatsapp_messages.find(q).sort(
@@ -60606,7 +60653,7 @@ async def _recent_voice_notes(company_id: str, project_id: str, n: int = 3,
         return "This job has no linked WhatsApp group."
     cache: Dict[str, Any] = {}
     notes = []
-    async for r in _voice_rows_newest_first(company_id, list(gnames)):
+    async for r in _voice_rows_newest_first(company_id, str(project_id), list(gnames)):
         if not r.get("voice") and not r.get("skipped"):
             continue
         jid = r.get("sender_jid") or (f"{r.get('sender')}@c.us" if r.get("sender") else "")
@@ -61953,6 +62000,7 @@ async def _dm_history(dm_chat: str, now: datetime) -> list:
         _dm_history_narrow(q)
         rows = await db.whatsapp_messages.find(q).sort(
             [("created_at", -1), ("_id", -1)]).to_list(wa_assistant.HISTORY_MAX)
+        rows = await _dm_history_allowed(rows, dm_chat)
     except Exception as e:
         logger.warning(f"[wa-assistant] history read failed: {type(e).__name__}")
         return []
@@ -61971,6 +62019,7 @@ async def _dm_store_inbound(ident: dict, dm_chat: str, text: str,
             "group_id": dm_chat, "is_dm": True,
             "company_id": None if scope == DM_SCOPE_MULTI else ident["company_id"],
             "dm_company": scope,
+            **await _dm_row_stamp(dm_chat, scope),
             "user_id": ident["user_id"], "sender": wa_dm.phone_digits(dm_chat),
             "body": text, "message_id": message_id, "from_me": False,
             "created_at": datetime.now(timezone.utc)})
@@ -62087,7 +62136,8 @@ async def _dm_answer_headcount(ident: dict, job: dict, question: str, kind: str,
             rejected = {"rejected": _dm_redact(phrased[:1000]), "check": why}
     if out["full"] != fixed:
         # "Want the names?" -> "yes" sends them (10 minutes).
-        await _dm_state_set("dm_more", dm_chat, wa_style.MORE_SECONDS, full=out["full"])
+        await _dm_state_set("dm_more", dm_chat, wa_style.MORE_SECONDS, full=out["full"],
+                            jobs=[pid])
     if challenged:
         reply = "Rechecked the check-ins.\n" + reply
     await _dm_state_set("dm_last", dm_chat, DM_LAST_SECONDS, project_id=pid,
@@ -63316,11 +63366,12 @@ async def _dm_assistant_reply(ident: dict, dm_chat: str, body: str,
     more = await _dm_state_get("dm_more", dm_chat)
     if more and more.get("full") and wa_style.wants_more(text):
         await _dm_state_clear("dm_more", dm_chat)
-        # The rest of an earlier model answer: no "check with X" either.
-        full = _dm_old_no_referral(str(more["full"]), ident=ident, path="more")
-        await send_whatsapp_message(dm_chat, full)
-        await _dm_log_answer(ident, None, text, full, "more")
-        return
+        if await _dm_may_still_open(dm_chat, more.get("jobs")):
+            # The rest of an earlier model answer: no "check with X" either.
+            full = _dm_old_no_referral(str(more["full"]), ident=ident, path="more")
+            await send_whatsapp_message(dm_chat, full)
+            await _dm_log_answer(ident, None, text, full, "more")
+            return
     # About THEM -- their brief, their settings -- never a job (Wed 10:11
     # AM: "Why didn't I get morning brief" got "Which job?").
     if await _dm_user_level_turn(ident, dm_chat, text, now, topics=("brief", "send_brief")):
@@ -63829,8 +63880,12 @@ async def _dm_send_answer(dm_chat: str, message_id: str, answer_coro,
             if log:
                 log = (log[0], log[1], log[2], "no_repeat") + tuple(log[4:5])
         if trimmed:
+            job = (log[1] if log else None) or project_id
+            # One job, or (an answer over several) every job open to them now.
             await _dm_state_set("dm_more", dm_chat, wa_style.MORE_SECONDS,
-                                full=wa_style.clean(full, labels))
+                                full=wa_style.clean(full, labels),
+                                jobs=([str(job)] if job else
+                                      (await _dm_row_stamp(dm_chat)).get("dm_projects")))
     if log:
         # (ident, project_id, question, path[, tool trace]); a blocked repeat
         # keeps the answer it would have sent, for the next dm_eval.
@@ -64380,6 +64435,7 @@ async def _dm_brain_history(dm_chat: str, now: datetime, before: Optional[dateti
         _dm_history_narrow(q)
         rows = await db.whatsapp_messages.find(q).sort(
             [("created_at", -1), ("_id", -1)]).to_list(dm_brain.HISTORY_TURNS)
+        rows = await _dm_history_allowed(rows, dm_chat)
     except Exception as e:
         logger.warning(f"[dm-brain] history read failed: {type(e).__name__}")
         return []
@@ -65569,6 +65625,7 @@ async def send_whatsapp_message(
             scope = meta.get("history_company") or meta.get("company_id") or _DM_SCOPE.get()
             if scope:
                 row["dm_company"] = str(scope)
+            row.update(await _dm_row_stamp(chat_id, scope))
         else:
             binding = await _resolve_group_binding(chat_id)
             if binding.get("status") == wa_security.GROUP_OK:
@@ -66194,7 +66251,8 @@ async def _voice_prompt(company_id: Any, project_id: Any) -> Optional[str]:
                 {"wa_group_id": 1}).to_list(20) if g.get("wa_group_id")]
             recent = await db.whatsapp_messages.find(
                 {"group_id": {"$in": groups}, "sender": {"$ne": "bot"},
-                 "company_id": _company_id_filter(company_id)},
+                 "company_id": _company_id_filter(company_id),
+                 "$or": await _group_job_branches(project_id, groups)},
                 {"sender_jid": 1, "sender_name": 1}).sort([("created_at", -1)]).limit(
                 300).to_list(None) if groups else []
             jids = list(dict.fromkeys(r.get("sender_jid") for r in recent if r.get("sender_jid")))
@@ -70382,12 +70440,14 @@ async def _area_evidence(project_id: str) -> List[dict]:
                                      {"_id": 0, "created_at": 0}).to_list(2000)
 
 
-async def _takeoff_pass_rows(project_id: str, collection: str) -> List[dict]:
+async def _takeoff_pass_rows(project_id: str, collection: str, *, strict: bool = False) -> List[dict]:
     """Every stored row of one operator pass (lib.plan_walls / plan_stacks /
     plan_structural: each its own collection) for the takeoff export. Read
-    only; rows keep their `_id` as text so a wall row can be told apart."""
-    rows = await db[collection].find({"project_id": str(project_id)},
-                                     {"created_at": 0}).to_list(20000)
+    only; rows keep their `_id` as text so a wall row can be told apart.
+    `strict`: a read that is not whole raises (_whole_read)."""
+    flt, fields = {"project_id": str(project_id)}, {"created_at": 0}
+    rows = (await _whole_read(db[collection], flt, fields, 20000) if strict
+            else await db[collection].find(flt, fields).to_list(20000))
     for r in rows:
         r["_id"] = str(r.get("_id"))
     return rows
@@ -72852,7 +72912,7 @@ def _cosine_similarity(a: list, b: list) -> float:
     return dot / (math.sqrt(na) * math.sqrt(nb))
 
 
-async def _live_plan_file_ids(project_id: str) -> list:
+async def _live_plan_file_ids(project_id: str, *, strict: bool = False) -> list:
     """The `project_files` ids this project still has, as index `file_id`s.
 
     ── WHY A SEARCH HAS TO ASK THIS ───────────────────────────────────────
@@ -72893,16 +72953,22 @@ async def _live_plan_file_ids(project_id: str) -> list:
     unhandled task exception and the man who asked gets SILENCE. Falling back
     to unfiltered is exactly today's behaviour, which is the one degradation
     that cannot be worse than what shipped before this.
+
+    `strict` (the slab paths): a failed or short read raises instead. There, "no filter" would DECIDE: a deleted
+    drawing's figure would come back and replace a confirmed one.
     """
     try:
-        rows = await db.project_files.find(
-            {"project_id": project_id, "is_deleted": {"$ne": True}, "index_status.state": {"$ne": COMBINED_SET_SKIPPED},
-             # an IGNORED file is not part of the model or the answers (IGNORED_TRACK)
-             "drawing_track": {"$ne": IGNORED_TRACK}},
-            {"_id": 1},
-        ).to_list(2000)
+        flt = {"project_id": project_id, "is_deleted": {"$ne": True}, "index_status.state": {"$ne": COMBINED_SET_SKIPPED},
+               # an IGNORED file is not part of the model or the answers (IGNORED_TRACK)
+               "drawing_track": {"$ne": IGNORED_TRACK}}
+        if strict:
+            rows = await _whole_read(db.project_files, flt, {"_id": 1}, 2000)
+        else:
+            rows = await db.project_files.find(flt, {"_id": 1}).to_list(2000)
         return [str(r["_id"]) for r in rows]
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"live plan file ids lookup failed for {project_id}: {e!r}")
         return None
 
@@ -73032,19 +73098,23 @@ async def _find_named_sheet(project_id: str, sheet_q: str, *, owner_set: bool = 
     return rows[:1]
 
 
-async def _file_tracks(project_id: str, file_ids: Any) -> Dict[str, str]:
+async def _file_tracks(project_id: str, file_ids: Any, *, strict: bool = False) -> Dict[str, str]:
     """{file id: drawing track} for the files that are NOT filed (a file
     missing from the answer is filed). {} when there are none or it could
-    not look."""
+    not look (`strict`: it raises instead)."""
     ids = sorted({str(f) for f in file_ids or [] if f})
     if not ids:
         return {}
     try:
-        rows = await db.project_files.find(
-            {"project_id": str(project_id), "is_deleted": {"$ne": True},
-             "drawing_track": {"$in": [t for t in DRAWING_TRACKS if t != "filed"]}},
-            {"_id": 1, "drawing_track": 1}).to_list(2000)
+        flt = {"project_id": str(project_id), "is_deleted": {"$ne": True},
+               "drawing_track": {"$in": [t for t in DRAWING_TRACKS if t != "filed"]}}
+        if strict:
+            rows = await _whole_read(db.project_files, flt, {"_id": 1, "drawing_track": 1}, 2000)
+        else:
+            rows = await db.project_files.find(flt, {"_id": 1, "drawing_track": 1}).to_list(2000)
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"drawing tracks lookup failed for {project_id}: {type(e).__name__}")
         return {}
     return {str(r["_id"]): r.get("drawing_track") for r in rows if str(r["_id"]) in set(ids)}
@@ -73065,21 +73135,26 @@ async def _prefer_track(project_id: str, rows: list, owner_set: bool) -> list:
 
 
 async def _default_track_hidden_ids(project_id: str, live_ids: Optional[list],
-                                    owner_set: bool) -> set:
+                                    owner_set: bool, *, strict: bool = False) -> set:
     """The current pages default retrieval leaves out: the post-CO page of a
     sheet number the filed set also prints (plan_sources.default_track_hidden).
     Nothing when the question concerns the owner's set, when the project has
-    no post-CO file, or when it could not look."""
+    no post-CO file, or when it could not look (`strict`: it raises instead)."""
     if owner_set or live_ids is None:
         return set()
     try:
-        tracks = await _file_tracks(project_id, live_ids)
+        tracks = await _file_tracks(project_id, live_ids, **({"strict": True} if strict else {}))
         if not tracks:
             return set()
-        pages = await db.document_page_index.find(
-            {"project_id": str(project_id), **_current_page_filter(live_ids)},
-            {"_id": 1, "sheet_number": 1, "file_id": 1}).to_list(20000)
+        flt = {"project_id": str(project_id), **_current_page_filter(live_ids)}
+        fields = {"_id": 1, "sheet_number": 1, "file_id": 1}
+        if strict:
+            pages = await _whole_read(db.document_page_index, flt, fields, 20000)
+        else:
+            pages = await db.document_page_index.find(flt, fields).to_list(20000)
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"default track hiding failed for {project_id}: {type(e).__name__}")
         return set()
     return plan_sources.default_track_hidden(pages, tracks, owner_set)
@@ -73173,6 +73248,7 @@ async def _dm_send_sheet(dm_chat: str, page: dict, *, jpeg: Optional[bytes] = No
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[Sheet] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **await _dm_row_stamp(dm_chat, _DM_SCOPE.get()),
             **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
@@ -73386,6 +73462,7 @@ async def _dm_send_document(dm_chat: str, media_url: str, media_name: str, capti
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[File] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **await _dm_row_stamp(dm_chat, _DM_SCOPE.get()),
             **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
@@ -74036,15 +74113,18 @@ SEARCH_PLANS_CANDIDATES = 3000
 
 async def _current_record_page_ids(project_id: str, *, discipline: str = "",
                                    floor: str = "", sheet_number: str = "",
-                                   retrieval: bool = False, owner_set: bool = False) -> list:
+                                   retrieval: bool = False, owner_set: bool = False,
+                                   strict: bool = False) -> list:
     """The page ids a search may read from: live file, not superseded.
 
     `retrieval` is a SEARCH's read: where the filed set and the owner's
     post-CO set both print a sheet number, the filed page is returned, and
     the owner's too only when the question concerns the owner's set
     (`owner_set`). Every other caller (the census scope, the read-back) gets
-    every current page of every track."""
-    live_ids = await _live_plan_file_ids(str(project_id))
+    every current page of every track. `strict` (the slab paths): a read that
+    could not be made raises; it is never "no filter"."""
+    how = {"strict": True} if strict else {}
+    live_ids = await _live_plan_file_ids(str(project_id), **how)
     q = {"project_id": str(project_id), **_current_page_filter(live_ids)}
     if sheet_number:
         q["sheet_number"] = {"$regex": f"^{re.escape(sheet_number)}",
@@ -74053,8 +74133,11 @@ async def _current_record_page_ids(project_id: str, *, discipline: str = "",
         q["discipline"] = {"$regex": f"^{re.escape(discipline)}$", "$options": "i"}
     if floor:
         q["floors"] = {"$regex": re.escape(floor), "$options": "i"}
-    pages = await db.document_page_index.find(q, {"_id": 1}).to_list(5000)
-    hidden = (await _default_track_hidden_ids(str(project_id), live_ids, owner_set)
+    if strict:
+        pages = await _whole_read(db.document_page_index, q, {"_id": 1}, 5000)
+    else:
+        pages = await db.document_page_index.find(q, {"_id": 1}).to_list(5000)
+    hidden = (await _default_track_hidden_ids(str(project_id), live_ids, owner_set, **how)
               if retrieval else set())
     return [str(p["_id"]) for p in pages if str(p["_id"]) not in hidden]
 
@@ -74551,9 +74634,45 @@ def _with_scoped(extra: List[dict], out: List[dict], asked: str, interp: dict) -
 LEVEL_EVIDENCE_MAX = 5000
 
 
+async def _section_mark_rows(scope: Dict[str, Any], *, strict: bool = False) -> Optional[List[dict]]:
+    """THE ONE fetch of the rows a section's level marks are read from (shared by `_level_evidence` and `_deck_levels_are_proof`, so
+    the marks the floor-to-floor is derived from and the marks the proof checks can never be two different row sets): every row of
+    `scope` that prints a mark in either form, plus the piece BEFORE each bare height (a section's label is two pieces of text),
+    fetched whatever its source. The rows are sorted by (page, ordinal, source, quote) BEFORE anything is sliced, so the answer never
+    depends on storage order. A page's name pieces depend on that page's own rows only, never on another page's. None when a cap is
+    reached: "too many rows, not read", never a silent truncation."""
+    async def fetch(flt: dict, cap: int) -> list:
+        if strict:
+            return await _whole_read(db[PLAN_RECORDS], flt, {"_id": 0, "embedding": 0}, cap)
+        return await db[PLAN_RECORDS].find(flt, {"_id": 0, "embedding": 0}).to_list(cap)
+    rows = await fetch(
+        {**scope, "$or": [{"quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
+                          {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]}, LEVEL_EVIDENCE_MAX)
+    if len(rows) >= LEVEL_EVIDENCE_MAX:
+        return None
+    ident = lambda r: (str(r.get("page_id")), r.get("ordinal"), r.get("source"), r.get("quote"))  # noqa: E731
+    order = lambda r: (str(r.get("page_id")), r.get("ordinal") if r.get("ordinal") is not None else -1,  # noqa: E731
+                       str(r.get("source") or ""), str(r.get("quote") or ""))
+    rows = sorted(rows, key=order)
+    lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "") and r.get("ordinal") is not None]
+    have = {ident(r) for r in rows}
+    added: List[dict] = []
+    for k in range(0, len(lone), 400):                       # the whole set, in fixed-size batches: nothing is left out
+        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1} for r in lone[k:k + 400]]
+        limit = len(want) * 6 + 1
+        extra = await fetch({"project_id": scope.get("project_id"), "$or": want}, limit)
+        if len(extra) >= limit:
+            return None
+        for r in extra:
+            if ident(r) not in have:
+                have.add(ident(r))
+                added.append(r)
+    return sorted(rows + added, key=order)
+
+
 async def _level_evidence(project_id: str, ceiling_asked: bool,
                           asked_levels: Tuple[str, ...] = (),
-                          owner_set: bool = False) -> List[dict]:
+                          owner_set: bool = False, strict: bool = False) -> List[dict]:
     """The floor-to-floor row (lib.plan_floor_to_floor, ruling 2026-10-27),
     derived at question time from the level marks a SECTION prints, checked
     against every current page that prints a mark of the same name - or []
@@ -74567,29 +74686,16 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     height where they print a dimension (plan_floor_to_floor.names_a_ceiling_height
     over plan_search.value_parts). None when that count could not be made."""
     pid = str(project_id)
-    page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=owner_set)
+    how = {"strict": True} if strict else {}
+    page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=owner_set, **how)
     if not page_ids:
         return []
     scope = {"project_id": pid, "page_id": {"$in": page_ids}}
-    rows = await db[PLAN_RECORDS].find(
-        {**scope, "$or": [{"quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
-                          {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]},
-        {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
-    if len(rows) >= LEVEL_EVIDENCE_MAX:
+    rows = await _section_mark_rows(scope, **how)
+    if rows is None:
         logger.warning(f"level evidence cap {LEVEL_EVIDENCE_MAX} reached for {pid}; "
                        f"no floor-to-floor derived")
         return []
-    # A section's label can be two pieces of text, the name and then its
-    # "(+72' - 4")": fetch the piece before each bare height.
-    lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "")
-            and r.get("ordinal") is not None][:400]
-    if lone:
-        have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
-        want = [{"page_id": r.get("page_id"), "source": r.get("source"), "ordinal": r["ordinal"] - 1}
-                for r in lone if (str(r.get("page_id")), r["ordinal"] - 1, r.get("source")) not in have]
-        if want:
-            rows += await db[PLAN_RECORDS].find(
-                {"project_id": pid, "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) + 1)
     by_page: Dict[str, List[dict]] = {}
     for r in sorted(rows, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0)):
         by_page.setdefault(str(r.get("page_id")), []).append(r)
@@ -76260,7 +76366,7 @@ _AGENT_SYSTEM_PROMPT_BASE = (
     "  • Active permits + who's expiring + renewal (active_permits, start_permit_renewal)\n"
     "  • DOB violations + complaints + 311 + BIN (dob_status)\n"
     "  • Open items / punch list / materials (open_items, material_status)\n"
-    "  • Crew roster + who's on site (list_workers, who_on_site)\n"
+    "  • Who's on site on this job (who_on_site)\n"
     "  • Project metadata — address/BIN/BBL (project_info)\n"
     "  • What the drawings SAY, quoted from the sheet (search_plans)\n"
     "  • Sending a drawing sheet to the group (query_plan)\n"
@@ -76273,7 +76379,8 @@ _AGENT_SYSTEM_PROMPT_BASE = (
     "  • 'violation', 'DOB status', 'complaints', '311', 'BIN' → dob_status.\n"
     "  • 'open items', 'punch list', 'to-do', 'outstanding' → open_items.\n"
     "  • 'who's on site', 'how many workers', 'trade count' → who_on_site.\n"
-    "  • 'list workers', 'all carpenters', 'roster' → list_workers.\n"
+    "  • 'list workers', 'all carpenters', 'roster' → who_on_site: you "
+    "    answer for this job's people only.\n"
     "  • 'materials', 'deliveries', 'on order' → material_status.\n"
     "  • 'address', 'BIN', 'BBL', 'project info' → project_info.\n"
     "  • A QUESTION about the drawings — 'how many PTAC units', 'what type of "
@@ -76490,9 +76597,9 @@ async def _get_checklist_candidates(
 ) -> list:
     """Return the list of people who can be assigned a checklist item.
 
-    Mix of:
-      - Company admins / owners / CPs (users with a role)
-      - Workers in the roster (db.workers) for this company
+    Mix of (people on THIS job only: the list is posted in its group):
+      - Company admins, and CPs / superintendents / PMs assigned to the job
+      - Workers who have checked in on the job
     Each entry: {id, kind: 'user'|'worker', name, trade, company}.
     """
     out = []
@@ -76529,6 +76636,9 @@ async def _get_checklist_candidates(
             if not is_company_admin(u) and role not in (
                     "cp", ROLE_SUPERINTENDENT, ROLE_PM):
                 continue
+            if (not is_company_admin(u)
+                    and str(project_id) not in assigned_project_ids(u)):
+                continue
             out.append({
                 "id":      str(u.get("_id")),
                 "kind":    "user",
@@ -76548,6 +76658,10 @@ async def _get_checklist_candidates(
         # revive it silently.
         wq: Dict[str, Any] = {"is_deleted": {"$ne": True},
                               "company_id": company_id}
+        on_job = {str(c.get("worker_id") or "") for c in await db.checkins.find(
+            {"project_id": str(project_id), "is_deleted": {"$ne": True}},
+            {"worker_id": 1}).to_list(20000)} - {""}
+        wq["_id"] = {"$in": [to_query_id(w) for w in sorted(on_job)]}
         workers = await db.workers.find(wq).to_list(200)
         for w in workers:
             out.append({
@@ -77303,7 +77417,9 @@ async def _run_group_agent(
             continue
         if name == "who_on_site" and not features.get("who_on_site", True):
             continue
-        if name == "list_workers" and not features.get("who_on_site", True):
+        # The company-wide roster is offered in no chat: a group answers for
+        # its own job (who_on_site), and a PM may not see every job.
+        if name == "list_workers":
             continue
         if name == "dob_status" and not features.get("dob_status", True):
             continue
@@ -77789,11 +77905,9 @@ async def _dispatch_agent_tool(
                 company_id=company_id,
             )
         if name == "list_workers":
-            return await _handle_list_workers(
-                company_id=company_id,
-                trade=args.get("trade"),
-                company=args.get("company"),
-            )
+            # Not offered anywhere; refused too, whatever name a model sends.
+            return ("Only the people on this job can be listed here "
+                    "(who_on_site).")
         if name == "project_info":
             return await _handle_project_info(project_id, company_id=company_id)
         if name == "dob_status":
@@ -82625,20 +82739,13 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
             # not a collision anybody will hit, and the operator still has to
             # confirm in the app before anything is bound.
             #
-            # Every run is tried, not just the first, because "job 4471 code
-            # 481920" has two.
-            body_for_code = parsed.get("body") or ""
-            for code_val in re.findall(r"\b(\d{6})\b", body_for_code):
-                code_doc = await db.whatsapp_link_codes.find_one({"code": code_val})
-                if code_doc and not code_doc.get("verified"):
-                    await db.whatsapp_link_codes.update_one(
-                        {"_id": code_doc["_id"]},
-                        {"$set": {"group_id": group_id, "group_verified": True}},
-                    )
-                    logger.info(
-                        f"whatsapp link: group {group_id} registered code {code_val}"
-                    )
-                    break
+            # Each run is tried, not just the first, because "job 4471 code
+            # 481920" has two. A message with more than two is a list of
+            # numbers, not a code.
+            #
+            # The first group to post a code owns it (_register_link_code).
+            await _register_link_code(group_id, str(parsed.get("sender") or ""),
+                                      parsed.get("body") or "", now)
 
             # ── WaAPI REDELIVERS, AND THE TEXT PATH HAD NO GUARD ───────────
             #
@@ -83042,7 +83149,7 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
             # voice notes, @mentions of the bot number, '@levelog' prefix, and
             # soft intent trigger phrases. The agent can call tools for
             # who_on_site, dob_status, open_items, material_status, query_plan,
-            # list_workers, and start_checklist.
+            # and start_checklist.
             bot_phone_digits = re.sub(
                 r"\D", "", os.environ.get("WAAPI_DISPLAY_NUMBER", "")
             )
@@ -84047,11 +84154,11 @@ LINK_PROJECT_REFUSED = (
     "That project is not available to your company. / "
     "Ese proyecto no está disponible para su empresa."
 )
-GROUP_OWNED_ELSEWHERE = (
-    "This WhatsApp group is already connected to another account. "
-    "Ask that account to disconnect it first. / "
-    "Este grupo de WhatsApp ya está conectado a otra cuenta. "
-    "Pida a esa cuenta que lo desconecte primero."
+GROUP_OWNED_ELSEWHERE = "This group is already in use. / Este grupo ya está en uso."
+GROUP_ON_A_CLOSED_JOB = (
+    "This group is linked to a job you can't open. Ask a company admin to "
+    "move it. / Este grupo está vinculado a una obra que usted no puede abrir. "
+    "Pida a un administrador de la empresa que lo mueva."
 )
 GROUP_CHECK_FAILED = (
     "Could not verify the group. Try again. / "
@@ -84065,12 +84172,13 @@ GROUP_NOT_THIS_PROJECT = (
 
 async def _assert_link_project_owned(project_id: Any, current_user: dict,
                                      *, action: str) -> dict:
-    """The project, if and only if it belongs to the caller's company.
+    """The project, if and only if it belongs to the caller's company AND the
+    caller may open it (project_access_ok, the web routes' rule).
 
     Every way of binding a group to a project goes through this, server-side.
-    A project of another company, a missing one and a deleted one all get the
-    same 403 so the answer does not confirm another tenant's project exists;
-    the security log records which it was."""
+    A project of another company, one the caller may not open, a missing one
+    and a deleted one all get the same 403 so the answer does not confirm a
+    project exists; the security log records which it was."""
     company_id = str(get_user_company_id(current_user) or "")
     uid = actor_id(current_user)
     project = None
@@ -84082,18 +84190,21 @@ async def _assert_link_project_owned(project_id: Any, current_user: dict,
             })
         except Exception:
             project = None
+    refused = "whatsapp_link_project_not_found"
     if project:
         # The shared strict check (both sides present and equal, no operator
         # bypass) decides; this only adds the security log around it.
+        refused = "whatsapp_cross_company_link_attempt"
         try:
             _same_company_or_403(project, current_user,
                                  detail=LINK_PROJECT_REFUSED)
-            return project
+            if project_access_ok(project, str(project_id), current_user):
+                return project
+            refused = "whatsapp_link_project_not_assigned"
         except HTTPException:
             pass
     _security_event(
-        "whatsapp_cross_company_link_attempt" if project
-        else "whatsapp_link_project_not_found",
+        refused,
         company_id=company_id, project_id=project_id, user_id=uid,
         caller_company_id=company_id,
         project_company_id=(project or {}).get("company_id"),
@@ -84102,24 +84213,35 @@ async def _assert_link_project_owned(project_id: Any, current_user: dict,
     raise HTTPException(status_code=403, detail=LINK_PROJECT_REFUSED)
 
 
-async def _assert_group_not_owned_elsewhere(wa_group_id: str, company_id: Any,
-                                            current_user: dict,
-                                            *, action: str) -> None:
-    """Refuse to create a second company's active binding for one group.
+async def _assert_group_may_move(wa_group_id: str, project_id: Any,
+                                 company_id: Any, current_user: dict,
+                                 *, action: str) -> None:
+    """May this group be linked to `project_id` by this person?
 
-    A group bound under two companies is a state the webhook can only refuse
-    to serve (see _resolve_group_binding); this keeps a link from creating it."""
+    Never a second company's active binding for one group: the webhook can
+    only refuse to serve that (see _resolve_group_binding). And moving a group
+    from one job to another takes access to both; the caller has already been
+    checked for the new one."""
     if not wa_group_id:
         return
     try:
         rows = await db.whatsapp_groups.find(
             {"wa_group_id": wa_group_id, "active": True},
-            {"company_id": 1},
+            {"company_id": 1, "project_id": 1},
         ).to_list(20)
+        # The jobs it answers for now, other than the one asked for. A job
+        # marked for deletion, or gone, is still the group's until moved.
+        jobs = {}
+        for r in rows:
+            pid = str(r.get("project_id") or "")
+            if pid and pid != str(project_id):
+                jobs[pid] = await db.projects.find_one({"_id": to_query_id(pid)})
     except Exception:
         raise HTTPException(status_code=503, detail=GROUP_CHECK_FAILED)
     others = [r for r in rows
               if not wa_security.same_company(r.get("company_id"), company_id)]
+    others += [j for j in jobs.values()
+               if j and not wa_security.same_company(j.get("company_id"), company_id)]
     if others:
         _security_event(
             "whatsapp_duplicate_group_link_attempt",
@@ -84129,6 +84251,198 @@ async def _assert_group_not_owned_elsewhere(wa_group_id: str, company_id: Any,
             row_count=len(rows), reason=action,
         )
         raise HTTPException(status_code=409, detail=GROUP_OWNED_ELSEWHERE)
+    for pid, job in jobs.items():
+        if not project_access_ok(job or {"company_id": company_id}, pid,
+                                 current_user):
+            _security_event(
+                "whatsapp_link_move_not_assigned",
+                wa_group_id=wa_group_id, company_id=company_id,
+                project_id=pid, user_id=actor_id(current_user), reason=action,
+            )
+            raise HTTPException(status_code=403, detail=GROUP_ON_A_CLOSED_JOB)
+
+
+# Link codes. A failed code (wrong, expired, taken) counts against the group
+# that posted it, in the database so a restart does not reset the count.
+LINK_ATTEMPTS = "whatsapp_link_attempts"
+LINK_ATTEMPT_MAX = 10
+LINK_ATTEMPT_WINDOW = timedelta(minutes=15)
+LINK_SENDER_MAX = 20
+LINK_SENDER_WINDOW = timedelta(hours=1)
+#: Messages with a number inside other words, counted apart: ordinary chat.
+LINK_SENTENCE_MAX = 60
+LINK_LIMITED = ("Too many numbers were posted in this group. Wait 15 minutes "
+                "and post the code again.")
+LINK_LIMITED_HOUR = ("Too many numbers were posted in this group. Wait an hour "
+                     "and post the code again.")
+LINK_CODE_MAX_RUNS = 2
+LINK_CODE_SHARED = (
+    "This code was posted in more than one group. Get a new code and post it "
+    "in one group only."
+)
+LINK_GROUP_CHANGED = "This code is for a different group. Get a new code."
+
+
+def _is_only_a_code(body: str) -> bool:
+    """The message is the number(s) and nothing else but the bot's name."""
+    rest = re.sub(r"@\S+|\blevelog\b", " ", body, flags=re.IGNORECASE)
+    return bool(re.fullmatch(r"\s*\d{6}(\s+\d{6})*\s*", rest))
+
+
+async def _link_tries(group_id: str, sender: str, now: datetime) -> tuple:
+    """Recent tries: this group's with a number alone, this sender's with a
+    number alone over all groups, this group's inside other words."""
+    since = {"$gte": now - LINK_ATTEMPT_WINDOW}
+    alone = await db[LINK_ATTEMPTS].count_documents(
+        {"group_id": group_id, "kind": "bare", "created_at": since})
+    person = await db[LINK_ATTEMPTS].count_documents(
+        {"sender": sender, "kind": "bare",
+         "created_at": {"$gte": now - LINK_SENDER_WINDOW}}) if sender else 0
+    worded = await db[LINK_ATTEMPTS].count_documents(
+        {"group_id": group_id, "kind": "sentence", "created_at": since})
+    return alone, person, worded
+
+
+async def _mark_code_limited(group_id: str, code_val: str, limit: str,
+                             now: datetime) -> None:
+    """A live code was posted past a limit: verify says why it is unheld."""
+    await db.whatsapp_link_codes.update_one(
+        {"code": code_val, "verified": False, "group_id": None,
+         "expires_at": {"$gt": now}},
+        {"$set": {"limited": limit}})
+    logger.info(f"whatsapp link: group {group_id} is over the code limit")
+
+
+async def _register_link_code(group_id: str, sender: str, body: str,
+                              now: datetime) -> None:
+    """Record `group_id` on the live link code a group message carries.
+
+    Tries are limited for a group that is not linked yet. A number posted
+    alone and a number inside other words are counted apart."""
+    runs = re.findall(r"\b(\d{6})\b", body)
+    if not runs or len(runs) > LINK_CODE_MAX_RUNS:
+        return
+    if await db.whatsapp_groups.find_one(
+            {"wa_group_id": group_id, "active": True}, {"_id": 1}):
+        for code_val in runs:
+            if await _claim_link_code(group_id, code_val, now):
+                return
+        return
+    alone = _is_only_a_code(body)
+    # A number alone is a try each; a sentence is one try for the message.
+    for batch in ([[r] for r in runs] if alone else [runs]):
+        # Counted first, taken back on success: messages that arrive together
+        # cannot all slip under a limit. A refused try is not kept, so the
+        # limit lifts when the window passes.
+        attempt = {"group_id": group_id, "sender": sender,
+                   "kind": "bare" if alone else "sentence", "created_at": now,
+                   "expires_at": now + LINK_SENDER_WINDOW}
+        await db[LINK_ATTEMPTS].insert_one(attempt)
+        group, person, worded = await _link_tries(group_id, sender, now)
+        # This try is already in its own totals.
+        own = 1 if alone else 0
+        limit = None
+        if person >= LINK_SENDER_MAX + own:
+            limit = "sender"
+        elif group >= LINK_ATTEMPT_MAX + own or (
+                not alone and worded > LINK_SENTENCE_MAX):
+            limit = "group"
+        claimed = False
+        if not limit:
+            for code_val in batch:
+                claimed = await _claim_link_code(group_id, code_val, now)
+                if claimed:
+                    break
+        if limit or claimed:
+            await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
+        if limit:
+            for code_val in batch:
+                await _mark_code_limited(group_id, code_val, limit, now)
+        if claimed:
+            logger.info(f"whatsapp link: group {group_id} registered a code")
+            return
+
+
+async def _claim_link_code(group_id: str, code_val: str, now: datetime) -> bool:
+    """True when this group now holds the live code `code_val`.
+
+    The first group to post a code keeps it (one atomic write, only while no
+    group is set). A second group does not take it; the code is marked so
+    verify asks for a new one. A group another company has linked cannot hold
+    a code."""
+    code_doc = await db.whatsapp_link_codes.find_one(
+        {"code": code_val, "verified": False, "expires_at": {"$gt": now}})
+    if not code_doc:
+        return False
+    bound = await db.whatsapp_groups.find(
+        {"wa_group_id": group_id, "active": True}, {"company_id": 1}).to_list(20)
+    if any(not wa_security.same_company(r.get("company_id"),
+                                        code_doc.get("company_id")) for r in bound):
+        _security_event("whatsapp_duplicate_group_link_attempt",
+                        wa_group_id=group_id,
+                        company_id=code_doc.get("company_id"),
+                        reason="link_code_posted")
+        return False
+    res = await db.whatsapp_link_codes.update_one(
+        {"_id": code_doc["_id"], "verified": False, "group_id": None},
+        {"$set": {"group_id": group_id, "group_verified": True}})
+    if res.matched_count:
+        return True
+    held = await db.whatsapp_link_codes.find_one({"_id": code_doc["_id"]})
+    if (held or {}).get("group_id") == group_id:
+        return True
+    await db.whatsapp_link_codes.update_one(
+        {"_id": code_doc["_id"]}, {"$set": {"contested": True}})
+    return False
+
+
+async def _link_group_name(group_id: str) -> str:
+    """The group's WhatsApp name, for the person to confirm before linking."""
+    row = (await db[PENDING_GROUPS].find_one({"group_id": group_id})
+           or await db.whatsapp_groups.find_one({"wa_group_id": group_id}) or {})
+    name = row.get("group_name")
+    if not wa_groups.is_real_name(name):
+        probe = [{"wa_group_id": group_id}]
+        try:
+            await _ensure_group_names(probe)
+        except Exception as e:
+            logger.info(f"group name read skipped: {type(e).__name__}")
+        name = probe[0].get("group_name")
+    return wa_groups.display_name(name)
+
+
+async def _past_project_ids(company_id: Any, group_id: str, project_id: str) -> list:
+    """The jobs this group answered for before `project_id`, to store on a
+    link that moves it (rows written under them stay with them)."""
+    row = await db.whatsapp_groups.find_one(
+        {"company_id": company_id, "wa_group_id": group_id}) or {}
+    ids = [str(x) for x in [*(row.get("past_project_ids") or []),
+                            row.get("project_id")] if x]
+    return [x for x in dict.fromkeys(ids) if x != str(project_id)]
+
+
+async def _group_job_branches(project_id: Any, gids: List[str]) -> list:
+    """The "$or" branches that keep a read of these groups' whatsapp_messages to one
+    job. A row with no project id counts only for a group that has never
+    answered for another job."""
+    pid = str(project_id)
+    never_moved = []
+    for gid in gids:
+        if await db.whatsapp_messages.find_one(
+                {"group_id": gid, "project_id": {"$nin": [pid, None, ""]}},
+                {"_id": 1}):
+            continue
+        rows = await db.whatsapp_groups.find(
+            {"wa_group_id": gid},
+            {"project_id": 1, "past_project_ids": 1}).to_list(20)
+        if any(str(x) != pid for r in rows
+               for x in [r.get("project_id"), *(r.get("past_project_ids") or [])] if x):
+            continue
+        never_moved.append(gid)
+    return [
+        {"project_id": pid},
+        {"group_id": {"$in": never_moved}, "project_id": {"$in": [None, ""]}},
+    ]
 
 
 @api_router.post("/whatsapp/group-link/initiate", dependencies=[Depends(require_approved)])
@@ -84272,23 +84586,54 @@ async def whatsapp_group_link_verify(
         raise HTTPException(status_code=404, detail="Invalid or expired code")
     # Re-checked at verify, not trusted from initiate: the project could have
     # been deleted or moved since, and a code row is not proof of anything.
-    await _assert_link_project_owned(project_id, current_user,
-                                     action="group_link_verify")
+    project = await _assert_link_project_owned(project_id, current_user,
+                                               action="group_link_verify")
+    if code_doc.get("contested"):
+        raise HTTPException(status_code=409, detail=LINK_CODE_SHARED)
     group_id = code_doc.get("group_id")
+    if not group_id and code_doc.get("limited"):
+        raise HTTPException(status_code=429, detail=(
+            LINK_LIMITED_HOUR if code_doc["limited"] == "sender" else LINK_LIMITED))
     if not group_id and not code_doc.get("group_verified"):
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
     if not group_id:
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
-    await _assert_group_not_owned_elsewhere(group_id, company_id, current_user,
-                                            action="group_link_verify")
+    await _assert_group_may_move(group_id, project_id, company_id, current_user,
+                                 action="group_link_verify")
+    # ── NOTHING IS LINKED UNTIL THE PERSON HAS SEEN WHICH GROUP ────────────
+    #
+    # The app asks with confirm_by_name, shows "Link <group> to <job>?" and
+    # sends the group back in confirm_group_id. An app from before this sends
+    # neither: its first Verify is answered with the question as an error it
+    # already shows, and pressing Verify again links.
+    confirm_group_id = str(body.get("confirm_group_id") or "")
+    if confirm_group_id:
+        if confirm_group_id != group_id:
+            raise HTTPException(status_code=409, detail=LINK_GROUP_CHANGED)
+    else:
+        group_name = await _link_group_name(group_id)
+        project_name = wa_assistant.street_label(project)
+        if body.get("confirm_by_name"):
+            return {"status": "confirm", "group_id": group_id,
+                    "group_name": group_name, "project_id": project_id,
+                    "project_name": project_name}
+        if code_doc.get("offered_group_id") != group_id:
+            await db.whatsapp_link_codes.update_one(
+                {"_id": code_doc["_id"]},
+                {"$set": {"offered_group_id": group_id}})
+            raise HTTPException(status_code=409, detail=(
+                f'This code was posted in the WhatsApp group "{group_name}". '
+                f"To link that group to {project_name}, press Verify again."))
     # Create group link. Seed bot_config on first insert only ($setOnInsert)
     # so re-linking an existing group doesn't clobber the admin's config.
     now = datetime.now(timezone.utc)
     linker_id = str(current_user.get("id") or current_user.get("_id") or "")
+    past = await _past_project_ids(company_id, group_id, project_id)
     await db.whatsapp_groups.update_one(
         {"company_id": company_id, "wa_group_id": group_id},
         {
             "$set": {
+                "past_project_ids": past,
                 "project_id": project_id,
                 "company_id": company_id,
                 "wa_group_id": group_id,
@@ -84362,6 +84707,9 @@ async def whatsapp_get_groups(project_id: str, current_user=Depends(get_current_
             status_code=403,
             detail="This account is not linked to a company yet.",
         )
+    if company_id:
+        await _assert_link_project_owned(project_id, current_user,
+                                         action="group_list")
     groups = await db.whatsapp_groups.find({
         "project_id": project_id,
         "company_id": company_id,
@@ -84372,7 +84720,8 @@ async def whatsapp_get_groups(project_id: str, current_user=Depends(get_current_
     for g in groups:
         # People's messages only: the bot's own rows are not "messages".
         msg_count = await db.whatsapp_messages.count_documents(
-            {"group_id": g["wa_group_id"], "sender": {"$ne": "bot"}})
+            {"group_id": g["wa_group_id"], "sender": {"$ne": "bot"},
+             "$or": await _group_job_branches(project_id, [g["wa_group_id"]])})
         results.append({
             "id": str(g["_id"]),
             "wa_group_id": g["wa_group_id"],
@@ -84673,13 +85022,11 @@ async def whatsapp_pending_groups(current_user=Depends(get_current_user)):
     ).sort("first_seen", -1).to_list(200)
     await _ensure_group_names(rows, coll=PENDING_GROUPS, key="group_id")
 
-    projects = await db.projects.find(
+    projects = _jobs_the_caller_may_open(await db.projects.find(
         {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
         {"name": 1, "address": 1, "location": 1, "nickname": 1,
-         "nyc_bin": 1, "bbl": 1},
-    ).to_list(500)
-    for p in projects:
-        p["id"] = str(p.pop("_id"))
+         "nyc_bin": 1, "bbl": 1, "company_id": 1},
+    ).to_list(500), current_user)
 
     out = []
     for r in rows:
@@ -84707,6 +85054,18 @@ async def whatsapp_pending_groups(current_user=Depends(get_current_user)):
             for p in projects
         ],
     }
+
+
+def _jobs_the_caller_may_open(rows: list, current_user: dict) -> list:
+    """These project rows, only the ones this person may open, as the link
+    screens offer them."""
+    out = []
+    for p in rows:
+        pid = str(p.pop("_id"))
+        if project_access_ok(p, pid, current_user):
+            p["id"] = pid
+            out.append(p)
+    return out
 
 
 # Integrations → WhatsApp → Groups: what each group is to this company.
@@ -84752,8 +85111,10 @@ async def whatsapp_company_groups(current_user=Depends(get_current_user)):
         for p in await db.projects.find(
                 {"_id": {"$in": [to_query_id(x) for x in pids]},
                  "company_id": company_id, **ACTIVE_PROJECT_FILTER},
-                {"name": 1, "address": 1, "location": 1}).to_list(500):
-            projects[str(p["_id"])] = p
+                {"name": 1, "address": 1, "location": 1,
+                 "company_id": 1}).to_list(500):
+            if project_access_ok(p, str(p["_id"]), current_user):
+                projects[str(p["_id"])] = p
 
     out = []
     for g in linked:
@@ -84831,8 +85192,8 @@ async def whatsapp_pending_group_link(
     # input and the whole tenancy decision rests on it.
     project = await _assert_link_project_owned(project_id, current_user,
                                                action="pending_group_link")
-    await _assert_group_not_owned_elsewhere(group_id, company_id, current_user,
-                                            action="pending_group_link")
+    await _assert_group_may_move(group_id, project_id, company_id, current_user,
+                                 action="pending_group_link")
 
     now = datetime.now(timezone.utc)
     linker_id = str(current_user.get("id") or current_user.get("_id") or "")
@@ -84852,10 +85213,12 @@ async def whatsapp_pending_group_link(
         except Exception as e:
             logger.warning(f"conversation state clear failed for {group_id}: {e}")
 
+    past = await _past_project_ids(company_id, group_id, str(project_id))
     await db.whatsapp_groups.update_one(
         {"company_id": company_id, "wa_group_id": group_id},
         {
             "$set": {
+                "past_project_ids": past,
                 "project_id":  str(project_id),
                 "company_id":  company_id,
                 "wa_group_id": group_id,
@@ -84992,13 +85355,11 @@ async def whatsapp_pending_group_by_token(
     if not row:
         raise HTTPException(status_code=404, detail="Link expired or invalid")
 
-    projects = await db.projects.find(
+    projects = _jobs_the_caller_may_open(await db.projects.find(
         {"company_id": company_id, **ACTIVE_PROJECT_FILTER},
         {"name": 1, "address": 1, "location": 1, "nickname": 1,
-         "nyc_bin": 1, "bbl": 1},
-    ).to_list(500)
-    for p in projects:
-        p["id"] = str(p.pop("_id"))
+         "nyc_bin": 1, "bbl": 1, "company_id": 1},
+    ).to_list(500), current_user)
     suggestion = suggest_project_for_group(projects, row.get("group_name"))
     return {
         "pending": [{
@@ -86718,9 +87079,10 @@ async def _people_senders(company_id: str, project_id: str,
     # THIS COMPANY'S ROWS ONLY. A group id can be unlinked from one company
     # and linked to another; the earlier company's history keeps its own
     # company_id and is never shown here.
+    job = [{}] if company_wide else await _group_job_branches(project_id, list(names))
     rows = await db.whatsapp_messages.find(
         {"group_id": {"$in": list(names)}, "sender": {"$ne": "bot"},
-         "company_id": _company_id_filter(company_id)},
+         "company_id": _company_id_filter(company_id), "$or": job},
         {"sender": 1, "sender_jid": 1, "sender_name": 1, "group_id": 1,
          "created_at": 1, "timestamp": 1, "from_me": 1,
          "sender_phone": 1, "sender_phone_at": 1},
@@ -88432,11 +88794,21 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
     return path
 
 
-async def _spot_health_docs(pid) -> List[dict]:
+async def _spot_health_docs(pid, *, strict: bool = False) -> List[dict]:
     """The project's set-health items, read the way every other reader does (db[COLLECTION]); the writer is
-    _write_set_health, which stores project_id as a string on every item."""
+    _write_set_health, which stores project_id as a string on every item. `strict` (the differences list): a read that is
+    not whole is a 503 the card shows, never a shorter list."""
     from lib.plan_set_health import COLLECTION
-    return await db[COLLECTION].find({"project_id": str(pid)}).to_list(5000)
+    flt = {"project_id": str(pid)}
+    if not strict:
+        return await db[COLLECTION].find(flt).to_list(5000)
+    try:
+        return await _whole_read(db[COLLECTION], flt, None, 5000)
+    except DeckTooLarge:
+        raise
+    except Exception as e:
+        logger.exception("drawing disagreements: the stored findings could not be read for %s", pid)
+        raise DeckReadFailed(SLAB_DIFF_UNREAD) from e
 
 
 def psq_cover(*a, **k):
@@ -88700,17 +89072,26 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
 async def list_drawing_disagreements(project_id: str, current_user=Depends(get_project_admin_user)):
     """The places the drawings contradict themselves, as the last reading stored them. `state`:
     `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
-    `none` (compared, and nothing disagreed). `compared` says what was compared."""
+    `none` (compared, and nothing disagreed). `compared` says what was compared. `slab_unread`: the slab thickness
+    comparison could not be made just now; the stored findings are still listed."""
     from lib import plan_disagree as pd
-    docs = await _spot_health_docs(str(project_id))
+    docs = await _spot_health_docs(str(project_id), strict=True)
     found = [d for d in docs if d.get("kind") in pd.FINDING_KINDS]
     checked = next((d for d in docs if d.get("kind") == pd.KIND_CHECKED), None)
     failed = any(d.get("kind") == pd.KIND_UNREAD for d in docs)
     order = {k: i for i, k in enumerate(pd.FINDING_KINDS)}
     found.sort(key=lambda d: (order.get(d.get("kind"), 9), str(d.get("sheet")), str(d.get("subject"))))
-    if not docs:
+    slab_unread = ""
+    try:
+        slab = await _slab_contradictions(str(project_id))     # computed from the stored text rows, not stored
+    except DeckReadFailed as e:                                # only the slab part is "try again"
+        slab, slab_unread = [], str(e.detail)
+    found = slab + found
+    if slab_unread:                                            # never "nothing differs" over an unchecked part
+        state = "found" if found else "unread"
+    elif not docs and not slab:
         state = "not_read"
-    elif failed:
+    elif failed and not slab:
         state = "unread"
     elif found:
         state = "found"
@@ -88718,16 +89099,59 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
         state = "none"
     else:
         state = "nothing_to_compare"
-    return {"state": state, "count": len(found),
+    return {"state": state, "count": len(found), "slab_unread": slab_unread,
             "compared": (checked or {}).get("compared"), "summary": (checked or {}).get("detail"),
             "findings": [{"key": d.get("key"), "kind": d["kind"], "sentence": d.get("sentence") or d.get("detail"),
                           "sheet": d.get("sheet"), "track": d.get("track"),
-                          "rooms": d.get("rooms"),
+                          "rooms": d.get("rooms"), "more": d.get("more") or "",
                           "places": [{"n": i, "sheet": pl.get("sheet"), "printed": pl.get("printed"),
                                       "role": pl.get("role"), "what": pl.get("what"), "box": pl.get("box"),
                                       "page_number": pl.get("page_number")}
                                      for i, pl in enumerate(d.get("places") or [])]}
                          for d in found]}
+
+
+async def _slab_contradictions(pid: str) -> List[dict]:
+    """The slab thickness the structural plans print against the architect's (lib.plan_disagree.slab_findings), as findings.
+    Read only. When it cannot be worked out it is "try again" (SLAB_DIFF_UNREAD), never an empty list: that reads as
+    "nothing differs"."""
+    try:
+        inp = await _deck_inputs(pid)
+        from lib import plan_disagree as _pdis
+        b = inp["built"]
+        # worded from what resolve() does today on each floor, so the answers are part of the input (not cached with the build)
+        return (list(_pdis.slab_findings(b.get("levels"), b.get("facts") or inp["facts"], b.get("questions"), inp["answers"]))
+                + list(_pdis.elevation_findings(b.get("levels"), b.get("elevations") or [])))
+    except DeckTooLarge:
+        raise
+    except Exception as e:
+        logger.exception("slab contradictions failed for %s", pid)
+        raise DeckReadFailed(SLAB_DIFF_UNREAD) from e
+
+
+async def _slab_place_crop(pid: str, place: dict) -> dict:
+    """The picture of one place of a slab contradiction: the sheet cut round the printed words, boxed (as the deck-height crops)."""
+    from lib import plan_deck_height as dh
+    from lib.plan_page import open_page as _open_page
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        path = await _spot_pdf(files, place["file_id"], place.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        pg = _open_page(path, int(place["page_number"]))
+        try:
+            return dh.render_crop_info(pg, place.get("needle") or place.get("printed") or "", False, place.get("context") or [],
+                                       region=place.get("region"))
+        finally:
+            pg.close()
+    png, boxed = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+            "width": w, "height": h, "sheet": place.get("sheet"), "printed": place.get("printed"), "boxed": boxed}
 
 
 @api_router.get("/projects/{project_id}/drawing-disagreements/{key}/{n}/crop",
@@ -88739,9 +89163,18 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
     from lib import plan_disagree as pd
     from lib.plan_page import open_page
     pid = str(project_id)
+    failed = None
+    try:
+        slab = next((d for d in await _slab_contradictions(pid) if d.get("key") == key), None)
+    except DeckReadFailed as e:
+        slab, failed = None, e              # a stored finding's picture does not need the slab reads
+    if slab is not None and 0 <= n < len(slab.get("places") or []):
+        return await _slab_place_crop(pid, slab["places"][n])
     doc = next((d for d in await _spot_health_docs(pid)
                 if d.get("key") == key and d.get("kind") in pd.FINDING_KINDS), None)
     places = (doc or {}).get("places") or []
+    if doc is None and failed is not None:
+        raise failed
     if doc is None or not (0 <= n < len(places)):
         raise HTTPException(status_code=404, detail="no such place on this project")
     place = places[n]
@@ -88814,8 +89247,11 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 # ══════════════════════════════════════════════════════════════════════════
 
 class DeckHeightAnswer(BaseModel):
-    choice: str          # "o1".."oN" (an offered height) or "not_sure"
+    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept), "slab:<inches>" (a thickness they entered), "split", "not_sure" or "unsure"
     same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
+    #: what the screen showed, echoed back (lib.plan_deck_height.person_question): a save without them is refused
+    evidence: Optional[str] = None
+    floor_revs: Optional[Dict[str, int]] = Field(default=None, max_length=200)
 
 
 #: what a drawings fingerprint last built the deck-height questions from: {project_id: (fingerprint, built)}. The read
@@ -88833,14 +89269,80 @@ def _lru_put(cache, key, value, cap):
         cache.popitem(last=False)
 
 
+#: said with a 503 when the drawings could not be read for the whole request: never a partial list in its place
+DECK_READ_FAILED = "The drawings could not be read just now. Try again in a few minutes."
+
+
+class DeckReadFailed(HTTPException):
+    """A read the wall-height questions are made from raised, timed out or came back short. Nothing is built, stored or
+    changed from it, and nothing that depends on it is kept in memory."""
+
+    def __init__(self, detail: str = DECK_READ_FAILED):
+        super().__init__(status_code=503, detail=detail)
+
+
+#: a set with more rows than a read's cap: said as its own reason, never worded as a finding about the drawings
+SET_TOO_LARGE = "This drawing set is too large to read in full, so the app has not worked it out."
+
+
+class DeckTooLarge(DeckReadFailed):
+    """More rows than the read's cap. Nothing is built or kept from a cut read."""
+
+    def __init__(self):
+        super().__init__(SET_TOO_LARGE)
+
+
+#: said where the drawings are compared and could not be: never an empty list, which reads as "nothing differs"
+SLAB_DIFF_UNREAD = "The app could not check for differences just now. Try again in a few minutes."
+
+
+async def _whole_read(collection, flt: dict, projection: Optional[dict], cap: int) -> list:
+    """`find(flt).to_list(cap)` for the slab paths: counted first, so nothing back, or fewer than there are, is a failed
+    read and never a smaller drawing set. One more than the cap is asked for: past it the set is too large (DeckTooLarge),
+    never cut without a word."""
+    there = await collection.count_documents(flt)
+    got = await collection.find(flt, projection).to_list(cap + 1)
+    if there is None or got is None or len(got) < min(there, cap + 1):
+        raise DeckReadFailed()
+    if len(got) > cap:
+        logger.warning("whole read: more than %d rows for %s", cap, flt.get("project_id"))
+        raise DeckTooLarge()
+    return got
+
+
+async def _deck_get(awaitable, what: str, pid: str):
+    try:
+        return await awaitable
+    except DeckReadFailed:
+        raise
+    except Exception as e:
+        logger.exception("deck height: %s read failed for %s", what, pid)
+        raise DeckReadFailed() from e
+
+
+async def _deck_records(flt: dict, cap: int, pid: str, what: str) -> list:
+    """The plan records of `flt`, at most cap + 1 of them. Counted first: a read that hands back fewer than there are is
+    a failed read, not a shorter drawing set."""
+    there = await _deck_get(db[PLAN_RECORDS].count_documents(flt), what, pid)
+    got = await _deck_get(db[PLAN_RECORDS].find(flt, {"_id": 0, "embedding": 0}).limit(cap + 1).to_list(cap + 1), what, pid)
+    if there is None or got is None or len(got) < min(there, cap + 1):
+        if there is None or got is None:
+            raise DeckReadFailed()
+        logger.warning("deck height: %s read for %s returned %d of %d records", what, pid, len(got), there)
+        raise DeckReadFailed()
+    return got
+
+
 async def _deck_fingerprint(pid: str) -> str:
     """A hash of the drawings the questions are read from (cheap reads): the project's plan_records (count + newest
     created_at: every writer deletes and inserts) and its pages (id, superseded_by, complete)."""
     from lib import plan_takeoff_cache as _tc
     by_project = {"project_id": str(pid)}
-    mark = await _coll_mark(PLAN_RECORDS, by_project)
-    pages = await db.document_page_index.find(by_project, {"superseded_by": 1, "page_complete": 1}).to_list(50000)
-    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _code_sha())
+    mark = await _coll_mark(PLAN_RECORDS, by_project, strict=True)
+    pages = await _whole_read(db.document_page_index, by_project, {"superseded_by": 1, "page_complete": 1}, 50000)
+    # the live files too: which pages are current is read from them (_current_record_page_ids)
+    files = await _whole_read(db.project_files, by_project, None, 5000)
+    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), sorted(_tc.digest(f) for f in files), _code_sha())
 
 
 async def _deck_inputs(pid: str) -> dict:
@@ -88848,45 +89350,163 @@ async def _deck_inputs(pid: str) -> dict:
     the stored answers (keyed by question id). The questions are built once per drawings fingerprint."""
     from lib import plan_deck_height as dh
     pid = str(pid)
-    fp = await _deck_fingerprint(pid)
+    fp = await _deck_get(_deck_fingerprint(pid), "fingerprint", pid)
     hit = _DECK_BUILT.get(pid)
-    if hit and hit[0] == fp:
-        built, types, facts = hit[1]
-    else:
-        built, types, facts = await _deck_build(pid)
+    fresh = not (hit and hit[0] == fp)
+    built, types, facts = (await _deck_build(pid)) if fresh else hit[1]
+    stored = await _deck_get(_whole_read(db[dh.COLLECTION], {"project_id": pid}, None, 2000), "answers", pid)
+    # kept only once every read of the request came back; and not while the slab notes could not be checked
+    if fresh and not built.get("notes_unchecked"):
         _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
-    answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
-    return {"built": built, "types": types, "facts": facts, "answers": answers, "fingerprint": fp}
+    answers = {str(a["_id"]): a for a in stored}
+    # a floor with no question keeps a stored entry against ALL its slab notes: without them it is neither applied nor
+    # called changed, so the request is refused instead
+    if built.get("notes_unchecked") and len(dh.with_answered(built, answers)["questions"]) > len(built["questions"]):
+        raise DeckReadFailed()
+    from lib import plan_deck_height as _dh
+    # a floor nothing asks about any more is still asked when somebody answered it: an answer never drops out silently
+    return {"built": _dh.with_answered(built, answers), "types": types, "facts": facts, "answers": answers, "fingerprint": fp}
+
+
+async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) -> bool:
+    """Whether the section's level marks are the sheet's own text. A floor-to-floor read from a picture of the section (a vision
+    or OCR row, or any row of a page whose text_source is not vector) is a figure nothing has checked: it never settles a wall
+    height by itself (the same proof rule as the slab). The rows are fetched as _level_evidence fetches them (the mark rows AND
+    the name piece before each bare height), read-only, and the marks are re-derived from the proof rows ALONE: the page is
+    proof only when those are exactly the marks the page yields from every row, and there are marks at all (no marks from the
+    proof rows is never proof)."""
+    from lib import plan_deck_height as dh
+    try:
+        rows = await _section_mark_rows({"project_id": pid, "page_id": str(page_id)}, strict=True)
+    except DeckReadFailed:
+        raise
+    except Exception as e:
+        logger.exception("deck height: level proof read failed for %s", pid)
+        raise DeckReadFailed() from e
+    if rows is None:
+        return False
+    if not rows:
+        return False
+    picture_page = src.get(str(page_id)) not in (None, "vector")
+    stamped = [dict(r, read_by="vision") if picture_page else r for r in rows]
+    proof_rows = [r for r in stamped if dh.is_proof(r)]
+
+    def key(rs):
+        return sorted((str(m.get("name")), str(m.get("elevation_ft")), str(m.get("height_in"))) for m in plan_floor_to_floor.page_marks(rs))
+    marks_all = key(stamped)
+    if not marks_all or not proof_rows:
+        return False
+    return key(proof_rows) == marks_all
+
+
+DECK_NEIGHBOUR_MAX = 4000
 
 
 async def _deck_build(pid: str):
     from lib import plan_deck_height as dh
-    page_ids = await _current_record_page_ids(pid, retrieval=True)
+    page_ids = await _deck_get(_current_record_page_ids(pid, retrieval=True, strict=True), "current pages", pid)
     rows: List[dict] = []
+    page_docs: List[dict] = []
+    src: Dict[str, Any] = {}
+    truncated = False
+    #: the pages whose neighbouring rows were fetched, so a SLAB THICKNESS head with no figure of its own can be read WITH the row beside it
+    #: (lib.plan_deck_height._join_label_heads); a head on any other page asks
+    neighbour_pages: set = set()
     if page_ids:
-        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|FLOOR\s+TYPE|\bSL-?\d\b"
-        hit = await db[PLAN_RECORDS].find(
+        # built from the parsers'' own patterns (lib.plan_deck_height.retrieval_regex): every spelling a parser reads is fetched,
+        # including the REINFORCEMENT LEGEND schedule that holds the structural notes box's position (the picture's zoom)
+        rx = dh.retrieval_regex()
+        # One more than the cap is asked for: reaching the cap means the query returned SOME of the records in an order nobody
+        # chose, so the build is refused (below) rather than made from whichever records came first.
+        hit = await _deck_records(
             {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
-            {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+            LEVEL_EVIDENCE_MAX, pid, "slab and wall records")
+        truncated = len(hit) > LEVEL_EVIDENCE_MAX
         pages = sorted({str(r.get("page_id")) for r in hit
-                        if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)})
-        rows = list(hit)
+                        if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)
+                        or dh.FULL_HEIGHT.search(str(r.get("quote") or ""))})
+        rows = sorted(hit, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
         if pages:
             # the legend's headers and tags, and the "SL-n" labels beside a detail, are other words on the same pages
             have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
-            more = await db[PLAN_RECORDS].find(
-                {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text"},
-                {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
-            rows += [r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have]
+            more = await _deck_records(
+                {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text",
+                 "quote": {"$regex": dh.legend_context_regex(), "$options": "i"}},
+                LEVEL_EVIDENCE_MAX, pid, "legend records")
+            truncated = truncated or len(more) > LEVEL_EVIDENCE_MAX
+            rows += sorted((r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have),
+                           key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
+        # a SLAB THICKNESS head that prints no figure may print it in the NEXT row: every row of those pages is fetched (a page too big to
+        # list is not marked fetched, so its head asks)
+        try:
+            for hp in dh.label_head_pages(rows):
+                near = await _deck_records({"project_id": pid, "page_id": hp}, DECK_NEIGHBOUR_MAX, pid, "neighbour rows")
+                if len(near) > DECK_NEIGHBOUR_MAX:
+                    continue
+                have2 = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
+                rows += sorted((r for r in near if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have2),
+                               key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
+                neighbour_pages.add(hp)
+        except DeckReadFailed:                               # a failed read never decides anything
+            raise
+        except Exception:                                    # a page that cannot be joined is left unmarked: its head asks
+            logger.exception("deck height: neighbour rows failed for %s", pid)
+            neighbour_pages = set()
+    if rows:
+        # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
+        # yields is the sheet's own text. Records written since the marker existed say so (`read_by`); older ones are marked
+        # here from their page's own text_source, so a stored scanned page needs no re-index to stop counting as proof.
+        page_docs = await _deck_get(_whole_read(
+            db.document_page_index, {"project_id": pid},
+            {"text_source": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "file_id": 1, "file_hash": 1,
+             "page_number": 1, "superseded_by": 1}, 50000), "page index", pid)
+        src = {str(p["_id"]): p.get("text_source") for p in page_docs}
+        rows = [r if (r.get("read_by") or src.get(str(r.get("page_id"))) in (None, "vector"))
+                else dict(r, read_by="vision") for r in rows]
+    if page_ids and truncated:
+        logger.warning("deck height: %s has more than %d slab/height records; no questions are built", pid, LEVEL_EVIDENCE_MAX)
+        built = dh.build_questions(pid, None, [], [])
+        built["why_none"] = (f"the drawings hold too many slab and wall-type lines to read safely (more than {LEVEL_EVIDENCE_MAX}); "
+                             f"no wall heights are asked or applied from a partial read")
+        built["levels"], built["facts"] = None, []
+        return built, [], []
     levels = None
+    lv = await _deck_get(_level_evidence(pid, False, strict=True), "level marks", pid)
     try:
-        lv = await _level_evidence(pid, False)
         levels = dh.levels_from_record(lv[0]) if lv else None
     except Exception:
         logger.exception("deck height: level read failed for %s", pid)
     types = dh.full_height_types(rows)
-    facts = dh.slab_facts(rows)
-    return dh.build_questions(pid, levels, facts, types), types, facts
+    if levels is not None and lv:
+        levels["proof"] = await _deck_levels_are_proof(pid, lv[0].get("page_id"), src)
+    # the storeys a bare "TYPICAL FLOOR" plan can be derived from, and every current sheet's title (not only those with a note)
+    storeys = [iv.get("to_token") for iv in dh.storey_intervals(levels)] if levels else []
+    cur_ids = {str(i) for i in page_ids}
+    titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
+    facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
+    # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
+    current = {str(i) for i in page_ids}
+    unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
+    # every structural slab note, figure or not: shown word for word under a floor that has no question (never read for one)
+    said, unchecked = rows, False
+    if page_ids:
+        try:
+            more_said = await _deck_records(
+                {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": dh.SLAB_MENTION, "$options": "i"}},
+                LEVEL_EVIDENCE_MAX, pid, "slab notes")
+            unchecked = len(more_said) > LEVEL_EVIDENCE_MAX
+            said = rows + more_said
+        except DeckReadFailed:
+            # these records only show words under a floor that has no question: say they were not checked
+            unchecked = True
+    built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
+                               mentions=dh.slab_mentions(said), notes_unchecked=unchecked)
+    # the slab the structural plans print against the architect's is computed at request time from these
+    # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
+    built["levels"], built["facts"] = levels, facts
+    built["elevations"] = dh.structural_elevations(rows)
+    built["unscoped"] = unscoped
+    return built, types, facts
 
 
 @api_router.get("/projects/{project_id}/deck-height-questions",
@@ -88897,17 +89517,110 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     `square_feet` is empty until somebody picks (lib.plan_deck_height)."""
     from lib import plan_deck_height as dh
     inp = await _deck_inputs(str(project_id))
-    qs = inp["built"]["questions"]
-    out, prev = [], None
-    for i, q in enumerate(qs, 1):
-        out.append(dh.person_question(q, inp["answers"], i, len(qs), prev))
-        a = dh.applied(q, inp["answers"])
-        if a:
-            prev = (q, a)
+    plan = dh.plan_asks(str(project_id), inp["built"]["questions"], inp["answers"])
+    shown = plan["asks"] + [q for q, _r in plan["answered"]]
+    out = [dh.person_question(q, inp["answers"], i, len(shown)) for i, q in enumerate(shown, 1)]
+    # the floors the structural plans settle: nobody is asked; each says how its height was worked out
+    settled = [{"floor": q["floor"], "height": r["answer"]["height_text"], "how": r["answer"]["provenance"]}
+               for q, r in plan["settled"]]
     return {"state": "ready" if out else ("none" if inp["built"].get("why_none") else "done"),
-            "questions": out, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
+            "questions": out, "settled": settled, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
+            "no_slab": await _deck_no_slab(str(project_id), inp),
             "types": dh.type_names(inp["types"]),
             "ceiling_height_note": dh.NO_CEILING_HEIGHT}
+
+
+async def _deck_walls(pid: str) -> Optional[dict]:
+    """{level token: the wall types measured on that floor, "" for a wall of no type}, from the stored wall rows. None when
+    nothing is measured or it cannot be read WHOLE (a short read would rule out a floor): no floor is then ruled out."""
+    from lib import plan_wall_confirm as wc
+    from lib.plan_walls import COLLECTION as _WALLS
+    from lib.plans.level_suggestion import tokens_in
+    out: dict = {}
+
+    def add(token, wall_type):
+        out.setdefault(token, set()).add(str(wall_type or ""))
+    try:
+        for r in await _takeoff_pass_rows(pid, _WALLS, strict=True):
+            p = r.get("payload") or {}
+            if p.get("kind") != "wall":
+                continue
+            for token in tokens_in(str(r.get("sheet_title") or ""), field_is_a_level=False)[0]:
+                add(token, p.get("wall_type") if r.get("status") == "typed" else "")
+        inp = await _wall_inputs(pid, strict=True)
+        for u in wc.questions(inp["rows"], inp["answers"])["units"]:
+            for floor in u.get("floors") or []:
+                for piece in u.get("pieces") or []:
+                    add(f"FLOOR_{floor}", piece.get("type"))
+    except Exception:
+        logger.exception("deck height: measured walls could not be read for %s", pid)
+        return None
+    return out or None
+
+
+async def _deck_no_slab(pid: str, inp: dict) -> list:
+    """The floors with full-height walls that have no slab question: each named with its reason, and with what the screen
+    needs to take a thickness from a person who knows it. Never counted as an open question."""
+    from lib import plan_deck_height as dh
+    rows = dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], None)
+    if rows:
+        rows = dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], await _deck_walls(pid))
+    out = []
+    for x in rows:
+        shown = dh.person_question(x["question"], inp["answers"])
+        out.append({"floor": x["floor"], "line": dh.no_slab_line(x), "question_id": x["question"]["id"], "notes": x["notes"],
+                    "pictures": [p for p in shown.get("pictures") or [] if p["part"] == "unread"],
+                    "evidence": shown["evidence"], "floor_revs": shown["floor_revs"], "other": shown["other"]})
+    return out
+
+
+def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[dict]:
+    """A floor question a person may answer, or one of the questions plan_asks makes (a group of floors that offer the same
+    heights, a stored pick that differs from the structural plan), by id. A floor the structural plans settle is not asked;
+    one that was built as settled but whose person chose after seeing both heights (`decided`) is listed as answered, so
+    it opens and can be changed: eligibility is the RESOLVED state, not the build-time one."""
+    for q in inp["built"]["questions"]:
+        if q["id"] == question_id and (q.get("state") != "settled" or dh.resolve(q, inp["answers"])["state"] != "propose"):
+            return q
+    # a floor with no question: its own plan's sheet opens from its line under the list
+    none_ = next((q for q in inp["built"].get("quiet") or [] if q["id"] == question_id), None)
+    if none_ is not None:
+        return none_
+    plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
+    hit = next((a for a in plan["asks"] if a["id"] == question_id), None)
+    if hit is not None:
+        return hit
+    # A group the screen has already presented and a person has answered: its floors left `asks` for `answered`, but the
+    # screen keeps the question (Back changes the answer, its drawing opens). Rebuild it from the floors the answer was
+    # given for; the id is a hash of the drawings' readings, so it matches only while the drawings are unchanged.
+    try:
+        return _deck_rebuild_answered(pid, inp, question_id, dh)
+    except Exception:
+        # revised drawings can leave an old answer with nothing to rebuild from: that is "no longer open", never a 500
+        logger.exception("deck height: rebuilding an answered question failed for %s", pid)
+        return None
+
+
+def _deck_rebuild_answered(pid, inp, question_id, dh):
+    """A group, confirm or conflict question a person has answered: its floors left `asks`, but the screen keeps it (Back changes
+    the answer, its pictures open). Rebuilt from the floors the answer was sent for; the id hashes the drawings' readings."""
+    rows = [e for a in inp["answers"].values() if a.get("kind") == dh.FLOORS_KIND for e in a.get("floors") or []
+            if e.get("sent_question") == question_id]
+    if not rows:
+        return None
+    keys = set(rows[0].get("sent_floors") or [])
+    members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys]
+    if not members:
+        return None
+    made = [dh.group_question(str(pid), members)]
+    props = [q for q in members if q.get("settled")]
+    if props:
+        made.append(dh.confirm_question(str(pid), props))
+    for q in members:
+        if q.get("settled") or q.get("struct"):
+            made += [dh.conflict_question(str(pid), q, {"height_in": o["inches"], "height_text": o["text"], "cite": o.get("cite"),
+                                                        "slab_in": o.get("slab_in")}) for o in q["options"]]
+    return next((c for c in made if c["id"] == question_id), None)
 
 
 @api_router.get("/projects/{project_id}/deck-height-questions/{question_id}/crop",
@@ -88921,10 +89634,34 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     from lib import plan_deck_height as dh
     pid = str(project_id)
     inp = await _deck_inputs(pid)
-    q = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
+    q = _deck_question_by_id(pid, inp, question_id, dh)
     if q is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
-    if part == "slab":
+    mark = None
+    inside = None
+    if part == "note":
+        # another slab note on these sheets: its own record, boxed where the record has a position
+        lst = dh._listed(q.get("unread_structural") or [], q.get("other_notes") or [])
+        if not 0 <= n < len(lst):
+            raise HTTPException(status_code=404, detail="no such note for this question")
+        u = lst[n]
+        src = {"file_id": u["file_id"], "file_hash": u.get("file_hash"), "page_number": u["page_number"]}
+        needle, context, region = _deck_needle(u.get("quote") or ""), [], u.get("region")
+        bx = u.get("bbox")
+        if bx:
+            mark, region = bx, [bx[0] - 160, bx[1] - 90, bx[2] + 160, bx[3] + 90]
+            cell = dh.note_cell(u)
+            if cell:                      # a table: the picture is cut to the cell that holds the figure
+                needle, inside = cell, bx
+    elif part == "unread":
+        # a structural plan that covers these floors but whose slab note could not be read: the sheet, zoomed on its notes box
+        lst = q.get("unread_structural") or []
+        if not 0 <= n < len(lst):
+            raise HTTPException(status_code=404, detail="no such sheet for this question")
+        u = lst[n]
+        src = {"file_id": u["file_id"], "file_hash": u.get("file_hash"), "page_number": u["page_number"]}
+        needle, context, region = "SLAB THICKNESS", [], u.get("region")
+    elif part == "slab":
         if not 0 <= n < len(q["options"]):
             raise HTTPException(status_code=404, detail="no such choice")
         if not 0 <= k < len(q["options"][n]["facts"]):
@@ -88932,7 +89669,9 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         src = q["options"][n]["facts"][k]
         needle = src.get("needle") or _deck_needle(src["quote"])
         context = src.get("context") or []
+        region = src.get("region")
     else:
+        region = None
         t = next((x for x in inp["types"] if x.get("page_id")), None)
         if t is None:
             raise HTTPException(status_code=404, detail="no wall-type drawing")
@@ -88949,19 +89688,34 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     from lib.plan_page import open_page as _open_page
 
-    def _render():
+    # PLAN_NOTE_LOCATE is OFF by default: then nothing here imports lib.plan_note_locate or starts a child process, and the picture is the
+    # record's own region, padded a row, boxed only when that region is a few rows tall (lib.plan_deck_height.render_crop_info).
+    _locate_on = os.environ.get("PLAN_NOTE_LOCATE", "").strip().lower() in ("1", "true", "yes", "on")
+    need: Optional[list] = [] if _locate_on else None        # filled when the note has no words in the text layer: a located box would sharpen the picture
+
+    def _render(located=None):
         pg = _open_page(path, int(src["page_number"]))
         try:
-            return dh.render_crop_info(pg, needle, part == "wall", context)
+            return dh.render_crop_info(pg, needle, part == "wall", context, region=region, located=located, need=need, mark=mark, inside=inside)
         finally:
             pg.close()
     png, boxed = await asyncio.to_thread(_render)
+    if _locate_on and need and part in ("slab", "unread"):
+        # ONLY a slab picture asks for this, never the wall drawing. Where the note prints was found by a child process (never the OCR in
+        # this one) and is cached per sheet; the wait is capped, and on a timeout the plain zoom above is what is shown (and not cached).
+        from lib import plan_note_locate as _pnl
+        located = await _pnl.locate(db, path, src.get("file_hash"), src["page_number"], need[0], needle)
+        if located is not None:
+            need.clear()
+            if located.get("box"):
+                png, boxed = await asyncio.to_thread(lambda: _render(located))
     from PIL import Image as _Image
     import io as _io
     w, h = _Image.open(_io.BytesIO(png)).size
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
            "boxed": boxed}       # False: the words are not in the sheet's text layer, so the whole sheet is shown unboxed
-    _lru_put(_DECK_CROPS, ck, out, 64)
+    if not _locate_on or not need:           # a picture shown only because the locate was not ready is not kept: the next open asks again
+        _lru_put(_DECK_CROPS, ck, out, 64)
     return out
 
 
@@ -88978,33 +89732,76 @@ def _deck_needle(quote: str) -> str:
                  dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def answer_deck_height_question(project_id: str, question_id: str, body: DeckHeightAnswer,
                                       current_user=Depends(get_project_admin_user)):
-    """Record a pick (one of the drawings' options) or "not sure", with who gave it, their role and the time.
-    409 when the question is no longer the one the drawings pose (the options changed). 422 for anything that is
-    not an offered option: there is no typed height. Never the platform operator. Audit-logged."""
+    """Record a pick (one of the drawings' options) or "not sure" for the floors the screen showed, with who gave it, their role
+    and the time. 409 with `code`: `drawings_changed` (the floors no longer show what the screen showed), `answered_by_other` (one
+    of them was saved since), `refresh` (an app that does not echo what it showed). A retry of a save that happened is 200. 422 for
+    anything that is not an offered option: there is no typed height. Never the platform operator. Audit-logged.
+
+    One document per project holds every floor's answer (lib.plan_deck_height.write_answer); it is saved only over the revision it
+    was made from, and made again when another floor's save got there first. Rows an earlier version stored are never written."""
     from lib import plan_deck_height as dh
+    from pymongo.errors import DuplicateKeyError
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403,
                             detail="the platform operator does not answer a project's drawing questions")
+
+    def refuse(code: str, message: str):
+        return JSONResponse(status_code=409, content={"detail": message, "code": code})
+    if not body.evidence or not body.floor_revs:
+        return refuse("refresh", dh.REFRESH)
     pid = str(project_id)
     inp = await _deck_inputs(pid)
-    q = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
-    if q is None:
-        raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
-    try:
-        doc = dh.make_answer(pid, await _project_company_id(pid), q, body.choice, user_id=who, name=name,
-                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
-                             same_as_floor=body.same_as or "")
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    await db[dh.COLLECTION].update_one({"_id": doc["_id"], "project_id": pid}, {"$set": {
-        k: v for k, v in doc.items() if k != "_id"}}, upsert=True)
-    await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
-                    {"project_id": pid, "floor": q["floor"], "answer": doc["answer"],
-                     "picked_inches": doc["picked_inches"], "input_hash": q["input_hash"]})
-    return {"id": question_id, "answer": "yes" if doc["answer"] == dh.PICK else "not_sure",
-            "picked": doc["picked_text"], "provenance": dh.provenance(doc) if doc["answer"] == dh.PICK else ""}
+    company = await _deck_get(_project_company_id(pid, strict=True), "project", pid)
+    doc_id = dh.floors_doc_id(pid)
+    # a floor with no question takes a thickness a person enters, by the id its line on the screen carries
+    asked = {dh.floor_key(q) for q in inp["built"]["questions"]}
+    floors = list(inp["built"]["questions"]) + [q for q in inp["built"].get("quiet") or []
+                                                if q["id"] == question_id and dh.floor_key(q) not in asked]
+    if inp["built"].get("notes_unchecked") and any(q["id"] == question_id for q in inp["built"].get("quiet") or []):
+        raise DeckReadFailed()             # nothing is stored against notes that were not all read
+    for _attempt in range(12):
+        answers = {str(a["_id"]): a for a in await _deck_get(
+            _whole_read(db[dh.COLLECTION], {"project_id": pid}, None, 2000), "answers", pid)}
+        stored = answers.get(doc_id)
+        try:
+            doc, changed = dh.write_answer(pid, company, stored, floors, answers, body.choice,
+                                           question_id=question_id, evidence=body.evidence, floor_revs=body.floor_revs,
+                                           user_id=who, name=name, role=str((current_user or {}).get("role") or ""),
+                                           now=datetime.now(timezone.utc), same_as_floor=body.same_as or "")
+        except dh.Refused as e:
+            if e.code == "invalid":
+                raise HTTPException(status_code=422, detail=e.message)
+            return refuse(e.code, e.message)
+        if not changed:
+            break
+        # ATOMIC: the first answer of a project is an insert (the unique _id refuses a second); every other save names the
+        # document revision it was made from
+        if stored is None:
+            try:
+                await db[dh.COLLECTION].insert_one(dict(doc))
+                break
+            except DuplicateKeyError:
+                continue
+        res = await db[dh.COLLECTION].update_one({"_id": doc_id, "project_id": pid, "rev": stored["rev"]},
+                                                 {"$set": {k: v for k, v in doc.items() if k != "_id"}})
+        if res.matched_count:
+            break
+    else:
+        return refuse("answered_by_other", "Someone else just answered this. Look at the question again.")
+    rows = [e for e in doc["floors"] if e["key"] in body.floor_revs]
+    row = rows[0] if rows else {}
+    picked = body.choice not in (dh.NOT_SURE, dh.UNSURE, dh.SPLIT)
+    if changed:
+        await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
+                        {"project_id": pid, "floors": sorted(body.floor_revs), "answer": dh.PICK if picked else dh.NOT_SURE,
+                         "against_structural_slab_in": row.get("against_structural_slab_in"), "split": body.choice == dh.SPLIT,
+                         "picked_slab_in": row.get("picked_slab_in") if picked else None, "evidence": body.evidence})
+    at = next((q for q in floors if picked and dh.floor_key(q) == row.get("key")), None)
+    return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows},
+            "answer": "split" if body.choice == dh.SPLIT else "yes" if picked else "not_sure",
+            "picked": dh.pick_of(row, at).get("height_text") if at else None, "provenance": dh.provenance(row) if picked else ""}
 
 
 async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
@@ -89013,14 +89810,20 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
     from lib import plan_deck_height as dh
     try:
         inp = await _deck_inputs(str(project_id))
+    except DeckReadFailed:
+        raise                  # a takeoff without the stored picks would drop wall square feet without saying so
     except Exception:
         # the takeoff must never fail for want of a question: without the inputs it is exactly what it was
         logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
         return None
     qs = inp["built"]["questions"]
-    if not qs or not any(dh.applied(q, inp["answers"]) for q in qs):
+    # the floors nothing gives the slab of: their takeoff lines say why
+    no_slab = {x["level_token"]: (x["floor"], x["why"]) for x in dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], None)
+               if x["level_token"]}
+    if not no_slab and not any(dh.applied(q, inp["answers"]) for q in qs):
         return None
-    return {"questions": qs, "answers": inp["answers"], "types": inp["types"]}
+    return {"questions": qs, "answers": inp["answers"], "types": inp["types"], "no_slab": no_slab,
+            "notes_unchecked": bool(inp["built"].get("notes_unchecked"))}
 
 
 async def _deck_height_progress(project_id: str) -> Optional[dict]:
@@ -89028,11 +89831,17 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
     from lib import plan_deck_height as dh
     try:
         inp = await _deck_inputs(str(project_id))
+    except DeckReadFailed:
+        raise
     except Exception:
         logger.exception("deck height progress failed for %s", project_id)
         return None
     qs = inp["built"]["questions"]
-    return {"picked": sum(1 for q in qs if dh.applied(q, inp["answers"])), "floors": len(qs)} if qs else None
+    states = [dh.resolve(q, inp["answers"])["state"] for q in qs]
+    return {"picked": sum(1 for x in states if x in ("picked", "corroborated", "decided", "confirmed")),
+            "settled": sum(1 for x in states if x == "settled"),
+            "waiting": sum(1 for x in states if x in ("conflict", "ask", "propose")),
+            "floors": len(qs)} if qs else None
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -89059,15 +89868,18 @@ class WallAnswer(BaseModel):
 _WALL_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
 
 
-async def _wall_inputs(pid: str) -> dict:
+async def _wall_inputs(pid: str, *, strict: bool = False) -> dict:
     """The stored layerless wall rows, the people's answers (keyed by question id) and the questions built from them.
     Read only; nothing is cached (the stored answers and rows are read fresh)."""
     from lib import plan_wall_confirm as wc
     from lib.plan_walls import COLLECTION as _WALLS
     pid = str(pid)
-    rows = [r for r in await _takeoff_pass_rows(pid, _WALLS)
+    how = {"strict": True} if strict else {}
+    rows = [r for r in await _takeoff_pass_rows(pid, _WALLS, **how)
             if (r.get("payload") or {}).get("source") == "unlayered" or (r.get("payload") or {}).get("kind") == "oracle_proof"]
-    answers = {str(a.get("question_id")): a for a in await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000)}
+    stored = (await _whole_read(db[wc.COLLECTION], {"project_id": pid}, None, 5000) if strict
+              else await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000))
+    answers = {str(a.get("question_id")): a for a in stored}
     return {"rows": rows, "answers": answers, "built": wc.questions(rows, answers)}
 
 
@@ -89257,11 +90069,13 @@ def _takeoff_set(which: Optional[str]) -> Optional[str]:
     raise HTTPException(status_code=422, detail="set must be 'filed', 'latest' or left out for both")
 
 
-async def _coll_mark(collection: str, flt: dict) -> list:
+async def _coll_mark(collection: str, flt: dict, *, strict: bool = False) -> list:
     """[how many, the newest created_at] of a collection's rows for one project: both change when a pass
     (or a re-index) replaces rows, because every writer deletes and inserts with a fresh created_at."""
     n = await db[collection].count_documents(flt)
     newest = await db[collection].find_one(flt, {"_id": 0, "created_at": 1}, sort=[("created_at", -1)])
+    if strict and (n is None or (n and newest is None)):
+        raise DeckReadFailed()
     return [n, str((newest or {}).get("created_at"))]
 
 
@@ -89308,8 +90122,9 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
              if with_answers else [])
     # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh
-    spots += (await db[_dhh.COLLECTION].find(by_project, {"input_hash": 1, "answer": 1, "picked_inches": 1})
-              .to_list(2000)) if with_answers else []
+    # the WHOLE answer document: which answer wins is decided by answered_at, and resolve() reads the floor keys, the
+    # acknowledged structural figure and the height text too - a projection of a few fields left the cache stale
+    spots += (await db[_dhh.COLLECTION].find(by_project).to_list(2000)) if with_answers else []
     # A PERSON'S WALL CONFIRMATIONS (lib.plan_wall_confirm): every answer is an input
     from lib import plan_wall_confirm as _wcc
     spots += (await db[_wcc.COLLECTION].find(by_project, {"question_id": 1, "answer": 1, "geometry_hash": 1})
@@ -89334,7 +90149,13 @@ async def _takeoff_summary_build(project_id: str) -> dict:
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
+    if (takeoff.height or {}).get("notes_unchecked"):
+        out[_DO_NOT_KEEP] = True
     return out
+
+
+#: a summary built while something could not be read: served, never kept (lib/plan_takeoff_cache.py)
+_DO_NOT_KEEP = "_do_not_keep"
 
 
 async def _takeoff_summary_for(project_id: str) -> dict:
@@ -92135,6 +92956,9 @@ async def startup_event():
         unique=True,
     )
     await db.whatsapp_link_codes.create_index("expires_at", expireAfterSeconds=0)
+    await db[LINK_ATTEMPTS].create_index("expires_at", expireAfterSeconds=0)
+    await db[LINK_ATTEMPTS].create_index([("group_id", 1), ("created_at", 1)])
+    await db[LINK_ATTEMPTS].create_index([("sender", 1), ("created_at", 1)])
     # One row per group, enforced by the database rather than by the two call
     # sites that upsert into it. Two webhooks for one group arrive at once more
     # often than not.

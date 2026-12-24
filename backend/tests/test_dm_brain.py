@@ -192,7 +192,7 @@ class TheContext(_Brain):
         now = datetime.now(timezone.utc)
         for i in range(25):
             self.db.whatsapp_messages.rows.append({
-                "_id": f"h{i}", "group_id": CHAT, "is_dm": True, "body": f"old {i}",
+                "_id": f"h{i}", "group_id": CHAT, "is_dm": True, "dm_accounts": ["u_admin"], "body": f"old {i}",
                 "sender": "bot" if i % 2 else "15550001111",
                 "created_at": now - timedelta(minutes=60 - i)})
         llm = FakeLLM(resp(text("ok")))

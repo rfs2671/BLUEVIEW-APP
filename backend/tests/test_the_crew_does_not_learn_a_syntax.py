@@ -338,16 +338,27 @@ class TheCodeDoesNotHaveToBeTheWholeMessage(unittest.TestCase):
         """CODE LINES ONLY. The first draft of this test read the raw source
         and failed on the comment directly above the fix, which quotes the
         anchored pattern in order to explain what it used to be. A regression
-        guard that trips on its own rationale is a guard nobody keeps."""
+        guard that trips on its own rationale is a guard nobody keeps.
+
+        The handler hands the whole message to _register_link_code, which is
+        where the numbers are found. The behaviour is proved through the
+        handler in test_whatsapp_job_scope (CodeInASentence)."""
         import inspect
-        src = inspect.getsource(server._process_whatsapp_message)
-        code = "\n".join(
-            line for line in src.split("\n")
-            if not line.lstrip().startswith("#")
-        )
-        self.assertIn(r'findall(r"\b(\d{6})\b"', code)
-        self.assertNotIn(r'match(r"^\s*(\d{6})\s*$"', code,
-                         "the anchored pattern is back in the code")
+
+        def code_of(fn):
+            return "\n".join(
+                line for line in inspect.getsource(fn).split("\n")
+                if not line.lstrip().startswith("#"))
+
+        handler = code_of(server._process_whatsapp_message)
+        finder = code_of(server._register_link_code)
+        self.assertRegex(
+            handler,
+            r'await _register_link_code\(\s*group_id, [\s\S]{0,120}?parsed\.get\("body"\)')
+        self.assertIn(r'findall(r"\b(\d{6})\b"', finder)
+        for code in (handler, finder):
+            self.assertNotIn(r'match(r"^\s*(\d{6})\s*$"', code,
+                             "the anchored pattern is back in the code")
 
 
 if __name__ == "__main__":

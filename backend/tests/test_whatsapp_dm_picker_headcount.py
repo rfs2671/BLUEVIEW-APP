@@ -275,7 +275,7 @@ class TheConversation(_Chat, unittest.TestCase):
         super().setUp()
         # The morning brief it sent, in this chat's history.
         self.db.whatsapp_messages.rows.append({
-            "_id": "brief_msg", "group_id": CHAT, "is_dm": True, "sender": "bot",
+            "_id": "brief_msg", "group_id": CHAT, "is_dm": True, "dm_accounts": ["u_admin"], "sender": "bot",
             "body": "Good morning. 588 Thomas S Boyland St — On site so far: 18 — "
                     "Arkon 11, Quality Plumbing 4, Power Direct 3",
             "created_at": datetime.now(timezone.utc) - timedelta(hours=1)})

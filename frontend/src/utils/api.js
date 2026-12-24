@@ -2210,9 +2210,14 @@ export const planToolsAPI = {
     return response.data;
   },
   // choice: an option id ('o1'...) or 'not_sure'
-  deckAnswer: async (projectId, id, choice, sameAs = null) => {
+  // rev: the revision of the stored answer the screen showed (0 = none yet); a stale one is refused (409)
+  // `evidence` and `floorRevs` are what the question's screen showed: the server saves only over exactly that
+  deckAnswer: async (projectId, id, choice, sameAs = null, evidence = null, floorRevs = null) => {
+    const body = sameAs ? { choice, same_as: sameAs } : { choice };
+    if (evidence) body.evidence = evidence;
+    if (floorRevs) body.floor_revs = floorRevs;
     const response = await apiClient.post(
-      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, sameAs ? { choice, same_as: sameAs } : { choice });
+      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, body);
     return response.data;
   },
   // DO THE BLUE LINES COVER EVERY WALL? (backend lib/plan_wall_confirm.py): one question per apartment per drawing, and one
@@ -2573,10 +2578,16 @@ export const whatsappAPI = {
     return response.data;
   },
 
-  verifyLink: async (code, projectId) => {
+  // Two steps: without `confirmGroupId` the server answers
+  // {status: 'confirm', group_name, project_name} and links nothing; with the
+  // group it named, it links.
+  verifyLink: async (code, projectId, confirmGroupId) => {
     const response = await apiClient.post('/api/whatsapp/group-link/verify', {
       code,
       project_id: projectId,
+      ...(confirmGroupId
+        ? { confirm_group_id: confirmGroupId }
+        : { confirm_by_name: true }),
     });
     return response.data;
   },
