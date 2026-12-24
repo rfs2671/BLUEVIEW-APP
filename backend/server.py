@@ -89404,6 +89404,9 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
         return none_
     plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
     hit = next((a for a in plan["asks"] if a["id"] == question_id), None)
+    if hit is None:
+        # still on somebody's screen though other floors joined it since: its answer is taken, so its pictures open
+        hit = next((a for a in dh.asks_before_joined(plan, inp["answers"]) if a["id"] == question_id), None)
     if hit is not None:
         return hit
     # A group the screen has already presented and a person has answered: its floors left `asks` for `answered`, but the
@@ -89428,7 +89431,7 @@ def _deck_rebuild_answered(pid, inp, question_id, dh):
     members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys]
     if not members:
         return None
-    made = [dh.group_question(str(pid), members)]
+    made = members + [dh.group_question(str(pid), members)]       # one floor's own question, changed from the list, is its own id
     props = [q for q in members if q.get("settled")]
     if props:
         made.append(dh.confirm_question(str(pid), props))

@@ -101,7 +101,7 @@ def test_different_earlier_answers_stay_apart(said, want):
     assert groups(one_by_one(job(TYPICAL, I3), said)) == want
 
 
-def test_not_sure_is_part_of_what_was_said():
+def test_not_sure_is_not_the_same_as_a_thickness():
     j = one_by_one(job(TYPICAL, I3), [8, 8, 8])
     j.a["old-1"].update(answer=dh.NOT_SURE, picked_inches=None)
     assert groups(j) == [["4", "6"], ["5"]]
@@ -118,6 +118,90 @@ def test_two_noes_to_the_same_figure_are_one_question_and_to_none_another():
     assert sorted(groups(j)) == [["2", "3"], ["4"]]
     s = next(x for x in j.screen() if len(x["floor_keys"]) == 2)
     assert s["rejected"] == '8"' and 'You said 8" was not right.' in s["where"]
+
+
+def revise(j, recs, ivs):
+    return job(recs, ivs, j)
+
+
+@pytest.mark.parametrize("before,choice,said", [
+    ([unread("S-204", 4), unread("S-205", 5)], dh.UNSURE, "Ann was not sure on Dec 21. The drawings changed since."),
+    ([unread("S-204", 4), read("S-205", 10, 5)], dh.NOT_SURE, 'Ann said 10" was not right. The drawings changed since.'),
+    ([unread("S-204", 4), read("S-205", 10, 5)], dh.UNSURE, "Ann was not sure on Dec 21. The drawings changed since.")])
+def test_a_not_sure_or_a_no_given_on_older_drawings_is_said_for_its_floor_and_keeps_none_apart(before, choice, said):
+    ivs = [iv(3, 4), iv(4, 5)]
+    j = job(before + [arch("8.5")], ivs)
+    five = next(a for a in j.plan()["asks"] if "FLOOR 4#1" in (a.get("floor_keys") or [dh.floor_key(a)]))
+    Screen(j, five).tap(j, choice, who="Ann")
+    revise(j, [unread("S-210", 4, 5), arch("8.5")], ivs)
+    s, = j.screen()
+    assert s["floor_keys"] == ["FLOOR 3#1", "FLOOR 4#1"] and s["changed"] == f"For the 4th floor: {said}" and s["answer"] is None
+    Screen(j, j.plan()["asks"][0]).tap(j, "slab:9", who="Bo", n=61)
+    assert [a["height_in"] for a in j.applied()] == [115.0] * 2
+
+
+def test_a_not_sure_that_stands_on_one_floor_only_is_said_for_it():
+    """the screen of a slab question shows no other sign of a Not sure, so without the words the two would look the same"""
+    j = one_by_one(job(TYPICAL, I3), [8, None, None])
+    j.a = {j.qs[0]["id"]: dict(j.a["old-0"], _id=j.qs[0]["id"], answer=dh.NOT_SURE, picked_inches=None)}
+    s, = j.screen()
+    assert len(s["floor_keys"]) == 3 and s["answer"] is None and s["changed"] == "For the 4th floor: Ann was not sure on Dec 21."
+    Screen(j, j.plan()["asks"][0]).tap(j, dh.UNSURE)
+    s, = j.screen()
+    assert s["answer"] == "not_sure" and s["changed"] == "Bo was not sure on Dec 21."
+
+
+def test_a_not_sure_on_one_floor_never_hides_what_was_said_on_another():
+    j = one_by_one(job(TYPICAL, I3), [8, 8, None])
+    j.a["old-1"].update(unsure=True, unsure_by_name="Cy", unsure_at=T0)
+    s = next(x for x in j.screen() if len(x["floor_keys"]) == 2)
+    assert s["changed"] == 'For the 4th floor: Ann said 8". Please check it again. For the 5th floor: Ann said 8" on Dec 21. Cy was not sure.'
+
+
+def test_a_kept_figure_the_drawings_do_not_offer_is_said_not_dropped():
+    ivs = [iv(2, 3)]
+    j = job([read("S-203", 8, 3)], ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann")
+    revise(j, [unread("S-299", 3), arch("9")], ivs)
+    s = Screen(j, j.plan()["asks"][0])
+    s.tap(j, next(o["id"] for o in s.shown["options"] if o["keep"]), n=61)
+    assert all(a is not None for a in j.applied()) or 'Bo said 8".' in j.screen()[0]["changed"]
+
+
+def test_whose_no_it_was_is_kept_through_another_persons_not_sure():
+    ivs = [iv(2, 3)]
+    j = job([read("S-203", 8, 3), arch("8.5")], ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, dh.NOT_SURE, who="Ann")
+    ask = Screen(j, j.plan()["asks"][0])
+    assert ask.shown["rejected"] == '8"' and ask.shown["changed"] == ""                       # the question itself says the No
+    ask.tap(j, dh.NOT_SURE, who="Cy", n=61)                                                   # "Not sure" of that screen
+    assert j.screen()[0]["changed"] == "Cy was not sure on Dec 21."
+    revise(j, [read("S-203", 12, 3), arch("8.5")], ivs)
+    assert j.screen()[0]["changed"] == 'Ann said 8" was not right. Cy was not sure. The drawings changed since.'
+
+
+TWO = [read("S-202", 8, 3, 4), read("S-302", 10, 3, 4)]
+
+
+def test_two_sheets_that_print_two_figures_for_the_same_floors_are_one_question():
+    ivs = [iv(2, 3), iv(3, 4)]
+    j = job(TWO, ivs)
+    s, = j.screen()
+    assert s["question"] == "Floors 2 and 3: how thick is the slab?" and s["where"] == 'S-202 prints 8". S-302 prints 10".'
+    assert groups(one_by_one(job(TWO, ivs), [8, 8])) == [["2", "3"]] and groups(one_by_one(job(TWO, ivs), [8, 10])) == [["2"], ["3"]]
+    q = j.plan()["asks"][0]
+    Screen(j, q).tap(j, next(o["id"] for o in s["options"] if o["label"] == '10" slab'))
+    assert [a["height_in"] for a in j.applied()] == [114.0] * 2
+    j = job(TWO, ivs)
+    Screen(j, j.plan()["asks"][0]).tap(j, "split")
+    assert groups(j) == [["2"], ["3"]]
+
+
+def test_the_same_two_figures_on_other_sheets_are_two_questions():
+    other = [read("S-202", 8, 3), read("S-302", 10, 3), read("S-203", 8, 4), read("S-303", 10, 4)]
+    swapped = [read("S-202", 8, 3), read("S-302", 10, 3), read("S-202", 10, 4), read("S-302", 8, 4)]
+    for recs in (other, swapped):
+        assert groups(job(recs, [iv(2, 3), iv(3, 4)])) == [["2"], ["3"]]
 
 
 # ── the sentence ───────────────────────────────────────────────────────────
@@ -215,16 +299,58 @@ def test_a_one_floor_screen_of_before_is_refused_once_the_floors_are_asked_toget
     assert refused(j, old, "slab:10").code == "refresh"
 
 
-def test_a_question_on_screen_still_takes_its_answer_when_a_later_answer_makes_another_floor_look_like_it():
-    """4 was Not sure before; 5 and 6 never answered. Marking 5 and 6 Not sure makes the three alike, and the question about 4
-    is still on the same person's screen: nobody touched 4, so its answer is taken."""
-    j = one_by_one(job(TYPICAL, I3), [8, None, None])
-    j.a = {j.qs[0]["id"]: dict(j.a["old-0"], _id=j.qs[0]["id"], answer=dh.NOT_SURE, picked_inches=None)}
-    four, rest = (Screen(j, a) for a in j.plan()["asks"])
-    rest.tap(j, dh.UNSURE)                                                       # "Not sure", not the No beside it
-    assert groups(j) == [["4", "5", "6"]] and j.screen()[0]["answer"] == "not_sure"
+def said_no(j, n, who="Ann"):
+    """an earlier version's No to the one figure of floor n"""
+    a = dh.make_answer("p", "c", dict(dh.group_question("p", [j.qs[n]]), rejected_slab_in=j.qs[n]["options"][0]["slab_in"]), dh.NOT_SURE,
+                       user_id=who, name=who, role="admin", now=T0)
+    j.a[a["_id"]] = a
+
+
+def opened(j, s):
+    """the pictures of a screen, through the lookup the picture route uses: None when it answers 404"""
+    import server
+    q = server._deck_question_by_id("p", {"answers": j.a, "built": {"questions": j.qs}}, s.q["id"], dh)
+    if q is None:
+        return None
+    lists = {"unread": q.get("unread_structural") or [], "note": dh._listed(q.get("unread_structural") or [], q.get("other_notes") or [])}
+    return [str((q["options"][p["n"]]["facts"][p["k"]] if p["part"] == "slab" else lists[p["part"]][p["n"]])["sheet"]) for p in s.shown["pictures"]]
+
+
+def test_a_question_on_screen_still_opens_and_takes_its_answer_when_a_later_answer_makes_another_floor_look_like_it():
+    """a No was given for 4 before; 5 and 6 were never answered. A No on 5 and 6 makes the three alike, and the question about 4
+    is still on the same person's screen: nobody touched 4, so its pictures open and its answer is taken."""
+    j = job(TYPICAL, I3)
+    said_no(j, 0)
+    four, rest = (Screen(j, a) for a in sorted(j.plan()["asks"], key=lambda a: len(a["floor_keys"])))
+    assert len(rest.shown["floor_keys"]) == 2 and opened(j, four)
+    rest.tap(j, dh.NOT_SURE)
+    assert groups(j) == [["4", "5", "6"]] and four.q["id"] not in [a["id"] for a in j.plan()["asks"]]
+    assert opened(j, four) == [p["sheet"] for p in four.shown["pictures"]] != []
     four.tap(j, "slab:10", n=61)
     assert [a and a["height_in"] for a in j.applied()] == [114.0, None, None]
+    assert opened(j, four) == [p["sheet"] for p in four.shown["pictures"]]
+
+
+def test_a_difference_opens_too_after_another_floor_joined_it():
+    """both floors' picks differ from the sheet; floor 3's becomes the same as floor 2's"""
+    j = one_by_one(job(SAME, I2), [8.5, 9])
+    two = next(Screen(j, a) for a in j.plan()["asks"] if dh.floor_key(a) == "FLOOR 2#1")
+    three = next(Screen(j, a) for a in j.plan()["asks"] if dh.floor_key(a) == "FLOOR 3#1")
+    three.tap(j, "slab:8.5")                                                     # stands: kept after seeing both
+    j.a[DOC]["floors"][0].update(against_structural_slab_in=None)                # as a row that never saw the sheet
+    assert groups(j) == [["2", "3"]] and opened(j, two) == [p["sheet"] for p in two.shown["pictures"]] != []
+    two.tap(j, "slab:10", n=61)
+    assert [a and a["height_in"] for a in j.applied()] == [114.0, None]
+
+
+def test_a_floor_changed_from_the_list_still_opens_when_its_answer_becomes_a_not_sure():
+    j = job([read("S-203", 8, 3)], [iv(2, 3)])
+    Screen(j, j.plan()["asks"][0]).tap(j, "o1")
+    s = Screen(j, j.plan()["answered"][0][0])
+    s.tap(j, dh.UNSURE, n=61)
+    assert opened(j, s) == ["S-203"]
+    s.tap(j, "slab:9", n=62)
+    assert j.a[DOC]["floors"][0]["picked_slab_in"] == 9.0
 
 
 # ── split ──────────────────────────────────────────────────────────────────
@@ -360,7 +486,10 @@ def test_property_two_people_answer_from_screens_they_opened_earlier():
         recs = R.choice((TYPICAL, [read("S-205", 10, 5, 7), arch("8.5")], [read("S-205", 8, 5), read("S-206", 8, 6), unread("S-207", 7)]))
         j = one_by_one(job(recs, I3), [R.choice((8, 8, 9, None)) for _ in range(3)], names=("Ann", "Bo"))
         for i, q in enumerate(j.qs):
-            if f"old-{i}" in j.a and R.random() < .3:
+            if R.random() < .25 and len(q["options"]) == 1:
+                j.a.pop(f"old-{i}", None)
+                said_no(j, i)
+            elif f"old-{i}" in j.a and R.random() < .3:
                 j.a[q["id"]] = dict(j.a.pop(f"old-{i}"), _id=q["id"], answer=dh.NOT_SURE, picked_inches=None)
         held = {}
         for step in range(10):
@@ -375,6 +504,8 @@ def test_property_two_people_answer_from_screens_they_opened_earlier():
             choice = R.choice(["unsure", "not_sure", "slab:8", "slab:12"] + [o["id"] for o in s.shown["options"]] + (["split"] if s.shown["split"] else []))
             listed = {frozenset(a.get("floor_keys") or [dh.floor_key(a)]) for a in j.plan()["asks"]}
             before = copy.deepcopy(j.a)
+            if not touched:                                # what can be answered can be looked at
+                assert opened(j, s) == [p["sheet"] for p in s.shown["pictures"]], (seed, step, keys)
             try:
                 s.tap(j, choice, who=person, n=60 + step)
             except dh.Refused as e:
@@ -389,6 +520,50 @@ def test_property_two_people_answer_from_screens_they_opened_earlier():
             if choice == "split":
                 held = {who: ss for who, ss in held.items() if who != person}
     assert taken > 500 and no > 100 and regrouped > 5, (taken, no, regrouped)
+
+
+def test_property_no_look_is_asked_twice_whatever_was_said_before():
+    """Random drawings, answers of every kind, the drawings revised in between. Two questions never look the same: the person sees
+    the words, the buttons and the pictures, and floors one structural source covers are apart only for what is said there."""
+    def drawn(R):
+        out = [arch("8.5")] if R.random() < .7 else []
+        for a, b in R.choice((((3, 5), (6, 7)), ((3, 4), (5, 7)), ((3, 3), (4, 7)), ((3, 7),))):
+            kind = R.choice(("unread", "read", "two"))
+            if kind == "unread":
+                out.append(unread(f"S-2{a:02d}", a, b if b > a else None))
+            else:
+                out.append(read(f"S-2{a:02d}", R.choice((8, 10)), a, b if b > a else None))
+                if kind == "two":
+                    out.append(read(f"S-3{a:02d}", 12, a, b if b > a else None))
+        return out
+    ivs, pairs, words = [iv(n, n + 1) for n in range(2, 7)], 0, 0
+    for seed in range(250):
+        R = random.Random(seed)
+        j = one_by_one(job(drawn(R), ivs), [R.choice((8, 9, None, None)) for _ in range(5)], names=("Ann", "Bo"))
+        for i, q in enumerate(j.qs):
+            if R.random() < .3:
+                j.a.pop(f"old-{i}", None)
+                _id = R.choice((f"old-{i}", q["id"]))          # the floor's own question id: it stands on today's drawings
+                j.a[_id] = {"_id": _id, "answer": dh.NOT_SURE, "level_token": q["level_token"], "floor": q["floor"],
+                            "answered_by_name": "Cy", "answered_at": T0, "updated_at": T0, "rejected_slab_in": R.choice((None, 8.0, 10.0))}
+        for step in range(6):
+            if R.random() < .35:
+                job(drawn(R), ivs, j)
+            split = set((j.a.get(DOC) or {}).get("split") or [])
+            looks = {}
+            for a in j.plan()["asks"]:
+                s = dh.person_question(a, j.a)
+                look = (s["question"].split(":", 1)[1], s["where"], s["changed"], s["read_note"], tuple((o["label"], o["detail"]) for o in s["options"]),
+                        tuple((p["sheet"], p["part"]) for p in s["pictures"]))
+                if not set(s["floor_keys"]) & split:
+                    assert look not in looks, (seed, step, looks[look], s["floor_keys"], look)
+                    looks[look] = s["floor_keys"]
+                words += "The drawings changed since." in s["changed"]
+                pairs += 1
+            if j.plan()["asks"]:
+                s = Screen(j, R.choice(j.plan()["asks"]))
+                s.tap(j, R.choice(["unsure", "not_sure", "not_sure", "slab:8", "slab:12"] + (["split"] if s.shown["split"] and R.random() < .2 else [])), n=60 + step)
+    assert pairs > 2000 and words > 50, (pairs, words)
 
 
 # ── through the app ────────────────────────────────────────────────────────
@@ -427,6 +602,23 @@ def test_the_route_stores_every_floor_and_refuses_a_stale_screen_whole():
     # Back, on the same screen: the answer changes for all of them, and its pictures still open
     back = post(R, h, "admin", dict(q, floor_revs=first.json()["floor_revs"]), "slab:12")
     assert back.status_code == 200 and {(e["picked_slab_in"], e["rev"]) for e in docs[-1]["floors"]} == {(12.0, 2)}
+
+
+def test_the_picture_route_opens_a_question_other_floors_joined_and_the_answer_route_takes_it():
+    R, h, keys, mine, post = _app()
+    crop = lambda q: R.AQuestionTheScreenListsAsAnsweredCanBeOpenedAndChanged()._crop(h, q["id"]).status_code
+    docs = h.db[dh.COLLECTION].docs
+    docs[:] = [dict(docs[0], answer=dh.NOT_SURE, picked_inches=None, rejected_slab_in=8.0)]      # a No, on the first of the two floors
+    before = mine()
+    first = next(q for q in before if q["floor_keys"] == [keys[0]])
+    other = next(q for q in before if keys[1] in q["floor_keys"])
+    assert first["rejected"] == '8"' and crop(first) == 200
+    assert post(R, h, "pm_full", other, "not_sure").status_code == 200
+    assert [q["floor_keys"] for q in mine()] == [keys]                                     # the two are one question now
+    assert crop(first) == 200
+    r = post(R, h, "admin", first, "slab:9")
+    assert r.status_code == 200 and set(r.json()["floor_revs"]) == {keys[0]}, r.text
+    assert R.run(h.send("admin", "GET", "deck-height-questions/none/crop")).status_code == 404
 
 
 def test_the_route_splits_and_remembers():
