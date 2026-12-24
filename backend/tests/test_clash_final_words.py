@@ -43,3 +43,11 @@ def test_an_opening_is_not_a_opening():
     from pathlib import Path
     src = (Path(C.__file__).parent / "plan_clash_concrete.py").read_text(encoding="utf-8")
     assert "{'a' if len(dh) == 1 else len(dh)} {kind_}" not in src
+
+
+def test_what_is_the_same_on_several_floors_is_said_once():
+    from lib import plan_clash_concrete as X
+    base = [{"floor": str(f), "_geo": {"n": n}} for f, n in ((4, 1), (5, 1), (6, 1), (7, 2), (8, 2), (9, 2), (10, 2))]
+    words, _more = X._pipe_count_words(base)
+    assert words == "2 pipes (1 each on the 4th floor, the 5th floor and the 6th floor)"
+    assert X._pipe_count_words(base[2:])[0] == "2 pipes (1 on the 6th floor)"

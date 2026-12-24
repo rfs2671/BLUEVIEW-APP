@@ -2666,7 +2666,10 @@ def _pipe_count_words(base: Sequence[dict]) -> Tuple[str, str]:
     more = sorted((f for f, n in counts.items() if n > main), key=_floor_rank)
     w = f"{main} pipe" + ("" if main == 1 else "s")
     if fewer:
-        w += " (" + "; ".join(f"{counts[f]} on {_floor_name(f)}" for f in fewer) + ")"
+        by_n: Dict[int, List[str]] = {}
+        for f in fewer:
+            by_n.setdefault(counts[f], []).append(_floor_name(f))
+        w += " (" + "; ".join(f"{n} {'each ' if len(fs) > 1 else ''}on {_list_words(fs)}" for n, fs in by_n.items()) + ")"
     extra = ""
     if more:
         extra = (f"On {_list_words([_floor_name(f) for f in more])}, {_list_words([str(counts[f]) for f in more])} circles are drawn "
@@ -2756,13 +2759,19 @@ def _one_place(cl: List[dict], floors_words) -> dict:
                            "(\"the general arrangement and the approximate location of equipment, fixtures, piping\") and may be adjusted in the field."})
         if less:
             detail.append({"label": "Less certain", "value": f"On {floors_words(less)} the circles only touch the wall as drawn, within the drawing's tolerance."})
+        hung: Dict[str, List[Tuple[str, float]]] = {}               # one line for what is the same on several floors
         for rm in runs:
             rflag = rm["status"] != "within_tolerance"
-            detail.append({"label": "Pipe under the ceiling", "value": f"On {floors_words([str(rm.get('floor'))])} a pipe hung under the ceiling "
-                           "starts at these same pipes and " + ("is drawn through the wall too (flagged on its own result)." if rflag else
-                           (lambda ov_: f"is drawn {ov_:.1f} in into the wall, within the drawing's own placement error." if ov_ >= 0.05
-                            else "is " + _touch_words((rm.get("entries") or (rm.get("_geo") or {}).get("measures") or []), "wall") + ".")(
-                               max((float(e.get("overlap_in") or 0) for e in (rm.get("entries") or (rm.get("_geo") or {}).get("measures") or [])), default=0.0)))})
+            ments = rm.get("entries") or (rm.get("_geo") or {}).get("measures") or []
+            into = max((float(e.get("overlap_in") or 0) for e in ments), default=0.0)
+            key_ = "through" if rflag else "into" if into >= 0.05 else "is " + _touch_words(ments, "wall") + "."
+            hung.setdefault(key_, []).append((str(rm.get("floor")), into))
+        for key_, on_ in hung.items():
+            detail.append({"label": "Pipe under the ceiling", "value": f"On {floors_words(sorted({f for f, _v in on_}, key=_floor_rank))} a pipe hung under the ceiling "
+                           "starts at these same pipes and " + ("is drawn through the wall too (flagged on its own result)." if key_ == "through" else
+                                                                f"is drawn {max(v for _f, v in on_):.1f} in into the wall, within the drawing's own placement error." if key_ == "into" else key_)})
+        for rm in runs:
+            rflag = rm["status"] != "within_tolerance"
             per_floor.append({"floor": str(rm.get("floor")), "sheet": re.sub(r"\.00$", "", str(rm.get("a_sheet_no") or "")),
                               "text": "a pipe hung under the ceiling, drawn " + ("inside" if rflag else "touching") + f" the {noun}"})
     elif g["source"] == "sleeve":
