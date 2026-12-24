@@ -15,12 +15,13 @@ import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { planToolsAPI } from '../../../src/utils/api';
+import { StaleNotice } from '../../../src/components/DrawingFiles';
 import { useAuth } from '../../../src/context/AuthContext';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { spacing } from '../../../src/styles/theme';
 import { withAlpha } from '../../../src/styles/semanticColors';
-import { canUsePlanTools } from '../../../src/utils/planTools';
+import { canUsePlanTools, canRunPlanReading } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextOpen, inOrder, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
@@ -618,11 +619,13 @@ export default function PlanQuestionsScreen() {
     </View>
   );
   const pageWidth = { maxWidth: isDesktop ? 1180 : 640, alignSelf: 'center', width: '100%' };
+  // a drawing added, replaced or deleted after the reading these questions came from
+  const stale = <StaleNotice projectId={projectId} allowed={allowed} mayRun={canRunPlanReading(user)} onUpdate={() => router.push(`/projects/${projectId}/plan-tools`)} />;
   const wrap = (children) => (
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         {header}
-        <ScrollView ref={scrollRef} contentContainerStyle={styles.body}><View style={pageWidth}>{children}</View></ScrollView>
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.body}><View style={pageWidth}>{stale}{children}</View></ScrollView>
       </SafeAreaView>
     </AnimatedBackground>
   );
@@ -708,6 +711,7 @@ export default function PlanQuestionsScreen() {
             {preparing ? <Bar share={preparingShare(data.progress)} colors={colors} /> : null}
             {preparing ? <Text style={[styles.small, sub]}>You can leave this page. The questions will be here when you come back.</Text> : null}
             {!preparing ? <PlanButton big variant="primary" title="Get the questions ready" onPress={prepare} /> : null}
+            {!preparing && data.problem ? <Text style={[styles.small, { color: colors.status.error }]}>{data.problem}</Text> : null}
             {note.text ? <Text style={[styles.small, { color: colors.status.error }]}>{note.text}</Text> : null}
           </GlassCard>) : null}
         {cards.map((c, i) => (
@@ -1082,6 +1086,7 @@ export default function PlanQuestionsScreen() {
           {topBar}
           <View style={styles.flex} onLayout={(e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - vp) > 2) setVp(h); }}>
             <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={[styles.phoneBody, { paddingBottom: dockH + 24 }]} showsVerticalScrollIndicator={false}>
+              {stale}
               {following ? (
                 <View>
                   <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps}

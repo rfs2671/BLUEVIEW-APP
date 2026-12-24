@@ -199,12 +199,35 @@ ok(rd({ running: false, last_result: { result: 'unknown' } }).hasData === false,
 ok(rd({ running: false, last_written_at: '2026-12-03T15:00:00Z', last_result: { result: 'unknown' } }).hasData === true, 'data written without a recorded end still counts as data');
 ok(rd({ reindex_in_flight: [{ job_id: 1 }] }).busyReindex === true && rd({ reindex_in_flight: [] }).busyReindex === false, 're-index in flight blocks a start');
 ok(rd(null).known === false, 'no status read');
-ok(/an hour or two/.test(M.RUN_CONFIRM.message) && !/start reading|read the plans/i.test(M.RUN_CONFIRM.title), 'the confirmation says how long it takes');
+const BOX = M.runConfirm('12 Main Street');
+ok(/up to an hour and a half/.test(BOX.message) && !/start reading|read the plans/i.test(BOX.title), 'the confirmation says how long it takes');
+ok(BOX.title === 'Read the drawings for 12 Main Street?' && BOX.confirmLabel === 'Yes, read 12 Main Street', 'the box and its yes button name the job');
+ok(/another job is being read, this one waits its turn/.test(BOX.details.join(' ')) && !/Only one reading/.test(BOX.details.join(' ')), 'the box says the truth about the line');
+ok(M.jobLabel({ name: '  12  Main Street  ' }) === '12 Main Street', 'the name is trimmed');
+const TWINS = ['100 Example Street Mixed Use Development, Building A, Queens, NY 11101', '100 Example Street Mixed Use Development, Building B, Queens, NY 11101',
+  '100 Example Street Mixed Use Development, Building A, Bronx, NY 10451', 'Lot 5, Block 9001, 100 Example Street, Queens NY', 'Lot 5, Block 9002, 100 Example Street, Queens NY'];
+ok(TWINS.every((n) => M.jobLabel({ name: n }) === n) && new Set(TWINS.map((n) => M.runConfirm(M.jobLabel({ name: n })).title)).size === TWINS.length,
+  'a long name is whole: two jobs that differ after a comma never open the same box');
+const NOCOMMA = 'The New Residential And Community Facility Building At Northern Boulevard';
+ok(M.jobLabel({ name: NOCOMMA }) === NOCOMMA && M.runConfirm(M.jobLabel({ name: NOCOMMA })).title.includes(NOCOMMA), 'a long name with no comma is whole, never cut mid-word');
+ok(M.jobLabel({ name: '5 A St, Bronx' }) === '5 A St, Bronx', 'a short name keeps its comma part');
+ok(M.jobLabel({ name: '', address: '88 Elm Avenue' }) === '88 Elm Avenue' && M.jobLabel(null) === '' && M.jobLabel({}) === '', 'no name: the address; nothing loaded: nothing');
+ok(M.runConfirm('') === null, 'never a box with no job in it');
+ok(M.runOutcome({ started: true }, null, '12 Main Street').text.startsWith('Reading started for 12 Main Street.'), 'started: names the job');
+ok(M.runOutcome({ started: true, queued: true, message: 'Your drawings are next.' }, null, '12 Main Street').text.startsWith('12 Main Street: Your drawings are next.'), 'in line: names the job');
+const UNREAD = { load: 'ok', reading: M.describePlanReading({ running: false, rows: 0, last_written_at: null }), mayRun: true, online: true, known: true };
+ok(M.readingHero({ ...UNREAD, job: '' }).button.disabled === true && /name of this job/.test(M.readingHero({ ...UNREAD, job: '' }).button.why), 'no name yet: the button that opens the box waits');
+ok(M.readingHero({ ...UNREAD, job: '12 Main Street' }).button.disabled === false, 'name loaded: the button is on');
 ok(M.runOutcome({ started: true }, null).started === true, 'run: started');
 ok(/already running/.test(M.runOutcome({ started: false, reason: 'a pass is already running' }, null).text), 'run: the server\'s reason');
 ok(/cannot start/.test(M.runOutcome(null, http(403)).text) && /sorted/.test(M.runOutcome(null, { response: { status: 409, data: { detail: {} } } }).text),
   'run: 403 and 409 in words');
-ok(/offline/.test(M.runOutcome(null, { request: {}, code: 'ERR_NETWORK' }).text), 'run: offline');
+const LOST = M.runOutcome(null, { request: {}, code: 'ERR_NETWORK' });
+ok(LOST.started === false && LOST.lost === true && M.runHeading(LOST, 'Tower') === 'We could not tell if the reading started' && !/offline|did not start/i.test(LOST.text),
+  'run: no answer came back: it may have started, and nothing says it did not');
+ok([502, 503, 504].every((s) => { const o = M.runOutcome(null, http(s)); return o.lost === true && o.started === false && !/did not start/.test(M.runHeading(o) + o.text); }),
+  'run: a gateway that got no answer: it may have started all the same');
+ok(!M.runOutcome(null, http(500)).lost && !M.runOutcome({ started: false, reason: 'x' }, null).lost, 'run: an answer is never called lost');
 
 // ── wiring: reachable, lazy, and never in the main bundle ────────────────────
 const screen = read('app/projects/[id]/plan-tools.jsx');
@@ -245,7 +268,7 @@ const words = onScreenWords(screen) + '\n' + onScreenWords(read('src/components/
 const bad = words.split('\n').filter((l) => BANNED.test(l.replace(/width: '100%'/g, '').replace(/did not finish/g, '')));
 ok(bad.length === 0, `the screen and the viewers never say a word Roy banned: ${bad.slice(0, 3).join(' | ') || 'clean'}`);
 const helperWords = [
-  M.clashStatusLabel('flag'), M.clashStatusLabel('within_tolerance'), M.RUN_CONFIRM.title, M.RUN_CONFIRM.message, ...M.RUN_CONFIRM.details,
+  M.clashStatusLabel('flag'), M.clashStatusLabel('within_tolerance'), BOX.title, BOX.message, ...BOX.details,
   ...Object.values(M.STATE_WORDS), ...Object.values(M.TRACK_LABELS), ...M.SET_CHOICES.map((c) => c.label),
   M.quantitiesCard({ load: 'ok', reading: rd(none) }).badge, M.quantitiesCard({ load: 'ok', reading: rd({ running: true }) }).badge,
   M.downloadErrorText(http(404)),
@@ -368,7 +391,7 @@ ok(M.etaWords(1200) === 'about 20 minutes left' && M.etaWords(30) === 'less than
 const hc = (o) => M.readingHero({ load: 'ok', mayRun: true, online: true, ...o });
 const hUnread = hc({ reading: rd(none) });
 ok(hUnread.kind === 'unread' && hUnread.button.label === 'Read the drawings' && hUnread.button.action === 'run' && !hUnread.button.disabled
-  && /an hour or two/.test(hUnread.body) && /leave this screen/.test(hUnread.body), 'not read: one big button, what it does, how long, and that you can leave');
+  && /up to an hour and a half/.test(hUnread.body) && /leave this screen/.test(hUnread.body), 'not read: one big button, what it does, how long, and that you can leave');
 const hRun = hc({ reading: rd({ running: true, progress: { sheets_done: 12, sheets_total: 35, eta_s: 1200 } }) });
 ok(hRun.kind === 'reading' && hRun.body === '12 of 35 sheets read. About 20 minutes left.' && hRun.button === null && /leave this screen and come back/.test(hRun.note)
   && Math.abs(hRun.fraction - 12 / 35) < 1e-9, 'reading: plain progress, time left, and that you can leave and come back');
@@ -378,6 +401,30 @@ ok(hFail.kind === 'failed' && hFail.title === 'The last reading did not finish' 
 ok(M.describePlanReading({ running: false, last_result: { result: 'failed', error: 'boom' } }).technical === 'boom', 'the engineer\'s error text is kept for More detail');
 ok(hc({ reading: rd({ running: false, last_result: { result: 'aborted' }, last_written_at: '2026-12-01T00:00:00Z' }) }).title === 'The last reading was stopped'
   && /from the reading before/.test(hc({ reading: rd({ running: false, last_result: { result: 'failed' }, last_written_at: '2026-12-01T00:00:00Z' }) }).body), 'a stopped reading with old results says the lists are the old ones');
+const NEWER = 'A newer version of a drawing was put in place while the drawings were being read, so nothing was saved.';
+const hNewer = hc({ reading: rd({ running: false, last_result: { result: 'aborted', summary: { newer: NEWER } }, last_written_at: '2026-12-01T00:00:00Z' }) });
+ok(hNewer.title === 'The last reading was stopped' && hNewer.body === `${NEWER} Tap "Try again". The lists below are from the reading before.`, 'stopped by a newer version: the screen says so, and names its own button');
+// EVERY END THE SERVER CAN STORE (backend lib/plan_pass_progress.ENDS) has a title, a reason and the real button's name.
+const ends = read('../backend/lib/plan_pass_progress.py');
+const names = {};
+for (const m of ends.matchAll(/^([A-Z]+(?:, [A-Z]+)*) = (".*")$/gm)) m[1].split(', ').forEach((k, i) => { names[k] = JSON.parse(`[${m[2]}]`)[i]; });
+const ENDS = /^ENDS = \((.*)\)$/m.exec(ends)[1].split(', ').map((k) => names[k]);
+ok(ENDS.length >= 4 && ENDS.every(Boolean) && ENDS.includes('aborted: re-index during the pass') && ENDS[0] === 'ok', 'the ends are read from the server\'s own list');
+const TOLD = [undefined, {}, { summary: {} }, { summary: { reason: 'AR.pdf was read again while the drawings were being read, so nothing was saved.' } }, { interrupted: true }, { interrupted: true, gave_up: true },
+  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 90 minutes and was stopped.' } }];
+const silent = [];
+const wrongButton = [];
+for (const end of [...ENDS.slice(1), 'unknown']) for (const more of TOLD) for (const before of [null, '2026-12-01T00:00:00Z']) for (const mayRun of [true, false]) {
+  if (end === 'unknown' && !(more && more.interrupted)) continue;          // nothing was ever recorded: no reading ended
+  const h = hc({ mayRun, reading: rd({ running: false, last_written_at: before, last_result: { result: end, ...more } }) });
+  const at = `${end} ${JSON.stringify(more)} ${before} ${mayRun}`;
+  const said = (more && more.summary && more.summary.reason) || (more && more.interrupted ? 'server' : end === 'failed' ? 'could not finish reading' : 'nothing was saved.');
+  if (!(h.kind === 'failed' && h.body.includes(said))) silent.push(`${at} -> ${h.kind} ${h.body}`);
+  if (!(mayRun ? !!h.button && h.body.toLowerCase().includes(h.button.label.toLowerCase()) : h.button === null && !/\bTap\b/.test(h.body) && /company admin/.test(h.note))) wrongButton.push(`${at} -> ${h.body}`);
+  if (/Update from drawings|\bPress\b|the button/.test(h.body) || /reading before/.test(h.body) !== !!before) wrongButton.push(`${at} -> ${h.body}`);
+}
+ok(silent.length === 0, `every end the server can store has a title and its reason${silent.slice(0, 3).map((x) => `\n    ${x}`).join('')}`);
+ok(wrongButton.length === 0, `the button it names is the one that is there, or none${wrongButton.slice(0, 3).map((x) => `\n    ${x}`).join('')}`);
 const hDone = hc({ reading: rd(done), now: NOW });
 ok(hDone.kind === 'ready' && hDone.title === 'Drawings read on Dec 15' && hDone.button === null && hDone.again.label === 'Read the drawings again', 'done: the results lead; re-reading is the small secondary action');
 ok(hc({ reading: rd(none), mayRun: false }).button === null && /company admin/.test(hc({ reading: rd(none), mayRun: false }).note), 'no run permission: no button, and who to ask');
@@ -386,10 +433,57 @@ ok(hc({ reading: rd({ reindex_in_flight: [{ job_id: 1 }] }) }).button.disabled &
 ok(hc({ reading: rd(none), starting: true }).button.busy === true, 'starting shows busy');
 ok(M.readingHero({ load: 'loading' }).kind === 'checking' && M.readingHero({ load: 'offline', online: false }).button.action === 'retry'
   && M.readingHero({ load: 'failed', online: true }).button.label === 'Try again' && M.readingHero({ load: 'forbidden' }).button === null, 'the status itself loading, offline, failed, refused');
+for (const load of ['failed', 'offline']) {
+  const first = M.readingHero({ load, known: false, online: load === 'failed', reading: M.describePlanReading(null) });
+  ok(first.kind === 'problem' && first.title === 'The drawings could not be checked just now' && first.button.action === 'retry' && first.body.includes(`"${first.button.label}"`), `the first check ${load}: said, with a button that checks again`);
+}
+ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.readingHero({ load: 'ok', known: false }).kind === 'checking', 'no answer yet: checking, and no read button');
+{ // "Try again" after an outage: a part left out came back missing (the warnings, the counts by trade) beside a green check
+  const page = read('app/projects/[id]/plan-tools.jsx');
+  const parts = [...page.matchAll(/const \[\w+, (reload\w+)\] = usePart\(/g)].map((m) => m[1]);
+  const all = (page.match(/const reloadAll = \(\) => \{([^}]*)\}/) || ['', ''])[1];
+  ok(parts.length === 6 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
+  ok(/action === 'retry'\) \{ reloadAll\(\); return; \}/.test(page), 'and it is what the button does');
+  ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
+    && /\[(projectId, allowed|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
+  ok(/const unchecked = reading\.hasData && filesPart\.data == null/.test(page), 'files that did not answer are said over older lists too, after a reading that failed');
+  ok((page.match(/useFollow\(\w+Part, /g) || []).length === 2 && (page.match(/setInterval\(/g) || []).length === 1
+    && /goingOn \|\| \(was && \['failed', 'offline'\]\.includes\(part\.loadState\)\)/.test(page) && /if \(quiet !== true\) setPart\(startPart\)/.test(page),
+    'one look without an answer does not end the looking, and nothing flickers meanwhile');
+  const filesPage = read('app/projects/[id]/files.jsx');
+  ok(/drawingFiles\(projectId\)[\s\S]{0,200}?\.catch\(\(\) => \{ if \(live\) setDrawings\(\(d\) => \(\{ \.\.\.d, unanswered: true \}\)\); \}\)/.test(filesPage)
+    && /if \(!anyReading\(drawings\) && !\(drawings && drawings\.unanswered\)\) return undefined;/.test(filesPage),
+    'nor on the Files screen, the very first look included: it is asked again');
+  ok(/changed \|\| unchecked \? 'warn'/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
+  ok(/disabled=\{update\.disabled\}/.test(page) && /const update = updateButton\(hero\)/.test(page), 'Update from drawings follows the top box');
+  ok(/runMessage && \(running \|\| waiting/.test(page), 'the line about a start goes when a reading runs or waits');
+}
+// "Update from drawings" is on exactly when the top box would start a reading, for every state the screen can be in
+{
+  const lasts = [{ result: 'ok', ended_at: '2026-12-03T15:00:00Z' }, { result: 'failed' }, { result: 'aborted' }, { result: 'aborted: re-index during the pass' }, { result: 'unknown', interrupted: true }];
+  let n = 0;
+  for (const last_result of lasts) for (const busy of [[], [{ job_id: 1 }]]) for (const online of [true, false]) for (const job of ['Tower', '']) for (const nothing of [false, true]) for (const load of ['ok', 'failed', 'offline', 'loading']) {
+    const reading = rd({ running: false, last_written_at: '2026-12-03T15:00:00Z', rows: nothing ? 0 : 9, last_result, reindex_in_flight: busy, ...(nothing ? { no_usable_pages: true, refused_reason: 'None of the drawings could be read.' } : {}) });
+    const hero = M.readingHero({ load, reading, mayRun: true, online, known: load === 'ok', job, jobWhy: 'Getting the name of this job.' });
+    const u = M.updateButton(hero);
+    const may = load === 'ok' && !busy.length && online && !!job && !(nothing && reading.cannotRead);
+    if (u.disabled !== !may || (u.disabled && !/[a-z].*\.$/.test(u.why))) { n += 1; console.log('   ', last_result.result, busy.length, online, job, nothing, load, JSON.stringify(u)); }
+  }
+  ok(n === 0, 'Update from drawings is on only when a reading would start, and says why when it is off');
+}
+{
+  const files = read('src/components/DrawingFiles.jsx');
+  ok(/buttonLabel=\{mayRun \? 'Go to Update from drawings' : ''\}/.test(files) && /mayRun=\{canRunPlanReading\(user\)\}/.test(read('app/projects/[id]/plan-questions.jsx')), 'the questions screen names the button only to somebody who has it');
+}
+ok(M.runHeading({ started: false }, 'Tower') === 'The reading did not start' && M.runHeading({ started: true }, 'Tower') === 'Reading the drawings for Tower' && /runHeading\(outcome, job\)/.test(read('app/projects/[id]/plan-tools.jsx')), 'a refused start is headed so');
+const box = read('src/components/ConfirmDialog.jsx');
+ok(/maxHeight: height - 2 \* EDGE/.test(box) && box.indexOf('</ScrollView>') < box.indexOf('styles.actions,') && box.indexOf('<ScrollView') < box.indexOf('{title}') && (box.match(/\.\.\.breaks/g) || []).length === 4, 'the box scrolls above its buttons, and its words break');
 const heroWords = [hUnread, hRun, hFail, hDone, M.readingHero({ load: 'failed', online: true }), M.readingHero({ load: 'offline' })]
   .map((h) => [h.title, h.body, h.note, h.button && h.button.label, h.again && h.again.label].filter(Boolean).join('\n')).join('\n')
-  + '\n' + [M.RUN_CONFIRM.message, ...M.RUN_CONFIRM.details, M.RUN_CONFIRM.confirmLabel].join('\n')
+  + '\n' + [BOX.message, ...BOX.details, BOX.confirmLabel].join('\n')
   + '\n' + CENSUS.map(M.plainReason).join('\n');
+ok(['Something went wrong', 'is not defined', 'is not a function'].every((s) => read('scripts/smoke-mount.cjs').includes(`'${s}'`) && !read('src/utils/planTools.js').replace(/\/\/.*$/gm, '').includes(s)),
+  'no sentence of the screen is one the mount check reads as a crash');
 ok(!BANNED.test(heroWords.replace(/did not finish/g, '')) && !/\b(rows?|glyph|basis|computed|stored)\b/i.test(heroWords), 'none of the new words is a banned word');
 
 // ── the screen: size, name, downloads ────────────────────────────────────────
@@ -480,16 +574,23 @@ ok(M.readingHero({ load: 'ok', reading: M.describePlanReading(null), mayRun: tru
 ok(M.modelCard({ load: 'ok', model: null }).tone === 'wait' && M.problemsCard({ load: 'ok', clash: null, set: null }).tone === 'wait'
   && !/Could not load/.test(M.modelCard({ load: 'ok', model: null }).badge), 'ux 1: an "ok" with no answer is "Checking...", never "Could not load"');
 const scrU = read('app/projects/[id]/plan-tools.jsx');
-ok(!/allowed \? [^:]+ : null\)/.test(scrU) && (scrU.match(/: NOT_YET\)/g) || []).length === 5 && /known: readingPart\.data != null/.test(scrU),
-  'ux 1: the five loaders say NOT_YET before the account is known, and the hero is told whether the reading state is known');
+ok(!/allowed \? [^:]+ : null\)/.test(scrU) && (scrU.match(/: NOT_YET\)/g) || []).length === (scrU.match(/= usePart\(/g) || []).length && /known: readingPart\.data != null/.test(scrU),
+  'ux 1: every loader says NOT_YET before the account is known, and the hero is told whether the reading state is known');
 ok(/setPart\(startPart\)/.test(scrU) && /setPart\(settlePart\(data\)\)/.test(scrU), 'ux 1: usePart uses the pure start/settle rules');
+
+// A reading over no usable page is never a read, and the reason is shown as the server wrote it.
+const noPages = M.describePlanReading({ no_usable_pages: true, refused_reason: 'None of the drawings could be read. "A.pdf": it is locked with a password.', rows: 0, last_result: { result: 'ok' }, last_written_at: null });
+ok(noPages.hasData === false && /locked with a password/.test(noPages.cannotRead || ''), 'no usable page: an "ok" record is not a reading');
+const noPagesHero = M.readingHero({ load: 'ok', reading: noPages, mayRun: true, online: true, known: true });
+ok(noPagesHero.button === null && /cannot be read/.test(noPagesHero.title) && /locked with a password/.test(noPagesHero.body),
+  'no usable page: the hero says why and offers no reading that would be refused');
 
 // 2. ConfirmDialog: both buttons shrink to fit and stay 44 high.
 const cd = read('src/components/ConfirmDialog.jsx');
 const btnStyle = cd.slice(cd.indexOf('  btn: {'), cd.indexOf('  btnCancel:'));
 ok(/flexBasis: 0/.test(btnStyle) && /minWidth: 0/.test(btnStyle) && !/minWidth: 100/.test(btnStyle) && /minHeight: 44/.test(btnStyle),
   'ux 2: both dialog buttons share the row (flex, minWidth 0) and are at least 44 high');
-ok(/useWindowDimensions\(\)\.width < STACK_BELOW/.test(cd) && /column-reverse/.test(cd) && /STACK_BELOW = 5\d\d/.test(cd) && /btnStacked: \{[^}]*width: '100%'/.test(cd),
+ok(/\bwidth, height \} = useWindowDimensions\(\)/.test(cd) && /stacked = width < STACK_BELOW/.test(cd) && /column-reverse/.test(cd) && /STACK_BELOW = 5\d\d/.test(cd) && /btnStacked: \{[^}]*width: '100%'/.test(cd),
   'ux 2: on a phone the dialog\'s buttons stack, full width, the main one on top');
 
 // 3. Quantities: plain words first, never "Ready" over a mostly-uncounted list, and the left-out list on screen.
@@ -539,6 +640,18 @@ ok(lvm.tracks[0].levels.missing.length === 1 && lvm.tracks[0].levels.missing[0].
 ok(M.normalizeModel(MODEL).tracks[0].levels.missing.length === 0, 'an older answer with no levels says nothing is missing');
 
 ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the trade lines');
+
+// ── waiting its turn (one reading at a time across jobs) ───────────────────
+const WAITING = { running: false, queue: { state: 'queued', ahead: 2, message: '2 projects are ahead of yours.', eta_s: null },
+  last_result: { result: 'queued', interrupted: false } };
+const w = M.describePlanReading(WAITING);
+ok(w.queued && !w.running && !w.failedLast && !w.interrupted && w.waitingLine === '2 projects are ahead of yours.', 'queued: waiting, not failed, no invented time');
+const wh = M.readingHero({ load: 'ok', reading: w, mayRun: true, online: true });
+ok(wh.kind === 'waiting' && wh.body === '2 projects are ahead of yours.' && wh.button === null, 'queued: the big box says where he is, no button');
+ok(/About 1 hour until it starts/.test(M.describePlanReading({ ...WAITING, queue: { ...WAITING.queue, eta_s: 3600 } }).waitingLine), 'queued: a time only when the server measured one');
+ok(/Your drawings are next\. You can leave/.test(M.runOutcome({ started: true, queued: true, message: 'Your drawings are next.' }).text), 'queued: the tap answers with the place in line');
+ok(/restarted every time/.test(M.describePlanReading({ running: false, last_result: { result: 'failed', interrupted: true, gave_up: true } }).stoppedWords.body), 'given up: says the restarts and that the office knows');
+ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the screen keeps asking');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
