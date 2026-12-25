@@ -71697,35 +71697,32 @@ async def _index_single_page(
         # and the page's own time does not run while it waits.
         refusals = page_clock.Refused()
 
-        async def _ask_once():
-            async with ServerHttpClient(timeout=call_timeout) as client_http:
-                return await client_http.post(
-                    f"{QWEN_API_BASE}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {QWEN_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model":       QWEN_MODEL,
-                        "max_tokens":  max_tokens,
-                        "temperature": 0,
-                        "messages": [{
-                            "role": "user",
-                            "content": [
-                                {"type": "image_url",
-                                 "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
-                                {"type": "text", "text": prompt},
-                            ],
-                        }],
-                    },
-                )
-
         while True:
             asked_at = _time.monotonic()
             went_out += 1
             resp, call_exc = None, None
             try:
-                resp = await _ask_once()
+                async with ServerHttpClient(timeout=call_timeout) as client_http:
+                    resp = await client_http.post(
+                        f"{QWEN_API_BASE}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {QWEN_API_KEY}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "model":       QWEN_MODEL,
+                            "max_tokens":  max_tokens,
+                            "temperature": 0,
+                            "messages": [{
+                                "role": "user",
+                                "content": [
+                                    {"type": "image_url",
+                                     "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+                                    {"type": "text", "text": prompt},
+                                ],
+                            }],
+                        },
+                    )
             except Exception as e:
                 call_exc = e
             never_left = type(call_exc).__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout")
