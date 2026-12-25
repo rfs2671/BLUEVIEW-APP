@@ -270,7 +270,7 @@ class _Page:
                 continue
             lo, hi = p.min(0), p.max(0)
             w = hi - lo
-            if not (DRAIN_D[0] * k <= w.min() and w.max() <= SHOWER_DRAIN_D[1] * k) or w.max() - w.min() > 0.12 * w.max() + 0.15:
+            if not (DRAIN_D[0] * k <= w.min() and w.max() <= 1.02 * FD_SIDE[1] * k) or w.max() - w.min() > 0.12 * w.max() + 0.15:
                 continue
             m = (lo + hi) / 2
             r = np.hypot(*(p - m).T)
@@ -382,7 +382,7 @@ def _lettered(pg: _Page, c: np.ndarray, u: np.ndarray, hl: float, hw: float) -> 
     v = np.array([-u[1], u[0]])
     for p in pg.near(c, 6.0 * hl):
         a, b = (p - c) @ u, (p - c) @ v
-        if abs(a.max() - hl) <= 0.16 * hl and abs(a.min() + hl) <= 0.16 * hl and 0.8 * hw <= min(abs(b.min()), abs(b.max())) <= 3.4 * hl:
+        if abs(a.max() - hl) <= 0.16 * hl and abs(a.min() + hl) <= 0.16 * hl and (0.8 * hw <= b.min() <= 3.4 * hl or 0.8 * hw <= -b.max() <= 3.4 * hl):
             return True
     return False
 

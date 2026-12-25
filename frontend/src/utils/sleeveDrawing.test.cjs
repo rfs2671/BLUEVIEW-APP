@@ -30,6 +30,11 @@ ok(S.firstFloor(FLS) === '3', 'the drawing opens on a floor that was checked and
 ok(typeof S.noFloorSheets === 'function' && /P-109/.test(S.noFloorSheets({ sheets_without_a_floor: ['P-109 (PLUMBING PENTHOUSE PLAN)'] })) && !S.noFloorSheets({}), 'a plan whose title names no floor is named');
 ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, 2 not placed.', 'a floor says its counts');
 ok(!/nothing for the engineer/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })) && /not checked against columns and walls/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })), 'a floor that was not checked never says all clear');
+const BATH = FIX.ready.floors['2'];
+ok(BATH.outlets.length === 3 && BATH.outlets.every((o) => /^F-\d+$/.test(o.no)) && !BATH.sleeves.some((s) => /^F-/.test(String(s.no))), 'toilets and tubs are on a list of their own, not among the pipes');
+ok(/^\d+ sleeves?, 3 fixture outlets, 1 fixture with no place for the outlet/.test(S.floorLine(FIX.ready.list.floors.find((f) => f.key === '2'))), 'the floor line counts them apart');
+ok(BATH.outlets.some((o) => /12 in rough-in/.test(S.outletLine(o))) && /size to confirm/.test(S.outletLine(BATH.outlets[0])) && /plumber confirms/.test(S.OUTLETS_LINE), 'an outlet says how its place is known, and that the plumber confirms');
+ok(/doc\.outlets_not_placed\.map/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.outlet_notes\.map/.test(read('src/components/SleeveDrawing.jsx')), 'the screen lists what has no place and the notes');
 ok(/2 to confirm/.test(S.floorLine({ drawn: true, placed: 5, decide: 0, confirm: 2 })), 'a floor says how many sleeves are not sure');
 ok(/Plumbing only/.test(card(FIX.ready.list).note), 'the card says that it is plumbing only');
 ok(S.wantedSet({ sets: [{ track: 'filed' }] }, 'post_co') === null && S.wantedSet({ sets: [{ track: 'filed' }] }, 'filed') === 'filed', 'a set the drawing does not have is never asked for');

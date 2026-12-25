@@ -36,6 +36,8 @@
 "checked": true,
 "questions": 3,
 "dimensions": true,
+"outlets": 0,
+"outlets_not_placed": 0,
 "drawn": true
 },
 {
@@ -49,9 +51,42 @@
 "checked": true,
 "questions": 5,
 "dimensions": true,
+"outlets": 3,
+"outlets_not_placed": 1,
 "drawn": true
+},
+{
+"key": "3",
+"label": "3rd floor",
+"number": "SL-03",
+"placed": 0,
+"not_placed": 32,
+"decide": 0,
+"confirm": 0,
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
+},
+{
+"key": "roof",
+"label": "roof",
+"number": "SL-ROOF",
+"placed": 0,
+"not_placed": 0,
+"decide": 0,
+"confirm": 0,
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
 }
-]
+],
+"sheets_without_a_floor": []
 },
 "floors": {
 "1": {
@@ -62,11 +97,13 @@
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
-"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes.",
+"not_held": []
 },
+"opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
@@ -176,6 +213,13 @@
 "confirm": []
 }
 ],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [
+"No sheet of this floor could be looked at for fixtures, so none of their outlets is drawn. P-101 was not looked at for fixtures: its scale or its page could not be read. A-101 was not looked at for fixtures: its scale or its page could not be read."
+],
 "comparison": null
 },
 "2": {
@@ -186,16 +230,16 @@
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
-"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. What was not read is in the notes.",
+"not_held": []
 },
+"opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
-"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -699,6 +743,188 @@
 "confirm": []
 }
 ],
+"outlets": [
+{
+"no": "F-1",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "3'-6\" right of 2",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": false
+},
+{
+"no": "F-2",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "6'-6\" left of 3",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": false
+},
+{
+"no": "F-3",
+"kind": "tub",
+"tag": "BT",
+"hole": "size to confirm",
+"x": "3'-3\" right of 2",
+"y": "0'-10\" above B",
+"known": "drain mark",
+"place": "the drain mark drawn in the tub on P-102",
+"doubt": false,
+"decide": true
+}
+],
+"outlet_groups": [
+{
+"text": "Outlet F-3: Within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
+"decide": true
+},
+{
+"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet",
+"decide": false
+},
+{
+"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it",
+"decide": false
+},
+{
+"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size",
+"decide": false
+},
+{
+"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read",
+"decide": false
+}
+],
+"outlets_not_placed": [
+"1 tub (BT), P-102: no drain mark is drawn in the tub on P-102, and no pipe end at it: at which end its drain is, the drawings do not show."
+],
+"outlets_not_placed_count": 1,
+"outlet_notes": [
+"A-102 was not looked at for fixtures: its scale or its page could not be read.",
+"A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.",
+"Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
+"A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."
+],
+"comparison": null
+},
+"3": {
+"key": "3",
+"label": "3rd floor",
+"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"number": "SL-03",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"not_placed": [
+{
+"count": 32,
+"names": [
+"S-90",
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-12",
+"T-13",
+"T-14",
+"T-15",
+"T-16",
+"T-17",
+"T-18",
+"T-19",
+"T-2",
+"T-20",
+"T-21",
+"T-23",
+"T-24",
+"T-25",
+"T-26",
+"T-27",
+"T-28",
+"T-3",
+"T-30",
+"T-32",
+"T-33",
+"T-4",
+"T-5",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, says it goes up here, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+}
+],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
+"comparison": null
+},
+"roof": {
+"key": "roof",
+"label": "roof",
+"title": "ROOF PLUMBING SLEEVE PLAN",
+"number": "SL-ROOF",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"not_placed": [],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
 "comparison": null
 }
 }
@@ -740,6 +966,8 @@
 "checked": true,
 "questions": 3,
 "dimensions": true,
+"outlets": 0,
+"outlets_not_placed": 0,
 "drawn": true
 },
 {
@@ -753,9 +981,42 @@
 "checked": true,
 "questions": 5,
 "dimensions": true,
+"outlets": 3,
+"outlets_not_placed": 1,
 "drawn": true
+},
+{
+"key": "3",
+"label": "3rd floor",
+"number": "SL-03",
+"placed": 0,
+"not_placed": 32,
+"decide": 0,
+"confirm": 0,
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
+},
+{
+"key": "roof",
+"label": "roof",
+"number": "SL-ROOF",
+"placed": 0,
+"not_placed": 0,
+"decide": 0,
+"confirm": 0,
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
 }
-]
+],
+"sheets_without_a_floor": []
 },
 "floors": {
 "1": {
@@ -766,11 +1027,13 @@
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
-"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes.",
+"not_held": []
 },
+"opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
@@ -880,6 +1143,13 @@
 "confirm": []
 }
 ],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [
+"No sheet of this floor could be looked at for fixtures, so none of their outlets is drawn. P-101 was not looked at for fixtures: its scale or its page could not be read. A-101 was not looked at for fixtures: its scale or its page could not be read."
+],
 "comparison": null
 },
 "2": {
@@ -890,16 +1160,16 @@
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
-"tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. What was not read is in the notes.",
+"not_held": []
 },
+"opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
-"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -907,7 +1177,7 @@
 "decide": [
 {
 "no": 1,
-"text": "Sleeves 6 and 7 stand less than 1 in apart: too little slab between the holes.",
+"text": "Sleeves 6 and 7 stand less than 1 in apart: too little is left between the holes.",
 "sleeves": [
 6,
 7
@@ -916,7 +1186,7 @@
 },
 {
 "no": 2,
-"text": "Sleeves 13 and 14 stand less than 1 in apart: too little slab between the holes.",
+"text": "Sleeves 13 and 14 stand less than 1 in apart: too little is left between the holes.",
 "sleeves": [
 13,
 14
@@ -1430,6 +1700,188 @@
 "confirm": []
 }
 ],
+"outlets": [
+{
+"no": "F-1",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "3'-6\" right of 2",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": false
+},
+{
+"no": "F-2",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "6'-6\" left of 3",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": false
+},
+{
+"no": "F-3",
+"kind": "tub",
+"tag": "BT",
+"hole": "size to confirm",
+"x": "3'-3\" right of 2",
+"y": "0'-10\" above B",
+"known": "drain mark",
+"place": "the drain mark drawn in the tub on P-102",
+"doubt": false,
+"decide": true
+}
+],
+"outlet_groups": [
+{
+"text": "Outlet F-3: Within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
+"decide": true
+},
+{
+"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet",
+"decide": false
+},
+{
+"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it",
+"decide": false
+},
+{
+"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size",
+"decide": false
+},
+{
+"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read",
+"decide": false
+}
+],
+"outlets_not_placed": [
+"1 tub (BT), P-102: no drain mark is drawn in the tub on P-102, and no pipe end at it: at which end its drain is, the drawings do not show."
+],
+"outlets_not_placed_count": 1,
+"outlet_notes": [
+"A-102 was not looked at for fixtures: its scale or its page could not be read.",
+"A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.",
+"Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
+"A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."
+],
+"comparison": null
+},
+"3": {
+"key": "3",
+"label": "3rd floor",
+"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"number": "SL-03",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"not_placed": [
+{
+"count": 32,
+"names": [
+"S-90",
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-12",
+"T-13",
+"T-14",
+"T-15",
+"T-16",
+"T-17",
+"T-18",
+"T-19",
+"T-2",
+"T-20",
+"T-21",
+"T-23",
+"T-24",
+"T-25",
+"T-26",
+"T-27",
+"T-28",
+"T-3",
+"T-30",
+"T-32",
+"T-33",
+"T-4",
+"T-5",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, says it goes up here, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+}
+],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
+"comparison": null
+},
+"roof": {
+"key": "roof",
+"label": "roof",
+"title": "ROOF PLUMBING SLEEVE PLAN",
+"number": "SL-ROOF",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"not_placed": [],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
 "comparison": null
 }
 }

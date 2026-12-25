@@ -49,7 +49,8 @@ MARGIN = 120.0
 _LOW = ("subcellar", "sub_cellar", "cellar", "basement")
 
 CONFIRM_ROUGH = "place by the usual 12 in rough-in, confirm with the fixture's sheet"
-CONFIRM_SIZE = "the opening for a tub or a toilet varies with the fixture and the way it is set: the plumber confirms it"
+CONFIRM_SIZE = "the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it"
+CONFIRM_TUB = "the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size"
 LEGEND = "outlet of a fixture: place and size to confirm by the plumber"
 _ORDER = {"toilet": 0, "tub": 1, "shower": 2, "floor drain": 3}
 
@@ -559,7 +560,7 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
         dims, why = _dims(f.at, grid, ppi)
         inside = any(P._dist(np.array(o["polygon_pt"], float), f.at)[1] for o in openings)
         confirm = [CONFIRM_ROUGH] if f.basis == "rough_in" else []
-        confirm += [CONFIRM_SIZE] if f.kind in ("toilet", "tub") else []
+        confirm += [{"toilet": CONFIRM_SIZE, "tub": CONFIRM_TUB}[f.kind]] if f.kind in ("toilet", "tub") else []
         confirm += ["it stands in an opening the framing plan already draws in the slab: no hole of its own may be needed"] if inside else []
         out.append({"no": f"F-{k}", "id": "f:" + hashlib.md5(f"{floor}|{f.kind}|{f.at[0]:.0f}|{f.at[1]:.0f}".encode()).hexdigest()[:10], "kind": f.kind, "service": "sanitary",
                     "tag": _tag_text(f.tag), "at_pt": [round(f.at[0], 2), round(f.at[1], 2)], "shape": "round", "size": size, "place_basis": f.how, "basis": f.basis, "doubt": list(f.doubt), "confirm": confirm, "trouble": [],
@@ -574,6 +575,8 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
         ask.append({"id": "hung:" + floor, "text": f"{_many('toilet', len(tankless))[0].upper() + _many('toilet', len(tankless))[1:]} of this floor {'is' if len(tankless) == 1 else 'are'} drawn without a tank. Do they hang on the wall?",
                     "why": "a toilet that hangs on the wall has no hole in the slab; one that stands on the floor has" + (f". The sheets say: {quote}" if quote else ""), "sleeve_nos": [], "choices": None,
                     "at_pt": [round(v, 2) for v in tankless[0].mid], "answer": None})
+    if any(o["basis"] == "rough_in" for o in out):
+        notes.append("A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.")
     notes += _wall_notes(F) if F.fixtures or any(v["tags"] for v in F.views) else []
     listed.sort(key=lambda n: (_ORDER.get(n["kind"], 9), n["reason"], n["at_pt"] or [0, 0]))
     return {"outlets": out, "outlets_not_placed": listed, "outlet_notes": notes, "questions": ask,
