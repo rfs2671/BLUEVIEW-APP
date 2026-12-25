@@ -1124,6 +1124,36 @@ def _goes_on_elsewhere(bits: np.ndarray, k: np.ndarray, R: float) -> np.ndarray:
     return np.array([ends[top(a)] >= 2 and math.degrees(long_[top(a)] / R) < 12.0 for a in range(n)], dtype=bool)
 
 
+def _swing_of_chords(dots: np.ndarray, hinge: Tuple[float, float], tip: Tuple[float, float], ppi: float) -> Optional[Dict[str, Any]]:
+    """A swing drawn as 3 to 8 straight strokes, end to end, from the leaf's free end to the closing jamb, a quarter turn away and a leaf from the
+    hinge. {"shut", "turn", "far" (the farthest corner, in leaf lengths), "n"}. Two strokes are the corner of a box, one is a line."""
+    hx, hy = hinge
+    R = math.dist(hinge, tip)
+    span = _lengths(dots)
+    some = dots[(span >= 0.1 * R) & (span <= 1.1 * R)]
+    if len(some) < 3:
+        return None
+    A = np.concatenate([some, some[:, [2, 3, 0, 1]]])
+    t0 = math.atan2(tip[1] - hy, tip[0] - hx)
+    turn = np.degrees((np.arctan2(A[:, 3] - hy, A[:, 2] - hx) - t0 + math.pi) % (2 * math.pi) - math.pi)
+    far = np.hypot(A[:, 2] - hx, A[:, 3] - hy) / R
+    mid = np.hypot((A[:, 0] + A[:, 2]) / 2 - hx, (A[:, 1] + A[:, 3]) / 2 - hy) / R
+    fits = (far >= 0.94) & (far <= 1.2) & (mid >= 0.9) & (mid <= 1.12)
+    for sg in (1.0, -1.0):
+        at, reach, last, n, top, got = tip, 2.5 * ppi, 0.0, 0, 1.0, None
+        while n < 8:
+            ok = np.nonzero(fits & (np.hypot(A[:, 0] - at[0], A[:, 1] - at[1]) <= reach) & (turn * sg >= last + 5.0) & (turn * sg <= 100.0))[0]
+            if not len(ok):
+                break
+            i = int(ok[np.argmin(turn[ok] * sg)])
+            at, reach, last, n, top = (float(A[i, 2]), float(A[i, 3])), 0.5, float(turn[i] * sg), n + 1, max(top, float(far[i]))
+            if n >= 3 and last >= 80.0 and abs(far[i] - 1.0) * R <= 2.5 * ppi:
+                got = {"shut": at, "turn": last, "far": top, "n": n}
+        if got:
+            return got
+    return None
+
+
 def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: float) -> List[Dict[str, Any]]:
     """The doors drawn within reach of the point: a swing (pieces of one circle, a door leaf in radius, over 25 to 110 degrees) with the
     leaf standing at one end of it. {"hinge", "leaf_in", "open", "shut" (the leaf's free end, open and shut), "opening": rectangle ends}.
@@ -1135,7 +1165,7 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
     L, Lb = _lengths(near) / ppi, _lengths(dots) / ppi
     leaf = near[(L >= DOOR_IN[0] * 0.8) & (L <= DOOR_IN[1])]
     bits = dots[(Lb >= 0.4) & (Lb <= 14.0)]
-    if not len(leaf) or len(bits) < 3:
+    if not len(leaf) or len(dots) < 3:
         return []
     mid = (bits[:, :2] + bits[:, 2:]) / 2
     ba = _angles(bits)
@@ -1144,6 +1174,10 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
     for ln in leaf:
         for hx, hy, tx, ty in ((ln[0], ln[1], ln[2], ln[3]), (ln[2], ln[3], ln[0], ln[1])):
             R = math.hypot(tx - hx, ty - hy)
+            few = _swing_of_chords(dots, (float(hx), float(hy)), (float(tx), float(ty)), ppi)
+            if few is not None:
+                out.append({"hinge": (float(hx), float(hy)), "leaf_in": R / ppi, "open": (float(tx), float(ty)), **few})
+                continue
             r = np.hypot(mid[:, 0] - hx, mid[:, 1] - hy)
             th = np.degrees(np.arctan2(mid[:, 1] - hy, mid[:, 0] - hx))
             off = np.abs((ba - th) % 180.0 - 90.0)
@@ -1254,7 +1288,7 @@ def without_doors(S: np.ndarray, doors: Sequence[dict], ppi: float) -> np.ndarra
             r = np.hypot(x, y)
             th = np.degrees((np.arctan2(y, x) - a0) * side)
             th = (th + 180.0) % 360.0 - 180.0
-            ok &= (r <= 1.06 * R) & ((r <= 0.12 * R) | ((th >= -8.0) & (th <= d["turn"] + 1.0)))
+            ok &= (r <= max(1.06, d.get("far", 1.0) + 0.02) * R) & ((r <= 0.12 * R) | ((th >= -8.0) & (th <= d["turn"] + 1.0)))
             far = np.maximum(far, r)
         keep &= ~(ok & (far > 0.12 * R))
     return S[keep]

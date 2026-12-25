@@ -155,3 +155,38 @@ def test_a_wall_that_stands_out_past_the_face_is_measured_from_the_face(deep):
     p = _recess(deep)
     items, _ = width_of(p, [column(p, 280, 46, 364, 70, element="shear_wall", tag="SW1")], [CORR(p)])
     assert len(items) == 1 and "about 3 ft 10 in" in items[0]["title"] and "of 5 ft" in items[0]["note"], items
+
+
+# ── a swing drawn as a few straight strokes ─────────────────────────────────────────────────
+
+def _few_strokes(ppi, strokes, outside, quarter=0, mirror=False, leaf=34.0, breaks=None):
+    """A door leaf and its swing of a few straight strokes, the corners outside the circle or on it."""
+    R = leaf * ppi
+    turn = np.linspace(0.0, math.pi / 2, strokes + 1) if not outside else np.concatenate([[0.0], (np.arange(strokes - 1) + 0.5) * math.pi / 2 / (strokes - 1), [math.pi / 2]])
+    out = 1.0 / math.cos(math.pi / 4 / (strokes - 1)) if outside else 1.0
+    pts = [(R * (out if 0 < i < strokes else 1.0) * math.cos(a), R * (out if 0 < i < strokes else 1.0) * math.sin(a)) for i, a in enumerate(turn)]
+    lines = [(0.0, 0.0, *pts[0])] + [(*a, *b) for k, (a, b) in enumerate(zip(pts, pts[1:])) if k != breaks]
+    c, s = [(1, 0), (0, 1), (-1, 0), (0, -1)][quarter]
+    put = lambda x, y: (300 + c * x - s * (-y if mirror else y), 300 + s * x + c * (-y if mirror else y))
+    return np.array([[*put(*q[:2]), *put(*q[2:])] for q in lines], float), put(*pts[-1])
+
+
+@pytest.mark.parametrize("ppi", [0.75, 1.125, 1.5])
+@pytest.mark.parametrize("strokes, outside", [(3, True), (3, False), (4, True), (5, False), (6, True)])
+@pytest.mark.parametrize("quarter, mirror", [(0, False), (1, True), (2, False), (3, True)])
+def test_a_swing_of_a_few_straight_strokes_is_a_door(ppi, strokes, outside, quarter, mirror):
+    S, shut = _few_strokes(ppi, strokes, outside, quarter, mirror)
+    door, = R.door_swings(S, S, 300 + 10 * ppi, 300 + 10 * ppi, ppi)
+    assert math.dist(door["hinge"], (300, 300)) < 0.01 and math.dist(door["shut"], shut) < 0.01 and abs(door["leaf_in"] - 34.0) < 0.1
+    assert len(R.without_doors(S, [door], ppi)) == 0
+
+
+@pytest.mark.parametrize("breaks", [0, 1, 2])
+def test_strokes_that_do_not_go_from_the_leaf_to_the_jamb_are_no_swing(breaks):
+    S, _shut = _few_strokes(1.125, 3, True, breaks=breaks)
+    assert R.door_swings(S, S, 310, 310, 1.125) == []
+
+
+def test_the_corner_of_a_box_beside_a_line_is_no_swing():
+    S = np.array([(300, 300, 338, 300), (338, 300, 338, 338), (338, 338, 300, 338), (300, 338, 300, 300)], float)
+    assert R.door_swings(S, S, 310, 310, 1.125) == []

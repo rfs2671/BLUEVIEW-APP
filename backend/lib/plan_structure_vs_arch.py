@@ -871,6 +871,23 @@ def _runs(flags: np.ndarray) -> List[Tuple[int, int]]:
     return out
 
 
+def _bits_inside(P, bodies: Sequence[dict], pad: float) -> List[dict]:
+    """The pieces of concrete, however small, that lie inside an outline: at least 80% of each, and together more than a twentieth of it."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    outline = Polygon(P).buffer(0)
+    wide = outline.buffer(max(pad, 0.1))
+    bits, seen = [], []
+    for b in bodies:
+        if not _bbox_hit(P, b["polygon"]):
+            continue
+        g = Polygon(b["polygon"]).buffer(0)
+        if g.area > 0 and g.intersection(wide).area >= 0.8 * g.area:
+            bits.append(b)
+            seen.append(g.intersection(outline))
+    return bits if bits and unary_union(seen).area >= 0.05 * outline.area else []
+
+
 def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float) -> Dict[str, Any]:
     """The difference between one structural member and the architect's concrete around it.
 
@@ -895,7 +912,21 @@ def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float) 
     out["covered"] = round(cover, 2)
     rect_near = [b for b in near if b["rect"]["fill_share"] >= 0.9 and b["short_in"] >= BODY_MIN_IN
                  and math.hypot(ms["centre"][0] - b["rect"]["centre"][0], ms["centre"][1] - b["rect"]["centre"][1]) / ppi <= SEARCH_IN]
-    if cover < 0.2 and not (rect_near and not wall):
+    bare = cover < 0.2 and not (rect_near and not wall)
+    if cover < 0.9:
+        bits = _bits_inside(P, bodies, lim["size_in"] * ppi)
+        whole = False
+        if len(bits) > 1:                                            # the ends that show are the ends of this very column
+            m_ = min_rect([q for b in bits for q in b["polygon"]])
+            tol = lim["size_in"] * ppi
+            whole = (abs(m_["short"] - ms["short"]) <= tol and abs(m_["long"] - ms["long"]) <= tol
+                     and math.dist(m_["centre"], ms["centre"]) <= lim["shift_in"] * ppi)
+        if bits and (whole or bare):                                 # another symbol is drawn over the architect's column: what shows of it is no "not drawn"
+            out["near_polygons"] = [b["polygon"] for b in bits]
+            out["differences"] = ["same"] if whole else ["joined"]
+            out["part_drawn"] = True
+            return out
+    if bare:
         out["differences"] = ["not_drawn"]
         out["_excess_mask"] = (X, Y, inS)
         out["struct_outside_sqin"] = round(s_area, 1)
@@ -1460,6 +1491,9 @@ def _col_first(it: dict) -> str:
     if "not_drawn" in d:
         return f"{where}: the structural plan draws a {_fmt(s_)} column; the architect draws no concrete there. {ASK}"
     if d == ["joined"]:
+        if it.get("part_drawn"):
+            return (f"{where}: a {_fmt(s_)} column of which the architect's plan shows only pieces of concrete (another symbol may be drawn over it): "
+                    f"it is not compared. Check on site if its size matters.")
         door_ = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
         nm_ = "" if not door_ else " near the " + (door_["what"] if door_["label"] in (None, door_["what"]) else f"{door_['what']} {door_['label']}")
         return (f"{where}: a {_fmt(s_)} column{nm_} that the architect draws joined into a wall strip: its size cannot be told from the wall, "
@@ -2043,6 +2077,8 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
                     "polygons": {"structural_a": m0["polygon_a"], "structural_s": m0["polygon_s"], "architect_a": c.get("near_polygons"),
                                  "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
             item["pictures"] = [_picture(m0["a_sheet"], floors, m0["polygon_a"], c.get("near_polygons"), item["polygons"]["hits_a"])]
+            if any(f["cmp"].get("part_drawn") for f in bad):
+                item["part_drawn"] = True
             item["sentence"] = _col_first(item)
             item["detail"] = _col_detail(item)
             item["_a_sheet"] = m0["a_sheet"]

@@ -3338,7 +3338,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             elif "not_drawn" in it["differences"]:
                 title = "Column the architect does not draw"
             elif it["differences"] == ["joined"]:
-                title = "Column the architect draws joined into a wall: size not compared"
+                title = "Column the architect's plan shows only in part: not compared" if it.get("part_drawn") else "Column the architect draws joined into a wall: size not compared"
             else:
                 title = "Column drawn a different size"
             story = (sents[:2] if len(sents) >= 2 else sents + [_ASK_BOTH])[:2]
@@ -3401,7 +3401,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         ft = V._floors_text(m["floors"])
         sent = m["sentence"].split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
         joined = "not compared" in m["sentence"]
-        ttl = "Column the architect draws joined into a wall: size not compared" if joined else "Column drawn a little differently on the two plans"
+        ttl = "Column the architect's plan shows only in part: not compared" if "only pieces of concrete" in m["sentence"] else "Column the architect draws joined into a wall: size not compared" if joined else "Column drawn a little differently on the two plans"
         views.append(_plain_json({"id": f"plandiff-{track}-minor" + (f"-{n_ + 1}" if n_ else ""), "level": None, "track": track, "status": "plan_note", "kind": V.KIND,
                                   "title": ttl, "a": ttl, "joined": joined,
                                   "place": f"Column. {ft[:1].upper() + ft[1:]}.", "where": f"Column. {ft}", "b": "",

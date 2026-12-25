@@ -179,3 +179,38 @@ def test_the_other_concrete_is_counted_in_one_plain_line():
     out = check(rows, {"A14": Page(d + painted(rows) + [body(1200, 1200, 90, 10), body(1200, 1300, 90, 10)], w)})
     line, = [g["line"] for g in X.plan_difference_gaps(out, "t")]
     assert line.startswith("Concrete that only the architect's plan A-101 (1st floor) draws: 2 pieces not compared, because"), line
+
+
+# ── a symbol drawn over a column ────────────────────────────────────────────────────────────
+
+def _covered(share, way="ends", w=12, h=24, n=8):
+    """n columns; of the first the architect's plan shows only `share` of it, the middle (or one end) lies under another symbol."""
+    rows = columns(n, w=w, h=h)
+    d, words = legend()
+    d += painted(rows, skip=(0,))
+    (x0, y0), _b, (x1, y1), _d = rows[0]["polygon_a"]
+    t = (y1 - y0) * share
+    d += [shape(x0, y0, x1, y0 + t / 2, CONC), shape(x0, y1 - t / 2, x1, y1, CONC)] if way == "ends" else [shape(x0, y0, x1, y0 + t, CONC)] if way == "one end" else []
+    return rows, Page(d, words)
+
+
+@pytest.mark.parametrize("w, h", [(12, 24), (14, 30), (10, 20), (16, 48)])
+@pytest.mark.parametrize("share", [0.15, 0.25, 0.36, 0.5])
+def test_a_column_with_a_picture_over_its_middle_is_drawn_by_the_architect(share, w, h):
+    rows, page = _covered(share, w=w, h=h)
+    out = check(rows, {"A14": page})
+    assert out["items"] == [] and "not_drawn" not in str([m["differences"] for m in out["members"]])
+
+
+@pytest.mark.parametrize("share", [0.12, 0.2, 0.3])
+def test_a_column_of_which_only_one_end_shows_is_not_compared_and_said_so(share):
+    rows, page = _covered(share, "one end")
+    out = check(rows, {"A14": page})
+    said = str(out["items"]) + str(out["minor"])
+    assert "draws no concrete there" not in said and "only pieces of concrete" in said and "Check on site" in said
+
+
+def test_a_column_of_which_nothing_shows_is_still_not_drawn():
+    rows, page = _covered(0.0, "none")
+    lone, = of_kind(check(rows, {"A14": page}), "column")
+    assert lone["differences"] == ["not_drawn"]
