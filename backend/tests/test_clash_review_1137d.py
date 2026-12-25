@@ -17,7 +17,7 @@ from tests import test_clash_pairs_runs_sensitivity as T  # noqa: E402
 
 REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100,
        "corners_arch": 1000, "corners_other": 1000, "anchor_fraction": 0.9, "max_in": 1.0, "rms_in": 0.5,
-       "wall_share_best": 0.5, "wall_share_second": 0.1}
+       "wall_share_best": 0.5, "wall_share_second": 0.1, "wall_check": True}
 
 
 class PartialMarkersAreNotTheWholeFloor(unittest.TestCase):
@@ -240,6 +240,7 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
         ("plan_sleeves", "_K_floor_plans"): "wrapper of floor_plans_by_floor",
         ("plan_sleeves", "a_plan_picks"): "wrapper of floor_plans_by_floor",
         ("plan_stacks", "run_stacks"): "calls pair_by_title_level, which asks the rule",
+        ("plan_stacks", "saved_before"): "counts the sheets a plan of several floors saves; pair_by_title_level, which holds it, asks the rule",
         ("plan_structural", "title_level"): "reads one title's level",
         ("plan_structural", "title_levels"): "reads one title's levels",
         ("plan_structural", "run_track"): "calls pair_by_level, which asks the rule",
@@ -260,7 +261,8 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
         paths = picked - set(self.NOT_PATHS)
         asks = {(m, n) for m, n, calls in self._functions() if calls & self.RULE}
         self.assertEqual(paths - asks, set(), "paths that pick a sheet by title without asking plan_sheet_kind's rule")
-        self.assertEqual(paths, {("plan_clash", "pair_gate"), ("plan_clash_concrete", "gate"), ("plan_sleeves", "read_sleeve_sheets")})
+        self.assertEqual(paths, {("plan_clash", "pair_gate"), ("plan_clash_concrete", "gate"), ("plan_sleeves", "read_sleeve_sheets"),
+                                 ("plan_stacks", "pair_by_title_level")})
 
     def test_the_two_paths_that_consume_rows_ask_too(self):
         asks = {(m, n) for m, n, calls in self._functions() if calls & self.RULE}

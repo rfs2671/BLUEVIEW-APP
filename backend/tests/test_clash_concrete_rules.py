@@ -21,7 +21,7 @@ from lib import plan_clash as C  # noqa: E402
 
 REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100,
        "corners_arch": 1000, "corners_other": 1000, "anchor_fraction": 0.9, "max_in": 1.0, "rms_in": 0.5,
-       "wall_share_best": 0.5, "wall_share_second": 0.1, "independently_confirmed": True}
+       "wall_share_best": 0.5, "wall_share_second": 0.1, "wall_check": True, "independently_confirmed": True}
 A3 = {"page_id": "a3", "sheet_number": "A-103", "sheet_title": "THIRD FLOOR PLAN"}
 A5 = {"page_id": "a5", "sheet_number": "A-105", "sheet_title": "5TH-7TH FLOOR PLAN"}
 PAGES = [dict(A3), dict(A5),

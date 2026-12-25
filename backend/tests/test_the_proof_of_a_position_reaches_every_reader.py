@@ -33,7 +33,7 @@ CENSUS = {"usable": True, "dx": 10.0, "dy": -5.0, "anchors": 300, "best_peak_anc
           "corners_arch": 900, "corners_other": 800, "anchor_fraction": 0.37, "rms_in": 0.4, "max_in": 0.9, "refused": None}
 UNSURE = dict(CENSUS, independently_confirmed=False, confirmation="thin evidence")
 #: every sheet pair comes back placed and not proven
-unproven = patch.object(AL, "_checked", lambda old, a, o: dict(old, independently_confirmed=False, confirmation="thin evidence"))
+unproven = patch.object(AL, "_checked", lambda old, a, o, *_floors: dict(old, independently_confirmed=False, confirmation="thin evidence"))
 rule = {"register_offset": lambda *a, **k: dict(CENSUS), "register": lambda *a, **k: dict(CENSUS)}
 
 
@@ -148,7 +148,7 @@ def test_a_sleeve_is_placed_only_on_a_proven_position(proven):
              {"page_id": "s", "sheet_number": "SL-102", "sheet_title": "SECOND FLOOR SLEEVE PLAN"}]
     page = TS.sheet()
     page.close = lambda: None
-    with patch.object(AL, "_checked", lambda old, a, o: dict(old, independently_confirmed=proven, confirmation="thin evidence")), \
+    with patch.object(AL, "_checked", lambda old, a, o, *_floors: dict(old, independently_confirmed=proven, confirmation="thin evidence")), \
             patch.multiple(PS, load_sheet=lambda pg: {"segs": [], "corners": []}, **rule), \
             patch.object(AL, "describe", lambda sh, pg, row=None: sh), patch.object(SL, "page_scale", lambda pg: (1.5, "printed")), \
             patch.object(SL, "is_sleeve_sheet", lambda *a: (True, "")):

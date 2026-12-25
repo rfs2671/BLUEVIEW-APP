@@ -1005,7 +1005,7 @@ def seed_from_stairs(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str
 
     def reg_of(a, b):
         if (a["a_sheet"], b["a_sheet"]) not in regs:
-            regs[(a["a_sheet"], b["a_sheet"])] = plan_align.proven_shift(a["data"], b["data"], census=register)
+            regs[(a["a_sheet"], b["a_sheet"])] = plan_align.proven_shift(a["data"], b["data"], census=register, floors=True)
         return regs[(a["a_sheet"], b["a_sheet"])]
     for f in floors:
         for u, labs in (f.get("stairs") or {}).items():
@@ -1140,7 +1140,7 @@ def assign_voids(floors: List[Dict[str, Any]]) -> List[str]:
             notes += [f"{f['a_sheet']} void at {v['box'][:2]}: no floor below to read - "
                       f"{why_t or 'it was not read'} - not assigned" for v in found]
             continue
-        reg_ = plan_align.proven_shift(f["data"], g["data"], census=register)
+        reg_ = plan_align.proven_shift(f["data"], g["data"], census=register, floors=True)
         if not reg_["usable"]:
             notes += [f"{f['a_sheet']} void at {v['box'][:2]}: {f['a_sheet']} -> {g['a_sheet']} "
                       f"does not register ({reg_.get('refused')}) - not assigned" for v in found]

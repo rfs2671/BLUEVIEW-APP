@@ -258,7 +258,7 @@ def register_pair(arch: dict, struct: dict, *, coarse_pt: Optional[float] = None
     grid lines, columns and walls. `evidence_struct` is the whole S sheet
     when `struct` is only its underlay."""
     return AL.register_sheets(arch, evidence_struct or struct, census=PS.register_offset,
-                              census_arch=arch, census_other=struct, coarse_pt=coarse_pt, span_pt=span_pt)
+                              census_arch=arch, census_other=struct, walls_follow=True, coarse_pt=coarse_pt, span_pt=span_pt)
 
 
 #: THE CHECK ON WHOLE WALLS (operator 2026-12-23). A structural wall or column counts only when its footprint lies inside an
@@ -284,6 +284,14 @@ MAX_DOUBT_IN = 6.0
 AREA_ELEMENTS = ("joist_bay", "slab_opening")
 WALL_ELEMENTS = ("shear_wall", "bearing_wall", "wall", "braced_frame")
 COLUMN_ELEMENTS = ("column",)
+#: a body no longer than POST_LONG_IN and under POST_RATIO times its thickness is a column whatever layer it is drawn on: a set
+#: that draws its 12x24 columns on the wall layer must not have them vouch for its shear walls
+POST_LONG_IN, POST_RATIO = 60.0, 3.0
+#: columns of the structure this far outside everything the architect's plan walls in, STANDS_OUT of them or more and this
+#: share of all, belong to a longer building, or the plan shows a part of this one
+OUTSIDE_IN, STANDS_OUT, STANDS_OUT_SHARE = 36.0, 4, 0.10
+#: a lot around the building runs along its walls on a side within LOT_ALONG_IN and clear of them on another by LOT_CLEAR_IN
+LOT_ALONG_IN, LOT_CLEAR_IN = 12.0, 36.0
 
 
 def _oriented(poly) -> Optional[Tuple[np.ndarray, np.ndarray, float, float]]:
@@ -396,6 +404,64 @@ def _covered(samples: np.ndarray, thick: np.ndarray, along: np.ndarray, whole: n
             out[idx, j0:j0 + len(sh)] |= hit
     return out
 
+
+def _is_post(size: Tuple[np.ndarray, np.ndarray, float, float]) -> bool:
+    """A column by its shape (POST_LONG_IN); `size` is _oriented's, in inches."""
+    return size[2] <= POST_LONG_IN and size[2] < POST_RATIO * max(size[3], 1e-6)
+
+
+#: the ways a sheet can be laid over the same ground other than shifted: turned, and in a mirror (x', y' as signs of x, y)
+_OTHER_WAYS = (("turned half round", ((-1, 0), (0, -1))), ("drawn opposite hand", ((-1, 0), (0, 1))),
+               ("drawn opposite hand, top to bottom", ((1, 0), (0, -1))), ("turned a quarter", ((0, -1), (1, 0))),
+               ("turned a quarter the other way", ((0, 1), (-1, 0))))
+
+
+def _stands_better_otherwise(members: Sequence[tuple], S: Dict[str, np.ndarray], boxes: Sequence[tuple], mine: np.ndarray,
+                             weights: Sequence[np.ndarray]) -> Optional[str]:
+    """Why the walls do not say which way round the sheet goes: turned, or in a mirror, as many of them stand in the
+    architect's. A frame that is the same both ways lies on itself; the wall on one side only says which is right.
+    `members` [(centre, along, length, thickness)] and the samples `S` in inches on the plan, `mine` what stands here."""
+    if not members or not boxes:
+        return None
+    C = np.array([m[0] for m in members])
+    size = np.array([[m[2], m[3]] for m in members])
+    B, b_size = np.array([b[0] for b in boxes]), np.array([[b[2], b[3]] for b in boxes])
+    worst = None
+    for way, M in _OTHER_WAYS:
+        M = np.array(M, dtype=float)
+        c = C @ M.T
+        # where the most members come to stand on a body of their own size; and the two drawings centre on centre
+        i, j = np.nonzero(np.abs(size[:, None, :] - b_size[None, :, :]).max(-1) <= BODY_FIT_IN)
+        at = AL._peaks(c[i] - B[j], cell=3.0, n=3) if len(i) else []
+        at.append((c.min(0) + c.max(0)) / 2 - (B.min(0) + B.max(0)) / 2)
+        cov = _covered(S["pts"] @ M.T, S["thick"], S["along"] @ M.T, S["whole"], boxes, np.array(at))
+        for w in weights:
+            for k in range(len(at)):
+                only_so, only_here = float(w @ (cov[:, k] & ~mine)), float(w @ (mine & ~cov[:, k]))
+                if only_so >= MIN_WON_IN and only_here < AL.MIN_MARGIN * only_so and (worst is None or only_so - only_here > worst[1] - worst[2]):
+                    worst = (way, only_so, only_here)
+    if worst is None:
+        return None
+    return (f"{worst[1] / 12:.0f} ft of the structure's walls and columns stand in the architect's only if the sheet is {worst[0]}, and "
+            f"{worst[2] / 12:.0f} ft only as it is laid")
+
+
+def _lot_witness(registration: dict, members: Sequence[tuple]) -> Optional[str]:
+    """What the lot says when both sheets draw it around the building and it lies on itself at this offset; None when it says
+    nothing. The offset was read from the walls and the lot is no wall: it runs clear of them on a side by LOT_CLEAR_IN, and
+    along them on another (a frame around a drawing keeps its distance all round). `members` are _oriented's, on the plan."""
+    lot = registration.get("lot")
+    if not lot or lot["off_in"] > BODY_TOL_IN or not members:
+        return None
+    ends = np.array([c + s * u * length / 2 for c, u, length, _t in members for s in (-1, 1)])
+    room = np.concatenate([ends.min(0) - lot["box"][:2], lot["box"][2:] - ends.max(0)])
+    if room.min() < -LOT_ALONG_IN or room.min() > LOT_ALONG_IN or room.max() < LOT_CLEAR_IN:
+        return None
+    size = np.subtract(lot["box"][2:], lot["box"][:2]) / 12
+    return (f"both sheets draw the same lot of {size[0]:.1f} by {size[1]:.1f} ft around the building, and it comes to lie on itself "
+            f"{lot['off_in']:.1f} in from the offset the walls give")
+
+
 WITNESS_KEYS = ("witness", "witness_text")
 #: at most this many neighbouring floors are asked for one sheet
 NEIGHBOURS_ASKED = 2
@@ -421,11 +487,11 @@ def neighbour_position(i: int, staged: Sequence[tuple], checks: Sequence[dict], 
     mine = None
     for j in sorted(near, key=lambda j: (abs(j - i), j))[:NEIGHBOURS_ASKED]:
         _p, sj, aj, _lj, _ll, _tt, rj, _gj, aj_sheet = staged[j]
-        plans = AL.checked_shift(asheet, aj_sheet, census=PS.register_offset)
+        plans = AL.checked_shift(asheet, aj_sheet, census=PS.register_offset, floors=True)
         if not plans.get("usable") or plans.get("independently_confirmed") is not True:
             continue
         mine = mine or load(s)
-        frames = AL.checked_shift(mine, load(sj), census=PS.register_offset)
+        frames = AL.checked_shift(mine, load(sj), census=PS.register_offset, floors=True)
         if not frames.get("usable") or frames.get("independently_confirmed") is not True:
             continue
         k, rot = turn(rg)
@@ -473,13 +539,42 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     fit = (sorted((registration.get("evidence") or {}).get("kinds") or ()) if registration.get("proven_by") == "evidence"
            else ["corners"])            # the shift-only census votes on corners
     out["fit_kinds"] = fit
-    groups = [("wall bodies", WALL_ELEMENTS, {"walls", "outline"}), ("column bodies", COLUMN_ELEMENTS, {"columns"})]
-    have = [(n, [e for e in elements if e["element"] in names], used) for n, names, used in groups]
+    # what a member is, its shape says: a column drawn on the wall layer is a column
+    bodies = arch_sheet.get("bodies")
+    bodies = bodies() if callable(bodies) else bodies
+    read = bool(bodies) and not bodies.get("why") and bool(bodies.get("ppi"))
+    unit = float(registration.get("ratio") or 1.0) / float(bodies["ppi"]) if read else 1.0 / PS.PT_PER_INCH
+
+    def post(e):
+        got = _oriented(np.asarray(e["polygon"], dtype=float) * unit) if e["element"] in WALL_ELEMENTS else None
+        return e["element"] in COLUMN_ELEMENTS or (got is not None and _is_post(got))
+    members = [(e, post(e)) for e in elements if e["element"] in WALL_ELEMENTS + COLUMN_ELEMENTS]
+    have = [("wall bodies", [e for e, p in members if not p], {"walls", "outline"}),
+            ("column bodies", [e for e, p in members if p], {"columns"})]
     have = [g for g in have if g[1]]
     if not have:
         out["why"] = "the S sheet has no shear or bearing wall and no column to check"
         return out
     free = [(n, els) for n, els, used in have if set(fit) - used]
+    if registration.get("frame_only"):      # laid by its columns and its outline: the walls inside are asked, and nothing else
+        free = [(n, els) for n, els in free if n == "wall bodies"]
+    k = float(registration.get("ratio") or 1.0)
+    rot = int(registration.get("rotation") or 0)
+    lot = None
+    if "walls" in fit and registration.get("lot"):
+        # the walls that gave the offset cannot vouch for it: the lot can, and with it they may be compared with its rivals
+        real = float(registration["lot"]["ppi"])
+        d_in = np.array([registration["dx"], registration["dy"]], dtype=float) / real
+        on_plan = [_oriented(AL.quarter(np.asarray(e["polygon"], dtype=float), rot) * k / real) for e, _p in members]
+        lot = _lot_witness(registration, [(c - d_in, u, length, t) for c, u, length, t in filter(None, on_plan)])
+        if lot:
+            if not read:
+                out.update(ok=True, witness=AL.LOT, witness_text=lot, wall_check_kind=" and ".join(n for n, _e, _u in have))
+                return out
+            if "wall bodies" in [n for n, _e in free]:
+                lot = None                          # the bodies can say it by themselves
+            else:
+                free = [(n, els) for n, els, _u in have]
     if not free:
         out["why"] = (f"nothing independent is left to check with: the fit used {', '.join(fit) or 'nothing'}, and the S "
                       f"sheet's structure ({' and '.join(n for n, _e, _u in have)}) is what that was read from")
@@ -488,17 +583,14 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
         out["why"] = ("only columns are left to check with: the same columns stand on every floor and on a building with the same "
                       "grid, and the offset was read from corners, the columns' own among them")
         return out
-    bodies = arch_sheet.get("bodies")
-    bodies = bodies() if callable(bodies) else bodies
-    if not bodies or bodies.get("why") or not bodies.get("ppi"):
+    if not read:
         out["why"] = (bodies or {}).get("why") or "the architect's wall bodies were not read"
         return out
     ppi = float(bodies["ppi"])
-    k = float(registration.get("ratio") or 1.0)
-    rot = int(registration.get("rotation") or 0)
     d0 = np.array([registration["dx"], registration["dy"]], dtype=float) / ppi
     pts, thick, along, whole, weight, used_kinds, total = [], [], [], [], [], [], 0.0
     n_wall, wall_in = 0, 0.0             # the walls' samples come first (groups), and their length
+    placed = []                          # every member on the plan: (centre, along, length, thickness)
     for name, els in free:
         n0 = len(pts)
         for e in els:
@@ -506,6 +598,7 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
             if got is None:
                 continue
             c, u, length, t = got
+            placed.append((c - d0, u, length, t))
             n = 1 if name == "column bodies" else max(int(length / BODY_STEP_IN), 1)
             s = (np.arange(n) + 0.5) / n - 0.5
             pts.extend(c - d0 + np.outer(s * length, u))
@@ -558,6 +651,10 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     bound = min([MAX_DOUBT_IN] + [t / 2 for t in sizes if t >= 1.0])
     # A SECOND WITNESS: where the floor next to this one puts the sheet (neighbour_position). It speaks only for this offset
     at = arch_sheet.get("neighbour")
+    if registration.get("frame_only") and wall_in < WALLS_ALONE_IN:
+        out["why"] = (f"the sheet was laid by its columns and its outline, which another building has as well, and its {wall_in / 12:.0f} ft of "
+                      "walls are too few to say that this is the one")
+        return out
     if len(bad) and at is not None:
         off = np.asarray(at["at"], dtype=float) / ppi - d0
         # ... and only between places the walls leave open: one they hold clearly better than this is not overruled
@@ -565,6 +662,23 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
         if np.linalg.norm(off) <= BODY_TOL_IN and not clear.any():
             bad = bad[np.linalg.norm(shifts[bad + 1] - off, axis=1) <= BODY_TOL_IN]
             out.update(witness=AL.NEIGHBOUR, witness_text=f"{at['text']}, {np.linalg.norm(off):.1f} in from this offset")
+    if lot:
+        out.update(witness=AL.LOT, witness_text=lot)
+        clear = (lost[bad] >= MIN_WON_IN) & (lost[bad] >= AL.MIN_MARGIN * won[bad])
+        if not clear.any():
+            bad = bad[np.linalg.norm(shifts[bad + 1], axis=1) <= BODY_TOL_IN]
+    posts = np.array([m[0] for m in placed if _is_post(m)]).reshape(-1, 2)
+    if len(posts) and boxes:
+        # what the plan draws, not what it walls in: a roof's plan has walls round its bulkhead only
+        ends = np.array([b[0] for b in boxes])
+        drawn = AL._drawn(AL._features(arch_sheet, ppi, 0)) if arch_sheet.get("segs") else ends[:0]
+        if len(drawn):
+            ends = np.vstack([ends, np.percentile(drawn, (1, 99), 0)])
+        beyond = ((posts < ends.min(0) - OUTSIDE_IN) | (posts > ends.max(0) + OUTSIDE_IN)).any(1)
+        if beyond.sum() >= max(STANDS_OUT, STANDS_OUT_SHARE * len(posts)):
+            out["why"] = (f"{int(beyond.sum())} of the structure's {len(posts)} columns stand outside everything the architect's plan "
+                          "draws: the sheet is of a longer building, or the plan shows a part of this one")
+            return out
     far = np.linalg.norm(shifts[1:], axis=1)
     # the rivals the walls cannot rule out: [x in, y in, ft that stand only at the chosen offset, ft only at the rival]
     out["unresolved"] = [[round(float(shifts[j + 1][0]), 1), round(float(shifts[j + 1][1]), 1), round(float(won[j]) / 12, 1),
@@ -583,6 +697,12 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
         out["why"] = f"almost none of the {out['wall_check_kind']} stands on the architect's at this offset"
     else:
         out["ok"] = True
+    if out["ok"]:           # it stands here: does it stand better the other way round?
+        why = _stands_better_otherwise(placed, {"pts": np.asarray(pts), "thick": np.asarray(thick), "along": np.asarray(along),
+                                                "whole": np.asarray(whole)}, boxes, mine, [w] + ([alone] if by_walls else []))
+        if why:
+            out.update(ok=False, why=why, doubt_in=None)
+            out.pop("doubt_paper_in", None)
     return out
 
 
@@ -1878,7 +1998,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
-                reg_row.update({k: rg[k] for k in ("wall_check_kind", "independently_confirmed", "doubt_in", "lined_up", *WITNESS_KEYS)
+                reg_row.update({k: rg[k] for k in ("wall_check", "wall_check_kind", "frame_only", "independently_confirmed", "doubt_in", "lined_up", *WITNESS_KEYS)
                                 if rg.get(k) is not None})
                 if rg.get("proven_by"):
                     reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS})

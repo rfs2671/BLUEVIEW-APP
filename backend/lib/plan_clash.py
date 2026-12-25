@@ -77,7 +77,7 @@ and shows both pairs' registration margins on every flag.
     never dropped. The agreed
     position's relation to the frame is stated on the item. A stack whose
     floors do not agree with each other is not reclassified
-  * RULING 117: there is no cellar. P-200 ("FIRST UNDERGROUND FLOOR") is the
+  * RULING 117 (its set): there is no cellar. P-200 ("FIRST UNDERGROUND FLOOR") is the
     below-slab plumbing plan, not a storey: it is listed under "skipped" as
     a below-slab plan, never flagged and never read as a storey's clash
 
@@ -169,8 +169,8 @@ MATCH_PT = 0.35
 
 #: lib.plan_stacks.BELOW_SLAB, the level its below-slab rows carry
 BELOW_SLAB_LEVEL = "BELOW_SLAB"
-BELOW_SLAB_NOTE = ("below-slab plumbing plan (ruling 117: there is no cellar; the first underground "
-                   "floor is not a storey), not checked against a storey's lateral system")
+BELOW_SLAB_NOTE = ("below-slab plumbing plan: its pipes run in the ground under the lowest slab, which is not a storey, "
+                   "and are not checked against a storey's lateral system")
 
 #: a point on a boundary is ON it within this (display pt; rounding of the
 #: rows is 0.01pt)
@@ -1309,13 +1309,17 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
 
 def _wall_problem(rg: Optional[dict]) -> Optional[str]:
     """The S pair's independent check, from the numbers its row stores."""
+    from lib.plan_align import LOT, NEIGHBOUR, PROOF_NOT_RECORDED
     rg = rg or {}
     best, second = rg.get("wall_share_best"), rg.get("wall_share_second")
     if rg.get("wall_check") is False:
         return "the wall check failed: the S walls do not choose this offset"
+    if rg.get("wall_check") is True and rg.get("witness") == LOT:
+        return None                                 # the walls gave the offset, the lot line confirms it
     if best is None or second is None:
         return "the wall check is not on the row (its independent check cannot be shown)"
-    from lib.plan_align import NEIGHBOUR
+    if rg.get("wall_check") is not True:
+        return PROOF_NOT_RECORDED
     if not second < best and rg.get("witness") != NEIGHBOUR:
         return (f"the wall check does not choose the offset: {best:.1%} of the S wall length on A walls "
                 f"at it, {second:.1%} at the runner-up peak")

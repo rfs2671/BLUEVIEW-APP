@@ -89,7 +89,7 @@ def _lower(beneath=("4A",)):
 
 def _drawings_say(proven=True):
     """What the two plans' own evidence says of the offset (lib.plan_align); these floors carry no linework."""
-    return patch("lib.plan_align._checked", lambda old, a, b: dict(old, independently_confirmed=proven))
+    return patch("lib.plan_align._checked", lambda old, a, b, *_floors: dict(old, independently_confirmed=proven))
 
 
 def _assign(upper, lower=None, usable=True, proven=True):

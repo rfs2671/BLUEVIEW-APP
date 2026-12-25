@@ -1806,7 +1806,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
-            r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset, keep_arch=True)     # the base is read once
+            r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset, keep_arch=True, floors=True)     # the base is read once
             out.append(_reg_row(t, p, base, False, usable=bool(r.get("usable")), dx=r.get("dx"), dy=r.get("dy"),
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
     return out

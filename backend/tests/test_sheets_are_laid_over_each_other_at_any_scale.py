@@ -109,7 +109,8 @@ def pair(b, sa="1/4", ss="3/16", turn=0, skew=0.0, oa=(300.0, 200.0), os_=(150.0
 
 
 def run(A, S, sa="1/4", ss="3/16", **kw):
-    return AL.align(A, S, ppi_arch=kw.get("pa", PPI[sa]), ppi_other=kw.get("po", PPI[ss]))
+    """The structural sheets' door: their wall bodies are checked next (plan_structural.wall_check), so their frame may lay them."""
+    return AL.align(A, S, ppi_arch=kw.get("pa", PPI[sa]), ppi_other=kw.get("po", PPI[ss]), walls_follow=True)
 
 
 def test_the_shift_only_rule_cannot_line_up_two_scales():
@@ -252,7 +253,7 @@ def test_a_shift_accepted_between_two_scales_does_not_stand():
     A, S, ta, ts = pair(Building(1))
     A["pt_per_in"], S["pt_per_in"] = 1.5, 1.125
     taken = lambda a, o, **kw: {"usable": True, "dx": 0.0, "dy": 0.0, "refused": None}
-    got = AL.register_sheets(A, S, census=taken)
+    got = AL.register_sheets(A, S, census=taken, walls_follow=True)
     assert got["usable"] and got["ratio"] == pytest.approx(4 / 3)
     assert true_error_in(got, ta, ts, 1.5) <= 1.0
     assert got["second_peak"] is not None          # the structural wall check needs an offset to compare

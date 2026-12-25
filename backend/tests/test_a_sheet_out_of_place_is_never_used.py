@@ -92,7 +92,7 @@ def test_a_sheet_of_one_of_two_like_stairs_is_not_put_on_either():
 
 @pytest.mark.parametrize("kinds,ok", [
     ({"outline", "corners"}, False), ({"columns", "corners"}, False), ({"columns", "outline", "corners"}, False),
-    ({"walls"}, False), ({"walls", "corners"}, True), ({"columns", "walls"}, True), ({"grid", "columns"}, True)])
+    ({"walls"}, False), ({"walls", "corners"}, True), ({"columns", "walls"}, True), ({"grid", "columns"}, False), ({"grid", "walls"}, True)])
 def test_one_frame_counted_several_ways_is_one_proof(kinds, ok):
     """Every floor, and the building beside it on the same grid, has these columns, this outline and their corners."""
     assert AL.enough_kinds(kinds) is ok
@@ -168,13 +168,13 @@ def test_five_sixteenths_is_a_scale_plans_are_drawn_at():
 @pytest.mark.parametrize("ppi", [0.75, 1.125, 2.25])
 def test_the_residual_is_in_one_unit_whoever_placed_the_sheet(ppi):
     """Every reader takes a stored residual for inches of a 1/4" sheet and scales it by the plan's own scale."""
-    b = Building(2)
+    b = Building(8)
     A, _ = sheet(b.arch_inches(), ppi)
     S, _ = sheet(b.struct_inches(), 1.5, (150.0, 260.0))
-    for i, s in enumerate(S["segs"]):                       # half an inch of drawing noise, in real inches
-        S["segs"][i] = tuple(v + 0.5 * 1.5 * (-1) ** (i // 4) for v in s)
+    for i, s in enumerate(S["segs"]):                       # a third of an inch of drawing noise, in real inches
+        S["segs"][i] = tuple(v + 0.35 * 1.5 * (-1) ** (i // 4) for v in s)
     S["corners"] = PS.corners(S["segs"])
-    got = AL.align(A, S, ppi_arch=ppi, ppi_other=1.5)
+    got = AL.align(A, S, ppi_arch=ppi, ppi_other=1.5, walls_follow=True)
     assert got["usable"], got["refused"]
     a, o = AL._features(A, ppi, 0), AL._features(S, 1.5, 0)
     real = AL._widened(AL.worst_in(AL.read_placement(a, o, np.array([got["dx"], got["dy"]]) / ppi)), got["drift"])

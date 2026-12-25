@@ -87,7 +87,7 @@ def test_a_refused_offset_is_never_placed_another_way():
     A, _ = sheet(b.arch_inches(), 1.5)
     S, _ = sheet(b.struct_inches(), 1.125)
     A["pt_per_in"], S["pt_per_in"] = 1.5, 1.125
-    assert AL.register_sheets(A, S, census=PS.register_offset)["usable"]
+    assert AL.register_sheets(A, S, census=PS.register_offset, walls_follow=True)["usable"]
     assert not AL.checked_shift(A, S, census=PS.register_offset)["usable"]
 
 
@@ -188,7 +188,7 @@ def test_an_item_on_an_unproven_position_is_counted_and_in_no_apartment(proven):
             patch.object(TK, "label_boxes", lambda *a, **k: []), \
             patch.object(TK.psym, "symbol_at_label", lambda *a, **k: ((505.0, 405.0), 4)), \
             patch.object(TK, "register_offset", lambda a, m: {"usable": True, "dx": 0.0, "dy": 0.0}), \
-            patch.object(AL, "_checked", lambda old, a, b: dict(old, independently_confirmed=proven, confirmation="thin evidence")):
+            patch.object(AL, "_checked", lambda old, a, b, *_floors: dict(old, independently_confirmed=proven, confirmation="thin evidence")):
         got = TK.run_takeoff(a_pg, m_pg, ["EF-1"], {}, ["1A"], 56.0, reads=[], space=space)
     assert got["total"] == 1 and got["by_tag"] == {"EF-1": 1}
     rec = got["records"][0]

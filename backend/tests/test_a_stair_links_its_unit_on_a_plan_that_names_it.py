@@ -119,7 +119,7 @@ def _reg(usable=True, dx=0.0, dy=0.0):
 def _seed(floors, reg=None, proven=True):
     """`proven`: what the two plans' own evidence says of the offset (lib.plan_align); these floors carry no linework."""
     with patch("lib.plan_sheet.register", lambda a, b: reg or _reg()), \
-            patch("lib.plan_align._checked", lambda old, a, b: dict(old, independently_confirmed=proven)):
+            patch("lib.plan_align._checked", lambda old, a, b, *_floors: dict(old, independently_confirmed=proven)):
         return G.seed_from_stairs(floors, lambda p: None, 56.0)
 
 

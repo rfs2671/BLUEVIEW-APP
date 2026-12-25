@@ -509,7 +509,7 @@ class RulingOneHundredSeventeen(unittest.TestCase):
         self.assertEqual([n for n in res["not_checked"] if "P-200" in str(n.get("label"))], [])
         sk = one([k for k in res["skipped"] if "P-200.00" in k["what"]])
         self.assertIn("below-slab", sk["why"])
-        self.assertIn("no cellar", sk["why"])
+        self.assertIn("in the ground under the lowest slab", sk["why"])
         self.assertEqual((sk["pipe_rows"], sk["stack_rows"]), (1, 1))
         self.assertEqual(sk["level"], "below slab")
 
@@ -531,7 +531,7 @@ class RulingOneHundredSeventeen(unittest.TestCase):
         sk = one([k for k in res["skipped"] if "P-200.00" in k["what"]])
         self.assertEqual((sk["pipe_rows"], sk["stack_rows"]), (1, 1))
         self.assertEqual(sk["level"], "below slab")
-        self.assertIn("no cellar", sk["why"])
+        self.assertIn("in the ground under the lowest slab", sk["why"])
         # the same row WITHOUT the level is a storey's row and IS flagged
         res2 = C.check(structure(), [pipes([SPARE_PIPE]), dict(slab_stack, level=None)])
         self.assertEqual(len(flags(res2, C.KIND_STACK)), 1)

@@ -29,9 +29,9 @@ bays, mirrored apartments, a slab edge that fits at any position along it), so
 each kind compares only what one placement explains and the other does not.
 An alignment is accepted only when two kinds of evidence each prefer it that way
 over every truly different placement by plan_registration_confidence.MIN_MARGIN (at
-least one of the two is the inner walls or the grid names: the columns, the
-outline and the corners drawn on them are one frame, the same on every floor and
-on the building next door), no kind prefers another by that margin, the support
+least one of the two is the inner walls: the grid, the columns, the outline and
+the corners drawn on them are one frame, the same on every floor and on the next
+building with these bays), no kind prefers another by that margin, the support
 spreads over the plan, and a part of the matches held out of the fit lands
 within MAX_HOLDOUT_IN. Anything else is refused.
 
@@ -47,6 +47,7 @@ from __future__ import annotations
 import functools
 import logging
 import math
+import weakref
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -93,8 +94,27 @@ MIN_WALL_IN = 240.0
 #: what a placement must explain that the next one does not, per kind
 MIN_ONLY = {"grid": 1, "columns": 3, "outline": int(MIN_WALL_IN / SAMPLE_IN), "walls": int(MIN_WALL_IN / SAMPLE_IN),
             "corners": reg.MIN_ANCHORS}
-#: linework this close to the edge of the other sheet's drawing is its outline
+#: linework this close to the edge of the building drawn on the sheet is its outline (see building_runs, outline_of)
 OUTLINE_BAND_IN = 36.0
+#: the building is where at least MASS_SHARE as many lines are crossed as in its busy parts, in strips MASS_BIN_IN wide: a
+#: dimension string, a witness tick or a lot line beside it is crossed alone. A second stretch with MASS_SECOND of the
+#: longest one's linework is a second plan on the paper. The outline follows the building in strips OUTLINE_BIN_IN wide
+MASS_SHARE, MASS_BIN_IN, MASS_SECOND, OUTLINE_BIN_IN = 0.35, 12.0, 0.30, 24.0
+#: PATTERN_LINES or more like lines at one pitch up to PATTERN_PITCH_IN (treads, pavers, a hatch, bars) are a pattern: they fit
+#: again one pitch along and say nothing of the place, the scale or the turn. Even to PATTERN_EVEN_IN, alike when they
+#: share PATTERN_LIKE of their length
+PATTERN_LINES, PATTERN_PITCH_IN, PATTERN_EVEN_IN, PATTERN_LIKE = 5, 48.0, 0.3, 0.7
+#: a line through the centres of columns, or this near a line that ends at a grid bubble, is the grid
+GRID_LINE_IN = 1.5
+#: THE INNER WALLS SAY WHERE (walls_hold): of all shifts within WALLS_REACH_IN, more of them must meet at the place itself than
+#: MIN_MARGIN times any shift over DISTINCT_IN, in both directions, and WALLS_LEAST_IN of them at least
+WALLS_REACH_IN, WALLS_LEAST_IN = 120.0, 60.0
+#: one long wall (a corridor) says no more than this much of it: many walls decide, not one
+WALL_SAYS_IN = 120.0
+#: a sheet is refused as turned or mirrored when this share of its inner linework stands on the plan only so
+OTHERWISE_SHARE = 0.15
+#: where the inner walls stand as well another way, all that is drawn in the building says which, by this ratio
+WHOLE_SAYS = 2.0
 #: a segment this long (share of the paper) or this near its edge is the sheet's frame, not the building
 FRAME_SHARE, FRAME_MARGIN_PT = 0.8, 54.0
 MIN_COLUMN_SHARE = 0.30
@@ -102,6 +122,8 @@ MIN_COLUMN_SHARE = 0.30
 #: and corners are read in full, if they reach KEEP_SHARE of the best of any turn
 COARSE_STEP = 4
 KEEP_EACH = 8
+#: the map the candidates are ranked on: inches a cell across a line and along it, and the most cells of one (bytes)
+MAP_CELLS, MAP_MOST = np.array([0.25, 1.0]), 6.0e7
 KEEP_SHARE = 0.4
 #: after one standard ratio passes, another is read in full when its candidates explain this share of as much
 RIVAL_RATIO_SHARE = 0.6
@@ -118,7 +140,7 @@ MIN_SPREAD = reg.MIN_ANCHOR_SPREAD_FRAC
 CANDIDATES_PER_SOURCE = 12
 
 #: of the kinds of evidence, those that tell one floor or building from another on the same columns and outline
-OWN_KINDS = frozenset(("grid", "walls"))
+OWN_KINDS = frozenset(("walls",))
 #: columns that do not meet are overruled only by inner walls that stand on the plan's: this share of them, in this
 #: share of the ZONES x ZONES parts of the sheet. Measured: right roofs 0.44 and up in 0.88 and up of the parts;
 #: unrelated buildings on a like stair core 0.33 at most, in 0.75 at most
@@ -134,14 +156,24 @@ ZONES, ZONE_REACH_IN, ZONE_BEATS, ZONE_MIN_IN = 3, 48.0, 0.90, 96.0
 DRIFT_LINE_IN, DRIFT_OVERLAP_IN, DRIFT_REACH_IN = 20.0, 8.0, 16.0
 MAX_DRIFT, MAX_TURN, DRIFT_STEP = 0.015, 0.008, 0.0005
 DRIFT_GAIN, DRIFT_REFUSE_GAIN, DRIFT_MORE_IN, DRIFT_SAID_IN = 1.10, 1.25, 200.0, 0.25
+#: lines that run ENDS_LONG of the drawing's depth with ENDS_HELD of them on the plan's, at each of two sides ENDS_APART of
+#: the drawing apart, hold that direction's scale (_held_ends)
+ENDS_LONG, ENDS_HELD, ENDS_APART, ENDS_COLUMNS = 0.4, 0.5, 0.6, 3
+#: of the lines that lie on the plan's to a hair, a sheet off scale has at least this share in the strip it was fitted at
+STRIP_SHARE = 0.6
 #: a stretch of at least SECOND_PLAN_PART of the other sheet that hardly meets here and stands on the plan
 #: SECOND_PLAN_SHARE elsewhere, SECOND_PLAN_TIMES as much as here and SECOND_PLAN_IN inches of it, is another drawing
 #: on the same paper (a few lines of a thin sheet find a place anywhere)
 SECOND_PLAN_IN = 1500.0
 SECOND_PLAN_PART, SECOND_PLAN_SHARE, SECOND_PLAN_TIMES, SECOND_PLAN_REACH_IN = 0.15, 0.40, 3.0, 240.0
-#: a sheet under this share of the plan both ways draws one part of it (a stair, a core); another place at least
-#: REPEAT_APART_IN away that explains this share as much is the same part drawn twice in the building
-FRAGMENT_SHARE, REPEAT_SHARE, REPEAT_APART_IN = 0.55, 0.50, 36.0
+#: another place at least REPEAT_APART_IN away, with the sheet still on the plan (to REPEAT_ROOM_IN), that explains this
+#: share as much is the same part drawn twice in the building
+REPEAT_SHARE, REPEAT_APART_IN, REPEAT_ROOM_IN = 0.50, 36.0, 12.0
+
+
+#: a lot both sheets draw (lots_of): no side shorter than LOT_LEAST_IN, its lines end on each other within LOT_ENDS_IN (a mark
+#: or a survey note may cover a corner), and the two are of one size within LOT_SAME_IN
+LOT_LEAST_IN, LOT_ENDS_IN, LOT_SAME_IN = 240.0, 30.0, 1.0
 
 
 def quarter(pts: np.ndarray, rotation: int) -> np.ndarray:
@@ -257,6 +289,92 @@ def dashed(lines: np.ndarray) -> np.ndarray:
     return np.array(out, dtype=float).reshape(-1, 3)
 
 
+def patterned(lines: np.ndarray) -> np.ndarray:
+    """Which of these lines [(pos, lo, hi)] of one direction belong to a pattern (PATTERN_LINES)."""
+    n = len(lines)
+    out = np.zeros(n, dtype=bool)
+    if n < PATTERN_LINES:
+        return out
+    order = np.argsort(lines[:, 0], kind="stable")
+    L = lines[order]
+    size = L[:, 2] - L[:, 1]
+    # every two like lines up to one pitch apart
+    top = np.searchsorted(L[:, 0], L[:, 0] + PATTERN_PITCH_IN, side="right")
+    I, J = [], []
+    for a in range(0, n, 2000):                         # in blocks: a sheet of hatch has millions of neighbours
+        i0 = np.arange(a, min(a + 2000, n))
+        m = top[i0] - i0 - 1
+        i = np.repeat(i0, m)
+        j = np.arange(int(m.sum())) - np.repeat(np.cumsum(m) - m, m) + i + 1
+        ok = (np.minimum(L[i, 2], L[j, 2]) - np.maximum(L[i, 1], L[j, 1]) >= PATTERN_LIKE * np.maximum(size[i], size[j]))
+        ok &= L[j, 0] - L[i, 0] >= 2.0
+        I.append(i[ok]), J.append(j[ok])
+    i, j = np.concatenate(I), np.concatenate(J)
+    if not len(i):
+        return out
+    pitch = np.round((L[j, 0] - L[i, 0]) / (PATTERN_EVEN_IN / 2)).astype(np.int64)
+    key = lambda line, p: line * 1000 + p + 1           # noqa: E731
+
+    def follows(start_i, live):
+        """which steps go on: the line they end at starts another live step of the same pitch"""
+        keys = np.unique(key(start_i[live], pitch[live]))
+        return np.isin(key(j, pitch), keys) | np.isin(key(j, pitch - 1), keys) | np.isin(key(j, pitch + 1), keys)
+    live = np.ones(len(i), dtype=bool)
+    for _ in range(PATTERN_LINES - 2):
+        live = live & follows(i, live)
+    # `live` steps start a run of enough lines; every step reached from one belongs to it
+    part = live.copy()
+    for _ in range(PATTERN_LINES - 2):
+        ends = np.unique(key(j[part], pitch[part]))
+        part |= np.isin(key(i, pitch), ends) | np.isin(key(i, pitch - 1), ends) | np.isin(key(i, pitch + 1), ends)
+    out[order[i[part]]] = True
+    out[order[j[part]]] = True
+    return out
+
+
+def building_runs(across: np.ndarray) -> List[Tuple[float, float]]:
+    """[(lo, hi)] of the building, or of each plan on the paper, along one direction. `across`: where along it the samples of
+    the lines running that way lie, so a strip's count is the lines crossed there (MASS_SHARE)."""
+    if not len(across):
+        return []
+    lo = float(across.min())
+    c = np.bincount(((across - lo) / MASS_BIN_IN).astype(int)).astype(float)
+    ok = c >= MASS_SHARE * np.percentile(c[c > 0], 80)
+    at = np.flatnonzero(ok)
+    if not len(at):
+        return []
+    cut = np.flatnonzero(np.diff(at) > 3)               # a gap of two strips is a gap in the lines, not between two plans
+    parts = [(at[a], at[b]) for a, b in zip(np.r_[0, cut + 1], np.r_[cut, len(at) - 1])]
+    mass = [c[a:b + 1].sum() for a, b in parts]
+    return [(lo + a * MASS_BIN_IN, lo + (b + 1) * MASS_BIN_IN) for (a, b), m in zip(parts, mass) if m >= MASS_SECOND * max(mass)]
+
+
+def outline_of(P: np.ndarray, runs_here: Sequence[Tuple[float, float]], runs_along: Sequence[Tuple[float, float]]) -> np.ndarray:
+    """Which samples [(pos, along, ..)] of one direction lie at the building's outline or beside the building: within
+    OUTLINE_BAND_IN of the first or the last line met on the way across it, strip by strip, so an L keeps its shape."""
+    out = np.ones(len(P), dtype=bool)
+    if not len(P):
+        return out
+    slack = MASS_BIN_IN
+    along = np.zeros(len(P), dtype=bool)
+    for lo, hi in runs_along:
+        along |= (P[:, 1] >= lo - slack) & (P[:, 1] <= hi + slack)
+    b = ((P[:, 1] - P[:, 1].min()) / OUTLINE_BIN_IN).astype(int)
+    n = int(b.max()) + 1
+    for lo, hi in runs_here:
+        m = along & (P[:, 0] >= lo - slack) & (P[:, 0] <= hi + slack)
+        if not m.any():
+            continue
+        first, last = np.full(n + 4, np.inf), np.full(n + 4, -np.inf)
+        np.minimum.at(first, b[m] + 2, P[m, 0])
+        np.maximum.at(last, b[m] + 2, P[m, 0])
+        # a door or a window leaves a gap in the wall: the strips beside say where it runs
+        first = np.min([first[i:n + i] for i in range(5)], axis=0)
+        last = np.max([last[i:n + i] for i in range(5)], axis=0)
+        out[m] = (P[m, 0] <= first[b[m]] + OUTLINE_BAND_IN) | (P[m, 0] >= last[b[m]] - OUTLINE_BAND_IN)
+    return out
+
+
 def rectangles(H: np.ndarray, V: np.ndarray, lo: float, hi: float, snap: float) -> np.ndarray:
     """Closed axis rectangles with both sides in [lo, hi]: [(cx, cy, w, h)].
     Each side must be drawn (one segment covering it)."""
@@ -341,6 +459,26 @@ def grid_lines(sheet: dict, H: np.ndarray, V: np.ndarray) -> List[Tuple[str, str
     return [(n, a, p) for (n, a), p in out.items()]
 
 
+def _bubble_lines(sheet: dict, rotation: int, ppi: float) -> Dict[str, List[float]]:
+    """Where the lines that end at a grid bubble run, named or not: {"x": [inches], "y": [inches]} on the turned sheet."""
+    bubbles = sheet["bubbles"] if sheet.get("bubbles") is not None else bubbles_of(sheet.get("drawings"))
+    out: Dict[str, List[float]] = {"x": [], "y": []}
+    if not bubbles:
+        return out
+    H, V = _axis_segments(np.asarray(sheet.get("segs") or (), dtype=float).reshape(-1, 4))
+    for cx, cy, r in bubbles:
+        for axis, L, c, along in (("x", V, cx, cy), ("y", H, cy, cx)):
+            if not len(L):
+                continue
+            near = (np.abs(L[:, 0] - c) <= 1.5) & (np.minimum(np.abs(L[:, 1] - along), np.abs(L[:, 2] - along)) <= 2 * r + 6)
+            near &= L[:, 2] - L[:, 1] >= r
+            if near.any():
+                p = quarter(np.array([[c, 0.0] if axis == "x" else [0.0, c]]), rotation)[0] / ppi
+                new = axis if rotation in (0, 180) else ("y" if axis == "x" else "x")
+                out[new].append(float(p[0] if new == "x" else p[1]))
+    return out
+
+
 class Features:
     """One sheet's evidence in REAL INCHES at `ppi` pt per inch, turned by
     `rotation` quarter turns."""
@@ -371,19 +509,23 @@ class Features:
         self.columns = R
         self.lines = {"x": lines_of(V, 2.0, LINE_MIN_IN), "y": lines_of(H, 2.0, LINE_MIN_IN)}
         self.pieces = {"x": dashed(lines_of(V, 2.0, PIECE_MIN_IN)), "y": dashed(lines_of(H, 2.0, PIECE_MIN_IN))}
+        self.pieces = {ax: L[~patterned(L)] for ax, L in self.pieces.items()}
         self.samples = {ax: samples_of(self.pieces[ax]) for ax in ("x", "y")}
-        # which samples lie at the edge of the drawing
-        every = np.vstack([np.stack([self.samples["x"][:, 0], self.samples["x"][:, 1]], 1),
-                           np.stack([self.samples["y"][:, 1], self.samples["y"][:, 0]], 1)])
-        if len(every):
-            lo, hi = every.min(0), every.max(0)
-        else:
-            lo = hi = np.zeros(2)
-        self.edge = {}
+        # which samples lie at the outline of the building (`edge`), and which are walls inside it (`own`): neither its
+        # outline nor its grid, both of which are the frame again
+        self.runs = {"x": building_runs(self.samples["y"][:, 1]), "y": building_runs(self.samples["x"][:, 1])}
+        self.edge = {ax: outline_of(self.samples[ax], self.runs[ax], self.runs[other]) for ax, other in (("x", "y"), ("y", "x"))}
+        at = _bubble_lines(sheet, rotation, ppi)
+        self.own = {}
         for i, ax in enumerate(("x", "y")):
-            P = self.samples[ax]
-            xy = P[:, :2] if i == 0 else P[:, [1, 0]]
-            self.edge[ax] = (((xy - lo) <= OUTLINE_BAND_IN) | ((hi - xy) <= OUTLINE_BAND_IN))[:, i]
+            L = self.pieces[ax]
+            grid = np.zeros(len(L), dtype=bool)
+            if len(at[ax]):
+                grid |= np.abs(L[:, 0][:, None] - np.asarray(at[ax])[None, :]).min(1) <= GRID_LINE_IN if len(L) else False
+            if len(R) and len(L):
+                grid |= ((np.abs(L[:, 0][:, None] - R[None, :, i]) <= GRID_LINE_IN) & (L[:, 1][:, None] <= R[None, :, 1 - i])
+                         & (L[:, 2][:, None] >= R[None, :, 1 - i])).sum(1) >= 2
+            self.own[ax] = ~self.edge[ax] & ~(grid[self.samples[ax][:, 2].astype(int)] if len(L) else np.zeros(0, dtype=bool))
         self._line_trees: Dict[str, Any] = {}
         grids = []
         if sheet.get("words") and (sheet.get("drawings") or sheet.get("bubbles")):
@@ -395,6 +537,7 @@ class Features:
         self.grids = grids
         self._tree = None
         self._column_tree = None
+        self._column_sides = None
 
     def line_tree(self, ax: str):
         """The samples of one direction, the across-line axis stretched so that a
@@ -403,6 +546,13 @@ class Features:
             P = self.samples[ax][:, :2]
             self._line_trees[ax] = cKDTree(P * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0])) if len(P) else None
         return self._line_trees[ax]
+
+    @property
+    def column_sides(self) -> Dict[str, np.ndarray]:
+        """Which samples run along the sides of the sheet's columns."""
+        if self._column_sides is None:
+            self._column_sides = _sides_of(self.columns, self)
+        return self._column_sides
 
     @property
     def column_tree(self):
@@ -429,22 +579,23 @@ def _features(sheet: dict, ppi: float, rotation: int) -> Features:
 
 # ── candidate placements: t with  other = arch + t  (inches) ───────────────
 
-def _peaks(T: np.ndarray, W: Optional[np.ndarray] = None, cell: float = 2.0,
+def _peaks(T, W: Optional[np.ndarray] = None, cell: float = 2.0,
            n: int = CANDIDATES_PER_SOURCE, sep: float = DISTINCT_IN) -> List[np.ndarray]:
-    """The n best separated peaks of a cloud of shift votes."""
-    if not len(T):
+    """The n best separated peaks of a cloud of shift votes: [(x, y)], or its columns one by one (millions are read faster so)."""
+    V = [np.ascontiguousarray(T[:, i]) for i in range(T.shape[1])] if isinstance(T, np.ndarray) else list(T)
+    if not len(V[0]):
         return []
     out: List[np.ndarray] = []
     # two half-offset lattices, so no peak is split by a cell edge: (each vote's cell, the held cells, what each holds)
     lattices, vals = [], []
+    low = [math.floor(float(v.min()) / cell) * cell for v in V]          # from here every vote is positive, and cutting off is rounding down
     for off in (0.0, cell / 2):
-        k = np.floor((T + off) / cell).astype(np.int64)
         # one integer per cell: sorting 2-D rows is many times slower
-        key = k[:, 0] - k[:, 0].min()
-        size = int(key.max()) + 1
-        for i in range(1, k.shape[1]):
-            n_i = int(np.ptp(k[:, i])) + 1
-            key = key * n_i + (k[:, i] - k[:, i].min())
+        key, size = None, 1
+        for v, lo in zip(V, low):
+            k = ((v - (lo - off)) * (1.0 / cell)).astype(np.int64)
+            n_i = int(k.max()) + 1
+            key = k if key is None else key * n_i + k
             size *= n_i
         if size <= min(DENSE_CELLS, 8 * len(key)):     # number the held cells in place: no sort of millions of votes
             count = np.bincount(key)
@@ -462,7 +613,7 @@ def _peaks(T: np.ndarray, W: Optional[np.ndarray] = None, cell: float = 2.0,
 
     def centres(pick: np.ndarray) -> np.ndarray:
         """The mean vote of each picked cell (`pick` in order): only the votes in those cells are read."""
-        C = np.zeros((len(pick), T.shape[1]))
+        C = np.zeros((len(pick), len(V)))
         for n_l, (key, cells) in enumerate(lattices):
             here = (pick < first) == (n_l == 0)
             if not here.any():
@@ -471,10 +622,10 @@ def _peaks(T: np.ndarray, W: Optional[np.ndarray] = None, cell: float = 2.0,
             at = np.full(int(cells[-1]) + 1, -1, dtype=np.int32)
             at[mine] = np.arange(len(mine), dtype=np.int32)
             slot = at[key]
-            v = np.flatnonzero(slot >= 0)
-            slot, w = slot[v], np.ones(len(v)) if W is None else W[v]
+            at_v = np.flatnonzero(slot >= 0)
+            slot, w = slot[at_v], np.ones(len(at_v)) if W is None else W[at_v]
             total = np.bincount(slot, weights=w, minlength=len(mine))
-            C[here] = np.stack([np.bincount(slot, weights=w * T[v, i], minlength=len(mine)) / total for i in range(T.shape[1])], 1)
+            C[here] = np.stack([np.bincount(slot, weights=w * v[at_v], minlength=len(mine)) / total for v in V], 1)
         return C
     # the best first, ties in cell order; the few best cells are nearly always enough, so the rest are sorted only if not
     for most in (PEAKS_READ, len(S)):
@@ -515,8 +666,7 @@ def candidates(a: Features, o: Features) -> List[np.ndarray]:
     if len(a.corners) and len(o.corners):
         step = max(1, len(o.corners) // 1500)
         step_a = max(1, len(a.corners) // 4000)
-        T = (o.corners[::step, None, :] - a.corners[None, ::step_a, :]).reshape(-1, 2)
-        out += _peaks(T)
+        out += _peaks([(o.corners[::step, None, i] - a.corners[None, ::step_a, i]).ravel() for i in (0, 1)])
     # grid names: each shared name fixes one axis
     gx = [o_p - a_p for n, ax, o_p in o.grids for m, bx, a_p in a.grids if n == m and ax == bx == "x"]
     gy = [o_p - a_p for n, ax, o_p in o.grids for m, bx, a_p in a.grids if n == m and ax == bx == "y"]
@@ -571,9 +721,31 @@ def _medians(v: np.ndarray, line: np.ndarray, start: np.ndarray, n: np.ndarray) 
     return (s[start + (n - 1) // 2] + s[start + n // 2]) / 2
 
 
-def screen(a: Features, o: Features, t) -> Tuple[int, float, int]:
+def _near_map(A: Optional[np.ndarray]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """(corner, cells) of the ground within a line's match of the plan's samples of one direction, MAP_CELLS inches a cell:
+    where hundreds of candidates are only ranked, looking up a cell does for a search."""
+    if A is None or not len(A):
+        return None
+    P = A[:, :2]
+    reach = np.array([LINE_MATCH_IN, SAMPLE_IN])
+    lo = P.min(0) - 2 * reach
+    shape = np.ceil((P.max(0) + 2 * reach - lo) / MAP_CELLS).astype(int) + 1
+    if float(shape[0]) * float(shape[1]) > MAP_MOST:
+        return None
+    cells = np.zeros(int(shape[0] * shape[1]), dtype=bool)
+    at = np.floor((P - lo) / MAP_CELLS).astype(np.int64)
+    span = np.ceil(reach / MAP_CELLS).astype(int)
+    for u in range(-span[0], span[0] + 1):
+        for v in range(-span[1], span[1] + 1):
+            c = at + (u, v)
+            ok = (np.abs((c + 0.5) * MAP_CELLS + lo - P) <= reach).all(1)
+            cells[c[ok, 0] * shape[1] + c[ok, 1]] = True
+    return lo, cells.reshape(shape)
+
+
+def screen(a: Features, o: Features, t, maps: Optional[Dict[str, Any]] = None) -> Tuple[int, float, int]:
     """(columns, inches of linework, corners) a candidate explains, read on every COARSE_STEP-th sample: it only says
-    which candidates are worth reading properly."""
+    which candidates are worth reading properly. `maps`: the plan's _near_map of each direction."""
     cols = 0
     if len(a.columns) and len(o.columns):
         d, j = a.column_tree.query(o.columns[:, :2] - t, distance_upper_bound=COLUMN_MATCH_IN)
@@ -585,19 +757,52 @@ def screen(a: Features, o: Features, t) -> Tuple[int, float, int]:
         if tree is None or not len(B):
             continue
         q = np.stack([B[:, 0] - t[i], B[:, 1] - t[1 - i]], 1)
-        d, _j = tree.query(q * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0]), p=np.inf, distance_upper_bound=SAMPLE_IN,
-                           workers=WORKERS)
-        ok = runs(np.isfinite(d), B[:, 2].astype(int), math.ceil(RUN_MIN_IN / SAMPLE_IN / COARSE_STEP))
+        near = (maps or {}).get(ax)
+        if near is not None:
+            lo, cells = near
+            c = np.floor((q - lo) / MAP_CELLS).astype(np.int64)
+            on = ((c >= 0) & (c < cells.shape)).all(1)
+            on[on] = cells[c[on, 0], c[on, 1]]
+        else:
+            d, _j = tree.query(q * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0]), p=np.inf, distance_upper_bound=SAMPLE_IN,
+                               workers=WORKERS)
+            on = np.isfinite(d)
+        ok = runs(on, B[:, 2].astype(int), math.ceil(RUN_MIN_IN / SAMPLE_IN / COARSE_STEP))
         length += int(ok.sum())
     return cols, length * SAMPLE_IN * COARSE_STEP, corner_count(a, o, t)[0]
 
 
+#: the maps of the plan read last (weakly held): its four turns and the next scale ask for the same ones
+_LAST_MAPS: Tuple[Any, Dict[str, Any]] = (lambda: None, {})
+
+
+def _maps_of(a: Features) -> Dict[str, Any]:
+    global _LAST_MAPS
+    of, maps = _LAST_MAPS
+    if of() is not a:
+        maps = {ax: _near_map(a.samples[ax]) for ax in ("x", "y")}
+        _LAST_MAPS = (weakref.ref(a, _forget_maps), maps)
+    return maps
+
+
+def _forget_maps(ref) -> None:
+    global _LAST_MAPS
+    if _LAST_MAPS[0] is ref:
+        _LAST_MAPS = (lambda: None, {})
+
+
 def screened(a: Features, o: Features) -> List[Tuple[np.ndarray, Tuple[int, float, int]]]:
+    kept = o.__dict__.setdefault("_screened", {}).get(id(a))
+    if kept is not None and kept[0]() is a:             # weakly: a sheet read once must not keep every plan it was tried on
+        return kept[1]
     seen: List[np.ndarray] = []
     for t in candidates(a, o):
         if not any(np.abs(t - s).max() <= 1.0 for s in seen):
             seen.append(t)
-    return [(t, screen(a, o, t)) for t in seen]
+    maps = _maps_of(a)
+    got = [(t, screen(a, o, t, maps)) for t in seen]
+    o._screened[id(a)] = (weakref.ref(a), got)
+    return got
 
 
 def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
@@ -607,7 +812,7 @@ def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
     for i, ax in enumerate(("x", "y")):
         B, tree = o.samples[ax], a.line_tree(ax)
         empty = {"res": np.zeros(0), "pos": np.zeros(0), "mid": np.zeros(0), "mask": np.zeros(len(B), dtype=bool),
-                 "share": 0.0, "length": 0.0, "n": 0}
+                 "frame": np.zeros(len(B), dtype=bool), "share": 0.0, "length": 0.0, "n": 0}
         out[ax] = empty
         if tree is None or not len(B):
             continue
@@ -627,7 +832,9 @@ def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
         res, pos, mid = (_medians(v, line, starts[pick], per[pick]) for v in (r, A[j[ok], 0], q[ok, 1]))
         # only an unbroken stretch counts: a crossing or a hatch stroke that happens to lie there does not
         hit = runs(ok, B[:, 2].astype(int), int(RUN_MIN_IN / SAMPLE_IN))
-        out[ax] = {"res": res, "pos": pos, "mid": mid, "mask": hit,
+        frame = np.zeros(len(B), dtype=bool)
+        frame[ok] = ~a.own[ax][j[ok]]
+        out[ax] = {"res": res, "pos": pos, "mid": mid, "mask": hit, "frame": frame,
                    "share": float(hit.mean()), "length": float(hit.sum() * SAMPLE_IN), "n": len(res)}
     return out
 
@@ -697,7 +904,8 @@ def read_placement(a: Features, o: Features, t: np.ndarray) -> Dict[str, Any]:
     hit = np.concatenate([L["x"]["mask"], L["y"]["mask"]])
     # the sides of a column that stands on the plan's column are that column again, never a wall as well
     sides = _sides_of(o.columns[cmask[0]], o)
-    inner = {ax: L[ax]["mask"] & ~o.edge[ax] & ~sides[ax] for ax in ("x", "y")}
+    # ... and what lies on the plan's own outline or grid says no more than those do
+    inner = {ax: L[ax]["mask"] & o.own[ax] & ~L[ax]["frame"] & ~sides[ax] for ax in ("x", "y")}
     wall = np.concatenate([inner["x"], inner["y"]])
     P = np.vstack([o.samples["x"][:, :2], o.samples["y"][:, [1, 0]]])
     return {"t": t, "columns": len(cres), "column_res": cres, "column_at": cat, "lines": L,
@@ -719,7 +927,7 @@ def _speaks(kind: str, p: dict, o: Features) -> bool:
         return p["columns"] >= MIN_COLUMNS and p["columns"] >= MIN_COLUMN_SHARE * min(len(o.columns), 40)
     if kind in ("outline", "walls"):
         # enough of it, and it must hold in both directions: lines of one direction fix one axis only
-        edge = {ax: o.edge[ax] if kind == "outline" else ~o.edge[ax] for ax in ("x", "y")}
+        edge = {ax: o.edge[ax] if kind == "outline" else o.own[ax] for ax in ("x", "y")}
         got = {ax: int((p["lines"][ax]["mask"] & edge[ax] if kind == "outline" else p["inner"][ax]).sum()) for ax in ("x", "y")}
         return (min(got.values()) * SAMPLE_IN >= MIN_WALL_IN / 4
                 and sum(got.values()) >= MIN_WALL_SHARE * max(int(edge["x"].sum() + edge["y"].sum()), 1))
@@ -816,9 +1024,11 @@ def spread_of(best: dict, o: Features) -> float:
     return float(np.min(got / np.maximum(want, 1e-9)))
 
 
-def enough_kinds(kinds) -> bool:
-    """Two kinds of evidence, one of them a floor's own (OWN_KINDS)."""
-    return len(set(kinds or ())) >= 2 and bool(OWN_KINDS & set(kinds))
+def enough_kinds(kinds, floors: bool = False) -> bool:
+    """Two kinds of evidence, one of them a floor's own (OWN_KINDS). Two floors of one building (`floors`) share no wall for
+    certain: there the columns and the building's outline, each better here than anywhere else, fix the shift."""
+    k = set(kinds or ())
+    return (len(k) >= 2 and bool(OWN_KINDS & k)) or (floors and {"columns", "outline"} <= k)
 
 
 # ── what the matches do not say ────────────────────────────────────────────
@@ -829,29 +1039,45 @@ def _drawn(f: Features) -> np.ndarray:
 
 
 def _inner_share(p: dict, o: Features) -> float:
-    return p["walls"] / max(int((~o.edge["x"]).sum() + (~o.edge["y"]).sum()), 1)
+    """How much of the sheet's linework inside the building stands on the plan's."""
+    return p["walls"] / max(int(o.own["x"].sum() + o.own["y"].sum()), 1)
 
 
-def _beside(a: Features, o: Features, t, reach: float) -> Dict[str, np.ndarray]:
-    """Per axis, every two long lines of the two sheets that run beside each other, `reach` apart at most:
+def _long(f: Features, own: bool = False) -> Dict[str, np.ndarray]:
+    """The lines of a sheet long enough to be read beside another's; with `own` only those that are walls inside the building."""
+    out = {}
+    for ax in ("x", "y"):
+        L = f.pieces[ax]
+        keep = L[:, 2] - L[:, 1] >= DRIFT_LINE_IN
+        if own and len(L):
+            line = f.samples[ax][:, 2].astype(int)
+            keep &= np.bincount(line, weights=f.own[ax] & ~f.column_sides[ax], minlength=len(L)) * 2 > np.bincount(line, minlength=len(L))
+        out[ax] = L[keep]
+    return out
+
+
+def _beside(A: Dict[str, np.ndarray], O: Dict[str, np.ndarray], t, reach: float) -> Dict[str, np.ndarray]:
+    """Per axis, every two lines of the two sheets (_long) that run beside each other, `reach` apart at most:
     [(how far apart, overlap, where the other's line is, the middle of the overlap)]."""
     out = {}
     for i, ax in enumerate(("x", "y")):
-        P, Q = a.pieces[ax], o.pieces[ax]
-        P, Q = P[P[:, 2] - P[:, 1] >= DRIFT_LINE_IN], Q[Q[:, 2] - Q[:, 1] >= DRIFT_LINE_IN]
+        P, Q = A[ax], O[ax]
         if not len(P) or not len(Q):
             out[ax] = np.zeros((0, 4))
             continue
         P = P[np.argsort(P[:, 0], kind="stable")]
         q = Q - np.array([t[i], t[1 - i], t[1 - i]])
         lo, hi = np.searchsorted(P[:, 0], q[:, 0] - reach), np.searchsorted(P[:, 0], q[:, 0] + reach)
-        n = hi - lo
-        j = np.repeat(np.arange(len(q)), n)
-        k = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n) + np.repeat(lo, n)
-        top, end = np.minimum(q[j, 2], P[k, 2]), np.maximum(q[j, 1], P[k, 1])
-        ok = top - end >= DRIFT_OVERLAP_IN
-        j, k = j[ok], k[ok]
-        out[ax] = np.stack([q[j, 0] - P[k, 0], (top - end)[ok], q[j, 0], (top + end)[ok] / 2], 1)
+        parts = [np.zeros((0, 4))]
+        for a in range(0, len(q), 4000):                # in blocks, so that a dense sheet stays small in memory
+            n = (hi - lo)[a:a + 4000]
+            j = np.repeat(np.arange(a, a + len(n)), n)
+            k = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n) + np.repeat(lo[a:a + 4000], n)
+            top, end = np.minimum(q[j, 2], P[k, 2]), np.maximum(q[j, 1], P[k, 1])
+            ok = top - end >= DRIFT_OVERLAP_IN
+            j, k = j[ok], k[ok]
+            parts.append(np.stack([q[j, 0] - P[k, 0], (top - end)[ok], q[j, 0], (top + end)[ok] / 2], 1))
+        out[ax] = np.vstack(parts)
     return out
 
 
@@ -863,15 +1089,63 @@ def _meet(d: np.ndarray, w: np.ndarray, reach: float, cell: float = 0.25) -> np.
     return np.convolve(np.bincount(at[ok], weights=w[ok], minlength=n), np.ones(4), "same")
 
 
-def drift(a: Features, o: Features, t) -> Dict[str, float]:
-    """How the other sheet's lines run away from the plan's towards the edges: {"scale", "turn", "gain", "worst_in"}.
+def _held_ends(o: Features, p_lines: Dict[str, Any]) -> Dict[str, bool]:
+    """Per direction: do the lines along each of two opposite sides of the sheet's drawing lie on the plan's? A sheet off
+    scale that way, or turned, cannot hold both its lot lines or slab edges, whatever its other lines say. The lines of one
+    side are read together, for a wall has several and a wrong scale brings one of them onto another."""
+    out = {}
+    for ax in ("x", "y"):
+        S, hit = o.samples[ax], p_lines[ax]["mask"]
+        out[ax] = False
+        if len(S) < 2:
+            continue
+        depth, n = np.ptp(S[:, 1]), int(np.ptp(S[:, 0])) + 1
+        at = (S[:, 0] - S[:, 0].min()).astype(int)      # the drawing in strips of an inch: a wall broken by windows is one line
+        drawn, on = np.bincount(at, minlength=n), np.bincount(at, weights=hit, minlength=n)
+        full = np.flatnonzero(drawn * SAMPLE_IN >= ENDS_LONG * depth)
+        if not len(full) or full[-1] - full[0] < ENDS_APART * n:
+            continue
+        near = OUTLINE_BAND_IN
+        out[ax] = all(on[g].sum() >= ENDS_HELD * drawn[g].sum() for g in (full[full <= full[0] + near], full[full >= full[-1] - near]))
+    return out
 
-    A sheet plotted off scale or askew fits near one place only, and the features that still match say nothing of it.
-    So every pair of lines running beside each other is read, matched or not, and the one change of scale and turn
-    that brings the most of them together is found; `gain` is how much more meets with it than without, `worst_in`
-    how far it puts the farthest drawn point of the other sheet from where this placement has it."""
-    none = {"scale": 0.0, "turn": 0.0, "gain": 1.0, "more_in": 0, "worst_in": 0.0}
-    near = _beside(a, o, t, DRIFT_REACH_IN)
+
+def _held_columns(a: Features, columns: np.ndarray) -> Tuple[List[bool], bool]:
+    """([across, up], turn): do ENDS_COLUMNS of the sheet's columns at each side of the building stand on the plan's, within
+    half of what a line may be off? `columns` are the matched ones, [(x, y, how far off across, up)]. No scale but the one the
+    sheet is laid at does that in the direction they are apart, and no turn where they are not moved across it either."""
+    on = np.abs(columns[:, 2:]) <= LINE_MATCH_IN / 2
+
+    def ends(i, ok):
+        at, runs = np.sort(columns[ok, i]), a.runs["xy"[i]]
+        return bool(runs) and len(at) >= 2 * ENDS_COLUMNS and at[-ENDS_COLUMNS] - at[ENDS_COLUMNS - 1] >= ENDS_APART * (runs[-1][1] - runs[0][0])
+    return [ends(i, on[:, i]) for i in (0, 1)], any(ends(i, on.all(1)) for i in (0, 1))
+
+
+def _exact_all_over(N: np.ndarray, e: float) -> bool:
+    """Do the lines that lie on the plan's to a hair stand further apart than a sheet off scale by `e` lets them? Such a sheet
+    has them in one strip where it was fitted, and a few by chance elsewhere. `N` is _beside's."""
+    on = np.abs(N[:, 0]) <= LINE_MATCH_IN / 3
+    pos, w = N[on, 2], N[on, 1]
+    if not len(pos):
+        return False
+    order = np.argsort(pos)
+    pos, sums = pos[order], np.r_[0.0, np.cumsum(w[order])]
+    strip = sums[np.searchsorted(pos, pos + 2 * LINE_MATCH_IN / abs(e), side="right")] - sums[:-1]
+    return bool(strip.max() < STRIP_SHARE * sums[-1])
+
+
+def drift(a: Features, o: Features, t, lines: Optional[Dict[str, Any]] = None, columns: Optional[np.ndarray] = None) -> Dict[str, Any]:
+    """How the other sheet's lines run away from the plan's towards the edges: {"scale", "scales" (across, up), "turn", "gain",
+    "worst_in"}.
+
+    A sheet plotted off scale, stretched one way or askew fits near one place only, and the features that still match say
+    nothing of it. So every pair of lines running beside each other is read, matched or not, and the change of scale of each
+    direction and the turn that bring the most of them together are found; `gain` is how much more meets with it than
+    without in the direction where it says the most, `worst_in` how far it puts the farthest drawn point of the other sheet
+    from where this placement has it."""
+    none = {"scale": 0.0, "scales": [0.0, 0.0], "turn": 0.0, "gain": 1.0, "more_in": 0, "worst_in": 0.0}
+    near = _beside(_long(a), _long(o), t, DRIFT_REACH_IN)
     P = _drawn(o) - t
     if not len(P) or not len(near["x"]) or not len(near["y"]):
         return none
@@ -882,58 +1156,84 @@ def drift(a: Features, o: Features, t) -> Dict[str, float]:
     if not len(P):
         return none
     half = np.abs(P - ctr).max(0)
+    sign = (1.0, -1.0)
 
-    def read(e, th):
-        got, at = 0.0, []
-        for i, ax in enumerate(("x", "y")):
-            N = near[ax]
-            d = N[:, 0] - e * (N[:, 2] - ctr[i]) + (th if i == 0 else -th) * (N[:, 3] - ctr[1 - i])
-            c = _meet(d, N[:, 1], DRIFT_REACH_IN)
-            # the place was fitted somewhere on the sheet, so its middle is off by no more than the change itself gives
-            room = min(DRIFT_REACH_IN - 1.0, abs(e) * half[i] + abs(th) * half[1 - i] + 0.5)
-            m, r = len(c) // 2, int(room / 0.25)
-            k = m - r + int(c[m - r:m + r + 1].argmax())
-            got += float(c[k])
-            at.append((k - m) * 0.25)
-        return got, at
-    here, at = read(0.0, 0.0)
-    if here <= 0:
+    def read(i, e, th):
+        """(what meets, at which shift) in direction i with its scale changed by e and the sheet turned by th"""
+        N = near["xy"[i]]
+        d = N[:, 0] - e * (N[:, 2] - ctr[i]) + sign[i] * th * (N[:, 3] - ctr[1 - i])
+        c = _meet(d, N[:, 1], DRIFT_REACH_IN)
+        # the place was fitted somewhere on the sheet, so its middle is off by no more than the change itself gives
+        room = min(DRIFT_REACH_IN - 1.0, abs(e) * half[i] + abs(th) * half[1 - i] + 0.5)
+        m, r = len(c) // 2, int(room / 0.25)
+        k = m - r + int(c[m - r:m + r + 1].argmax())
+        return float(c[k]), (k - m) * 0.25
+
+    def scale_of(i, th, around=None):
+        steps = (np.arange(-MAX_DRIFT, MAX_DRIFT + DRIFT_STEP / 2, DRIFT_STEP) if around is None
+                 else around + np.arange(-4, 5) * DRIFT_STEP / 5)
+        top = (read(i, 0.0 if around is None else around, th), 0.0 if around is None else around)
+        for e in steps:
+            g = read(i, float(e), th)
+            if g[0] > top[0][0] * 1.0001:
+                top = (g, float(e))
+        return top
+    here = [read(i, 0.0, 0.0)[0] for i in (0, 1)]
+    if min(here) <= 0:
         return none
-    best = (here, 0.0, 0.0, at)
+    held = _held_ends(o, lines or match_lines(a, o, t))
+    turns = not held["x"] and not held["y"]             # a direction whose two ends lie on the plan's is on its scale
+    free = [not held["x"], not held["y"]]
+    if columns is not None:
+        scales, turn = _held_columns(a, columns)
+        free, turns = [f and not h for f, h in zip(free, scales)], turns and not turn
+    es, th = [0.0, 0.0], 0.0
     for _ in range(2):
-        for e in np.arange(-MAX_DRIFT, MAX_DRIFT + DRIFT_STEP / 2, DRIFT_STEP):
-            g, m = read(e, best[2])
-            if g > best[0] * 1.0001:
-                best = (g, float(e), best[2], m)
-        for th in np.arange(-MAX_TURN, MAX_TURN + DRIFT_STEP / 2, DRIFT_STEP):
-            g, m = read(best[1], th)
-            if g > best[0] * 1.0001:
-                best = (g, best[1], float(th), m)
-    for e in best[1] + np.arange(-4, 5) * DRIFT_STEP / 5:
-        g, m = read(e, best[2])
-        if g > best[0] * 1.0001:
-            best = (g, float(e), best[2], m)
-    g, e, th, m = best
-    # the change those lines want exactly: a least-squares fit of the pairs that meet with it, [x shift, y shift, scale, turn]
+        es = [scale_of(i, th)[1] if free[i] else 0.0 for i in (0, 1)]
+        if turns:
+            top = sum(read(i, es[i], th)[0] for i in (0, 1))
+            for v in np.arange(-MAX_TURN, MAX_TURN + DRIFT_STEP / 2, DRIFT_STEP):
+                g = sum(read(i, es[i], float(v))[0] for i in (0, 1))
+                if g > top * 1.0001:
+                    top, th = g, float(v)
+    es = [scale_of(i, th, es[i])[1] if free[i] else 0.0 for i in (0, 1)]
+    for i in (0, 1):
+        if (free[i] and abs(es[i]) * half[i] > LINE_MATCH_IN and read(i, es[i], th)[0] < DRIFT_REFUSE_GAIN * here[i]
+                and _exact_all_over(near["xy"[i]], es[i])):
+            free[i], es[i] = False, 0.0
+    got = [read(i, es[i], th) for i in (0, 1)]
+    m = [g[1] for g in got]
+    # a direction whose own lines gain nothing by the change keeps its scale: only the one that speaks is fitted
+    says = [free[i] and got[i][0] >= DRIFT_GAIN * here[i] and got[i][0] - here[i] >= DRIFT_MORE_IN / 2 for i in (0, 1)]
+    k = max((0, 1), key=lambda i: (got[i][0] / here[i], got[i][0] - here[i]))
+    # the change those lines want exactly: a least-squares fit of the pairs that meet with it: [shifts, scales, turn]
     rows, want, weight = [], [], []
-    for i, ax in enumerate(("x", "y")):
-        N = near[ax]
+    for i in (0, 1):
+        N = near["xy"[i]]
         u, v = N[:, 2] - ctr[i], N[:, 3] - ctr[1 - i]
-        left = N[:, 0] - e * u + (th if i == 0 else -th) * v - m[i]
+        left = N[:, 0] - es[i] * u + sign[i] * th * v - m[i]
         ok = np.abs(left) <= LINE_MATCH_IN
-        axis = np.zeros((int(ok.sum()), 2))
-        axis[:, i] = 1.0
-        rows.append(np.column_stack([axis, u[ok], (-v if i == 0 else v)[ok]]))
+        cols = np.zeros((int(ok.sum()), 5))
+        cols[:, i] = 1.0
+        cols[:, 2 + i] = u[ok] if says[i] else 0.0
+        cols[:, 4] = -sign[i] * v[ok] if turns else 0.0
+        rows.append(cols)
         want.append(N[ok, 0])
         weight.append(np.sqrt(N[ok, 1]))
     M, y, w = np.vstack(rows), np.concatenate(want), np.concatenate(weight)
     if len(y) >= 8:
-        (m0, m1, e, th), *_ = np.linalg.lstsq(M * w[:, None], y * w, rcond=None)
-        m = (float(m0), float(m1))
+        fit, *_ = np.linalg.lstsq(M * w[:, None], y * w, rcond=None)
+        m, es, th = [float(fit[0]), float(fit[1])], [float(fit[2]), float(fit[3])], float(fit[4])
     q = P - ctr
-    off = np.stack([e * q[:, 0] - th * q[:, 1] + m[0], e * q[:, 1] + th * q[:, 0] + m[1]], 1)
-    return {"scale": round(float(e), 5), "turn": round(float(th), 5), "gain": round(g / here, 3), "more_in": round(g - here),
-            "worst_in": round(float(np.hypot(off[:, 0], off[:, 1]).max()), 3)}
+    off = np.stack([es[0] * q[:, 0] - th * q[:, 1] + m[0], es[1] * q[:, 1] + th * q[:, 0] + m[1]], 1)
+    big = max(es, key=abs)
+    return {"scale": round(big, 5), "scales": [round(e, 5) for e in es], "turn": round(float(th), 5), "gain": round(got[k][0] / here[k], 3),
+            "more_in": round(got[k][0] - here[k]), "worst_in": round(float(np.hypot(off[:, 0], off[:, 1]).max()), 3)}
+
+
+def _drift_of(a: Features, o: Features, p: dict) -> Dict[str, Any]:
+    at, res = np.asarray(p["column_at"], dtype=float).reshape(-1, 2), np.asarray(p["column_res"], dtype=float).reshape(-1, 2)
+    return dict(drift(a, o, p["t"], p["lines"], np.hstack([at, res])), columns_off_in=round(columns_off(a, o, p["t"]), 3))
 
 
 def _believed(d: Dict[str, float], gain: float = DRIFT_GAIN) -> bool:
@@ -952,13 +1252,15 @@ def _skew_why(skew: float) -> Optional[str]:
 
 def _with_skew(away: Dict[str, float], skew: float, a: Features, o: Features, t) -> Dict[str, float]:
     """`away`, or what the sheet's own skew does to it where the lines beside each other were too few to tell."""
-    if abs(skew) <= MAX_SKEW_DEG or _believed(away):
+    if _believed(away) or not skew:
         return away
     P = np.vstack([v for v in (_drawn(o) - t, o.corners - t) if len(v)] or [np.zeros((1, 2))])
     base = np.vstack([v for v in (_drawn(a), a.corners) if len(v)] or [np.zeros((1, 2))])
     P = P[((P >= np.percentile(base, 1, 0)) & (P <= np.percentile(base, 99, 0))).all(1)]
     run = float(np.hypot(*(P - np.median(P, 0)).T).max()) * abs(math.radians(skew)) if len(P) else 0.0
-    return {"scale": 0.0, "turn": round(math.radians(skew), 5), "gain": DRIFT_GAIN, "more_in": DRIFT_MORE_IN, "worst_in": round(run, 3)}
+    if abs(skew) <= MAX_SKEW_DEG and run <= COLUMN_MATCH_IN / 2:
+        return away                         # as close as the lines were matched
+    return dict(away, scale=0.0, scales=[0.0, 0.0], turn=round(math.radians(skew), 5), gain=DRIFT_GAIN, more_in=DRIFT_MORE_IN, worst_in=round(run, 3))
 
 
 def _drift_why(d: Dict[str, float]) -> Optional[str]:
@@ -966,7 +1268,8 @@ def _drift_why(d: Dict[str, float]) -> Optional[str]:
     if not _believed(d, DRIFT_REFUSE_GAIN):
         return None
     if abs(d["scale"]) > MAX_SCALE_DEV:
-        return (f"the sheet is drawn {d['scale']:+.2%} off the scale it is laid at: its lines run up to {d['worst_in']:.0f}in "
+        one = d.get("scales") and abs(d["scales"][0] - d["scales"][1]) > MAX_SCALE_DEV
+        return (f"the sheet is drawn {d['scale']:+.2%} off the scale it is laid at{' in one direction' if one else ''}: its lines run up to {d['worst_in']:.0f}in "
                 "away from the plan's")
     if abs(math.degrees(d["turn"])) > MAX_SKEW_DEG:
         return (f"the sheet is turned {math.degrees(d['turn']):+.2f} degrees to the plan: its lines run up to "
@@ -982,7 +1285,7 @@ def zones_held(a: Features, o: Features, t) -> float:
         return 0.0
     lo = np.maximum(np.percentile(P, 1, 0), np.percentile(Q, 1, 0))
     size = np.maximum(np.minimum(np.percentile(P, 99, 0), np.percentile(Q, 99, 0)) - lo, 1.0)
-    near = _beside(a, o, t, ZONE_REACH_IN)
+    near = _beside(_long(a), _long(o), t, ZONE_REACH_IN)
     good = total = 0
     for i, ax in enumerate(("x", "y")):
         N = near[ax]
@@ -1014,8 +1317,9 @@ def columns_apart(a: Features, o: Features, p: dict) -> Optional[str]:
         held = zones_held(a, o, p["t"])
         if held >= (WALLS_OVERRULE_ZONES if share >= WALLS_OVERRULE_SHARE else SHELL_OVERRULE_ZONES):
             return None
-    return (f"both sheets draw columns ({len(a.columns)} and {len(o.columns)} column-sized outlines) and "
-            f"{p['columns']} stand on each other at this offset")
+    return (f"of the plan's {len(a.columns)} and the sheet's {len(o.columns)} outlines of a column's size {p['columns'] or 'none'} "
+            "stand on each other at this offset: it is not the place, or the plan leaves the structure's columns out, and "
+            "nothing here says which")
 
 
 def second_plan(a: Features, o: Features, p: dict) -> Optional[str]:
@@ -1080,26 +1384,245 @@ def _stands_at(a: Features, o: Features, t, idx: np.ndarray, n_x: int) -> Tuple[
     return top
 
 
+def walls_hold(a: Features, o: Features, t, support: Sequence[str] = ()) -> Dict[str, Tuple[float, float, float]]:
+    """Per direction, (inches of the inner walls that meet at this place, the most at any shift over DISTINCT_IN from it, that
+    shift). The frame is on the plan wherever the count put it, so the walls inside are asked by themselves: on another floor,
+    or in another building on these bays, they meet no better here than a few feet along. A sheet whose own walls repeat (the
+    two faces of a wall, two like shafts) meets the plan again at that distance because it meets it here: where the columns or
+    the grid (`support`) say which of the two places it is, that echo is no other building and is taken off."""
+    A, O = _long(a, True), _long(o, True)
+    near, echo = _beside(A, O, t, WALLS_REACH_IN), None
+    mid, far = int(WALLS_REACH_IN / 0.25), int(DISTINCT_IN / 0.25)
+    out = {}
+
+    def meet(N):
+        return _meet(N[:, 0], np.minimum(N[:, 1], WALL_SAYS_IN), WALLS_REACH_IN)
+
+    def most(c, here):
+        c = c.copy()
+        c[mid - far:mid + far + 1] = 0.0
+        k = int(c.argmax())
+        return here, float(c[k]), (k - mid) * 0.25
+    for ax in ("x", "y"):
+        c = meet(near[ax])
+        out[ax] = most(c, float(c[mid - 3:mid + 4].max()))
+        if {"columns", "grid"} & set(support or ()) and WALLS_LEAST_IN <= out[ax][0] < MIN_MARGIN * out[ax][1]:
+            echo = echo or _beside(O, O, (0.0, 0.0), WALLS_REACH_IN)
+            own = meet(echo[ax])
+            here = out[ax][0]
+            out[ax] = most(c - here * own / max(float(own[mid - 3:mid + 4].max()), 1.0), here)
+    return out
+
+
+def _walls_why(held: Dict[str, Tuple[float, float, float]]) -> Optional[str]:
+    """Why the inner walls do not single this place out; None when they do."""
+    loose = [ax for ax in ("x", "y") if held[ax][0] < WALLS_LEAST_IN or held[ax][0] < MIN_MARGIN * held[ax][1]]
+    if not loose:
+        return None
+    say = {"x": "across the sheet", "y": "up the sheet"}
+    return "the walls inside the building do not single out this place: " + "; ".join(
+        f"{say[ax]} {held[ax][0] / 12:.0f} ft of them meet here"
+        + (f" and {held[ax][1] / 12:.0f} ft with the sheet moved {abs(held[ax][2]) / 12:.1f} ft" if held[ax][1] else "") for ax in loose)
+
+
+#: the same sheet seen turned or in a mirror: (x from this axis, sign, y from this axis, sign)
+TURNED = {"turned half round": ("x", -1, "y", -1), "turned a quarter": ("y", -1, "x", 1), "turned a quarter the other way": ("y", 1, "x", -1)}
+MIRRORED = {"drawn opposite hand": ("x", -1, "y", 1), "drawn opposite hand, top to bottom": ("x", 1, "y", -1)}
+
+
+def lots_of(f: Features) -> np.ndarray:
+    """The big rectangles a sheet draws, each of four whole lines that end on each other: a lot, or a building's plain outline.
+    [(x0, y0, x1, y1)] in inches."""
+    V, H = (L[L[:, 2] - L[:, 1] >= LOT_LEAST_IN] for L in (f.pieces["x"], f.pieces["y"]))
+    out: List[np.ndarray] = []
+    if len(V) < 2 or len(H) < 2 or len(V) > 2000:
+        return np.zeros((0, 4))
+    like = np.abs(V[:, None, 1:] - V[None, :, 1:]).max(-1) <= LOT_ENDS_IN
+    for i, j in zip(*np.nonzero(np.triu(like, 1))):
+        x0, x1 = sorted((V[i, 0], V[j, 0]))
+        if x1 - x0 < LOT_LEAST_IN:
+            continue
+        spans = H[np.abs(H[:, 1:] - (x0, x1)).max(1) <= LOT_ENDS_IN, 0]
+        ends = [spans[np.abs(spans - v) <= LOT_ENDS_IN] for v in (V[i, 1], V[i, 2])]
+        if all(len(e) for e in ends):
+            r = np.array([x0, *(e[np.abs(e - v).argmin()] for e, v in zip(ends, (V[i, 1], V[i, 2]))), x1])[[0, 1, 3, 2]]
+            if not any(np.abs(r - s).max() <= 0.05 for s in out):
+                out.append(r)
+    return np.array(out).reshape(-1, 4)
+
+
+def lot_agrees(a: Features, o: Features, t) -> Optional[Dict[str, Any]]:
+    """The one lot both sheets draw, laid on itself: {"box": it on the plan in inches, "off_in": how far that puts the sheet
+    from `t`}; None when the two share no rectangle of one size, or two that say different things. Whether it is a lot and
+    not the walls it was laid by is for the reader who knows the walls (plan_structural.wall_check)."""
+    A, O = lots_of(a), lots_of(o)
+    if not len(A) or not len(O):
+        return None
+    size = lambda R: R[:, 2:] - R[:, :2]        # noqa: E731
+    i, j = np.nonzero(np.abs(size(A)[:, None] - size(O)[None]).max(-1) <= LOT_SAME_IN)
+    if not len(i):
+        return None
+    shift = (O[j, :2] + O[j, 2:]) / 2 - (A[i, :2] + A[i, 2:]) / 2
+    # the largest is the lot; a smaller one inside it is the building or a court
+    k = int(np.prod(size(A)[i], 1).argmax())
+    same = np.abs(size(A)[i] - size(A)[i[k]]).max(1) <= LOT_ENDS_IN
+    if np.abs(shift[same] - shift[k]).max() > LOT_SAME_IN:
+        return None
+    return {"box": [round(float(v), 2) for v in A[i[k]]], "off_in": round(float(np.hypot(*(shift[k] - t))), 3)}
+
+
+def _lot_under(a: Features, o: Features, t) -> Optional[np.ndarray]:
+    """[[x0, y0], [x1, y1]] of the plan's lot when the other sheet draws at least half of each of its four sides at `t`: its
+    own lines are broken by pipes and leaders where the plan's are whole."""
+    lots = lots_of(a)
+    if not len(lots):
+        return None
+    lot = lots[int(np.prod(lots[:, 2:] - lots[:, :2], 1).argmax())].reshape(2, 2)
+    for i, ax in enumerate(("x", "y")):
+        S = o.samples[ax][:, :2] - (t[i], t[1 - i])
+        S = S[(S[:, 1] >= lot[0][1 - i]) & (S[:, 1] <= lot[1][1 - i])]
+        for side in lot[:, i]:
+            drawn = np.unique((S[np.abs(S[:, 0] - side) <= LINE_MATCH_IN, 1] / SAMPLE_IN).astype(int))
+            if len(drawn) * SAMPLE_IN < 0.5 * (lot[1][1 - i] - lot[0][1 - i]):
+                return None
+    return lot
+
+
+def _box_of(f: Features) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    if not f.runs["x"] or not f.runs["y"]:
+        return None
+    return (np.array([f.runs["x"][0][0], f.runs["y"][0][0]]), np.array([f.runs["x"][-1][1], f.runs["y"][-1][1]]))
+
+
+def _seen_as(o: Features, how: Tuple[str, int, str, int]) -> Features:
+    """The sheet's linework turned or mirrored, its samples in the order they had."""
+    q = object.__new__(Features)
+    q.samples, q.pieces, q.own, q.edge, sides = {}, {}, {}, {}, {}
+    for new, (old, sign), (_o, along) in (("x", how[:2], how[2:]), ("y", how[2:], how[:2])):
+        S, L = o.samples[old], o.pieces[old]
+        q.samples[new] = S * np.array([sign, along, 1.0])
+        ends = np.sort(L[:, 1:] * along, axis=1) if len(L) else L[:, 1:]
+        q.pieces[new] = np.column_stack([L[:, 0] * sign, ends])
+        q.own[new], q.edge[new], sides[new] = o.own[old], o.edge[old], o.column_sides[old]
+    q._column_sides, q.columns = sides, np.zeros((0, 4))
+    return q
+
+
+def _said(hit: np.ndarray, line: np.ndarray, n: int) -> int:
+    """The samples hit, no more than WALL_SAYS_IN of any one line."""
+    return int(np.minimum(np.bincount(line[hit], minlength=n), int(WALL_SAYS_IN / SAMPLE_IN)).sum())
+
+
+def _lies_at(plan: Dict[str, np.ndarray], lines: Dict[str, np.ndarray], t: np.ndarray, fixed: Sequence[bool], reach: float) -> List[np.ndarray]:
+    """The places near `t` where the most of `lines` meet the plan's, one direction after the other; two when they tie."""
+    out = [t.copy()]
+    for i in ((0, 1, 0) if not any(fixed) else (0, 1)):
+        if fixed[i]:
+            continue
+        ax = "xy"[i]
+        got = []
+        for q in out:
+            N = _beside(plan, lines, q, reach)[ax]
+            c = _meet(N[:, 0], np.minimum(N[:, 1], WALL_SAYS_IN), reach)
+            k = int(c.argmax())
+            rest = c.copy()
+            rest[max(k - 24, 0):k + 25] = 0.0
+            for v in (k, int(rest.argmax())) if rest.max() > 0.7 * c[k] and len(out) == 1 else (k,):
+                s = q.copy()
+                s[i] += (v - len(c) // 2) * 0.25
+                got.append(s)
+        out = got
+    return out
+
+
+def seen_otherwise(a: Features, o: Features, p: dict, ways: Dict[str, Tuple[str, int, str, int]]) -> Tuple[str, int, int]:
+    """(way, inner linework that stands on the plan only so, only as it is laid) of the way that gains the most. The frame of a
+    symmetrical building lies on the plan turned and mirrored as well: the sheet is seen each way over the same ground, and
+    the walls inside say which is right. Two flats opposite hand have those both ways too: then everything drawn inside the
+    building is asked, and a way it speaks against (WHOLE_SAYS) is left out; on a lot both sheets draw, everything on the
+    lot, whose lines are not where a sheet drawn opposite hand has them."""
+    box = _box_of(o)
+    top = ("", 0, 0)
+    if box is None:
+        return top
+    size = box[1] - box[0]
+    centre = (box[0] + box[1]) / 2
+    axes = ("x", "y")
+    line = {ax: o.samples[ax][:, 2].astype(int) for ax in axes}
+    mine = {ax: p["lines"][ax]["mask"] & ~p["lines"][ax]["frame"] & o.own[ax] & ~o.column_sides[ax] for ax in axes}
+    plan = _long(a, True)
+    ground = _lot_under(a, o, p["t"])
+    if ground is not None:
+        ground = ground + p["t"]
+        box = (np.minimum(box[0], ground[0] - LINE_MATCH_IN), np.maximum(box[1], ground[1] + LINE_MATCH_IN))
+    inside = {ax: ((o.samples[ax][:, :2] >= [box[0][i], box[0][1 - i]]) & (o.samples[ax][:, :2] <= [box[1][i], box[1][1 - i]])).all(1)
+              for i, ax in enumerate(axes)}
+    whole = {ax: p["lines"][ax]["mask"] & inside[ax] for ax in axes}
+    for way, how in ways.items():
+        if how[0] == "y" and abs(size[0] / max(size[1], 1.0) - 1) > 0.1:
+            continue                                    # not as long as it is wide: its frame cannot lie on itself so
+        q = _seen_as(o, how)
+        at = {"x": centre[0], "y": centre[1]}
+        t0 = np.array([at[how[0]] * how[1], at[how[2]] * how[3]]) - (centre - p["t"])
+        fixed = (how[:2] == ("x", 1), how[2:] == ("y", 1))
+        best = None
+        for t in _lies_at(plan, _long(q, True), t0, fixed, max(WALLS_REACH_IN, 0.2 * float(size.max()))):
+            L = match_lines(a, q, t)
+            got = {old: L[new]["mask"] & ~L[new]["frame"] & q.own[new] & ~q.column_sides[new] for new, old in zip(axes, (how[0], how[2]))}
+            n = sum(int(v.sum()) for v in got.values())
+            if best is None or n > best[0]:
+                best = (n, got, {old: L[new]["mask"] & inside[old] for new, old in zip(axes, (how[0], how[2]))})
+        got = best[1]
+        theirs = sum(_said(got[ax] & ~mine[ax], line[ax], len(o.pieces[ax])) for ax in axes)
+        ours = sum(_said(mine[ax] & ~got[ax], line[ax], len(o.pieces[ax])) for ax in axes)
+        if theirs >= MIN_ONLY["walls"] and theirs < MIN_MARGIN * ours and ours < MIN_MARGIN * theirs:
+            so, here = (sum(_said(u[ax] & ~v[ax], line[ax], len(o.pieces[ax])) for ax in axes) for u, v in ((best[2], whole), (whole, best[2])))
+            if here >= WHOLE_SAYS * so and here - so >= MIN_ONLY["walls"]:
+                continue
+        if (theirs >= MIN_ONLY["walls"], theirs - ours) > (top[1] >= MIN_ONLY["walls"], top[1] - top[2]) or not top[0]:
+            top = (way, theirs, ours)
+    return top
+
+
+def _otherwise_why(seen: Tuple[str, int, int]) -> Optional[str]:
+    """Why the sheet is not proven the way round it is laid: as much of its inner walls stand on the plan another way."""
+    way, theirs, ours = seen
+    if theirs < MIN_ONLY["walls"] or ours >= MIN_MARGIN * theirs:
+        return None
+    return (f"{theirs * SAMPLE_IN / 12:.0f} ft of the sheet's inner walls stand on the plan only if it is {way}, and "
+            f"{ours * SAMPLE_IN / 12:.0f} ft only as it is laid")
+
+
 def repeated_part(a: Features, o_of: Dict[int, Features], best: dict, reads: Sequence[dict], support) -> Optional[str]:
-    """The sheet draws one small part of the plan and that part stands in it more than once (two like stairs): the lines
-    that fit best say which one only as far as nothing was revised since."""
+    """The sheet draws one part of the plan and that part stands in it more than once (two like stairs, one of a row of equal
+    houses, one of two floors on the page): the lines that fit best say which one only as far as nothing was revised since."""
     if {"columns", "grid"} & set(support or ()):
         return None
-    A, O = _drawn(a), _drawn(o_of[best["rotation"]])
+    o = o_of[best["rotation"]]
+    A, O = _drawn(a), _drawn(o)
     if len(A) < 2 or len(O) < 2:
         return None
-    lo, hi = np.percentile(A, 1, 0), np.percentile(A, 99, 0)
-    if ((np.percentile(O, 99, 0) - np.percentile(O, 1, 0)) > FRAGMENT_SHARE * (hi - lo)).any():
-        return None
+    lo, hi = np.percentile(A, 1, 0) - REPEAT_ROOM_IN, np.percentile(A, 99, 0) + REPEAT_ROOM_IN
     mine = len(best["explained"]["walls"]) + len(best["explained"]["outline"])
+    size = [np.ptp(np.percentile(f, (1, 99), 0), 0) for f in (A, O)]
+    whole = bool((size[1] >= 0.9 * size[0]).all())      # no part: how it fits when turned, the walls inside are asked (decide)
     for q in reads:
+        if whole and q["rotation"] != best["rotation"]:
+            continue
         if q["rotation"] == best["rotation"] and np.abs(q["t"] - best["t"]).max() < REPEAT_APART_IN:
             continue
         P = _drawn(o_of[q["rotation"]]) - q["t"]
-        if ((P >= lo - 12.0) & (P <= hi + 12.0)).all(1).mean() < 0.9:
+        # a sheet that covers the plan has no second place on it: moved, it sticks out
+        if (np.percentile(P, 1, 0) < lo).any() or (np.percentile(P, 99, 0) > hi).any():
             continue
+        if q["rotation"] == best["rotation"]:
+            # moved along a wall it stays on it: only the lines across the move say whether it fits there as well
+            hits = [[int((p["lines"][ax]["mask"] & (o.own[ax] | o.edge[ax])).sum()) for ax in ("x", "y")] for p in (q, best)]
+            moved = np.abs(q["t"] - best["t"]) > DISTINCT_IN
+            if any(m and h < REPEAT_SHARE * b for m, h, b in zip(moved, *hits)):
+                continue
         if len(q["explained"]["walls"]) + len(q["explained"]["outline"]) >= REPEAT_SHARE * mine:
-            return ("the sheet draws one small part of the plan, and that part fits it in more than one place: "
+            return ("the sheet draws one part of the plan, and that part fits it in more than one place: "
                     + _elsewhere(q, best, "the next one is"))
     return None
 
@@ -1116,8 +1639,10 @@ def _dominated(q: dict, best: dict) -> bool:
             and not any(b >= MIN_ONLY[k] and b >= MIN_MARGIN * a for k, (a, b) in pairs))
 
 
-def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
-    """The one placement the evidence agrees on, or why none."""
+def decide(reads: Sequence[dict], o_of: Dict[int, Features], floors: bool = False, a: Optional[Features] = None) -> Dict[str, Any]:
+    """The one placement the evidence agrees on, or why none. With the plan `a`, inner walls that beat every other place by
+    their ratio and not by their length (few of them run one way, and a rival a foot along the others keeps those) are
+    asked each direction by itself (walls_hold)."""
     if not reads:
         return {"ok": False, "why": ["no placement has any evidence"], "best": None, "runner": None}
 
@@ -1132,13 +1657,22 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
     support, against, margins = [], [], {}
     for k in KINDS:
         least = None
-        beaten = True
+        beaten = short = True
         for q in others:
+            # a turn that brings grid lines of one name apart is no rival: a symmetrical building has all the rest both ways
+            if q["rotation"] != best["rotation"] and q["grid_bad"] and best["grid"] >= MIN_ONLY["grid"]:
+                continue
+            # where the frame alone lays the sheet, a rival the columns rule out is none of the outline's: a rectangle has two ways
+            if floors and k == "outline" and "columns" in support:
+                mine, theirs = only("columns", best, q)
+                if mine >= MIN_ONLY["columns"] and mine >= MIN_MARGIN * theirs:
+                    continue
             mine, theirs = only(k, best, q)
             if theirs > 0:
                 ratio = mine / theirs
                 least = ratio if least is None else min(least, ratio)
             beaten = beaten and mine >= MIN_ONLY[k] and mine >= MIN_MARGIN * theirs
+            short = short and mine >= MIN_ONLY[k] / 4 and mine >= MIN_MARGIN * theirs
             # corners and the outline alone are what pick wrong peaks (a corner count, a lot line that
             # happens to fall on a wall): they speak against only for a placement the drawings' structure
             # (grid names, columns, inner walls) also supports
@@ -1146,9 +1680,11 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
             credible = k not in ("corners", "outline") or (not _dominated(q, best) and any(
                 _speaks(s, q, o_of[q["rotation"]]) for s in ("grid", "columns", "walls")))
             if (theirs >= MIN_ONLY[k] and theirs >= MIN_MARGIN * mine and _speaks(k, q, o_of[q["rotation"]])
-                    and credible and k not in against):
+                    and credible and k not in against and not (floors and k == "walls")):
                 against.append(k)
         margins[k] = None if least is None else round(float(least), 3)
+        if not beaten and short and k == "walls" and a is not None and best["rotation"] == 0 and _speaks(k, best, o):
+            beaten = _walls_why(walls_hold(a, o, best["t"])) is None
         if _speaks(k, best, o) and beaten:
             support.append(k)
     why = []
@@ -1156,7 +1692,7 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
         why.append(f"{best['grid_bad']} grid line(s) of the same name do not meet")
     if against:
         why.append("the " + " and ".join(against) + " evidence points to another placement")
-    if not enough_kinds(support):
+    if not enough_kinds(support, floors):
         why.append("two kinds of evidence do not agree on one placement (clear: "
                    + (", ".join(support) or "none") + "; margins over the next different placement: "
                    + ", ".join(f"{k} {margins[k]}" for k in KINDS if margins[k] is not None) + ")")
@@ -1165,9 +1701,33 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
             "margins": margins}
 
 
+def columns_off(a: Features, o: Features, t) -> float:
+    """How far those of the sheet's columns that miss the plan's stand from them, where they agree on it (inches): a sheet
+    laid by flats traced from an older plan has its frame, its stairs and its shafts that far out."""
+    if len(a.columns) < MIN_COLUMNS or len(o.columns) < MIN_COLUMNS:
+        return 0.0
+    q = o.columns[:, :2] - t
+    near = a.column_tree.query_ball_point(q, DISTINCT_IN)
+    j = np.array([k for ks in near for k in ks], dtype=int)
+    i = np.repeat(np.arange(len(q)), [len(ks) for ks in near])
+    like = np.abs(a.columns[j, 2:] - o.columns[i, 2:]).max(1) <= COLUMN_SIZE_IN / 2 if len(j) else np.zeros(0, dtype=bool)
+    off, who = q[i[like]] - a.columns[j[like], :2], i[like]
+    miss = ~np.isin(who, who[np.abs(off).max(1) <= LINE_MATCH_IN / 2])
+    off = off[miss]
+    if len(off) < MIN_COLUMNS:
+        return 0.0
+    votes = (np.abs(off[:, None] - off[None]).max(-1) <= LINE_MATCH_IN / 2).sum(1)
+    k = int(votes.argmax())
+    if votes[k] < max(MIN_COLUMNS, MIN_COLUMN_SHARE * min(len(a.columns), len(o.columns))):
+        return 0.0
+    return float(np.hypot(*off[np.abs(off - off[k]).max(1) <= LINE_MATCH_IN / 2].mean(0)))
+
+
 def _widened(max_in: float, away: Dict[str, float]) -> float:
-    """The residual with what the lines say: a sheet that runs off the plan is as far off as its worst point (inches)."""
-    return away["worst_in"] if _believed(away) and away["worst_in"] > max_in + DRIFT_SAID_IN else max_in
+    """The residual with what the lines and the columns say: a sheet that runs off the plan is as far off as its worst point,
+    one whose columns stand beside the plan's as far as those (inches)."""
+    wide = max(away["worst_in"] if _believed(away) else 0.0, away.get("columns_off_in") or 0.0)
+    return wide if wide > max_in + DRIFT_SAID_IN else max_in
 
 
 def worst_in(best: dict) -> float:
@@ -1216,9 +1776,13 @@ def _score(arch: dict, other: dict, ppi_a: float, ppi_o: float) -> Tuple[int, fl
     return max((q[0] for q in got), default=0), max((q[1] for q in got), default=0.0)
 
 
-def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: str) -> Dict[str, Any]:
+def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: str, walls_follow: bool = False) -> Dict[str, Any]:
     reads, o_of = placements(arch, other, ppi_a, ppi_o)
-    d = decide(reads, o_of)
+    d = decide(reads, o_of, walls_follow, _features(arch, ppi_a, 0))
+    # the frame lays a sheet of the structure whose bars and beams hide its walls; which building and which way round it
+    # is, its wall bodies say afterwards (plan_structural.wall_check), and until then nothing does
+    frame = walls_follow and not enough_kinds(d.get("support"))
+    lays = walls_follow and enough_kinds(set(d.get("support") or ()) - OWN_KINDS, True)
     k = ppi_a / ppi_o
     out: Dict[str, Any] = {"ratio": k, "ratio_from": ratio_from, "usable": False, "dx": None, "dy": None,
                            "rotation": 0, "proven_by": "evidence"}
@@ -1232,9 +1796,15 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
     ho = holdout(best)
     sd = fitted_scale(best)
     sp = spread_of(best, o)
-    away = drift(a, o, best["t"])
+    away = _drift_of(a, o, best)
+    inside = [] if why or frame else [w for w in (_walls_why(walls_hold(a, o, best["t"], d.get("support"))),
+                                                  _otherwise_why(seen_otherwise(a, o, best, MIRRORED))) if w]
+    if inside and lays:
+        frame, inside = True, []
     why += [w for w in (columns_apart(a, o, best), None if why else second_plan(a, o, best),
-                        repeated_part(a, o_of, best, reads, d.get("support")), _drift_why(away)) if w]
+                        repeated_part(a, o_of, best, reads, d.get("support")),
+                        # laid at a place the evidence does not decide on, its lines say nothing of the sheet's scale
+                        _drift_why(away) if d["ok"] else None) if w] + inside
     skew = _skew(arch, other, ppi_a, ppi_o)
     if ho is None:
         why.append("too few matched columns and walls to hold any out and test the placement")
@@ -1252,6 +1822,7 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
     res += [abs(v) for v in best["grid_res"]]
     res = np.array(res) if res else np.array([np.inf])
     t_pt = best["t"] * ppi_a
+    lot = lot_agrees(a, o, best["t"])
     # the next different placement of the SAME turn: the offset the structural wall check compares against
     runner = max((q for q in reads if q["rotation"] == best["rotation"] and not _same(best, q)),
                  key=lambda q: q["walls"], default=None)
@@ -1262,27 +1833,30 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
         # in inches of a 1/4" sheet, the unit the census counts its residual in and every reader scales back
         "rms_in": float(math.sqrt((res ** 2).mean())) * ppi_a / PT_PER_INCH,
         "max_in": (_widened(worst_in(best), away) if np.isfinite(res).all() else float("inf")) * ppi_a / PT_PER_INCH,
-        "drift": away,
+        "drift": away, "lot": dict(lot, ppi=ppi_a) if lot else None,
         "evidence": {"kinds": d.get("support") or [], "margins": d.get("margins") or {},
                      "columns": best["columns"], "columns_on_sheet": int(len(o.columns)),
                      "wall_lines": int(best["lines"]["x"]["n"] + best["lines"]["y"]["n"]),
                      "wall_in": float(best["lines"]["x"]["length"] + best["lines"]["y"]["length"]),
                      "wall_share": round(float(best["wall_share"]), 3),
                      "outline_in": best["outline"] * SAMPLE_IN, "inner_wall_in": best["walls"] * SAMPLE_IN, "grid_names": max(best["grid"], 0),
-                     "corners": best["corners"]},
+                     "corners": best["corners"], "inner_share": round(_inner_share(best, o), 3)},
         "second_peak": None if runner is None else [float(runner["t"][0] * ppi_a), float(runner["t"][1] * ppi_a)],
         "usable": not why, "refused": "; ".join(why) or None})
+    if frame and not why:
+        out["frame_only"] = True
     return out
 
 
 def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
-          ppi_other: Optional[float] = None) -> Dict[str, Any]:
+          ppi_other: Optional[float] = None, walls_follow: bool = False) -> Dict[str, Any]:
     """The placement of `other` on `arch` from their evidence. `ppi_*` are the
-    sheets' PROVEN pt per real inch, None when not proven."""
+    sheets' PROVEN pt per real inch, None when not proven. `walls_follow`: the caller checks the sheet's wall bodies
+    next, so that its frame may lay it (`frame_only` on the answer)."""
     if not arch.get("segs") or not other.get("segs"):
         return {"usable": False, "refused": "a sheet has no linework to take evidence from"}
     if ppi_arch and ppi_other:
-        return _attempt(arch, other, ppi_arch, ppi_other, "both sheets' proven scales")
+        return _attempt(arch, other, ppi_arch, ppi_other, "both sheets' proven scales", walls_follow)
     known = ppi_arch or ppi_other
     if not known:
         return {"usable": False, "refused": "neither sheet's scale is proven, so the ratio between them is not known"}
@@ -1298,7 +1872,7 @@ def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
             cols, length = _score(arch, other, pa, po)
             if cols < max(MIN_COLUMNS, RIVAL_RATIO_SHARE * passed[0]) and length < RIVAL_RATIO_SHARE * passed[1]:
                 continue
-        tried.append(_attempt(arch, other, pa, po, "one proven scale and one standard scale tried"))
+        tried.append(_attempt(arch, other, pa, po, "one proven scale and one standard scale tried", walls_follow))
         if passed is None and tried[-1]["usable"]:
             passed = _score(arch, other, pa, po)
     good = [r for r in tried if r["usable"]]
@@ -1336,21 +1910,22 @@ def _content(sheet: dict) -> str:
 
 
 def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
-            corner_share: Optional[float] = None) -> Tuple[str, str, Dict[str, float]]:
+            corner_share: Optional[float] = None, floors: bool = False) -> Tuple[str, str, Dict[str, float]]:
     """`_confirm`, worked out once for the same two drawings at the same offset."""
-    return _VERDICTS.get((_content(arch), _content(other), float(dx), float(dy), float(ppi), corner_share),
-                         lambda: _confirm(arch, other, dx, dy, ppi, corner_share))
+    return _VERDICTS.get((_content(arch), _content(other), float(dx), float(dy), float(ppi), corner_share, floors),
+                         lambda: _confirm(arch, other, dx, dy, ppi, corner_share, floors))
 
 
 def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
-             corner_share: Optional[float] = None) -> Tuple[str, str, Dict[str, float]]:
+             corner_share: Optional[float] = None, floors: bool = False) -> Tuple[str, str, Dict[str, float]]:
     """(verdict, why, drift) of the evidence on the shift-only census' offset (A display pt), read at its own assumption of one scale.
 
     CONTRADICTED only on positive evidence: the drawings decide another placement; a different placement beats this one on
     grid names, columns or inner walls and loses on none of them; a shared grid name does not meet here; both sheets
     draw columns and next to none of them stands where the other's does; a part of the sheet is another drawing; the
     sheet draws a part the plan holds twice; or it runs off the plan's scale or turn. CONFIRMED when two kinds of evidence decide this
-    placement. Anything else is thin evidence: UNCONFIRMED, and the census' answer stands."""
+    placement. Anything else is thin evidence: UNCONFIRMED, and the census' answer stands.
+    `floors`: the two sheets are two floors of one building in one set, whose inner walls need not stand on each other."""
     a, o0 = _features(arch, ppi, 0), _features(other, ppi, 0)
     t = np.array([dx, dy], dtype=float) / ppi
     here = refine(a, o0, t)
@@ -1360,7 +1935,7 @@ def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
     p0["rotation"] = 0
     p0["explained"] = {k: on_the_sheet(v, 0) for k, v in p0.pop("sets").items()}
     skew = _skew(arch, other, ppi, ppi)
-    away = _with_skew(drift(a, o0, here), skew, a, o0, here)
+    away = _with_skew(_drift_of(a, o0, p0), skew, a, o0, here)
 
     def said(verdict, why):
         return verdict, why, away
@@ -1371,9 +1946,10 @@ def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
         columns_apart(a, o0, p0) if heard else None) or _drift_why(away)
     if why:
         return said(CONTRADICTED, why)
-    reads, o_of = placements(arch, other, ppi, ppi)
+    # the count only shifts, so its rivals are shifts; the sheet turned or in a mirror is seen over the same ground
+    reads, o_of = placements(arch, other, ppi, ppi, rotations=(0,))
     reads = [p0] + [q for q in reads if not (q["rotation"] == 0 and np.abs(q["t"] - here).max() <= 0.5)]
-    d = decide(reads, o_of)
+    d = decide(reads, o_of, floors, a)
     best = d["best"]
     if d["ok"] and not _same(best, p0):
         return said(CONTRADICTED, _elsewhere(best, p0, "the drawings' evidence puts the sheet"))
@@ -1392,9 +1968,18 @@ def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
     why = second_plan(a, o0, p0) or repeated_part(a, o_of, p0, reads, d.get("support") if _same(best, p0) else ())
     if why:
         return said(CONTRADICTED, why)
-    if d["ok"]:
-        return said(CONFIRMED, "the " + " and ".join(d["support"]) + " evidence agrees")
-    return said(UNCONFIRMED, "; ".join(d["why"]))
+    if floors:                          # which walls stand inside says nothing of another floor
+        return said(CONFIRMED if d["ok"] else UNCONFIRMED,
+                    "; ".join(d["why"]) or "the " + " and ".join(d["support"]) + " evidence agrees")
+    seen = seen_otherwise(a, o0, p0, {**TURNED, **MIRRORED})
+    why = _otherwise_why(seen)
+    if why and seen[1] >= max(MIN_MARGIN * seen[2], OTHERWISE_SHARE * (o0.own["x"].sum() + o0.own["y"].sum())):
+        return said(CONTRADICTED, why)
+    d["why"] += [w for w in (why, _walls_why(walls_hold(a, o0, here, d.get("support"))) if d["ok"] else None) if w]
+    share = f"{_inner_share(p0, o0):.0%} of the sheet's lines inside the building stand on the plan's"
+    if not d["why"]:
+        return said(CONFIRMED, "the " + " and ".join(d["support"]) + f" evidence agrees; {share}")
+    return said(UNCONFIRMED, "; ".join(d["why"] + [share]))
 
 
 def _elsewhere(q: dict, p: dict, who: str) -> str:
@@ -1462,7 +2047,7 @@ def describe(sheet: dict, page, row: Optional[dict] = None) -> dict:
 DIFFERENT_SCALES = "the two sheets are proven at different scales: a shift cannot line them up"
 
 
-def _checked(old: dict, arch: dict, other: dict) -> Optional[dict]:
+def _checked(old: dict, arch: dict, other: dict, floors: bool = False) -> Optional[dict]:
     """A usable shift-only registration `old`, read against the drawings' evidence; None when the two sheets' proven scales
     differ. The offset itself is never changed."""
     pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
@@ -1472,7 +2057,7 @@ def _checked(old: dict, arch: dict, other: dict) -> Optional[dict]:
         return old
     if arch.get("segs") and other.get("segs"):
         ppi = pa or po or DEFAULT_PPI
-        verdict, why, away = confirm(arch, other, old["dx"], old["dy"], ppi, old.get("anchor_fraction"))
+        verdict, why, away = confirm(arch, other, old["dx"], old["dy"], ppi, old.get("anchor_fraction"), floors)
         if old.get("max_in") is not None:
             k = ppi / PT_PER_INCH                   # the census counts in inches of a 1/4" sheet
             wide = _widened(old["max_in"] / k, away)
@@ -1486,16 +2071,17 @@ def _checked(old: dict, arch: dict, other: dict) -> Optional[dict]:
     return old
 
 
-def checked_shift(arch: dict, other: dict, *, census: Callable[..., dict], keep_arch: bool = False, **census_kw) -> Dict[str, Any]:
+def checked_shift(arch: dict, other: dict, *, census: Callable[..., dict], keep_arch: bool = False, floors: bool = False,
+                  **census_kw) -> Dict[str, Any]:
     """THE DOOR FOR A READER THAT ONLY SHIFTS (a mechanical sheet or a sleeve sheet over its plan, one floor's plan over
     another's): `census`'s answer, and when it is usable the same check register_sheets makes of it. It never places a pair
     the census refused, so the reader needs no ratio and no turn. `independently_confirmed` False means the position rests
     on the shift-only rule alone: the reader says so (not_proven) and lets no number stand on it. `keep_arch`: more sheets are
-    laid on this same plan, so what was read from it is kept."""
+    laid on this same plan, so what was read from it is kept. `floors`: two floors of one building are laid on each other."""
     old = dict(census(arch, other, **census_kw))
     if not old.get("usable"):
         return old
-    got = _checked(old, arch, other)
+    got = _checked(old, arch, other, floors)
     for s in ((other,) if keep_arch else (arch, other)):        # the verdict is kept (_VERDICTS); what it was read from is not needed again
         s.pop("_features", None)
     if got is None:
@@ -1516,19 +2102,22 @@ def proven_shift(arch: dict, other: dict, *, census: Callable[..., dict], **cens
 def not_proven(registration: Optional[dict]) -> Optional[str]:
     """Why a usable registration's position is not proven, in words for the result that rests on it; None when a second,
     independent proof stands behind it: the drawings' evidence, or the structure standing in the architect's walls. A row
-    that records neither was stored before the proof was asked for: nothing says it is proven."""
+    that records neither verdict was stored before the proof was asked for: the count of that time says nothing of today's
+    rules, so nothing says it is proven."""
     rg = registration or {}
-    if rg.get("independently_confirmed") is True or rg.get("wall_check") is True or rg.get("proven_by") == "evidence":
+    if rg.get("independently_confirmed") is True or rg.get("wall_check") is True:
         return None
-    if rg.get("wall_share_best") is not None and rg.get("wall_check") is not False:
-        return None                                 # a stored structure row: its wall check is judged from its own numbers
-    if "independently_confirmed" not in rg:
+    if rg.get("proven_by") == "evidence":
+        return NOT_PROVEN + " (its frame lays it, and its walls were not checked)" if rg.get("frame_only") else None
+    if "independently_confirmed" not in rg:         # a structure row that stored its shares and no verdict among them
         return PROOF_NOT_RECORDED
     return NOT_PROVEN + (f" ({rg['confirmation']})" if rg.get("confirmation") else "")
 
 
 #: the proof a structural sheet borrows from the floor next to it (plan_structural.neighbour_position)
 NEIGHBOUR = "neighbouring floor"
+#: ... or from the lot both sheets draw around the building (lot_agrees)
+LOT = "lot line"
 NOT_PROVEN = "the position of this sheet over the plan is not proven by a second, independent reading"
 PROOF_NOT_RECORDED = ("this row was stored before the position of a sheet was proven by a second reading: run the pass again")
 
@@ -1544,7 +2133,9 @@ def position_basis(registration: Optional[dict]) -> str:
     kind = str(rg.get("wall_check_kind") or "wall bodies").replace(" bodies", "s")
     if rg.get("witness") == NEIGHBOUR:
         how = f"proven through the next floor: {rg.get('witness_text') or 'its walls stand in the plan and the two sheets agree'}"
-    elif rg.get("wall_share_best") is not None and rg.get("wall_check") is not False:
+    elif rg.get("witness") == LOT:
+        how = f"proven by the walls and by the lot, each by itself: {rg.get('witness_text')}"
+    elif rg.get("wall_check") is True:
         how = f"proven by the structure's {kind} standing in the architect's here and at no other place as well"
     elif rg.get("proven_by") == "evidence":
         how = "proven by the drawings: the " + " and ".join((rg.get("evidence") or {}).get("kinds") or ["linework"]) + " agree on it"
@@ -1556,7 +2147,7 @@ def position_basis(registration: Optional[dict]) -> str:
 
 
 def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
-                    census_arch: Optional[dict] = None, census_other: Optional[dict] = None,
+                    census_arch: Optional[dict] = None, census_other: Optional[dict] = None, walls_follow: bool = False,
                     **census_kw) -> Dict[str, Any]:
     """The registration of a discipline pair.
 
@@ -1582,7 +2173,7 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     if not arch.get("segs") or not other.get("segs"):
         return old                      # no linework to take evidence from: the census' refusal stands
     pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
-    new = align(arch, other, ppi_arch=pa, ppi_other=po)
+    new = align(arch, other, ppi_arch=pa, ppi_other=po, walls_follow=walls_follow)
     if new.get("usable"):
         out = {k: v for k, v in old.items() if k not in ("independently_confirmed", "confirmation", "drift")}   # said of the census' offset
         # the census' own numbers describe a translation that is not this placement

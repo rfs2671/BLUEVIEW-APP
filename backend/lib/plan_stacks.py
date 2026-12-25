@@ -39,12 +39,16 @@ fit measure that separates floors). `pair_by_title_level`: both titles must
 parse to the same single level, and the series' number offset (P-2xx = A+1,
 P-1xx = A+0) must be the one a strict majority of the series' level-matched
 sheets hold; a sheet that breaks it, or whose title does not parse, REFUSES.
+An architect who draws floors 4 to 6 on one sheet saves two numbers there and a
+discipline with one sheet a floor runs away from him by two: a series that holds
+ONE offset in ALL its sheets once those are counted keeps this rule and pairs.
 
-A BELOW-SLAB PLAN IS NOT A STOREY (Roy, as-built answer 117, 2026-10-30): "There
+A BELOW-SLAB PLAN lies under the storey whose slab its title names, or under the
+lowest storey the set draws. It IS NOT A STOREY (Roy, as-built answer 117, 2026-10-30): "There
 is no cellar. P-200 ("FIRST UNDERGROUND FLOOR") is the under-slab plumbing plan
 below the first-floor slab, not a storey." A plumbing plan whose title says
 UNDERGROUND / BELOW SLAB / UNDER SLAB (`below_slab_title`) has level BELOW_SLAB:
-no storey, no apartments, no area or floor counts. It pairs to the FIRST-FLOOR
+no storey, no apartments, no area or floor counts. There it pairs to the FIRST-FLOOR
 architectural plan's footprint, for the registration offset only (the series'
 number offset does not apply: P-200 is the sheet below the series' first
 floor). Its rows carry `level: "BELOW_SLAB"` and no `space`, so nothing reads a
@@ -1747,6 +1751,8 @@ def tag_system_check(tag: dict) -> List[str]:
 BELOW_SLAB = "BELOW_SLAB"
 #: the level token of the first-floor architectural plan (title_level)
 FIRST_FLOOR = "FLOOR_1"
+#: the storeys under it, whose slab is the one on the ground when the set draws them
+_UNDER_FIRST = ("SUBCELLAR", "CELLAR", "BASEMENT")
 #: what a plumbing plan's title says when it is drawn below the first-floor
 #: slab. NOT here: cellar, basement, below grade, sub-cellar - those name a
 #: storey, and a title naming one is not read as below-slab.
@@ -1760,6 +1766,12 @@ def below_slab_title(title: Optional[str]) -> Optional[str]:
     None. Read from the P plan's own title and nothing else."""
     m = _BELOW_SLAB_WORDS.search(str(title or ""))
     return re.sub(r"[\s-]+", " ", m.group(1).lower()) if m else None
+
+
+def _slab_of(title: Optional[str]) -> Optional[str]:
+    """The storey whose slab a below-slab title says its pipes run under ("CELLAR FLOOR SANITARY PLAN UNDERGROUND" -> CELLAR,
+    "FIRST UNDERGROUND FLOOR" -> FLOOR_1), or None when it names the ground only."""
+    return title_level(_BELOW_SLAB_WORDS.sub(" ", str(title or "")))[0]
 
 
 def _K_off(lvl: str, arch_levels: Iterable[str]) -> Optional[str]:
@@ -1853,12 +1865,25 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
 
     A BELOW-SLAB PLAN (`below_slab_title`) is none of those: it has no
     level to match and no offset to hold. It pairs, in "below_slab", with the
-    ONE architectural plan titled at the first floor (FLOOR_1), or is refused
-    when there is not exactly one. It never enters a series' majority."""
+    ONE architectural plan of the storey whose slab its title names (_slab_of), and where
+    it names none with the lowest storey the set draws: the first floor (FLOOR_1), or
+    the one storey under it. It is refused when there is not exactly one. It never
+    enters a series' majority.
+
+    A PLAN OF SEVERAL LEVELS ("ROOF & BULKHEAD PLAN", no typical floors) is the plan of each level it names when no plan is
+    titled at that level alone, as for a structural sheet (plan_sheet_kind.same_floor).
+
+    THE SERIES' OFFSET, READ TWO WAYS: a discipline that draws one sheet a floor runs away from an architect who draws
+    floors 4 to 6 on one sheet, by the two sheets he saves. Where the sheets' own numbers do not all hold one offset, the
+    architect's are counted in floors (such a plan takes as many places as it draws floors); an offset that EVERY
+    level-matched sheet of the series then holds is the series' rule."""
     arch_by_level: Dict[str, List[dict]] = defaultdict(list)
     arch_excluded: List[Tuple[dict, str]] = []
     #: a plan titled for SEVERAL numbered floors ("5TH, 6TH, 7TH FLOOR PLAN"), by those floors
     arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
+    #: a plan of several levels that are no typical floors ("ROOF & BULKHEAD PLAN"), under each level it names
+    arch_shared: Dict[str, List[dict]] = defaultdict(list)
+    from lib import plan_sheet_kind as K
     for a in arch:
         s = _series(a.get("sheet_number"))
         if not s or not _K_is_arch(a) or not is_plan(a):
@@ -1872,6 +1897,20 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             arch_by_level[lvl].append(a)
         elif typical_floors_of(a.get("sheet_title")):
             arch_typical[tuple(typical_floors_of(a.get("sheet_title")))].append(a)
+        else:
+            named = K.floors_of(a.get("sheet_title"))
+            for one in named:
+                if K.same_floor((one,), named):
+                    arch_shared[one].append(a)
+
+    def saved_before(p, a) -> int:
+        """How many sheets the architect saved up to the level of `p` on his sheet `a` by drawing several levels on one."""
+        s = _series(a["sheet_number"])
+        mine = K.floors_of(a.get("sheet_title"))
+        lv = title_level(p.get("sheet_title"))[0]
+        return (mine.index(lv) if lv in mine and len(mine) > 1 else 0) + sum(
+            len(fl) - 1 for fl, plans in arch_typical.items() for t in plans[:1]
+            if _series(t["sheet_number"])[:2] == s[:2] and _series(t["sheet_number"])[2] < s[2])
     typical: List[Tuple[dict, dict, List[str]]] = []
     refused: List[Tuple[dict, str]] = []
     below: List[Tuple[dict, dict]] = []
@@ -1884,10 +1923,13 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             continue
         word = below_slab_title(p.get("sheet_title"))
         if word:
-            first = arch_by_level.get(FIRST_FLOOR) or []
+            under = [lv for lv in _UNDER_FIRST if arch_by_level.get(lv)]
+            slab = _slab_of(p.get("sheet_title")) or (under[0] if len(under) == 1 else None if under else FIRST_FLOOR)
+            first = (arch_by_level.get(slab) or []) if slab else [a for lv in under for a in arch_by_level[lv]]
             if len(first) != 1:
+                where = "the first floor" if slab == FIRST_FLOOR else f"level {slab}" if slab else "a storey under the first floor"
                 refused.append((p, f"{num}: a below-slab plan ('{word}'), but "
-                                   f"{len(first)} architectural plans are titled at the first floor"
+                                   f"{len(first)} architectural plans are titled at {where}"
                                    + (f" ({', '.join(a['sheet_number'] for a in first)})"
                                       if first else "")))
             else:
@@ -1913,7 +1955,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))
             typical.append((p, a, floors))
             continue
-        match = arch_by_level.get(lvl) or []
+        match = arch_by_level.get(lvl) or arch_shared.get(lvl) or []
         if not match and _K_off(lvl, arch_by_level):
             refused.append((p, f"{num}: the level {lvl} is compared with plans named by the other numbering: {_K_off(lvl, arch_by_level)}"))
             continue
@@ -1930,6 +1972,11 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     for key, rows in sorted(cand.items()):
         c = Counter(off for _p, _a, off in rows)
         off, n = c.most_common(1)[0]
+        in_floors = {o - saved_before(p, a) for p, a, o in rows}
+        if n < len(rows) and len(in_floors) == 1:
+            series[key] = {"offset": in_floors.pop(), "held_by": len(rows), "of": len(rows), "counted": "floors"}
+            pairs += rows
+            continue
         if 2 * n <= len(rows):
             series[key] = {"offset": None, "held_by": n, "of": len(rows),
                            "offsets": dict(c)}

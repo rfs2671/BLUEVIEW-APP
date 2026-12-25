@@ -204,7 +204,7 @@ def registration_ok(reg: Optional[dict]) -> Tuple[bool, str]:
     if why and why != PROOF_NOT_RECORDED:           # a row from before the proof is judged by the legacy floors below
         return False, why
     if reg.get("proven_by") == "evidence":          # placed by the drawings' evidence: it has no census peaks to compare
-        ok = enough_kinds((reg.get("evidence") or {}).get("kinds"))
+        ok = reg.get("frame_only") is True or enough_kinds((reg.get("evidence") or {}).get("kinds"))      # not_proven asked for its walls
         return ok, "" if ok else "the kinds of evidence that placed the sheet are not on the row: run the pass again"
     anchors = reg.get("best_peak_anchors") or reg.get("anchors") or 0
     if anchors < MIN_ANCHORS:
