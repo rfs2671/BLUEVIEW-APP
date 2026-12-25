@@ -46,6 +46,11 @@ def test_every_output_names_the_sheet(step):
     assert any("S-102.00" in str(c.value) for row in wb.worksheets[0].iter_rows() for c in row)
     clash = H.add_to_clash({"status": "ready", "items": [], "not_checked": []}, got)
     assert "S-102.00" in json.dumps(clash)
+    assert all(n["what"] and n["why"] for n in clash["not_checked"]), "the keys the screen and the workbook read"
+    import openpyxl
+    from lib.plan_clash import xlsx_bytes
+    book = openpyxl.load_workbook(io.BytesIO(xlsx_bytes(clash)))
+    assert any("S-102.00" in str(c.value) for s in book for r in s.iter_rows() for c in r)
     for model in ({"status": "ready", "reason": None, "tracks": [{"track": "filed", "refused": []}]},
                   {"status": "not_ready", "reason": "no rows", "tracks": []}):
         assert "S-102.00" in json.dumps(H.add_to_model(model, got))

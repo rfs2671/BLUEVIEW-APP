@@ -2771,6 +2771,12 @@ def _unmarked_like(plan: dict, inked: Sequence[tuple], sizes: Sequence[tuple], p
     return max([sum(any(_size_agrees(z, a / v, b / v, shape) for z in sizes) for a, b, shape in inked) for v in tries] or [0])
 
 
+def takes_sheet(page: dict) -> bool:
+    """A sheet read_set may open: every structural sheet (any of them may print the schedule or hold a plan), and an architect's
+    sheet titled for a floor (_architect_of)."""
+    return K.is_discipline(page, "S") or bool(K.is_discipline(page, "A") and levels_of(page.get("sheet_title")))
+
+
 def read_set(pages: Sequence[dict], open_page: Callable[[dict], Any]) -> Optional[Dict[str, Any]]:
     """The column schedule and every floor's columns of one set, or None when no sheet claims to print a column schedule.
     `pages`/`open_page` are plan_structural.run_track's contract. Floors come from sheet TITLES only; a typical plan counts once
@@ -2828,7 +2834,9 @@ def read_set(pages: Sequence[dict], open_page: Callable[[dict], Any]) -> Optiona
             levels, read_as = (), title
         why = K.not_whole_why(sn, read_as) or K.other_purpose_why(sn, read_as)
         if not (levels and not why and "DETAIL" not in str(title or "").upper()):
-            skipped.append({"sheet": sn, "title": title, "why": why or f"the title {title!r} names no floor to count",
+            skipped.append({"sheet": sn, "title": title, "why": why or (f"the title {title!r} names no floor to count" if not levels else
+                                                                                  "its title names details beside the plan, so which of its drawings "
+                                                                                  "is the floor's plan is not proven"),
                             "levels": list(levels), "open": False})
             skipped_pages.append(p)
             continue
@@ -2942,6 +2950,8 @@ def read_set(pages: Sequence[dict], open_page: Callable[[dict], Any]) -> Optiona
     for u in skipped:
         for lv in u["levels"] if u["open"] else ():
             f = floors.setdefault(lv, dict(_bare(lv, "", "unread_sheet"), named=[]))
+            if f["count"] is None and u["sheet"] not in str(f["sheet"] or "").split(", "):       # the sheet nobody read is named
+                f["sheet"] = ", ".join(x for x in (f["sheet"], u["sheet"]) if x)
             why = f"{u['sheet']} ({u['title']!r}) was not read: {u['why']}"
             f["named"].append({"kind": "unread_sheet", "mark": None, "at": None, "open": True, "why": why})
             _withdraw(f, CERT.ONE_DRAWING, why)
@@ -3117,5 +3127,5 @@ def outline_on(element: dict, level: str) -> Optional[dict]:
     return None if only is not None and level not in only else element.get("outline")
 
 
-__all__ = ["read_schedule", "read_plan", "read_set", "report", "merge", "for_floor", "outline_on", "floor_result", "resolve", "parse_size",
+__all__ = ["read_schedule", "read_plan", "takes_sheet", "read_set", "report", "merge", "for_floor", "outline_on", "floor_result", "resolve", "parse_size",
            "floor_label", "norm_mark", "levels_of"]

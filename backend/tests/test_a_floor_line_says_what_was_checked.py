@@ -120,13 +120,13 @@ def sleeves(arch, drawings, floor_title="ROOF FLOOR SLEEVES"):
         words, drawings, directed_word_boxes = [], [], []
         width, height, rotation, path, page_number = 100, 100, 0, "x", 1
         def close(self): pass
-    reg = {"usable": True}
+    reg = {"usable": True, "independently_confirmed": True}
     with mock.patch.object(SL, "candidate_pages", lambda ps: [ps[-1]]), mock.patch.object(SL, "is_sleeve_sheet", lambda *a: (True, None)), \
             mock.patch.object(SL, "read_sheet", lambda pg: {"sleeves": [], "legend": {"entries": {}}, "skipped": {}, "refused": None}), \
             mock.patch.object(SL, "page_scale", lambda pg: (9.0, "x")), mock.patch.object(SL, "symbol_scale", lambda r: {}), \
             mock.patch.object(SL, "_try_registrations", lambda a, *r: seen.append(a) or (1.0, reg)), \
             mock.patch.object(SL, "sleeve_rows", lambda *a, **k: []), mock.patch.object(SL, "read_redraw", lambda pg, limits=None: {"columns": [], "walls": []}), \
-            mock.patch.object(SL, "redraw_rows", lambda *a, **k: []), mock.patch("lib.plan_sheet.load_sheet", lambda pg: pg), \
+            mock.patch.object(SL, "redraw_rows", lambda *a, **k: []), mock.patch("lib.plan_sheet.load_sheet", lambda pg: pg), mock.patch("lib.plan_align.describe", lambda *a: None), \
             mock.patch.object(K, "drawings_reader", lambda op: (lambda p: drawings)):
         out = SL.read_sleeve_sheets([("t", pages)], lambda p: Pg())
     return out["sheets"][0], seen

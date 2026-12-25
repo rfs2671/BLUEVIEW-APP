@@ -130,9 +130,9 @@ def a_step_opens(page: dict) -> bool:
     this sheet: the stacks, the plumbing, the structure, the clash list, the door
     and window schedules and the plan-only families, each by the test it chooses
     its own sheets with."""
-    from lib import (plan_clash as _clash, plan_only as _only, plan_openings as _openings, plan_plumbing_fixtures as _plumbing,
+    from lib import (plan_clash as _clash, plan_columns_by_mark as _columns, plan_only as _only, plan_openings as _openings, plan_plumbing_fixtures as _plumbing,
                      plan_stacks as _stacks, plan_structural as _structural)
-    return (_stacks.takes_sheet(page) or _structural.takes_sheet(page) or _clash.takes_sheet(page)
+    return (_stacks.takes_sheet(page) or _structural.takes_sheet(page) or _columns.takes_sheet(page) or _clash.takes_sheet(page)
             or _plumbing.sheet_kind(page) is not None or _plumbing.is_arch_plan(page)
             or bool(_openings.SCHEDULE_PAGE_TITLE.search(str(page.get("sheet_title") or "")))
             or any(_only.is_family_plan(page, name) for name in _only.PLAN_ONLY))

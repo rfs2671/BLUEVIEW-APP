@@ -763,7 +763,7 @@ def _row_floor(level: str) -> str:
 
 #: the trade of drawing each total is taken from
 _TAKEN_FROM = {"Doors & windows": "A", "Walls": "A", "Equipment": "M", "Roof drains": "P", "Plumbing": "P",
-               "Plumbing stacks": "P", "Structure": "S"}
+               "Plumbing stacks": "P", "Structure": "S", "Concrete": "AS", "Sheetrock": "AS"}
 
 
 #: a page that is of no trade (a letter, a permit) is said under this, never under a trade
@@ -771,15 +771,16 @@ NO_TRADE = "Other pages"
 
 
 def _trades_of_step(sheet: Any, step: str, trades: Sequence[str], code: Dict[str, str]) -> List[str]:
-    """The trades a sheet that a step failed to read may leave short: a framing or schedule sheet the structure; a mechanical
+    """The trades a sheet that a step failed to read may leave short: a framing or schedule sheet the structure, a framing sheet
+    the columns laid on the architect's plan too; a mechanical
     or plumbing sheet its own trade only; an architectural plan (the others are placed on it) or a sheet of no known trade
     every trade but the structure."""
     from lib import plan_sheet_kind as K
     structure = TRADE_NAME["Structure"]
     own = set(K.disciplines_of({"sheet_number": str(sheet or "").split(" [level")[0]})) & {"A", "M", "P"}
     if step in ("framing", "schedule"):
-        return [structure]
-    return [t for t in trades if t != structure and (not own or "A" in own or code[t] in own)]
+        return [structure] + [t for t in trades if step == "framing" and code[t] == "AS"]
+    return [t for t in trades if t != structure and (not own or "A" in own or own & set(code[t]))]
 
 
 #: a sheet that was read, and its drawings not told apart
@@ -809,8 +810,8 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
             if note:
                 of = u.get("trades") if short_of else u.get("own")
                 only = u.get("only") or ()        # the one quantity the sheet is about, when it is not the whole trade
-                hit = [t for t in have if code[t] in (of or ()) and (not only or t in only)] \
-                    or [t for t in trades if code[t] in (of or ()) and (not only or t in only)][:1] \
+                hit = [t for t in have if set(code[t]) & set(of or ()) and (not only or t in only)] \
+                    or [t for t in trades if set(code[t]) & set(of or ()) and (not only or t in only)][:1] \
                     or [NO_TRADE]
             else:
                 may = _trades_of_step(u["sheet"], u["step"], trades, code)

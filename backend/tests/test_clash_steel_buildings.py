@@ -38,7 +38,7 @@ def s_ref(f):
 
 def reg(max_in):
     return {"dx": 1.0, "dy": 1.0, "usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100, "corners_arch": 1000, "corners_other": 1000,
-            "wall_share_best": 0.9, "wall_share_second": 0.1, "rms_in": 0.1, "max_in": max_in}
+            "wall_share_best": 0.9, "wall_share_second": 0.1, "rms_in": 0.1, "max_in": max_in, "wall_check": True, "independently_confirmed": True}
 
 
 def member(element, f, b, tag=None, max_in=MAX_IN, **attrs):
