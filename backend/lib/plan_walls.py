@@ -3546,26 +3546,37 @@ def faces_through(axis: str, band: Tuple[float, float], lo: float, hi: float,
     return n
 
 
-def square_owner(H: Dict[str, Any], V: Dict[str, Any], ink, base: Dict[int, float]) -> Tuple[Dict[str, Any], bool]:
+def runs_past(w: Dict[str, Any], o: Dict[str, Any]) -> bool:
+    """The wall `w` runs on past the band of the wall `o` on both sides of it."""
+    lo, hi = o["_band"]
+    return any(a < lo - 1.0 for a, _b in w["_spans"]) and any(b > hi + 1.0 for _a, b in w["_spans"])
+
+
+def thicker_across(w: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> set:
+    """The ids of the thicker walls (THICKER_SHARE) that cross `w`, each running on past the other on both sides."""
+    t = lambda z: z["_band"][1] - z["_band"][0]                      # noqa: E731
+    return {id(o) for o in others if t(o) - t(w) > THICKER_SHARE * t(o) and runs_past(w, o) and runs_past(o, w)}
+
+
+def square_owner(H: Dict[str, Any], V: Dict[str, Any], ink, base: Dict[int, float],
+                 across: Optional[Dict[int, set]] = None) -> Tuple[Dict[str, Any], bool]:
     """(the wall the square of a crossing, a T or a corner belongs to, is it said by the drawing). THE WALL WHOSE FACES
     ARE DRAWN THROUGH IT (2026-12-24): both its faces cross the square, or its outer face runs on past while the other's
-    faces stop at its near face. As many faces of each fall to the tie: the wall that runs on past the square on both sides,
-    else THE THICKER ONE (2026-12-25: a partition in line across a row of rooms stops at each party wall it meets), else the
-    longer, else the horizontal one."""
+    faces stop at its near face. As many faces of each fall to the tie: the wall that runs on past the square on both sides;
+    A PARTITION IN LINE ACROSS A ROW OF ROOMS STOPS AT EACH PARTY WALL IT CROSSES (2026-12-25: `across`, thicker_across; two
+    such walls or more: at a single crossing nothing tells, and a wall's printed length may run through it); else the longer,
+    else the horizontal one."""
     if ink is not None:
         nh, nv = faces_through("h", H["_band"], *V["_band"], ink), faces_through("v", V["_band"], *H["_band"], ink)
         if nh != nv:
             return (H, True) if nh > nv else (V, True)
 
-    def past(w, o):
-        lo, hi = o["_band"]
-        return any(a < lo - 1.0 for a, _b in w["_spans"]) and any(b > hi + 1.0 for _a, b in w["_spans"])
-    ph, pv = past(H, V), past(V, H)
+    ph, pv = runs_past(H, V), runs_past(V, H)
     if ph != pv:
         return (H, True) if ph else (V, True)
-    th, tv = (w["_band"][1] - w["_band"][0] for w in (H, V))
-    if abs(th - tv) > THICKER_SHARE * max(th, tv):
-        return (H, False) if th > tv else (V, False)
+    for thin, thick in ((H, V), (V, H)) if across else ():
+        if id(thick) in across.get(id(thin), ()) and len(across[id(thin)]) > 1:
+            return thick, False
     return (H, False) if base.get(id(H), H["lf"]) >= base.get(id(V), V["lf"]) - 0.005 else (V, False)
 
 
@@ -3576,6 +3587,7 @@ def once_at_crossings(ws: List[Dict[str, Any]], ppi: float, ink) -> None:
     vs = [w for w in ws if w["axis"] == "v"]
     base = {id(w): w["lf"] for w in ws}
     cover = lambda w, lo, hi: _common(w["_spans"], [(lo, hi)])      # noqa: E731
+    across = {id(w): thicker_across(w, os_) for ws_, os_ in ((hs, vs), (vs, hs)) for w in ws_}
     for H in hs:
         for V in vs:
             (hs_, he_), (vs_, ve_) = H["_band"], V["_band"]
@@ -3584,7 +3596,7 @@ def once_at_crossings(ws: List[Dict[str, Any]], ppi: float, ink) -> None:
                 continue
             fh, fv = ch / (ve_ - vs_), cv / (he_ - hs_)
             if fh > 0.05 and fv > 0.05:
-                own, _said = square_owner(H, V, ink, base)
+                own, _said = square_owner(H, V, ink, base, across)
                 if own is H:
                     take_from(V, [(hs_, he_)], ppi)
                 else:
@@ -3596,7 +3608,7 @@ def once_at_crossings(ws: List[Dict[str, Any]], ppi: float, ink) -> None:
             if (fh if has is H else fv) < 0.95 or not any(
                     abs(a - hi) <= CORNER_TOL_IN * ppi or abs(b - lo) <= CORNER_TOL_IN * ppi for a, b in other["_spans"]):
                 continue
-            own, said = square_owner(H, V, ink, base)
+            own, said = square_owner(H, V, ink, base, across)
             if own is not other or not said:
                 continue
             hlo, hhi = (vs_, ve_) if has is H else (hs_, he_)

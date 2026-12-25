@@ -117,9 +117,20 @@ class PlansWithLayers(unittest.TestCase):
         res = self.pair(leg=leg)
         self.assertEqual((self.said(res), held(res)), ([("None", 4.0, 33.3), ("None", 8.0, 33.3)], []))
 
-    def test_the_square_of_a_crossing_is_the_thicker_walls(self):
+    def test_the_squares_of_a_row_of_rooms_are_the_thicker_walls(self):
         # a 6" partition in one line across four rooms, stopped by each 8" wall between them
-        n, w, X, t = 4, 150.0, 18.0, 12.0
+        got, w = self.row_of_rooms(4)
+        self.assertAlmostEqual(got[6], 4 * w / 18, delta=0.05)
+        self.assertAlmostEqual(got[8], 3 * (300 - 18) / 18, delta=0.05)
+
+    def test_at_a_single_crossing_the_longer_wall_runs_through(self):
+        # nothing drawn tells whose the square is: on a real drawing the thinner wall's printed length runs through it
+        got, w = self.row_of_rooms(2)
+        self.assertAlmostEqual(got[6], (2 * w + 12) / 18, delta=0.05)
+        self.assertAlmostEqual(got[8], (300 - 18 - 9) / 18, delta=0.05)
+
+    def row_of_rooms(self, n):
+        w, X, t = 150.0, 18.0, 12.0
         x1 = 300 + 2 * X + n * w + (n - 1) * t
         dr = [E.box(300, 300, x1, 300 + X), E.box(300, 600, x1, 600 + X), E.box(300, 300 + X, 300 + X, 600), E.box(x1 - X, 300 + X, x1, 600)]
         words = []
@@ -130,8 +141,7 @@ class PlansWithLayers(unittest.TestCase):
                 dr.append(W.seg(L, (a + w, 300 + X, a + w, 450), (a + w, 459, a + w, 600), (a + w + t, 300 + X, a + w + t, 450), (a + w + t, 459, a + w + t, 600)))
         res = self.read(dr, words)
         got = {t_: sum(z["lf"] for z in res["walls"] if abs(z["thick_in"] - t_) < 0.2) for t_ in (6, 8)}
-        self.assertAlmostEqual(got[6], n * w / 18, delta=0.05)
-        self.assertAlmostEqual(got[8], (n - 1) * (300 - X) / 18, delta=0.05)
+        return got, w
 
     def test_a_window_drawn_on_the_wall_layer_is_no_solid_wall(self):
         # a 10" wall toned from end to end; two windows (4 and 6 ft) of two panes and two jambs, drawn on the wall's own layer
