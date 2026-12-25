@@ -69486,8 +69486,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             # nothing to compare plumbing with. It leaves the same marker the route already serves (an
             # earlier list is said to be out of date, never "ready"), in words the screen already
             # matches, and logs no traceback. A structure step that itself threw was logged above.
+            from lib.plan_sheet_kind import no_structure_why as _sheet_kind_why
             clash_failure = (CLASH_NOT_RUN_STEP_FAILED if structure_step_failed
-                             else CLASH_NOT_RUN_NO_STRUCTURE)
+                             else _sheet_kind_why(by_track, structure_results) or CLASH_NOT_RUN_NO_STRUCTURE)
             clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
                                   if p.get("company_id")), None)
             logger.warning("plan clash %s not run: %s", pid, clash_failure)

@@ -55,6 +55,15 @@ def kind_word(kind: Optional[str]) -> str:
     return KIND_WORDS.get(str(kind), str(kind)) if kind else "one of these pipes"
 
 
+#: the names of a sleeve drawing's legend, as a reader knows them
+HOLE_WORDS = {"sanitary": "drain", "cd drain": "storm drain", "dcw": "cold water", "dhw": "hot water", "dhwr": "hot water return", "storm": "storm drain",
+              "duct openings": "duct", "elec. lines": "electrical", "ref. lines": "refrigerant"}
+
+
+def hole_word(system: Optional[str]) -> str:
+    return HOLE_WORDS.get(str(system), str(system))
+
+
 def holes_for(kind: str, drawn: Set[str]) -> Tuple[str, ...]:
     """The hole kinds that serve a pipe of `kind`; `drawn` are the kinds the set's sleeve drawings draw anywhere."""
     own = RISER_TO_SLEEVE.get(str(kind), ())

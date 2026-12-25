@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_clash_more as M
+from lib import plan_floor_order as FO
 from lib import plan_sheet_kind as K
 from lib.plan_sleeves import SLEEVE_TITLE
 
@@ -160,21 +161,13 @@ def _between(lo: float, hi: float) -> str:
 
 
 def ordinal(f: str) -> str:
-    if not str(f).isdigit():
-        return str(f).replace("_", " ")
-    n = int(f)
-    return f"{n}" + ("th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")) + " floor"
+    return FO.nth(f) if str(f).isdigit() else str(f).replace("_", " ")
 
 
 # ── the floors of a set ─────────────────────────────────────────────────────────────────────────────────
 
-_LOW = {"subcellar": -4, "sub_cellar": -4, "cellar": -3, "basement": -2, "ground": 0}
-_HIGH = {"mezzanine": 1.5, "attic": 900, "roof": 1000, "main_roof": 1000, "bulkhead": 1001, "upper_roof": 1002, "elevator_bulkhead": 1003}
-
-
 def floor_rank(f: str) -> float:
-    s = str(f).lower().replace(" ", "_").replace("-", "_")
-    return float(s) if s.isdigit() else float(_LOW.get(s, _HIGH.get(s, 2000)))
+    return FO.rank(f)
 
 
 ROOFS = ("roof", "main_roof", "upper_roof")
@@ -480,6 +473,8 @@ class Building:
         g = self.order[i]
         if f.isdigit() and g.isdigit() and abs(int(f) - int(g)) != 1:
             return None
+        if not (FO.placed(f) and FO.placed(g)):
+            return None                                    # LEVEL n on a set that also counts in floors: how the two stand is not known
         if self.mezz is None and any(k in _MEZZ for k in self.order):
             return None                                    # it may stand between any two of the floors, the last one and the roof included
         if self.unplaced and not (f.isdigit() and g.isdigit()):
@@ -488,6 +483,8 @@ class Building:
 
     def gap_why(self, f: str, g: str) -> str:
         """Why these two floors, next to each other in the list, are not taken to be next to each other in the building."""
+        if not (FO.placed(f) and FO.placed(g)):
+            return "the set names some floors as levels and others as floors, and nothing shows how the two stand to each other"
         if self.mezz is None and any(k in _MEZZ for k in self.order) and not (self.unplaced and not (f.isdigit() and g.isdigit())):
             return "the set has a mezzanine, and nothing shows between which two floors it stands"
         if self.unplaced and not (f.isdigit() and g.isdigit()):
@@ -1437,7 +1434,7 @@ def _and(ws: Sequence[str]) -> str:
 
 
 def _floor_txt(f: str) -> str:
-    return f"floor {f}" if str(f).isdigit() else "the " + str(f).replace("_", " ")
+    return FO.one(f)
 
 
 def _size(h: dict) -> str:
@@ -1816,14 +1813,14 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
             b = Building(ctx, t)
         except Exception as e:                          # one set that cannot be read never takes the others with it
             logger.exception("holes: %r could not be read: %r", t, e)
-            lines += [M.not_compared(kind, track=t, what=words, why=f"the rows of these plans could not be read ({type(e).__name__})") for kind, _c, words in CHECKS]
+            lines += [M.not_compared(kind, track=t, what=words, why="the floors of these plans could not be read together") for kind, _c, words in CHECKS]
             continue
         for kind, check, words in CHECKS:
             try:
                 got, said = check(b)
             except Exception as e:                      # one check that fails never takes the others with it, and is named
                 logger.exception("holes: %s failed: %r", kind, e)
-                got, said = [], [M.not_compared(kind, track=t, what=words, why=f"this check failed ({type(e).__name__})")]
+                got, said = [], [M.not_compared(kind, track=t, what=words, why="the app could not finish this check")]
             items += got
             lines += said
         lines += _left_out(b)

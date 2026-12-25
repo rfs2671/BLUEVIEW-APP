@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_clash as C
+from lib import plan_floor_order as FO
 from lib import plan_sheet_kind as K
 
 FULL, PARTIAL, NOT_CHECKED = "full", "partial", "not_checked"
@@ -37,7 +38,8 @@ def _level(floor: str) -> str:
 def _words(floor: str) -> str:
     if floor.isdigit():
         return f"Floor {floor}"
-    return floor.replace("_", " ").capitalize()
+    m = re.fullmatch(r"level_0*(\d+)", floor)
+    return f"Level {m.group(1)}" if m else floor.replace("_", " ").capitalize()
 
 
 #: coverage lines that are true of every floor of every project: said once, never on a floor
@@ -217,7 +219,7 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
                 census.add((tracks[0] if len(tracks) == 1 else None, fl))
 
     out: List[dict] = []
-    for track, floor in sorted(census, key=lambda k: (str(k[0]), not k[1].isdigit(), int(k[1]) if k[1].isdigit() else 0, k[1])):
+    for track, floor in sorted(census, key=lambda k: (str(k[0]), FO.rank(k[1]), k[1])):
         level = _level(floor)
         prows = pipes.get((track, floor), [])
         srows = [r for r in sleeves if r.get("track") == track and str(r.get("floor")) == floor]

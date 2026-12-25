@@ -252,7 +252,7 @@ class OneSheetRoleModule(unittest.TestCase):
                 mock.patch.object(SL, "read_sheet", lambda pg: {"sleeves": [], "legend": {"entries": {}}, "skipped": {}, "refused": None}), \
                 mock.patch.object(SL, "page_scale", lambda pg: (9.0, "x")), mock.patch.object(SL, "symbol_scale", lambda r: {}), \
                 mock.patch.object(SL, "_try_registrations", lambda *a: (1.0, reg)), mock.patch.object(SL, "sleeve_rows", lambda *a, **k: []), \
-                mock.patch.object(SL, "read_redraw", lambda pg: {"columns": [], "walls": []}), mock.patch.object(SL, "redraw_rows", lambda *a, **k: []), \
+                mock.patch.object(SL, "read_redraw", lambda pg, limits=None: {"columns": [], "walls": []}), mock.patch.object(SL, "redraw_rows", lambda *a, **k: []), \
                 mock.patch("lib.plan_sheet.load_sheet", lambda pg: {}):
             out = SL.read_sleeve_sheets([("t", pages)], lambda p: Pg())
         row = out["sheets"][0]

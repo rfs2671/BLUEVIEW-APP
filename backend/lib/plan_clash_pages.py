@@ -98,6 +98,8 @@ def refusal_line(n: dict) -> Optional[str]:
     why, what = str(n.get("reason") or n.get("why") or ""), str(n.get("what") or "")
     if what == "sleeve versions":
         return f"{n.get('label')} could not be told: {why}."
+    if what == "sleeve background":
+        return f"The sleeve drawing {n.get('label')}: {why}. Its holes were read."
     if what == "sleeve symbols":
         one = str(n.get("label")).startswith("1 ")
         return f"{n.get('label')} {'was' if one else 'were'} not compared: {'it is' if one else 'they are'} {why}."

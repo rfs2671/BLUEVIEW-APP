@@ -1666,7 +1666,10 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
         res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
     marks_left = [dict(o, track=sr.get("track"), floor=str(sr.get("floor")), a_pid=str((sr.get("a_sheet") or {}).get("page_id")))
                   for sr in sleeve_sheets if sr.get("status") == "read" for o in sr.get("left_out") or [] if o.get("at_arch")]
-    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=dict(facts or {}, holes_left_out=marks_left), skips=skips)
+    unread_kinds: Dict[Any, set] = {}
+    for sr in sleeve_sheets:
+        unread_kinds.setdefault(sr.get("track"), set()).update([None] if sr.get("status") != "read" else [o.get("system") for o in sr.get("left_out") or []])
+    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=dict(facts or {}, holes_left_out=marks_left, hole_marks_unread=unread_kinds), skips=skips)
     #: the rows whose sheets are shown to be one floor (never stored): what more_checks reads
     res["gated"] = {k: _both(res["gated"][k], cx["gate"][k]) for k in ("structure", "plumbing", "sleeves")}
     nc = list(res["not_checked"]) + list(cx["not_checked"])
@@ -1676,7 +1679,10 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
                 "sleeve sheet", (sr.get("sheet") or {}).get("sheet_title") or (sr.get("sheet") or {}).get("sheet_number")
                 or "a sleeve sheet", sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
                 _sheet(sr.get("a_sheet")), "the sleeve sheet is not read: " + str(sr.get("reason")), material="concrete"))
-        elif sr.get("left_out"):
+        if sr.get("status") == "read" and sr.get("background_not_used"):
+            nc.append(_not_checked("sleeve background", (sr.get("sheet") or {}).get("sheet_title") or (sr.get("sheet") or {}).get("sheet_number") or "a sleeve sheet",
+                                   sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None, _sheet(sr.get("a_sheet")), sr["background_not_used"], material="concrete"))
+        if sr.get("status") == "read" and sr.get("left_out"):
             nc.append(_not_checked("sleeve symbols", X.left_out_label(sr, floors_words), sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
                                    _sheet(sr.get("a_sheet")), X.left_out_why(sr["left_out"]), material="concrete"))
     for v in versions:
@@ -1910,16 +1916,8 @@ def _common_not_checked(cov: Sequence[dict]) -> List[str]:
 
 def floors_words(floors: Sequence[str]) -> str:
     """['2','3','4','5','6','7'] -> 'floors 2 to 7'; ['2','4'] -> 'floors 2 and 4'; ['roof'] -> 'the roof'."""
-    nums = sorted({int(f) for f in floors if str(f).isdigit()})
-    rest = sorted({str(f) for f in floors if not str(f).isdigit()})
-    parts = []
-    if nums:
-        if len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1)):
-            parts.append(f"floors {nums[0]} to {nums[-1]}")
-        else:
-            parts.append(("floor " if len(nums) == 1 else "floors ") + (", ".join(map(str, nums[:-1])) + " and " + str(nums[-1]) if len(nums) > 1 else str(nums[0])))
-    parts += ["the " + r for r in rest]
-    return " and ".join(parts)
+    from lib import plan_floor_order as FO
+    return FO.words(floors)
 
 
 def group_same_place(items: List[dict]) -> List[dict]:

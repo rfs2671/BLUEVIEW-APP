@@ -1852,6 +1852,11 @@ def _K_named(page: dict) -> Tuple[str, ...]:
     return tuple(lv) if st == "named" else ()
 
 
+def _K_preferred(plans: Sequence[dict]) -> List[dict]:
+    from lib import plan_sheet_kind as K
+    return K.preferred(plans)
+
+
 def _K_same(level: str, levels: Sequence[str]) -> bool:
     from lib import plan_sheet_kind as K
     return K.same_floor([level], levels)
@@ -1970,7 +1975,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             typical.append((p, a, floors))
             continue
         # the level's own plan first; else the compound plan that names it, under lib.plan_sheet_kind.compound_refusal
-        match = arch_by_level.get(lvl) or []
+        match = _K_preferred(arch_by_level.get(lvl) or [])
         if not match:                 # a plan titled for several floors is the plan of each of them
             match = [a for fl, plans_ in arch_typical.items() if lvl in {f"FLOOR_{f}" for f in fl} for a in plans_]
             if len(match) == 1:

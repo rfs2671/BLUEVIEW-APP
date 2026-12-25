@@ -226,7 +226,7 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": "; ".join(_K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
                             + f"; no plain plan of {lv} exists, so {sn} is not paired"})
             continue
-        cands = plain
+        cands = [c for c in plain if any(c[1] is p_ for p_ in _K.preferred([x[1] for x in plain]))]
         if len(cands) > 1:
             refused.append({"page": p, "reason": f"{len(cands)} architectural plans are titled {lv}: "
                                                  + ", ".join(str(c[1].get('sheet_number')) for c in cands)})

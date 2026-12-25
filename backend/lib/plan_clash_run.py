@@ -24,11 +24,25 @@ CEILING_S = 3600.0
 SWITCH = "PLAN_CLASH_WORKER"
 
 
+def _one_numbering(job: Dict[str, Any], *more):
+    """The job with one way to count its floors (plan_sheet_kind.one_numbering); each stage gets the same floors by the same names."""
+    from lib import plan_sheet_kind as K
+    out = K.one_numbering([job, *more], [p.get("sheet_title") for p in job.get("pages") or []])
+    return out if more else out[0]
+
+
 def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
     """The pipes, holes and openings against the frame; `skips`: the shapes of the frame that could not be read."""
     from lib import plan_clash as C
+    job, skips = _one_numbering(job, skips)
     return C.check_gated(job["structure"], job["plumbing"], job["pages"], sleeves=job["sleeves"], scales=job["scales"], sleeve_sheets=job["sleeve_sheets"],
                          redraw=job["redraw"], facts=job["facts"], skips=skips, page_tracks=job["floor_tracks"], pair_refusals=job["pair_refusals"])
+
+
+def _scales(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, float]:
+    from lib import plan_sleeves as SL
+    used = {str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id")) for k in ("structure", "plumbing", "sleeve_sheets") for r in job.get(k) or []}
+    return SL.plan_scales(job["by_track"], used, open_page, job.get("scales"))
 
 
 def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, Any]:
@@ -36,6 +50,7 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     failure of the others is said in the list and in `trouble` [(what, error)] and never sinks it."""
     from lib import plan_clash as C
     trouble: List[Tuple[str, str]] = []
+    job = _one_numbering(job)
     res = gated(job, job["skips"])
     # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list
     try:
@@ -43,6 +58,12 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     except Exception as e:
         logger.exception("plan structure-vs-architect failed: %r", e)
         trouble.append(("structure-vs-architect", repr(e)))
+    # the scale each architect's plan prints: the other checks measure on every one of them, not only on those with concrete
+    try:
+        job = dict(job, scales=_scales(job, open_page))
+    except Exception as e:
+        logger.exception("plan clash scales failed: %r", e)
+        trouble.append(("scales", repr(e)))
     # what the other checks add, and every page and kind of comparison that was or was not made (lib.plan_clash_more)
     try:
         res["more"] = C.more_checks(
