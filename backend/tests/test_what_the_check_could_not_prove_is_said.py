@@ -73,13 +73,22 @@ def test_a_printed_floor_that_disagrees_with_the_file_list_is_refused_with_the_r
 
 
 def test_a_floor_whose_pipe_drawing_has_no_second_proof_is_never_called_checked():
+    pipe = stack(100 + 12 * PPI, 100 + 12 * PPI, 3.0)
+    pipe["registration"] = {k: v for k, v in pipe["registration"].items() if k not in ("wall_check", "independently_confirmed")}
+    _got, _res, pay = _run(BASE, [pipe])
+    (floor,) = [f for f in pay["floors"] if f["level"] == "FLOOR_3"]
+    # (since every line-up is read a second time, a sheet whose position is not proven is not used at all: the older "compared, line-up
+    # not independently confirmed" is the word only for a row that slips past that gate)
+    assert floor["status"] == "not_checked" and "could not be lined up" in floor["text"]
+    assert not pay["items"]
+    assert not pay["floor_summary"][0]["line"].startswith("Checked")
+
+
+def test_a_pipe_drawing_proven_by_a_second_reading_is_not_said_to_be_unproven():
+    """The new line-up reads both drawings a second time: where that agrees, the list never says the opposite."""
     _got, _res, pay = _run(BASE, [stack(100 + 12 * PPI, 100 + 12 * PPI, 3.0)])
     (floor,) = [f for f in pay["floors"] if f["level"] == "FLOOR_3"]
-    assert floor["status"] == "partial"
-    assert "compared with columns" in floor["text"] and "checked against" not in floor["text"]
-    assert "not independently confirmed" in floor["text"]
-    assert "line-up not independently confirmed: " in pay["floor_summary"][0]["line"].lower()
-    assert not pay["floor_summary"][0]["line"].startswith("Checked")
+    assert "not independently confirmed" not in floor["text"] + pay["floor_summary"][0]["line"]
 
 
 def test_pipes_landing_in_their_sleeves_prove_both_line_ups():

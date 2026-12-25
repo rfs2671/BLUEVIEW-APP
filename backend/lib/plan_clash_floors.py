@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from lib import plan_align
 from lib import plan_clash as C
 from lib import plan_floor_order as FO
 from lib import plan_sheet_kind as K
@@ -359,10 +360,12 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             text = " ".join([f"{_words(floor)}: {done}."] + [_sentence(s) for s in bits])
         # IS THE PIPE OR SLEEVE DRAWING PROVEN TO SIT WHERE IT WAS PUT? The line-up of one sheet on another is a shift
         # found from shared corners, which two different drawings can share by chance. Without a second proof the floor
-        # is compared, never "checked".
+        # is compared, never "checked". The proof is a second reading of the two drawings (plan_align), or the pipes that
+        # land in their holes.
+        unproven = lambda rows: any(plan_align.not_proven(r.get("registration")) for r in rows)
         sides = []
         if status != NOT_CHECKED and not _lands_in_sleeves(inconsistencies, track, floor):
-            sides = (["plumbing"] if read_p else []) + (["sleeve"] if placed_sl else [])
+            sides = (["plumbing"] if read_p and unproven(read_p) else []) + (["sleeve"] if placed_sl and unproven(placed_sl) else [])
         if sides:
             said = (LINE_UP_1.format(sides[0]) if len(sides) == 1 else
                     "the line-up of the plumbing and sleeve drawings on the plan is not independently confirmed")
