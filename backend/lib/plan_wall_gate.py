@@ -24,6 +24,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: a leader's end lies in a wall when it is this near its body (points)
 END_PT = 1.0
+#: a sheet that prints a tag beside this many other wall types of the set lists the set's wall types
+OTHER_TAGS_MIN = 2
 #: two rows may share this many feet of one wall's length before it is a wall counted twice (a drawn line's width)
 SHARE_LF = 0.05
 
@@ -146,7 +148,8 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
     unknown = {norm_tag_text(str(g["tag"])) for g in leaders if g.get("state") == "unknown"}
     for r in mine:
         if r["status"] == "typed" and norm_tag_text(str(r["payload"].get("wall_type") or "")) in unknown:
-            r["payload"]["undefined"] = True             # (the legend printed on that very sheet does not define its type)
+            # the legend printed on that very sheet does not define its type: the types it does define
+            r["payload"]["undefined"] = sorted(str(t) for t in (result.get("legend") or {}).get("by_tag") or {})
         if r["payload"].get("rivals") == []:
             del r["payload"]["rivals"]
     # EVERY TAG READ ENDS SOMEWHERE: on a wall row, in its own row (a question or a named line), or on a named line
@@ -177,10 +180,32 @@ def _thick(idx: Dict[str, Any], tag: str, title: str) -> Optional[float]:
     return float(e["thick_in"]) if e and e.get("thick_in") is not None else None
 
 
-def check(found: Sequence[Tuple[Any, Dict[str, Any]]], wall_rows: List[Dict[str, Any]], *, track: str = "filed"
-          ) -> List[Dict[str, Any]]:
+def printed_among(tags: Sequence[str], others: Sequence[str], pages: Sequence[Dict[str, Any]], open_page, plans) -> Dict[str, str]:
+    """{tag: sheet}: the sheet of the set, no floor plan (`plans`: page ids), that prints the tag among OTHER_TAGS_MIN or more
+    of the set's `others`: its wall types are listed there, whether or not an entry could be read. A page that fails is skipped."""
+    from lib.plan_walls_ink import norm_tag_text
+    want = {norm_tag_text(t): t for t in tags}
+    known = {norm_tag_text(t) for t in others}
+    best: Dict[str, Tuple[int, str]] = {}
+    for page in pages if want else ():
+        if str(page.get("page_id")) in plans:
+            continue
+        try:
+            here = {norm_tag_text(w[0]) for w in open_page(page).words}
+        except Exception:                        # noqa: BLE001 - a page that cannot be read says nothing
+            continue
+        for k in here & set(want):
+            n = len(known & here - {k})
+            if n >= OTHER_TAGS_MIN and n > best.get(k, (0, ""))[0]:
+                best[k] = (n, str(page.get("sheet_number") or f"page {page.get('page_number')}"))
+    return {want[k]: sheet for k, (_n, sheet) in best.items()}
+
+
+def check(found: Sequence[Tuple[Any, Dict[str, Any]]], wall_rows: List[Dict[str, Any]], *, track: str = "filed",
+          pages: Sequence[Dict[str, Any]] = (), open_page=None) -> List[Dict[str, Any]]:
     """Every wall row's stated type against its evidence; in place on the rows, which are returned. `found`: the set's
-    legend as lib.plan_wall_legend.read_set gives it, [] when the set prints none."""
+    legend as lib.plan_wall_legend.read_set gives it, [] when the set prints none. `pages`, `open_page`: the set's pages,
+    looked at only for a tag a plan's own printed legend does not define (printed_among)."""
     from lib.plan_wall_legend import AGREE_IN, _fi, index, legend_for
     idx = index([e for e, _p in found]) if found else {}
     drawings: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
@@ -188,6 +213,9 @@ def check(found: Sequence[Tuple[Any, Dict[str, Any]]], wall_rows: List[Dict[str,
         p = r.get("payload") or {}
         if p.get("kind") == "wall":
             drawings.setdefault((str(r.get("page_id")), str(p.get("viewport"))), []).append(r)
+    odd = sorted({str(r["payload"]["wall_type"]) for r in wall_rows if (r.get("payload") or {}).get("undefined") and r["payload"].get("wall_type")})
+    listed = printed_among(odd, sorted({str(t) for r in wall_rows for t in (r.get("payload") or {}).get("undefined") or []}), pages, open_page,
+                           {str(r.get("page_id")) for r in wall_rows}) if odd and open_page else {}
     for r in wall_rows:
         p = r.get("payload") or {}
         if p.get("kind") != "wall" or r.get("status") != "typed" or not p.get("wall_type") or p.get("wall_kind") == "furring":
@@ -195,6 +223,11 @@ def check(found: Sequence[Tuple[Any, Dict[str, Any]]], wall_rows: List[Dict[str,
         x, title = str(p["wall_type"]), str(r.get("sheet_title") or "")
         if (found if p.get("source") != "unlayered" else p.get("undefined")) and legend_for(idx, x, title)[0] is None \
                 and not (idx.get("by_tag") or {}).get(x.upper()):
+            if p.get("source") == "unlayered" and x in listed:
+                # its own sheet's legend leaves it out; the set's wall types sheet prints it, in no entry that could be read
+                p["gate_note"] = (f"type {x} is listed on {listed[x]}, whose entry could not be read: the drawn thickness of these walls "
+                                  "is not checked against it")
+                continue
             # A TAG THE LEGEND DOES NOT DEFINE names no type of the set, on whichever layer it is drawn
             own = x in [str(t) for t in p.get("tags") or []]
             r["status"] = "untyped"
@@ -242,4 +275,4 @@ def _elsewhere(r: Dict[str, Any], tag: str, want: float, drawings) -> bool:
     return False
 
 
-__all__ = ["check", "facts", "END_PT", "SHARE_LF"]
+__all__ = ["check", "facts", "printed_among", "END_PT", "SHARE_LF"]

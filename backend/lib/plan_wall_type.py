@@ -145,7 +145,7 @@ class Read:
             g = p["gate"]
             return Said("typed", str(wt), g["why"], {"key": g["key"], "say": g["say"], "open": False}, legend=legend)
         if p.get("source") == "unlayered" or p.get("kind") != "wall":
-            return Said(status, wt, legend=legend)
+            return Said(status, wt, legend=legend, note=str(p.get("gate_note") or ""))
         sig = lq.wall_sig(r)
         pick = self.tag_picks.get((track, sig)) if status in ("untyped", "ambiguous") else None
         bp = self.between_picks.get((track, sig)) if status == "ambiguous" else None

@@ -152,6 +152,16 @@ class TheReadersBehindIt(unittest.TestCase):
             for _f, res in E.everywhere(dr + [d], [w]):
                 self.assertEqual(E.feet(res, type="2"), 33.33, apart)
 
+    def test_two_thick_walls_and_the_short_stretch_between_them(self):
+        # each as thick as the wall they meet, with less than its thickness between them: near three thicknesses in all
+        for between in (4.0, 9.0, 14.0):
+            a, b, t = 600.0, 615.0 + between, 15.0
+            dr = [seg(L, (300, 500, a, 500), (a + t, 500, 900, 500), (300, 500 + t, b, 500 + t), (b + t, 500 + t, 900, 500 + t),
+                      (a, 300, a, 500), (a + t, 300, a + t, 500), (b, 500 + t, b, 700), (b + t, 500 + t, b + t, 700))]
+            d, w = E.tag("6", 400, 440, 400, 503)
+            for _f, res in E.everywhere(dr + [d], [w]):
+                self.assertEqual(E.feet(res, type="6"), 33.33, between)
+
     def test_a_stretch_too_short_to_show_its_fill_is_the_wall_it_stands_in_line_with(self):
         for nib in (6.0, 9.0):
             g0, g1 = 700.0, 754.0
@@ -273,6 +283,23 @@ class OnPaintedPlans(unittest.TestCase):
         self.assertEqual(stated(rows, "P-9") + stated(rows, "P9"), 0.0)
         take = G._takeoff(rows)
         self.assertTrue([l for l in take.lines if "not in the legend" in l.item and abs(l.qty - 400 / 18) < 0.1], [(l.item, l.qty) for l in take.lines])
+
+    def test_a_type_another_sheet_of_the_set_prints_is_not_called_undefined(self):
+        # the plan's own legend does not list P-9; the set's wall types sheet does, in a form no entry was read from
+        F, res = self._read([("P-9", 700, 500, (700, 603)), ("P-2", 560, 330, (560, 404))])
+        plan_, types, other = ({"page_id": i, "page_number": n, "sheet_number": s} for i, n, s in (("1", 1, "A-1"), ("t", 9, "A-9"), ("o", 5, "A-5")))
+        words = {"1": ["P-9", "P-2", "P-1", "S-1"], "t": ["P-1", "P-2", "P-9", "S-1", "PARTITION"], "o": ["P-9"]}
+
+        class Pg:
+            def __init__(self, p):
+                self.words = [(w, 0.0, 0.0) for w in words[p["page_id"]]]
+        from lib import plan_wall_gate as g
+        for pages, want in (([plan_, types, other], 400 / 18), ([plan_, other], 0.0), ([plan_], 0.0)):
+            rows = g.check([], F.rows_of(res), track="filed", pages=pages, open_page=Pg)
+            self.assertAlmostEqual(stated(rows, "P9"), want, delta=0.1)
+            take = G._takeoff(rows)
+            notes = [l.note for l in take.lines if l.item == "Wall type P9"]
+            self.assertEqual(any("A-9" in n and "not checked" in n for n in notes), want > 0, notes)
 
     def test_a_tag_in_the_margin_beside_the_drawing_names_its_wall(self):
         # the drawing's bounds end 10 points past its walls; the tag stands outside them, its leader ends in the wall

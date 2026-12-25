@@ -1897,7 +1897,7 @@ def join_runs(pieces: Sequence[Piece], ppi: float, openings: Sequence[tuple],
             door = g1 - g0 > one and widest_door_in and g1 - g0 <= (widest_door_in + 2.0) * ppi and any(
                 _overlaps(b, gr, 0.0) for b in openings)
             why = "opening" if door else "one face continues" if all(b - a <= one for a, b in left) else "unproven"
-        elif g1 - g0 <= 2 * one:
+        elif g1 - g0 <= (3 if len(meet) > 1 else 2) * one:       # (two walls, and less than a thickness between them)
             if g1 - g0 <= (max_t_in + THICK_TOL_IN) * ppi and any(a <= g0 + ctol and b >= g1 - ctol for a, b in meet):
                 why = "junction"
             elif len(meet) > 1:

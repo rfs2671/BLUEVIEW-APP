@@ -361,7 +361,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # THE LAST GATE EVERY WALL ROW PASSES (lib.plan_wall_gate, 2026-12-24): a type is stated only when every tag that reaches
     # the wall, its drawn thickness and the legend agree
     from lib import plan_wall_gate
-    walls = plan_wall_gate.check(found, walls, track=track)
+    walls = plan_wall_gate.check(found, walls, track=track, pages=pages, open_page=open_page)
     # STAIRS (lib.plan_stairs, 2026-12-16): each plan's stairs read from the drawing itself - outline, tread
     # lines, label. Read-only of every structure above and below (it adds rows, it moves none), its own
     # collection, and off entirely under STAIRS_ENABLED=0.
