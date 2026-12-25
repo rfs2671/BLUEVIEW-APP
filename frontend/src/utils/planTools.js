@@ -173,6 +173,19 @@ export function normalizeModel(body) {
 
 export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance', planDifference: 'plan_difference' };
 
+// the number of the drawing a place's picture is cut from ("A-103"), for the line under it; '' when the list does not say
+function pictureSheet(i) {
+  const s = i && i.crop && typeof i.crop === 'object' ? i.crop.sheet : '';
+  return typeof s === 'string' ? s.trim().replace(/\.00$/, '') : '';
+}
+
+// The line under a picture: which drawing it is. A sketch is made from the numbers of the place and says so.
+export function pictureWords(item, sketch) {
+  const s = item && item.pictureSheet ? item.pictureSheet : '';
+  if (sketch) return `A sketch, not a drawing: it is made from the sizes and places the app read${s ? ` and laid out as on drawing ${s}` : ''}.`;
+  return s ? `The picture is cut from drawing ${s}.` : '';
+}
+
 /**
  * An item with a status this app does not know is kept as a FLAG: the cautious
  * reading of something unread is that an engineer should look at it.
@@ -211,6 +224,7 @@ export function normalizeClash(body) {
       hasCrop: !!(i.crop && typeof i.crop === 'object' && i.crop.page_id),
       // the picture's own fingerprint: a rerun that moves an outline keeps the id and hasCrop, so the screen refetches on this
       cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
+      pictureSheet: pictureSheet(i),
       spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
       // a long list: the server marks the places past the first ones, by consequence
@@ -248,7 +262,7 @@ export function normalizeClash(body) {
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
-        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true,
+        hasCrop: true, cropKey: cropFingerprint(r.crop), pictureSheet: pictureSheet(r), spot: null, crosses: r.crosses === true,
         count: Math.max(1, Math.floor(Number(r.places) || 1)) })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)

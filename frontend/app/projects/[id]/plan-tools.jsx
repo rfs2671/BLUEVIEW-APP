@@ -35,7 +35,7 @@ import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
-  clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  clashStatusLabel, pictureWords, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, styleNotesFor, unreadFor, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
   downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
@@ -387,11 +387,15 @@ function PlacePicture({ projectId, item, colors }) {
       .catch(() => { if (live) setImg({ state: 'failed', uri: '', width: 0, height: 0 }); });
     return () => { live = false; };
   }, [projectId, item.id, item.hasCrop, item.cropKey]);
-  if (img.state === 'failed') return item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null;
+  if (img.state === 'failed') return item.spot ? <ClashSpot spot={item.spot} colors={colors} words={pictureWords(item, true)} /> : null;
+  const words = pictureWords(item, false);
   return (
-    <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
-                 label="The plan at this place, with the area tinted orange and outlined in red."
-                 bigName="Bigger picture" />
+    <View style={styles.gap2}>
+      <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
+                   label={`The plan at this place${item.pictureSheet ? `, from drawing ${item.pictureSheet}` : ''}, with the area tinted orange and outlined in red.`}
+                   bigName="Bigger picture" />
+      {words ? <Text style={[styles.small, { color: colors.text.secondary }]}>{words}</Text> : null}
+    </View>
   );
 }
 
@@ -408,7 +412,7 @@ function ProblemRow({ item, colors, projectId }) {
       <View style={[styles.grow, styles.problemBody]}>
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
         <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
-        {many ? null : item.title ? <PlacePicture projectId={projectId} item={item} colors={colors} /> : (item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null)}
+        {many ? null : item.title ? <PlacePicture projectId={projectId} item={item} colors={colors} /> : (item.spot ? <ClashSpot spot={item.spot} colors={colors} words={pictureWords(item, true)} /> : null)}
         {item.story && item.story.length ? (
           <View style={styles.gap2}>
             {item.story.map((t, k) => (

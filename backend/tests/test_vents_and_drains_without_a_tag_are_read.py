@@ -15,6 +15,8 @@ import types
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 
@@ -793,3 +795,54 @@ def test_a_living_room_with_a_kitchen_is_said_in_words():
     from lib import plan_clash_symbols as PCS
     ctx = SimpleNamespace(facts={"labels": {"a": [{"text": "LIVING KITCHEN", "x": 10, "y": 10}]}})
     assert PCS._near(ctx, "a", 12, 12, 1.0) == "Living room and kitchen"
+
+
+# ── a name with a line to another symbol, large and thin circles, and one count of the roof's drains ──────
+
+def _four(x, y, a, pen=.7, c=BLACK):
+    p = [(x - a, y - a), (x + a, y - a), (x + a, y + a), (x - a, y + a), (x - a, y - a)]
+    return [_ink(_line(u, v, ""), c, pen) for u, v in zip(p, p[1:])]
+
+
+@pytest.mark.parametrize("what", ["pointer 340", "pointer 500", "grey pointer", "square above", "circle of 52 pt"])
+def test_the_riser_beside_a_drains_name_does_not_get_it_when_the_name_may_be_another_symbols(what):
+    ink = {"pointer 340": [_pipe(665, 800), _ink(_line((1005, 800), (667, 800), ""), BLACK, .7)], "pointer 500": [_pipe(505, 800), _ink(_line((1005, 800), (507, 800), ""), BLACK, .7)],
+           "grey pointer": [_pipe(900, 800), _ink(_line((1005, 800), (901, 800), ""), GREY, .7)], "square above": _four(1011, 786, 4), "circle of 52 pt": [_pipe(975, 800, r=26, pen=.7)]}[what]
+    d, _c = _tagged()
+    f, = _read(Page(d + ink + [_pipe(1022, 800)], [_w("FD", 1006, 800, 8)]))
+    assert f["symbols"] == [] and [l["text"] for l in f["labels_alone"]] == ["FD"], f["symbols"]
+    assert (1022.0, 800.0) in [(u["x"], u["y"]) for u in f["unread"]]
+
+
+def test_a_grey_line_to_the_only_symbol_gives_it_the_name_and_a_line_to_nothing_changes_nothing():
+    d, _c = _tagged()
+    grey = _ink(_line((1005, 800), (901, 800), ""), GREY, .7)
+    f, = _read(Page(d + [_pipe(900, 800), grey], [_w("FD", 1006, 800, 8)]))
+    assert [(s["x"], s["kind"]) for s in f["symbols"]] == [(900.0, "floor drain")]
+    f, = _read(Page(d + [_pipe(1022, 800), grey], [_w("FD", 1006, 800, 8)]))          # a wall's line of the plan behind ends beside the words
+    assert [(s["x"], s["kind"]) for s in f["symbols"]] == [(1022.0, "floor drain")]
+
+
+@pytest.mark.parametrize("r", [2.25, 4.5, 9.0, 14.0])
+def test_thin_circles_in_the_plumbing_ink_are_counted_whatever_their_size(r):
+    d, _c = _tagged()
+    f, = _read(Page(d + [_pipe(600, 800)] + [_pipe(1200 + 60 * i, 1000, r=r, pen=.7) for i in range(4)], [_w("V.T.R.", 590, 790)]))
+    assert f["other_round"] == 4
+
+
+def _roof(places, printed, **kw):
+    drains = [_symbol("roof drain", x + 12 * PPI * k, y) for x, y, n in places for k in range(n)]
+    return _run(_row(drains), arch=[_w("R.D.", x, y) for x, y in printed], **kw)
+
+
+def test_eight_roof_drains_against_two_are_one_line_with_both_numbers_and_every_place():
+    items, _l = _roof([(400, 400, 2), (1200, 400, 2), (400, 1100, 2), (1200, 1100, 2)], [(620, 500), (1100, 700)])
+    assert len(items) == 1 and items[0]["title"] == "The two plans show a different number of roof drains"
+    said = " ".join(items[0]["story"])
+    assert "draws 8 roof drains here and" in said and "prints 2." in said and "At 4 places" in said and len(items[0]["crop"]["marks"]) == 8
+    assert sum(d["value"].count("2 at ") for d in items[0]["detail"] if d["label"] == "Places") == 4
+
+
+def test_the_same_number_at_other_places_keeps_a_line_for_each_place():
+    items, _l = _roof([(400, 400, 1), (1200, 1100, 1)], [(620, 500), (1000, 800)])
+    assert sorted(i["title"] for i in items) == ["Roof drain: the architect shows another place"] * 2

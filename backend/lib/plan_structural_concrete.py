@@ -1158,6 +1158,19 @@ CROSSED_COLUMN_IN = (8.0, 48.0)
 CROSSED_MARK_IN = 14.0
 
 
+def _stands_in(poly, box) -> bool:
+    """Whether a real part of `poly`, or of `box`, lies in the other: more than two outlines that only touch share."""
+    a, b = _bbox_of(poly), _bbox_of(box)
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return False
+    nx, ny = max(int(w), 8), max(int(h), 8)
+    x, y = np.meshgrid(max(a[0], b[0]) + w * (np.arange(nx) + 0.5) / nx, max(a[1], b[1]) + h * (np.arange(ny) + 0.5) / ny)
+    pts = np.stack([x.ravel(), y.ravel()], 1)
+    both = (inside(poly, pts) & inside(box, pts)).mean() * w * h
+    return bool(both > 0.1 * min(area(poly), area(box)))
+
+
 def _crossed_columns(page, ink: dict, openings: Sequence[dict], members: Sequence[dict], ppi: Optional[float]) -> List[Tuple[dict, str]]:
     """[(the opening's row, the mark)]: the crossed boxes a column's mark names. A cross in a box is a hole's sign on one office's plans and a column's on
     another's: the mark beside it says which. A mark names a box when nothing else that is drawn closed stands nearer to it, and it is a column's when its
@@ -1165,6 +1178,8 @@ def _crossed_columns(page, ink: dict, openings: Sequence[dict], members: Sequenc
     lo, hi = CROSSED_COLUMN_IN
     size = lambda e: ((e["attrs"].get("thickness_in") or 0.0), (e["attrs"].get("length_in") or 0.0))
     boxes = [e for e in openings if len(e["polygon"]) == 4 and lo <= size(e)[0] and size(e)[1] <= hi]
+    # a column or a wall that was read inside the box, or partly in it, stands in a hole of the slab: no column is drawn in a column, and the mark is that one's
+    boxes = [e for e in boxes if not any(_stands_in(m["polygon"], e["polygon"]) for m in members if m.get("element") in ("column", "shear_wall"))]
     if not boxes or not ppi:
         return []
     words = [{"text": t, "x": float(x), "y": float(y)} for t, x, y in (getattr(page, "words", None) or [])]

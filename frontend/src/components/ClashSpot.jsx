@@ -11,7 +11,7 @@ import Svg, { Polygon, Circle, Rect, Polyline, Text as SvgText } from 'react-nat
 const MIN_PIPE_R = 2.2;       // inches; a drawn pipe is a few tenths of an inch at the drawing's scale: drawn larger to be seen
 const MIN_RING_R = 1.6;
 
-export default function ClashSpot({ spot, colors }) {
+export default function ClashSpot({ spot, colors, words }) {
   if (!spot || !spot.w_in || !spot.h_in || !Array.isArray(spot.wall) || !spot.wall.length) return null;
   const grey = colors && colors.text && colors.text.secondary ? colors.text.secondary : '#777';
   const pts = spot.wall.map((p) => `${p[0]},${p[1]}`).join(' ');
@@ -43,6 +43,7 @@ export default function ClashSpot({ spot, colors }) {
         ))}
       </Svg>
       <View style={styles.legend}>
+        {words ? <Text style={[styles.t, { color: grey }]}>{words}</Text> : null}
         <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#B9B9B9', borderColor: '#555' }]} />
           <Text style={[styles.t, { color: grey }]}>{`The ${what}`}</Text></View>
         {pipes.length || runs.length ? (

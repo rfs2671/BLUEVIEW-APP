@@ -2346,6 +2346,8 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                      tag_number=t.get("number"), tag_read=t.get("read_why"),
                      tag_at=(round(t["x"], 2), round(t["y"], 2)),
                      tag_system=TAG_SYSTEM.get(t.get("letter") or ""),
+                     # the words of the tag's own note, drawn as strokes: UP and DN are read from it, NO SIZE is (plan_stacks_notes)
+                     note_ocr=t.get("note"),
                      findings=tag_system_check(t) or None)
         if not t.get("leaders"):
             rows.append(dict(tbase, stack_at=None, footprint_arch=None, at_arch=None,
@@ -2701,11 +2703,16 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
             read_tags(layered, reader, composed)
         if layerless:
             read_tags(layerless, reader, composed, strict=True)
-    # THE NOTE BESIDE A TAG IS NOT READ: its OCR was stored on the row and read by nothing (no size is stored from it)
-    for t in every:
-        t.pop("note_polys", None)
     plans = [p for p in p_pages if is_plan(p) and str(p.get("page_id")) in located]
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
+    # THE NOTE BESIDE A TAG says which way its pipe goes, UP or DN (plan_clash_rooms.ocr_way): one read for each different word (plan_stacks_notes)
+    from lib import plan_stacks_notes as notes_
+    try:
+        notes_.read_notes([t for p in plans for t in located[str(p["page_id"])]["tags"]], reader, workers)
+    except Exception:                               # the way a pipe goes is then not told; the pipes stand as they are
+        logger.exception("the notes beside the pipe tags could not be read")
+    for t in every:
+        t.pop("note_polys", None)
     from lib import plan_stacks_symbols as symbols
     cands = {str(p["page_id"]): located[str(p["page_id"])]["symbol_candidates"] for p in plans
              if located[str(p["page_id"])].get("symbol_candidates")}

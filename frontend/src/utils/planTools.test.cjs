@@ -917,6 +917,19 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   ok(M.comparedFor(c, 'filed').join() === 'holes against beams' && M.comparedFor(M.normalizeClash({ status: 'ready' }), 'filed').length === 0, 'compared, for the chosen set');
 }
 
+// a picture says which drawing it is cut from, a sketch that it is none
+{
+  const [one, bare, none] = M.normalizeClash({ status: 'ready', items: [
+    { id: 'a', title: 't', status: 'flag', crop: { page_id: 'x', sheet: 'A-103.00', box: [0, 0, 9, 9] } }, { id: 'b', title: 't', status: 'flag', crop: { page_id: 'x', box: [0, 0, 9, 9] } },
+    { id: 'c', title: 't', status: 'flag' }] }).items;
+  ok(M.pictureWords(one, false) === 'The picture is cut from drawing A-103.' && M.pictureWords(bare, false) === '' && M.pictureWords(none, false) === '', 'the picture names its drawing');
+  ok(/^A sketch, not a drawing/.test(M.pictureWords(one, true)) && /A-103/.test(M.pictureWords(one, true)) && /read\.$/.test(M.pictureWords(none, true)), 'a sketch says it is one');
+  const u = M.normalizeClash({ status: 'ready', items: [], not_checked: [{ id: 'u', what: 'x', why: 'y', crop: { page_id: 'p', sheet: 'A-101', box: [0, 0, 1, 1] } }] }).unreadPlaces[0];
+  ok(u.pictureSheet === 'A-101', 'a place that could not be read names its drawing too');
+  const scr = read('app/projects/[id]/plan-tools.jsx');
+  ok((scr.match(/words=\{pictureWords\(item, true\)\}/g) || []).length === 2 && /pictureWords\(item, false\)/.test(scr) && /\{words \?/.test(read('src/components/ClashSpot.jsx')), 'the screen shows the line under both');
+}
+
 // nothing counted or compared: the server's sentence, which names each trade, is what a person reads
 const nothing = 'Nothing was compared, so this is not a clean result. Structure: no structural framing plan was found (no S sheet whose title names a floor).';
 ok(M.plainReason(nothing) === nothing && M.officeText(nothing) === '', 'a set with nothing to compare says why, as written');

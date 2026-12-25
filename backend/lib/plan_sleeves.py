@@ -753,6 +753,57 @@ ROOM_WORDS = {"BATHROOM", "KITCHEN", "LIVING", "BEDROOM", "CORRIDOR", "LOBBY", "
               "PARKING", "GARAGE", "PACKAGE"}
 
 
+#: words of a sentence: a line of a sheet that holds one of them and three more words is a note, and names no room
+_SENTENCE = {"SHALL", "BE", "WILL", "MUST", "PROVIDE", "PROVIDED", "INSTALL", "INSTALLED", "PER", "REFER", "WITH", "NOT", "WHERE", "OF", "THE", "FOR", "ALL", "IN", "TO", "FROM", "IS", "ARE", "EACH", "ANY", "WHEN", "THAT", "AS", "REQUIRED"}
+#: a line of this many words is a note whatever they are
+_LINE_OF_NOTE = 7
+
+
+def _note_words(boxes: Sequence[tuple]) -> set:
+    """{(text, x, y)} of the room words that stand in a running note ("... ELECTRIC RACEWAYS SHALL BE PROVIDED IN THE GARAGE ..."): the line they stand in
+    is a sentence, or it is the end or the start of a paragraph (a line of the same height begins at the same edge right over or under it, and is one)."""
+    out: set = set()
+    flat = []
+    for w in boxes:                                                # every line laid as if it were read left to right
+        t, x0, y0, x1, y1, d = w
+        flat.append((str(t), *((x0, y0, x1, y1) if d == "ltr" else (-x1, -y1, -x0, -y0) if d == "rtl" else (y0, -x1, y1, -x0) if d == "ttb" else (-y1, x0, -y0, x1)), d, (x0 + x1) / 2, (y0 + y1) / 2))
+    rows: Dict[tuple, List[tuple]] = {}
+    for w in flat:
+        rows.setdefault((w[5], round((w[2] + w[4]) / 8.0)), []).append(w)
+
+    def line(w):
+        h = w[4] - w[2]
+        mid, k = (w[2] + w[4]) / 2, round((w[2] + w[4]) / 8.0)
+        near = sorted((v for j in (k - 1, k, k + 1) for v in rows.get((w[5], j), ()) if abs((v[2] + v[4]) / 2 - mid) <= 0.4 * h), key=lambda v: v[1])
+        i = next(i for i, v in enumerate(near) if v is w)
+        a = b = i
+        while a and near[a][1] - near[a - 1][3] <= 1.2 * h:
+            a -= 1
+        while b + 1 < len(near) and near[b + 1][1] - near[b][3] <= 1.2 * h:
+            b += 1
+        return near[a:b + 1]
+
+    def note(ln):
+        ws = [v[0].upper().strip(".,:;()") for v in ln]
+        return len(ws) >= _LINE_OF_NOTE or len(ws) >= 4 and any(v in _SENTENCE for v in ws)
+    for w in flat:
+        if w[0].upper() not in ROOM_WORDS or w[4] <= w[2]:
+            continue
+        ln = line(w)
+        is_note = note(ln)
+        if not is_note:
+            h, x, mid = w[4] - w[2], ln[0][1], (w[2] + w[4]) / 2
+            k = round((w[2] + w[4]) / 8.0)
+            reach = int(2.4 * h / 4.0) + 2
+            for v in (v for j in range(k - reach, k + reach + 1) for v in rows.get((w[5], j), ())):
+                if abs(v[1] - x) <= 0.8 * h and 0.8 * h <= abs((v[2] + v[4]) / 2 - mid) <= 2.2 * h and 0.8 <= (v[4] - v[2]) / h <= 1.25 and note(line(v)):
+                    is_note = True
+                    break
+        if is_note:
+            out.add((w[0], round(float(w[6]), 1), round(float(w[7]), 1)))
+    return out
+
+
 def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], page_ids: Iterable[str]) -> Dict[str, List[dict]]:
     """{page id: [{"text", "x", "y"}]}: the room names printed on the named plans (a printed room word with the words that
     follow it on its line, e.g. "BATHROOM 38SF"), in the plan's own point frame. Used to say where a spot is, never to
@@ -768,6 +819,7 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                 pg = open_page(p)
                 try:
                     words = list(pg.words)
+                    noted = _note_words(getattr(pg, "directed_word_boxes", None) or [])
                 finally:
                     pg.close()
             except Exception:
@@ -779,7 +831,7 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                     if nxt and any(re.fullmatch(r"\d{1,2}[A-Z]{1,2}", n_[1].upper()) for n_ in nxt):
                         labs.append({"text": " ".join([str(t).upper().rstrip(".")] + [n_[1].upper() for n_ in nxt]), "x": round(float(x), 1), "y": round(float(y), 1)})
                     continue
-                if str(t).upper() not in ROOM_WORDS:
+                if str(t).upper() not in ROOM_WORDS or (str(t), round(float(x), 1), round(float(y), 1)) in noted:
                     continue
                 beside = [(str(t2).upper(), y2 - y) for t2, x2, y2 in words if abs(x2 - x) <= 70 and 5 < abs(y2 - y) <= 16]
                 if any(dy < 0 and re.match(r"OCC(UP|\.?$)|LOAD$", w) for w, dy in beside) and any(dy > 0 and re.fullmatch(r"PER|S\.?F\.?|GROSS|NET|S\.?F\.?/\w+", w) for w, dy in beside):

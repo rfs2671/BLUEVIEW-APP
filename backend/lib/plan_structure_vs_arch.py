@@ -384,7 +384,8 @@ def _slice_of(thin, body, ppi: float) -> bool:
 def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[List[Tuple[float, float]]]:
     """The outlines of ONE fill as the reader sees them: a fill cut into triangles or thin strips that share edges is one outline again. Two whole
     outlines that only touch (a column against a wall) stay two."""
-    from shapely.geometry import LineString, Polygon
+    import shapely
+    from shapely.geometry import Polygon
     from shapely.ops import unary_union
     from shapely.strtree import STRtree
     polys = [[tuple(map(float, q)) for q in p] for p in polys]
@@ -403,6 +404,15 @@ def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[
         return i
     tree = STRtree(whole)
     fat = [g.buffer(0.15, quad_segs=2) if not g.is_empty else g for g in whole]
+    sides: Dict[int, Tuple[Any, np.ndarray]] = {}
+
+    def runs_along(i, j) -> bool:
+        """Whether one side of outline i, longer than a point, lies on outline j for the greater part."""
+        if i not in sides:
+            ends = [(a, b) for a, b in zip(polys[i], polys[i][1:] + polys[i][:1]) if math.dist(a, b) > 1.0]
+            sides[i] = (shapely.linestrings(np.array(ends, dtype=float)) if ends else np.zeros(0, dtype=object), np.array([math.dist(a, b) for a, b in ends]))
+        lines, long = sides[i]
+        return bool(len(long)) and bool((shapely.length(shapely.intersection(lines, fat[j])) >= 0.6 * long).any())
     for i, is_piece in enumerate(piece):
         if not is_piece or whole[i].is_empty:
             continue
@@ -414,8 +424,7 @@ def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[
             if piece[i] != piece[j] and not _slice_of(polys[i] if is_piece else polys[j], polys[j] if is_piece else polys[i], ppi):
                 continue
             # they share an edge, not a corner: along one side of the piece, for the greater part of the shorter of the two sides
-            if any(LineString((a, b)).intersection(fat[j]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[i], polys[i][1:] + polys[i][:1])) \
-                    or any(LineString((a, b)).intersection(fat[i]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[j], polys[j][1:] + polys[j][:1])):
+            if runs_along(i, j) or runs_along(j, i):
                 up[root(i)] = root(j)
     groups: Dict[int, List[int]] = defaultdict(list)
     for i in range(len(polys)):
@@ -720,7 +729,7 @@ def _drop_chart_cells(bodies: List[dict], legend_cells: Sequence[Sequence[float]
     words = [b for b in boxes if len(b) >= 5 and re.search(r"[A-Za-z]{3}", str(b[0]))]
     keep = []
     mids = np.array([((w[1] + w[3]) / 2, (w[2] + w[4]) / 2) for w in words], dtype=float).reshape(-1, 2)
-    on = [bool(SC.inside([tuple(q) for q in b["polygon"]], mids).any()) for b in bodies]
+    on = [bool(SC.inside([tuple(p) for p in b["polygon"]], _within(mids, b["polygon"])).any()) for b in bodies]
     cells = _table_cells(bodies, on)
     for n, b in enumerate(bodies):
         a = np.array(b["polygon"], dtype=float)
@@ -1269,6 +1278,13 @@ def _pad(poly, pad):
     a = np.array(poly, dtype=float)
     lo, hi = a.min(0) - pad, a.max(0) + pad
     return [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
+
+
+def _within(pts: np.ndarray, poly) -> np.ndarray:
+    """The points of `pts` in the outline's own box: no other can lie in it."""
+    a = np.array(poly, dtype=float)
+    lo, hi = a.min(0), a.max(0)
+    return pts[(pts[:, 0] >= lo[0]) & (pts[:, 0] <= hi[0]) & (pts[:, 1] >= lo[1]) & (pts[:, 1] <= hi[1])]
 
 
 def _in_poly(poly, pt) -> bool:
