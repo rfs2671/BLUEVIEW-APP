@@ -537,15 +537,15 @@ def two_lines_from_a_column_to_its_detail_in_the_yard(s):
 @case
 def a_mark_that_the_plan_has_once_where_others_repeat(s):
     """one mark that is there once is no set that numbers its columns one by one"""
-    sh, got = base(s, corner=True)
+    S.plain(s)
+    s.size = dict(s.size, C5=(12, 24), C3=(14, 20), C9=(12, 24))
+    s.stories["C9"] = s.stories["C2"]
+    s.schedule(marks=[*s.marks, "C9"])
+    sh = s.plan(slab=False)
+    flush(s, sh, corner=True)
     lot(sh)
-    s.size["C9"], s.stories["C9"] = (12, 24), range(4)
-    x, y = 1000, 385
-    a, b = (v * s.ppi / 2 for v in s.size["C9"])
-    sh.path([S.rect(x - a, y - b, x + a, y + b)], fill=A_FILL["dark"])
-    sh.text(x + a + 10, y, "C9", 8)
-    s.schedule("S-302", ["C9", "C1"])
-    return {"count": 19, "exact": False}
+    p = thing(s, sh, 1000, 385, "C9")
+    return {"count": 19, "exact": False, "open": [p]}
 
 
 @case
@@ -813,6 +813,18 @@ def a_post_right_under_the_heading_of_a_legend(s):
     sh.text(1212, 505, "LEGEND", 9)
     p = thing(s, sh, 1200, 570)
     return {"exact": False, "most": 21, "open": [p]}
+
+
+@case
+def a_post_with_words_beside_it_under_the_heading_of_a_legend(s):
+    """clear of the slab, of no scheduled size, and its words are no line of a key"""
+    sh, got = base(s)
+    sh.text(1212, 505, "LEGEND", 9)
+    a = 14 * s.ppi / 2
+    sh.path([S.rect(1200 - a, 565 - a, 1200 + a, 565 + a)], fill=A_FILL["dark"])
+    words = "CANOPY POST ABOVE ENTRANCE"
+    sh.text(1200 + a + 8 + len(words) * 2.2, 565, words, 7)
+    return {"count": 20, "exact": False, "open": [(1200, 565)]}
 
 
 @pytest.mark.parametrize("name", list(CASES))
