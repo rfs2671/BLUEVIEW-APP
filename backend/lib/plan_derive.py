@@ -86,8 +86,9 @@ def _reads_as_a_mechanical_plan(page: dict) -> bool:
     return bool(info["plan"] and info["discipline"] == "M")
 
 
-#: The sheets whose stored schedules the pass reads, by number: the equipment's
-#: (server._plan_glyph_pass) and the doors' and windows' (server._opening_schedules).
+#: The sheets whose stored schedules the pass reads, by number: the equipment's (server._schedules_and_notes), and where the
+#: doors' and windows' usually are (server._opening_schedules takes them from any sheet that is not another trade's, and says
+#: which pages those were).
 EQUIPMENT_SCHEDULE_SHEET = r"^M-"
 OPENING_SCHEDULE_SHEET = r"^A"
 
@@ -114,12 +115,13 @@ def carries_or_places_symbols(page: dict) -> bool:
     """Whether a reading may take symbols, or their places, from this sheet: the
     reading's own tests, whichever way the set is numbered. A plan whose
     discipline cannot be read counts as one."""
-    from lib import plan_only as _only, plan_sheet_roles as _roles
+    from lib import plan_only as _only, plan_openings as _openings, plan_sheet_roles as _roles
     num = str(page.get("sheet_number") or "").strip().upper()
     return (_by_number(page) is not None
             or _roles.pairing_discipline(_roles.classify_sheet(page)) is not None
             or _roles.classify_sheet(page)["discipline"] in ("A", "M")
             or any(re.match(rx, num) for rx in (EQUIPMENT_SCHEDULE_SHEET, OPENING_SCHEDULE_SHEET))
+            or bool(_openings.SCHEDULE_PAGE_TITLE.search(str(page.get("sheet_title") or "")))
             or any(_only.is_family_plan(page, name) for name in _only.PLAN_ONLY))
 
 

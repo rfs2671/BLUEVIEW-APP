@@ -133,6 +133,51 @@ DOOR_LINK_PT = 1.0
 MIN_OPENING_PT = 6.0
 
 
+_DW_SCHEDULE_NAME = re.compile(r"(?i)(door|window)s?\b.*\bschedule")
+_LOUVER_NAME = re.compile(r"(?i)\bLOUV(?:ER|RE)S?\b")
+_DW_MARK = re.compile(r"(?i)^\s*[DW]-?\d{1,3}[A-Z]?\s*$")
+#: letters plan_text does not list that are another trade's too
+_OTHER_TRADE = frozenset({"C", "CV", "L", "H", "HV", "HVAC", "FPS", "FS", "FO", "SOE", "MEP"})
+
+
+def other_trade_sheet(sheet_number: Any) -> bool:
+    """A sheet numbered as structural, mechanical, electrical, plumbing, sprinkler, fire alarm, safety or civil. An
+    architectural or general number, one with no letters, and letters nobody else claims (ID, I) are not."""
+    head = re.match(r"\s*([A-Za-z]*)", str(sheet_number or "")).group(1).upper()
+    from lib.plan_text import discipline_from_sheet_number
+    return head in _OTHER_TRADE or discipline_from_sheet_number(sheet_number) not in (None, "AR", "GN")
+
+
+def says_doors_or_windows(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> bool:
+    """A table that calls itself a door or window schedule outright, or carries D or W marks under such a name."""
+    n = re.sub(r"\s+", " ", str(name or "")).strip()
+    if not _DW_SCHEDULE_NAME.search(n):
+        return False
+    cells = [str((c.get("header") if isinstance(c, dict) else c) or "") for c in columns or []]
+    cells += [str(c or "") for r in rows or [] for c in r or []]
+    return bool(re.match(r"(?i)(door|window)", n)) or any(_DW_MARK.match(c) for c in cells)
+
+
+def may_belong(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> bool:
+    """A stored table families() has to see: a door or window schedule, a louver schedule (named, not counted), or a
+    table with no heading that carries D or W marks and sizes (a continuation sheet, or a heading turned sideways)."""
+    n = re.sub(r"\s+", " ", str(name or "")).strip()
+    if _DW_SCHEDULE_NAME.search(n) or _LOUVER_NAME.search(n):
+        return True
+    if n.upper() not in ("", "TABLE"):
+        return False
+    heads = [str((c.get("header") if isinstance(c, dict) else c) or "") for c in columns or []]
+    cells = heads + [str(c or "") for r in rows or [] for c in r or []]
+    marks = {c.strip().upper() for c in cells if _DW_MARK.match(c)}
+    # a size heading, or figures that can be sizes: 3'-0", 36", 36, 3-0, 3068
+    sized = any(re.search(r"(?i)\b(?:size|width|height)\b|\d\s*['\u2019]\s*-?\s*\d|^\s*(?:\d{2,5}(?:\.\d+)?(?:\s*\")?|\d-\d{1,2})\s*$|^\s*\d-\d{1,2}\s*[x\u00d7]|\d\s*\"\s*[x\u00d7]", c)
+                for c in cells)
+    # ...or every line of it, "heading" included, starts with a mark: a sheet of the schedule whose sizes are notes
+    first = [r[0] for r in [heads] + [[str(c or "") for c in r] for r in rows or []] if r]
+    listing = len(first) > 1 and all(c.strip().upper() in marks for c in first)
+    return bool(marks) and (sized or listing)
+
+
 def schedule_kind(name: str) -> Optional[str]:
     m = SCHEDULE_NAME.search(name or "")
     return m.group(1).lower() if m else None
@@ -185,6 +230,56 @@ def _other_forms(name: str, s: Dict[str, Any], tags: List[str]) -> Dict[str, Any
             "why_not": None if lab or read["marks"] else read["why_not"]}
 
 
+def _reads(psa, s: Dict[str, Any]) -> bool:
+    return bool(psa.read_entries(s.get("name") or "", s.get("columns") or [], s.get("rows") or [])["entries"])
+
+
+def _unheaded_table(psa, out: Dict[str, Dict[str, Any]], s: Dict[str, Any]) -> None:
+    """A table with more of a schedule's marks in it and no heading that was understood is named."""
+    if not may_belong(s.get("name") or "", s.get("columns") or [], s.get("rows") or []):
+        return
+    head = [str((c.get("header") if isinstance(c, dict) else c) or "") for c in s.get("columns") or []]
+    codes = psa.cell_codes(dict(s, rows=[head] + list(s.get("rows") or [])))
+    for f in out.values():
+        letters = {re.match(r"[A-Z]*", t).group() for t in f.get("tags") or []} - {""}
+        if f.get("kind") not in ("door", "window") or len(letters) != 1:
+            continue
+        more = sorted(c for c in codes - set(f["tags"]) if re.match(r"[A-Z]+", c)
+                      and re.match(r"[A-Z]+", c).group() in letters and any(x.isdigit() for x in c))
+        if more:
+            f.setdefault("unread_tables", []).append((s.get("sheet_number") or s.get("sheet"), more))
+
+
+def _witnessed(psa, out: Dict[str, Dict[str, Any]], schedules: Sequence[Dict[str, Any]]) -> None:
+    """A table that cannot be read whole still says what it lists. A mark another table gives a size, printed in one
+    that could not be read, is not confirmed: its size and QTY are not given, and it is named."""
+    for s in schedules:
+        name = (s.get("name") or "").strip().upper()
+        kind = schedule_kind(name)
+        if name in ("", "TABLE") and schedule_proven(s.get("tier")):
+            _unheaded_table(psa, out, s)
+        if (not kind and name not in ("", "TABLE")) or psa.is_hardware(name) or s.get("form") \
+                or not schedule_proven(s.get("tier")) or _reads(psa, s):
+            continue
+        if not kind and not any(re.search(r"(?i)\b(?:size|width|height)\b", str(c.get("header") if isinstance(c, dict) else c))
+                                for c in s.get("columns") or []):
+            continue
+        codes = psa.cell_codes(s)
+        where = s.get("sheet_number") or s.get("sheet") or "of the schedule"
+        for f in out.values():
+            if f.get("kind") not in ((kind,) if kind else ("door", "window")) or not schedule_proven(f.get("tier")):
+                continue
+            for m in sorted(codes & set(list(f.get("tags") or []) + list(f.get("numeric") or []))):
+                figures = [str((f.get("widths") or {}).get(m) or "")]
+                if not any(figures) and not (f.get("printed_qty") or {}).get(m) and not (f.get("qty") or {}).get(m):
+                    continue
+                f.setdefault("two_rows", {})[m] = (f"another table on sheet {where} lists it and could not be read, "
+                                                   f"so which row is right is not known")
+                for key in ("widths", "qty", "printed_qty", "no_size"):
+                    if m in (f.get(key) or {}):
+                        f[key] = {k: v for k, v in f[key].items() if k != m}
+
+
 def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """name -> {"tags", "corroborations", "tier", "sheet", "kind"} for every
     door or window schedule, read at its BEST tier (as
@@ -193,17 +288,31 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     list belongs to neither (`ambiguous`): which family it counts in cannot
     be said."""
     from lib import plan_schedule_any as psa
-    schedules = psa.expand_schedules(schedules)      # door+window headings, two tables one heading
+    foreign = [s for s in schedules if s.get("other_trade")]
+    schedules = psa.expand_schedules([s for s in schedules if not s.get("other_trade")])
     best: Dict[str, Dict[str, Any]] = {}
     for s in schedules:
         name = (s.get("name") or "").strip().upper()
         if not name or not schedule_kind(name):
             continue
         cur = best.get(name)
-        if cur is None or schedule_rank(s) < schedule_rank(cur):
+        if cur is None or (schedule_rank(s), not _reads(psa, s)) < (schedule_rank(cur), not _reads(psa, cur)):
             best[name] = s
     out: Dict[str, Dict[str, Any]] = {}
-    for name, s in sorted(best.items()):
+    louvers = {(s.get("name") or "").strip().upper(): s for s in schedules
+               if _LOUVER_NAME.search(s.get("name") or "") and not schedule_kind(s.get("name") or "")}
+    for name, s in sorted(dict(best, **louvers).items()):
+        if name in louvers:
+            listed = sorted(c for c in psa.cell_codes(s) if any(x.isdigit() for x in c))
+            out[name] = {"tags": [], "listed": listed, "corroborations": {}, "tier": s.get("tier"), "kind": "louver",
+                         "sheet": s.get("sheet_number") or s.get("sheet"), "qty": {}, "numeric": [], "proof": False,
+                         "form": None, "why_not": "it lists louvers, which are not counted"}
+            continue
+        if psa.is_hardware(name):               # named as not read, never a door family
+            out[name] = {"tags": [], "corroborations": {}, "tier": s.get("tier"), "kind": "hardware",
+                         "sheet": s.get("sheet_number") or s.get("sheet"), "qty": {}, "numeric": [], "proof": False,
+                         "form": None, "why_not": "it lists hardware, not doors"}
+            continue
         if s.get("rows"):
             s = dict(s, rows=psm.without_remarks(s.get("columns") or [], s["rows"]))      # "D-1 entr." is the mark D-1
         tags, _corr = psym.closed_set_from_schedule(s.get("columns") or [], s.get("rows") or [])
@@ -221,13 +330,39 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
         out[name].update(psa.sizes(name, s))       # each mark's width, and the marks whose size is not read
+        if s.get("odd_rows"):
+            out[name]["odd_rows"] = list(s["odd_rows"])
+        grilles = dict(out[name].get("types") or {})
+        read = psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]
+        if read and out[name].get("qty"):        # the QTY of the row whose MARK cell says the mark, or none
+            out[name]["qty"] = {e["mark"]: int(e["qty"]) for e in read
+                                if str(e.get("qty") or "").isdigit() and e["mark"] not in (out[name].get("two_rows") or {})}
         for key, put in (("units", "units"), ("types", "types"), ("size_not_read", "no_size")):
             if s.get(key):                          # a captioned panel: its unit size and its type
-                out[name][put] = dict(s[key])
-        if not schedule_proven(s.get("text_source"), s.get("tier")):
-            for key in ("widths", "no_size", "units", "types", "sizes"):     # no size is taken off a picture
+                out[name][put] = {**(grilles if put == "types" else {}), **s[key]}
+        unproven = not schedule_proven(s.get("tier"))
+        partly = [t for t in s.get("picture_marks") or [] if t in tags]
+        for key in ("widths", "no_size", "no_unit", "sizes_not_read", "sizes_unread", "sizes_none", "two_rows", "units", "types", "sizes"):
+            if unproven:
                 out[name].pop(key, None)
+            elif partly and isinstance(out[name].get(key), dict):
+                out[name][key] = {t: v for t, v in out[name][key].items() if t not in partly}
+        if unproven:
             out[name].update(picture=True, qty={})
+        elif partly:
+            out[name]["picture_marks"] = partly
+        psa.picture_copies(out[name], s, [o for o in schedules if (o.get("name") or "").strip().upper() == name],
+                           lambda o: [t for t in psym.closed_set_from_schedule(o.get("columns") or [],
+                                                                               o.get("rows") or [])[0]
+                                      if psm.LABEL.match(t) and any(c.isdigit() for c in t)])
+    _witnessed(psa, out, schedules)
+    for s in foreign:                                # another trade's sheet: named, never read
+        where = s.get("sheet_number") or s.get("sheet")
+        name = re.sub(r"\s+", " ", str(s.get("name") or "")).strip().upper()
+        out[f"{name} (SHEET {where})"] = {
+            "tags": [], "corroborations": {}, "tier": s.get("tier"), "kind": schedule_kind(name) or "door",
+            "sheet": where, "qty": {}, "numeric": [], "proof": False, "form": None,
+            "why_not": "it is on another trade's sheet"}
     drawn: Dict[str, str] = {}
     for s in schedules:
         drawn.update(s.get("outlines") or {})
@@ -263,9 +398,63 @@ def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
             if cls != "window":
                 item("schedule_unit_type", t, f"grille: the schedule's TYPE reads {said}" if cls == "grille"
                      else f"Schedule type: {said}")
+        for t, rows in sorted((f.get("two_rows") or {}).items()):
+            item("schedule_two_rows", t, f"{t}: {rows}. Its size is not given" if rows.startswith("another table")
+                 else f"{t}: two rows under this heading disagree: {rows}. Its size is not given")
+        def unread(detail: str) -> None:
+            item("schedule_table_not_read", name, detail)
+            out[-1]["kind_of"] = f.get("kind")
+        if f.get("kind") == "louver":
+            said = f" It lists {', '.join(f['listed'])}." if f.get("listed") else ""
+            unread(f"{name}: louvers are not counted; see the schedule{at}.{said}")
+        for cell in f.get("odd_rows") or []:
+            unread(f'{name}: a row reading "{cell}" was not read as a mark{at}')
+        for sheet, marks in f.get("unread_tables") or []:
+            unread(f"A table on sheet {sheet} may continue the {name.lower()}. It was not read. It lists "
+                   f"{', '.join(marks)}.")
+        if f.get("kind") in ("door", "window") and not f.get("tags") and not f.get("numeric") and f.get("why_not"):
+            unread(f"{name}{at}: it was not read ({f['why_not']})")
+        if f.get("sizes_unread") and f.get("tags"):
+            item("schedule_sizes_not_read", name, psa.sizes_unread_says(name, f.get("sheet")) + ".")
+        if f.get("sizes_not_read"):
+            item("schedule_sizes_not_read", name, f"{name}: its sizes were not read: {f['sizes_not_read']}")
         for t, cell in sorted((f.get("no_size") or {}).items()):
             says = f'its schedule cell reads "{cell}"' if cell else "its schedule row states none"
+            if t in (f.get("no_unit") or ()):
+                says += " (unit not stated)"
             item("schedule_size_not_read", t, f"{t}: size not read, {says}; see the {name}{at}")
+    return out
+
+
+def two_width_health(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
+                     fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Set health for each door type a schedule sheet gives two widths for (plan_schedule_any.two_widths)."""
+    from lib import plan_schedule_any as psa
+    from lib import plan_tag_symbols as pts
+    doors = sorted(n for n, f in fams.items() if f.get("kind") == "door")
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for p in pages:
+        if not SCHEDULE_PAGE_TITLE.search(str(p.get("sheet_title") or "")):
+            continue
+        try:
+            boxes, _note = pts.word_frame(open_page(p))
+            found = psa.two_widths(boxes or [])
+        except Exception as e:                      # one sheet never sinks the pass
+            log.exception("schedule sheet %s not checked for two widths: %r", p.get("sheet_number"), e)
+            continue
+        for mark, wide, drawn in found:
+            listed = [n for n in doors if mark in (fams[n].get("tags") or []) + (fams[n].get("numeric") or [])]
+            family = (listed or doors or ["DOOR SCHEDULE"])[0]
+            if (family, mark) in seen:
+                continue
+            seen.add((family, mark))
+            named = f"type {mark}" if mark.isdigit() else mark
+            feet = [f"{int(v // 12)}'-{v % 12:g}\"" for v in (wide, drawn)]
+            out.append({"kind": "schedule_two_widths", "sheet": p.get("sheet_number"), "subject": mark,
+                        "family": family, "width_in": wide,
+                        "detail": f"The schedule gives two widths for {named}: {feet[0]} in its size row and "
+                                  f"{feet[1]} over its elevation. Check it against the drawing."})
     return out
 
 
@@ -511,7 +700,6 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
     shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
     sizes: Dict[str, Dict[str, Any]] = {"door": {}, "window": {}}
     by_ocr: set = set()
-    scanned: Dict[str, str] = {}
     facts: Dict[str, Dict[str, Any]] = {}        # what each captioned panel says of its unit
     sheets: Dict[str, str] = {}
     notes: List[str] = []
@@ -573,8 +761,6 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             if m in sz:
                 sizes[kind][m] = list(sz[m])
             sheets.setdefault(kind, p.get("sheet_number") or title)
-            if p.get("text_source"):                # set only on a scanned page
-                scanned[kind] = p["text_source"]
     out = []
     for kind, by_sheet in marks.items():
         ms = [m for ms_ in by_sheet.values() for m in ms_ if seen.get(m)]
@@ -593,8 +779,9 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                                                 if m in facts and not facts[m]["unit"]})):
                 if got:                     # only a captioned panel says these
                     out[-1][key] = got
-            if kind in scanned:
-                out[-1]["text_source"] = scanned[kind]
+            from_picture = [m for w in by_sheet if w in by_ocr for m in by_sheet[w] if seen.get(m)]
+            if from_picture and not set(by_sheet) <= by_ocr:     # text sheets and picture sheets: row by row
+                out[-1]["picture_marks"] = from_picture
     drawn = schedule_outlines(pages, open_page)
     if drawn:
         out.append(drawn)
@@ -2524,7 +2711,9 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
             log.exception("tag shapes of %s not read: %r", sheet, e)
     # a mark a schedule lists that was not proven has its own line in the takeoff: an outline that holds it was read
     listed = dict({t: n for n, f in (every or fams).items() for t, _why in f.get("unproven") or []}, **family_of)
-    unread = any(not f["tags"] and not f.get("numeric") and not f.get("unproven") for f in (every or fams).values())
+    # (a louver or hardware schedule is named and never read: it lists no door or window mark)
+    unread = any(not f["tags"] and not f.get("numeric") and not f.get("unproven") and f.get("kind") not in ("louver", "hardware")
+                 for f in (every or fams).values())
     shapes = learned_shapes(learn)
     odd_on = doubt_odd_shapes(sheets, reads_on, shapes, family_of)
     for i, gone in odd_on.items():
@@ -2630,6 +2819,19 @@ def _read_twice(floors: Sequence[Dict[str, Any]], sheets: Sequence[Tuple[str, st
     return out
 
 
+def may_be_listed(health: List[Dict[str, Any]]) -> None:
+    """No tag is said to be in no schedule while a door or window table was not read: it is said which one may list it."""
+    sheets = [str(h.get("sheet")) for h in health
+              if h.get("kind") == "schedule_table_not_read" and h.get("kind_of") in ("door", "window") and h.get("sheet")]
+    if not sheets:
+        return
+    where = ", ".join(dict.fromkeys(sheets))
+    for h in health:
+        if h.get("kind") == "plan_tag_not_in_schedule":
+            h["detail"] = re.sub(r"(?: but)? (?:is not in the .*?schedule|no door or window schedule lists it)",
+                                 f"; a table on sheet {where} may list it and was not read", str(h.get("detail")), count=1)
+
+
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
                  fams: Dict[str, Dict[str, Any]], *, track: str = "filed",
                  refused: Sequence[Tuple[Dict[str, Any], str]] = (),
@@ -2667,8 +2869,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
     summary: Dict[str, Any] = {"track": track, "families": {n: f["tags"] for n, f in run.items()},
                                "floors": [], "refused": [], "set_questions": []}
     health: List[Dict[str, Any]] = []
-    if not run:
-        return {"rows": rows, "summary": summary, "health": health, "questions": []}
+    if not run:                                  # nothing to count: what was not read is still said
+        return {"rows": rows, "summary": summary, "health": unit_health(fams), "questions": []}
     door = widest_door or {"inches": None}
     answers = answers or {}
 
@@ -2924,6 +3126,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                          f"{d['schedule']}; the plans' tags count {d['plans']} on "
                                          f"the {track} set. Both are shown; neither is settled"})
     health += unit_health(fams)
+    may_be_listed(health)
     for name, f in sorted(fams.items()):
         for t in f.get("ambiguous") or []:
             health.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"),

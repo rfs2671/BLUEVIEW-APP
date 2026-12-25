@@ -46,6 +46,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     column is reported as skipped, not filled from a worse one - on 588
     Boyland the diffuser schedule's vision read offers A1/A2, the same
     strings the light-and-air table uses for rooms."""
+    from lib import plan_schedule_any as psa
     best: Dict[str, Dict[str, Any]] = {}
     for s in schedules:
         name = (s.get("name") or "").strip().upper()
@@ -76,8 +77,12 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         out[name] = {"tags": tags, "corroborations": corr, "tier": s.get("tier"),
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "form": form, "why_not": why_not, "qty": qty}
-        if not schedule_proven(s.get("text_source"), s.get("tier")):
+        if not schedule_proven(s.get("tier")):
             out[name].update(picture=True, qty={})      # marks to look for, and no figure
+        psa.picture_copies(out[name], s, [o for o in schedules if (o.get("name") or "").strip().upper() == name],
+                           lambda o: psm.expand_tags(psym.closed_set_from_schedule(o.get("columns") or [],
+                                                                                   o.get("rows") or [])[0]))
+        out[name].pop("other_table_lists", None)        # an equipment heading's other tables are legends as often
     return out
 
 
@@ -478,7 +483,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     summary["rows"] = len(rows)
     tell(progress, "done")
     return {"rows": rows, "summary": summary, "areas": areas, "walls": walls, "stairs": stairs,
-            "opening_rows": opening["rows"], "opening_health": opening["health"],
+            "opening_rows": opening["rows"], "opening_health": opening["health"] + popen.two_width_health(pages, open_page, ofams),
             "opening_schedules_read": page_scheds,
             "set_questions": opening.get("questions") or []}
 

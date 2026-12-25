@@ -69300,24 +69300,6 @@ GLYPH_PASS_RUNS = "plan_glyph_pass_runs"
 _DOOR_SCHEDULE_TEXT = re.compile(r"DOOR\s+SCHEDULE", re.I)
 
 
-async def _scanned_pages(pid: str, records: List[dict]) -> Dict[str, str]:
-    """{page_id: text_source} of the project's pages whose words are not the file's own text: a schedule read off
-    one by OCR or the vision model is not proven (lib.plan_records.schedule_proven). Asked only when one of
-    `records` (the schedule rows in hand) was read that way: any other reading is proven whatever the page."""
-    from lib.plan_records import PICTURE_TIERS, SCANNED_SOURCES
-    if not any(r.get("tier") in PICTURE_TIERS for r in records or []):
-        return {}
-    rows = await db.document_page_index.find(
-        {"project_id": str(pid), "text_source": {"$in": sorted(SCANNED_SOURCES)}},
-        {"text_source": 1}).to_list(5000)
-    return {str(r.get("_id")): r.get("text_source") for r in rows}
-
-
-def _page_source(scanned: Dict[str, str], page_id) -> Dict[str, str]:
-    """{"text_source": ...} for a scanned page, nothing for any other."""
-    return {"text_source": scanned[str(page_id)]} if str(page_id) in scanned else {}
-
-
 async def _opening_schedules(pid: str, page_ids: List[str],
                              pages: Optional[set] = None) -> List[dict]:
     """The door and window schedules on the given pages (lib.plan_openings):
@@ -69325,21 +69307,32 @@ async def _opening_schedules(pid: str, page_ids: List[str],
     WINDOW SCHEDULE - A-400.00's three on 588 Boyland. The pass and the
     count gate read them the same way, as the equipment's M-sheet schedules.
     `pages`, when given, is told the pages they are on."""
-    from lib.plan_derive import OPENING_SCHEDULE_SHEET
-    sched = await db[PLAN_RECORDS].find(
-        {"project_id": pid, "record_type": "schedule", "page_id": {"$in": list(page_ids)},
-         "sheet_number": {"$regex": OPENING_SCHEDULE_SHEET},
-         "payload.name": {"$regex": "(?i)(door|window)s?\\b.*\\bschedule"}},
-        {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-         "payload.rows": 1, "page_id": 1},
-    ).to_list(500)
+    from lib import plan_openings as _openings
+    sched = []
+    # the named schedules first, then what families() has to see beside them: louvers and tables with no heading
+    for name_rx in ("(?i)(door|window)s?\\b.*\\bschedule", "(?i)louv(er|re)|^(table)?$"):
+        sched += await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "schedule", "page_id": {"$in": list(page_ids)},
+             "payload.name": {"$regex": name_rx}},
+            {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+             "payload.rows": 1, "page_id": 1},
+        ).to_list(500)
+    # any sheet number: a door schedule on ID-600 is one. On another trade's sheet it is only named, never read.
+    kept = []
+    for r in sched:
+        p = r.get("payload") or {}
+        if _openings.other_trade_sheet(r.get("sheet_number")):
+            if _openings.says_doors_or_windows(p.get("name"), p.get("columns"), p.get("rows")):
+                kept.append(dict(r, other_trade=True))
+        elif _openings.may_belong(p.get("name"), p.get("columns"), p.get("rows")):
+            kept.append(r)
     if pages is not None:
-        pages |= {str(r["page_id"]) for r in sched if r.get("page_id")}
-    scanned = await _scanned_pages(pid, sched)
-    return [{**_page_source(scanned, r.get("page_id")), "name": (r.get("payload") or {}).get("name"),
+        pages |= {str(r["page_id"]) for r in kept if r.get("page_id")}
+    return [{"name": (r.get("payload") or {}).get("name"),
              "columns": (r.get("payload") or {}).get("columns"),
              "rows": (r.get("payload") or {}).get("rows"),
-             "tier": r.get("tier"), "sheet_number": r.get("sheet_number")} for r in sched]
+             "tier": r.get("tier"), "sheet_number": r.get("sheet_number"),
+             **({"other_trade": True} if r.get("other_trade") else {})} for r in kept]
 
 
 async def _write_opening_schedules(project_id: str, schedules: List[dict]) -> int:
@@ -69876,8 +69869,6 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                    "sheet_number": p.get("sheet_number"),
                    "sheet_title": p.get("sheet_title"),
                    "discipline": p.get("discipline")}
-            if p.get("text_source") in ("none", "sparse", "ocr"):
-                row["text_source"] = p["text_source"]
             # THE FILE'S TRACK, ON EVERY PAGE (DRAWING_TRACKS): the rows placed
             # against this page carry it, and the render names a post-CO set
             frec = files.get(str(p.get("file_id"))) or {}
@@ -69899,8 +69890,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     if refused:
         return {"written": 0, "refused": refused}
     unfetched: set = set()
-    scanned = await _scanned_pages(pid, sched)
-    schedules = [{**_page_source(scanned, s.get("page_id")), "name": (s.get("payload") or {}).get("name"),
+    schedules = [{"name": (s.get("payload") or {}).get("name"),
                   "columns": (s.get("payload") or {}).get("columns"),
                   "rows": (s.get("payload") or {}).get("rows"),
                   "tier": s.get("tier"), "sheet_number": s.get("sheet_number"),
@@ -75752,7 +75742,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     checked against. The families come from the schedules at question time,
     the same way the pass derived them (plan_glyph_pass.families)."""
     from lib.plan_glyph_pass import families as _families
-    from lib.plan_derive import EQUIPMENT_SCHEDULE_SHEET, OPENING_SCHEDULE_SHEET
+    from lib.plan_derive import EQUIPMENT_SCHEDULE_SHEET
     pid = str(project_id)
     # THE PAGES THE PASS READ, EVERY TRACK'S (_glyph_track_pages): the filed
     # track's plans are superseded in the index by the Owner's set, and a
@@ -75763,11 +75753,10 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     sched = await db[PLAN_RECORDS].find(
         {"project_id": pid, "record_type": "schedule",
          "page_id": {"$in": page_ids}, "sheet_number": {"$regex": EQUIPMENT_SCHEDULE_SHEET}},
-        {"sheet_number": 1, "page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+        {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
          "payload.rows": 1, "payload.contested_cells": 1},
     ).to_list(2000)
-    scanned = await _scanned_pages(pid, sched)
-    fams = _families([{**_page_source(scanned, s.get("page_id")), "name": (s.get("payload") or {}).get("name"),
+    fams = _families([{"name": (s.get("payload") or {}).get("name"),
                        "columns": (s.get("payload") or {}).get("columns"),
                        "rows": (s.get("payload") or {}).get("rows"),
                        "tier": s.get("tier"), "sheet_number": s.get("sheet_number")}
@@ -75885,10 +75874,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     # THE SCHEDULE'S QTY, per tag, from the same best-tier reading the
     # families come from - so a building total can be checked against what
     # the schedule prints (plan_search._qty_check).
-    from lib.plan_records import schedule_rank as _schedule_rank
-
-    def _rank(r):
-        return _schedule_rank({"tier": r.get("tier"), **_page_source(scanned, r.get("page_id"))})
+    from lib.plan_records import schedule_rank as _rank
     best: Dict[str, dict] = {}
     for s in sched:
         nm = str((s.get("payload") or {}).get("name") or "").strip().upper()
@@ -75898,11 +75884,14 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     if owant:
         orows = await db[PLAN_RECORDS].find(
             {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids},
-             "sheet_number": {"$regex": OPENING_SCHEDULE_SHEET}},
-            {"page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-             "payload.rows": 1}).to_list(500)
-        scanned.update(await _scanned_pages(pid, orows))
-        for r in orows:
+             "payload.name": {"$regex": "(?i)(door|window)s?\\b.*\\bschedule"}},
+            {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1, "payload.rows": 1}).to_list(500)
+        from lib import plan_schedule_any as _psa
+        from lib.plan_openings import other_trade_sheet as _foreign
+        # the families' own records (a combined heading is split), so a family finds its QTY by its name; the same sheets the
+        # families are read from (_opening_schedules)
+        for r in [{"tier": x.get("tier"), "payload": x} for x in _psa.expand_schedules(
+                [dict(o.get("payload") or {}, tier=o.get("tier")) for o in orows if not _foreign(o.get("sheet_number"))])]:
             nm = str((r.get("payload") or {}).get("name") or "").strip().upper()
             if nm in owant and (nm not in obest or _rank(r) < _rank(obest[nm])):
                 obest[nm] = r
@@ -93145,7 +93134,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
-    company_id = (project or {}).get("company_id") or get_user_company_id(current_user)
+    company_id = (project or {}).get("company_id")
     for ln in takeoff.refused:
         await _review_queue_takeoff(company_id, pid, trade=ln.trade,
                                     item_name=f"{ln.item} {ln.tag}".strip(),

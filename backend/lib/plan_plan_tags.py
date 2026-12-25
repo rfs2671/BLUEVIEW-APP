@@ -100,11 +100,15 @@ def page_tags(page) -> Tuple[List[Dict[str, Any]], bool]:
 def door_rows(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The door rows of every schedule that can be read."""
     out, seen = [], set()
-    for s in schedules or []:
-        name = str(s.get("name") or "").upper()
-        if not popen.schedule_kind(name) or not schedule_proven(s.get("text_source"), s.get("tier")):
+    fams = popen.families(schedules or [])              # whose width a mark has is decided there, once
+    for s in psa.expand_schedules(schedules or []):     # the families' own records, so a line joins by their names
+        name = str(s.get("name") or "").strip().upper()
+        if not popen.schedule_kind(name) or psa.is_hardware(name) or not schedule_proven(s.get("tier")):
             continue
         for e in psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]:
+            f = fams.get(name) or {}
+            two = e["mark"] in (f.get("two_rows") or {})
+            e = dict(e, width_in=(f.get("widths") or {}).get(e["mark"]), height_in=None if two else e["height_in"])
             if e["kind"] == "door" and (e["mark"], e["width_in"]) not in seen:
                 seen.add((e["mark"], e["width_in"]))
                 out.append(dict(e, family=name, sheet=s.get("sheet_number")))
@@ -1091,6 +1095,30 @@ def _drawn_words(o: Dict[str, Any]) -> str:
     return f'{"a pair of " if o["n"] == 2 else ""}{round(o["drawn_in"])}"'
 
 
+def not_looked_reason(families: Dict[str, Dict[str, Any]], door_marks, numbers: Any = ()) -> str:
+    """Why doors with no tag were not looked for on a set: the true reason, never a guess."""
+    doors = [f for f in families.values() if f.get("kind") == "door"]
+    if not doors:
+        return "no door schedule was read"
+    if not door_marks and not numbers:
+        if any(f.get("picture") for f in doors):
+            return "the door schedule was read from a picture, so its sizes are not used to know a door tag by"
+        widths = sorted({m for f in doors for m in f.get("widths") or {}})
+        if widths:
+            return ("the door schedule states sizes, but for marks that are not read as door tags on the plans "
+                    f"({', '.join(widths[:6])})")
+        unread = [f'{m} shows "{cell}"' + (" (unit not stated)" if m in (f.get("no_unit") or ()) else "")
+                  for f in doors for m, cell in sorted((f.get("no_size") or {}).items()) if cell]
+        why = [f["sizes_not_read"] for f in doors if f.get("sizes_not_read")]
+        if unread or why:
+            return f"the sizes in the door schedule were not read: {', '.join(unread[:3] or why[:1])}"
+        if all(f.get("sizes_none") for f in doors):
+            return "the door schedule read for this set states no door sizes to know a door tag by"
+        return ". ".join(psa.sizes_unread_says(n, f.get("sheet")) for n, f in sorted(families.items())
+                         if f.get("kind") == "door" and not f.get("sizes_none")).replace("The ", "the ", 1)
+    return "its floor plans could not be read for them"
+
+
 def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                door_marks: Sequence[str] = (), records: Sequence[Dict[str, Any]] = (),
                shapes: Optional[Dict[str, str]] = None,
@@ -1450,14 +1478,7 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
                     "kind_of": "door", "count": 0, "counted": False, "mark": None, "floor": "", "levels": [],
                     "detail": NO_LEAF_NOTE})
     if seen and not looked:                 # silence is an undercount nobody sees
-        if not any(f.get("kind") == "door" for f in families.values()):
-            why = "no door schedule was read"
-        elif not door_marks and any(f.get("kind") == "door" and f.get("picture") for f in families.values()):
-            why = "the door schedule was read from a picture, so its sizes are not used to know a door tag by"
-        elif not door_marks and not numbers:
-            why = "the door schedule read for this set states no door sizes to know a door tag by"
-        else:
-            why = "its floor plans could not be read for them"
+        why = not_looked_reason(families, door_marks, numbers)
         out.append({"kind": KIND, "sheet": "(set)", "track": track, "subject": "(all)", "class": "untagged",
                     "kind_of": "door", "count": 0, "counted": False, "mark": None, "floor": "", "levels": [],
                     "detail": f"Doors with no tag were not looked for on this set: {why}"})

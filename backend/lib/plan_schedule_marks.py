@@ -121,6 +121,10 @@ def without_remarks(columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> Li
         bare = [m.group(1).strip() if (m := _REMARK.match(s)) else s for s in cells]
         if bare == cells or len({b for b in bare if b}) != len({s for s in cells if s}):
             continue
+        # a column is cleaned whole or not at all: with one cell still holding a word that is not known ("D1 (FPSC)"), the cleaned
+        # marks would be read as the whole list and D1 left out of it unsaid. As printed, the reader of every form takes it.
+        if any(b and not is_label(b) and not is_numeric(b) for b in bare):
+            continue
         for r, s, b in zip(out, cells, bare):
             if s != b:
                 r[i] = b
@@ -287,6 +291,10 @@ def read_table(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]],
         if why:
             return _refuse(why, "not counted")
         cands = psa.mark_columns(columns, rows)
+        lost = psa.lost_mark_column(columns, rows)
+        if lost:
+            return _refuse(f"its {lost!r} column cannot be read whole, and no other column is taken for the marks",
+                           "not counted")
         if len(cands) > 1:
             got = _refuse(psa.ask_reason(cands), "neither is taken")
             got["ask"] = [c["header"] for c in cands]

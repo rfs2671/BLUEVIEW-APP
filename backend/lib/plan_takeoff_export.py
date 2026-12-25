@@ -804,20 +804,33 @@ def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
     is not understood; and a mark the schedule types as a grille or louver goes on its own line."""
     said: Dict[tuple, List[str]] = {}
     grilles: set = set()
-    pictured = {str(h.get("family")): str(h.get("detail")) for h in records
-                if h.get("record_type") == "set_health" and h.get("kind") == "schedule_read_from_picture"}
+    pictured: Dict[str, List[str]] = {}
+    for h in records:
+        if (h.get("record_type") == "set_health"
+                and h.get("kind") in ("schedule_read_from_picture", "schedule_picture_lists_more")):
+            pictured.setdefault(str(h.get("family")), []).append(str(h.get("detail")))
     for h in records:
         if h.get("record_type") == "set_health" and h.get("kind") in (
-                "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type", "schedule_plan_width_disagrees"):
+                "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type", "schedule_plan_width_disagrees",
+                "schedule_picture_reads", "schedule_two_rows"):
             key = (str(h.get("family")), S._type_name(str(h.get("subject"))))
             if h["kind"] == "schedule_unit_type" and str(h.get("detail")).startswith("grille"):
                 grilles.add(key)
             else:
                 said.setdefault(key, []).append(str(h.get("detail")))
+    twice = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_two_widths"]
+    for h in twice:
+        said.setdefault((str(h.get("family")), S._type_name(str(h.get("subject")))), []).append(str(h.get("detail")))
     for lines in (ctx.out, ctx.refused):
         for i, ln in enumerate(lines):
-            picture = [pictured[ln.item]] if ln.item in pictured else []
-            notes = ([ln.check] if ln.check else []) + said.get((ln.item, ln.tag), []) + picture
+            picture = pictured.get(ln.item) or []
+            check = ln.check
+            if picture:             # the picture's QTY is shown below: "there is none" would be untrue
+                check = "; ".join(x for x in check.split("; ") if x != "no schedule QTY")
+            if ln.item == "Door tags by width":       # a tag of the SIZE row's width may be that type's door
+                picture = picture + [str(h.get("detail")) for h in twice
+                                     if ln.tag.startswith(f'{float(h.get("width_in") or 0):g}" doors')]
+            notes = ([check] if check else []) + said.get((ln.item, ln.tag), []) + picture
             if (ln.item, ln.tag) in said or picture:
                 ln = ln._replace(check="; ".join(notes))
             if (ln.item, ln.tag) in grilles:
@@ -896,7 +909,7 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     ONE size: its own lines (never merged with a scheduled tag), a line per floor and the building. True when it was
     written; False leaves the caller's refusal exactly as it has always been. The figure carries no schedule basis: it is
     a count of tags proven on the drawings, and says so."""
-    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items):
+    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items) or _unread_tables(records, kind):
         return False
     from lib import plan_unlisted_tags as _pun
     ok, printed_size = _pun.one_size([h["proven"] for h in items])
@@ -1041,7 +1054,31 @@ def _not_found_words(shown: str, noun: str, levels: str, pictured: bool) -> str:
     return f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {levels}."
 
 
+def _unread_tables(records: Sequence[Dict[str, Any]], kind: str) -> List[Dict[str, Any]]:
+    """The tables of that kind that were not read whole: while there is one, no tag is said to be in no schedule."""
+    return [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_table_not_read"
+            and str(h.get("kind_of")) in kind]
+
+
+def _table_not_read_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
+    """A schedule table that was not read is a refused line of its own, never silence."""
+    said: set = set()
+    for h in records:
+        if h.get("record_type") != "set_health" or h.get("kind") != "schedule_table_not_read":
+            continue
+        detail = str(h.get("detail") or "")
+        if detail not in said:
+            said.add(detail)
+            ctx.refused.append(Line(DOORS_WINDOWS, str(h.get("family") or "Schedules"), "(table)", BUILDING, "", None,
+                                    "ea", S._FILED_LABEL, str(h.get("sheet") or ""), "", "", "", detail))
+
+
 def _unlisted_words(shown: str, sheets: str, kind: str, records: Sequence[Dict[str, Any]]) -> str:
+    unread = _unread_tables(records, kind)
+    if unread:
+        where = ", ".join(dict.fromkeys(str(h.get("sheet")) for h in unread if h.get("sheet"))) or "of the schedule"
+        return (f"{shown} is drawn on the plans (sheets {sheets}); a table on sheet {where} may list it and was not "
+                f"read, so it is not counted")
     if any(h.get("kind") == "schedule_read_from_picture" and str(h.get("kind_of")) in kind for h in records):
         return (f"{shown} is drawn on the plans (sheets {sheets}) and was not read from the picture of the {kind} "
                 f"schedule, so it is not counted: check it against the drawing")
@@ -1435,6 +1472,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _unread_page_lines(ctx, records, ob)
     _size_notes(ctx, records)
     _ambiguous_lines(ctx, records, ob)
+    _table_not_read_lines(ctx, records)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
     if area_rows:

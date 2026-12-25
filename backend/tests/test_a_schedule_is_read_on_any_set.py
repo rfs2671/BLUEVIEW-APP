@@ -164,7 +164,9 @@ def test_two_tables_under_one_heading_lose_no_rows():
     assert fam["tags"] == ["D-1", "D-2", "D-3", "D-4"]
     clash = dict(a, rows=[["D-2", "5'-0\" x 7'-0\""], ["D-5", "3'-0\" x 7'-0\""]])
     fam = popen.families([a, clash])["DOOR SCHEDULE"]
-    assert not fam["tags"] and "D-2" in fam["why_not"]
+    # a mark with two different rows is named and given no size; the other marks are still read
+    assert fam["tags"] == ["D-1", "D-2", "D-5"] and list(fam["two_rows"]) == ["D-2"]
+    assert fam["widths"] == {"D-1": 36.0, "D-5": 36.0}
 
 
 def test_a_table_whose_lettering_is_drawn_as_outlines_says_so():
@@ -257,7 +259,7 @@ class _Page:
 
 
 def _doors(*widths):
-    return [{"name": "DOOR SCHEDULE", "columns": cols("DOOR #", "SIZE"),
+    return [{"name": "DOOR SCHEDULE", "columns": cols("DOOR #", "SIZE"), "tier": "schedule_cell",
              "rows": [[f"D-{i}", f"{ft(w) if w else 'VARIES'} x 7'-0\""] for i, w in enumerate(widths, 1)]}]
 
 

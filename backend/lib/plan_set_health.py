@@ -563,30 +563,56 @@ def schedule_rows_missing(schedules: Sequence[dict]) -> List[dict]:
     return out
 
 
-#: a family whose schedule was read off a picture of a scanned page (lib.plan_records.schedule_proven)
+#: a family whose schedule was read from a picture of it (lib.plan_records.schedule_proven)
 READ_FROM_PICTURE = "schedule_read_from_picture"
+#: what one mark's row of a schedule's picture reading says, and what a picture copy of a proven schedule adds
+PICTURE_READS = "schedule_picture_reads"
+PICTURE_ALSO = "schedule_picture_lists_more"
 
 
 def picture_says(noun: str) -> str:
     return f"The {noun} list was read from a picture of the schedule. Check it against the drawing."
 
 
-def picture_check(items: Sequence[dict], families: Dict[str, dict]) -> List[dict]:
-    """The set's health where a family's schedule was read off a picture: the family says so, and nothing is said
-    to be absent, complete or in disagreement - only to be checked."""
-    picture = {n: f for n, f in families.items() if f.get("picture")}
-    if not picture:
-        return list(items)
+def _picture_rows(name: str, f: dict) -> List[dict]:
+    """The items a family's picture readings add, mark by mark: shown, never used."""
+    reads, check = "The picture of the schedule reads ", " Check it against the drawing."
     out: List[dict] = []
-    for name, f in sorted(picture.items()):
+
+    def item(kind: str, mark: str, detail: str) -> None:
+        out.append({"kind": kind, "sheet": f.get("sheet"), "subject": mark, "family": name, "detail": detail})
+    for mark, said in sorted((f.get("reads") or {}).items()):
+        item(PICTURE_READS, mark, f"{reads}{said}.{check}")
+    for mark in sorted(f.get("picture_marks") or []):
+        item(PICTURE_READS, mark, f"{mark} was read from a picture of the schedule.{check}")
+    for mark, (theirs, own) in sorted((f.get("differs") or {}).items()):
+        item(PICTURE_READS, mark, f"{reads}{theirs}. The schedule's own text reads {own}.{check}")
+    if f.get("other_table_lists"):
+        item(PICTURE_ALSO, name, f"Another table under this heading also lists {', '.join(f['other_table_lists'])}, "
+                                 f"which the table read does not.{check}")
+    if f.get("also_listed"):
+        item(PICTURE_ALSO, name, f"The picture of the schedule also lists {', '.join(f['also_listed'])}, which its "
+                                 f"own text does not.{check}")
+    return out
+
+
+def picture_check(items: Sequence[dict], families: Dict[str, dict]) -> List[dict]:
+    """The set's health where a schedule was read from a picture: it says so, shows what the picture reads, and
+    nothing is said to be absent, complete or in disagreement - only to be checked."""
+    picture = {n: f for n, f in families.items() if f.get("picture")}
+    added: List[dict] = []
+    for name, f in sorted(families.items()):
         noun = f.get("kind") or "equipment"
-        out.append({"kind": READ_FROM_PICTURE, "sheet": f.get("sheet"), "subject": name, "family": name,
-                    "kind_of": noun, "detail": picture_says(noun)})
+        if name in picture:
+            added.append({"kind": READ_FROM_PICTURE, "sheet": f.get("sheet"), "subject": name, "family": name,
+                          "kind_of": noun, "detail": picture_says(noun)})
+        added += _picture_rows(name, f)
     openings = any(f.get("kind") for f in picture.values())
     equipment = any(not f.get("kind") for f in picture.values())
+    out = list(added)
     for it in items:
-        kind, mark = it.get("kind"), it.get("subject")
-        if it.get("family") in picture:
+        kind, mark, fam = it.get("kind"), it.get("subject"), it.get("family")
+        if fam in picture or mark in ((families.get(fam) or {}).get("picture_marks") or ()):
             if kind == "schedule_qty_disagrees":        # no figure was taken off the picture to disagree with
                 continue
             if kind in (SCHEDULE_TAG_NOT_LOCATED, "schedule_tag_not_proven"):

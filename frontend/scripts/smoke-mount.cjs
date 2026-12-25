@@ -2233,7 +2233,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-tools') {
           // The questions line comes from its own request and can arrive after the drawings' date: wait for every
           // line that is asserted, not for one of them.
-          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), PLAN_TOOLS_MUST_SHOW, { timeout: 20000 }).catch(() => null);
+          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), [...PLAN_TOOLS_MUST_SHOW, ...PLAN_TOOLS_DISAGREE_MUST_SHOW], { timeout: 20000 }).catch(() => null);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
             return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };

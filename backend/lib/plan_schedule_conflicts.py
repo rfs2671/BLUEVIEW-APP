@@ -389,6 +389,8 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
     health = [h for h in sc.mark_open([dict(h, record_type="set_health") for h in health] + [
         dict(r, record_type=r.get("record_type") or "glyph") for r in rows]) if h.get("record_type") == "set_health"]
     rows = [r for r in rows if isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
+    health = list(health)
+    unread = {str(h.get("kind_of")) for h in health if h.get("kind") == "schedule_table_not_read"}
     by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for h in health:
         if h.get("kind") == "plan_tag_not_in_schedule":
@@ -408,6 +410,8 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
             continue
         levels = sorted({lv for v in levels_of.values() for lv in v}, key=lambda x: (len(x), x))
         noun = (kind_of or {}).get(tag) or "door"
+        if noun in unread:          # a table that may list it was not read: nothing says it is in no schedule
+            continue
         sentence = pun.sentence(tag, size, pun.building_total(per_sheet, levels_of), levels, noun,
                                 any(h.get("open_any") for h in hs))
         sheets = sorted(per_sheet)

@@ -1772,6 +1772,8 @@ def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
     lines = ["Drawing-set health (what the set says about its own completeness):"]
     for h in sorted(items, key=lambda h: (str(h.get("kind")), str(h.get("subject")), str(h.get("sheet")))):
         kind, detail = h.get("kind"), h.get("detail") or ""
+        if kind in ("schedule_unit_size", "schedule_unit_type"):     # the line note does not name its mark
+            detail = f"{h.get('subject')}: {detail}"
         if kind == "family_not_reconciled":
             lines.append(f"- {detail} - state no count of these.")
         elif kind == "plan_tag_not_in_schedule":
