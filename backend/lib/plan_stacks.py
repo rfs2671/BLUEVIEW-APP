@@ -1826,6 +1826,12 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
     for t in [] if tags_only else tags:
         own = [{"path": l["path"]} for l in t["leaders"]]
         t["note_polys"] = note_strokes_on(sheet, t, note_strokes(sheet, t, own, tags), own, tags)
+        if not sheet.layerless:                         # the lines of the note over and under the tag's own height (plan_note_beyond)
+            from lib import plan_note_beyond as beyond
+            try:
+                t["note_beyond"] = beyond.read(sheet, t, t["note_polys"], own, tags, _strokes_in_a_tag(sheet, tags), lambda side, x, y, t=t: _nearer_tag(t, tags, side, x, y))
+            except Exception:                           # the note then says what stands beside the tag
+                logger.exception("the lines over and under a riser's tag could not be read")
     if sheet.layerless and not tags_only and tags:
         _layerless_reads(page, sheet, tags)
     out = {"tags": tags, "pipes": len(pipes), "sheet": sheet, "pipe_segments": sheet.pipe_segs,
@@ -2806,6 +2812,9 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         t["note"] = note or None
         # the same strokes read by their shape, line by line (lib.plan_stroke_text): the size the OCR takes for something else
         t["note_strokes"] = _note_by_strokes(polys, t["x"], t["r"])
+        if t.get("note_beyond"):
+            from lib import plan_note_beyond as beyond
+            t["note_strokes"] = beyond.joined(t["note_strokes"], t.pop("note_beyond"))
     plans = [p for p in p_pages if is_plan(p) and str(p.get("page_id")) in located]
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
     try:                                            # one tag for a group of pipes drawn apart (plan_riser_groups)

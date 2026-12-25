@@ -5,7 +5,9 @@ it. Each of the app's sleeves is matched with one hole of the sheet at most, so 
   - at the same place: a hole of the pipe's own service (or, when the app does not know the service, of one it can be: a match by place alone);
   - "moved": the same service AND the same size of hole. The sheet does not print which hole is a riser's and which a fixture's, so without both a riser near
     a toilet's hole would be called moved to it. Without a service or a size the app says that it could not compare;
-  - the openings for ducts and other trades are counted, and never held against a pipe.
+  - the outlets of fixtures (F-) are held against the holes that are left, by place alone: a hole where the app draws a toilet's outlet is not missing;
+  - a hole near a sleeve that could not be compared is said apart: it may be that sleeve's;
+  - the openings for ducts and other trades are never held against a pipe; those that stand where the app draws a duct or a sprinkler riser (D-) are counted.
 
 Pure: rows in, plain data out."""
 from __future__ import annotations
@@ -20,6 +22,8 @@ from lib.plan_sleeve_places import _lineup_in, feet
 
 #: farther than this the two are not one sleeve moved (real inches)
 MOVED_MAX_IN = 24.0
+#: a hole for a fixture stands no farther than this from the outlet the app draws, and an opening no farther from the edge of the duct (real inches)
+OUTLET_IN = 12.0
 #: hole sizes that differ by less are one size (in)
 SIZE_IN = 0.26
 
@@ -51,6 +55,16 @@ def _centre(r: dict):
 OTHER_TRADES = {"duct openings", "elec. lines", "electrical", "sprinkler", "ducts", "duct"}
 
 
+def _nearest(a: Sequence[Any], b: Sequence[Any], limit) -> Dict[int, int]:
+    """Each place of `a` with one of `b` at most, by the smallest distances; `limit(i, j)`: how far the two may stand apart (points)."""
+    d = sorted((math.dist(p, q), i, j) for i, p in enumerate(a) for j, q in enumerate(b) if math.dist(p, q) <= limit(i, j))
+    out: Dict[int, int] = {}
+    for _d, i, j in d:
+        if i not in out and j not in out.values():
+            out[i] = j
+    return out
+
+
 def _moves(s: dict, h: dict) -> bool:
     """Whether a sleeve and a hole that stand apart may be called one hole moved: one known service and one known size on both."""
     a, b = s["hole"]["d_in"], h.get("printed_size_in")
@@ -73,6 +87,7 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
     S, at = doc["sleeves"], [_centre(h) for h in mine]
     pair: Dict[int, int] = {}
     near: Dict[int, float] = {}                          # a sleeve that may be a hole of the sheet near it, and that nothing shows to be
+    may: Dict[int, set] = {}                             # and those holes
     if S and mine:
         far = 1e6
         cost = np.full((len(S), len(mine)), far)
@@ -85,6 +100,7 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
                 if d > same_in and not _moves(s, h):
                     if str(s["service"]).startswith("one of ") or not s["hole"]["d_in"] or not h.get("printed_size_in"):
                         near[i] = min(d, near.get(i, far))
+                        may.setdefault(i, set()).add(j)
                 else:
                     cost[i, j] = d - MOVED_MAX_IN * 4          # one more pair is worth more than any shorter distance
         from scipy.optimize import linear_sum_assignment
@@ -105,15 +121,26 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
         if a and isinstance(b, (int, float)) and abs(a - b) > SIZE_IN:
             size.append({"no": s["no"], "ours_in": a, "sheet_in": b})
     used = set(pair.values())
-    missing = [{"service": h.get("system"), "size_text": _size(h), "kind": h.get("kind"), "at_pt": [round(v, 2) for v in at[j]]} for j, h in enumerate(mine) if j not in used]
+    free = [j for j in range(len(mine)) if j not in used]
+    F, D = list(doc.get("outlets") or ()), list(doc.get("ducts") or ())
+    ours = [(k, o) for k, o in enumerate(free) if str(mine[o].get("system")) in _can_be("sanitary", drawn)]
+    out_at = {ours[a][1]: F[b] for a, b in _nearest([at[j] for _k, j in ours], [o["at_pt"] for o in F], lambda _i, _j: OUTLET_IN * ppi).items()}
+    perhaps = {j for i, js in may.items() if i not in pair for j in js} - used - set(out_at)
+    row = lambda j: {"service": mine[j].get("system"), "size_text": _size(mine[j]), "kind": mine[j].get("kind"), "at_pt": [round(v, 2) for v in at[j]]}
+    missing = [row(j) for j in free if j not in out_at and j not in perhaps]
+    wide = lambda x: max((math.dist(p, x["at_pt"]) for p in x.get("outline_pt") or ()), default=0.0)
+    of_ducts = _nearest([_centre(h) for h in rest], [x["at_pt"] for x in D], lambda _i, j: wide(D[j]) + OUTLET_IN * ppi)
     extra = [s["no"] for i, s in enumerate(S) if i not in pair and i not in near]
     unsaid = [s["no"] for i, s in enumerate(S) if i not in pair and i in near]
     sh = (sheet or all_[0]).get("sheet") or {}
     return {"sheet": {"sheet_number": sh.get("sheet_number"), "title": sh.get("sheet_title"), "file_name": sh.get("file_name"), "page_number": sh.get("page_number"), "page_id": sh.get("page_id")},
-            "on_sheet": len(all_), "pipes_on_sheet": len(mine), "other_trades": [{"service": h.get("system"), "size_text": _size(h), "at_pt": [round(v, 2) for v in _centre(h)]} for h in rest], "not_compared": unsaid, "same": same, "place_only": place, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
-            "text": f"The job's sleeve sheet has {len(mine)} round holes for pipes" + (f" (and {len(rest)} holes for ducts and other trades, not compared here)" if rest else "")
+            "on_sheet": len(all_), "pipes_on_sheet": len(mine), "other_trades": [{"service": h.get("system"), "size_text": _size(h), "at_pt": [round(v, 2) for v in _centre(h)]} for h in rest], "not_compared": unsaid, "outlets": [dict(row(j), no=o["no"]) for j, o in sorted(out_at.items())], "perhaps": [row(j) for j in sorted(perhaps)], "ducts": [D[j]["no"] for _i, j in sorted(of_ducts.items())],
+            "same": same, "place_only": place, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
+            "text": f"The job's sleeve sheet has {len(mine)} round holes for pipes" + (f" (and {len(rest)} for ducts and other trades: {len(of_ducts)} of them stand where the app draws a duct or a sprinkler riser, D-)" if rest else "")
                     + f". The app draws {len(same)} of them at the same place" + (f", {len(place)} at a place where it could not say which pipe it is," if place else "")
-                    + f" and {len(moved)} moved; {len(missing)} are not in the app's drawing."
+                    + f" and {len(moved)} moved"
+                    + (f"; {len(out_at)} stand where it draws the outlet of a toilet, tub or shower (F-)" if out_at else "") + (f"; {len(perhaps)} stand near sleeves that could not be compared and may be theirs" if perhaps else "")
+                    + f"; {len(missing)} are not in the app's drawing."
                     + (f" {len(unsaid)} of the app's sleeves stand near a hole that could be theirs, and without a known service and size nothing shows that it is." if unsaid else "")
                     + f" {len(extra)} of the app's have no such hole on the sheet."}
 

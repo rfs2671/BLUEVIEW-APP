@@ -289,7 +289,7 @@ def test_no_wall_no_drain_mark_no_place():
     d = build({"A2": p})["2"]
     assert [o["kind"] for o in d["outlets"]] == ["toilet"]
     why = {n["kind"]: n["reason"] for n in d["outlets_not_placed"]}
-    assert "no wall is drawn behind the toilet" in why["toilet"] and "at which end its drain is, the drawings do not show" in why["tub"]
+    assert "no wall is drawn behind the toilet" in why["toilet"] and "drains at the end where its faucet is, and the app does not read which end that is" in why["tub"]
     assert d["outlet_counts"]["not_placed"] == 2 and d["status"] != "ready"
 
 

@@ -712,7 +712,7 @@ def _notes(lines: Sequence[Dict[str, Any]], duct: bool = True) -> List[Dict[str,
             told.update(id(good[k]) for k in used)
             n = after(last, lines)
             o = lines[n] if n is not None else None
-            if o is None or o["ways"] or not (o["other"] or _OPEN_END.search(norm(last["text"])) or _all_fitted(o["text"])):
+            if o is None or o["ways"] or not (o["other"] or _OPEN_END.search(norm(last["text"])) or _GOES_ON.match(norm(o["text"])) or _all_fitted(o["text"])):
                 break
             told.add(id(o))
             used.update(k for k, g in enumerate(good) if g is o)
@@ -743,8 +743,9 @@ def _notes(lines: Sequence[Dict[str, Any]], duct: bool = True) -> List[Dict[str,
     return [{"cut": n[0]["cut"], "rest": n[0]["rest"], "lines": [x["text"] for x in n], "boxes": [_back(x["box"], x["way"]) for x in n], "turned": [x["box"] for x in n], "way": n[0]["way"]} for n in out]
 
 
-#: a line that ends so goes on in the next; and a line of nothing but what is fitted to a pipe
+#: a line that ends so goes on in the next, and one that begins so goes on from the line before; and a line of nothing but what is fitted to a pipe
 _OPEN_END = re.compile(r"(?:[,&+/\-]|\bAND|\bWITH|\bW/)\s*$")
+_GOES_ON = re.compile(r"(?:[,&+]|(?:AND|WITH|C/W)\b|W/)")
 
 
 def _all_fitted(text: str) -> bool:
@@ -1037,17 +1038,90 @@ def read(page, duct: bool) -> Dict[str, Any]:
                 whys.append((not end["arrow"], w))
         if why or not got:
             whys = [w for bare, w in sorted(whys)]
-            lost.append(dict(base, near=near, **({"ends": [[round(g["x"], 2), round(g["y"], 2)] for g in got]} if got else {}), at=[round((b[0] + b[2]) / 2, 2), round((b[1] + b[3]) / 2, 2)], why=why or (whys[0] if whys else "no leader could be followed from its note")))
+            lost.append(dict(base, near=near, **({"ends": [[round(g["x"], 2), round(g["y"], 2)] for g in got]} if got else {}), at=[round((b[0] + b[2]) / 2, 2), round((b[1] + b[3]) / 2, 2)], why=why or (whys[0] if whys else NO_LEADER)))
             continue
         for g in got:
             marks.append(dict(base, at=[round(g["x"], 2), round(g["y"], 2)], shape=g["shape"], w=g.get("w"), h=g.get("h"), d=g.get("d"),
                               turn=round(math.degrees(math.atan2(g["u"][1], g["u"][0])), 1) if g.get("u") else 0.0, together=len(got), alike=_alike(pg, g) if g.get("plain") else []))
     if duct:
         lost += _unread_tags(pg, tags, lines, marks, lost)
+    marks, lost = _under_one_leader(marks, lost)
+    marks = _shared_out(marks)
     rings = [[round(c["x"], 2), round(c["y"], 2), round(c["r"], 2)] for c in pg.rings if RING_PT[0] <= c["r"] <= RING_PT[1]]
     return {"marks": _once(marks), "lost": _once(lost), "boxes": [{"at": [round(q["x"], 2), round(q["y"], 2)], "w": round(q["w"], 2), "h": round(q["h"], 2), "turn": round(math.degrees(math.atan2(q["u"][1], q["u"][0])), 1)}
                                                                   for q in pg.rects if q["cross"]] if duct else [],
             "rings": rings, **({"joined": _joined(pg, rings)} if duct else {})}
+
+
+NO_LEADER = "no leader could be followed from its note"
+
+
+def _two_sizes(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Whether two notes give two sizes for one way: they are two pipes."""
+    return any(s["way"] == t["way"] and s["floors"] == t["floors"] and s.get("size") and t.get("size") and tuple(s["size"]) != tuple(t["size"]) for s in a["says"] for t in b["says"])
+
+
+def _under_one_leader(marks: List[Dict[str, Any]], lost: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """A second riser lettered right over or under a note, begun at the same edge and without a leader of its own, shares the note's arrows."""
+    out, left = list(marks), []
+    for x in lost:
+        a = x["note_box"]
+        h = min(a[2] - a[0], a[3] - a[1]) / max(len(x["lines"]), 1)
+        level = a[2] - a[0] >= a[3] - a[1]
+        i, j = (0, 1) if level else (1, 0)               # along the line, and across it
+
+        def beside(m) -> bool:
+            b = m["note_box"]
+            return -0.3 * h <= max(b[j] - a[j + 2], a[j] - b[j + 2]) <= 1.2 * h and (abs(a[i] - b[i]) <= 1.2 * h or abs(a[i + 2] - b[i + 2]) <= 1.2 * h)
+        near = [m for m in marks if beside(m) and _two_sizes(m, x)] if x["why"] == NO_LEADER and not x.get("near") else []
+        if near and len({(tuple(m["note_box"]), tuple(m["lines"])) for m in near}) == 1:
+            out += [dict({k: v for k, v in x.items() if k not in ("why", "near", "ends")}, **{k: m.get(k) for k in ("at", "shape", "w", "h", "d", "turn", "together", "alike")}) for m in near]
+        else:
+            left.append(x)
+    return out, left
+
+
+def _shared_out(marks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The lines of one note that give two sizes for one way and whose arrows end at the same outlines: 6" STANDPIPE RISER UP & DN over 2" DRAIN RISER UP & DN, with
+    two arrows. As many lines as outlines: the larger size is the larger outline, when they are drawn clearly unlike, and that is said (`which`); drawn alike, each
+    keeps its place and no size. Fewer outlines than lines: the first line has them, and the others are pipes the note names too."""
+    by: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
+    for m in marks:
+        by[(tuple(m["note_box"]), tuple(m["lines"]))].append(m)
+    spots = lambda ms: frozenset((round(m["at"][0]), round(m["at"][1])) for m in ms)
+    big = lambda s: max(s["size"])
+    drawn = lambda m: max(v for v in (m.get("w"), m.get("h"), m.get("d"), 0.0) if v is not None)
+    groups: List[List[List[Dict[str, Any]]]] = []
+    for ms in by.values():
+        g = next((g for g in groups if spots(g[0]) == spots(ms) and all(_two_sizes(x[0], ms[0]) for x in g)), None)
+        if g is None:
+            groups.append([ms])
+        else:
+            g.append(ms)
+    out: List[Dict[str, Any]] = []
+    for g in groups:
+        n, places = len(g), sorted(g[0], key=drawn, reverse=True)
+        if n == 1:
+            out += g[0]
+            continue
+        if len(places) < n:
+            named = [{"size": s["size"], "kind": s["kind"], "text": " ".join(ms[0]["lines"])} for ms in g[1:] for s in [next(s for s in ms[0]["says"] if s.get("size"))]]
+            out += [dict(m, also=list(m.get("also") or []) + named) for m in g[0]]
+            continue
+        g = sorted(g, key=lambda ms: max(big(s) for s in ms[0]["says"] if s.get("size")), reverse=True)
+        said = " and ".join(f"\"{' '.join(ms[0]['lines'])}\"" for ms in g)
+        far = lambda vs: all(a > 1.15 * b for a, b in zip(vs, vs[1:]))
+        order = [[min(big(s) for s in ms[0]["says"] if s.get("size")), max(big(s) for s in ms[0]["says"] if s.get("size"))] for ms in g]
+        if len(places) == n and far([drawn(m) for m in places]) and all(a[0] > b[1] for a, b in zip(order, order[1:])):
+            for ms, p in zip(g, places):
+                out.append(dict(next(m for m in ms if m["at"] == p["at"]), which=f"its note names {n} of them, {said}, with {n} arrows: which is which is taken from the plan, which draws the larger one larger"))
+            continue
+        for p in places:
+            says = [dict(s, size=None, kind=None) for k, s in enumerate(s for ms in g for s in ms[0]["says"])]
+            says = [s for k, s in enumerate(says) if s not in says[:k]]
+            out.append(dict(p, lines=[t for ms in g for t in ms[0]["lines"]], says=says, service=g[0][0]["service"] if len({ms[0]["service"] for ms in g}) == 1 else None,
+                            which=f"its note names {n} of them, {said}, and its arrows end at {len(places)} that are drawn alike: which size this one has, the plan does not show"))
+    return out
 
 
 def _joined(pg: _Page, rings: Sequence[Sequence[float]]) -> List[List[int]]:

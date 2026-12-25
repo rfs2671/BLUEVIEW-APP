@@ -119,7 +119,7 @@ def says(lines: Sequence[str]) -> Optional[List[str]]:
     from lib import plan_sleeve_sizes as Z
     got = [(t, Z.parse_line(t)) for t in lines]
     mine = [(t, p) for t, p in got if p]
-    if not mine or len({p["ways"] for _t, p in mine}) != 1 or any(p is None and Z._may_say(t) for t, p in got):
+    if not mine or len({p["ways"] for _t, p in mine}) != 1 or any(p is None and Z.may_say(t) for t, p in got):
         return None
     return [str(t).strip() for t, _p in mine]
 

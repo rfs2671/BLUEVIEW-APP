@@ -348,7 +348,8 @@ def _place(f: _Fixture, F: _Floor) -> None:
         many = [x["sheet"] for x in f.seen if x.get("drains", 1) > 1]
         if not drains:
             f.why = f"{many[0]} draws more than one circle in the {f.kind} where a drain could be: which one is the drain, the drawing does not say" if many else \
-                f"no drain mark is drawn in the {f.kind} on {_and(sorted({x['sheet'] for x in f.seen}))}, and no pipe end at it: at which end its drain is, the drawings do not show"
+                f"no drain mark is drawn in the {f.kind} on {_and(sorted({x['sheet'] for x in f.seen}))}, and no pipe end at it: " + (
+                    "a tub as a rule drains at the end where its faucet is, and the app does not read which end that is" if f.kind == "tub" else "where in it the drain is, the app could not read")
             return
         f.basis, f.how = "drain_mark", f"the drain mark drawn in the {f.kind} on {drains[0][0]}"
     f.sheet, f.at = marks[0][0], tuple(float(v) for v in marks[0][1])

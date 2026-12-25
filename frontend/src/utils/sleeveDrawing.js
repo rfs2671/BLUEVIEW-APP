@@ -137,7 +137,7 @@ export function answeredLine(a) {
 
 export function comparisonLine(c) {
   if (!c) return '';
-  return [n(c.same, 'sleeve is', 'sleeves are') + ' in the same place', c.place_only ? `${c.place_only} at a place where we could not tell which pipe it is` : '', `${c.moved} moved`, `${c.missing} only on the job's sheet`, `${c.extra} only on this draft`, c.not_compared ? `${c.not_compared} could not be compared (the service or the size is not known)` : '', c.other_trades ? `${n(c.other_trades, 'hole')} for ducts and other trades left aside` : '', c.wrong_size ? `${c.wrong_size} with another size` : ''].filter(Boolean).join(', ') + '.';
+  return [n(c.same, 'sleeve is', 'sleeves are') + ' in the same place', c.place_only ? `${c.place_only} at a place where we could not tell which pipe it is` : '', `${c.moved} moved`, c.outlets ? `${n(c.outlets, 'hole')} where this draft has the outlet of a fixture` : '', c.perhaps ? `${n(c.perhaps, 'hole')} near sleeves that could not be compared` : '', `${c.missing} only on the job's sheet`, `${c.extra} only on this draft`, c.not_compared ? `${c.not_compared} could not be compared (the service or the size is not known)` : '', c.other_trades ? `${n(c.other_trades, 'hole')} for ducts and other trades left aside${c.ducts ? `, ${c.ducts} of them where this draft has a duct or a sprinkler riser` : ''}` : '', c.wrong_size ? `${c.wrong_size} with another size` : ''].filter(Boolean).join(', ') + '.';
 }
 
 // ── the files ────────────────────────────────────────────────────────────────

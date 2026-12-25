@@ -125,6 +125,15 @@ def said(f: Any) -> str:
     return _SAID.get(f) or (f"level {f.upper()}" if re.fullmatch(r"b[1-9]", f) else H.ordinal(f))
 
 
+#: the refusal of a sheet for its title as lib.plan_sheet_kind.not_plain_floor words it
+_REFUSED = re.compile(r"(?:[A-Z]{1,3}-?\d+(?:\.\d+)?: )?the title of (?:an unnumbered sheet|\S+) \((['\"])((?:(?!\1\)).)*)\1\) does not say plainly which floor it is \(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
+
+
+def title_refused(why: Any) -> str:
+    """What was said of a sheet, with the refusal for its title said for somebody who builds: with the title as it is printed, and nothing else of it changed."""
+    return _REFUSED.sub(lambda m: f"the app could not tell from its title, \"{m.group(2)}\", which floor it shows", str(why or ""))
+
+
 def first_number(with_plan: Sequence[str], named: Sequence[str], numbers: Sequence[int], low_floor: bool) -> int:
     """The number a set's floors are counted from: 1 when a floor lies under the first numbered one, 2 when that floor is the one at the street and no sheet
     names a 1st; else the lowest number there is."""
@@ -134,4 +143,4 @@ def first_number(with_plan: Sequence[str], named: Sequence[str], numbers: Sequen
     return 2 if street and not {"1", "level_1"} & (set(with_plan) | set(named)) else 1
 
 
-__all__ = ["floor_keys", "in_known_words", "rank", "said", "first_number", "RANKS", "STREET"]
+__all__ = ["floor_keys", "in_known_words", "rank", "said", "first_number", "title_refused", "RANKS", "STREET"]

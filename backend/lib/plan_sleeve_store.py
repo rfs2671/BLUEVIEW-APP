@@ -264,7 +264,8 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
                          "decide": s["trouble"], "confirm": s.get("doubt") or []} for s in doc["sleeves"]],
             **O.screen(doc),
             "comparison": None if not c else {"text": c["text"], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
-                                                      "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ())}}
+                                                      "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ()),
+                                                      "outlets": len(c.get("outlets") or ()), "perhaps": len(c.get("perhaps") or ()), "ducts": len(c.get("ducts") or ())}}
 
 
 def places_of(doc: dict, kind: str) -> List[dict]:

@@ -236,7 +236,7 @@ def _parsed(ls: Sequence[str]) -> List[Dict[str, Any]]:
     return out
 
 
-def _may_say(line: str) -> bool:
+def may_say(line: str) -> bool:
     """Whether a line that was not read may hold a way: a word that is one, or one that would be with its unread letters filled in."""
     t = re.sub(r"[\d\-/ .]+[\"'”“]+\s*", " ", str(line or "").upper().replace("”", '"'))
     if re.search(r"\b(?:UP|DN|DOWN)(?![A-Z])", _plain(line)):
@@ -273,7 +273,7 @@ def unsure(row: Dict[str, Any], service: Optional[str]) -> Optional[str]:
     for ls in strokes or [list(row.get("note_lines") or ())]:
         for ln in ls:
             t = str(ln or "").upper().replace("”", '"').strip()
-            if not _parsed([ln]) and _may_say(t):
+            if not _parsed([ln]) and may_say(t):
                 return "a line of the note beside it could not be read" + ("" if "?" in t else f" ({t})")
     if _whose(note_lines(row), service)[1]:
         return "one line of its note names no service, and the note does not say which pipe that line speaks of"
@@ -303,11 +303,13 @@ def ways_of(row: Dict[str, Any], service: Optional[str] = None) -> Optional[Tupl
 def row_ways(row: Dict[str, Any]) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     """(the ways every line of a row's note says, the ways only some of its lines say): a row of pipes side by side with one note for them all. A way all of
     them go is known of each one; a way only some go is not known of any."""
-    ls = note_lines(row)
-    if not ls or len(ls) != len(row.get("note_lines") or ls):
+    by: Dict[Any, set] = {}                             # a line that gives each way its own size (4" UP, 3" DN) is one line of one pipe
+    for k, p in enumerate(note_lines(row)):
+        by.setdefault((p.get("side"), p.get("line", -1 - k)), set()).update(p["ways"])
+    if not by or len(by) != len(row.get("note_lines") or by):
         return (), ()
-    every = set.intersection(*(set(p["ways"]) for p in ls))
-    some = set().union(*(set(p["ways"]) for p in ls)) - every
+    every = set.intersection(*by.values())
+    some = set().union(*by.values()) - every
     return tuple(w for w in (UP, DOWN) if w in every), tuple(w for w in (UP, DOWN) if w in some)
 
 
@@ -542,5 +544,5 @@ def hole_for(size: Dict[str, Any], rule: Dict[str, Any]) -> Dict[str, Any]:
     return dict(none, status="project_note" if rule["source"] == "project_note" else "user_rule", d_in=made, at_least_in=round(want, 3), why=None)
 
 
-__all__ = ["UP", "DOWN", "inches", "said", "parse_line", "ways_said", "group_line", "note_lines", "own_lines", "row_ways", "ways_of", "unsure", "pipe_size", "agreed", "SUGGESTED", "FORMED", "OUTSIDE", "text_of_words", "rules_in",
+__all__ = ["UP", "DOWN", "inches", "said", "parse_line", "ways_said", "group_line", "note_lines", "own_lines", "row_ways", "ways_of", "unsure", "may_say", "pipe_size", "agreed", "SUGGESTED", "FORMED", "OUTSIDE", "text_of_words", "rules_in",
            "rule_for", "hole_for"]

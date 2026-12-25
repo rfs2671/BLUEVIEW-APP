@@ -267,7 +267,7 @@ def _set_of(held: Dict[str, Any]) -> "P._Set":
 # ── one floor's marks ──────────────────────────────────────────────────────
 
 class _Duct:
-    __slots__ = ("trade", "sheet", "page", "at", "sheet_at", "w", "h", "d", "turn", "says", "tag", "note", "service", "alike", "reg", "short", "used", "more", "shape", "chute", "sizes", "unread", "loose", "also", "words")
+    __slots__ = ("trade", "sheet", "page", "at", "sheet_at", "w", "h", "d", "turn", "says", "tag", "note", "service", "alike", "reg", "short", "used", "more", "shape", "chute", "sizes", "unread", "loose", "also", "words", "which")
 
     def __init__(self, **k):
         for n in self.__slots__:
@@ -282,7 +282,7 @@ class _Duct:
 def _plain(why: str) -> str:
     """A reason of the line-up, said for somebody who builds."""
     from lib.plan_clash_pages import is_program, plain_reason
-    return plain_reason(why) if is_program(why) else why
+    return plain_reason(why) if is_program(N.title_refused(why)) else N.title_refused(why)
 
 
 def _number(f: str) -> Optional[int]:
@@ -415,7 +415,7 @@ class _Trades:
         return _Duct(trade=sh["trade"], sheet=sh["sheet"], page=self.S.page_of[f], at=to_arch(*m["at"], reg), sheet_at=tuple(m["at"]), w=(m.get("w") or 0) * k or None, h=(m.get("h") or 0) * k or None,
                      d=(m.get("d") or 0) * k or None, turn=float(m.get("turn") or 0.0), says=_said_of(m["says"], f), tag=m.get("tag"), note=" / ".join(m["lines"]), service=m.get("service"),
                      alike=[to_arch(*p, reg) for p in m.get("alike") or ()], reg=reg, short=short, more=m.get("more"), shape=m.get("shape"), chute=m.get("chute"),
-                     sizes=[(x["kind"], tuple(x["size"])) for x in m["says"] if x.get("size")], also=_named_too(m), words=_goes_on(m),
+                     sizes=[(x["kind"], tuple(x["size"])) for x in m["says"] if x.get("size")], also=_named_too(m), words=_goes_on(m), which=m.get("which"),
                      loose=len(sh["floors"]) > 1 and all(not x["floors"] for x in m["says"]),
                      unread={x["way"] for x in m["says"] if x["kind"] == D.SMUDGED and (not x["floors"] or _number(f) in x["floors"])})
 
@@ -569,6 +569,11 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         big = lambda x: max(x.w or 0, x.h or 0, x.d or 0)
         return P.SAME_PIPE_IN + sh["err_in"] + abs(big(m) - big(q)) / 2
 
+    def where(m, q) -> str:
+        """Where the plan of the floor below draws the duct of this one: the same place, or how far away."""
+        d = math.dist(m.at, down_to(q)) / ppi if sh and ppi else 0.0
+        return "at the same place" if d < P.ONE_PIPE_IN else f"{P.feet(d)} away"
+
     asked_here: List[dict] = []
 
     def query(x, at, says, rest, m, q, sh):
@@ -613,15 +618,15 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
             spot = _spot(T, (b, trade), (m.at[0] + sh["dx"], m.at[1] + sh["dy"]), ppi, sh, m.says[D.OPEN]) if q is None and sh and ppi else None
             if q is not None or spot:
                 go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors", "text": f"{m.sheet} says {_ways(m.says)} here, and {q.sheet if q else spot[2]}, the floor below, draws "
-                           + (f"it at the same place and says {_ways(q.says)}" if q else "a riser mark at the same place, without a note"), "sh": sh, "doubt": []})
+                           + (f"it {where(m, q)} and says {_ways(q.says)}" if q else "a riser mark at the same place, without a note"), "sh": sh, "doubt": []})
             else:
                 query(m, m.at, f"{m.sheet} calls it a riser (\"{m.note}\") and does not say UP or DN", f", and {f'the {trade} plan of the floor below draws ' + _there(T, (b, trade), lows, (m.at[0] + sh['dx'], m.at[1] + sh['dy']), ppi, sh) if low_used and sh else f'no {trade} plan of the floor below could be used'}", m, q, sh)
         elif D.DOWN in m.says:
-            text = f"{m.sheet} says {_ways(m.says)}" + (f", and {q.sheet}, the floor below, draws it at the same place and says {_ways(q.says)}" if q else "")
+            text = f"{m.sheet} says {_ways(m.says)}" + (f", and {q.sheet}, the floor below, draws it {where(m, q)} and says {_ways(q.says)}" if q else "")
             go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors" if q else "up_dn_note", "text": text, "sh": sh,
                        "doubt": [f"{m.sheet} calls it {m.tag} and {q.sheet}, the floor below, {q.tag}: see which it is"] if q and _other_kind(m.tag, q.tag) else []})
         elif q is not None:
-            go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}, and {m.sheet} draws it at the same place", "sh": sh, "doubt": []})
+            go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}, and {m.sheet} draws it {where(m, q)}", "sh": sh, "doubt": []})
         elif low_used and sh or not i:
             out(m.tag, what(m), m.sheet, m.sheet_at, m.at, f"{m.sheet} says {_ways(m.says)}: " + ("it is one plan for several floors and the note names none. On whichever of them it starts, it goes up from there, not through this slab" if m.loose else
                 "it goes only up from here, through the slab above, not this one"), True)
@@ -743,8 +748,8 @@ def _shafts(doc, T, f, b, sh, go, ask, answers, out) -> None:
             groups[(x[3], other, *(round(v) for v in sorted(x[1], reverse=True)))].append((x, other))
     for (sheet, other, w, h), rows in sorted(groups.items()):
         n, at = len(rows), [x[2] for x, _o in rows]
-        say = f"{sheet} draws {'a' if n == 1 else n} crossed outline{'' if n == 1 else 's'} of {w} x {h} in here without a note, and {other}, the floor below, " + (
-            f"draws {'one' if n == 1 else 'one of that size at each place'}{' of that size at the same place' if n == 1 else ''}" if sh else "which could not be laid under it, draws one of that size without a note too")
+        say = f"{sheet} draws {'a' if n == 1 else n} crossed outline{'' if n == 1 else 's'} of {w} x {h} in here with no size and no UP or DN that could be read, and {other}, the floor below, " + (
+            f"draws {'one' if n == 1 else 'one of that size at each place'}{' of that size at the same place' if n == 1 else ''}" if sh else "which could not be laid under it, draws one of that size in the same way")
         ident = f"duct:{f}:" + hashlib.sha1(f"{f}|shaft|{sorted((round(p[0]), round(p[1])) for p in at)}".encode()).hexdigest()[:10]
         said = str(answers.get(ident) or "").lower()
         if said == "yes":
@@ -757,8 +762,8 @@ def _shafts(doc, T, f, b, sh, go, ask, answers, out) -> None:
             out(None, "duct", sheet, None, at[0], f"{say}: a person said that {'they do' if n > 1 else 'it does'} not go through this slab", True, n)
         else:
             ask.append({"id": ident, "text": f"Do these {n} crossed outlines ({w} x {h} in) go through the {doc['floor']['slab']}?" if n > 1 else f"Does the {w} x {h} in duct or shaft drawn here go through the {doc['floor']['slab']}?",
-                        "why": say + ": a duct in its shaft is drawn so, and so is a register in a ceiling", "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at[0]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None})
-            out(None, "duct", sheet, None, at[0], say + ": whether it is a duct through this slab or a register, the drawings do not say. Asked", False, n)
+                        "why": say + ": a duct in its shaft is drawn so, and so is a register or a fan in a ceiling (a name such as EF-1 or a grille size beside it says which)", "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at[0]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None})
+            out(None, "duct", sheet, None, at[0], say + ": whether it is a duct through this slab, or a register or a fan in the ceiling, was not read. Asked", False, n)
 
 
 def _back_on(reg, p) -> Tuple[float, float]:
@@ -960,7 +965,7 @@ def _row(doc, S, g, ppi, no, answers) -> Optional[dict]:
         elif not why:
             why = f"its note {said} could not be read in full: the size it has through this slab must be read there"
     elif size is None and not why:
-        why = "no size is printed for the way it goes through this slab"
+        why = next((k.which for k in (m, q) if k and k.which), None) or "no size is printed for the way it goes through this slab"
     src = m.sheet if m and down else q.sheet if q and up else x.sheet
     size_doc = {"status": "printed" if size else "to_confirm", "text": _say(size) if size else None, "basis": f"the note at it on {src}" if size else None, "kind": size[0] if size else None, "in": list(size[1]) if size else None, "why": why}
     # where: the outline drawn at the size that crosses this slab; the plans draw a duct at the size it goes on with
@@ -977,10 +982,6 @@ def _row(doc, S, g, ppi, no, answers) -> Optional[dict]:
             doubt.append(f"{use.sheet} prints {_say(size)} and draws it {' x '.join(f'{v:.0f}' for v in o[1])} in")
     if use.short:
         doubt.append(f"the leader of its note on {use.sheet} stops {P.feet(use.short)} short of it; it is the only one near that is drawn at the printed size")
-    if m and q:
-        apart = math.dist(m.at, (q.at[0] - sh["dx"], q.at[1] - sh["dy"])) / ppi
-        if apart > P.SAME_PIPE_IN / 2 + sh["err_in"] + max(0.0, max((m.w or 0), (m.h or 0)) - max((q.w or 0), (q.h or 0)), max((q.w or 0), (q.h or 0)) - max((m.w or 0), (m.h or 0))) / 2:
-            doubt.append(f"{m.sheet} and {q.sheet} draw it {P.feet(apart)} apart")
     shape = "rect" if (size[0] == "rect" if size else use.shape == "rect") else "round"
     dims_in, turn = None, 0.0
     if shape == "rect":
@@ -1001,6 +1002,8 @@ def _row(doc, S, g, ppi, no, answers) -> Optional[dict]:
         confirm.append(why)
     elif hole["why"]:
         confirm.append(hole["why"])
+    if size and use.which:
+        confirm.append(use.which)
     if duct:
         confirm.append(MAKER)
     elif size and size[1][0] >= LARGE_PIPE_IN:
@@ -1014,6 +1017,11 @@ def _row(doc, S, g, ppi, no, answers) -> Optional[dict]:
     rms = P._lineup_in(use.reg, ppi)[0]
     parts = [3 * rms if rms is not None else 3.0, 3 * g_rms if g_rms is not None else 0.0, 3 * P.DRAWN_PT / ppi, sh["err_in"] if sh and use is q else 0.0, off]
     tol = P._up_eighth(math.sqrt(sum(v * v for v in parts)))
+    if m and q:
+        apart = math.dist(m.at, (q.at[0] - sh["dx"], q.at[1] - sh["dy"])) / ppi
+        if apart > max(tol, P.ONE_PIPE_IN):          # farther than the sheets can be read wrong: said, with the plan whose place the hole has
+            doubt.append((f"{m.sheet} and {q.sheet}" if m.sheet != q.sheet else f"this floor's plan and the plan of the floor below, both on {m.sheet},") + f" draw it {P.feet(apart)} apart: the hole is drawn where "
+                         + ("this floor's plan" if use is m else "the plan of the floor below") + " has it")
     outline = _outline(shape, at, hole, dims_in, size, turn, ppi)
     inside = [o for o in doc["openings"] if P._dist(np.array(o["polygon_pt"], float), at)[1]]
     kind = "duct" if duct else "standpipe" if x.service in ("standpipe", "combined") else "sprinkler"
@@ -1110,7 +1118,7 @@ def _not_read(doc, f, T, rows, info) -> List[str]:
         if used:
             n = info["counts"]["ducts" if trade == MECHANICAL else "risers"]
             said.append(f"{what} are read from {', '.join(used)}: " + (f"{n} hole{'' if n == 1 else 's'} of theirs {'is' if n == 1 else 'are'} drawn, numbered D and counted apart from the pipes." if n else
-                        "none of theirs could be shown to cross this slab, so no hole of theirs is drawn" + (": the list of what is not placed says why." if info["counts"]["not_placed"] else ".")))
+                        "none of theirs could be shown to cross this slab, so no hole of theirs is drawn" + (": the list of what is not placed says why." if any(not r["settled"] and r["trade"] == trade for r in info["not_placed"]) else ".")))
         for sh in T.used.get((f, trade), ()):
             fit = next((r["fitted"] for r in sh["regs"].values() if r.get("fitted")), None)
             if fit:

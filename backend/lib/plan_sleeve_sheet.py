@@ -22,6 +22,7 @@ from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_place_text as T
+from lib import plan_sleeve_titles as N
 from lib import plan_sleeve_under as U
 from lib.plan_sleeve_pdf import Page, width, wrap, write
 from lib.plan_sleeve_sizes import said
@@ -154,6 +155,8 @@ def in_plain_words(doc: dict) -> dict:
     def say(t):
         if not t or not program(t):
             return t
+        if N.title_refused(t) != t and not program(N.title_refused(t)):
+            return N.title_refused(t)
         first, *more = re.split(r"\. (?=[A-Z][a-z]* [a-z])", t)      # what the app adds behind the program's own sentence is said as it stands
         return ". ".join([plain_reason(first)] + [x for x in more if not program(x)])
     lead = "the plan could not be lined up with the architect's plan: "
@@ -1186,6 +1189,7 @@ def clear_words(doc: dict) -> Tuple[str, bool]:
     what = [t for t, any_ in (("the sleeves", doc["sleeves"]), ("the outlets", O.rows_of(doc)), ("the holes of ducts and risers", doc.get("ducts"))) if any_]
     each = f"{_cap(' and '.join(', '.join(what).rsplit(', ', 1)))} were held against one another too. " if more else ""
     bare = "A duct whose hole has no size yet was held at the size of the duct. " if any(r["kind"] == "duct" and not r["hole"].get("text") for r in doc.get("ducts") or ()) else ""
+    bare += "A drain whose hole has no size yet was held at the size of its pipe. " if unholed(doc) else ""
     if not c["framing"]:
         low = c.get("under")
         return (c["text"] + f". The {word}s were held against each other" + (f" and against the columns and walls under this slab ({', '.join(low)})" if low else "") + " only. " + bare).rstrip(), True
@@ -1213,11 +1217,22 @@ def unsized(doc: dict) -> List[Tuple[Optional[List[int]], str]]:
     return out
 
 
+def unholed(doc: dict) -> List[Tuple[List[int], str]]:
+    """Why the hole of a sleeve whose pipe has a size has none itself, the sleeves of one reason together."""
+    by: Dict[str, List[int]] = defaultdict(list)
+    for s in doc["sleeves"]:
+        if s["pipe_size"].get("inches") and not (s["hole"].get("d_in") or s["hole"].get("w_in")) and s["hole"].get("why"):
+            by[str(s["hole"]["why"])].append(s["no"])
+    return sorted(((v, t) for t, v in by.items()), key=lambda x: x[0])
+
+
 def _to_confirm(doc: dict, w: float, f: float) -> Optional[_Block]:
     """One list for all: what is not sure of a pipe's sleeve, then of an outlet, then of a duct or a riser."""
     rows = []
     for nos, t in doubts(doc) + O.groups(doc) + DS.confirms(doc):
         rows += _para(f"{E.names(nos)}: {t.rstrip('.')}.", w, f, gap=3.5)
+    for nos, t in unholed(doc):
+        rows += _para(f"{E.names(nos)}, hole: {t.rstrip('.')}.", w, f, gap=3.5)
     for nos, t in unsized(doc):
         rows += _para(t if nos is None else f"{E.names(nos)}, size: {t.rstrip('.')}.", w, f, gap=3.5)
     n = len({n for v, _t in doubts(doc) for n in v})
@@ -1557,6 +1572,11 @@ def beside_page(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None)
             out += 1
             continue
         page.circle(x, y, 4.2, None, RED, 1.1)
+    for ms, col in ((c.get("outlets") or (), blue), (c.get("perhaps") or (), grey)):
+        for m in ms:
+            x, y = plan.at(m["at_pt"])
+            if EDGE + 8 < x < page.w - EDGE - STRIP - 8 and EDGE + BAND + 8 < y < page.h - EDGE - 8:
+                page.circle(x, y, 4.2, None, col, 1.1)
     for m in c["moved"]:
         x, y = plan.at(by_no[m["no"]]["at_pt"])
         q = (x + m["dx_in"] * plan.ppi, y + m["dy_in"] * plan.ppi)
@@ -1570,7 +1590,9 @@ def beside_page(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None)
     y = EDGE + BAND + 20
     rows = [(green, "square", f"Same place, same service: {len(same)}"), (blue, "square", f"A hole at its place; which pipe is not known here: {len(place)}"),
             (amber, "square", f"Moved: {len(c['moved'])}. The line runs to where the job's sheet has it"), (grey, "square", f"Could not be compared (no service or size): {len(unsaid)}"), (INK, "square", f"Only in this drawing: {len(extra)}"),
-            (RED, "ring", f"Only on the job's sleeve sheet: {len(c['missing'])}" + (f", {out} of them off this page" if out else "")), (grey, "ring", f"Its holes for ducts and other trades: {len(c.get('other_trades') or ())}")]
+            (RED, "ring", f"Only on the job's sleeve sheet: {len(c['missing'])}" + (f", {out} of them off this page" if out else "")), (grey, "ring", f"Its holes for ducts and other trades: {len(c.get('other_trades') or ())}"
+                                                                                                                                                       + (f"; near sleeves that could not be compared: {len(c['perhaps'])}" if c.get("perhaps") else ""))]
+    rows += [(blue, "ring", f"Where this drawing has the outlet of a fixture (F-): {len(c['outlets'])}")] if c.get("outlets") else []
     page.text(x, y, "WHAT THE MARKS MEAN", 9.5, INK, bold=True)
     for i, (col, kind, t) in enumerate(rows):
         yy = y + 20 + 16 * i
