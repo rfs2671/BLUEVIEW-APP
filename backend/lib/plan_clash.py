@@ -2725,11 +2725,13 @@ def _plans_differ_there(result: Dict[str, Any], rows: Sequence[dict], ctx: Any) 
             if e:
                 said.setdefault(X.differ_words(e), []).append(str(f))
         for w, fl in said.items():
-            r["detail"] = list(r.get("detail") or []) + [{"label": "The two plans", "value": (f"On {floors_words(fl)}: " if fl != [str(f) for f in r["floors"]] else "") + w}]
+            r["detail"] = list(r.get("detail") or []) + [{"label": "The two plans", "value": X.on_floors(w, fl, r["floors"], floors_words)}]
         if said:
             r["story"] = list(r.get("story") or [""])
-            r["story"][-1] = f"{r['story'][-1]} {next(iter(said))}".strip()
-            r["note"] = f"{r.get('note') or ''} {next(iter(said))}".strip()
+            w, fl = max(said.items(), key=lambda kv: len(kv[1]))
+            w = X.on_floors(w, fl, r["floors"], floors_words)
+            r["story"][-1] = f"{r['story'][-1]} {w}".strip()
+            r["note"] = f"{r.get('note') or ''} {w}".strip()
 
 
 def unplaced_marks(results: Dict[str, Any]) -> List[dict]:

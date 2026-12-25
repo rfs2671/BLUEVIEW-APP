@@ -310,7 +310,8 @@ def test_a_pipe_in_a_column_the_two_plans_put_in_different_places_says_so():
     want = ("The two plans put this column in different places: S-103 draws it about 8.6 in to the right of where A-004 draws it. "
             "The engineer has to say first which is right.")
     assert pipe["plans_differ"] == want and "plans_differ" not in other
-    assert more["story"] == ["A pipe is there. " + want] and more["detail"][0]["value"].endswith(want) and more["detail"][0]["value"].startswith("On ")
+    some = want[:1].lower() + want[1:]                                      # the place is on two floors, the plans differ on one of them
+    assert more["story"] == [f"A pipe is there. On {C.floors_words(['3'])}: {some}"] and more["detail"][0]["value"] == f"On {C.floors_words(['3'])}: {some}"
 
 
 def test_a_column_beside_the_corner_of_a_wall_is_not_drawn_rather_than_turned():

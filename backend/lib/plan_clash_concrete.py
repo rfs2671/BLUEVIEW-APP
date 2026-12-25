@@ -3189,7 +3189,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         if said:
             story = [f"{story[0]} {said}".strip()] + story[1:]
     for w, f_ in _differ_floors(base + runs).items():
-        detail.append({"label": "The two plans", "value": (f"On {floors_words(f_)}: " if f_ != floors else "") + w})
+        detail.append({"label": "The two plans", "value": on_floors(w, f_, floors, floors_words)})
     ap = rep.get("approval")
     if inside and ap and approval_sentence(ap):
         # the engineer's own printed rule is the second sentence; the old "ask" line moves behind More detail
@@ -3200,7 +3200,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         detail.append(approval_detail(ap))
     said_ = _differ_floors(base + runs)
     if said_:                                              # which plan is right about the concrete itself comes before the pipe in it
-        story = story[:-1] + [f"{story[-1]} {next(iter(said_))}".strip()]
+        w, f_ = next(iter(said_.items()))
+        story = story[:-1] + [f"{story[-1]} {on_floors(w, f_, floors, floors_words)}".strip()]
     # where: the typical floors speak for the place (the ground floor names rooms that only it has)
     first = _typical_first(base)
     sd = first[0]["_geo"].get("sides")
@@ -3235,6 +3236,11 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     for k in ("_geo",):
         it.pop(k, None)
     return it
+
+
+def on_floors(said: str, on: Sequence[Any], floors: Sequence[Any], floors_words) -> str:
+    """A sentence about some of a place's floors names them; one about all of them does not have to."""
+    return said if {str(f) for f in floors} <= {str(f) for f in on} else f"On {floors_words(list(on))}: {said[:1].lower() + said[1:]}"
 
 
 def _differ_floors(members: Sequence[dict]) -> Dict[str, List[str]]:
