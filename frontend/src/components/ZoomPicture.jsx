@@ -20,7 +20,7 @@ import { zoomWidth, nextZoom, ZOOM_LEVELS } from '../utils/planQuestions';
 const DOUBLE_TAP_MS = 320;
 
 // `ref.open()` opens the big view, so a button can sit OUTSIDE the picture (a phone: beside the question, never over the drawing).
-const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title,
+const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title, noBigButton,
   failWords = 'The picture did not load.', onRetry, onBroken }, ref) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
@@ -65,7 +65,7 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
           : <View style={styles.wait}><ActivityIndicator color={colors.primary} />
             <Text style={[styles.msg, { color: colors.text.secondary }]}>Getting the picture...</Text></View>}
       </Pressable>
-      {ready && !fit ? <PlanButton big title={bigName} onPress={() => setOpen(true)} style={styles.bigBtn} /> : null}
+      {ready && !fit && !noBigButton ? <PlanButton big title={bigName} onPress={() => setOpen(true)} style={styles.bigBtn} /> : null}
       <Modal visible={open} animationType="fade" onRequestClose={() => setOpen(false)}>
         <SafeAreaView style={styles.modal}>
           <View style={styles.bar}>

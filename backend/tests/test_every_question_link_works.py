@@ -50,6 +50,7 @@ from lib import plan_clash_more as pcm  # noqa: E402
 from lib import plan_deck_height as dh  # noqa: E402
 from lib import plan_disagree as pd  # noqa: E402
 from lib import plan_set_questions as setq  # noqa: E402
+from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_spot_questions as psq  # noqa: E402
 from lib import plan_wall_confirm as wc  # noqa: E402
 from lib.plan_set_health import COLLECTION as HEALTH  # noqa: E402
@@ -114,6 +115,18 @@ def seed_spot(db, pid, word):
             "detail": "(1 tag symbol(s) read, 2 printed outside tables"}
     live = {"read": [{"x": 10, "y": 10, "box": [5, 5, 15, 15], "shape": "circle"}], "unseated": [(50, 50)]}
     db[psq.COLLECTION].docs.append(psq.build_group(pid, item, page, "DOOR", live, now=NOW, company_id=CO))
+    # the reading still refuses the tag (a group nothing refuses any more is not asked), and it left a place aside on another sheet
+    db[HEALTH].docs.append({**item, "_id": ObjectId(), "project_id": pid})
+    other = dict(sheet_page(word), sheet_title=word)
+    check = sc.health_item(other["sheet_number"], "filed", word, [{"x": 40, "y": 40, "families": ["DOOR"], "words": ["7"], "plain": True}],
+                           [], {word: "DOOR"}, [], {}, ["DOOR"])
+    db[HEALTH].docs.append({**check, "_id": ObjectId(), "project_id": pid})
+    db[sc.COLLECTION].docs.append(sc.build(pid, check, other, None, now=NOW, company_id=CO))
+
+
+def sheet_page(word):
+    return {"file_hash": f"hash {word}", "file_id": word, "file_name": f"{word}.pdf", "page_number": 2, "sheet_number": f"{word} 2",
+            "_id": "page 2", "page_id": "page 2"}
 
 
 def deck_built(pid, word):
@@ -178,7 +191,8 @@ KINDS = {
     "spot": Kind("spot-questions", "questions", ids=("group_id", "spot_id"),
                  picture=lambda q: f"spot-questions/{seg(q['group_id'])}/{seg(q['spot_id'])}/crop",
                  answer=lambda q: f"spot-questions/{seg(q['group_id'])}/{seg(q['spot_id'])}/answer",
-                 body=lambda q: {"answer": "yes"},
+                 body=lambda q: {"verdict": q["verdicts"]["yes"], "shown": q["shown"], "seen": q.get("seen") or "",
+                                 **({"mark": q["marks"][0]} if q.get("marks") else {})},
                  routes=("spot-questions/{group_id}/{spot_id}/crop", "spot-questions/{group_id}/{spot_id}/answer")),
     "set": Kind("plan-set-questions", "questions",
                 answer=lambda q: f"plan-set-questions/{seg(q['id'])}/answer",
@@ -222,7 +236,7 @@ class World:
 
     def ask(self, method, path, body=None, project=PROJ):
         async def items(_pid):
-            return [], {}, {}
+            return [], {("filed", f"{self.word} 2"): sheet_page(self.word)} if str(_pid) == str(PROJ) else {}, {}
 
         async def pages(_pid):
             return [("filed", [CLASH_PAGE])] if "plan-clash" in path else [], {}

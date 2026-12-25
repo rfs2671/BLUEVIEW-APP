@@ -72,7 +72,9 @@ Pure of the database and of R2, like plan_glyph_pass.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import math
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -123,8 +125,6 @@ LABEL_SEARCH_IN = 90.0
 SYMBOL_SPAN_IN = 60.0
 #: two outlines' paths this close are one outline
 OUTLINE_LINK_PT = 1.0
-#: a legend line: the key, then words ending in TAG, within this to its right
-LEGEND_REACH_PT = 150.0
 #: A-Glaz geometry this close is one window (its glazing and frame lines)
 WINDOW_LINK_PT = 10.0
 DOOR_LINK_PT = 1.0
@@ -164,12 +164,13 @@ def _other_forms(name: str, s: Dict[str, Any], tags: List[str]) -> Dict[str, Any
     if tags:
         return {"tags": tags, "form": s.get("form") or "header", "proof": bool(s.get("form")),
                 "qty": s.get("qty") or {}, "numeric": [], "why_not": None,
-                **({"shapes": dict(s.get("shapes") or {})} if s.get("shapes") else {})}
+                **({"shapes": dict(s.get("shapes") or {})} if s.get("shapes") else {}),
+                **({"sizes": dict(s.get("sizes") or {})} if s.get("sizes") else {})}
     if s.get("form"):                                   # read off the sheet's own text
         marks = [m for m in (s.get("marks") or []) if psm.LABEL.match(m) and any(c.isdigit() for c in m)]
         return {"tags": marks, "form": s["form"], "proof": True, "qty": s.get("qty") or {},
                 "numeric": [], "why_not": None if marks else "no mark on the sheet",
-                "shapes": dict(s.get("shapes") or {})}
+                "shapes": dict(s.get("shapes") or {}), "sizes": dict(s.get("sizes") or {})}
     why_no = psm.may_infer(name, s.get("tier"))
     if why_no:
         return {"tags": [], "form": None, "proof": False, "qty": {}, "numeric": [], "why_not": why_no}
@@ -200,6 +201,8 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
             best[name] = s
     out: Dict[str, Dict[str, Any]] = {}
     for name, s in sorted(best.items()):
+        if s.get("rows"):
+            s = dict(s, rows=psm.without_remarks(s.get("columns") or [], s["rows"]))      # "D-1 entr." is the mark D-1
         tags, _corr = psym.closed_set_from_schedule(s.get("columns") or [], s.get("rows") or [])
         if not tags:
             tags = panel_tags(s.get("columns") or [], s.get("rows") or [])
@@ -214,6 +217,13 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
+    drawn: Dict[str, str] = {}
+    for s in schedules:
+        drawn.update(s.get("outlines") or {})
+    for f in out.values():
+        mine = {t: drawn[t] for t in f["tags"] if t in drawn}
+        if mine:
+            f["outlines"] = mine
     owners: Dict[str, List[str]] = {}
     for name, f in out.items():
         for t in f["tags"]:
@@ -251,8 +261,8 @@ def _clusters(boxes: Sequence[Sequence[float]], pad: float) -> List[List[float]]
 def read_tags(page) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "legend"}] - every outline drawn on an
     opening-tag layer, and the words inside it (joined, left to right; ""
-    when none). `legend` marks a legend key: the line continues, within
-    LEGEND_REACH_PT to the right, with a word TAG ("W1  WINDOW TAG")."""
+    when none; a word printed twice on one spot for a bold look is one word).
+    `legend` marks a legend's sample (is_legend_sample)."""
     boxes = [d["rect"] for d in page.drawings if IDEN_LAYER.search(d.get("layer") or "")]
     words = page.words
     out = []
@@ -260,13 +270,45 @@ def read_tags(page) -> List[Dict[str, Any]]:
         inside = sorted((w for w in words
                          if c[0] - 0.5 <= w[1] <= c[2] + 0.5 and c[1] - 0.5 <= w[2] <= c[3] + 0.5),
                         key=lambda w: w[1])
-        text = "".join(w[0] for w in inside).strip().upper()
-        cy = (c[1] + c[3]) / 2
-        right = [w for w in words if abs(w[2] - cy) <= 4 and c[2] < w[1] <= c[2] + LEGEND_REACH_PT]
-        legend = any(re.sub(r"[^A-Z]", "", w[0].upper()) == "TAG" for w in right)
-        out.append({"text": text, "x": (c[0] + c[2]) / 2, "y": cy, "box": tuple(c),
-                    "legend": legend})
+        text = "".join(w[0] for w in once(inside)).strip().upper()
+        cx, cy = (c[0] + c[2]) / 2, (c[1] + c[3]) / 2
+        out.append({"text": text, "x": cx, "y": cy, "box": tuple(c), "legend": is_legend_sample(page, cx, cy, c)})
     return out
+
+
+#: two prints of one word this close are one word drawn twice (a bold look), never two tags
+TWICE_PT = 2.0
+
+
+def once(words) -> List[Any]:
+    """`words` without the second print of a word that stands on the first: the same text, its place within TWICE_PT."""
+    out: List[Any] = []
+    at: Dict[Any, List[Any]] = {}
+    for w in words:
+        x, y = ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2) if len(w) > 4 else (w[1], w[2])
+        cx, cy = int(x // TWICE_PT), int(y // TWICE_PT)
+        near = (p for i in (-1, 0, 1) for j in (-1, 0, 1) for p in at.get((str(w[0]), cx + i, cy + j), ()))
+        if any(math.hypot(p[0] - x, p[1] - y) < TWICE_PT for p in near):
+            continue
+        at.setdefault((str(w[0]), cx, cy), []).append((x, y))
+        out.append(w)
+    return out
+
+
+def is_legend_sample(page, x: float, y: float, box=None) -> bool:
+    """A legend's own sample of a tag, which is no door: its line says so at once ("D3  DOOR TAG", "D3 = DOOR TYPE") AND no door
+    or window is drawn by it. With one drawn there it is a real tag that happens to stand beside those words, and it counts."""
+    if not _is_legend_key(page, x, y) and not _explained(page, x, y) and not _in_a_key(page, x, y):
+        return False
+    from lib import plan_drawn_openings as pdo
+    from lib import plan_lookalikes as la
+    if is_layered(page):
+        return la.no_opening(la.openings_drawn(page) or [], x, y, LEGEND_CLEAR_PT, box)
+    return not any(min(pdo.dist(x, y, (s["x"], s["y"]), p) for p in s["arc"]) <= LEGEND_CLEAR_PT for s in pdo.swings(page))
+
+
+#: nothing drawn like a door or window stands this near a legend's sample
+LEGEND_CLEAR_PT = 60.0
 
 
 def _symbol_kind(layer: str) -> Optional[str]:
@@ -388,6 +430,7 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
 
     marks: Dict[str, Dict[str, List[str]]] = {}
     shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
+    sizes: Dict[str, Dict[str, Any]] = {"door": {}, "window": {}}
     by_ocr: set = set()
     sheets: Dict[str, str] = {}
     notes: List[str] = []
@@ -424,6 +467,12 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             notes.append(f"{where}: not read ({type(e).__name__})")
             continue
         votes = pts.shape_votes(syms, read["marks"])
+        try:
+            from lib import plan_covered_tags as pcov
+            sz = pcov.schedule_sizes(boxes, syms, read["marks"])
+        except Exception as e:                      # a size is only ever extra proof
+            log.exception("schedule sizes on %s not read: %r", where, e)
+            sz = {}
         for m in read["marks"]:
             kind = read["kinds"].get(m)
             if kind is None:
@@ -439,6 +488,8 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             v = votes.get(m) or {}
             if len(v) == 1:
                 shapes[kind][m] = next(iter(v))
+            if m in sz:
+                sizes[kind][m] = list(sz[m])
             sheets.setdefault(kind, p.get("sheet_number") or title)
     out = []
     for kind, by_sheet in marks.items():
@@ -450,8 +501,39 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                         "form": "panels_ocr" if set(by_sheet) <= by_ocr else "panels_text",
                         "marks": ms, "qty": {},
                         "shapes": {m: shapes[kind][m] for m in ms if m in shapes[kind]},
+                        "sizes": {m: sizes[kind][m] for m in ms if m in sizes[kind]},
                         "read_from": sorted(by_sheet)})
+    drawn = schedule_outlines(pages, open_page)
+    if drawn:
+        out.append(drawn)
     return out, notes
+
+
+def schedule_outlines(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any]) -> Optional[Dict[str, Any]]:
+    """The outline each mark's tag is DRAWN in on the set's own door/window schedule sheets (whatever the schedule's form: a
+    table's bubbles too), as a record families() reads; None when no sheet shows one. A mark drawn two ways has none. It is
+    used to ASK more carefully and to prove an outline side, never to count."""
+    from lib import plan_tag_symbols as pts
+    from lib.plan_extract import TIER_TEXT_LAYER
+    seen: Dict[str, set] = {}
+    for p in pages:
+        if not SCHEDULE_PAGE_TITLE.search(str(p.get("sheet_title") or "")):
+            continue
+        try:
+            pg = open_page(p)
+            for s in tag_symbols_of(pg)["symbols"]:
+                if s.get("table"):
+                    continue
+                geom, _layer = outline_look(pg, s["x"], s["y"])
+                if geom:
+                    seen.setdefault(str(s["text"]).upper(), set()).add(geom)
+        except Exception as e:                      # one sheet never sinks the pass
+            log.exception("schedule sheet outlines not read: %r", e)
+    one = {m: next(iter(v)) for m, v in seen.items() if len(v) == 1}
+    if not one:
+        return None
+    return {"name": "TAG OUTLINES", "outlines": one, "marks": [], "columns": [], "rows": [], "qty": {}, "form": "outlines",
+            "tier": TIER_TEXT_LAYER, "sheet_number": None}
 
 
 def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[Dict[str, Any]]:
@@ -515,7 +597,13 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             v = votes.get(t) or {}
             numeric = t in (f.get("numeric") or [])
             exp = have.get(t)
-            if exp is not None:
+            if not v and exp in (None, "circle") and re.fullmatch(r"[A-Z]+-?\d+[A-Z]?", t) and any(
+                    s["text"] == t and s.get("grid") for s in allsyms):
+                # ITS ONLY TAGS STAND IN A ROW OF CIRCLES, as gridline bubbles do. A letter with a number is seldom a gridline:
+                # the places stay in the census and a person is asked. A letter or a number alone is not taken.
+                keep.append(t)
+                shapes[t] = "circle"
+            elif exp is not None:
                 if v.get(exp):
                     keep.append(t)
                     shapes[t] = exp
@@ -557,6 +645,65 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
     return health
 
 
+def with_covered_tags(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]],
+                      family_of: Dict[str, str]) -> Dict[str, Any]:
+    """`got` with the covered tags of lib.plan_covered_tags proven and added to its symbols (a new dict: the page's cached
+    read is left as it is). A place is tried when the text layer prints a mark of a schedule that gave it a size and NO
+    symbol that would be counted stands there (none at all, a symbol in a shape the schedule does not draw it in, or one
+    that read as a table row). A proven place replaces the uncounted symbol it stood on. Nothing is added otherwise."""
+    sizes = {t: tuple(v) for f in fams.values() for t, v in (f.get("sizes") or {}).items() if t in family_of}
+    if not sizes or got.get("why"):
+        return got
+    try:
+        from lib import plan_covered_tags as pcov
+        from lib import plan_spot_questions as psq
+        from lib import plan_tag_symbols as pts
+        mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
+        good = [s for s in got["symbols"] if not s.get("table") and not s.get("grid") and s["shape"] == mine.get(s["text"])]
+        places: Dict[str, List[Tuple[float, float]]] = {}
+        for t, ws in pts.printed_places(page, sorted(sizes), tables=True).items():
+            for x, y in ws:
+                if not any(s["text"] == t and s["box"][0] - 3 <= x <= s["box"][2] + 3
+                           and s["box"][1] - 3 <= y <= s["box"][3] + 3 for s in good):
+                    places.setdefault(t, []).append((x, y))
+        if not places:
+            return got
+        proven = pcov.prove(page, good, places, sizes, cover_of=psq.cover_of)
+        # A TEXT-LAYER WORD ALONE IS A TAG (ruling 2026-12-21, every mark): a standalone word that is exactly the mark, its
+        # own schedule-size label beside it, in no table, no competing claimant. Tried on every place; the door proof above
+        # stays for the places with no such word.
+        try:
+            from lib import plan_doors as PD
+            from lib import plan_unlisted_tags as pun
+            wboxes, _n = pts.word_frame(page)
+            wppi = pcov.page_ppi(wboxes) if wboxes else None
+            if wppi:
+                wlabels = PD.opening_size_labels(wboxes)
+                words = pun.word_tags(page, wboxes, wppi, wlabels, places, got["symbols"], set(sizes),
+                                      lambda x, y: pun.label_size_at(wlabels, wppi, x, y), sizes)
+                have_ = {(s["text"], round(s["x"], 1), round(s["y"], 1)) for s in proven["symbols"]}
+                for k_, w_ in words.items():
+                    if k_ not in have_:
+                        w_["covered"] = True
+                        w_["how"] = (f"its mark is printed as a standalone word with its own size label "
+                                     f"({w_['printed_size'][0]:g}\" x {w_['printed_size'][1]:g}\") beside it; no outline read")
+                        w_["box"] = tuple(w_["box"])
+                        proven["symbols"].append(w_)
+        except Exception as e:                      # a failure leaves the place to the door proof alone
+            log.exception("text-layer word tags not proven: %r", e)
+        if not proven["symbols"]:
+            return got
+        for s in proven["symbols"]:
+            s["shape"] = mine.get(s["text"]) or s["shape"]
+        gone = [s for s in got["symbols"] if any(
+            s["text"] == p["text"] and s["box"][0] - 3 <= p["x"] <= s["box"][2] + 3
+            and s["box"][1] - 3 <= p["y"] <= s["box"][3] + 3 for p in proven["symbols"])]
+        return dict(got, symbols=[s for s in got["symbols"] if not any(s is g for g in gone)] + proven["symbols"])
+    except Exception as e:                          # extra proof only: a failure leaves the place refused, as before
+        log.exception("covered tags not proven: %r", e)
+        return got
+
+
 def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], units,
                       unplaced_reason: Optional[str]) -> Dict[str, Any]:
     """floor_records for a plan with no door/window layers: one RESOLVED row
@@ -569,6 +716,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     WHAT THIS DOES NOT PROVE: an opening that has no tag. The row says it
     counts a tag, and the pass records the limit as set health."""
     got = tag_symbols_of(page)
+    got = with_covered_tags(page, got, fams, family_of)
     recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
     orphans: List[Dict[str, Any]] = []
     if got["why"]:
@@ -592,14 +740,20 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             continue
         fam = family_of.get(t)
         if fam is None:
-            m = re.match(r"^([A-Z]+)(-?)\d+[A-Z]?$", t)
-            if m and (m.group(1), m.group(2), s["shape"]) in prefixes:
-                orphans.append({"text": t, "x": s["x"], "y": s["y"], "box": s["box"]})
+            for u in unlisted_in(t, family_of) or [t]:
+                m = re.match(r"^([A-Z]+)(-?)\d+[A-Z]?$", u)
+                if m and (m.group(1), m.group(2), s["shape"]) in prefixes and not compound_marks(t, family_of):
+                    orphans.append({"text": u, "x": s["x"], "y": s["y"], "box": s["box"]})
             continue
         if mine.get(t) != s["shape"]:
             continue
+        if is_legend_sample(page, s["x"], s["y"], s["box"]):
+            continue                                    # the census keeps its place: a person is asked
         how = (f"{COUNT_CONFIRMED_NOTE if LAYERLESS_COUNT_CONFIRMED else 'counted, not confirmed; placement not proven'}: counted from its {s['shape']} tag symbol (this PDF draws "
                f"no door/window layers, so the opening itself is not drawn separately)")
+        if s.get("covered"):
+            how = (f"{COUNT_CONFIRMED_NOTE if LAYERLESS_COUNT_CONFIRMED else 'counted, not confirmed; placement not proven'}: "
+                   f"{s['how']}")
         if s.get("ocr"):
             how += (f"; its label is drawn as outlines, not text, and was read by OCR "
                     f"('{s['ocr_read']}', several renderings agreeing); some tags on the sheet may be unread, so this is a minimum")
@@ -607,49 +761,92 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                           "label_text": t, "symbol_at": (s["x"], s["y"]),
                           "symbol_bbox": tuple(s["box"]), "at_arch": None, "tag": t, "unit": None,
                           "glyph_status": (ptal.RESOLVED if LAYERLESS_COUNT_CONFIRMED else ptal.UNREAD),
-                          "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol",
+                          "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol_covered" if s.get("covered") else "tag_symbol",
                           "how": how, "reason": f"{why}; {how}"})
-    # EVERY PRINTED LABEL IS ACCOUNTED FOR, or the count is refused: a tag drawn
-    # under a dimension string or half under another symbol is in the text layer
-    # but its outline is not read as one (Baily p15: S36 37 read, 43 printed;
-    # D36 9 read, 14 printed). Counting the ones that were read would put a
-    # short number on the sheet.
-    short: Dict[str, int] = {}
-    try:
-        from lib import plan_tag_symbols as pts
-        # EVERY SCHEDULED TAG, counted or not: a tag with NO symbol read at all (Baily p16/p17 print
-        # four pill-shaped G2 tags, no symbol read) has no record, so only a check that starts from the
-        # scheduled marks - not from the records - can see it is short.
-        miss = pts.unseated_labels(page, got["symbols"], sorted(family_of))
-        for t, where in miss.items():
-            short[t] = len(where)
-    except Exception as e:                              # never silently count without the check
-        log.exception("layerless label cross-check failed: %r", e)
-        short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
-    refused: List[Dict[str, Any]] = []
-    numbers: Dict[str, Dict[str, Any]] = {}
-    if short:
-        for name in recs:
-            recs[name] = [r for r in recs[name] if r.get("tag") not in short]
-        read = {}
-        for sym in list(got["symbols"]) + ocr["symbols"]:
-            if not sym.get("table") and not sym.get("grid"):
-                read[sym["text"]] = read.get(sym["text"], 0) + 1
-        refused = [{"tag": t, "printed_unseated": n} for t, n in sorted(short.items())]
-        # THE PRINTED NUMBER MUST BE TRUE: a tag over floor tile reads as a table row to the table test and is
-        # left out of `read` and of `short`; the plan still prints it (Baily S36: 41 stated, 43 printed)
-        try:
-            tiled = pts.table_like_plan_hits(page, list(got["symbols"]) + ocr["symbols"], [t for t, n in short.items() if n >= 0])
-        except Exception as e:
-            log.exception("table-like tag hits not counted: %r", e)
-            tiled = {}
-        numbers = {t: {"symbols_read": read.get(t, 0),
-                       "printed": (read.get(t, 0) + n + tiled.get(t, 0)) if n >= 0 else None}
-                   for t, n in short.items()}
+    # EVERY PRINTED PLACE IS COUNTED OR THE MARK IS REFUSED AND ASKED (the same census guard as the layered path). A tag
+    # drawn under a dimension or half under another symbol, a row the table test set aside, a different shape of the label,
+    # a gridline bubble: each is a place a person settles, never one the app excuses.
+    census = layered_census(page, fams, family_of, recs, [])
+    unlisted = unlisted_marks(page, got, fams, orphans)
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True, "count_refused": refused, "count_numbers": numbers,
+            "tag_symbols": True, "count_refused": census["refused"], "count_numbers": census["numbers"],
+            "census": census["table"], "unlisted": unlisted,
+            "also_in": _named_with_others(page, {o["text"] for o in orphans}, family_of),
             "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
             "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
+
+
+def unlisted_marks(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]], orphans: Sequence[Dict[str, Any]]
+                   ) -> Dict[str, Dict[str, Any]]:
+    """{mark: proof} for each tag the plans print in a schedule tag's shape that NO schedule lists (the orphans), proven
+    by lib.plan_unlisted_tags (every printed place has its tag outline, ONE drawn door and the size printed beside it).
+    Read only: the orphans, the refusals and the counts of the listed tags are untouched; a mark not proven carries its
+    reason and keeps today's wording downstream."""
+    marks = sorted({o["text"] for o in orphans})
+    if not marks or got.get("why"):
+        return {}
+    try:
+        from lib import plan_spot_questions as psq
+        from lib import plan_unlisted_tags as pun
+        sizes = {t: tuple(v) for f in fams.values() for t, v in (f.get("sizes") or {}).items() if t in f["tags"]}
+        syms = [s for s in got["symbols"] if not s.get("table") and not s.get("grid")]
+        return pun.prove_page(page, syms, marks, sizes, cover_of=psq.cover_of)
+    except Exception as e:                          # extra proof only: a failure leaves the mark uncounted, as before
+        log.exception("unlisted tags not proven: %r", e)
+        return {}
+
+
+def unlisted_layered(page, orphans: Sequence[Dict[str, Any]], named: Sequence[Dict[str, Any]],
+                     fams: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """unlisted_marks for a plan with door/window layers: only the proof that needs no drawn opening (every printed place is a
+    read tag; the printed sizes beside them, when there are any, must be one size). A read tag here is a closed outline round the word in a shape the set draws its listed tags in."""
+    marks = sorted({o["text"] for o in orphans})
+    if not marks or not _has_word_boxes(page):
+        return {}
+    try:
+        from lib import plan_tag_symbols as pts
+        from lib import plan_unlisted_tags as pun
+        shapes = {g for f in fams.values() for g in (f.get("outlines") or {}).values() if g}
+        shapes |= {outline_look(page, t["x"], t["y"])[0] for t in named}
+        shapes.discard("")
+        symbols = []
+        for o in orphans:
+            geom = outline_look(page, o["x"], o["y"])[0]
+            if geom in shapes:
+                symbols.append({"text": o["text"], "box": tuple(o["box"]), "shape": geom, "table": False})
+        printed = pts.printed_places(page, marks, tables=True)
+        from lib import plan_covered_tags as pcov
+        from lib import plan_doors as PD
+        boxes = pts.word_frame(page)[0]
+        ppi = pcov.page_ppi(boxes)
+        labels = PD.opening_size_labels(boxes) if ppi else []
+        out = {}
+        for m in marks:
+            got = pun._read_tags_only(page, symbols, m, printed.get(m) or [],
+                                      lambda x, y: pun.label_size_at(labels, ppi, x, y) if ppi else None)
+            if got:
+                out[m] = got
+        return out
+    except Exception as e:                          # extra proof only: a failure leaves the mark uncounted, as before
+        log.exception("unlisted tags not proven: %r", e)
+        return {}
+
+
+def _unlisted_fields(got: Dict[str, Any], mark: str, page: Dict[str, Any], fams: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """What the plan_tag_not_in_schedule item carries when its mark is proven: the count on this sheet, the size the
+    drawing prints, and where each one is (so a picture can be made)."""
+    u = (got.get("unlisted") or {}).get(mark)
+    if not u or u.get("why") or not u.get("proven"):
+        return {"unlisted_why": (u or {}).get("why")} if u else {}
+    size = [u["size"][0], u["size"][1]] if u.get("size") else None
+    also = sorted(set((got.get("also_in") or {}).get(mark) or []))
+    return {"family": sibling_family(mark, fams or {}), **({"also_in": also} if also else {}),
+            "proven": {"count": u["proven"], "size": size,
+                       "basis": ("counted from the plans: each tag proven by its drawn door and the size printed beside it"
+                                 if size else "counted from the plans: every printed place is a read tag; size not shown"),
+                       "places": [{"x": round(x, 1), "y": round(y, 1), "box": [round(b, 1) for b in bx]} for x, y, bx in u["places"]],
+                       "file_id": str(page.get("file_id")), "file_hash": page.get("file_hash"),
+                       "page_number": page.get("page_number")}}
 
 
 def _more(got, c_) -> int:
@@ -663,7 +860,8 @@ def _more(got, c_) -> int:
 
 def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
     return [{"kind": "tag_count_refused", "sheet": sheet, "subject": c_["tag"], "track": track,
-             "detail": f"{c_['tag']} on {sheet} ({track} set): not counted - the text layer prints it "
+             "counted": int((got.get("count_numbers") or {}).get(c_["tag"], {}).get("symbols_read") or 0),
+             "detail": f"{c_['tag']} on {sheet} ({track} set): not confirmed - the text layer prints it "
                        f"{_more(got, c_)} more time(s) than a tag symbol was read for "
                        f"({(got.get('count_numbers') or {}).get(c_['tag'], {}).get('symbols_read', 0)} tag "
                        f"symbol(s) read, "
@@ -703,8 +901,11 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     tags = read_tags(page)
     legend = [t for t in tags if t["legend"]]
     tags = [t for t in tags if not t["legend"]]
+    tags = split_stacked_tags(page, tags, family_of)
     unreadable = [t for t in tags if not t["text"]]
-    orphans = [t for t in tags if t["text"] and t["text"] not in family_of]
+    orphans = [dict(t, text=u) for t in tags if t["text"] and t["text"] not in family_of and not compound_marks(t["text"], family_of)
+               and not lettered_marks(t["text"], family_of) and not any(_says_several(t["text"], m) for m in family_of)
+               for u in unlisted_in(t["text"], family_of) or [t["text"]]]        # "(2)D9" is a D9 tag, not a type of its own
     named = [t for t in tags if t["text"] in family_of]
     # the symbol beside each tag
     for t in named:
@@ -730,6 +931,17 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
                                                          every[ds[1][1]])
     # symbols no tag names: A-Door objects grown by touch, A-Glaz by 10 pt
     claimed = [t["symbol_bbox"] for t in named if t.get("symbol_bbox")]
+    # a door whose tag no schedule lists has a tag all the same, when that mark is counted from the plans
+    unlisted = unlisted_layered(page, orphans, named, fams)
+    for t in orphans:
+        if not (unlisted.get(t["text"]) or {}).get("proven"):
+            continue
+        rep = {}
+        pos, _n = psym.symbol_at_label((t["x"], t["y"]), objs, _pts(LABEL_SEARCH_IN), _pts(SYMBOL_SPAN_IN), label_boxes=[t["box"]], report=rep)
+        if pos is not None and rep.get("bbox") and not any(
+                _dist_to_box(u["x"], u["y"], rep["bbox"]) <= _dist_to_box(t["x"], t["y"], rep["bbox"]) for u in every
+                if abs(u["x"] - t["x"]) > 0.5 or abs(u["y"] - t["y"]) > 0.5):
+            claimed.append(tuple(rep["bbox"]))
     untagged = []
     for kind, pad in (("door", DOOR_LINK_PT), ("window", WINDOW_LINK_PT)):
         boxes = [psym._bbox(o["points"]) for o in objs if o["kind"] == kind]
@@ -779,8 +991,833 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
                                 "symbol_at": ((u["box"][0] + u["box"][2]) / 2,
                                               (u["box"][1] + u["box"][3]) / 2),
                                 "symbol_bbox": tuple(u["box"]), "at_arch": None})
+    census = layered_census(page, fams, family_of, recs, legend)
     return {"records": recs, "orphans": orphans, "legend": legend,
-            "untagged": untagged, "unreadable": unreadable}
+            "untagged": untagged, "unreadable": unreadable, "unlisted": unlisted,
+            "also_in": _named_with_others(page, {o["text"] for o in orphans}, family_of),
+            "count_refused": census["refused"], "count_numbers": census["numbers"], "census": census["table"]}
+
+
+#: tag layers of things that are NOT doors or windows (a CLOSED vocabulary: a layer outside it never excuses a place)
+OTHER_TAG_LAYER = re.compile(r"(?i)\b(?:WALL|ROOM|KEY ?NOTE|KEYNOTE|FINISH|PARTITION|SECTION|ELEV(?:ATION)?|DETAIL|GRID|EQUIP(?:MENT)?|FIXTURE|REVISION|CLOUD)S?[ _-]*TAGS?\b")
+
+
+def is_layered(page) -> bool:
+    """The page floor_records reads from the door/window tag layers (the same test as floor_records's own branch)."""
+    from lib.plan_sheet import symbol_objects
+    if not _has_word_boxes(page):
+        return False
+    objs = [o for o in symbol_objects(page) if _symbol_kind(o.get("layer")) and o.get("points") and not is_removal_layer(o.get("layer"))]
+    return bool(objs) or any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings)
+
+
+def layered_places(page, fams: Dict[str, Dict[str, Any]], shapes=None, reach=None, tagged=(), doubted=()) -> Dict[str, Dict[str, Any]]:
+    """{mark: census row} of a layered page, as layered_census sees it (counted / census / credited / uncounted_at / read_at): the
+    question flow reads the page the pass's way, so the numbers it is shown agree with the refusal."""
+    family_of = {t: n for n, f in fams.items() for t in f["tags"]}
+    got = floor_records(page, fams, None, "x")
+    for d in doubted or ():                          # what the pass, knowing every sheet, took for another shape
+        row = (got.get("census") or {}).get(d["mark"])
+        at = next((r for r in (row or {}).get("read_at") or [] if abs(r["x"] - d["x"]) < 1 and abs(r["y"] - d["y"]) < 1), None)
+        if at:
+            _leave_open(got, d["mark"], (at["x"], at["y"]))
+    if shapes:                                       # the places the pass excused are excused here too
+        from lib import plan_lookalikes as la
+        la.excuse(page, got, family_of, shapes, reach or {}, tagged or ())
+    return got.get("census") or {}
+
+
+def _words_of(page):
+    from lib import plan_tag_symbols as pts
+    got = getattr(page, "_layered_words", None)
+    if got is None:
+        got = once(pts.word_frame(page)[0] or [])
+        try:
+            page._layered_words = got
+        except Exception:
+            pass
+    return got
+
+
+#: the words a legend row's key may be followed by: "<kind of thing> TAG" (DOOR TAG, WALL TAGS, DOOR TYPE) or just TAG
+LEGEND_KINDS = frozenset({"DOOR", "DOORS", "WINDOW", "WINDOWS", "WALL", "WALLS", "ROOM", "ROOMS", "KEYNOTE", "KEYNOTES", "FINISH",
+                          "PARTITION", "EQUIPMENT", "FIXTURE", "FIXTURES", "SECTION", "DETAIL", "REVISION"})
+LEGEND_NAMES = frozenset({"TAG", "TAGS", "TYPE", "TYPES", "NUMBER", "NUMBERS", "NO", "MARK", "MARKS", "SYMBOL", "SYMBOLS", "DESIGNATION",
+                          "IDENTIFICATION", "ID"})
+#: what a legend writes between its sample and the thing's name ("D3 = TYPICAL DOOR TAG", "D3 REFER TO DOOR SCHEDULE")
+LEGEND_JOINS = frozenset({"TYPICAL", "TYP", "INDICATES", "INDICATE", "DENOTES", "DESIGNATES", "REPRESENTS", "MEANS", "IS", "REFER", "REFERS", "SEE",
+                          "TO", "THE", "A", "FOR"})
+LEGEND_GAP_PT = 40.0     # the word after a legend key starts within this far of it, on its line
+
+
+def _is_legend_key(page, x: float, y: float) -> bool:
+    """A printed place that is a LEGEND KEY, proven by the row it stands in: the very next word on its text line is TAG or TAGS,
+    or a kind of thing and then what names it ("W1  WALL TAG", "D3  DOOR TYPE"), with nothing between and no gap wider than
+    LEGEND_GAP_PT. A sentence that merely ends in TAG, or a legend line further along the line, proves nothing."""
+    def plain(w):
+        return re.sub(r"[^A-Z]", "", str(w[0]).upper())
+    if _has_word_boxes(page):
+        words = _words_of(page)
+    else:                                            # only each word's middle is known: its ends from its length
+        words = [(w[0], w[1] - 3.0 * len(str(w[0])), w[2], w[1] + 3.0 * len(str(w[0])), w[2]) for w in page.words]
+    row = sorted((w for w in words if abs((w[2] + w[4]) / 2 - y) <= 4 and w[1] > x + 5.0), key=lambda w: w[1])
+    if not row or row[0][1] - x > LEGEND_GAP_PT + 12.0:
+        return False
+    if plain(row[0]) in ("TAG", "TAGS"):
+        return True
+    return (plain(row[0]) in LEGEND_KINDS and len(row) > 1 and plain(row[1]) in LEGEND_NAMES
+            and row[1][1] - row[0][3] <= LEGEND_GAP_PT)
+
+
+def _explained(page, x: float, y: float) -> bool:
+    """The words on the line of this printed place explain it as a kind of tag, in any of a legend's ways: a dash or an equals
+    sign first, "INDICATES", "TYPICAL", "REFER TO ... SCHEDULE", or the words before the sample ("DOOR TAG:  D3"). Looser than
+    _is_legend_key, so it excuses nothing (lib.plan_lookalikes): such a sample is not counted as a door, and a person is asked."""
+    words = _words_of(page) if _has_word_boxes(page) else []
+    row = sorted((w for w in words if abs((w[2] + w[4]) / 2 - y) <= 4), key=lambda w: w[1])
+    at = next((i for i, w in enumerate(row) if w[1] - 2 <= x <= w[3] + 2), None)
+    if at is None:
+        return False
+
+    def said(ws, edge):
+        out = []
+        for w in ws:                                 # nothing between, and no gap wider than a legend leaves
+            if (w[1] - edge if w[1] >= edge else edge - w[3]) > LEGEND_GAP_PT:
+                break
+            edge = w[3] if w[1] >= edge else w[1]
+            t = re.sub(r"[^A-Z]", "", str(w[0]).upper())
+            if t:
+                out.append(t)
+        return out
+    after = said(row[at + 1:], row[at][3])
+    while after and after[0] in LEGEND_JOINS:
+        after = after[1:]
+    before = said(row[:at][::-1], row[at][1])[:2][::-1]
+    return (len(after) > 1 and after[0] in LEGEND_KINDS and after[1] in LEGEND_NAMES | {"SCHEDULE", "SCHEDULES"}
+            or len(before) == 2 and before[0] in LEGEND_KINDS and before[1] in LEGEND_NAMES)
+
+
+#: the words of a heading that says what stands under it is a key to the drawing's symbols
+KEY_HEADS = frozenset({"LEGEND", "LEGENDS", "SYMBOLS", "KEY"})
+_HEAD_WORDS = KEY_HEADS | {"SYMBOL", "DRAWING", "GRAPHIC", "ARCHITECTURAL", "GENERAL", "DOOR", "WINDOW", "TAG", "TAGS", "AND", ""}
+KEY_REACH_PT = 400.0
+
+
+def _in_a_key(page, x: float, y: float) -> bool:
+    """A sample in a key to the symbols: it stands under a heading that is only "LEGEND", "DRAWING SYMBOLS", "KEY" ..., and the words
+    right after it start with the thing's own name ("DOOR", "NEW DOOR - SEE SCHEDULE"). Like _explained it excuses nothing."""
+    from lib import plan_lookalikes as la
+    if not _has_word_boxes(page):
+        return False
+    words = _words_of(page)
+    plain = lambda w: re.sub(r"[^A-Z]", "", str(w[0]).upper())  # noqa: E731
+    row = sorted((w for w in words if abs((w[2] + w[4]) / 2 - y) <= 4 and w[1] > x), key=lambda w: w[1])
+    row = [w for w in row if plain(w)]
+    while row and row[0][1] - x <= LEGEND_GAP_PT + 12.0 and plain(row[0]) in LEGEND_JOINS | {"NEW", "EXISTING", "PROPOSED"}:
+        x, row = row[0][3], row[1:]
+    if not row or row[0][1] - x > LEGEND_GAP_PT + 12.0 or plain(row[0]) not in ("DOOR", "DOORS", "WINDOW", "WINDOWS"):
+        return False
+    for w in words:
+        if plain(w) in KEY_HEADS and 0 < y - w[4] <= KEY_REACH_PT:
+            line = la._line(words, (w[1] + w[3]) / 2, (w[2] + w[4]) / 2)
+            if line and all(plain(v) in _HEAD_WORDS for v in line) and line[0][1] - 60 <= x and row[0][1] <= line[-1][3] + 160:
+                return True
+    return False
+
+
+def _closed_segments(d) -> Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]]:
+    """The segments of a CLOSED outline (a polygon, a circle, a diamond drawn as two triangles), or None: every corner of the path
+    is met by two or more of its segments (no dangling end: a leader, a tail, an open path or a single line is never closed)."""
+    items = d.get("items") or []
+    if not items or len(items) > 240:
+        return None
+    segs: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    for it in items:
+        if not it:
+            return None
+        if it[0] == "re" and len(it) > 1:
+            r = it[1]
+            c = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+            segs += [(c[k], c[(k + 1) % 4]) for k in range(4)]
+        elif it[0] == "qu" and len(it) > 1 and len(it[1]) >= 4:
+            c = [tuple(it[1][k]) for k in range(4)]
+            segs += [(c[k], c[(k + 1) % 4]) for k in range(4)]
+        elif it[0] == "l":
+            segs.append((tuple(it[1]), tuple(it[2])))
+        elif it[0] == "c":
+            p0, c1, c2, p1 = (tuple(v) for v in it[1:5])
+            prev = p0
+            for k in range(1, 9):
+                t = k / 8.0
+                u = 1 - t
+                q = (u ** 3 * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t ** 3 * p1[0],
+                     u ** 3 * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t ** 3 * p1[1])
+                segs.append((prev, q))
+                prev = q
+        else:
+            return None
+    if len(segs) < 3:
+        return None
+    verts: List[List[Any]] = []             # [x, y, how many segment ends meet here]
+
+    def meet(pt):
+        for v in verts:
+            if abs(v[0] - pt[0]) <= 0.75 and abs(v[1] - pt[1]) <= 0.75:
+                v[2] += 1
+                return
+        verts.append([pt[0], pt[1], 1])
+    for a, b in segs:
+        meet(a)
+        meet(b)
+    return segs if all(v[2] >= 2 for v in verts) else None
+
+
+def _in_outline(px: float, py: float, segs) -> bool:
+    """even-odd: is the point inside the closed segments (an edge drawn twice cancels, as the two triangles of a diamond do)"""
+    inside = False
+    for (x0, y0), (x1, y1) in segs:
+        if (y0 > py) != (y1 > py) and px < (x1 - x0) * (py - y0) / (y1 - y0) + x0:
+            inside = not inside
+    return inside
+
+
+def _word_box_at(page, x: float, y: float) -> Tuple[float, float, float, float]:
+    """the box of the printed word(s) whose centre is the place (x, y): the place's own words, else a mark-sized box"""
+    near = [w for w in _words_of(page) if abs((w[1] + w[3]) / 2 - x) <= 8 and abs((w[2] + w[4]) / 2 - y) <= 6]
+    if near:
+        return (min(w[1] for w in near), min(w[2] for w in near), max(w[3] for w in near), max(w[4] for w in near))
+    return (x - 5.0, y - 3.0, x + 5.0, y + 3.0)
+
+
+def _on_another_kind_of_tag_layer(page, x: float, y: float) -> bool:
+    """The core of the place's word box lies INSIDE a small CLOSED outline (a polygon, a circle, a diamond) drawn on a tag layer of another kind of
+    thing (WALL TAGS, ROOM TAGS ...). Lines, leaders and open paths never credit, and a bounding box proves nothing."""
+    bx = _word_box_at(page, x, y)
+    cx_, cy_ = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
+    hw, hh = (bx[2] - bx[0]) / 4.0, (bx[3] - bx[1]) / 4.0        # the CORE of the word box (a tag's outline may be a diamond)
+    corners = [(cx_ - hw, cy_ - hh), (cx_ + hw, cy_ - hh), (cx_ + hw, cy_ + hh), (cx_ - hw, cy_ + hh), (cx_, cy_)]
+    for d in page.drawings:
+        r = d.get("rect")
+        lay = d.get("layer") or ""
+        if not r or not lay or not OTHER_TAG_LAYER.search(lay) or IDEN_LAYER.search(lay):
+            continue
+        if max(r[2] - r[0], r[3] - r[1]) > 60 or not (r[0] <= cx_ - hw and cx_ + hw <= r[2] and r[1] <= cy_ - hh and cy_ + hh <= r[3]):
+            continue
+        segs = _closed_segments(d)
+        if segs and all(_in_outline(px_, py_, segs) for px_, py_ in corners):
+            return True
+    return False
+
+
+def reads_as_one_mark(text: str, family_of: Dict[str, str]) -> bool:
+    """The text reads as ONE mark of the set's own pattern: a letter prefix some mark of the set uses, then what that mark's
+    kind of mark carries (digits, a hyphen, an optional trailing letter). "W1A" in a set of W1 W2 reads as one; "WW12" does not."""
+    t = str(text).strip().upper()
+    prefixes = {re.match(r"[A-Z]*", m.upper()).group(0) for m in family_of if m}
+    for pre in prefixes:
+        if pre and t.startswith(pre) and re.fullmatch(r"-?\d{1,3}[A-Z]?", t[len(pre):] or "x"):
+            return True
+        if not pre and re.fullmatch(r"\d{1,3}[A-Z]?", t):
+            return True
+    return False
+
+
+def _outline_hull(d) -> Optional[List[Tuple[float, float]]]:
+    """The corners of a CLOSED path of tag size: the convex hull of its corners, so an outline stroked and filled (every edge
+    twice) or filled as triangles reads as the one shape a person sees. None when the path is not closed or not tag sized."""
+    r = d.get("rect")
+    if not r or not (6.0 <= max(r[2] - r[0], r[3] - r[1]) <= 60.0):
+        return None
+    segs = _closed_segments(d)
+    if not segs:
+        return None
+    pts_ = sorted({(round(p[0], 2), round(p[1], 2)) for s_ in segs for p in s_})
+
+    def half(seq):
+        out: List[Tuple[float, float]] = []
+        for p in seq:
+            while len(out) >= 2 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                     - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0:
+                out.pop()
+            out.append(p)
+        return out[:-1]
+    hull = half(pts_) + half(pts_[::-1])
+    return hull if len(hull) >= 3 else None
+
+
+def _sides(hull) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    return [(hull[i], hull[(i + 1) % len(hull)]) for i in range(len(hull))]
+
+
+def outline_geometry(d) -> str:
+    """What a CLOSED outline looks like as drawn: the directions of its sides (to 15 degrees; a tag turned a quarter reads the
+    same). "" when the path is not closed or is not the size of a tag."""
+    hull = _outline_hull(d)
+    if not hull:
+        return ""
+    sides = _sides(hull)
+    long_ = max(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in sides)
+    angles = {int(round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) / 15.0) * 15) % 180
+              for a, b in sides if math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.2 * long_}
+    if len(angles) > 6:
+        return "round"
+    turned = sorted((v + 90) % 180 for v in angles)
+    return ".".join(str(v) for v in min(sorted(angles), turned))
+
+
+def outline_look(page, x: float, y: float) -> Tuple[str, str]:
+    """(geometry, layer) of the smallest closed outline drawn ROUND the printed word at (x, y) - at least as large as the word,
+    so a letter's own stroke is never taken for a tag's outline. ("", "") when there is none."""
+    bx = _word_box_at(page, x, y)
+    w, h = bx[2] - bx[0], bx[3] - bx[1]
+    cx, cy = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
+    best = None
+    for d in page.drawings:
+        r = d.get("rect")
+        if not r or not (r[0] <= cx <= r[2] and r[1] <= cy <= r[3]) or max(r[2] - r[0], r[3] - r[1]) < 0.95 * max(w, h):
+            continue
+        geom = outline_geometry(d)
+        if not geom or not _in_outline(cx, cy, _sides(_outline_hull(d))):
+            continue
+        area = (r[2] - r[0]) * (r[3] - r[1])
+        if best is None or area < best[0]:
+            best = (area, geom, str(d.get("layer") or ""))
+    return (best[1], best[2]) if best else ("", "")
+
+
+_JOIN_PT = 0.75
+
+
+def _curve_points(it, n: int = 6) -> List[Tuple[float, float]]:
+    """points along one drawn curve, its ends included"""
+    p0, c1, c2, p1 = (tuple(v) for v in it[1:5])
+    out = [p0]
+    for k in range(1, n):
+        t = k / float(n)
+        u = 1 - t
+        out.append(tuple(u ** 3 * p0[i] + 3 * u * u * t * c1[i] + 3 * u * t * t * c2[i] + t ** 3 * p1[i] for i in (0, 1)))
+    return out + [p1]
+
+
+def _comes_back(d) -> bool:
+    """the path ends where it starts. A tag's rounded end drawn as many tiny lines meets itself at every corner within
+    the joining distance and still does not come back: it is half an outline."""
+    items = d.get("items") or []
+    if not items or items[0][0] not in ("l", "c") or items[-1][0] not in ("l", "c"):
+        return True
+    a, b = items[0][1], items[-1][2] if items[-1][0] == "l" else items[-1][4]
+    return math.hypot(b[0] - a[0], b[1] - a[1]) <= _JOIN_PT
+
+
+def _faces(core, left, pts_, tag: float) -> List[List[int]]:
+    """The small regions a joined drawing encloses, of a tag's size: a tag whose outline other linework runs up to (a
+    hidden-line cut stair tread ending on it) is joined to all of it, and is still the one region round its mark."""
+    ring = {n: sorted(left[n], key=lambda m: math.atan2(pts_[m][1] - pts_[n][1], pts_[m][0] - pts_[n][0])) for n in core}
+    at = {n: {m: i for i, m in enumerate(ring[n])} for n in ring}
+    done: set = set()
+    out = []
+    for u in core:
+        for v in ring[u]:
+            if (u, v) in done:
+                continue
+            face, a, b = [], u, v
+            while (a, b) not in done:
+                done.add((a, b))
+                face.append(a)
+                a, b = b, ring[b][at[b][a] - 1]
+            if not 3 <= len(face) <= 400:
+                continue
+            xs, ys = [pts_[n][0] for n in face], [pts_[n][1] for n in face]
+            if not 0.7 * tag <= max(max(xs) - min(xs), max(ys) - min(ys)) <= 1.5 * tag:
+                continue
+            area = sum(xs[i - 1] * ys[i] - xs[i] * ys[i - 1] for i in range(len(face))) / 2.0
+            if area > 0.2 * tag * tag:                 # the inside of a region (the way round it is the other sign)
+                out.append(face)
+    return out
+
+
+def _stroked_outlines(page, layers, tag: float, faces: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
+    """Outlines of a tag's size DRAWN AS SEPARATE STROKES, and whether a stroke cluster of a tag's size could not be
+    joined. Strokes of paths that are not closed on their own, on the layers in `layers`, are joined where their ends
+    meet (any order, any direction, a stroke drawn twice once); stubs (leaders) are trimmed off and what is left closed
+    is an outline. -> ([drawing-like dicts], unjoinable)."""
+    nodes: Dict[Tuple[int, int], List[Tuple[float, float, int]]] = {}
+    pts_: List[Tuple[float, float]] = []
+
+    def node(p) -> int:
+        cx, cy = int(p[0] // _JOIN_PT), int(p[1] // _JOIN_PT)
+        for i in (cx - 1, cx, cx + 1):
+            for j in (cy - 1, cy, cy + 1):
+                for x, y, n in nodes.get((i, j), ()):
+                    if abs(x - p[0]) <= _JOIN_PT and abs(y - p[1]) <= _JOIN_PT:
+                        return n
+        nodes.setdefault((cx, cy), []).append((float(p[0]), float(p[1]), len(pts_)))
+        pts_.append((float(p[0]), float(p[1])))
+        return len(pts_) - 1
+
+    found: List[Dict[str, Any]] = []
+    unjoinable = False
+    on: Dict[Tuple[str, Any], List[Dict[str, Any]]] = {}
+    for d in page.drawings:
+        # one pen's colour at a time when regions are wanted: a dimension line across a tag does not cut it in two
+        on.setdefault((str(d.get("layer") or ""), tuple(d.get("colour") or ()) if faces else ()), []).append(d)
+    for key in [k for l_ in layers for k in on if k[0] == l_]:
+        layer = key[0]
+        edges: Dict[Tuple[int, int], None] = {}
+        for d in on[key]:
+            if _closed_segments(d) and _comes_back(d):
+                continue
+            for it in d.get("items") or []:
+                if not it or it[0] not in ("l", "c"):
+                    continue
+                a, b = tuple(it[1]), tuple(it[-1] if it[0] == "l" else it[4])
+                if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.4 * tag:
+                    continue
+                path = [a, b] if it[0] == "l" else _curve_points(it)
+                for p_, q_ in zip(path, path[1:]):
+                    i, j = node(p_), node(q_)
+                    if i != j:
+                        edges[(min(i, j), max(i, j))] = None
+        if not edges:
+            continue
+        links: Dict[int, set] = {}
+        for i, j in edges:
+            links.setdefault(i, set()).add(j)
+            links.setdefault(j, set()).add(i)
+        seen_: set = set()
+        parts: List[List[int]] = []
+        for start in links:
+            if start in seen_:
+                continue
+            seen_.add(start)
+            stack, part = [start], []
+            while stack:
+                n = stack.pop()
+                part.append(n)
+                for m in links[n]:
+                    if m not in seen_:
+                        seen_.add(m)
+                        stack.append(m)
+            parts.append(part)
+        out_layer: List[Dict[str, Any]] = []
+        bad = False
+        for part in parts:
+            left = {n: set(links[n]) for n in part}
+            stubs = [n for n in part if len(left[n]) < 2]
+            while stubs:
+                n = stubs.pop()
+                for m in left.pop(n, ()):
+                    if m in left:
+                        left[m].discard(n)
+                        if len(left[m]) == 1:
+                            stubs.append(m)
+            core = [n for n in left if left[n]]
+            of = core or part
+            xs, ys = [pts_[n][0] for n in of], [pts_[n][1] for n in of]
+            size = max(max(xs) - min(xs), max(ys) - min(ys))
+            if faces and core and size > 1.4 * tag:
+                for face in _faces(core, left, pts_, tag):
+                    xs, ys = [pts_[n][0] for n in face], [pts_[n][1] for n in face]
+                    out_layer.append({"layer": layer, "rect": (min(xs), min(ys), max(xs), max(ys)),
+                                      "items": [("l", pts_[face[i - 1]], pts_[n]) for i, n in enumerate(face)]})
+            if not 0.7 * tag <= size <= 1.4 * tag:
+                continue
+            if core:
+                out_layer.append({"layer": layer, "rect": (min(xs), min(ys), max(xs), max(ys)),
+                                  "items": [("l", pts_[n], pts_[m]) for n in core for m in left[n] if n < m]})
+            elif min(max(xs) - min(xs), max(ys) - min(ys)) > _JOIN_PT and len(part) >= 3:
+                bad = True               # not a straight line, and it closes nowhere
+        unjoinable = unjoinable or bad
+        found.extend(out_layer)
+        nodes.clear()
+        pts_.clear()
+    return found, unjoinable
+
+
+def outlines_reconciled(page, mark: str, read_at: Sequence[Dict[str, Any]], outline: Optional[str],
+                        family_of: Dict[str, str]) -> bool:
+    """THE OUTLINE SIDE of "is every tag on this floor circled?": True only when it is PROVEN that no tag of this mark is drawn
+    that the text could not give. The schedule draws the mark in one outline (`outline`); every tag read stands in an outline of
+    that geometry; on this sheet a mark of the same schedule stands in such an outline; and every outline of that geometry and
+    tag size holds a printed mark (none empty, none holding letters drawn as strokes). False whenever any of it cannot be
+    shown: the question is then asked."""
+    if not outline or not _has_word_boxes(page):
+        return False
+    words = _words_of(page)
+    if not words or any(outline_look(page, float(r["x"]), float(r["y"]))[0] != outline for r in read_at):
+        return False
+    seen = getattr(page, "_outlines_by_geometry", None)
+    if seen is None:
+        seen = {}
+        for d in page.drawings:
+            geom = outline_geometry(d)
+            if geom:
+                seen.setdefault(geom, []).append(d)
+        try:
+            page._outlines_by_geometry = seen
+        except Exception:
+            pass
+    held: List[Tuple[float, str, List[str]]] = []     # (size, layer, the marks printed inside)
+    for d in seen.get(outline) or []:
+        r = d["rect"]
+        sides = _sides(_outline_hull(d))
+        inside = [str(w[0]).upper() for w in words
+                  if r[0] <= (w[1] + w[3]) / 2 <= r[2] and r[1] <= (w[2] + w[4]) / 2 <= r[3]
+                  and _in_outline((w[1] + w[3]) / 2, (w[2] + w[4]) / 2, sides)]
+        held.append((max(r[2] - r[0], r[3] - r[1]), str(d.get("layer") or ""),
+                     [t for t in inside if t in family_of or reads_as_one_mark(t, family_of)]))
+    if not any(family_of.get(t) == family_of.get(mark) for _size, _layer, ms in held for t in ms):
+        return False
+    with_mark = sorted(size for size, _layer, ms in held if ms)
+    tag = with_mark[len(with_mark) // 2]
+    # only where this sheet draws tags: the layers its marked outlines stand on, and any layer named for tags (a title block's
+    # letter shapes are on neither)
+    layers = {layer for _size, layer, ms in held if ms}
+    if not all(ms for size, layer, ms in held
+               if 0.7 * tag <= size <= 1.4 * tag and (layer in layers or re.search(r"IDEN|TAG", layer, re.I))):
+        return False
+    # THE SAME FOR AN OUTLINE DRAWN AS SEPARATE STROKES: join them, then hold it to the same test
+    drawn_on = layers | {str(d.get("layer") or "") for d in page.drawings
+                         if re.search(r"IDEN|TAG", str(d.get("layer") or ""), re.I)}
+    cache = getattr(page, "_stroked_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            page._stroked_cache = cache
+        except Exception:
+            pass
+    key = (tuple(sorted(drawn_on)), round(tag, 1))        # one read of a sheet's strokes, however many marks ask
+    if key not in cache:
+        cache[key] = _stroked_outlines(page, key[0], tag)
+    stroked, unjoinable = cache[key]
+    if unjoinable:
+        return False
+    for d in stroked:
+        if outline_geometry(d) != outline:
+            continue
+        r, sides = d["rect"], _sides(_outline_hull(d))
+        inside = [str(w[0]).upper() for w in words
+                  if r[0] <= (w[1] + w[3]) / 2 <= r[2] and r[1] <= (w[2] + w[4]) / 2 <= r[3]
+                  and _in_outline((w[1] + w[3]) / 2, (w[2] + w[4]) / 2, sides)]
+        if not any(t in family_of or reads_as_one_mark(t, family_of) for t in inside):
+            return False
+    return True
+
+
+def _title_levels(group: Dict[str, Any]) -> List[str]:
+    """The floors one sheet's group stands for, in the words plan_search uses: its typical floors, else the floor its title
+    names, else the sheet itself."""
+    typ = [str(x) for x in group.get("typical_levels") or []]
+    if len(typ) > 1:
+        return typ
+    from lib import plan_search as S
+    lv = S._title_level(group.get("sheet_title"))
+    return [str(lv)] if lv is not None else [str(group.get("sheet_title") or group.get("sheet_number") or "")]
+
+
+def set_aside_of(page, t: str, x: float, y: float, schedule_shape: Optional[str], legend: Sequence[Dict[str, Any]],
+                 syms: Sequence[Dict[str, Any]], marks, sheet_outline: Optional[str] = None) -> Optional[Dict[str, str]]:
+    """WHY THE APP THINKS A PRINTED PLACE MAY NOT BE A TAG - a reason to ASK a person about it together with the places that
+    look the same, NEVER a reason to leave it out of the census. None: ask it on its own. A place whose outline has the shape
+    the schedule draws this mark in is never set aside.
+    {"reason": legend|other_kind|grid|other_shape|word_piece, "shape", "layer"}"""
+    from lib import plan_tag_symbols as pts
+    at = [s_ for s_ in syms if s_.get("text") == t and s_["box"][0] - 3 <= x <= s_["box"][2] + 3
+          and s_["box"][1] - 3 <= y <= s_["box"][3] + 3]
+    geom, layer = outline_look(page, x, y)
+    name = str(min(at, key=lambda s_: (s_["box"][2] - s_["box"][0]) * (s_["box"][3] - s_["box"][1]))["shape"]) if at else ""
+    by_drawing = bool(sheet_outline and geom)          # the drawn outline decides; the shape's name only when there is none
+    if any(l.get("text") == t and l["box"][0] - 3 <= x <= l["box"][2] + 3 and l["box"][1] - 3 <= y <= l["box"][3] + 3
+           for l in legend) or _is_legend_key(page, x, y) or _in_a_key(page, x, y):
+        # a legend's entry is one, whatever its outline (the key to the window tags is drawn as a window tag)
+        return {"reason": "legend", "shape": geom or name or "none", "layer": layer}
+    if by_drawing and geom == sheet_outline:
+        return None
+    if not by_drawing and schedule_shape and any(s_["shape"] == schedule_shape for s_ in at):
+        return None
+    shape = geom or name or "none"
+
+    def out(reason):
+        return {"reason": reason, "shape": shape, "layer": layer}
+    if len(t) == 1:
+        words = _words_of(page)
+        here = [w for w in words if str(w[0]) == t and abs((w[1] + w[3]) / 2 - x) < 2 and abs((w[2] + w[4]) / 2 - y) < 2]
+        if here and not pts._whole_word(here[0], words, marks):
+            return {"reason": "word_piece", "shape": "none", "layer": ""}
+    if _on_another_kind_of_tag_layer(page, x, y):
+        return out("other_kind")
+    if (by_drawing and geom != sheet_outline) or (not by_drawing and schedule_shape
+                                                  and any(s_["shape"] != schedule_shape for s_ in at)):
+        return out("other_shape")
+    return None
+
+
+def split_stacked_tags(page, tags: List[Dict[str, Any]], family_of: Dict[str, str]) -> List[Dict[str, Any]]:
+    """TWO OR MORE OF THE SET'S OWN MARKS PRINTED IN ONE TAG OUTLINE (W1 and W2 overlapped: the outline's joined text reads
+    "WW12"). A CLOSED RULE: the outline's text is EXACTLY the characters of two or more DISTINCT marks of ONE schedule family,
+    each printed once inside the outline (the census places there), the joined text is not itself a single mark of the set's
+    pattern (W1A), and nothing else is in it. Each mark then counts one place at that outline. Anything else stays as it was
+    (not a scheduled tag: asked, never guessed)."""
+    odd = [t for t in tags if t["text"] and t["text"] not in family_of and len(t["text"]) >= 2]
+    if not odd or not _has_word_boxes(page):
+        return tags
+    try:
+        from collections import Counter
+        from lib import plan_tag_symbols as pts
+        printed = pts.printed_places(page, sorted(family_of))
+    except Exception as e:                           # a failure leaves the text as it was: not counted, asked
+        log.exception("stacked tags not split: %r", e)
+        return tags
+    out: List[Dict[str, Any]] = []
+    for t in tags:
+        if t not in odd or reads_as_one_mark(t["text"], family_of):
+            out.append(t)
+            continue
+        b = t["box"]
+        here = [(m, x, y) for m, ws in printed.items() for x, y in ws
+                if b[0] - 0.5 <= x <= b[2] + 0.5 and b[1] - 0.5 <= y <= b[3] + 0.5]
+        names = [m for m, _x, _y in here]
+        if (len(here) >= 2 and len(set(names)) == len(names) and len({family_of[m] for m in names}) == 1
+                and Counter(t["text"]) == Counter("".join(names))):
+            for m, x, y in sorted(here, key=lambda r: (r[1], r[2])):
+                out.append(dict(t, text=m, x=x, y=y, stacked=True))
+        else:
+            out.append(t)
+    return out
+
+
+# ── ONE TAG THAT NAMES A SCHEDULED MARK WITH SOMETHING ELSE ──
+#: a hand, or "existing", written with the mark: it is that mark's door ("D3-R", "EX-D3"). "D3A" is a mark of its own.
+_HAND = r"(?:RHR|LHR|RH|LH|R|L)"
+_PIECE = re.compile(rf"(?:\((?P<n1>\d{{1,2}})\)|(?P<n2>\d{{1,2}})\s?[-X]\s?|(?:EX|EXIST|EXISTING|NEW|E|N)[-.])?(?P<mark>.+?)"
+                    rf"(?:[-.]{_HAND}|\({_HAND}\)|\s?X\s?(?P<n3>\d{{1,2}})|\s?\((?P<n4>\d{{1,2}})\))?")
+
+
+def compound_marks(text: Any, family_of: Dict[str, str]) -> List[Tuple[str, int]]:
+    """[(mark, how many of it the text says)] when ONE printed text names scheduled marks and more ("D3/D4", "(2)D3", "D3-R",
+    "D3X2"), or is one in another spelling ("D-3" and "D03" in a set of D3); [] when it is a mark by itself, or names none.
+    A text in none of the known forms that still HOLDS a scheduled mark ("D3;D4", "D3D4", "2D3", "D3.1") names it too: what
+    else it says is not known, so the mark is asked there and never quietly short."""
+    t = re.sub(r"\s+", " ", str(text or "").strip().upper())
+    if not t or len(t) > 24 or t in family_of or not re.search(r"\d", t):
+        return []
+    known = _known_form(t, family_of)
+    if known:
+        return known
+    hand = re.fullmatch(rf"([A-Z]+-?\d+)\s?{_HAND}", t)          # "D3L", "D3 RH": the hand written with no dash
+    if hand and hand.group(1) in family_of:
+        return [(hand.group(1), 1)]
+    same = [m for m in family_of if re.search(r"[A-Z]", m) and re.search(r"\d", m) and _spelled(m) == _spelled(t)]
+    if len(same) == 1:
+        return [(same[0], 1)]
+    if reads_as_one_mark(t, family_of):
+        return []
+    out, rest = [], t
+    for m in sorted(family_of, key=lambda m: (-len(m), m)):
+        if not re.fullmatch(r"[A-Z]+-?\d+[A-Z]?", m):          # a mark that is only a letter or only a number is in any text
+            continue
+        many = re.fullmatch(rf"(\d{{1,2}}){re.escape(m)}", t)       # "2D3": it may say two of them
+        rest, n = re.subn(rf"(?<![A-Z]){re.escape(m)}(?![\d'\"])", " ", rest)      # D 3'-0" is a size beside a letter
+        if n:
+            out.append((m, max(n, int(many.group(1))) if many else n))
+    return sorted(out)
+
+
+def lettered_marks(text: Any, family_of: Dict[str, str]) -> List[Tuple[str, int]]:
+    """[(mark, 1)] when one text is two or more scheduled marks that are only letters, joined ("A/B", "A&B", "A,B"), or one of them
+    said to be new or existing ("(E)C"); [] otherwise.
+    Letters alone are in many words ("A/C"), so it is asked only of a text that stands in a tag's outline."""
+    said, state = re.subn(r"^\((?:E|N|EX|EXIST|NEW)\)\s?|\s?\((?:E|N|EX|EXIST|NEW)\)$", "", str(text or "").strip().upper())
+    pieces = re.split(r"\s?[/&+,]\s?", said)
+    return [(m, 1) for m in pieces] if (len(pieces) > 1 or state) and all(re.fullmatch(r"[A-Z]{1,2}", m) and m in family_of for m in pieces) else []
+
+
+def unlisted_in(text: Any, family_of: Dict[str, str]) -> List[str]:
+    """the marks of the set's pattern that NO schedule lists and that one printed text names beside something else ("D9" in "D3/D9"
+    and "(2)D9"); [] when the text is one mark by itself"""
+    t = re.sub(r"\s+", " ", str(text or "").strip().upper())
+    if not t or len(t) > 24 or t in family_of or reads_as_one_mark(t, family_of):
+        return []
+    got = re.findall(r"(?<![A-Z])([A-Z]+-?\d{1,3}(?:[A-Z](?![A-Z0-9]))?)(?![\d'\"])", t)
+    return sorted({m for m in got if m not in family_of and reads_as_one_mark(m, family_of)})
+
+
+def sibling_family(mark: str, fams: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """the schedule whose marks start with the same letters: what an unlisted mark is one of"""
+    pre = re.match(r"[A-Z]*", str(mark)).group(0)
+    return next((n for n, f in sorted(fams.items()) if any(re.match(r"[A-Z]*", t).group(0) == pre for t in f.get("tags") or [])), None)
+
+
+def _named_with_others(page, marks, family_of) -> Dict[str, List[str]]:
+    """{unlisted mark: the printed texts that name it with something else}: tags its count does not hold"""
+    out: Dict[str, List[str]] = {}
+    for w in _words_of(page) if marks and _has_word_boxes(page) else []:
+        for m in unlisted_in(w[0], family_of):
+            if m in marks:
+                out.setdefault(m, []).append(str(w[0]))
+    return out
+
+
+def _spelled(t: str) -> str:
+    """a mark without what offices add to it: the dash or dot after its letters, and leading noughts ("D-3", "D03", "D3")"""
+    return re.sub(r"^([A-Z]+)[-. ]?0*(?=\d)", r"\1", t)
+
+
+def _known_form(t: str, family_of: Dict[str, str]) -> List[Tuple[str, int]]:
+    if not re.search(r"[^A-Z0-9]|\dX\d|^\d", t):
+        return []
+    out: List[Tuple[str, int]] = []
+    for piece in re.split(r"\s?[/&+,]\s?", t):
+        m = None if piece in family_of else _PIECE.fullmatch(piece)
+        mark = piece if m is None else m.group("mark")
+        if mark not in family_of and not reads_as_one_mark(mark, family_of) or not re.search(r"\d", mark):
+            return []
+        n = next((int(m.group(k)) for k in ("n1", "n2", "n3", "n4") if m.group(k)), 1) if m else 1
+        out.append((mark, max(1, n)))
+    return [(m, n) for m, n in out if m in family_of]
+
+
+def another_series(page, family_of: Dict[str, str], printed: Dict[str, List[Tuple[float, float]]]) -> set:
+    """THE TEXTS THAT ARE MARKS OF ANOTHER THING'S OWN SERIES, spelled like ours but for a dash or a nought: a plan whose windows are
+    W1, W2 and whose wall types are W-1, W-2, W-3. Two facts say so: they are written the other way as a rule (three or more on the
+    sheet, or a number no schedule of ours has), and not one of them stands in an outline shaped like our tags of those letters.
+    Where our tags show no outline on this sheet, the number no schedule has is needed. Anything else is a slip of spelling: asked."""
+    groups: Dict[Tuple[str, str], List[Any]] = {}
+    for w in _words_of(page):
+        t = re.sub(r"\s+", " ", str(w[0] or "").strip().upper())
+        m = re.fullmatch(r"([A-Z]+)([-. ]?0*)[1-9]\d{0,2}[A-Z]?", t)
+        if m and t not in family_of:
+            groups.setdefault((m.group(1), m.group(2)), []).append((t, (w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
+    out: set = set()
+    of = {_spelled(m): m for m in family_of}
+    for (letters, _way), ws in groups.items():
+        if not any(_spelled(t) in of for t, _x, _y in ws):
+            continue
+        strange = any(_spelled(t) not in of for t, _x, _y in ws)
+        ours = [(m, x, y) for m, ps in sorted(printed.items()) if re.match(r"[A-Z]*", m).group(0) == letters for x, y in ps]
+        if not ours or not (strange or len(ws) >= 3):
+            continue
+        shapes = [o["shape"] for o in (outline_round(page, x, y, m) for m, x, y in ours[:8]) if o]
+        theirs = [o["shape"] for o in (outline_round(page, x, y, t) for t, x, y in ws) if o]
+        if any(_scaled_shape(a, b) for a in theirs for b in shapes) or not shapes and not strange:
+            continue
+        out |= {t for t, _x, _y in ws}
+    return out
+
+
+def _word_of_a_sentence(page, w, mark: str) -> bool:
+    """a text spelled another way than our mark, inside a line of words and with no outline round it ("GROUP F-1 OR S-1 STORAGE"):
+    two facts that it is another thing's name. The first word of a line is a tag with a remark, and is asked."""
+    from lib import plan_lookalikes as la
+    t = re.sub(r"\s+", " ", str(w[0] or "").strip().upper())
+    if _spelled(t) != _spelled(mark):
+        return False
+    x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+    line = la._line(_words_of(page), x, y)
+    return la.longer_line(line, x) and not line[0][1] - 2 <= x <= line[0][3] + 2 and outline_round(page, x, y, t) is None
+
+
+def compound_places(page, family_of: Dict[str, str], printed: Dict[str, List[Tuple[float, float]]]
+                    ) -> Dict[str, List[Tuple[float, float, str, int]]]:
+    """{mark: [(x, y, the text, how many)]} - the printed texts that name a scheduled mark with something else (compound_marks)
+    and are no printed place of that mark yet. Each is a door the count does not hold: the mark is asked, never left short."""
+    out: Dict[str, List[Tuple[float, float, str, int]]] = {}
+    series = another_series(page, family_of, printed)
+    for w in _words_of(page):
+        if re.sub(r"\s+", " ", str(w[0] or "").strip().upper()) in series:
+            continue
+        x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+        letters = lettered_marks(w[0], family_of)
+        if len(letters) > 1 and outline_round(page, x, y, str(w[0])) is None:
+            letters = []
+        for mark, n in compound_marks(w[0], family_of) or letters:
+            if any(abs(x - q[0]) < 6 and abs(y - q[1]) < 6 for q in list(printed.get(mark, [])) + out.get(mark, [])):
+                continue
+            if _word_of_a_sentence(page, w, mark):
+                continue
+            out.setdefault(mark, []).append((x, y, str(w[0]), n))
+    return out
+
+
+def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], recs: Dict[str, List[Dict[str, Any]]],
+                   legend: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """THE CENSUS GUARD, on every path (no silent undercount, no silent credit). The census of a scheduled mark is EVERY printed
+    place of it on the sheet (pts.printed_places: nothing is left out). Each place is COUNTED (it stands inside the outline of a
+    record) or UNCOUNTED. NOTHING IS EXCUSED BY A HEURISTIC: a legend row, another kind's mark, a gridline bubble, another
+    shape or a piece of a word only says what to ASK (set_aside_of). A mark with an uncounted place is REFUSED (its records are
+    taken out of the sheet) until a person has answered; so is a record with no printed place under it. A page that cannot give
+    its words (a test double) is not censused. Returns {"refused", "numbers", "table"}: table is {mark: {counted, census,
+    uncounted, uncounted_at, aside: [[x, y, {reason, shape, layer}]], read_at, ...}}."""
+    empty = {"refused": [], "numbers": {}, "table": {}}
+    if not _has_word_boxes(page) or not family_of:
+        return empty
+    try:
+        from lib import plan_tag_symbols as pts
+        marks = sorted(family_of)
+        printed = pts.printed_places(page, marks)
+        joined = compound_places(page, family_of, printed)
+        for t, ws in joined.items():
+            printed[t] = list(printed.get(t, [])) + [(x, y) for x, y, _w, _n in ws]
+        if not printed and not any(r.get("tag") for rs in recs.values() for r in rs):
+            return empty
+
+        def inside(x, y, b, pad=3.0):
+            return b and b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad
+        mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
+        drawn = {t: (f.get("outlines") or {}).get(t) for f in fams.values() for t in f["tags"]}
+        syms = None
+        table: Dict[str, Dict[str, int]] = {}
+        refused: List[Dict[str, Any]] = []
+        numbers: Dict[str, Dict[str, Any]] = {}
+        for t in marks:
+            rs = [r for rl in recs.values() for r in rl if r.get("tag") == t]
+            places = printed.get(t, [])
+            counted = 0
+            left: List[Tuple[float, float]] = []
+            aside: List[List[Any]] = []
+            boxes = [r.get("label_box") for r in rs]
+            used = set()
+            for x, y in places:
+                hit = next((i for i, b in enumerate(boxes) if i not in used and inside(x, y, b)), None)
+                if hit is not None:
+                    used.add(hit)
+                    counted += 1
+                    continue
+                if syms is None:
+                    syms = tag_symbols_of(page).get("symbols", [])
+                why = set_aside_of(page, t, x, y, mine.get(t), legend, syms, set(marks), drawn.get(t))
+                if why:
+                    aside.append([x, y, why])
+                left.append((x, y))
+            # a record whose outline holds no printed place of the mark (an OCR read has no printed word: not one)
+            orphan_recs = len([i for i, r in enumerate(rs) if i not in used and r.get("count_basis") != "tag_symbol_ocr"])
+            if places or rs:
+                table[t] = {"counted": len(rs), "census": len(places), "uncounted": len(left),
+                            "records_without_a_printed_place": orphan_recs, "refused": int(bool(left or orphan_recs)),
+                            "uncounted_at": left, "aside": aside,
+                            "compound": [[x, y, w, n] for x, y, w, n in joined.get(t, [])],
+                            "reconciled": outlines_reconciled(page, t, [{"x": b["label_at"][0], "y": b["label_at"][1]}
+                                                                    for b in rs if b.get("label_at")], drawn.get(t), family_of),
+                            "read_at": [{"x": float(r["label_at"][0]), "y": float(r["label_at"][1]),
+                                         "box": [float(v) for v in r["label_box"]], "shape": mine.get(t) or "rect", "text": t}
+                                        for r in rs if r.get("label_at") and r.get("label_box")]}
+            if left or orphan_recs:
+                refused.append({"tag": t, "printed_unseated": len(left) + orphan_recs})
+                numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
+        # A TAG THAT WAS READ IS ALWAYS COUNTED AND STORED, whatever else prints the same letters: while a place is open
+        # its count is "at least N" wherever it is said (mark_open).
+        short = {r["tag"] for r in refused}
+        for name in recs:
+            for r in recs[name]:
+                if r.get("tag") in short:
+                    r["count_confirmed"] = False
+        return {"refused": sorted(refused, key=lambda c: c["tag"]), "numbers": numbers, "table": table}
+    except Exception as e:                          # never silently count without the check
+        log.exception("census guard failed: %r", e)
+        bad = sorted({r["tag"] for rl in recs.values() for r in rl if r.get("tag")})
+        for name in recs:
+            recs[name] = [r for r in recs[name] if r.get("tag") not in bad]
+        return {"refused": [{"tag": t, "printed_unseated": -1} for t in bad], "numbers": {}, "table": {}}
 
 
 def removal_layer_tags(page, fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1005,6 +2042,319 @@ def _refused_tags(space: Optional[Dict[str, Any]]) -> List[str]:
                    | set(space.get("incomplete") or {})) - {"UNKNOWN"})
 
 
+def _unlisted_unproven_sheets(floors, open_page, health, track) -> List[Dict[str, Any]]:
+    """A BUILDING TOTAL FOR A TAG NO SCHEDULE LISTS IS CONFIRMED ONLY IF EVERY PLAN SHEET THAT PRINTS IT IS PROVEN. A sheet where
+    the text layer prints the mark but no tag outline was read has no orphan, so it wrote no item at all and the total
+    silently left it out (S18: 49 of a real 56). Every plan sheet of the track that prints a mark some other sheet reported as
+    unlisted, and has no item for it, gets one that carries no proof: the takeoff refuses the building figure for the mark."""
+    have = {(h.get("sheet"), h.get("subject")) for h in health if h.get("kind") == "plan_tag_not_in_schedule"}
+    marks = sorted({m for _s, m in have})
+    out: List[Dict[str, Any]] = []
+    if not marks:
+        return out
+    from lib import plan_tag_symbols as pts
+    for f in floors:
+        sheet = f["a_sheet"]
+        want = [m for m in marks if (sheet, m) not in have]
+        if not want:
+            continue
+        try:
+            pg = open_page(f["arch_p"])
+            got = pts.printed_places(pg, want)
+        except Exception as e:                      # a sheet that cannot be read is a sheet that is not proven
+            log.exception("openings %s unlisted census failed: %r", sheet, e)
+            got = {m: [(0.0, 0.0)] for m in want}
+        for m, ws in sorted(got.items()):
+            if ws:
+                out.append({"kind": "plan_tag_not_in_schedule", "sheet": sheet, "subject": m, "track": track,
+                            "detail": f"{m} is printed {len(ws)} time(s) on {sheet} ({track} set) but no door or window schedule "
+                                      f"lists it, and no tag outline was read there: not counted",
+                            "unlisted_why": f"printed {len(ws)} time(s) with no tag outline read"})
+    return out
+
+
+def drawing_print(page) -> str:
+    """EVERY LINE OF THE DRAWING, to the point, and nothing of its words: two plans with the same one are one drawing
+    (a typical floor), and one look covers both. "" when it cannot be told."""
+    try:
+        boxes = sorted(tuple(int(round(v)) for v in d["rect"]) for d in page.drawings if d.get("rect"))
+    except Exception:
+        return ""
+    return hashlib.sha1(repr(boxes).encode()).hexdigest() if boxes else ""
+
+
+#: how many read tags of one family on a sheet may stand outside its shape without unproving it there
+COVERED_FEW = 2
+
+
+def _alike(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """One tag shape at any size, as loosely as a person would say it: the same proportions and the same filled share. The
+    sharp corners of a rounded outline come and go with how finely it was drawn, so only a count far off tells two apart."""
+    if not a["short"] or not b["short"]:
+        return False
+    return (abs(math.log((a["long"] / a["short"]) / (b["long"] / b["short"]))) <= math.log(1.25)
+            and abs(a["fill"] - b["fill"]) <= 0.06 and abs(len(a["corners"]) - len(b["corners"])) <= 4)
+
+
+def _another_shape(o: Dict[str, Any], known: Sequence[Dict[str, Any]]) -> bool:
+    """drawn whole, about as large as this family's tags, and in none of their shapes. An outline joined to a door jamb (its two
+    sides are not alike) or a long thin box is not the tag's own, and says nothing about it."""
+    a = o["shape"]
+    return (not any(_alike(a, k) for k in known)
+            and all(a["short"] >= 0.6 * k["short"] and a["long"] <= 2.0 * k["long"] for k in known) and _evenly_drawn(o))
+
+
+def _unread_outlines(sheets, marks) -> List[Dict[str, Any]]:
+    """the outlines round the printed marks of a family that no tag was read for, on the plans with no layers"""
+    out = []
+    for _s, _t, pg, got in sheets:
+        if not got.get("tag_symbols"):
+            continue
+        for t, row in (got.get("census") or {}).items():
+            for x, y in (row.get("uncounted_at") or []) if t in marks else []:
+                o = outline_round(pg, float(x), float(y), t) or outline_round(pg, float(x), float(y), t, 2 * STROKE_TAG_PT)
+                if o and holds_only(words_inside(_words_of(pg), o), t):
+                    out.append(o)
+    return out
+
+
+def doubt_odd_shapes(sheets, reads_on, shapes: Dict[str, List[Dict[str, Any]]], family_of: Dict[str, str]
+                     ) -> Dict[int, List[Dict[str, Any]]]:
+    """ON A PLAN WITH NO DOOR AND WINDOW LAYERS a tag is known by its outline alone, so a mark drawn cleanly in ANOTHER shape
+    than its family's tags (a D3 in a triangle where every door tag is a diamond) is not known to be one. It is taken out of
+    the read tags and left open in the census: asked, and the count is "at least N" without it.
+
+    The family's shape is the learned one, or, while too few tags were read to learn it, the one more than half of its
+    printed marks stand in - the ones the app could not read as tags too: where five W1s are printed in triangles and none was
+    read, the one W1 read in a diamond is the odd one. A tag whose outline is not clean (joined to other lines, a word over it) is not in another shape: it counts.
+    Changes the reads in place; returns {sheet index: [the records taken out]}."""
+    mine: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
+    for i, ((_s, _t, pg, got), here) in enumerate(zip(sheets, reads_on)):
+        if not got.get("tag_symbols"):
+            continue
+        for r in here:
+            if r["outline"] and holds_only(words_inside(_words_of(pg), r["outline"]), r["mark"]):
+                mine.setdefault(r["family"], []).append((i, r))
+    out: Dict[int, List[Dict[str, Any]]] = {}
+    for fam, rs in mine.items():
+        known = [s["shape"] for s in shapes.get(fam) or []]
+        printed = [r["outline"]["shape"] for _i, r in rs]
+        if not known:
+            of = {t for t, f in family_of.items() if f == fam}
+            unread = [o["shape"] for o in _unread_outlines(sheets, of) if _evenly_drawn(o)]
+            for votes in ([printed + unread] if unread else []) + [printed]:
+                alike = max(([q for q in votes if _alike(q, sh)] for sh in votes), key=len)
+                known = [alike[0]] if 2 * len(alike) > len(votes) else []
+                if known:
+                    printed = votes
+                    break
+        for i, r in rs:
+            if len(printed) > 1 and _another_shape(r["outline"], known):
+                got = sheets[i][3]
+                for name, recs in got["records"].items():
+                    gone = [q for q in recs if q.get("tag") == r["mark"] and q.get("label_at")
+                            and abs(q["label_at"][0] - r["x"]) < 0.5 and abs(q["label_at"][1] - r["y"]) < 0.5]
+                    if gone:
+                        got["records"][name] = [q for q in recs if not any(q is g for g in gone)]
+                        out.setdefault(i, []).extend(gone)
+                        _leave_open(got, r["mark"], (float(r["x"]), float(r["y"])))
+        reads = {id(r) for i, r in rs if any(q.get("label_at") and abs(q["label_at"][0] - r["x"]) < 0.5
+                                             and abs(q["label_at"][1] - r["y"]) < 0.5 for q in out.get(i, []))}
+        for here in reads_on:
+            here[:] = [r for r in here if id(r) not in reads]
+    return out
+
+
+def _leave_open(got: Dict[str, Any], mark: str, at: Tuple[float, float]) -> None:
+    """One read place of the census becomes an open one, with the numbers the refusal says."""
+    row = got["census"][mark]
+    row["read_at"] = [r for r in row["read_at"] if abs(r["x"] - at[0]) >= 0.5 or abs(r["y"] - at[1]) >= 0.5]
+    row["uncounted_at"] = list(row["uncounted_at"]) + [at]
+    row.update(counted=row["counted"] - 1, uncounted=len(row["uncounted_at"]), refused=1, reconciled=False)
+    got["count_refused"] = sorted([c for c in got.get("count_refused") or [] if c["tag"] != mark] + [
+        {"tag": mark, "printed_unseated": len(row["uncounted_at"]) + row["records_without_a_printed_place"]}], key=lambda c: c["tag"])
+    got["count_numbers"] = dict(got.get("count_numbers") or {}, **{
+        mark: {"symbols_read": row["counted"], "printed": row["counted"] + len(row["uncounted_at"])}})
+    for recs in got["records"].values():
+        for r in recs:
+            if r.get("tag") == mark:
+                r["count_confirmed"] = False
+
+
+def _says_several(text: Any, mark: str) -> bool:
+    """the text is this mark with a number of its own: "(2) W1", "2-W1", "W1 X2", "W1 (2)" """
+    m, n = re.escape(mark), r"(?:[2-9]|[1-9]\d)"
+    return bool(re.fullmatch(rf"(?:\({n}\)|{n}\s?[-X])\s?{m}|{m}\s?(?:X\s?{n}|\({n}\))", re.sub(r"\s+", " ", str(text)).strip().upper()))
+
+
+def doubts_of(page, sheet: str, got: Dict[str, Any], reads: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """[{"mark", "x", "y", "why"}] - what on this sheet no answer settles, so the mark's count is never exact: a tag printed with a
+    number of its own ("(2) W1"), and a second drawing on the sheet that may show the same doors and windows again."""
+    from lib import plan_lookalikes as la
+    several = [(t, x, y, w) for t, row in sorted((got.get("census") or {}).items()) for x, y, w, n in row.get("compound") or [] if n > 1]
+    try:
+        for t, row in sorted((got.get("census") or {}).items()):       # "(2)" and "W1" as two words of one outline
+            for x, y in list(row.get("uncounted_at") or []) + [(r["x"], r["y"]) for r in row.get("read_at") or []]:
+                o = outline_round(page, float(x), float(y), t)
+                beside = " ".join(str(w[0]) for w in once(la._line(_words_of(page), float(x), float(y))))
+                for w in (texts_of(words_inside(_words_of(page), o)) if o else []) + [beside]:
+                    if _says_several(w, t) and not any(q[0] == t and math.hypot(q[1] - x, q[2] - y) < 6 for q in several):
+                        several.append((t, x, y, w))
+    except Exception as e:
+        log.exception("numbers beside tags on %s not read: %r", sheet, e)
+    out = [{"mark": t, "x": round(float(x), 2), "y": round(float(y), 2),
+            "why": f": a tag that reads \"{re.sub(r'[^ -~]', '', str(w))[:24]}\" may stand for more than one"} for t, x, y, w in several]
+    try:
+        tags = list(reads) + [{"mark": m, "x": x, "y": y} for m, u in (got.get("unlisted") or {}).items()
+                              if u.get("proven") for x, y, _b in u.get("places") or []]
+        for r, title in la.in_second_drawings(page, tags):
+            out.append({"mark": r["mark"], "x": round(float(r["x"]), 2), "y": round(float(r["y"]), 2),
+                        "why": f", unless some are drawn twice: sheet {sheet} also holds \"{title}\""})
+    except Exception as e:
+        log.exception("second drawings of %s not read: %r", sheet, e)
+    return out
+
+
+def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: Dict[str, Dict[str, Any]],
+                 track: str, doubted: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+                 every: Optional[Dict[str, Dict[str, Any]]] = None      # all the schedules, those with no proven mark too
+                 ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, Dict[str, Any]]]]:
+    """EVERY PLAN SHEET, asked about or not: the tag shapes are learned from all of them together, then each is checked
+    for an outline of such a shape that holds no tag. One `tag_sheet_check` item a sheet. A sheet that cannot be checked
+    says no shape was learned (its floor is then asked about), never that it is clean.
+
+    With the shapes and the reach learned, the printed places proven not to be tags are excused (lib.plan_lookalikes):
+    returns (the items, [(sheet, its read)] of the sheets where a refusal changed). `doubted` is filled with {sheet: the
+    records doubt_odd_shapes took out}."""
+    from lib import plan_sheet_check as sc
+    from lib import plan_lookalikes as la
+    family_of = {t: n for n, f in fams.items() for t in f["tags"]}
+    # the symbol each mark was proven in on the plans (prove_marks): a new read of one page cannot prove it again
+    mark_shapes = {t: sh for f in fams.values() for t, sh in (f.get("shapes") or {}).items() if sh}
+    noun = {n: ("door" if f.get("kind") == "door" or "DOOR" in n.upper() else "window") for n, f in fams.items()}
+    reads_on: List[List[Dict[str, Any]]] = []
+    learn: List[Tuple[str, str, Dict[str, Any], Sequence[Any]]] = []
+    for sheet, _title, pg, got in sheets:
+        here: List[Dict[str, Any]] = []
+        reads_on.append(here)
+        try:
+            for t, row in (got.get("census") or {}).items():
+                for r in row.get("read_at") or []:
+                    o = outline_round(pg, float(r["x"]), float(r["y"]), t)
+                    here.append({"x": r["x"], "y": r["y"], "mark": t, "noun": noun[family_of[t]],
+                                 "family": family_of[t], "outline": o})
+                    if o:
+                        learn.append((family_of[t], t, o, words_inside(_words_of(pg), o)))
+        except Exception as e:
+            log.exception("tag shapes of %s not read: %r", sheet, e)
+    # a mark a schedule lists that was not proven has its own line in the takeoff: an outline that holds it was read
+    listed = dict({t: n for n, f in (every or fams).items() for t, _why in f.get("unproven") or []}, **family_of)
+    unread = any(not f["tags"] and not f.get("numeric") and not f.get("unproven") for f in (every or fams).values())
+    shapes = learned_shapes(learn)
+    odd_on = doubt_odd_shapes(sheets, reads_on, shapes, family_of)
+    for i, gone in odd_on.items():
+        if doubted is not None:
+            doubted.setdefault(sheets[i][0], []).extend(gone)
+    reach = la.reaches([got for _s, _t, _p, got in sheets], [pg for _s, _t, pg, _g in sheets])
+    tagged: List[Dict[str, Any]] = []                # the set's tag legend, wherever it is printed
+    for sheet, _title, pg, _got in sheets:
+        try:
+            tagged += [t for t in la.legend_tags(pg) if t not in tagged]
+        except Exception as e:
+            log.exception("tag legend of %s not read: %r", sheet, e)
+    # the marks no schedule lists that are counted from the plans: a person may name an outline one of them
+    unlisted = {m: sibling_family(m, fams) for _s, _t, _p, got in sheets for m, u in (got.get("unlisted") or {}).items()
+                if u.get("proven") and not u.get("why") and sibling_family(m, fams)}
+    out, changed = [], []
+    for i, ((sheet, title, pg, got), here) in enumerate(zip(sheets, reads_on)):
+        try:
+            excused = la.excuse(pg, got, family_of, shapes, reach, tagged)
+        except Exception as e:                      # not proven: every place stays in the census and is asked
+            log.exception("look-alikes of %s not proven: %r", sheet, e)
+            excused = []
+        if excused or i in odd_on:
+            changed.append((sheet, got))
+        present = {r["family"] for r in here}
+        try:
+            places = unaccounted_outlines(pg, shapes, listed, got.get("legend") or [], known=[
+                (float(r["x"]), float(r["y"])) for r in here] + [
+                (float(x), float(y)) for row in (got.get("census") or {}).values() for x, y in row.get("uncounted_at") or []] + [
+                (float(e["x"]), float(e["y"])) for e in excused], reach=reach)
+            if unread:
+                # A SCHEDULE WHOSE MARKS COULD NOT BE READ says so itself. An outline that plainly reads a letter or a number is one of
+                # its marks as likely as not: no mark offered would be a true answer, so nobody is asked.
+                places = [p for p in places if not re.fullmatch(r"[A-Z]{1,2}|\d{1,3}[A-Z]?", " ".join(p["words"]).strip().upper())]
+            # a mark that was not proven and is printed twice in its outline ("AA" for A, a heavy type): it has its own line too
+            places = [p for p in places if not (lambda w: len(w) > 1 and w[:len(w) // 2] * 2 == w and w[:len(w) // 2] in listed
+                                                and w[:len(w) // 2] not in family_of)("".join(p["words"]).upper())]
+        except Exception as e:
+            log.exception("tag outlines of %s not checked: %r", sheet, e)
+            places, present_ok = [], set()
+        else:
+            # reconciled: the family's shape is learned and the tags read on the sheet stand in it. A FEW that do not
+            # (a tag partly under another symbol or a dimension line) do not unprove the shape for the floor, and nobody is
+            # asked about them: they were read; more than a few, and the shape is not proven here
+            present_ok = set()
+            for f in present:
+                if f not in shapes:
+                    continue
+                mine = [r for r in here if r["family"] == f]
+                odd = [r for r in mine if not (r["outline"] and f in shapes_of(r["outline"], shapes))]
+                if len(odd) <= max(COVERED_FEW, len(mine) // 10) and len(odd) < len(mine):
+                    present_ok.add(f)
+        out.append(sc.health_item(sheet, track, title, places, here, family_of, present - present_ok, shapes, present_ok,
+                                  excused=excused, reach=reach, doubted=odd_on.get(i) or (), mark_shapes=mark_shapes if got.get("tag_symbols") else None,
+                                  drawing=drawing_print(pg) if present - present_ok else "", tagged=tagged, unlisted=unlisted,
+                                  doubts=doubts_of(pg, sheet, got, here)))
+    return out, changed
+
+
+def _without_doubted(rows: List[Dict[str, Any]], doubted: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """the rows without those of the records doubt_odd_shapes took out, each sheet's and family's own number with them"""
+    out, less = [], {}
+    for r in rows:
+        px, sheet = r["payload"], str(r.get("sheet_number"))
+        at = px.get("label_at")
+        if at and any(q["tag"] == r.get("label") and abs(q["label_at"][0] - at[0]) < 0.5 and abs(q["label_at"][1] - at[1]) < 0.5
+                      for q in doubted.get(sheet, ())):
+            less[(sheet, px.get("family"))] = less.get((sheet, px.get("family")), 0) + 1
+            continue
+        out.append(r)
+    for r in out:
+        px = r["payload"]
+        n = less.get((str(r.get("sheet_number")), px.get("family")))
+        if n and px.get("mech_count") is not None:
+            px["mech_count"] = int(px["mech_count"]) - n
+    return out
+
+
+def _read_twice(floors: Sequence[Dict[str, Any]], sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    """{sheet: its records to leave out}: A SHEET THAT DRAWS TWO FLOORS is read once for each, and what stands outside both drawings'
+    boxes is seen by both reads. One tag is one door: it stays with the drawing it is nearest to."""
+    box = {str(f["a_sheet"]): f["arch_p"].get("viewport_bbox") for f in floors}
+    page = {str(f["a_sheet"]): f["arch_p"].get("page_id") for f in floors}
+
+    def off(sheet, at):
+        b = box[sheet]
+        return math.hypot(max(b[0] - at[0], 0.0, at[0] - b[2]), max(b[1] - at[1], 0.0, at[1] - b[3]))
+    seen: Dict[Any, Tuple[str, Dict[str, Any]]] = {}
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for sheet, _title, _pg, got in sheets:
+        if not box.get(sheet):
+            continue
+        for r in (r for recs in got["records"].values() for r in recs if r.get("tag") and r.get("label_at")):
+            key = (page[sheet], r["tag"], round(r["label_at"][0], 1), round(r["label_at"][1], 1))
+            was = seen.get(key)
+            if was is None or was[0] == sheet:
+                seen[key] = (sheet, r)
+            elif off(sheet, r["label_at"]) < off(was[0], r["label_at"]):
+                out.setdefault(was[0], []).append(was[1])
+                seen[key] = (sheet, r)
+            else:
+                out.setdefault(sheet, []).append(r)
+    return out
+
+
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
                  fams: Dict[str, Dict[str, Any]], *, track: str = "filed",
                  refused: Sequence[Tuple[Dict[str, Any], str]] = (),
@@ -1054,6 +2404,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             r["payload"]["track"] = track
         return rs
 
+    sheets: List[Tuple[str, str, Any, Dict[str, Any]]] = []      # (sheet, title, page, its read)
     project_id = next((p.get("project_id") for p, _w in refused if p.get("project_id")), None)
     questions = psq.detect(project_id, track, refused)
     q_of = {str(pg.get("page_id")): q for q in questions for pg in q["pages"]}
@@ -1105,6 +2456,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                           f"outline(s) with no readable tag", pass_key=f"openings|{sheet}",
                     role=KIND)]
             elif got is not None:
+                sheets.append((sheet, str(page.get("sheet_title") or ""), pg, got))
                 # DRAWN ON A REMOVAL LAYER, on a plan under a set question
                 # too (ruling 39): flags, marked with the question when open
                 try:
@@ -1119,7 +2471,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                    "subject": t["text"], "track": track,
                                    "detail": f"{t['text']} is printed in a door/window tag on "
                                              f"{sheet} ({track} set) but no door or window "
-                                             f"schedule lists it"})
+                                             f"schedule lists it", **_unlisted_fields(got, t["text"], page, run)})
                 for name, recs in got["records"].items():
                     if not recs:
                         continue
@@ -1172,6 +2524,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 pass_key=f"openings|{a_sheet}", role=KIND)])
             floor["refused"] = got["refused_reason"]
             continue
+        sheets.append((a_sheet, str(arch_p.get("sheet_title") or ""), pg, got))
         if got.get("tag_symbols"):
             floor["counted_from"] = "tag symbols"
             health.append({"kind": "openings_counted_from_tags", "sheet": a_sheet, "subject": a_sheet,
@@ -1209,14 +2562,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                          f"({'; '.join(sorted({u['why'] for u in got['ocr_unread']})[:3])}) "
                                          f"and are counted as no type - the per-type counts on this "
                                          f"sheet are minimums"})
-        if got["unreadable"]:
-            # AN OUTLINE WITH NO READABLE TAG is an opening of no known type:
-            # the floor's opening figures refuse, every family.
-            rows += tagged([emit.sheet_refusal(
-                arch_p, f"doors and windows not read: {len(got['unreadable'])} tag outline(s) "
-                        f"with no readable tag", pass_key=f"openings|{a_sheet}", role=KIND)])
-            floor["refused"] = "unreadable tag outline"
-            continue
+        # AN OUTLINE WITH NO READABLE TAG is a place of the sheet's check (below): a person is asked, and until then every count on
+        # the sheet is "at least". The tags that ARE read count; the floor is not refused for the one that is not.
         # DRAWN ON A REMOVAL LAYER (queue item 25): a flag, after the rows
         # are read - it never changes one, and never sinks the floor.
         try:
@@ -1229,7 +2576,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             health.append({"kind": "plan_tag_not_in_schedule", "sheet": a_sheet,
                            "subject": t["text"], "track": track,
                            "detail": f"{t['text']} is printed in a door/window tag on {a_sheet} "
-                                     f"({track} set) but no door or window schedule lists it"})
+                                     f"({track} set) but no door or window schedule lists it",
+                           **_unlisted_fields(got, t["text"], arch_p, run)})
         for name, recs in got["records"].items():
             located |= {r["tag"] for r in recs if r.get("tag")}
             result = {"records": recs, "method": method, "fallback_reason": fallback,
@@ -1245,6 +2593,36 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 "by_tag": {t: sum(1 for r in recs if r.get("tag") == t) for t in run[name]["tags"]},
                 "unread": sum(1 for r in recs if r.get("glyph_status") == ptal.UNREAD),
                 "unplaced": sum(1 for r in recs if r.get("tag") and not r.get("unit"))}
+    health += _unlisted_unproven_sheets(floors, open_page, health, track)
+    doubted: Dict[str, List[Dict[str, Any]]] = {}
+    checks, excused = sheet_checks(sheets, run, track, doubted, fams)
+    if doubted:
+        rows = _without_doubted(rows, doubted)
+    twice = _read_twice(floors, sheets)
+    if twice:
+        rows = _without_doubted(rows, twice)
+    health += checks
+    asked = {h["sheet"]: list(h["places"]) + list(h["excused"]) + list(h.get("covered") or []) for h in checks}
+    for f in floors:                                     # ... unless the check does not hold that outline: then nothing says it, and the floor refuses
+        got = next((g for s, _t, _p, g in sheets if s == f["a_sheet"]), None)
+        left = [t for t in (got or {}).get("unreadable") or [] if not any(
+            abs(t["x"] - p["x"]) < 6 and abs(t["y"] - p["y"]) < 6 for p in asked.get(f["a_sheet"], []))]
+        if left:
+            rows += tagged([emit.sheet_refusal(
+                f["arch_p"], f"doors and windows not read: {len(left)} tag outline(s) "
+                             f"with no readable tag", pass_key=f"openings|{f['a_sheet']}", role=KIND)])
+    for sheet, got in excused:
+        # places proven not to be tags: this sheet's refusals are said again from what is left, and a mark with none
+        # left open is confirmed
+        health = [h for h in health if not (h.get("kind") == "tag_count_refused" and h.get("sheet") == sheet)]
+        health += _count_refused_health(got, sheet, track)
+        short = {c["tag"] for c in got.get("count_refused") or []}
+        for r in rows:
+            if str(r.get("sheet_number")) == sheet and r.get("label") in short and r["payload"].get("count_confirmed"):
+                r["payload"]["count_confirmed"] = False
+            if (str(r.get("sheet_number")) == sheet and r.get("label") not in short
+                    and r["payload"].get("count_confirmed") is False):
+                r["payload"]["count_confirmed"] = True
     for name, f in sorted(run.items()):
         for t in f["tags"]:
             if t not in located:
@@ -1277,3 +2655,469 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                            "detail": f"{t} is listed by more than one door/window schedule; "
                                      f"it is counted in none - state no count of {t}"})
     return {"rows": rows, "summary": summary, "health": health, "questions": questions}
+
+
+# ── EVERY OUTLINE OF A TAG'S SHAPE HOLDS A TAG ─────────────────────────────
+#: how many tags read in one shape make it a shape this architect draws tags in
+SHAPE_PROOF = 3
+
+
+def shape_of_hull(hull) -> Dict[str, Any]:
+    """WHAT AN OUTLINE'S SHAPE IS, at any rotation and any size: its sharp corners (how much the edge turns at each), and
+    the long side, short side and filled share of the tightest rectangle round it. A pill and a circle have no sharp
+    corner; a rectangle has four of 90 degrees and fills its rectangle; a hexagon has six."""
+    ring: List[Tuple[float, float]] = []
+    for p in hull:                                   # a corner drawn twice (stroked and filled) is one corner
+        if not ring or math.hypot(p[0] - ring[-1][0], p[1] - ring[-1][1]) > 0.6:
+            ring.append(p)
+    if len(ring) > 1 and math.hypot(ring[0][0] - ring[-1][0], ring[0][1] - ring[-1][1]) <= 0.6:
+        ring.pop()
+    n = len(ring)
+    corners, area = [], 0.0
+    for i in range(n):
+        a, b, c = ring[i - 1], ring[i], ring[(i + 1) % n]
+        turn = math.degrees(math.atan2(c[1] - b[1], c[0] - b[0]) - math.atan2(b[1] - a[1], b[0] - a[0]))
+        turn = abs((turn + 180.0) % 360.0 - 180.0)
+        if turn >= SHARP_DEG:
+            corners.append(turn)
+        area += b[0] * c[1] - c[0] * b[1]
+    rects = []
+    for i in range(n):
+        a, b = ring[i], ring[(i + 1) % n]
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        if d <= 0:
+            continue
+        ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+        along = [p[0] * ux + p[1] * uy for p in ring]
+        across = [p[1] * ux - p[0] * uy for p in ring]
+        w, h = max(along) - min(along), max(across) - min(across)
+        rects.append((w * h, max(w, h), min(w, h)))
+    # two rectangles can tie for tightest (a hexagon's side and its slant): the longer one, whichever way it is turned
+    least = min((r[0] for r in rects), default=0.0)
+    box, long_, short_ = max((r for r in rects if r[0] <= 1.02 * least), key=lambda r: r[1], default=(0.0, 0.0, 0.0))
+    return {"corners": tuple(sorted(corners)), "long": long_, "short": short_,
+            "fill": abs(area) / 2.0 / box if box else 0.0, "sym": _symmetry(ring)}
+
+
+SHARP_DEG = 30.0
+
+
+def _symmetry(ring, axis: Optional[Tuple[float, float]] = None) -> float:
+    """the share of the outline that has a twin across the centre, or, with `axis`, across the line through the centre along
+    it. A tag's outline has (a pill has BOTH rounded ends, a triangle its two like sides); a door jamb traced with one
+    slanted end has not."""
+    if len(ring) < 3:
+        return 0.0
+    if axis:                                        # turned so the axis lies flat
+        ux, uy = axis
+        ring = [(p[0] * ux + p[1] * uy, p[1] * ux - p[0] * uy) for p in ring]
+    cx = (min(p[0] for p in ring) + max(p[0] for p in ring)) / 2.0
+    cy = (min(p[1] for p in ring) + max(p[1] for p in ring)) / 2.0
+    edges = [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
+    samples = []
+    for a, b in edges:
+        n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1])))
+        samples += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n)]
+
+    def near(x, y):
+        for a, b in edges:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            d = dx * dx + dy * dy
+            k = 0.0 if not d else max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / d))
+            if math.hypot(x - a[0] - k * dx, y - a[1] - k * dy) <= 1.2:
+                return True
+        return False
+    return round(sum(near(x if axis else 2 * cx - x, 2 * cy - y) for x, y in samples) / len(samples), 3)
+
+
+def _evenly_drawn(o: Dict[str, Any]) -> bool:
+    """is this outline a symbol somebody drew whole: the same on both sides of its centre, or of one line through it?"""
+    if o["shape"].get("sym", 1.0) >= 0.9:
+        return True
+    ring = [p for i, p in enumerate(o["hull"]) if not i or math.dist(p, o["hull"][i - 1]) > 0.6]
+    sides = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(ring, ring[1:] + ring[:1])]
+    ways = {(round(x / math.hypot(x, y), 3), round(y / math.hypot(x, y), 3)) for x, y in sides if math.hypot(x, y) > 2.0}
+    return any(_symmetry(ring, w) >= 0.9 or _symmetry(ring, (-w[1], w[0])) >= 0.9 for w in ways)
+
+
+def same_shape(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """the same outline drawn: as many sharp corners turning as much, the same proportions and filled share, and the same
+    size (one architect's tags are drawn at one size)"""
+    return (len(a["corners"]) == len(b["corners"]) and all(abs(x - y) <= 18.0 for x, y in zip(a["corners"], b["corners"]))
+            and a["short"] > 0 and b["short"] > 0
+            and abs(math.log((a["long"] / a["short"]) / (b["long"] / b["short"]))) <= math.log(1.2)
+            and abs(a["fill"] - b["fill"]) <= 0.08
+            and 0.8 * b["long"] <= a["long"] <= 1.25 * b["long"] and 0.8 * b["short"] <= a["short"] <= 1.25 * b["short"]
+            and abs(a.get("sym", 1.0) - b.get("sym", 1.0)) <= 0.15)
+
+
+def is_plain_shape(sh: Dict[str, Any]) -> bool:
+    """a plain rectangle or circle: what half the things on a drawing are"""
+    c = sh["corners"]
+    return ((len(c) == 4 and all(72.0 <= x <= 108.0 for x in c) and sh["fill"] >= 0.93)
+            or (not c and sh["short"] > 0 and sh["long"] / sh["short"] <= 1.15))
+
+
+def _unseen(d) -> bool:
+    """drawn in white: the blank mask behind a dimension's text, not an outline anyone sees"""
+    c = d.get("colour")
+    return bool(c) and tuple(c)[:3] == (255, 255, 255)
+
+
+def _outline_of(d) -> Optional[Dict[str, Any]]:
+    if _unseen(d):
+        return None
+    geom = outline_geometry(d)
+    if not geom:
+        return None
+    r = d["rect"]
+    hull = _outline_hull(d)
+    return {"geometry": geom, "x": (r[0] + r[2]) / 2.0, "y": (r[1] + r[3]) / 2.0, "w": r[2] - r[0], "h": r[3] - r[1],
+            "layer": str(d.get("layer") or ""), "rect": tuple(r), "hull": hull, "shape": shape_of_hull(hull)}
+
+
+def _closed_outlines(page) -> List[Dict[str, Any]]:
+    got = getattr(page, "_closed_outlines", None)
+    if got is None:
+        got = [o for o in (_outline_of(d) for d in page.drawings) if o]
+        try:
+            page._closed_outlines = got
+        except Exception:
+            pass
+    return got
+
+
+#: the stroke length two arcs or sides of a tag are joined at: tags stand between 0.7 and 1.4 of it
+STROKE_TAG_PT = 14.0
+
+
+def _stroke_outlines_on(page, layer: str, size: float = STROKE_TAG_PT) -> List[Dict[str, Any]]:
+    """the tag-sized outlines one layer draws as separate strokes"""
+    cache = getattr(page, "_stroke_outlines", None)
+    if cache is None:
+        cache = {}
+        try:
+            page._stroke_outlines = cache
+        except Exception:
+            pass
+    if (layer, size) not in cache:
+        cache[layer, size] = [o for o in (_outline_of(d) for d in _stroked_outlines(page, (layer,), size, faces=True)[0]) if o]
+    return cache[layer, size]
+
+
+def drawn_outlines(page, layers: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """[{"geometry", "x", "y", "w", "h", "layer"}] - every outline of a tag's size on the sheet, one per place (a shape
+    stroked and filled is one): the closed paths, and the outlines drawn as separate strokes on a layer named for tags or
+    one of `layers` (those the plan's read tags are drawn on)."""
+    named = {str(d.get("layer") or "") for d in page.drawings if re.search(r"IDEN|TAG", str(d.get("layer") or ""), re.I)}
+    got, seen = [], {}
+    every = list(_closed_outlines(page))
+    for layer in sorted(named | set(layers)):
+        every += _stroke_outlines_on(page, layer)
+    for o in every:
+        x, y = o["x"], o["y"]
+        cell = (int(x // 4), int(y // 4))
+        near = [p for i in (-1, 0, 1) for j in (-1, 0, 1) for p in seen.get((cell[0] + i, cell[1] + j), ())]
+        if any(abs(p["x"] - x) < 2 and abs(p["y"] - y) < 2 and abs(p["w"] - o["w"]) < 3 and abs(p["h"] - o["h"]) < 3
+               for p in near):
+            continue
+        seen.setdefault(cell, []).append(o)
+        got.append(o)
+    return got
+
+
+def _round_word(outlines, cx: float, cy: float, w: float, h: float, most: float = 4.0) -> Optional[Dict[str, Any]]:
+    best = None
+    for o in outlines:
+        r = o["rect"]
+        if (r[0] <= cx <= r[2] and r[1] <= cy <= r[3] and max(o["w"], o["h"]) >= 0.95 * max(w, h)
+                and max(o["w"], o["h"]) <= most * max(w, h) and _in_outline(cx, cy, _sides(o["hull"]))
+                and (best is None or o["w"] * o["h"] < best["w"] * best["h"])):
+            best = o
+    return best
+
+
+def outline_round(page, x: float, y: float, mark: str = "", size: float = STROKE_TAG_PT) -> Optional[Dict[str, Any]]:
+    """the smallest outline drawn round the printed word at (x, y), at least as large as the word: a closed path, or one
+    joined from the strokes drawn about it. `size`: how large the tags drawn stroke by stroke are"""
+    bx = _word_box_at(page, x, y)
+    if mark:
+        # the mark's own words only: a size written beside the tag is not part of it
+        from lib import plan_tag_symbols as pts
+        own = [w_ for w_ in _words_of(page) if abs((w_[1] + w_[3]) / 2 - x) <= 8 and abs((w_[2] + w_[4]) / 2 - y) <= 8
+               and not re.search(r"[\"']", str(w_[0])) and pts.normal_mark(w_[0]) and pts.normal_mark(w_[0]) in mark]
+        if own:
+            bx = (min(w_[1] for w_ in own), min(w_[2] for w_ in own), max(w_[3] for w_ in own), max(w_[4] for w_ in own))
+    w, h = bx[2] - bx[0], bx[3] - bx[1]
+    cx, cy = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
+    best = _round_word(_closed_outlines(page), cx, cy, w, h)
+    if best:
+        return best
+    reach = size
+    layers = {str(d.get("layer") or "") for d in page.drawings
+              if d.get("rect") and d["rect"][0] >= cx - reach and d["rect"][2] <= cx + reach
+              and d["rect"][1] >= cy - reach and d["rect"][3] <= cy + reach}
+    for layer in sorted(layers):
+        o = _round_word(_stroke_outlines_on(page, layer, size), cx, cy, w, h, 4.0 if size <= STROKE_TAG_PT else 6.0)
+        if o and (best is None or o["w"] * o["h"] < best["w"] * best["h"]):
+            best = o
+    return best
+
+
+def tag_outline_at(page, x: float, y: float, miss: float = 6.0) -> Optional[Tuple[float, float, float, float]]:
+    """the box of the tag a finger landed on at (x, y): the smallest outline of a tag's size there that holds letters (printed
+    or drawn), else the nearest one a finger's `miss` away; None when no outline there holds any"""
+    if not getattr(page, "drawings", None):
+        return None
+    words = _words_of(page)
+    layers = {str(d.get("layer") or "") for d in page.drawings
+              if d.get("rect") and d["rect"][0] <= x + 30 and d["rect"][2] >= x - 30 and d["rect"][1] <= y + 30 and d["rect"][3] >= y - 30}
+    every = list(_closed_outlines(page))
+    for layer in sorted(layers):
+        every += _stroke_outlines_on(page, layer)
+    got = []
+    for o in every:
+        r = o["rect"]
+        off = max(r[0] - x, x - r[2], r[1] - y, y - r[3], 0.0)
+        if off <= miss and min(o["w"], o["h"]) >= 6.0 and max(o["w"], o["h"]) <= 60.0:
+            got.append((off, o["w"] * o["h"], o))
+    for _off, _area, o in sorted(got, key=lambda t: t[:2]):
+        if words_inside(words, o) or drawn_letters(page, o):
+            return tuple(o["rect"])
+    return None
+
+
+def words_inside(words, o: Dict[str, Any]) -> List[Any]:
+    r, sides = o["rect"], _sides(o["hull"])
+    return [w for w in words if r[0] <= (w[1] + w[3]) / 2 <= r[2] and r[1] <= (w[2] + w[4]) / 2 <= r[3]
+            and _in_outline((w[1] + w[3]) / 2, (w[2] + w[4]) / 2, sides)]
+
+
+def texts_of(words) -> List[str]:
+    """the whole text of these words, read either way (text turned a quarter or half is listed backwards)"""
+    words = once(words)
+    got = [str(w[0]).strip() for w in sorted(words, key=lambda w: (round(w[2]), w[1]))]
+    across = [str(w[0]).strip() for w in sorted(words, key=lambda w: (round(w[1]), -w[2]))]
+    return list(dict.fromkeys(" ".join(x) for x in (got, got[::-1], across, across[::-1]) if x))
+
+
+def holds_only(words, mark: str) -> bool:
+    """the outline's text is exactly this mark (one word, or the mark stacked in two)"""
+    from lib import plan_tag_symbols as pts
+    return any(pts.normal_mark(t.replace(" ", "")) == mark for t in texts_of(words))
+
+
+_FT_IN = r"""\d+'\s?-?\s?(?:\d+(?:\s\d+/\d+)?")?"""
+_IN = r'\d+(?:\s\d+/\d+|\.\d+)?"'
+_LEN = rf"(?:{_FT_IN}|{_IN})"
+#: TEXT THAT IS SOMETHING ELSE, by its whole form (a closed list: a room name is not on it)
+OTHER_TEXT = tuple(re.compile(p, re.I) for p in (
+    rf"{_LEN}\s?[xX]\s?{_LEN}",                          # a size
+    _LEN,                                                 # one dimension
+    r"\d[\d,]*(?:\.\d+)?\s?(?:SF|SQ\.?\s?FT\.?)",          # an area
+    r"(?:APT|UNIT)\.?\s?#?\s?[A-Z0-9][A-Z0-9-]{0,4}",        # an apartment's name
+))
+
+
+def is_other_text(words) -> bool:
+    return any(p.fullmatch(t) for t in texts_of(words) for p in OTHER_TEXT)
+
+
+def learned_shapes(reads: Sequence[Tuple[str, str, Dict[str, Any], Sequence[Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    """[(family, mark, the outline round a read tag, the words in it)] over every plan of the set -> {family: the shapes it
+    draws tags in}. A shape is learned only from outlines that hold nothing but the tag's own mark, at least SHAPE_PROOF of
+    them alike. A shape ANOTHER family draws more of its tags in is not learned by a family that has a shape of its own
+    with more tags: those few are that family's tags put in the other's shape."""
+    by: Dict[str, List[List[Dict[str, Any]]]] = {}
+    for fam, mark, o, words in reads:
+        if not holds_only(words, mark):
+            continue
+        groups = by.setdefault(fam, [])
+        for g in groups:
+            if same_shape(o["shape"], g[0]["shape"]):
+                g.append(o)
+                break
+        else:
+            groups.append([o])
+    found = {fam: [_learned(g) for g in gs if len(g) >= SHAPE_PROOF] for fam, gs in by.items()}
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for fam, shapes in found.items():
+        for sh in shapes:
+            theirs = any(f != fam and t["tags"] > sh["tags"] and same_shape(sh["shape"], t["shape"])
+                         for f, ts in found.items() for t in ts)
+            if not (theirs and any(t["tags"] > sh["tags"] for t in shapes)):
+                out.setdefault(fam, []).append(sh)
+    return out
+
+
+def _learned(outlines: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    mid = sorted(outlines, key=lambda o: o["shape"]["long"])[len(outlines) // 2]
+    return {"shape": mid["shape"], "tags": len(outlines), "layers": sorted({o["layer"] for o in outlines}),
+            "plain": is_plain_shape(mid["shape"])}
+
+
+def shapes_of(o: Dict[str, Any], shapes: Dict[str, List[Dict[str, Any]]]) -> List[str]:
+    """the families one of whose tag shapes this outline is"""
+    return sorted(f for f, ss in shapes.items() if any(same_shape(o["shape"], s["shape"]) for s in ss))
+
+
+def _small_ink(page) -> Dict[Tuple[int, int], List[Tuple[Tuple[float, float], ...]]]:
+    """every stroke no longer than a letter is tall (its points), by 20 pt square"""
+    got = getattr(page, "_small_ink_at", None)
+    if got is None:
+        got = {}
+        for d in page.drawings:
+            if _unseen(d):
+                continue
+            for it in d.get("items") or []:
+                pts_ = _curve_points(it, 3) if it[0] == "c" else [tuple(p) for p in it[1:3]] if it[0] == "l" else []
+                if not pts_:
+                    continue
+                b = _box_of(pts_)
+                if 0.2 < max(b[2] - b[0], b[3] - b[1]) <= 14.0:
+                    got.setdefault((int((b[0] + b[2]) // 40), int((b[1] + b[3]) // 40)), []).append(tuple(pts_))
+        try:
+            page._small_ink_at = got
+        except Exception:
+            pass
+    return got
+
+
+def _box_of(pts_) -> Tuple[float, float, float, float]:
+    return (min(p[0] for p in pts_), min(p[1] for p in pts_), max(p[0] for p in pts_), max(p[1] for p in pts_))
+
+
+#: the letters of a mark drawn as strokes: two of them or more ("D3" ... "FE12A")
+DRAWN_LETTERS = (2, 5)
+
+
+def drawn_letters(page, o: Dict[str, Any]) -> bool:
+    """does this outline hold a mark drawn as strokes, and nothing else? Two to five letters: each one made of strokes that
+    touch, all as tall as each other, side by side on one line (or one above the other in a turned tag), clear of the outline and
+    about its middle. A burner, a grille, a fan, hatching or an exit sign is not that."""
+    r = o["rect"]
+    w, h = r[2] - r[0], r[3] - r[1]
+    grid = _small_ink(page)
+    # the outline's own strokes lie on it; a letter's stay a little inside
+    px, py = max(0.8, 0.08 * w), max(0.8, 0.08 * h)
+    inside = []
+    for i in range(int(r[0] // 20), int(r[2] // 20) + 1):
+        for j in range(int(r[1] // 20), int(r[3] // 20) + 1):
+            for s in grid.get((i, j), ()):
+                b = _box_of(s)
+                if b[0] >= r[0] + px and b[1] >= r[1] + py and b[2] <= r[2] - px and b[3] <= r[3] - py:
+                    inside.append(s)
+    if not 3 <= len(inside) <= 150:
+        return False
+    letters: List[List[Any]] = []                       # strokes that touch are one letter
+    for s in inside:
+        here = [g for g in letters if any(math.dist(p, q) <= 0.45 for t in g for q in t for p in s)]
+        letters = [g for g in letters if not any(g is k for k in here)] + [[s] + [t for g in here for t in g]]
+    boxes = [_box_of([p for s in g for p in s]) for g in letters]
+    if not DRAWN_LETTERS[0] <= len(boxes) <= DRAWN_LETTERS[1]:
+        return False
+    b = _box_of([p for q in boxes for p in (q[:2], q[2:])])
+    if abs((b[0] + b[2]) / 2 - (r[0] + r[2]) / 2) > 0.2 * w or abs((b[1] + b[3]) / 2 - (r[1] + r[3]) / 2) > 0.2 * h:
+        return False
+    for along in (0, 1):                                # level writing, then writing turned a quarter
+        up = 1 - along
+        row = sorted(boxes, key=lambda q: q[along])
+        tall = max(q[up + 2] - q[up] for q in row)
+        if (tall >= 0.2 * min(w, h, o["shape"]["short"] or w) and all(q[up + 2] - q[up] >= 0.8 * tall and q[along + 2] - q[along] <= 1.1 * tall for q in row)
+                and max(q[up] for q in row) - min(q[up] for q in row) <= 0.15 * tall
+                and all(-0.1 * tall <= n[along] - q[along + 2] <= 0.8 * tall for q, n in zip(row, row[1:]))):
+            return True
+    return False
+
+
+#: how much smaller or larger than its family's tags one more tag of it may be drawn
+TAG_SIZES = (0.6, 2.0)
+
+
+def _scaled_shape(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """the same outline at another size"""
+    k = a["long"] / b["long"] if b.get("long") else 0.0
+    return TAG_SIZES[0] <= k <= TAG_SIZES[1] and same_shape(a, dict(b, long=b["long"] * k, short=b["short"] * k))
+
+
+def unreadable(words) -> bool:
+    """words that say nothing: a font whose letters come out of the PDF as signs ("&%")"""
+    return bool(words) and not any(re.search(r"[A-Za-z0-9]", str(w[0])) for w in words)
+
+
+def _written_unlike(page, o: Dict[str, Any], shapes: Dict[str, List[Dict[str, Any]]], reach: Dict[str, float], inside: Sequence[Any],
+                    known: Sequence[Tuple[float, float]], family_of: Dict[str, str]) -> List[str]:
+    """the families this outline may be a tag of although it is not drawn as theirs are, about as large as their tags: holding
+    letters nobody could read (drawn as strokes, or in a font that comes out as signs) or a mark set in pieces too far apart to
+    be read as one; or in the family's own shape at another size, when no other thing on a plan has that shape; or empty on a
+    tag layer. All but the family's own shape only where a door or window is drawn within the reach their tags have to theirs -
+    an empty one only at an opening no read tag stands by."""
+    from lib import plan_drawn_openings as pdo
+    from lib import plan_tag_symbols as pts
+    a = o["shape"]
+    fit = [f for f, ss in shapes.items() if all(a["short"] >= TAG_SIZES[0] * s["shape"]["short"]
+                                                and a["long"] <= TAG_SIZES[1] * s["shape"]["long"] for s in ss) and _evenly_drawn(o)]
+    if not fit or pdo.holds_other_things(o.get("layer")):
+        return []
+    pieces = [family_of.get(pts.normal_mark(t.replace(" ", ""))) for t in texts_of(inside)] if len(inside) > 1 else []
+    if any(pieces):
+        return sorted({f for f in pieces if f in fit})
+    if inside and not unreadable(inside):
+        return []
+    letters = bool(inside) or drawn_letters(page, o)
+    own = [f for f in fit if any(not s["plain"] and _scaled_shape(a, s["shape"]) for s in shapes[f])]
+    if own:
+        return sorted(own)
+    empty = not letters
+    if empty and not (pdo.layer_says(o.get("layer")) == "other" and TAG_LAYER_WORD.search(str(o.get("layer")))):
+        return []
+    drawn = [q for q in pdo.ink(page) if q[2]]
+    out = []
+    for f in fit:
+        r = max(24.0, float(reach.get(f) or 0))
+        near = [q for q in drawn if pdo.dist(o["x"], o["y"], q[0], q[1]) <= r]
+        if empty:                                      # an opening with a tag of its own explains nothing about an empty box
+            near = [q for q in near if not any(pdo.dist(x, y, q[0], q[1]) <= 2 * r for x, y in known)]
+        if pdo.drawn_within(near, o["x"], o["y"], r, o["rect"]):
+            out.append(f)
+    return sorted(out)
+
+
+#: a layer that holds tags
+TAG_LAYER_WORD = re.compile(r"(?i)(?<![A-Z])(?:TAGS?|IDEN|IDENT)(?![A-Z])")
+
+
+def unaccounted_outlines(page, shapes: Dict[str, List[Dict[str, Any]]], family_of: Dict[str, str],
+                         legend: Sequence[Dict[str, Any]] = (), known: Sequence[Tuple[float, float]] = (),
+                         reach: Optional[Dict[str, float]] = None) -> List[Dict[str, Any]]:
+    """Every outline of a known tag shape that holds no mark the app accounts for: empty, letters drawn as strokes, or
+    words that are neither a mark nor plainly something else (OTHER_TEXT). A mark of the schedule inside it is a printed
+    place the census counts or asks about; a mark-like word no schedule lists is reported as not in the schedule. Legend
+    entries and schedule tables are not plan tags. `known`: where the tags the app read, or already asks about, stand: an
+    outline drawn round one of those is that tag, whatever else is written in it. [{"x", "y", "rect", "families", "words", "plain"}]"""
+    from lib import plan_tag_symbols as pts
+    words = _words_of(page) if _has_word_boxes(page) else []
+    regions = pts.proven_schedule_regions(page) if words else []
+    out = []
+    for o in drawn_outlines(page, sorted({l for ss in shapes.values() for s in ss for l in s["layers"]})):
+        if any(o["rect"][0] - 1 <= x <= o["rect"][2] + 1 and o["rect"][1] - 1 <= y <= o["rect"][3] + 1 for x, y in known):
+            continue
+        fams_, inside = shapes_of(o, shapes), words_inside(words, o)
+        if not fams_ and reach is not None:             # a tag drawn otherwise than the others, or written so nobody could read it
+            fams_ = _written_unlike(page, o, shapes, reach, inside, known, family_of)
+        if not fams_:
+            continue
+        texts = [pts.normal_mark(w[0]) for w in inside]
+        joined = [pts.normal_mark(t.replace(" ", "")) for t in texts_of(inside)]
+        # a mark in ONE word is a printed place the census has; a mark in pieces it could not join is known to nobody else
+        if any(t in family_of or reads_as_one_mark(t, family_of) for t in texts if t) or is_other_text(inside) or any(
+                t not in family_of and reads_as_one_mark(t, family_of) for t in joined if t):
+            continue
+        if pts.in_proven_region(("", o["x"], o["y"], o["x"], o["y"], "ltr"), regions) or any(
+                l["box"][0] - 3 <= o["x"] <= l["box"][2] + 3 and l["box"][1] - 3 <= o["y"] <= l["box"][3] + 3
+                for l in legend) or _is_legend_key(page, o["x"], o["y"]):
+            continue
+        out.append({"x": o["x"], "y": o["y"], "rect": o["rect"], "families": fams_, "words": [str(w[0]) for w in inside],
+                    "plain": bool(shapes_of(o, shapes)) and all(s["plain"] for f in fams_ for s in shapes[f]
+                                                                if same_shape(o["shape"], s["shape"]))})
+    return out

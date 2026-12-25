@@ -102,6 +102,31 @@ def is_label(v: Any) -> bool:
     return bool(s) and bool(LABEL.match(s)) and len(s) <= 8
 
 
+#: what a door or window schedule writes beside a mark in the mark's own cell ("D-1 entr.", "D3 (E)", "W2 *"): a CLOSED list.
+#: Anything else in the cell leaves it as it is printed, so a set of marks is never closed over a word nobody listed here.
+_REMARK = re.compile(r"^([A-Z]{1,4}\s?[-.]?\s?\d{1,3}[A-Z]?)\s*(?:\(\s*(?:E|N|EXIST\.?|EXISTING|NEW)\s*\)|\*{1,3}|"
+                     r"(?<=\s)\(?(?:ENTR\.?|ENTRY|ENTRANCE|EXT\.?|EXTERIOR|INT\.?|INTERIOR|PAIR|PR\.?)\)?)$")
+
+
+def without_remarks(columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> List[List[Any]]:
+    """`rows` with the remark taken off each mark in the mark column. A column is changed only when the marks stay as distinct
+    as they were printed ("D1" and "D1 (E)" in one column are two rows, so that column is left as it is)."""
+    out = [list(r or []) for r in rows or []]
+    for i, (c, h) in enumerate(zip(columns or [], _headers(columns))):
+        role = c.get("role") if isinstance(c, dict) and c.get("role") is not None else column_role(h)
+        if role != "identifier" and (not h or _NOT_MARK.search(h) or _QTY_HEADER.match(h)
+                                     or not _MARK_HEADER.match(re.sub(r"[:*]+$", "", h))):
+            continue
+        cells = [norm_label(r[i]) if i < len(r) else "" for r in out]
+        bare = [m.group(1).strip() if (m := _REMARK.match(s)) else s for s in cells]
+        if bare == cells or len({b for b in bare if b}) != len({s for s in cells if s}):
+            continue
+        for r, s, b in zip(out, cells, bare):
+            if s != b:
+                r[i] = b
+    return out
+
+
 def is_numeric(v: Any) -> bool:
     return bool(NUMERIC.match(norm_label(v))) and not is_label(v)
 

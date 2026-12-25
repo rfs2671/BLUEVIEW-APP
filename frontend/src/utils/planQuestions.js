@@ -44,13 +44,14 @@ export function bannerWords(data) {
 
 /** The list after one answer: that question holds the answer, and when the server says a spot's new answer
  * took the floor's "is every tag boxed?" back, that last question is open again. */
-export function withAnswer(questions, index, value, resetCompleteness) {
+export function withAnswer(questions, index, value, resetCompleteness, seen) {
   const qs = Array.isArray(questions) ? questions : [];
   const q = qs[index];
   if (!q) return qs;
   return qs.map((x, i) => {
-    if (i === index) return { ...x, answer: value };
-    if (resetCompleteness && x.group_id === q.group_id && x.kind === 'complete') return { ...x, answer: null };
+    // `seen` is the version of this question the server saved (the next answer to it is checked against it)
+    if (i === index) return seen === undefined ? { ...x, answer: value } : { ...x, answer: value, seen };
+    if (resetCompleteness && x.group_id === q.group_id && x.kind === 'complete') return { ...x, answer: null, seen: '' };
     return x;
   });
 }
@@ -139,7 +140,7 @@ export function mergeLists(was, got) {
     if (came[name]) unchecked = true; else lost = true;
     return came[name] ? kept : null;
   };
-  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem }) || { state: 'none', questions: [], summary: {} };
+  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
   const walls = part('walls', { questions: old('walls') });
   return { ...mergeWalls(mergeDeck(spot, deck), walls), spot_state: spot.state, came, lost, unchecked };
@@ -216,6 +217,65 @@ export function sameAsFor(questions, index) {
 
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
 
+// ── ASK ONCE: places that look the same are one question with every picture ──
+export const isGroupQuestion = (q) => !!q && (q.kind === 'spot_group' || q.kind === 'complete_group');
+
+/** "No, let me look one by one": the group question is replaced by its own single questions (nothing is saved by this).
+ * The numbers are given again so "Question 3 of 9" stays true. */
+export function expandGroup(questions, index) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const q = qs[index];
+  if (!isGroupQuestion(q) || !Array.isArray(q.singles) || !q.singles.length) return qs;
+  const out = [...qs.slice(0, index), ...q.singles, ...qs.slice(index + 1)];
+  return out.map((x, i) => (x.number ? { ...x, number: i + 1, of: out.length } : x));
+}
+
+/** The person asked to look at these places one at a time (`opened`: a Set of "group/place"): a list that was read again must not put
+ * them back into one question. */
+export function keepSingles(questions, opened) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const i = qs.findIndex((q) => isGroupQuestion(q) && (q.singles || []).length && (q.members || []).length
+    && q.members.every((m) => opened.has(`${m.group_id}/${m.spot_id}`)));
+  return i < 0 ? qs : keepSingles(expandGroup(qs, i), opened);
+}
+
+/** How many questions this person will still be shown before the done screen: tags, floors, heights and walls together,
+ * as the person sees them (a group of places that look the same is ONE question). A question already answered yes or no
+ * is not shown again and is not counted; nor is one that was skipped or left "Not sure" in this visit (`skipped`, `seen`: Sets or
+ * Maps of pictureKey; see nextOpen), for each is seen once and the end screen says what is left. One left "Not sure" at an earlier
+ * visit is shown, and counts. The number goes down with every answer; it goes up when "No, let me look one by one" splits a group
+ * into its places, or when an answer brings a new question. */
+export function openCount(questions, skipped = new Set(), seen = new Set()) {
+  return (Array.isArray(questions) ? questions : []).filter((x) => (x.answer ? x.answer === 'not_sure' && !seen.has(pictureKey(x)) : !skipped.has(pictureKey(x)))).length;
+}
+
+/** The ONE number a person sees at the top, on every kind of question of this flow: "4 questions left". There is no
+ * "Question 1 of 6" and no "12 of 64 answered" beside it. */
+export function leftWords(questions, skipped, seen) {
+  const open = openCount(questions, skipped, seen);
+  if (!open) return 'No questions left';
+  return `${open} question${open === 1 ? '' : 's'} left`;
+}
+
+/** What is true about the tags the app could not read, and nothing else: how many places it could not read and that the
+ * takeoff lists them. Said only when the server says there are some (`summary.unread_places`). */
+export function unreadWords(summary) {
+  const n = Number(summary && summary.unread_places) || 0;
+  if (!n) return '';
+  return `The app could not read ${n} tag${n === 1 ? '' : 's'} by itself. The takeoff lists them.`;
+}
+
+/** A tag the app now reads itself is never asked: any question about a tag in `summary.read_by_app` is dropped (the server
+ * does not send one; this keeps a stale list or a mixed fixture from asking about a tag and saying nobody has to count it). */
+export function dropReadByApp(questions, summary) {
+  const done = new Set(((summary && summary.read_by_app) || []).map((r) => r.group_id).filter(Boolean));
+  if (!done.size) return Array.isArray(questions) ? questions : [];
+  return (Array.isArray(questions) ? questions : []).filter((q) => {
+    const ids = q && q.members ? q.members.map((m) => m.group_id) : [q && q.group_id];
+    return !ids.every((g) => done.has(g));
+  });
+}
+
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
 export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
 
@@ -255,7 +315,7 @@ export const WALL_ANSWER_NOTES = {
 };
 
 /** Zoom steps for the big picture: times the width of the screen. */
-export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4];
+export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8];
 export const zoomWidth = (viewWidth, zoom) => Math.round((Number(viewWidth) || 0) * (Number(zoom) || 1));
 export function nextZoom(zoom, dir) {
   const i = ZOOM_LEVELS.indexOf(zoom);
@@ -285,6 +345,22 @@ export function preparingShare(progress) {
   return total ? Math.min(1, (Number(p.pages_done) || 0) / total) : 0;
 }
 
+/** What the app now reads by itself, said ONCE per tag however many floors it covers: one short line, and the per-floor
+ *  sentences (the server's `says`, in building order) kept for a "More detail" tap. */
+export function readByAppLines(summary) {
+  const by = new Map();
+  for (const r of ((summary && summary.read_by_app) || [])) {
+    if (!r || !r.tag) continue;
+    if (!by.has(r.tag)) by.set(r.tag, []);
+    if (r.says) by.get(r.tag).push(r.says);
+  }
+  return [...by.entries()].map(([tag, details]) => ({
+    tag,
+    line: `The app now reads the ${tag} doors by itself. Your earlier answers are kept on record.`,
+    details,
+  }));
+}
+
 /** The screen when nothing is left to ask. */
 export function doneWords(data) {
   const notAsked = ((data && data.summary && data.summary.not_asked) || []).length;
@@ -292,15 +368,19 @@ export function doneWords(data) {
     title: 'All done. Thank you.',
     body: 'Your answers are saved with your name and the date. The counts they finish now say '
       + '"confirmed by a person from the drawing".',
-    extra: notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
-      + 'so the app leaves it unconfirmed.' : '',
+    // one paragraph each: what could not be turned into a question, what could not be read, then each tag the app now reads
+    extra: [
+      notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
+        + 'so the app leaves it unconfirmed.' : '',
+      unreadWords(data && data.summary),
+    ].filter(Boolean).join(' '),
   };
 }
 
 export const NOTHING_TO_ASK = {
   title: 'Nothing to ask right now.',
-  body: 'The app read every tag it needed to. If new drawings are read later and something is unclear, '
-    + 'the question will show up here.',
+  body: 'The takeoff shows what was counted, and says what could not be. If new drawings are read later and something is '
+    + 'unclear, the question will show up here.',
 };
 
 /** What a button does to the count, in one plain sentence under the buttons. */
@@ -315,6 +395,14 @@ export function failWords(error) {
   const data = (error && error.response && error.response.data) || {};
   if (status === 409 && data.code === 'drawings_changed') return DRAWINGS_CHANGED;
   if (status === 409 && (data.code === 'answered_by_other' || data.code === 'refresh') && typeof data.detail === 'string') return data.detail;
+  const detail = error && error.response && error.response.data && String(error.response.data.detail || '');
+  if (status === 409 && /someone else answered/i.test(detail)) {
+    return 'Someone else answered this since you loaded it. The list was reloaded: look at it again and answer.';
+  }
+  if (status === 409 && /question changed since it was shown/i.test(detail)) {
+    return 'The answers or the circles on the drawing changed since this question was shown, so your answer was not saved. '
+      + 'The list was reloaded: look at it again, then answer.';
+  }
   if (status === 409) return 'This question is no longer open, so your answer was not saved. The drawings may have changed.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';
@@ -355,8 +443,60 @@ export function placesFailWords(error) {
 // us where the tracing fails (backend lib/plan_wall_confirm.make_answer, `missing_taps`).
 export const MAX_TAPS = 24;
 export const TAP_TITLE = 'Tap where a wall is missing';
+
+// ── "No, one has no circle": tap the tag on the floor picture; each place is then asked "which mark is it?" ──
+export const TAG_TAP_TITLE = 'Tap each tag with no circle';
+export const TAG_TAP_HELP = 'Tap the picture on every door or window tag that has no circle. You are then asked which mark '
+  + 'each one is. Make sure to tap the tag itself.';
+
+/** What came of the places a person tapped (server: `added`, `reopened`, `already`). A tap that changed nothing says so and
+ * why, so nobody taps the same place again and wonders. */
+export function tappedWords(res) {
+  const r = res || {};
+  const n = (Number(r.added) || 0) + (Number(r.reopened) || 0);
+  const same = Number(r.already) || 0;
+  const back = Number(r.reopened) || 0;
+  const it = (k) => (k === 1 ? 'place' : 'places');
+  const kept = same ? `${same} ${it(same)} you tapped ${same === 1 ? 'is' : 'are'} already counted or already waiting for an answer.` : '';
+  if (!n) return kept ? `Nothing was added. ${kept}` : 'Nothing was added.';
+  return [`Saved ${n} ${it(n)}. Next: which mark is ${n === 1 ? 'it' : 'each one'}?`,
+    back ? `${back} of them had been answered before and ${back === 1 ? 'is' : 'are'} asked again.` : '', kept].filter(Boolean).join(' ');
+}
+
+/** The mark buttons: how many to a row, so every one is wide enough for a finger and for its own word. */
+export const MARK_MIN_W = 84;
+export function markColumns(marks, width, gap = 8) {
+  const longest = Math.max(1, ...(marks || []).map((m) => String(m).length));
+  const need = Math.max(MARK_MIN_W, 28 + 13 * longest);
+  return Math.max(1, Math.min((marks || []).length || 1, Math.floor(((Number(width) || 0) + gap) / (need + gap))));
+}
+export const WHICH_MARK = 'Which mark is written in it?';
+export const NO_MARK_THERE = 'Go back: it is not one of these';
+
+/** "It is a tag": one button for each mark of the schedule. The value carries the mark. */
+export const markValue = (mark) => `mark:${mark}`;
+export const markOf = (value) => (String(value).startsWith('mark:') ? String(value).slice(5) : null);
+/** A question about several floors' lists, or several places: answered in one call. */
+export const answersMany = (q) => isGroupQuestion(q) || !!(q && q.members && q.members.length);
 export const TAP_HELP = 'Tap the picture on each wall the blue lines miss. This is optional: you can skip it. '
   + 'It does not change any count; it only tells us where the app missed a wall.';
+
+// PLACES THE APP DID NOT COUNT WITHOUT ASKING (server `not_counted`): each is named with its reason and its picture, and one
+// button counts it. A place a PERSON said is not a tag is listed too, with who and when. Undo leaves the place as if nobody had said anything ("not sure"): it is not a person's "this is no door".
+const nounOf = (r) => (r.noun === 'door' || r.noun === 'window' ? r.noun : 'door or window');
+export function notCountedTitle(rows) {
+  const all = rows || [];
+  const out = all.filter((r) => !r.counted).length;   // left out by the app, or by a person who said "Not a tag"
+  const back = all.length - out;
+  if (!back) return `Not counted, and why (${out})`;
+  return out ? `Not counted, and why (${out}). Counted by a person (${back})` : `Counted by a person (${back})`;
+}
+export const notCountedHead = (r) => [r.floor, r.mark].filter(Boolean).join(', ');
+export const notCountedSheet = (r) => (r.sheet ? `Sheet ${r.sheet}` : '');
+// a person's own answer is shown as they gave it (who, what, when), so a mistaken one can be seen
+export const notCountedReason = (r) => (r.counted && r.person && r.why ? `Counted. ${r.why}` : r.counted ? `Counted. A person said this is a real ${nounOf(r)}.` : String(r.why || ''));
+export const notCountedButton = (r) => (r.counted || r.person ? 'Undo' : `Count it: this is a real ${nounOf(r)}`);
+export const notCountedVerdict = (r) => (r.counted || r.person ? 'not_sure' : 'tag');
 
 /** Where a picture of `ratio` (width / height) sits inside a box of boxW x boxH when it is shown whole (resizeMode contain). */
 export function pictureRect(boxW, boxH, ratio) {
@@ -400,7 +540,11 @@ export function tapWords(n) {
 
 /** Which picture this is: the question, the walls it was drawn with (geometry_hash) and the slab notes it shows (evidence).
  * A question that was skipped is remembered by it too, so one whose drawing changed is asked again. */
-export const pictureKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
+export const pictureKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}${circlesOf(q)}`;
+
+/** The circles a floor question's picture shows (the server puts them after the "~" of `seen`): with other circles it is another picture. */
+const circlesOf = (q) => (q.kind !== 'complete' && q.kind !== 'complete_group' ? ''
+  : [...new Set([q, ...(q.members || [])].map((m) => String(m.seen || '').split('~')[1] || '').filter(Boolean))].map((c) => `/${c}`).join(''));
 
 /** The button that always works: it sends nothing, so it needs neither the server nor the internet. */
 export const SKIP = 'Skip this one';

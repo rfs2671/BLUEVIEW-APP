@@ -547,7 +547,7 @@ const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
 // "Drawings that disagree": the section's words, and the picture a tap on "See it on the drawing" brings up.
-const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
+const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (7)', 'Doors F1, F2 and F3: the door schedule shows both', 'the FIRE RATING line says None', 'S18 (18 x 84): 56 doors on floors 1 to 7', 'but on no floor plan',
   'A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.',
   'APT 5K, 6K, 7K BEDROOM #2', 'See it on the drawing', 'the table itself shows less light or air than it requires in 10 rooms',
   'We compared 554 door and window sizes'];
@@ -603,6 +603,66 @@ async function zoomOnOneLine(page, errors, tag) {
   if (z && z.vw < 768 && !(z.words === 'Bigger' && z.h >= 44 && z.h <= 56)) errors.push(`${tag}: the zoom button is not one line "Bigger", 44 px or more (${JSON.stringify(z)})`);
 }
 // WORDS NO SLAB SCREEN SAYS: engineer's wording, and a bare height on a button
+// The answers can be pressed a moment after a question came up, when its pictures are there: a second quick tap is not an answer to it.
+const answersReady = (page) => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].filter((e) => /^(Not sure|Yes\b|It is a tag)/.test((e.getAttribute('aria-label') || e.textContent || '').trim())); return !b.length || b.every((e) => e.getAttribute('aria-disabled') !== 'true'); }, null, { timeout: 8000 }).catch(() => null);
+// NOT COUNTED, AND WHY: one plain row under the question, closed. Opened: a card a place, the picture left of the words on a
+// laptop and above them on a phone, one outlined button (48 high or more, 320 wide or less on a laptop). Tapping it says the
+// place was counted, and Undo takes that back.
+async function notCountedList(page, errors, viewW, theme) {
+  const shot = async (name) => {
+    if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${viewW}-${theme}.png`), fullPage: false });
+  };
+  const words = () => page.evaluate(() => document.body.innerText || '');
+  const row = page.getByText('Not counted, and why (2)', { exact: true }).first();
+  const count = 'Count it: this is a real door';
+  const why = ["It's a line in a table on the sheet, not a real door.", "It's in the drawing's legend, not a real window."];
+  const shut = await words();
+  if (why.some((w) => shut.includes(w)) || shut.includes(count)) errors.push('not counted: the list is open before anybody opened it');
+  await row.scrollIntoViewIfNeeded().catch(() => errors.push('not counted: no row on the question screen'));
+  const order = await page.evaluate(() => {
+    const at = (t) => { const e = [...document.querySelectorAll('div, span')].filter((x) => x.textContent === t).pop(); return e ? e.getBoundingClientRect().top : null; };
+    return { q: at('Is this a D36 door?'), row: at('Not counted, and why (2)') };
+  });
+  if (!(order.q !== null && order.row > order.q)) errors.push(`not counted: the row is not under the question (${JSON.stringify(order)})`);
+  await shot('not-counted-closed');
+  await row.click().catch(() => null);
+  await page.waitForTimeout(900);
+  const open = await words();
+  for (const w of [...why, '2nd floor, D1', '3rd floor, W1', 'Sheet A-101', count, 'Count it: this is a real window']) {
+    if (!open.includes(w)) errors.push(`not counted did not show: ${w}`);
+  }
+  await bannedWords(page, errors, 'not counted list');
+  const box = await page.evaluate((c) => {
+    const btn = [...document.querySelectorAll('[role="button"]')].find((e) => (e.textContent || '').trim() === c);
+    const pic = document.querySelector('[aria-label^="2nd floor, D1: the place on the drawing"]');
+    const head = [...document.querySelectorAll('div, span')].filter((x) => x.textContent === '2nd floor, D1').pop();
+    if (!btn || !pic || !head) return null;
+    const [b, p, h] = [btn, pic, head].map((e) => e.getBoundingClientRect());
+    return { w: b.width, h: b.height, rim: parseFloat(getComputedStyle(btn).borderTopWidth), left: p.right <= h.left, above: p.bottom <= h.top, off: b.right > window.innerWidth };
+  }, count);
+  if (!box) errors.push('not counted: no picture, name or button on the card');
+  else {
+    if (box.h < 48 || box.rim < 1 || box.off) errors.push(`not counted: the button is not a full-size outlined button (${JSON.stringify(box)})`);
+    if (viewW >= 768 ? !(box.left && box.w <= 320) : !box.above) errors.push(`not counted: the card is not laid out for this screen (${JSON.stringify(box)})`);
+  }
+  const btn = page.getByText(count, { exact: true }).first();
+  await btn.scrollIntoViewIfNeeded().catch(() => null);
+  await shot('not-counted');
+  await btn.click().catch(() => errors.push('not counted: the button could not be tapped'));
+  await page.waitForTimeout(900);
+  const after = await words();
+  for (const w of ['Counted. A person said this is a real door.', 'Undo', 'Not counted, and why (1). Counted by a person (1)']) {
+    if (!after.includes(w)) errors.push(`not counted: after counting it did not say: ${w}`);
+  }
+  await page.getByText('Undo', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
+  await shot('not-counted-done');
+  await page.getByText('Undo', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(900);
+  const back = await words();
+  if (!back.includes(count) || !back.includes('Not counted, and why (2)')) errors.push('not counted: Undo did not take it back');
+  await row.click().catch(() => null);
+  await page.waitForTimeout(400);
+}
 async function bannedWords(page, errors, tag) {
   const bad = await page.evaluate(() => {
     const body = document.body.innerText || '';
@@ -1012,18 +1072,106 @@ function apiHandler(req, res) {
     }
   }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
+  else if (/\/spot-questions\/answer-many(\?|$)/.test(url)) {
+    // ASK ONCE: one answer for places that look the same. "Not sure" is stored on every place, so the list read again
+    // gives the group back as NOT SURE (seen.grp); a yes or a no takes it off the list. SMOKE_OLD_SERVER=1 plays the
+    // server before that was fixed (the group comes back with no answer): the control that shows this step can fail.
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(raw);
+        const verdict = (b.members && b.members[0] && b.members[0].verdict) || '';
+        if (seen.grp) seen.grp.answered = verdict === 'tag' ? 'yes' : verdict;
+        if (seen.aside) { seen.aside.answered = verdict; seen.aside.shown = b.shown; seen.aside.members = (b.members || []).filter((m) => m.verdict === verdict).length; }
+      } catch (e) { /* not json */ }
+    });
+    body = { answered: 2, answer: 'not_sure', groups: {} };
+  }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
-    body = { image: SPOT_PNG, width: 900 };
+    // (local look only: SMOKE_SPOT_IMAGE=<a png>, or a folder with <spot id>.png, shows a real picture instead of the stub)
+    let real = process.env.SMOKE_SPOT_IMAGE || '';
+    if (real && fs.statSync(real).isDirectory()) {
+      real = path.join(real, `${url.match(/spot-questions\/[^/]+\/([^/]+)\/crop/)[1]}.png`);
+      if (!fs.existsSync(real)) real = '';
+    }
+    const png = real ? fs.readFileSync(real) : null;
+    body = png
+      ? { image: 'data:image/png;base64,' + png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
+      : { image: SPOT_PNG, width: 900 };
     // SMOKE_CROP_DELAY_MS: the picture arrives late, as on a slow line. The checks must wait for it, not for the words.
     const late = Number(process.env.SMOKE_CROP_DELAY_MS) || 0;
     if (late) return setTimeout(() => { res.writeHead(200, cors); res.end(JSON.stringify(body)); }, late);
   }
-  else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
+  else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) {
+    if (seen.flow) {
+      const m = url.match(/spot-questions\/([^/]+)\/([^/]+)\/answer/);
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      // "Not sure" leaves the question open on the real server: only a yes or a no takes it off the list
+      req.on('end', () => { try { if (JSON.parse(raw).verdict !== 'not_sure') seen.flow.spot.add(`${m[1]}/${m[2]}`); } catch (e) { /* not json */ } });
+    }
+    // a place of "Not counted, and why": counted by a person, or taken back
+    const left = url.match(/spot-questions\/sc-a\/([^/]+)\/answer/);
+    if (left) {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        try { seen.leftOut = { ...(seen.leftOut || {}), [left[1]]: JSON.parse(raw).verdict === 'tag' }; } catch (e) { /* not json */ }
+        res.writeHead(200, cors); res.end(JSON.stringify({ answer: 'yes' }));
+      });
+      return undefined;
+    }
+    body = { state: 'open', answer: 'yes' };
+  }
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/plan-clash\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
-  else if (/\/spot-questions(\?|$)/.test(url)) body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
+  // a SET-ASIDE question with dozens of places ("these look like wall-type marks, not window tags")
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.aside) {
+    const members = Array.from({ length: 41 }, (_, i) => ({ group_id: `am${i}`, spot_id: `as${i}`, floor: `floor ${1 + (i % 6)}`,
+      sheet: `A-10${i % 6}.00`, label: `W${1 + (i % 2)} ${i + 1}` }));
+    const group = { kind: 'spot_group', group_id: 'aside-1', spot_id: 'aside-1', tag: 'W1, W2', sheet: null, floor: 'floors 1 to 6',
+      set_aside: 'other_kind', question: 'These 41 look like wall-type marks, not window tags. Right?', where: '41 places: floors 1 to 6',
+      help: 'Each yellow box marks what the app set aside. Look at every picture. Answer Yes only if NONE of them is a real tag.',
+      callout: '', hidden: false, not_sure_opens_singles: true, answer: null, members, singles: [], finishes: 'One answer settles 41 places.',
+      buttons: { yes: 'Yes, none of them is a tag', no: 'No, let me look one by one', not_sure: 'Not sure: show me one at a time' },
+      verdicts: { yes: 'not_a_tag', no: 'open_one_by_one', not_sure: 'open_one_by_one' }, shown: 'stub-aside',
+      building_blocked_by: [] };
+    body = { ...PLAN_TOOLS.spot_questions, questions: seen.aside.answered ? [] : [group],
+      summary: { ...PLAN_TOOLS.spot_questions.summary, open: seen.aside.answered ? 0 : 1 } };
+  }
+  // ONE PLACE WHOSE MARK THE APP COULD NOT READ, on a set whose schedules list 36 marks; then the whole floor, to tap on
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.marks) {
+    const marks = Array.from({ length: 36 }, (_, i) => (i < 20 ? `D${i + 1}` : `W${i - 19}`));
+    const one = { ...PLAN_TOOLS.spot_questions.questions[0], kind: 'spot', group_id: 'sc-m', spot_id: 'm1', question: 'Is this a door or window tag?',
+      marks, answer: null, buttons: { yes: 'It is a tag', no: 'Not a tag', not_sure: 'Not sure' }, verdicts: { yes: 'tag', no: 'not_a_tag', not_sure: 'not_sure' } };
+    const floor = { ...one, kind: 'complete', group_id: 'sc-f', spot_id: 'complete', question: 'Are all the door and window tags on this floor circled?', marks: undefined, tap: true,
+      buttons: { yes: 'Yes, all circled', no: 'No, one has no circle', not_sure: 'Not sure' }, verdicts: { yes: 'all_marked', no: 'some_missing', not_sure: 'not_sure' } };
+    body = { ...PLAN_TOOLS.spot_questions, questions: [seen.marks === 'floor' ? floor : one], not_counted: [], summary: { ...PLAN_TOOLS.spot_questions.summary, open: 1 } };
+  }
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.grp) {
+    const mem = (n) => ({ group_id: `gm${n}`, spot_id: `sm${n}`, floor: `${n}nd floor`, sheet: `A-10${n}.00`, label: `${n}nd floor` });
+    const group = { kind: 'spot_group', group_id: 'many-1', spot_id: 'many-1', tag: 'D36', sheet: null, floor: '2nd floor, 3rd floor',
+      question: 'Are all 2 of these D36 doors?', where: '2 places that look the same: 2nd floor, 3rd floor', help: 'Each picture is a different place.',
+      callout: '', hidden: false, buttons: { yes: 'Yes, all of them', no: 'No, let me look one by one', not_sure: 'Not sure' },
+      answer: seen.grp.answered === 'not_sure' && !process.env.SMOKE_OLD_SERVER ? 'not_sure' : null, members: [mem(2), mem(3)], singles: [],
+      finishes: 'One answer settles 2 places of D36.', building_blocked_by: [],
+      verdicts: { yes: 'tag', no: 'open_one_by_one', not_sure: 'not_sure' }, shown: 'stub-group' };
+    const other = { ...PLAN_TOOLS.spot_questions.questions[0], tag: 'G2', question: 'Is this a G2 door?', group_id: 'g2', spot_id: 'sg2', number: 2, of: 2 };
+    const qs = seen.grp.answered === 'yes' ? [other] : [group, other];
+    body = { ...PLAN_TOOLS.spot_questions, questions: qs, summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length } };
+  }
+  else if (/\/spot-questions(\?|$)/.test(url)) {
+    body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
+    if (seen.leftOut && body.not_counted) body = { ...body, not_counted: body.not_counted.map((r) => ({ ...r, counted: !!seen.leftOut[r.spot_id] })) };
+    // the counting walk (seen.flow): the server stops listing what was answered, and says "done" when nothing is left
+    if (seen.flow) {
+      const left = body.questions.filter((q) => !seen.flow.spot.has(`${q.group_id}/${q.spot_id}`));
+      body = left.length ? { ...body, questions: left } : { state: 'done', questions: [], summary: { ...body.summary, open: 0 } };
+    }
+  }
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
@@ -1038,9 +1186,13 @@ function apiHandler(req, res) {
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => { try { (seen.wallPosts = seen.wallPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    if (seen.flow) { const m = url.match(/wall-questions\/([^/]+)\/answer/); if (m) seen.flow.wall.add(decodeURIComponent(m[1])); }
     body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
   }
-  else if (/\/wall-questions(\?|$)/.test(url)) body = current.pt === 'noslab' ? { questions: [] } : PLAN_TOOLS.wall_questions;
+  else if (/\/wall-questions(\?|$)/.test(url)) {
+    body = current.pt === 'noslab' ? { questions: [] } : PLAN_TOOLS.wall_questions;
+    if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.wall.has(q.id)); body = left.length ? { ...body, questions: left } : { state: 'none', questions: [], summary: body.summary }; }
+  }
   // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
   // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
   else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
@@ -1070,6 +1222,7 @@ function apiHandler(req, res) {
     res.writeHead(409, cors); return res.end(JSON.stringify({ detail: 'stub', code: 'drawings_changed' }));
   }
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    if (seen.flow) { const m = url.match(/deck-height-questions\/([^/]+)\/answer/); if (m) seen.flow.deck.add(decodeURIComponent(m[1])); }
     let raw = '';
     req.on('data', (d) => { raw += d; });
     req.on('end', () => { try { (seen.deckPosts = seen.deckPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
@@ -1082,6 +1235,7 @@ function apiHandler(req, res) {
   else if (/\/deck-height-questions(\?|$)/.test(url)) {
     body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
       : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
+    if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.deck.has(q.id)); body = left.some((q) => q.answer !== 'yes') ? { ...body, questions: left } : { ...body, state: 'none', questions: [] }; body = { ...body, no_slab: [] }; }  // (the floors with no slab question end the run on their own list: checked on ?pt=noslab)
   }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
@@ -1380,15 +1534,15 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           if (!(await hasZoom(page))) errors.push('spot question: no button to make the picture bigger');
-          for (const w of ['Question 1 of 7', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['9 questions left', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
           }
-          // (the answers can be pressed a moment after a question came up: a second quick tap is not an answer to it)
-          const ready = () => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].filter((e) => /^(Not sure|Yes, )/.test((e.getAttribute('aria-label') || e.textContent || '').trim())); return !b.length || b.every((e) => e.getAttribute('aria-disabled') !== 'true'); }, null, { timeout: 8000 }).catch(() => null);
+          await notCountedList(page, errors, VIEW_W, theme);
+          const ready = () => answersReady(page);
           // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
@@ -1459,11 +1613,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
+          // (the stub answers every height "yes", so the one height asked is answered by the "Not sure" click; what was left as Not sure in this visit is not counted: 3 walls)
           // the "Saved" line takes the count's place in the top bar for a moment after an answer: wait for the count
-          await page.waitForFunction(() => /0 of 3 answered/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
+          await page.waitForFunction(() => /3 questions left/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
           const wt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure']) {
-            if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
+          if (!(await hasZoom(page))) errors.push('wall question: no button to make the picture bigger');
+          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '3 questions left', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure']) {
+            if (!wt.includes(w)) errors.push(`wall question did not show: ${w} (the screen says: ${(wt.match(/\d+ questions? left/) || ['no count'])[0]})`);
           }
           if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           // THE FIRST SCREEN (no scrolling): the picture is on it, big, and the question's words start on it.
@@ -1497,14 +1653,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
               const taps = [...document.querySelectorAll('[role="button"]')].map((b) => b.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.top < vh && r.bottom > 0);
               const small = [...document.querySelectorAll('div,span')].filter((e) => e.children.length === 0 && (e.textContent || '').trim() && e.getBoundingClientRect().height > 0 && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => `${e.textContent.trim().slice(0, 24)}@${getComputedStyle(e).fontSize}`);
               return { vw, vh, scrollW: document.documentElement.scrollWidth, picW: ir ? ir.width : 0, picInside: !!ir && ir.left >= -1 && ir.right <= vw + 1,
-                       step: (body.match(/Question \d+ of \d+/) || [null])[0],
+                       step: (body.match(/\d+ questions? left/) || [null])[0],
                        yes: y && { l: y.left, r: y.right, w: y.width, h: y.height, t: y.top, b: y.bottom }, no: n && { l: n.left, r: n.right, w: n.width, h: n.height, t: n.top, b: n.bottom },
                        tooSmallTaps: taps.filter((r) => r.height < 44 || r.width < 44).length, small };
             });
             // 90% of the width at 390x844 and wider; a 375x812 phone is shorter, so 85% there
             if (!(ph.picW >= (ph.vw >= 390 ? 0.9 : 0.85) * ph.vw && ph.picInside)) errors.push(`phone: the picture is under 90% (85% on a 375 phone) of the width (${JSON.stringify({ picW: ph.picW, vw: ph.vw })})`);
             if (ph.scrollW > ph.vw + 1) errors.push(`phone: the page scrolls sideways (${ph.scrollW} > ${ph.vw})`);
-            if (!ph.step) errors.push('phone: no "Question N of M" on the screen');
+            if (!ph.step) errors.push('phone: no "N questions left" on the screen');
             if (!(ph.yes && ph.no && ph.yes.l >= 0 && ph.no.r <= ph.vw && ph.yes.t >= 0 && ph.no.t >= 0 && ph.yes.b <= ph.vh && ph.no.b <= ph.vh)) errors.push(`phone: Yes and No are not both fully on the screen (${JSON.stringify({ yes: ph.yes, no: ph.no, vh: ph.vh })})`);
             if (ph.yes && ph.no && !(Math.abs(ph.yes.w - ph.no.w) <= 1 && Math.abs(ph.yes.h - ph.no.h) <= 1 && Math.abs(ph.yes.t - ph.no.t) <= 1)) errors.push(`phone: Yes and No are not the same size, side by side (${JSON.stringify({ yes: ph.yes, no: ph.no })})`);
             if (ph.yes && ph.no && !(ph.yes.h >= 56 && ph.yes.w >= 120)) errors.push('phone: the Yes/No buttons are small');
@@ -1535,7 +1691,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
           }
-          if (!/Question \d+ of \d+/.test(tt)) errors.push('the follow-up after No lost the "Question N of M" place');
+          if (!/2 questions left/.test(tt)) errors.push(`the follow-up after No lost the count (it must say 2 questions left: the No is already saved): ${(tt.match(/\d+ questions? left/) || ['no count'])[0]}`);
           for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
             if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
           }
@@ -1558,7 +1714,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
                   && sent.missing_taps[0].x > 0.3 && sent.missing_taps[0].x < 0.5)) errors.push(`the tap was not sent as a fraction of the picture: ${JSON.stringify(sent)}`);
             // it moved on by itself to question 2, and says so
             const nx = await page.evaluate(() => document.body.innerText || '');
-            if (!/Question 2 of 3/.test(nx)) errors.push('the next question did not open by itself after the places were sent ("Question 2 of 3")');
+            if (!/2 questions left/.test(nx)) errors.push('after the places were sent the number did not stay at 2 questions left (the No was counted once, when it was given)');
             // a 409 (the walls changed since the picture) is SAID, inside the screen, and the question stays
             seen.wallFail = 409;
             await ready();
@@ -1572,14 +1728,20 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             });
             if (!er.text) errors.push('a 409 on an answer was not said on the screen');
             else if (!er.onScreen) errors.push('a 409 on an answer is said below the first screen');
-            if (!/Question 2 of 3/.test(er.body)) errors.push('after a 409 the question did not stay');
+            if (!/\d+ questions? left/.test(er.body) || !er.body.includes('Do the blue lines cover every wall')) errors.push('after a 409 the question did not stay on screen with its count');
             // the notice never sits on the picture or on any button, and the top bar still says which question this is
             const ov = await page.evaluate(() => {
               const al = [...document.querySelectorAll('[role="alert"]')].find((x) => /walls of .* changed/.test(x.textContent || '')); if (!al) return { none: true };
               const a = al.getBoundingClientRect();
               const hit = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
+              // what is scrolled away under the foot of the screen is not in sight (the row "Not counted, and why" is below the question)
+              const seenPart = (e) => {
+                const r = e.getBoundingClientRect(); let [l, t, x, b] = [r.left, r.top, r.right, r.bottom];
+                for (let p = e.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== 'visible') { const c = p.getBoundingClientRect(); l = Math.max(l, c.left); t = Math.max(t, c.top); x = Math.min(x, c.right); b = Math.min(b, c.bottom); }
+                return { left: l, top: t, right: x, bottom: b, width: x - l, height: b - t };
+              };
               const imgs = [...document.querySelectorAll('img')].filter((i) => i.getBoundingClientRect().width > 150 && hit(i.getBoundingClientRect())).length;   // the drawing itself (not a sliver of the app shell)
-              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(b.getBoundingClientRect())).length;
+              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(seenPart(b))).length;
               const R = (r) => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
               return { imgs, btns, alert: R(a), pics: [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).map((i) => R(i.getBoundingClientRect())) };
             });
@@ -1822,6 +1984,139 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!leave) { await tap('Change it now'); await until('The 3rd floor: how thick is the slab?'); }
           if (f.sent.join() !== 's38=o1,s5=not_sure') errors.push(`floors: sent ${f.sent.join()}`);
         }
+        // ONE NUMBER, WALKED TO THE DONE SCREEN. The fixture asks 2 tag questions, 1 floor question, 3 slab questions (the 2nd floor's
+        // is already answered and is not shown again) and 3 wall questions in ONE flow: 9. Every answer takes exactly one off, "Not
+        // sure" too (it is not shown again in this visit); it never goes up. The stub stops listing what was answered yes or no; the last
+        // answer reaches the done screen, which says that one was left as Not sure.
+        if (route === '/projects/p1/plan-questions') {
+          seen.stored = false;   // the slab checks above read the lists back answered; the walk starts open again
+          seen.flow = { spot: new Set(), deck: new Set(), wall: new Set() };
+          const ready = () => answersReady(page);
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => /\d+ questions? left/.test(document.body.innerText || ''), null, { timeout: 20000 }).catch(() => null);
+          const readN = async () => {
+            const t = await page.evaluate(() => document.body.innerText || '');
+            const m = t.match(/(\d+) questions? left/);
+            if (m) return { n: Number(m[1]), body: t };
+            return { n: /All done/.test(t) ? 0 : -1, body: t };
+          };
+          const walk = [];
+          let cur = await readN();
+          walk.push(cur.n);
+          if (cur.n !== 9) errors.push(`the first screen says ${cur.n} questions left; the fixture asks 9 (2 tags, 1 floor, 3 slabs, 3 walls)`);
+          if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push('a second number ("Question N of M") is on the first screen');
+          // "Not sure" on the first question: each question is shown once in a visit, so it is not counted again; the end screen says it
+          await ready();
+          await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(800);
+          let after = await readN();
+          walk.push(after.n);
+          if (after.n !== cur.n - 1) errors.push(`"Not sure" moved the number from ${cur.n} to ${after.n}; the question is not shown again in this visit, so it takes one off`);
+          cur = after;
+          for (let step = 0; step < 14 && cur.n > 0; step += 1) {
+            if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push(`a second number is on the screen at ${cur.n} left: ${(cur.body.match(/Question \d+ of \d+|\d+ of \d+ answered/) || [''])[0]}`);
+            await ready();
+            const yes = page.getByText(/^(Yes|Same as the)/).first();
+            if (await yes.count()) await yes.click().catch(() => null);
+            else if (/how thick is the slab\?/.test(cur.body)) await page.getByText('8" slab', { exact: true }).first().click().catch(() => null);
+            else await page.getByText('9\'-8"', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(1000);
+            after = await readN();
+            walk.push(after.n);
+            if (after.n !== cur.n - 1) { errors.push(`an answer moved the number from ${cur.n} to ${after.n} (walk ${walk.join(' > ')}; answered: ${JSON.stringify([...seen.flow.spot])} ${JSON.stringify([...seen.flow.deck])} ${JSON.stringify([...seen.flow.wall])}; screen: ${after.body.slice(0, 160).replace(/\n/g, ' ')})`); break; }
+            cur = after;
+          }
+          if (cur.n !== 0 || !/All done/.test(cur.body)) errors.push(`the walk did not end on the done screen (walk ${walk.join(' > ')})`);
+          if (!/1 left as Not sure/.test(cur.body)) errors.push('the done screen does not say that one question was left as Not sure');
+          if (process.env.SMOKE_SHOT_DIR) fs.writeFileSync(path.join(process.env.SMOKE_SHOT_DIR, `count-walk-${theme}.txt`), walk.join(' > '));
+          seen.flow = null;
+          // NOT SURE ON A GROUP, READ BACK: the group comes back as not sure and the screen goes on to a DIFFERENT question;
+          // pressing it again must not keep the person on the same group.
+          seen.grp = { answered: null };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Are all 2 of these D36 doors?'), null, { timeout: 20000 }).catch(() => null);
+          const g0 = await page.evaluate(() => document.body.innerText || '');
+          if (!g0.includes('Are all 2 of these D36 doors?')) errors.push('the group question did not show first');
+          await ready();
+          await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a G2 door?'), null, { timeout: 8000 }).catch(() => null);
+          const g1 = await page.evaluate(() => document.body.innerText || '');
+          if (!g1.includes('Is this a G2 door?') || g1.includes('Are all 2 of these D36 doors?')) errors.push('after "Not sure" on the group the next question was not a different one');
+          seen.grp = null;
+          // MANY PLACES SET ASIDE: every picture is there by scrolling, several across, the answers stay on the screen.
+          seen.aside = { answered: '' };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('These 41 look like'), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(2500);
+          const layout = () => page.evaluate(() => {
+            const imgs = [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).filter((r) => r.width > 40);
+            const top = imgs.length ? Math.min(...imgs.map((r) => Math.round(r.top))) : 0;
+            const btn = (re) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => re.test(e.getAttribute('aria-label') || e.innerText || '')); const r = b && b.getBoundingClientRect(); return r ? { t: r.top, b: r.bottom, h: r.height } : null; };
+            return { vh: window.innerHeight, scrollW: document.documentElement.scrollWidth, vw: window.innerWidth, pictures: imgs.length,
+                     across: imgs.filter((r) => Math.abs(Math.round(r.top) - top) <= 2).length, yes: btn(/^Yes, none of them/), no: btn(/^No, let me look/),
+                     last: (document.body.innerText || '').includes('W1 41') };
+          });
+          const a = await layout();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-top-${theme}.png`), fullPage: false });
+          if (!a.last) errors.push('set aside: not all 41 places are on the page');
+          if (a.vw < 768 && a.across !== 3) errors.push(`set aside: ${a.across} pictures across on a phone, 3 expected (${a.pictures} pictures)`);
+          if (a.vw < 768 && !(a.yes && a.no && a.yes.t >= 0 && a.yes.b <= a.vh && a.no.b <= a.vh)) errors.push(`set aside: Yes and No are not on the screen (${JSON.stringify({ yes: a.yes, no: a.no, vh: a.vh })})`);
+          if (a.scrollW > a.vw + 1) errors.push('set aside: the page scrolls sideways');
+          await page.getByText('W1 41', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
+          await page.waitForTimeout(600);
+          const b = await layout();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-end-${theme}.png`), fullPage: false });
+          if (a.vw < 768 && !(a.yes && b.yes && Math.abs(a.yes.t - b.yes.t) <= 1)) errors.push('set aside: the answers move when the pictures scroll');
+          const big = () => page.evaluate(() => [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).filter((r) => r.width > 0.7 * window.innerWidth).length);
+          const tile = page.getByLabel(/Tap to make it bigger/).last();
+          await tile.click().catch(() => null);
+          await page.waitForTimeout(1500);
+          const opened = await big();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-big-${theme}.png`), fullPage: false });
+          if (!opened) errors.push('set aside: tapping a picture did not make it big');
+          await page.getByText('Close', { exact: true }).last().click().catch(() => null);
+          await page.waitForTimeout(800);
+          if (await big()) errors.push('set aside: the big picture did not close');
+          await ready();
+          await page.getByText('Yes, none of them is a tag', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(1200);
+          if (!(seen.aside.answered === 'not_a_tag' && seen.aside.shown === 'stub-aside' && seen.aside.members === 41)) errors.push(`set aside: Yes did not save "not a tag" on all 41 places (${JSON.stringify(seen.aside)})`);
+          seen.aside = null;
+          // WHICH MARK IS IT? Every mark of a long list has a button a finger can hit, nothing is off the side, and there is a way back.
+          seen.marks = 'one';
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText(/It is a tag/).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await ready();
+          await page.getByLabel('It is a tag', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(700);
+          const grid = await page.evaluate(() => ({ vw: window.innerWidth, vh: window.innerHeight, scrollW: document.documentElement.scrollWidth,
+            btns: [...document.querySelectorAll('[role="button"]')].filter((e) => /^It is [DW]\d+$/.test(e.getAttribute('aria-label') || '')).map((e) => { const r = e.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), l: r.left, r: r.right }; }) }));
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `which-mark-${theme}.png`), fullPage: false });
+          if (grid.btns.length !== 36) errors.push(`which mark: ${grid.btns.length} buttons, 36 expected`);
+          const thin = grid.btns.filter((r) => r.w < 60 || r.h < 44 || r.l < 0 || r.r > grid.vw);
+          if (thin.length) errors.push(`which mark: ${thin.length} buttons are too small for a finger or off the screen (${JSON.stringify(thin[0])})`);
+          if (grid.scrollW > grid.vw + 1) errors.push('which mark: the page scrolls sideways');
+          await page.getByText('Go back: it is not one of these', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(400);
+          if (!(await page.evaluate(() => (document.body.innerText || '').includes('Not a tag')))) errors.push('which mark: no way back to "Not a tag"');
+          // A TAG WITH NO CIRCLE: the whole floor, zoomed in to tap
+          seen.marks = 'floor';
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText(/one has no circle/).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await ready();
+          await page.getByLabel(/^No, one has no circle/).first().click().catch(() => null);
+          await page.waitForTimeout(1500);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `floor-tap-${theme}.png`), fullPage: false });
+          const pic = page.getByLabel('The floor. Tap each tag with no circle.').first();
+          const wide = await pic.boundingBox().catch(() => null);
+          if (!wide || wide.width < 2 * grid.vw) errors.push('floor tap: the floor is not shown big enough to read its tags');
+          if (wide && Math.abs(wide.x + wide.width / 2 - grid.vw / 2) > 0.25 * grid.vw && grid.vw < 768) errors.push('floor tap: the picture does not open on the middle of the floor');
+          await page.mouse.click(Math.round(grid.vw < 768 ? grid.vw / 2 : wide ? wide.x + wide.width / 2 : 0), Math.round(wide ? wide.y + wide.height / 2 : 0));
+          await page.waitForTimeout(500);
+          if (!(await page.evaluate(() => /1 place marked/.test(document.body.innerText || '')))) errors.push('floor tap: a tap on the picture marked no place');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `floor-tapped-${theme}.png`), fullPage: false });
+          seen.marks = null;
+        }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
           const t = await page.evaluate(() => document.body.innerText || '');
@@ -1943,8 +2238,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
           if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.getByText('Drawings that disagree (3)', { exact: true }).scrollIntoViewIfNeeded();
+            await page.getByText('Drawings that disagree (7)', { exact: true }).scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
+            await page.getByText(/^Doors F1, F2 and F3: the door schedule shows/).first().scrollIntoViewIfNeeded();
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-schedule-${theme}.png`) });
+            await page.getByText(/^Doors D30 and F4 are in the door schedule/).first().scrollIntoViewIfNeeded();
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-unplanned-${theme}.png`) });
           }
           await page.getByText('See it on the drawing', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);

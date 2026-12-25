@@ -71,6 +71,10 @@ FLOORS = ("1", "2", "3", "4", "Mezz", "Roof")      # the usual order; the column
 PLACEMENT_CAVEAT = "count confirmed from tag symbols; placement not proven"
 _PERSON_SAYS = re.compile(r"counted by [^;:]+: confirmed by a person from the drawing(?: \(typical floor[^)]*\))?")
 _COVERED_SAYS = re.compile(r"door type \S+ from the drawing's own text \(covered on the printed sheet\); door confirmed by [^;:()]*[^;:() ]")
+#: a scheduled mark not found on some floors (lib.plan_takeoff_export._not_found_lines): the app's own sentences, said whole
+_NOT_FOUND = re.compile(r"\S+ is in the (?:door|window) schedule, but no \S+ (?:door|window) tag was found on [^;]+?\."
+                        r"(?: A person checked the places where it is printed on [^;]+?: none is a tag\.)?")
+_ZERO = re.compile(r"0 on [^;]+?, checked by [^;]+")
 NOT_COUNTED = "Not counted for the whole building"
 NOT_COUNTED_CELL = "not counted"
 
@@ -196,10 +200,15 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
+    if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
+        return raw             # lib.plan_takeoff_export._no_tag_lines writes it whole, with its number and sheet
+    said = _NOT_FOUND.search(raw)
+    if said:
+        return said.group(0)
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
     if m:
         noun = m.group(1).lower()
-        return f"In the {noun} schedule, but no {noun} tag for it is drawn on any floor plan, so there is nothing to count."
+        return f"In the {noun} schedule, but the app found no {noun} tag it can read for it on the floor plans, so no number is given."
     m = re.search(r"prints it \d+ more time\(s\) than a tag symbol was read for \((\d+) tag symbol\(s\) read, (\d+) printed", raw)
     if m:
         who = re.match(r"(\S+) on (\S+)", raw)
@@ -253,6 +262,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     if re.search(r"nothing located; the schedule prints qty see plan", raw, re.I):
         return "the schedule only says the quantity is on the plans, and none was found there, so no number is given"
     r = raw.lower()
+    if trade == "Doors & windows" and r.startswith("no located symbols"):
+        return "no tag for it is confirmed on the drawings yet"
     rules = (
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
         (r"^not stated: a figure", "the room name printed with the figure could not be read whole"),
@@ -267,7 +278,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"leader line runs into too many", "pipe riser tags were found but the line to the pipe could not be followed, so no riser is placed"),
         (r"not located|no pipe circle", "pipe riser tags were found but none could be matched to a pipe, so no riser is placed"),
         (r"printed room areas|printed .* sq ft|no area is printed", "the printed room area and the drawn room do not agree"),
-        (r"no identifier column|cannot be counted", "the schedule has no item numbers, so items cannot be counted"),
+        (r"no identifier column|cannot be counted", "the app could not read item numbers in the schedule, so its items cannot be counted"),
         (r"no located symbols", "no symbol was found on the drawing"),
         (r"legend symbol count", "symbol counts are not yet checked against a benchmark"),
         (r"light fixture", "fixture counts are not yet checked against a benchmark"),
@@ -391,6 +402,16 @@ def _at_least_why(lns) -> str:
     checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY
+    # the whole building's line says every sheet; a floor's says its own
+    drawn = [m.group(0) for c in checks[::-1] for m in [re.search(r"\d+ (?:is|are) drawn in this set with no tag the app can read(?: \(sheets? [^)]*\))?", c)] if m]
+    if drawn:
+        return f"At least this many - {drawn[0]}"
+    named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*)", c)] if m]
+    if named:
+        return f"At least this many - {named[0]}"
+    twice = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many, (unless some are drawn twice: .*)", c)] if m]
+    if twice:
+        return f"At least this many, {twice[0]}"
     parts = []
     for c in checks:
         for marker, text in (("only says to see the plans", "the schedule only says to see the plans, so it gives no number to check this count against"),
@@ -566,8 +587,15 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         # A COUNT A PERSON MADE FROM THE DRAWING says so, with who (lib.plan_spot_questions)
         said = list(dict.fromkeys(m for ln in lns for m in (
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
+        said += list(dict.fromkeys(m for ln in lns for rx in (_NOT_FOUND, _ZERO)
+                                   for m in rx.findall(str(getattr(ln, "check", "") or ""))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
+        # A TAG THE SCHEDULE DOES NOT LIST, counted from the plans (lib.plan_takeoff_export._unlisted_counted)
+        unl = list(dict.fromkeys(m.lower() for ln in lns for m in re.findall(
+            r"Not in the (?:door|window) schedule: ask the architect for the type\.", str(getattr(ln, "check", "") or ""))))
+        if unl:
+            cav = "; ".join(x for x in [cav] + [u.rstrip(".") for u in unl] if x)
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
             cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
         if rl:
@@ -680,6 +708,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             why = f"sheet {sheet.split('.')[0]}{' (' + where + ')' if where else ''}: {why}. Count the risers on this sheet by hand"
         key = (sk, tn, why)
         nc[key] += 1
+        if re.match(r"\d+ (?:door|window)s? (?:is|are) drawn on sheet \S+ with no tag", why):
+            nouns[key] = ("sheet", "sheets")               # one entry is one sheet; its own words say how many are on it
         if mark and trade == "Equipment" and mark not in marks[key]:
             marks[key].append(mark)
         if reason is not None and ("no wall layer" in str(reason).lower()):
@@ -778,7 +808,9 @@ def area_table(p: "Plain", k: str) -> Tuple[List[str], List[List[Any]], List[Any
 def printed_who(q: "PrintedRoom") -> str:
     return f"Apartment {q.unit}" if q.unit else "Floor level"
 
-def _counted_words(n: int) -> str:
+def _counted_words(n: int, least: int = 0) -> str:
+    if n == 0 and least:
+        return f"No count is final yet: {least} {'is' if least == 1 else 'are'} \"at least\""
     return "No items are counted" if n == 0 else f"{n} item{'s are' if n != 1 else ' is'} counted"
 
 
@@ -962,7 +994,8 @@ FOOTNOTE = ("Counts are for the whole building where a row says Yes. A row marke
             "part of it was not counted (the By floor page shows which floors). Wall lengths do not include the "
             "header over a door that could not be matched on the drawing.")
 BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whole building. \"not counted\" means the "
-                  "drawings did not let us count that floor; an empty box means there are none on that floor.")
+                  "drawings did not let us count that floor; an empty box means no tag for it was found on that floor. Doors and "
+                  "windows drawn with no tag are on the Not checked list.")
 
 
 def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
@@ -1069,7 +1102,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
         for note in floor_notes(p, k):
             out.append(f"<div class='hdrnote'>{e(note)}</div>")
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked), sum(1 for r in p.rows if r.minimum))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul></body></html>")

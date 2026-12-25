@@ -152,11 +152,49 @@ def _set_phrase(label: str, sets: int) -> str:
 MINIMUM_CHECK = "at least this many: some tags on this floor could not be read"
 
 
-def _is_minimum(rows: Sequence[Dict[str, Any]]) -> bool:
+OPEN_CHECK = ("at least this many: places on the drawings that may be this tag are waiting for an answer")
+
+
+UNASKED_CHECK = "at least this many: places on the drawings that may be this tag are not counted, look for them on the drawing"
+
+
+def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
+    """what is drawn with no tag the app can read, when that is all that keeps the count open"""
+    px = [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    doubt = next((d for p in px for d in p.get("doubt_any" if whole else "doubt") or []), None)
+    if doubt:
+        return "at least this many" + doubt
+    if any(p.get("waiting_any" if whole else "waiting") for p in px):
+        return UNASKED_CHECK if any(p.get("unasked_any" if whole else "unasked") for p in px) else OPEN_CHECK
+    n = max((int(p.get("untagged_any" if whole else "untagged") or 0) for p in px), default=0)
+    if not n:
+        return OPEN_CHECK
+    on = list(dict.fromkeys(s for p in px for s in p.get("untagged_on") or [])) if whole else []
+    return (f"at least this many: {n} {'is' if n == 1 else 'are'} drawn {'in this set' if whole else 'on this floor'} with no tag "
+            f"the app can read" + (f" (sheet{'s' if len(on) != 1 else ''} {', '.join(on)})" if on else ""))
+
+
+def _unlisted_check(items: Sequence[Dict[str, Any]], whole: bool) -> str:
+    """why the count of a mark no schedule lists is "at least", "" when nothing on its drawings is in doubt"""
+    items = [h for h in items if h.get("open_any" if whole else "open")]
+    if not items:
+        return ""
+    texts = sorted({str(t) for h in items for t in h.get("also_in") or []})
+    if texts:
+        said = ", ".join('"%s"' % t for t in texts[:3])
+        return f"at least this many: {'tags that read' if len(texts) > 1 else 'a tag that reads'} {said} {'are' if len(texts) > 1 else 'is'} not in it"
+    return _untagged_check([{"payload": h} for h in items], whole)
+
+
+def _is_open(rows: Sequence[Dict[str, Any]], key: str) -> bool:
+    return any(isinstance(r.get("payload"), dict) and r["payload"].get(key) for r in rows)
+
+
+def _is_minimum(rows: Sequence[Dict[str, Any]], building: bool = False) -> bool:
     """A count that rests on tag symbols read by OCR is a minimum: an unread
     symbol is never counted, so the true number may be higher."""
-    return any(isinstance(r.get("payload"), dict)
-               and r["payload"].get("count_basis") == "tag_symbol_ocr" for r in rows)
+    return _is_open(rows, "open_any" if building else "open") or any(
+        isinstance(r.get("payload"), dict) and r["payload"].get("count_basis") == "tag_symbol_ocr" for r in rows)
 
 
 def _sentence(subject: str, n: int, thing: str, set_phrase: str, minimum: bool = False) -> str:
@@ -477,7 +515,9 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
     if minimum is None:
         minimum = bool(n) and _is_minimum(rows)
     if minimum:
-        mc = MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK)
+        whole = scope == BUILDING
+        mc = (_untagged_check(rows, whole) if _is_open(rows, "open_any" if whole else "open")
+              else MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK))
         check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
@@ -577,8 +617,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      _mech_count_note(rows_t) if n else "",
                      _building_typical_note(rows_t), _person_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
-                                    _is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
-                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))),
+                                    _is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
+                 why=why, minimum=(bool(n) and (_is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n))),
                  minimum_check=_mech_minimum_check(fam, tag))
 
 
@@ -692,21 +732,12 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                 rows = by_sheet.get(sheet) or []
                 level = next((str(r.get("sheet_title")) for r in rows if r.get("sheet_title")), sheet)
                 sheets, src = _source(rows[:1], ctx.sources) if rows else (sheet, "")
-                if not any(ln.item == name and ln.tag == shown and ln.level == level
-                           and ln.set_label == label for ln in ctx.refused):
+                if not any(str(r.get("label")) == tag for r in rows) and not any(ln.item == name and ln.tag == shown and ln.level == level
+                             and ln.set_label == label for ln in ctx.refused):
                     typ = _typical_of(rows)
                     ctx.refused.append(Line(DOORS_WINDOWS, name, shown, FLOOR, level, None, "ea",
                                             label, sheets, src, typical_check(typ) if typ else "",
                                             "", detail))
-                # the building total of a tag refused on any floor is not stated
-                for ln in list(ctx.out):
-                    if (ln.trade == DOORS_WINDOWS and ln.item == name and ln.tag == shown
-                            and ln.scope == BUILDING and ln.set_label == label):
-                        ctx.out.remove(ln)
-                        ctx.refused.append(ln._replace(
-                            qty=None, sentence="", minimum=False,
-                            reason=f"{shown} was not counted on every floor ({detail}); "
-                                   "a building total would be short"))
             else:
                 hit = next((i for i, ln in enumerate(ctx.refused)
                             if ln.trade == DOORS_WINDOWS and ln.item == name and ln.tag == shown
@@ -720,11 +751,189 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                         reason=detail + (f"; also: {old.reason}" if old.reason else ""))
 
 
+def _plain_floor(lv: str) -> str:
+    m = re.search(r"(\d+)(?:ST|ND|RD|TH)", str(lv).upper())
+    return str(lv) if str(lv)[:1].islower() or not m else f"{_ordinal(int(m.group(1)))} floor"
+
+
+UNLISTED_NOTE = "Not in the {kind} schedule: ask the architect for the type."
+
+
+def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks, t: str, tag: str,
+                      items: Sequence[Dict[str, Any]], kind: str, label: str) -> bool:
+    """A tag the plans print that no schedule lists, COUNTED FROM THE PLANS when every sheet that prints it carries the
+    proof (lib.plan_unlisted_tags: each tag's outline, ONE drawn door, the size printed beside it) and the sheets agree on
+    ONE size: its own lines (never merged with a scheduled tag), a line per floor and the building. True when it was
+    written; False leaves the caller's refusal exactly as it has always been. The figure carries no schedule basis: it is
+    a count of tags proven on the drawings, and says so."""
+    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items):
+        return False
+    from lib import plan_unlisted_tags as _pun
+    ok, printed_size = _pun.one_size([h["proven"] for h in items])
+    if not ok:
+        return False
+    book = ob.tracks.get(t)
+    if book is None:
+        return False
+    per_sheet: Dict[str, int] = {}
+    said_on: Dict[str, str] = {}                           # per sheet: why its number is "at least", "" when it is exact
+    for h in items:
+        per_sheet[str(h.get("sheet"))] = int(h["proven"]["count"])
+        said_on[str(h.get("sheet"))] = _unlisted_check([h], False)
+    named = sorted({str(w) for h in items for w in h["proven"].get("named_by") or []})
+    open_any = _unlisted_check(items, True)
+    floors: List[Tuple[str, int, List[Dict[str, Any]], str]] = []     # (level words, count, rows to cite, why "at least")
+    for sheet, n in sorted(per_sheet.items()):
+        rows = [r for r in records if r.get("record_type") == "glyph" and r.get("sheet_number") == sheet
+                and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
+                and str(r["payload"].get("track") or S._FILED) == t]
+        if not rows:
+            return False                                   # no floor this sheet is for is known: today's wording stands
+        typ = _typical_of(rows)
+        if typ:
+            for lv in typ:
+                floors.append((_floor_word(lv), n, rows, said_on[sheet]))
+        else:
+            k = S._row_floor(rows[0])
+            if not k:
+                return False
+            floors.append((book.titles.get(k) or k, n, rows, said_on[sheet]))
+    size = f"{_num(printed_size[0])} x {_num(printed_size[1])}" if printed_size else "size not shown"
+    from lib import plan_unlisted_tags as _pun
+    rows_of = {sh: [r for r in records if r.get("record_type") == "glyph" and r.get("sheet_number") == sh
+                    and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
+                    and str(r["payload"].get("track") or S._FILED) == t] for sh in per_sheet}
+    total = _pun.building_total(per_sheet, {sh: _pun.sheet_levels(rs, book.titles.get(S._row_floor(rs[0])) or "" if rs else "") for sh, rs in rows_of.items()})   # the item's number too
+    if total != sum(n for _l, n, _r, _w in floors):
+        return False
+    item = f"{kind.capitalize()}s left out of the list"
+    note = UNLISTED_NOTE.format(kind=kind)
+    who = f"{sum(int(h['proven'].get('named') or 0) for h in items)} of them named by {', '.join(named)}" if named else ""
+    shown = f"{S._type_name(tag)} ({size} in)" if printed_size else f"{S._type_name(tag)} ({size})"
+    for lvl, n, rows, why in floors:
+        sheets, src = _source(rows, ctx.sources)
+        ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, lvl, n, "ea", label, sheets, src,
+                            _join_check(f"counted from the plans; {note}", why),
+                            f"{S._type_name(tag)}, {size}, {'at least ' if why else ''}{n}, counted from the plans. {note}", "", bool(why)))
+    allrows = [r for _l, _n, rs, _w in floors for r in rs]
+    sheets, src = _source(allrows, ctx.sources)
+    ctx.out.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", total, "ea", label, sheets, src,
+                        _join_check(f"counted from the plans: {', '.join(f'{_plain_floor(lv)} {n}' for lv, n, _r, _w in floors)}", who, note, open_any),
+                        f"{S._type_name(tag)}, {size}, {'at least ' if open_any else ''}{total}, counted from the plans. {note}", "", bool(open_any)))
+    return True
+
+
+def _level_words(levels) -> str:
+    """"floors 2 to 4", "floor 1 and cellar", ... : every floor named, in order."""
+    nums = sorted({int(x) for x in levels if str(x).isdigit()})
+    named = list(dict.fromkeys(str(x) for x in levels if not str(x).isdigit()))
+    parts = []
+    if nums:
+        run = len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1))
+        parts.append(f"floors {nums[0]} to {nums[-1]}" if run else
+                     ("floor " if len(nums) == 1 else "floors ") + ", ".join(str(n) for n in nums))
+    parts += [x if len(x) > 20 else f"the {x.lower()}" for x in named]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+NO_TAG_ITEM = "{noun} drawn with no tag"
+
+
+def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A DOOR OR WINDOW DRAWN WITH NO TAG is in no type's number, and nobody is asked about it: one line a sheet says how many and
+    where, so it is on the Not checked list and not only a reason beside every type."""
+    from lib.plan_sheet_check import _names_nothing
+    drawn: Dict[Tuple[str, str, str], set] = {}
+    title: Dict[str, str] = {}
+    for r in records:
+        if not _names_nothing(r) or r["payload"].get("label_at"):
+            continue
+        p = r["payload"]
+        noun = "window" if "WINDOW" in str(p.get("family") or "").upper() and "DOOR" not in str(p.get("family") or "").upper() else "door"
+        key = (str(p.get("track") or S._FILED), noun, str(r.get("sheet_number") or ""))
+        drawn.setdefault(key, set()).add(tuple(p.get("symbol_bbox") or (id(r),)))
+        title[key[2]] = str(r.get("sheet_title") or "")
+    for (t, noun, sheet), what in sorted(drawn.items()):
+        n = len(what)
+        ctx.refused.append(Line(
+            DOORS_WINDOWS, NO_TAG_ITEM.format(noun=noun + "s"), "(all)", FLOOR, title[sheet], None, "ea", ob.labels.get(t) or S._FILED_LABEL,
+            sheet, "", "", "", f"{n} {noun}{'s are' if n != 1 else ' is'} drawn on sheet {sheet} with no tag the app can read, so "
+                               f"{'they are' if n != 1 else 'it is'} in no type's number. Look at {'them' if n != 1 else 'it'} on the drawing"))
+
+
+def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A SCHEDULED DOOR OR WINDOW MARK WITH NO TAG ON A FLOOR is said once per mark for the whole set, never as a confirmed 0
+    and never as a question: "D1 is in the door schedule, but no D1 door tag was found on floors 2 to 4." A floor whose count
+    is still refused is not "not found" (it has its own line). A person who answered every place "not a tag" is said too."""
+    from lib import plan_spot_questions as _Q
+    for t, book in ob.tracks.items():
+        label = ob.labels.get(t) or S._FILED_LABEL
+        mine = [h for h in records if h.get("record_type") == "set_health"
+                and str(h.get("track") or S._FILED) == str(t or S._FILED)]
+        rows_all = book_rows(book)
+        refused_k = S._refused_floors(book)
+        floors = {}
+        for k in {S._row_floor(r) for r in rows_all if S._row_floor(r)} - refused_k:
+            on_k = [r for r in rows_all if S._row_floor(r) == k]
+            lv = S._title_level(book.titles.get(k)) if book.titles.get(k) else None
+            floors[k] = (_typical_of(on_k) or [str(lv if lv is not None else k)],
+                         {str(r.get("sheet_number") or "") for r in on_k})
+        for name, fam in sorted(book.families.items()):
+            up = name.upper()
+            noun = "door" if "DOOR" in up else "window" if "WINDOW" in up else ""
+            if not noun:
+                continue
+            for tag in fam.tags:
+                rows_t = [r for r in fam.rows if r.get("label") == tag]
+                still = {str(h.get("sheet") or "") for h in mine
+                         if h.get("kind") == _TAG_COUNT_REFUSED and str(h.get("subject")) == tag}
+                looked = [h for h in mine if h.get("kind") == _Q.NONE_FOUND and str(h.get("subject")) == tag]
+                # A CONFIRMED 0 (a person looked, the sheet reconciles, nothing read): a floor line of 0, with who looked
+                zeros = [h for h in mine if h.get("kind") == _Q.NONE_CONFIRMED and str(h.get("subject")) == tag]
+                zero_levels = set()
+                for h in zeros:
+                    for lv in h.get("levels") or []:
+                        if str(lv) in zero_levels:
+                            continue
+                        zero_levels.add(str(lv))
+                        level = _floor_word(str(lv)) if len(h.get("levels") or []) > 1 else str(h.get("sheet_title") or h.get("sheet"))
+                        said = f"0 on {_level_words([str(lv)])}, checked by {h.get('by') or 'a person'}"
+                        ctx.out.append(Line(DOORS_WINDOWS, name, S._type_name(tag), FLOOR, level, 0, "ea", label,
+                                            str(h.get("sheet") or ""), "", said, said, ""))
+                missing = [lv for k, (lvs, sheets) in floors.items()
+                           if not any(S._row_floor(r) == k for r in rows_t) and not (sheets & still) for lv in lvs]
+                seen = [str(lv) for h in looked for lv in h.get("levels") or []]
+                missing = [lv for lv in dict.fromkeys(missing + seen) if lv not in zero_levels]
+                # a whole schedule with nothing located already says so ("no located symbols"): the statement is for a mark
+                # whose schedule's tags WERE read somewhere, or that somebody or the pass looked for by name
+                if not missing or not (fam.rows or seen or zeros or still):
+                    continue
+                shown = S._type_name(tag)
+                words = f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {_level_words(missing)}."
+                if seen:
+                    words += f" A person checked the places where it is printed on {_level_words(seen)}: none is a tag."
+                counted = [i for i, ln in enumerate(ctx.out) if ln.trade == DOORS_WINDOWS and ln.item == name
+                           and ln.tag == shown and ln.set_label == label]
+                if counted:
+                    # said on the counted line: a refused line here would take the floors that WERE counted out of the total
+                    for i in [j for j in counted if ctx.out[j].scope == BUILDING] or counted:
+                        ctx.out[i] = ctx.out[i]._replace(check=_join_check(ctx.out[i].check, words))
+                    continue
+                hit = next((i for i, ln in enumerate(ctx.refused) if ln.trade == DOORS_WINDOWS and ln.item == name
+                            and ln.tag == shown and ln.scope == BUILDING and ln.set_label == label), None)
+                if hit is None:
+                    ctx.refused.append(Line(DOORS_WINDOWS, name, shown, BUILDING, "", None, "ea", label, "", "", "", "", words))
+                else:
+                    old = ctx.refused[hit]
+                    ctx.refused[hit] = old._replace(reason=_join_check(old.reason, words))
+
+
 def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """A door or window tag the plans print that no schedule lists (set health `plan_tag_not_in_schedule`,
     Baily S18, the closet doors): one refused Doors & windows line per tag, never silence. It carries no count
     of its own: nothing proves what it is."""
     by_tag: Dict[Tuple[str, str], List[str]] = {}
+    items_of: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for h in records:
         if h.get("record_type") != "set_health" or h.get("kind") != "plan_tag_not_in_schedule":
             continue
@@ -732,6 +941,7 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         if not tag or not sheet.upper().startswith("A"):
             continue                   # a mechanical plan's unlisted tag is not a door or a window
         by_tag.setdefault((str(h.get("track") or S._FILED), tag), []).append(sheet)
+        items_of.setdefault((str(h.get("track") or S._FILED), tag), []).append(h)
     for (t, tag), sheets in sorted(by_tag.items()):
         book = ob.tracks.get(t)
         label = ob.labels.get(t) or S._FILED_LABEL
@@ -743,6 +953,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         item = sib[0] if len(sib) == 1 else "DOOR SCHEDULE" if kind == "door" else "Door and window tags"
         shown = S._type_name(tag)
         if any(ln.item == item and ln.tag == shown and ln.set_label == label for ln in ctx.refused):
+            continue
+        if _unlisted_counted(ctx, records, ob, t, tag, items_of.get((t, tag), []), kind, label):
             continue
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
         ctx.refused.append(Line(
@@ -955,6 +1167,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
     _opening_health_lines(ctx, records, ob)
+    _not_found_lines(ctx, records, ob)
+    _no_tag_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)
@@ -986,6 +1200,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
 
 _COLUMNS = ("Item", "Tag / type", "Scope", "Level", "Qty", "Unit", "Set", "Sheets",
             "Source (file, page)", "Cross-check", "Verified as")
+NOT_COUNTED_SHEET = "Not counted, and why"
+_NOT_COUNTED_COLUMNS = ("Floor", "Sheet", "Where on the sheet", "Mark", "Why it was not counted", "Now", "Drawing set")
 _REFUSED_COLUMNS = ("Trade", "Item", "Tag / type", "Scope", "Level", "Set", "Sheets",
                     "Source (file, page)", "Reason")
 
@@ -1157,7 +1373,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
 
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
-          code_sha: str = "", only: Optional[str] = None) -> bytes:
+          code_sha: str = "", only: Optional[str] = None, not_counted: Sequence[Dict[str, Any]] = ()) -> bytes:
     """The .xlsx: "What to order" first (plain words), then every detailed
     sheet, "Details - <trade>", with the refused sheet last. `only` cuts the
     file to one drawing set ("filed" or "latest")."""
@@ -1223,6 +1439,14 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
              o.width_ft, o.note) for o in tr.openings])
         extra_refused = [(l.trade, l.item, l.detail, l.basis, l.level, l.track, l.sheet, l.source,
                           l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused]
+    # NOT SILENT: the places left out without asking, the same list the questions screen reads (plan_sheet_check.not_counted)
+    left_out = [r for r in not_counted if only is None or ("filed" if r.get("track", "filed") == "filed" else "latest") == only]
+    if left_out:
+        ws = wb.create_sheet(NOT_COUNTED_SHEET)
+        sheet(ws, _NOT_COUNTED_COLUMNS, [
+            (r.get("floor"), r.get("sheet"), r.get("place"), r.get("mark"), r.get("why"),
+             "A person said it is a door or window: counted" if r.get("counted") else "Not counted",
+             "Filed set" if r.get("track", "filed") == "filed" else "Latest set") for r in left_out])
     ws = wb.create_sheet(details(REFUSED_SHEET))
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,

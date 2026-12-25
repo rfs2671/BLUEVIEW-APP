@@ -198,7 +198,7 @@ def test_every_left_out_equipment_line_names_the_equipment_by_its_printed_mark()
         "PTAC-7: we found 118 on the plans but the schedule says 134, so no number is given": 1,
         "ERV-1, ERV-2: no symbol was found on the drawing": 2,
         "GX-1: the schedule only says the quantity is on the plans, and none was found there, so no number is given": 1,
-        "MAKE-UP AIR UNIT SCHEDULE: the schedule has no item numbers, so items cannot be counted": 1}
+        "MAKE-UP AIR UNIT SCHEDULE: the app could not read item numbers in the schedule, so its items cannot be counted": 1}
 
 
 def _count_line(tag, check, minimum=True, qty=1):
