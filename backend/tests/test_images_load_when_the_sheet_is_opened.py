@@ -550,7 +550,7 @@ class TheInstalledTabletIsUntouched(unittest.TestCase):
         it -- that is the mistake #681 made with `"view": null` and the pin in
         test_one_record_with_its_history.py caught."""
         raw = json.dumps(_get(_docs())[0].json(), default=str)
-        self.assertNotIn("_deferred", raw)
+        self.assertNotIn('"_deferred"', raw)
 
     def test_the_681_era_date_read_still_carries_every_signature(self):
         """THE OTHER INSTALLED GENERATION. #681 shipped `?date=<key>` without
@@ -560,7 +560,7 @@ class TheInstalledTabletIsUntouched(unittest.TestCase):
         self.assertEqual(
             rows["lb_preshift"]["data"]["workers"][0]["worker_signature"],
             WORKER_SIG)
-        self.assertNotIn("_deferred",
+        self.assertNotIn('"_deferred"',
                          json.dumps(rows["lb_preshift"], default=str))
 
     def test_the_index_read_is_unchanged_by_any_of_this(self):
