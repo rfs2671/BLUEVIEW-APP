@@ -1937,7 +1937,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
         }
         if (CHANGED_MUST_SHOW[route]) {
-          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), CHANGED_MUST_SHOW[route][0], { timeout: 20000 }).catch(() => null);
+          await page.waitForFunction((all) => all.every((w) => (document.body.innerText || '').includes(w)), CHANGED_MUST_SHOW[route], { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
           if (process.env.SMOKE_SHOT_DIR) {
