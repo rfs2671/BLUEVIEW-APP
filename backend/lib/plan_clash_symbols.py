@@ -485,8 +485,9 @@ def _toilets(sh: _Sheet) -> Optional[List[Tuple[float, float]]]:
     pages = {str(p.get("page_id")): p for p in sh.ctx.pages}
     reg = sh.row.get("registration") or {}
     out: Optional[List[Tuple[float, float]]] = None
-    for pid, off, k in ((str(sh.row.get("plumbing_page_id")), (float(reg.get("dx") or 0.0), float(reg.get("dy") or 0.0)), float(reg.get("scale") or 1.0)),
-                        (sh.a_pid, (0.0, 0.0), 1.0)):
+    from lib.plan_align import to_arch_point
+    own = {"dx": 0.0, "dy": 0.0}
+    for pid, at in ((str(sh.row.get("plumbing_page_id")), dict(reg, dx=float(reg.get("dx") or 0.0), dy=float(reg.get("dy") or 0.0))), (sh.a_pid, own)):
         try:
             pg = sh.ctx.open_page(pages[pid]) if sh.ctx.open_page is not None and pid in pages else None
             if pg is None:
@@ -497,7 +498,7 @@ def _toilets(sh: _Sheet) -> Optional[List[Tuple[float, float]]]:
                 pg.close()
         except Exception:
             continue
-        out = (out or []) + [(x * k - off[0], y * k - off[1]) for t, x, y in words if TOILET_WORD.fullmatch(t)]
+        out = (out or []) + [to_arch_point(x, y, at) for t, x, y in words if TOILET_WORD.fullmatch(t)]
     sh.toilets = out
     return out
 

@@ -126,10 +126,12 @@ export const NO_SLAB_TITLE = 'Wall square feet can\'t be worked out for these fl
 /** Every question has been given some answer (yes, no or not sure). */
 export const allAnswered = (questions) => (Array.isArray(questions) ? questions : []).every((q) => !!q.answer);
 
-const partOf = (q) => (isWallQuestion(q) ? 'walls' : isDeckQuestion(q) ? 'deck' : 'spot');
+/** Every list of questions the server keeps, in the order they are asked, and the call (planToolsAPI) that reads it. */
+export const QUESTION_LISTS = { spot: 'spotQuestions', deck: 'deckQuestions', columns: 'columnQuestions', layers: 'layerQuestions', walls: 'wallQuestions' };
+const partOf = (q) => (isWallQuestion(q) ? 'walls' : isColumnQuestion(q) ? 'columns' : isLayerQuestion(q) ? 'layers' : isDeckQuestion(q) ? 'deck' : 'spot');
 export const isWaiting = (state) => state === 'needs_prepare' || state === 'preparing';
 
-/** One list from the three the server keeps. `got`: { spot, deck, walls }, null for one that did not come, whatever the reason. One
+/** One list from those the server keeps. `got`: one entry for each of QUESTION_LISTS, null for one that did not come, whatever the reason. One
  * that failed never hides the others: what came of it before is kept (`unchecked`), and one that never came is said (`lost`).
  * `was`: the list on the screen, or null. */
 export function mergeLists(was, got) {
@@ -145,8 +147,8 @@ export function mergeLists(was, got) {
   const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted,
     answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
-  const walls = part('walls', { questions: old('walls') });
-  return { ...mergeWalls(mergeDeck(spot, deck), walls), spot_state: spot.state, came, lost, unchecked };
+  const [columns, layers, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
+  return { ...mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), columns), layers), walls), spot_state: spot.state, came, lost, unchecked };
 }
 
 /** Whether the server said something about question `q` in what it sent (see mergeLists). */
@@ -177,14 +179,20 @@ export function openFailWords(errors) {
 
 /** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
  * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
- * have no slab question still get their way in. */
-export function bannerFor(spot, deck) {
+ * have no slab question still get their way in. `more`: the column, layer and wall lists, asked for only when those two have nothing. */
+export function bannerFor(spot, deck, more) {
   const small = 'Each one is a picture and a yes or no. It takes a few seconds.';
   const words = bannerWords(spot);
   if (words) return { words, small, button: 'Answer the questions', primary: true };
   const open = ((deck && deck.questions) || []).filter((q) => !q.answer).length;
   if (open) {
     return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
+  }
+  const openIn = (name) => ((((more || {})[name] || {}).questions) || []).filter((q) => !q.answer).length;
+  const [columns, walls] = [openIn('columns'), openIn('layers') + openIn('walls')];
+  if (columns + walls) {
+    return { words: `${columns + walls} quick question${columns + walls === 1 ? '' : 's'} about ${[walls && 'walls', columns && 'columns'].filter(Boolean).join(' and ')}`,
+      small, button: 'Answer the questions', primary: true };
   }
   const n = noSlabRows(mergeDeck(null, deck)).length;
   if (!n) return sizesBanner(spot);
@@ -293,6 +301,48 @@ export function mergeWalls(spot, walls) {
   return { ...base, state, questions: [...(base.questions || []), ...w] };
 }
 
+// ── "Is this a column?" (backend lib/plan_column_questions.py): an outline the structural reader could not measure ──
+export const isColumnQuestion = (q) => !!q && q.kind === 'column_confirm';
+
+/** The list with the column questions after it. They are yes / no questions like the others and count among them
+ * ("Question 3 of 9"). A column list that failed or is empty changes nothing. */
+export function mergeColumns(spot, cols) {
+  const c = cols && Array.isArray(cols.questions) ? cols.questions : [];
+  if (!c.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: [...(base.questions || []), ...c] };
+}
+
+/** What a button leaves behind on a column question, in plain words. */
+export const COLUMN_ANSWER_NOTES = {
+  yes: 'Yes: it is counted as a column. Its size is left to be measured on the structural drawing.',
+  no: 'No: it is left out of the column count.',
+  not_sure: 'Not sure: the column count of this floor stays unconfirmed. It is asked again later.',
+};
+
+// ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
+// and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag
+// differently, a stud with no width, walls drawn off their legend's thickness
+export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch'];
+export const isLayerQuestion = (q) => !!q && LAYER_KINDS.includes(q.kind);
+
+/** The list with the layer questions after it: yes / no questions like the others. An empty or failed list changes nothing. */
+export function mergeLayers(spot, layers) {
+  const c = layers && Array.isArray(layers.questions) ? layers.questions : [];
+  if (!c.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: [...(base.questions || []), ...c] };
+}
+
+/** What a button leaves behind on a layer question, in plain words. */
+export const LAYER_ANSWER_NOTES = {
+  yes: 'Yes: this layer is read as walls on every floor of this set the next time the drawings are read.',
+  no: 'No: this layer is left out of the walls and not asked about again.',
+  not_sure: 'Not sure: the walls of the floors it is on stay unconfirmed. It is asked again later.',
+};
+
 /** How many of the wall questions have an answer (yes, no or not sure), out of all of them. */
 export function wallCounts(questions) {
   const w = (Array.isArray(questions) ? questions : []).filter(isWallQuestion);
@@ -396,7 +446,20 @@ export const SAVE_NOTE = 'Your answer is saved with your name and today\'s date.
 export const DRAWINGS_CHANGED = 'The drawings changed since this question was shown, so your answer was not saved. '
   + 'Look at the question again, then answer.';
 
+/** A refusal that names who answered the same place since this screen loaded (a wall, column or layer question): the server's own words,
+ * else ''. */
+export function answeredSince(error) {
+  const r = error && error.response;
+  const d = r && r.status === 409 && r.data && r.data.detail;
+  return d && typeof d === 'object' && typeof d.message === 'string' ? d.message : '';
+}
+
+/** Question `i` after an answer: the place's answer document moved on, so a correction from this screen names the new revision. */
+export const withVersion = (questions, i, res) => (!res || !Number.isInteger(res.rev) ? questions
+  : questions.map((q, k) => (k === i ? { ...q, rev: res.rev, evidence_hash: res.evidence_hash || q.evidence_hash } : q)));
+
 export function failWords(error) {
+  if (answeredSince(error)) return answeredSince(error);
   const status = error && error.response && error.response.status;
   // a deck-height 409 says which of three things happened (`code`), each in its own words
   const data = (error && error.response && error.response.data) || {};
@@ -426,8 +489,8 @@ export const LAST_NOT_SAVED = 'Your last answer was not saved. The drawings may 
 /** An answer to a question that has left the list, said over the NEXT question: it must not read as if it were about that one. */
 export function goneWords(error) {
   const data = (error && error.response && error.response.data) || {};
-  const own = (data.code === 'answered_by_other' || data.code === 'refresh') && typeof data.detail === 'string';
-  return own ? `About the question before this one: ${data.detail}`
+  const own = answeredSince(error) || ((data.code === 'answered_by_other' || data.code === 'refresh') && typeof data.detail === 'string' ? data.detail : '');
+  return own ? `About the question before this one: ${own}`
     : 'The question before this one is no longer open, so your answer to it was not saved. The drawings may have changed.';
 }
 
@@ -545,9 +608,10 @@ export function tapWords(n) {
 
 // ── nobody gets stuck: "Skip this one", and what is said when an answer was not taken ───────────────────────────────────
 
-/** Which picture this is: the question, the walls it was drawn with (geometry_hash) and the slab notes it shows (evidence).
+/** Which picture this is: the question, the walls it was drawn with (geometry_hash), the slab notes it shows (evidence) and the places it
+ * draws (picture_hash: a wall question can stand for several apartments).
  * A question that was skipped is remembered by it too, so one whose drawing changed is asked again. */
-export const pictureKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}${circlesOf(q)}`;
+export const pictureKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}${q.picture_hash ? `/${q.picture_hash}` : ''}${circlesOf(q)}`;
 
 /** The circles a floor question's picture shows (the server puts them after the "~" of `seen`): with other circles it is another picture. */
 const circlesOf = (q) => (q.kind !== 'complete' && q.kind !== 'complete_group' ? ''

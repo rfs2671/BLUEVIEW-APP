@@ -549,6 +549,14 @@ class Dispatch(NeedsReader):
             le.assert_called_once()
         self.assertEqual(ST.read_structure(FakePage(column_at(100, 100)))["elements"][0]["element"], "column")
 
+    def test_a_rotated_concrete_wall_is_measured_along_its_own_edges(self):
+        L, T = 100.0, 10.0
+        poly = rotate([(0, 0), (L, 0), (L, T), (0, T)], 4.0, (0, 0))
+        _centre, u, length, thick = ST._oriented(poly)
+        self.assertAlmostEqual(length, L, delta=1e-6)          # never the bbox (which is longer and thicker)
+        self.assertAlmostEqual(thick, T, delta=1e-6)
+        self.assertAlmostEqual(abs(float(u[1] / u[0])), math.tan(math.radians(4.0)), delta=1e-6)
+
     def test_wall_faces_of_a_rotated_concrete_wall_are_its_long_edges(self):
         L, T = 100.0, 10.0
         poly = rotate([(0, 0), (L, 0), (L, T), (0, T)], 4.0, (0, 0))

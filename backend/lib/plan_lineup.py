@@ -184,8 +184,9 @@ PLAN_SCALES = (0.75, 1.125, 1.5)
 
 
 def scale_of(reg: Optional[dict]) -> float:
-    """How many of the architect's points one point of the registered sheet is (1.0 when both are drawn at one scale)."""
-    return float((reg or {}).get("scale") or 1.0)
+    """How many of the architect's points one point of the registered sheet is (1.0 when both are drawn at one scale): `scale` where both sheets
+    were brought to one size by the scales they print (at_one_scale), `ratio` where the drawings' evidence placed it (lib.plan_align)."""
+    return float((reg or {}).get("scale") or (reg or {}).get("ratio") or 1.0)
 
 
 def _inch_words(ppi: float) -> str:

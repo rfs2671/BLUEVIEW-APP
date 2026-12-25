@@ -131,8 +131,32 @@ const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1,
 ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
 ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
 ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
-ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
+ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash, null, versionOf\(q\)\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
+
+// ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
+const CQ = (id, answer) => ({ kind: 'column_confirm', id, group_id: 'columns', spot_id: id, answer, geometry_hash: 'h' });
+ok(M.isColumnQuestion(CQ('c1')) && !M.isColumnQuestion({ kind: 'wall_confirm' }), 'a column question is told by its kind');
+const mc = M.mergeColumns({ state: 'none', questions: [] }, { questions: [CQ('c1'), CQ('c2', 'yes')] });
+ok(mc.state === 'ready' && mc.questions.length === 2, 'column questions make a list to answer');
+ok(M.mergeColumns({ state: 'none' }, null).state === 'none' && M.mergeColumns({ state: 'none' }, { questions: [] }).state === 'none', 'no column list changes nothing');
+ok(/size is left to be measured/.test(M.COLUMN_ANSWER_NOTES.yes) && /left out/.test(M.COLUMN_ANSWER_NOTES.no), 'Yes and No say what they do to the count');
+ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(scr)
+  && M.QUESTION_LISTS.columns === 'columnQuestions' && /planToolsAPI\[call\]\(projectId\)/.test(scr) && /column-questions/.test(read('src/utils/api.js')),
+  'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
+
+// ── "Are these walls?" (backend lib/plan_layer_questions.py): one yes / no question per layer per set ──
+const LQ = (id, answer) => ({ kind: 'layer_confirm', id, group_id: 'layers', spot_id: id, answer, geometry_hash: 'h', layer: 'INT-PTN' });
+ok(M.isLayerQuestion(LQ('l1')) && !M.isLayerQuestion(CQ('c1')), 'a layer question is told by its kind');
+ok(['legend_conflict', 'stud_width', 'legend_mismatch'].every((k) => M.isLayerQuestion({ kind: k })), 'the wall-legend questions go through the same endpoints');
+const ml = M.mergeLayers({ state: 'none', questions: [] }, { questions: [LQ('l1')] });
+ok(ml.state === 'ready' && ml.questions.length === 1, 'layer questions make a list to answer');
+ok(M.mergeLayers({ state: 'none' }, null).state === 'none' && M.mergeLayers({ state: 'none' }, { questions: [] }).state === 'none', 'no layer list changes nothing');
+ok(/read as walls/.test(M.LAYER_ANSWER_NOTES.yes) && /not asked about again/.test(M.LAYER_ANSWER_NOTES.no) && /unconfirmed/.test(M.LAYER_ANSWER_NOTES.not_sure),
+  'each answer says what it does to the walls');
+ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(scr)
+  && M.QUESTION_LISTS.layers === 'layerQuestions' && /layer-questions/.test(read('src/utils/api.js')),
+  'the screen loads, shows and answers a layer question through its own endpoints');
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
@@ -160,7 +184,7 @@ ok(many.length === M.MAX_TAPS, 'never more than the server accepts');
 ok(M.tapWords(0) === 'No places marked yet.' && /^1 place marked/.test(M.tapWords(1)) && /^3 places marked/.test(M.tapWords(3)), 'the count of places in words');
 const apiSrc = read('src/utils/api.js');
 ok(/missing_taps/.test(apiSrc) && /answer === 'no' && Array\.isArray\(missingTaps\)/.test(apiSrc), 'the taps ride only on a No');
-ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
+ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps, \{ rev: f\.rev, evidence_hash: f\.evidence_hash \}\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
@@ -411,20 +435,29 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   ok(!M.changesNotSaved([d({ picked_option: null, floor_revs: { f: 2 } })], gave('slab:9')).length && M.changesNotSaved([d({ floor_revs: { f: 2 } })], gave('slab:9', { refused: true })).length === 1,
     'a typed one is told by the revision of the floors, unless it was refused: then the new revision is somebody else\'s');
   ok(M.changeWords(1).title === 'Your change to 1 question was not saved.' && M.changeWords(2).title === 'Your changes to 2 questions were not saved.' && /may not be saved/.test(M.changeWords(1, true).title), 'and it is said');
-  // three lists: one that does not come never hides the others
-  const sp = { state: 'ready', questions: [{ kind: 'spot', group_id: 'g', spot_id: 's' }], summary: {} }, dk = { questions: [d()], no_slab: [] }, wl = { questions: [w('a')] };
+  // every list: one that does not come never hides the others
+  const sp = { state: 'ready', questions: [{ kind: 'spot', group_id: 'g', spot_id: 's' }], summary: {} }, dk = { questions: [d()], no_slab: [] }, wl = { questions: [w('a')] }, cl = { questions: [CQ('c1')] }, ll = { questions: [LQ('l1')] };
+  const every = { spot: sp, deck: dk, columns: cl, layers: ll, walls: wl }, names = Object.keys(M.QUESTION_LISTS);
   const kinds = (x) => x.questions.map((q) => q.kind).join();
-  const full = M.mergeLists(null, { spot: sp, deck: dk, walls: wl });
-  ok(kinds(full) === 'spot,deck_height,wall_confirm' && !full.lost && !full.unchecked, 'all three came');
-  ok(['spot', 'deck', 'walls'].every((n) => { const x = M.mergeLists(null, { spot: sp, deck: dk, walls: wl, [n]: null }); return x.lost && x.questions.length === 2 && x.state === 'ready'; }), 'one did not come at opening: the other two are asked, and it is said');
-  ok(['spot', 'deck', 'walls'].every((n) => { const x = M.mergeLists(full, { spot: sp, deck: dk, walls: wl, [n]: null }); return !x.lost && x.unchecked && kinds(x) === kinds(full); }), 'one did not come later: its questions stay, and the end does not say All done');
-  const prep = M.mergeLists(null, { spot: { state: 'preparing', questions: [], progress: { pages_total: 5 } }, deck: dk, walls: wl });
-  const still = M.mergeLists(prep, { spot: null, deck: dk, walls: wl });
+  const full = M.mergeLists(null, every);
+  ok(names.join() === Object.keys(every).join() && kinds(full) === 'spot,deck_height,column_confirm,layer_confirm,wall_confirm' && !full.lost && !full.unchecked, 'all of them came, in the order they are asked');
+  ok(names.every((n) => { const x = M.mergeLists(null, { ...every, [n]: null }); return x.lost && x.questions.length === names.length - 1 && x.state === 'ready'; }), 'one did not come at opening: the others are asked, and it is said');
+  ok(names.every((n) => { const x = M.mergeLists(full, { ...every, [n]: null }); return !x.lost && x.unchecked && kinds(x) === kinds(full); }), 'one did not come later: its questions stay, and the end does not say All done');
+  const prep = M.mergeLists(null, { ...every, spot: { state: 'preparing', questions: [], progress: { pages_total: 5 } } });
+  const still = M.mergeLists(prep, { ...every, spot: null });
   ok(still.state === 'preparing' && still.progress.pages_total === 5, 'a wait goes on through one lost reading');
   const r = (status, data = {}) => ({ response: { status, data } });
   ok(M.openFailWords([r(503, { detail: 'Too large.' }), {}, {}]) === 'Too large.' && /internet/.test(M.openFailWords([{}, r(500)])) && /internet/.test(M.openFailWords([r(0)]) + M.prepareFailWords(r(0))) && !/internet/.test(M.openFailWords([r(500)]) + M.openFailWords([r(429)])), 'why no list opened: the server\'s reason, and the internet only when there was no reply');
   ok(!/answer/.test(M.prepareFailWords({}) + M.prepareFailWords(r(500))), 'getting the questions ready is no answer');
   ok(/question before this one/.test(M.goneWords(r(409))) && /question before this one: X/.test(M.goneWords(r(409, { code: 'refresh', detail: 'X' }))), 'a question that left the list is not taken for the one on the screen');
+  // one answer document per place: a refusal names who answered since, and a taken answer moves the revision on
+  const since = r(409, { detail: { message: 'Ann answered this question since your screen loaded (no).' } });
+  ok(M.failWords(since) === M.answeredSince(since) && /^Ann answered/.test(M.notTakenWords(since)) && /question before this one: Ann/.test(M.goneWords(since)) && !M.answeredSince(r(409, { detail: 'x' })) && !M.answeredSince({}), 'who answered since is said');
+  const vs = M.withVersion([w('a'), w('b')], 1, { rev: 3, evidence_hash: 'e3' });
+  ok(vs[1].rev === 3 && vs[1].evidence_hash === 'e3' && vs[0].rev === undefined && M.withVersion(vs, 1, {})[1].rev === 3 && M.withVersion(vs, -1, { rev: 9 }).every((x) => x.rev !== 9), 'an answer can be corrected from the screen that gave it');
+  ok(M.pictureKey({ ...w('a'), picture_hash: 'p1' }) !== M.pictureKey({ ...w('a'), picture_hash: 'p2' }), 'a wall question that stands for other apartments has another picture');
+  const b0 = M.bannerFor(null, null, { layers: ll, columns: cl, walls: { questions: [w('a'), { ...w('b'), answer: 'yes' }] } });
+  ok(b0 && b0.primary && /^3 quick questions about walls and columns$/.test(b0.words) && M.bannerFor(null, null, { layers: ll }).words === '1 quick question about walls' && M.bannerFor(null, null, { layers: null, walls: { questions: [] } }) === null, 'column, layer and wall questions have a way in of their own');
   ok(!/other answers/.test(M.goneDone(1, false).body) && /other answers are saved/.test(M.goneDone(1, true).body) && !/All done/.test(M.goneDone(1, true).title), 'the end does not call that done');
   ok(/tap "Skip"/i.test(M.placesFailWords(r(500))) && !/Try again/.test(M.placesFailWords(r(409))) && /may not be/.test(M.placesFailWords({})), 'the places after a No');
   const code = screen.replace(/\/\/.*$/gm, '');

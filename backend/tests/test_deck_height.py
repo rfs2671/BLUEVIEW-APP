@@ -63,6 +63,14 @@ def _pick_doc(q, inches, name="Roy", against=None, at=datetime(2026, 12, 20, 12,
             "evidence": {dh.floor_key(q): q["evidence"]}, "picked_slab_in": q["floor_to_floor_in"] - inches}          # given while the drawings showed what they show now
 
 
+def _pick(floor):
+    """(full-height types, questions, answers) with `floor`'s height confirmed by a person (read by the column tests too)."""
+    types, qs = dh.full_height_types(LEGEND), list(_qs().values())
+    ask = next(a for a in dh.plan_asks("p", qs, {})["asks"] if a["floor"] == "the " + floor)
+    y = dh.make_answer("p", "c", ask, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
+    return types, qs, {y["_id"]: y}
+
+
 def test_the_structural_plan_PROPOSES_the_slab_and_a_person_confirms_it():
     qs = _qs()
     second = qs["2nd floor"]                                   # the slab above it is the 3rd floor's: S-202.00

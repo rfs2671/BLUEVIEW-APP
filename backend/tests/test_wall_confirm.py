@@ -111,7 +111,7 @@ class TheTakeoff(unittest.TestCase):
         t = wc.takeoff(rows, a)
         f2 = next(f for f in t["floors"] if f["sheet"] == "A-15")
         self.assertEqual(f2["state"], "complete")
-        self.assertEqual(f2["lf_by_type"], {"P1A": 42.0, "P1B": 20.0, "W1": 50.0, "no wall type": 5.0})
+        self.assertEqual(f2["lf_by_type"], {"P1A": 42.0, "P1B": 20.0, "W1": 50.0, "type not shown": 5.0})
         self.assertAlmostEqual(f2["lf_total"], 117.0)
         text = "\n".join(wc.takeoff_text(t))
         self.assertIn("2nd floor: 117.0 LF of wall in all", text)
@@ -281,9 +281,9 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
     """3H's elevator shafts: the partition between two unlabelled boxes stands beside 3H's name and its living room, and by
     nearness it was 3H's. A wall is an apartment's only when one of its long faces looks directly onto that apartment's room."""
 
-    def rows(self, looks):
+    def rows(self, looks, lf=10.0):
         rows = [F.oracle(15, [(["2A"], 100, 100), (["2B"], 100, 330)]),
-                F.wall(15, 80, 120, status="unproven", lf=10.0, measured="P1A", w=40)]       # 20 pt from 2A's tag
+                F.wall(15, 80, 120, status="unproven", lf=lf, measured="P1A", w=40)]       # 20 pt from 2A's tag
         rows[0]["payload"]["room_marks"] = [{"name": "LIVING ROOM", "x": 100, "y": 150}, {"name": "BEDROOM #1", "x": 100, "y": 330}]
         rows[1]["payload"]["looks"] = [looks]
         return rows
@@ -291,8 +291,12 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
     def names(self, looks):
         return sorted(u["name"] for u in wc.questions(self.rows(looks), {})["units"])
 
-    def test_a_piece_between_two_unlabelled_boxes_is_the_cores_however_near_an_apartments_label(self):
-        self.assertEqual(self.names([[], []]), ["core"])
+    def test_a_long_piece_between_two_unlabelled_boxes_is_the_cores_however_near_an_apartments_label(self):
+        self.assertEqual(sorted(u["name"] for u in wc.questions(self.rows([[], []], lf=20.0), {})["units"]), ["core"])
+
+    def test_a_short_thin_piece_with_nothing_labelled_either_side_is_the_nearest_apartments_closet_wall(self):
+        # (a kitchenette back, a closet end: blue in the CORRIDOR's picture they would be a wrong answer to ask about)
+        self.assertEqual(self.names([[], []]), ["2A"])
 
     def test_a_face_that_looks_onto_a_room_of_the_apartment_makes_it_the_apartments(self):
         self.assertEqual(self.names([["LIVING ROOM", 100, 150], []]), ["2A"])
@@ -306,8 +310,8 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
     def test_a_building_laundry_room_is_not_an_apartments_room(self):
         # 2P's plan prints "LAUNDRY ROOM 157SF / OCCUPANT LOAD" - the building's. A wall that faces only it is the core's.
         rows = self.rows([])
-        rows[0]["payload"]["room_marks"].append({"name": "LAUNDRY ROOM", "x": 100, "y": 130})
-        rows[1]["payload"]["looks"] = [[["LAUNDRY ROOM", 100, 130], []]]
+        rows[0]["payload"]["room_marks"].append({"name": "LAUNDRY ROOM", "x": 100, "y": 170})
+        rows[1]["payload"]["looks"] = [[["LAUNDRY ROOM", 100, 170], []]]
         self.assertEqual(sorted(u["name"] for u in wc.questions(rows, {})["units"]), ["core"])
 
 
@@ -343,6 +347,82 @@ class ATiedFaceIsJudgedByWhoseRoomsTheCandidatesAre(unittest.TestCase):
     def test_a_row_stored_before_the_tie_rule_still_loads_and_builds_its_questions(self):
         self.assertEqual(self.names([["LIVING ROOM", 100, 150], []]), ["2A"])                    # three-item faces: unchanged
         self.assertEqual(self.names([["LIVING ROOM", 100, 150], ["BEDROOM #1", 100, 330]]), ["2A", "2B"])
+
+
+def _unit(kind, name, piece_ids, drawing="d1"):
+    pcs = [{"id": i, "lf": 7.0, "status": "unproven", "rect": [0, 0, 10, 10], "axis": "v"} for i in piece_ids]
+    return {"id": f"{drawing}:{kind}:{name}", "kind": kind, "name": name, "names": [name], "pieces": pcs, "needs_answer": bool(pcs),
+            "floors": [4], "sheet": "A-104", "geometry_hash": "g" + name, "state": wc.NOT_CONFIRMED, "pt_per_in": 1.125,
+            "lf_unproven": 7.0 * len(pcs), "drawing": drawing, "rooms": [], "typical": False, "title": name, "lf": 7.0 * len(pcs),
+            "stale": False, "answer": None, "reason": "", "sheet_title": "t"}
+
+
+class TheTakeoffSaysHowATypeWasGot(unittest.TestCase):
+    def rows(self):
+        def w(x, y, **kw):
+            r = F.wall(15, x, y, status=kw.pop("status", "typed"), lf=kw.pop("lf"), thick=kw.pop("thick", 4.0), **kw)
+            r["payload"]["proof_by"] = wc.PAINT_PROOF
+            return r
+        tagged = w(90, 90, lf=30.0, wtype="P2")
+        same_line = w(90, 150, lf=12.0, wtype="P2")
+        same_line["payload"]["type_by"] = "same line"
+        other = w(90, 210, lf=8.0, wtype="P1A", thick=6.0)
+        other["payload"]["type_by"] = "other floor"
+        none = w(90, 270, lf=20.0, status="untyped")
+        none["payload"]["type_options"] = [{"tag": "P2", "says": 'PROPOSED 4" UNRATED'}, {"tag": "P3", "says": "4\" MOLD RESIST."}]
+        none["payload"]["wall_kind"] = "partition"
+        return [F.oracle(15, [(["2A"], 100, 100)]), tagged, same_line, other, none]
+
+    def test_an_inferred_type_is_worded_apart_from_a_tag_and_an_untyped_wall_is_stated_by_thickness(self):
+        t = wc.takeoff(self.rows(), {})
+        f = t["floors"][0]
+        self.assertEqual(f["state"], "complete")
+        self.assertEqual(f["lf_how_typed"], {"other floor": 8.0, "same line": 12.0})
+        self.assertEqual(f["lf_not_shown"][0]["text"], "4 inch partitions, type P2 or P3")
+        self.assertEqual(f["lf_not_shown"][0]["lf"], 20.0)
+        text = "\n".join(wc.takeoff_text(t))
+        self.assertIn("12.0 LF type read from the same wall line, not tagged on this wall", text)
+        self.assertIn("8.0 LF type read from the same wall on another floor, not tagged on this floor", text)
+        self.assertIn('Type not shown on the drawing: 4 inch partitions, type P2 or P3: 20.0 LF (legend: P2 PROPOSED 4" UNRATED; P3 4" MOLD RESIST.)', text)
+
+
+class FurringIsNeverAddedToTheConcreteUnderIt(unittest.TestCase):
+    def test_the_floor_length_leaves_furring_out_and_says_so(self):
+        def w(x, y, **kw):
+            r = F.wall(15, x, y, status="typed", lf=kw.pop("lf"), thick=kw.pop("thick", 4.0), **kw)
+            r["payload"]["proof_by"] = wc.PAINT_PROOF
+            return r
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), w(90, 90, lf=50.0, thick=10.0, wtype="W2"), w(90, 150, lf=50.0, thick=2.0, wtype="furring"),
+                w(90, 210, lf=20.0, wtype="P2")]
+        f = wc.takeoff(rows, {})["floors"][0]
+        self.assertEqual(f["lf_by_type"], {"W2": 50.0, "furring": 50.0, "P2": 20.0})
+        self.assertEqual(f["lf_total"], 70.0)
+        self.assertEqual(f["lf_furring"], 50.0)
+        text = "\n".join(wc.takeoff_text(wc.takeoff(rows, {})))
+        self.assertIn("70.0 LF of wall in all", text)
+        self.assertIn("the furring is NOT in the wall length", text)
+        self.assertIn("Furring painted on concrete walls: 50.0 LF, its own work", text)
+
+
+class OneSpotOneQuestion(unittest.TestCase):
+    def test_a_wall_in_doubt_that_is_in_an_apartment_and_in_the_core_is_one_question(self):
+        apt, core = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w1"])
+        qs = wc.group_questions([apt, core])
+        self.assertEqual(len(qs), 1)
+        self.assertEqual(sorted(c["name"] for c in qs[0]["covers"]), ["4D", "core"])
+        self.assertEqual(core["group"], apt["id"])
+        docs = wc.make_group_answers("P", "C", qs[0], "yes", user_id="u", name="n", role="pm", now=datetime(2026, 12, 21, tzinfo=timezone.utc))
+        self.assertEqual(sorted((d["name"], d["unit"]) for d in docs), [("4D", "apartment"), ("core", "core")])
+        self.assertIn("settles that too", wc.person_question(qs[0], 1, 1)["question"])
+
+    def test_the_core_with_a_doubt_of_its_own_is_still_asked(self):
+        apt, core = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w1", "w9"])
+        qs = wc.group_questions([apt, core])
+        self.assertEqual(len(qs), 1)                                   # the core's question holds the apartment's one doubt too
+        self.assertEqual(qs[0]["kind"], wc.CORE)
+        self.assertEqual(sorted(c["name"] for c in qs[0]["covers"]), ["4D", "core"])
+        apt2, core2 = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w5"])
+        self.assertEqual(len(wc.group_questions([apt2, core2])), 2)     # different walls: two spots, two questions
 
 
 class TheBlueIsTheLengthThatCounts(unittest.TestCase):
@@ -410,16 +490,18 @@ class ThePictureDrawsExactlyTheCountedPieces(unittest.TestCase):
 
             def render(self, clip, dpi):
                 return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), (255, 255, 255))
-        png, w, h = wc.render_crop(Page(), u, others)
+        info = {}
+        png, w, h = wc.render_crop(Page(), u, others, info=info)
         from io import BytesIO
         img = Image.open(BytesIO(png)).convert("RGB")
         mine = u["pieces"]
         theirs = [pc for o in others for pc in o["pieces"] if pc["id"] not in {m["id"] for m in mine}]
         clip = wc.crop_clip(wc.runs(mine), Page.width, Page.height)
         k = w / (clip[2] - clip[0])
+        top = info["top"]                                   # the name lives in a strip ABOVE the drawing
 
         def at(rect):
-            return img.getpixel((int(((rect[0] + rect[2]) / 2 - clip[0]) * k), int(((rect[1] + rect[3]) / 2 - clip[1]) * k)))
+            return img.getpixel((int(((rect[0] + rect[2]) / 2 - clip[0]) * k), top + int(((rect[1] + rect[3]) / 2 - clip[1]) * k)))
         for pc in mine:
             self.assertEqual(at(pc["rect"]), wc.BLUE, pc["id"])                   # every counted piece is blue
         for pc in theirs:

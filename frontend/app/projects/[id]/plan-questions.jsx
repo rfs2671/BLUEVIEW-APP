@@ -30,6 +30,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered, questionForFloors,
   withSaved, sheetWords, picCaption, leftUnsure,
   isWallQuestion, WALL_ANSWER_NOTES,
+  isColumnQuestion, COLUMN_ANSWER_NOTES, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince, QUESTION_LISTS,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
   TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
@@ -240,6 +241,12 @@ function GroupPictures({ q, loadPic, phone, colors, onAll }) {
     </View>);
 }
 
+// The place's answer document as the screen saw it, for the server to compare (lib: one answer document per place).
+const versionOf = (q) => ({ rev: q.rev, evidence_hash: q.evidence_hash });
+// What is saved on a column or layer question, and who saved it.
+const versionedNote = (q) => `${(isColumnQuestion(q) ? COLUMN_ANSWER_NOTES[q.answer] : q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer]
+  : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`) || ''}${q.provenance ? ` (${q.provenance})` : ''}`;
+
 export default function PlanQuestionsScreen() {
   const router = useRouter();
   const { id, see } = useLocalSearchParams();                // see=floors: "See why" opens the floor list itself
@@ -320,18 +327,19 @@ export default function PlanQuestionsScreen() {
   const onScreen = useRef('');                      // the question being shown (nameOf), and the floors it is about
   const onFloors = useRef([]);
 
-  // Reads the three lists. `quiet`: a failure is the caller's to say. `turn`: the caller will decide what is shown next, unless the
+  // Reads every list (QUESTION_LISTS). `quiet`: a failure is the caller's to say. `turn`: the caller will decide what is shown next, unless the
   // person has moved on since (then the question on screen stays). null only when none of them came.
   const read = useCallback(async ({ quiet = false, turn = null } = {}) => {
     const mine = (reads.begun += 1);
     const known = changes.current.length;
     const noReply = [...visit.sent.keys()].filter((k) => typeof visit.sent.get(k) !== 'number');   // this list says if they were saved
     const errors = [];
-    const [spot, deck, walls] = await Promise.all([planToolsAPI.spotQuestions, planToolsAPI.deckQuestions, planToolsAPI.wallQuestions]
-      .map((get) => get(projectId).catch((e) => { errors.push(e); return null; })));
+    const got = {};
+    await Promise.all(Object.entries(QUESTION_LISTS).map(([name, call]) => planToolsAPI[call](projectId)
+      .then((r) => { got[name] = r; }, (e) => { errors.push(e); got[name] = null; })));
     if (mine < reads.shown) return listNow.current;    // a list read later is on screen already
     setFailSaid(errors.length ? openFailWords(errors) : '');
-    if (!spot && !deck && !walls) {
+    if (!Object.values(got).some(Boolean)) {
       if (quiet) return null;
       // nothing stays finished over a list that was not read: the next good one decides again
       setFinished(false);
@@ -342,7 +350,7 @@ export default function PlanQuestionsScreen() {
     const was = listNow.current;
     reads.shown = mine;
     reads.known = known;
-    const d = mergeLists(was, { spot, deck, walls });
+    const d = mergeLists(was, got);
     const asked = keepSingles(dropReadByApp(d.questions || [], d.summary), visit.single);
     d.questions = changes.current.slice(known).reduce((qs, fn) => fn(qs), asked)
       .map((x) => (!x.answer && visit.seen.get(pictureKey(x)) === 'not_sure' ? { ...x, answer: 'not_sure' } : x));
@@ -357,7 +365,7 @@ export default function PlanQuestionsScreen() {
     }
     noReply.forEach((k) => {
       const q = ((was && was.questions) || []).find((x) => pictureKey(x) === k);
-      if (typeof visit.sent.get(k) !== 'number' && (!q || wasRead(q, { spot, deck, walls }))) visit.sent.delete(k);
+      if (typeof visit.sent.get(k) !== 'number' && (!q || wasRead(q, got))) visit.sent.delete(k);
     });
     put(d);
     setLoadState('ok');
@@ -511,6 +519,8 @@ export default function PlanQuestionsScreen() {
     let p = crops.current.get(k);
     if (!p) {
       p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
+        : isColumnQuestion(q) ? planToolsAPI.columnCrop(projectId, q.id)
+        : isLayerQuestion(q) ? planToolsAPI.layerCrop(projectId, q.id)
         : isDeckQuestion(q) ? (q.pictures && q.pictures.length ? planToolsAPI.deckCrop(projectId, q.id, q.pictures[0].part, q.pictures[0].n, q.pictures[0].k) : Promise.reject(new Error('no slab picture')))   // never the wall drawing
           : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
       p = p.then((r) => { if (!r || !r.image) throw new Error('no picture came back'); return r; });
@@ -666,7 +676,10 @@ export default function PlanQuestionsScreen() {
     const heard = (then) => { if (visit.sent.get(key) !== turn) return; if (then) visit.sent.set(key, then); else visit.sent.delete(key); };   // unless it was answered again
     // the question as it is when its turn comes: an answer to it may still be on its way
     const now = () => ((listNow.current && listNow.current.questions) || []).find((x) => pictureKey(x) === key) || q;
-    const send = (q) => (isWallQuestion(q) ? planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
+    // the revision and evidence the screen saw go with it (one answer document per place: a stale one is refused, naming who answered)
+    const send = (q) => (isWallQuestion(q) ? planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash, null, versionOf(q))
+      : isColumnQuestion(q) ? planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, versionOf(q))
+      : isLayerQuestion(q) ? planToolsAPI.layerAnswer(projectId, q.id, value, q.geometry_hash, versionOf(q))
       : isDeckQuestion(q) ? planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
         // ASK ONCE: one answer, stored on every place of the group with who and when
         : answersMany(q) ? planToolsAPI.spotAnswerMany(projectId, q.members, verdict, q.shown)
@@ -675,7 +688,7 @@ export default function PlanQuestionsScreen() {
     // This answer closes several places (floors that now match may become one question too), or puts a circle on a floor picture or
     // takes one off while the list also holds the look at that floor: the list is read again before the next question, so the look
     // is answered about the circles as they are now.
-    const again = !isWallQuestion(q) && !isDeckQuestion(q) && !size && (answersMany(q) || (!isFloorQuestion(q) && questions.some(isFloorQuestion)));
+    const again = !isWallQuestion(q) && !isColumnQuestion(q) && !isLayerQuestion(q) && !isDeckQuestion(q) && !size && (answersMany(q) || (!isFloorQuestion(q) && questions.some(isFloorQuestion)));
     try {
       const res = await inOrder(queue, nameOf(q), () => { const at = now(); want.revs = at.floor_revs; return send(at); });
       heard();
@@ -698,7 +711,7 @@ export default function PlanQuestionsScreen() {
             const next = withAnswer(qs, i, value, false, res && res.seen);
             return staysAsked(q, res, choice) ? next : withPicked(next, i, choice);      // (it keeps who asked)
           }
-          return withAnswer(qs, i, value, reset, res && res.seen).map((x, k) => (k === i && isDeckQuestion(x)
+          return withVersion(withAnswer(qs, i, value, reset, res && res.seen), i, res).map((x, k) => (k === i && isDeckQuestion(x)
             ? { ...withSaved(q, res), answer: value, picked_option: value === 'yes' && x.options.some((o) => o.id === choice) ? choice : null } : x));
         });
       }
@@ -720,7 +733,7 @@ export default function PlanQuestionsScreen() {
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : size ? savedWords(q, res, choice) : `Saved${answersMany(q) ? ` for all ${q.members.length}` : ''}: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
-        setFollow({ id: q.id, name: nameOf(q), key, hash: q.geometry_hash, taps: [] });
+        setFollow({ id: q.id, name: nameOf(q), key, hash: q.geometry_hash, taps: [], rev: res && res.rev, evidence_hash: res && res.evidence_hash });
         return;
       }
       if (again) { await load({ quiet: true, turn }); if (passed()) return; }
@@ -757,7 +770,7 @@ export default function PlanQuestionsScreen() {
       if (status === 409) {
         // The drawings were read again: this question's walls changed since its picture. Refresh the list, stay on this
         // question (its new picture is fetched) and say so, in words that tell what to do.
-        setNoteFor(isWallQuestion(q)
+        setNoteFor(isWallQuestion(q) && !answeredSince(e)
           ? `The walls of ${q.title} changed. Look at the new picture and answer again, or tap "${SKIP}".`
           : notTakenWords(e));                         // for the screen, not the question: it may have left the list
         keepId.current = nameOf(q); keepFloors.current = q.floor_keys || [];   // also when this read fails and "Try again" brings the list
@@ -870,7 +883,10 @@ export default function PlanQuestionsScreen() {
       return;
     }
     try {
-      if (send && f.taps.length) await inOrder(queue, f.name, () => planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps));
+      if (send && f.taps.length) {
+        const res = await inOrder(queue, f.name, () => planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps, { rev: f.rev, evidence_hash: f.evidence_hash }));
+        change((qs) => withVersion(qs, qs.findIndex((x) => pictureKey(x) === f.key), res));   // so that this answer can still be changed
+      }
     } catch (e) {
       // the places are a bonus: the No itself is already saved. Said here, beside "Skip", never over the next question.
       if (turn === sending.current) { setSaving(false); setNoteFor(placesFailWords(e), f.name); }
@@ -1128,6 +1144,9 @@ export default function PlanQuestionsScreen() {
     : deck && q.pictures && q.pictures.length ? `Sheet ${sheetWords(q.pictures[0])}. The yellow box is the slab thickness note.`
     : deck ? 'No picture of the slab note.'
     : sizeQ ? q.alt
+      : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
+      : isLayerQuestion(q) ? (q.kind === 'layer_confirm' ? `The floor plan ${q.where || ''}. Everything in red is drawn on the layer "${q.layer || ''}": are these walls?`
+        : `The wall legend ${q.where || ''}: the red box is the entry for wall type ${q.tag || ''}.`)
       : isFloorQuestion(q) ? `The plan, sheet ${q.sheet}. Every counted door tag has a green circle and every window tag a blue one.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
   const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
@@ -1136,13 +1155,14 @@ export default function PlanQuestionsScreen() {
   // screen (20% while a refusal is said over the answers: the whole picture stays in sight). A deck question has its choices
   // under the picture, so it takes a third of the screen and the page scrolls.
   const avail = (vp > 0 ? vp - staleH - askH - 2 * 8 - 6 : win.height * 0.4) - (sizeQ ? restH + 16 : 0);
+  // (a question with something to read first - who said what - keeps a usable picture: the page scrolls instead)
   const slabQ = deck && (q.one_figure || q.slab_ask);
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (picCaption(q) ? 0.05 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
-  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (myNote ? 0.2 : 0.28), avail));
+  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : myNote ? 0.2 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
   // (a slab picture on a laptop leaves room for the first answer under it)
   const picHeight = phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ ? Math.round(win.height * 0.4) : undefined;
-  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : withArchitect(q) ? '' : sizeQ ? savedNote(q) : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
+  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isColumnQuestion(q) || isLayerQuestion(q) ? versionedNote(q) : withArchitect(q) ? '' : sizeQ ? savedNote(q) : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 
   const picture = group ? (<GroupPictures key={pictureKey(q)} q={q} phone={phone} colors={colors} onAll={(all) => setGroupSeen(all ? pictureKey(q) : '')}

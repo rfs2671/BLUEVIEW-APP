@@ -8,7 +8,7 @@ import { PlanButton, IconTile } from './PlanUI';
 import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
-import { bannerFor } from '../utils/planQuestions';
+import { bannerFor, QUESTION_LISTS } from '../utils/planQuestions';
 
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
 // It reads the server's list by itself and says nothing when there is nothing to ask, or when it cannot read it.
@@ -16,16 +16,21 @@ import { bannerFor } from '../utils/planQuestions';
 export default function PlanQuestionsBanner({ projectId, allowed, again, onShown }) {
   const router = useRouter();
   const { colors } = useTheme();
-  const [data, setData] = useState({ spot: null, deck: null });
+  const [data, setData] = useState({ spot: null, deck: null, more: {} });
   useEffect(() => {
     if (!allowed || !projectId) return undefined;
     let live = true;
     const put = (key) => (d) => { if (live) setData((was) => ({ ...was, [key]: d })); };
-    planToolsAPI.spotQuestions(projectId).then(put('spot')).catch(() => {});
-    planToolsAPI.deckQuestions(projectId).then(put('deck')).catch(() => {});
+    const read = (name) => planToolsAPI[QUESTION_LISTS[name]](projectId).catch(() => null);
+    Promise.all(['spot', 'deck'].map((name) => read(name).then((d) => { if (d) put(name)(d); return d; }))).then(async ([spot, deck]) => {
+      // the other lists are asked for only when these two have no question to lead to
+      if (!live || (bannerFor(spot, deck) || {}).primary) return;
+      const [columns, layers, walls] = await Promise.all(['columns', 'layers', 'walls'].map(read));
+      put('more')({ columns, layers, walls });
+    });
     return () => { live = false; };
   }, [projectId, allowed, again]);
-  const box = bannerFor(data.spot, data.deck);
+  const box = bannerFor(data.spot, data.deck, data.more);
   // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
   const shown = !!(box && box.primary);
   useEffect(() => { if (onShown) onShown(shown); }, [shown, onShown]);

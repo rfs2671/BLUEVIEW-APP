@@ -86,7 +86,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from lib.plan_space_layers import is_removal_layer, role_of
+from lib.plan_space_layers import is_known_not_wall, is_removal_layer, own_layer_name, role_of
 
 # ── constants (inches are REAL inches, converted by the viewport's scale) ──
 
@@ -130,7 +130,45 @@ HEAD_DROP_PT = 20.0
 #: cells are 324pt wide).
 CELL_FALLBACK_PT = 320.0
 
-WALL_TAG_LAYER = re.compile(r"(?i)(?:^|\|)(?:[A-Z]-)?WALL[ _-]?TAGS?$")
+#: AN UNLISTED LAYER THAT DRAWS WALLS (2026-12-23, walls on any set): a layer outside the closed vocabulary
+#: (lib.plan_space_layers.role_of / is_known_not_wall) whose lines pair as faces MIN_T_IN to UNLISTED_MAX_T_IN apart
+#: over at least UNLISTED_MIN_LF on one floor, inside a drawing whose scale verified, is ASKED about ("Are these
+#: walls?", lib.plan_layer_questions) and the floor is not confirmed until a person answers.
+UNLISTED_MAX_T_IN = 24.0
+UNLISTED_MIN_LF = 4.0
+#: at most this many of a layer's paired pieces are kept on the row (the picture shows them)
+UNLISTED_KEEP = 400
+
+#: HATCH IS FILL (2026-12-23). A FAMILY of at least HATCH_MIN_STROKES axis-aligned strokes of ONE length (their ends
+#: within HATCH_END_PT), parallel and evenly spaced (each gap within HATCH_EVEN_SHARE of the one before, HATCH_GAP_IN
+#: apart at most), each shorter than HATCH_STROKE_MAX_IN, is a pattern, never a wall face: layered set B strokes a 6"
+#: wall across every 2" (1,191 pieces of 2" "wall", about 460 LF). A wall's own faces are two lines, never five evenly.
+HATCH_MIN_STROKES = 5
+HATCH_STROKE_MAX_IN = 24.0
+HATCH_END_PT = 0.3
+HATCH_EVEN_SHARE = 0.05
+HATCH_GAP_IN = (0.25, 6.0)
+#: ... and a piece lying INSIDE a perpendicular wall's band (both its ends between that wall's faces, within this) is a
+#: stroke across that wall: fill, whatever its spacing.
+INSIDE_TOL_PT = 0.5
+#: OVERLAPPING BANDS ARE ONE WALL (2026-12-23). Two counted parallel walls whose bands overlap by more than this, over a
+#: common stretch, are one wall: its outermost pair of faces. Its thickness is SETTLED when exactly one thickness of the
+#: legend is within LEGEND_FIT_IN of the outermost faces' (lib.plan_wall_legend.AGREE_IN), else it is "not settled".
+OVERLAP_MIN_IN = 0.25
+LEGEND_FIT_IN = 0.5
+#: A STAIR'S RAIL IS NOT A WALL (2026-12-23). A counted wall along a flight (lib.plan_stairs: its length runs the way the
+#: stair climbs), starting and stopping with it within STAIR_END_TOL_IN, its band no farther than STAIR_RAIL_REACH_IN
+#: beyond the flight's sides, is the flight's rail or open edge: listed "not counted, stair", in no figure.
+STAIR_END_TOL_IN = 6.0
+STAIR_RAIL_REACH_IN = 8.0
+#: AN L CORNER IS TAKEN ONCE (2026-12-23). Where a wall's end meets the far face of a perpendicular wall's band and that
+#: wall's end meets this one's (both stop at the other's face: the square has one face per axis and is in neither band),
+#: the square goes to ONE of them - the longer, as a painted set's corner does (lib.plan_walls_ink.cut_rectangles); equal:
+#: the horizontal one. Faces meet within CORNER_TOL_IN.
+CORNER_TOL_IN = 0.5
+
+#: the layer of the wall-type tags: WALL TAGS, A-WALL-TAG, and the NCS name for them, A-WALL-IDEN (layered set B)
+WALL_TAG_LAYER = re.compile(r"(?i)(?:^|\|)(?:[A-Z]-)?WALL[ _-]?(?:TAGS?|IDEN)$")
 TAG_TEXT = re.compile(r"^[A-Z]{1,2}\d{1,2}[A-Z]?$")
 
 TYPED, UNTYPED, AMBIGUOUS = "typed", "untyped", "ambiguous"
@@ -167,14 +205,32 @@ class Piece:
         return (self.a, self.s, self.b, self.e) if self.axis == "h" else (self.s, self.a, self.e, self.b)
 
 
-def wall_lines(page) -> Dict[str, List[Tuple[float, float, float]]]:
+def _upper_set(names: Iterable[str]) -> frozenset:
+    return frozenset(own_layer_name(n).upper() for n in names or () if own_layer_name(n))
+
+
+def is_wall_layer(layer, wall_layers: frozenset = frozenset()) -> bool:
+    """A wall layer: in the closed vocabulary (role_of), or one a person said draws walls (`wall_layers`, own names in
+    upper case) - never ink to be removed."""
+    if is_removal_layer(layer):
+        return False
+    return role_of(layer) == "wall" or own_layer_name(layer).upper() in wall_layers
+
+
+def wall_lines(page, wall_layers: Iterable[str] = (), only_named: bool = False) -> Dict[str, List[Tuple[float, float, float]]]:
     """{"h": [(y, x0, x1)], "v": [(x, y0, y1)]} - the axis-aligned straight
-    segments on every wall-role layer (plan_space_layers.role_of)."""
+    segments on every wall-role layer (plan_space_layers.role_of), and on every
+    layer a person said draws walls (`wall_layers`, lib.plan_layer_questions).
+    only_named: the segments of `wall_layers` alone."""
     out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
+    extra = _upper_set(wall_layers)
     for d in page.drawings:
         # ink TO BE REMOVED is no wall (lib.plan_space_layers.is_removal_layer,
         # #918): an A-WALL-DEMO wall is demolition, never wall LF
-        if role_of(d.get("layer")) != "wall" or is_removal_layer(d.get("layer")):
+        if only_named:
+            if own_layer_name(d.get("layer")).upper() not in extra or is_removal_layer(d.get("layer")):
+                continue
+        elif not is_wall_layer(d.get("layer"), extra):
             continue
         for it in d["items"]:
             if it[0] != "l":
@@ -188,11 +244,14 @@ def wall_lines(page) -> Dict[str, List[Tuple[float, float, float]]]:
 
 
 def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
-          max_t_in: float, keep: Sequence[Tuple[float, float, float]] = ()
+          max_t_in: float, keep: Sequence[Tuple[float, float, float]] = (), fits: Sequence[float] = ()
           ) -> List[Tuple[float, float, float, float]]:
     """[(s, e, a, b)] wall pieces along one axis (see the module note).
     `keep`: face stubs shorter than MIN_FACE_IN that are nevertheless faces
-    (jamb_stubs)."""
+    (jamb_stubs). `fits`: the legend's wall thicknesses (inches). THE OUTERMOST FACE (2026-12-23): when a pair's
+    thickness is none of them and the next face beyond it pairs with nothing, that face is the wall's far face and the
+    one between is a layer inside it (layered set B draws a 10" exterior wall as 2" of skins, a stud line and the
+    inner face: 3" read before). Without `fits` nothing changes."""
     L = [(c, a, b) for c, a, b in lines if b - a >= MIN_FACE_IN * ppi - EPS_PT or (c, a, b) in keep]
     if not L:
         return []
@@ -220,6 +279,15 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
                 while k < n and cs[k] - end < gap:
                     end = cs[k]
                     k += 1
+                if fits and k < n and not any(abs((end - start) / ppi - f) <= LEGEND_FIT_IN for f in fits):
+                    # the next face: an orphan (it pairs with nothing beyond it) within a wall's thickness is the far face
+                    e2, k2 = cs[k], k + 1
+                    while k2 < n and cs[k2] - e2 < gap:
+                        e2 = cs[k2]
+                        k2 += 1
+                    pairs_on = k2 < n and lo_t <= cs[k2] - cs[k] <= hi_t
+                    if not pairs_on and e2 - start <= hi_t:
+                        end, k = e2, k2
                 raw.append((float(start), float(end), float(u), float(v)))
                 i = k
             else:
@@ -275,15 +343,40 @@ def opening_boxes(page, roles: Sequence[str] = ("door", "glaz")) -> List[Tuple[f
 
 # ── tags ───────────────────────────────────────────────────────────────────
 
-def read_tags(page) -> List[Dict[str, Any]]:
+#: A LAYER OF SYMBOLS (2026-12-23): its own name holds one of these words. Its diamonds are read as wall tags ONLY on a
+#: plan whose wall-tag layers draw none, and only those whose text is a tag the set's legend defines (read_tags)
+SYMBOL_LAYER_WORDS = frozenset({"SYMBOL", "SYMBOLS", "SYMB", "TAG", "TAGS", "IDEN"})
+
+
+def _is_symbol_layer(layer) -> bool:
+    from lib.plan_space_layers import _WORDS
+    return any(w.upper() in SYMBOL_LAYER_WORDS for w in _WORDS.findall(own_layer_name(layer)))
+
+
+def read_tags(page, legend_tags: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+    """read_tags_on(page) for the WALL TAGS layers; on a plan where they draw no diamond, and when `legend_tags` (the
+    tags the set's legend defines) is given, the diamonds of its SYMBOL layers whose text is one of them."""
+    tags = read_tags_on(page, lambda layer: bool(WALL_TAG_LAYER.search(layer or "")))
+    if tags or not legend_tags:
+        return tags
+    known = {str(t).upper() for t in legend_tags}
+    got = [t for t in read_tags_on(page, _is_symbol_layer) if t["text"] in known]
+    for t in got:
+        t["on_symbol_layer"] = True
+    return got
+
+
+def read_tags_on(page, layer_ok) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] - every diamond drawn on
     a WALL TAGS layer, the words inside it (joined: "W 1" is W1) and its
     leader: the longest axis-aligned line on that layer that starts at one of
     the diamond's corners and ends outside it. `end` is the leader's far end;
-    both None when the diamond has no leader."""
+    both None when the diamond has no leader. "others": the longest leader from
+    each OTHER corner, longest first (a tag pointing two ways, read when its
+    longest leader reaches no wall)."""
     diag, axial = [], []
     for d in page.drawings:
-        if not WALL_TAG_LAYER.search(d.get("layer") or ""):
+        if not layer_ok(d.get("layer") or ""):
             continue
         for it in d["items"]:
             if it[0] != "l":
@@ -327,16 +420,19 @@ def read_tags(page) -> List[Dict[str, Any]]:
                         key=lambda w: w[1])
         text = re.sub(r"\s+", "", "".join(w[0] for w in inside)).upper()
         corners = [(cx, box[1]), (cx, box[3]), (box[0], cy), (box[2], cy)]
-        leader = end = None
-        best = 0.0
+        per_corner: Dict[int, Tuple[float, Tuple[float, float, float, float]]] = {}
         for x1, y1, x2, y2 in axial:
             for (px, py), (qx, qy) in (((x1, y1), (x2, y2)), ((x2, y2), (x1, y1))):
                 outside = not (box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1)
-                if outside and any(abs(px - vx) < 1.0 and abs(py - vy) < 1.0 for vx, vy in corners):
+                k = next((n for n, (vx, vy) in enumerate(corners) if abs(px - vx) < 1.0 and abs(py - vy) < 1.0), None)
+                if outside and k is not None:
                     ln = abs(qx - px) + abs(qy - py)
-                    if ln > best:
-                        best, leader, end = ln, (px, py, qx, qy), (qx, qy)
-        tags.append({"text": text, "x": cx, "y": cy, "box": box, "leader": leader, "end": end})
+                    if ln > per_corner.get(k, (0.0, None))[0]:
+                        per_corner[k] = (ln, (px, py, qx, qy))
+        ranked = [ld for _ln, ld in sorted(per_corner.values(), key=lambda v: -v[0])]
+        leader = ranked[0] if ranked else None
+        end = (leader[2], leader[3]) if leader else None
+        tags.append({"text": text, "x": cx, "y": cy, "box": box, "leader": leader, "end": end, "others": ranked[1:]})
     tags.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
     return tags
 
@@ -543,22 +639,785 @@ def apportion(space, ps: Sequence[Piece], ppi: float) -> Dict[str, float]:
     return {k: v / tot for k, v in sorted(acc.items())} if tot else {}
 
 
+# ── what is not a wall: fill and stairs; one wall, once ──────────────────
+
+def _union(spans: Iterable[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    out: List[List[float]] = []
+    for a, b in sorted((min(a, b), max(a, b)) for a, b in spans):
+        if out and a <= out[-1][1] + EPS_PT:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
+
+
+def _span_len(spans: Sequence[Tuple[float, float]]) -> float:
+    return sum(b - a for a, b in spans)
+
+
+def _common(x: Sequence[Tuple[float, float]], y: Sequence[Tuple[float, float]]) -> float:
+    """The length two unions of spans share."""
+    got, i, j = 0.0, 0, 0
+    while i < len(x) and j < len(y):
+        lo, hi = max(x[i][0], y[j][0]), min(x[i][1], y[j][1])
+        if hi > lo:
+            got += hi - lo
+        if x[i][1] < y[j][1]:
+            i += 1
+        else:
+            j += 1
+    return got
+
+
+def _minus(x: Sequence[Tuple[float, float]], y: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    out = []
+    for a, b in x:
+        cur = a
+        for c, d in y:
+            if d <= cur or c >= b:
+                continue
+            if c > cur:
+                out.append((cur, c))
+            cur = max(cur, d)
+        if cur < b:
+            out.append((cur, b))
+    return [(a, b) for a, b in out if b - a > EPS_PT]
+
+
+def fill_strokes(lines: Dict[str, Sequence[Tuple[float, float, float]]], ppi: float) -> Dict[str, set]:
+    """{axis: indices into lines[axis]} - the strokes of every hatch FAMILY: at least HATCH_MIN_STROKES strokes of one
+    length (ends within HATCH_END_PT), each shorter than HATCH_STROKE_MAX_IN, parallel and evenly spaced. Fill, never
+    a wall's face (see HATCH_MIN_STROKES)."""
+    out: Dict[str, set] = {"h": set(), "v": set()}
+    lo_g, hi_g = HATCH_GAP_IN[0] * ppi, HATCH_GAP_IN[1] * ppi
+    for ax, ls in lines.items():
+        keyed: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+        for i, (c, a, b) in enumerate(ls):
+            if b - a < HATCH_STROKE_MAX_IN * ppi:
+                keyed[(int(round(a / HATCH_END_PT)), int(round(b / HATCH_END_PT)))].append(i)
+        # strokes of one length: their ends within HATCH_END_PT (neighbouring keys join)
+        keys = sorted(keyed)
+        parent = {k: k for k in keys}
+
+        def find(k):
+            while parent[k] != k:
+                parent[k] = parent[parent[k]]
+                k = parent[k]
+            return k
+        for k in keys:
+            for da in (-1, 0, 1):
+                for db in (-1, 0, 1):
+                    o = (k[0] + da, k[1] + db)
+                    if o in parent and o != k:
+                        parent[find(o)] = find(k)
+        groups: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+        for k in keys:
+            groups[find(k)].extend(keyed[k])
+        for idx in groups.values():
+            if len(idx) < HATCH_MIN_STROKES:
+                continue
+            idx.sort(key=lambda i: ls[i][0])
+            slots: List[List[int]] = []
+            for i in idx:                                  # the same stroke drawn twice is one slot
+                if slots and ls[i][0] - ls[slots[-1][0]][0] <= EPS_PT:
+                    slots[-1].append(i)
+                else:
+                    slots.append([i])
+            run = [slots[0]]
+
+            def close(r):
+                if len(r) >= HATCH_MIN_STROKES:
+                    out[ax].update(i for sl in r for i in sl)
+            for sl in slots[1:]:
+                d = ls[sl[0]][0] - ls[run[-1][0]][0]
+                if not (lo_g <= d <= hi_g):
+                    close(run)
+                    run = [sl]
+                    continue
+                if len(run) >= 2:
+                    d0 = ls[run[-1][0]][0] - ls[run[-2][0]][0]
+                    if abs(d - d0) > max(0.2, HATCH_EVEN_SHARE * d0):
+                        close(run)
+                        run = [run[-1], sl]
+                        continue
+                run.append(sl)
+            close(run)
+    return out
+
+
+def inside_perpendicular(pieces: Sequence[Piece]) -> List[bool]:
+    """Per piece: True when it lies INSIDE a perpendicular piece's band - a stroke across that wall, from face to face."""
+    out = [False] * len(pieces)
+    for ax in ("h", "v"):
+        other = [q for q in pieces if q.axis != ax]
+        if not other:
+            continue
+        qs = np.array([[q.s, q.e, q.a, q.b] for q in other], dtype=float)
+        t = INSIDE_TOL_PT
+        for i, p in enumerate(pieces):
+            if p.axis != ax:
+                continue
+            hit = (qs[:, 0] - t <= p.a) & (p.b <= qs[:, 1] + t) & (qs[:, 2] - t <= p.s) & (p.e <= qs[:, 3] + t)
+            # ONE BOX, TWO READINGS: when the perpendicular piece lies inside this one's band too (a short closed stub,
+            # its ends read as faces across it), they are one wall - the reading along its length (the thinner) stays
+            mutual = (p.s - t <= qs[:, 2]) & (qs[:, 3] <= p.e + t) & (p.a - t <= qs[:, 0]) & (qs[:, 1] <= p.b + t)
+            thinner = (p.e - p.s) < (qs[:, 1] - qs[:, 0])
+            out[i] = bool((hit & ~(mutual & thinner)).any())
+    return out
+
+
+def stair_flights(page, sheet) -> Tuple[List[Dict[str, Any]], str]:
+    """([{"axis", "rect"}] of every flight of a stair lib.plan_stairs reads at a verified scale, "" or why none were
+    read). Its `axis` is the way its tread lines run: the stair climbs across it."""
+    try:
+        from lib import plan_stairs
+        got = plan_stairs.read_page(page, sheet)
+    except Exception as e:                      # noqa: BLE001 - a failed stair read never sinks the walls
+        return [], f"stairs not read ({type(e).__name__}): no wall was taken for a stair's rail"
+    fl = []
+    for st in got.get("stairs") or []:
+        if not st.get("scale_verified"):
+            continue
+        for f in st.get("flights") or []:
+            fl.append({"axis": f["axis"], "rect": tuple(float(z) for z in f["rect"])})
+    return fl, ""
+
+
+def is_stair_line(w: Dict[str, Any], flights: Sequence[Dict[str, Any]], ppi: float) -> bool:
+    """A counted wall along a flight, starting and stopping with it, no farther than a rail from its sides."""
+    lo, hi = w["_spans"][0][0], w["_spans"][-1][1]
+    s, e = w["_band"]
+    end, reach = STAIR_END_TOL_IN * ppi, STAIR_RAIL_REACH_IN * ppi
+    for f in flights:
+        if f["axis"] == w["axis"]:
+            continue                             # along the treads, not along the climb
+        r = f["rect"]
+        (t0, t1), (a0, a1) = ((r[0], r[2]), (r[1], r[3])) if f["axis"] == "v" else ((r[1], r[3]), (r[0], r[2]))
+        if lo >= t0 - end and hi <= t1 + end and s >= a0 - reach and e <= a1 + reach:
+            return True
+    return False
+
+
+def _one_wall(members: Sequence[Dict[str, Any]], fits: Sequence[float], ppi: float, space, v) -> Dict[str, Any]:
+    """Overlapping counted parallel walls as ONE wall: the outermost pair of faces, its length counted once."""
+    ps = [q for w in members for q in w["_ps"]]
+    s, e = min(w["_band"][0] for w in members), max(w["_band"][1] for w in members)
+    spans = _union(x for w in members for x in w["_spans"])
+    drawn = _union((q.a, q.b) for q in ps)
+    opens = _minus(_union(x for w in members for x in w["_open"]), spans)
+    L, D = _span_len(spans), _span_len(drawn)
+    T = (e - s) / ppi
+    fit = sorted({round(float(x), 3) for x in fits if abs(float(x) - T) <= LEGEND_FIT_IN})
+    types = sorted({w["type"] for w in members if w["status"] == TYPED})
+    w = {"axis": members[0]["axis"], "center_pt": round((s + e) / 2, 1),
+         "from_pt": round(spans[0][0], 1), "to_pt": round(spans[-1][1], 1), "thick_in": round(T, 2),
+         "pieces": sorted([[round(z, 1) for z in q.rect()] for q in ps]),
+         "drawn_lf": round(D / ppi / 12, 2), "joint_lf": round((L - D) / ppi / 12, 2),
+         "opening_lf": round(_span_len(opens) / ppi / 12, 2), "lf": round(L / ppi / 12, 2),
+         "tags": sorted(t for m in members for t in m["tags"]), "viewport": v.title,
+         "merged_from": len(members), "thickness_settled": len(fit) == 1,
+         "legend_thick_in": fit[0] if len(fit) == 1 else None,
+         "thickness_why": "" if len(fit) == 1 else (
+             f"thickness not settled: its outermost faces are {T:.2f} in apart and "
+             + ("no thickness of the legend is within 1/2 in of it" if not fit else
+                f"{len(fit)} thicknesses of the legend are within 1/2 in of it ({', '.join(f'{x:g}' for x in fit)})"))}
+    if len(types) == 1 and not any(m["status"] == AMBIGUOUS for m in members):
+        w.update(status=TYPED, type=types[0], why="")
+    elif len(types) > 1:
+        w.update(status=AMBIGUOUS, type=None, why="one wall drawn as overlapping bands, tagged " + ", ".join(types))
+    elif any(m["status"] == AMBIGUOUS for m in members):
+        w.update(status=AMBIGUOUS, type=None, why=next(m["why"] for m in members if m["status"] == AMBIGUOUS))
+    else:
+        w.update(status=UNTYPED, type=None, why="no wall-type tag reaches this wall")
+    if space is not None:
+        w["apartments"] = {k: round(f * w["lf"], 2) for k, f in apportion(space, ps, ppi).items()}
+    w.update(_ps=ps, _ptags=[t for m in members for t in m["_ptags"]], _spans=spans, _open=opens,
+             _joints=_minus(spans, drawn), _band=(s, e))
+    if any(m.get("corner_lf") for m in members):
+        w["corner_lf"] = round(sum(m.get("corner_lf", 0.0) for m in members), 2)
+        w["_corner_pt"] = sum(m.get("_corner_pt", 0.0) for m in members)
+    return w
+
+
+def trim_joints(ws: List[Dict[str, Any]], ppi: float, max_gap_pt: float, space=None,
+                legend_tags: Optional[Dict[str, Optional[float]]] = None) -> List[Dict[str, Any]]:
+    """A JOINT IS NOT A WALL WHERE A THICKER READING OF IT STANDS. A run joined across a gap because one face runs on
+    (or a junction, a drafting gap) does not count the stretch of that gap where a THICKER parallel wall whose band
+    overlaps its own stands - drawn, joined, or across the junction between two of its parts (no wider than
+    `max_gap_pt`): that is the same wall read by its outermost faces, counted there (layered set B: a 3" band of skins
+    at the north wall's two corners, joined along 73 ft over the 10" wall drawn between them). A run cut in two by it
+    is two walls; the rest of an overlap is one wall (merge_overlaps).
+    A THINNER WALL OF ANOTHER TYPE DRAWN IN THE JOINT is that wall, not the joint: where a thinner parallel wall whose
+    band overlaps stands DRAWN, tagged with a type other than this run's and drawn at that type's legend thickness
+    (`legend_tags`, within PROOF_AGREE_IN), the joint is cut (layered set A: a type-5 run, 17 1/2" at each column,
+    joined along the 11 1/4" type-2 exterior wall between two columns). The walls of one drawing, the cut ones replaced."""
+    tol = OVERLAP_MIN_IN * ppi
+    out: List[Dict[str, Any]] = []
+    for i, A in enumerate(ws):
+        if not A.get("_joints"):
+            out.append(A)
+            continue
+        s1, e1 = A["_band"]
+        theirs: List[Tuple[float, float]] = []
+        for j, B in enumerate(ws):
+            if j == i or B["axis"] != A["axis"]:
+                continue
+            s2, e2 = B["_band"]
+            # only a THICKER reading (its faces outside A's) takes a stretch from A's joint. A thinner reading inside
+            # A's joint is A's own wall seen through a missing face: one wall with it (merge_overlaps)
+            if min(e1, e2) - max(s1, s2) <= tol:
+                continue
+            if (e2 - s2) <= (e1 - s1) + EPS_PT:
+                tb = B.get("type") if B.get("status") == TYPED else None
+                want = (legend_tags or {}).get(tb) if tb is not None else None
+                if (want is not None and tb != (A.get("type") if A.get("status") == TYPED else None)
+                        and all(abs(q.t / ppi - float(want)) <= PROOF_AGREE_IN for q in B["_ps"])):
+                    theirs += [(q.a, q.b) for q in B["_ps"]]
+                continue
+            theirs += list(B["_spans"])
+        if not theirs:
+            out.append(A)
+            continue
+        stands = _union(theirs)
+        # across a junction between two of its parts (a run of it cut where its type changes)
+        stands = _union(stands + [(b, c) for (_a, b), (c, _d) in zip(stands, stands[1:]) if c - b <= max_gap_pt])
+        cut = _union((max(a, g0), min(b, g1)) for a, b in stands for g0, g1 in A["_joints"] if min(b, g1) > max(a, g0))
+        if _span_len(cut) <= 2 * EPS_PT:
+            out.append(A)
+            continue
+        old = A["lf"]
+        left = _minus(A["_spans"], cut)
+        groups = [g for g in left if any(g[0] - EPS_PT <= q.a and q.b <= g[1] + EPS_PT for q in A["_ps"])]
+        for g in groups:
+            k = [n for n, q in enumerate(A["_ps"]) if g[0] - EPS_PT <= q.a and q.b <= g[1] + EPS_PT]
+            ps = [A["_ps"][n] for n in k]
+            part = dict(A)
+            part["_ps"] = ps
+            part["_ptags"] = [A["_ptags"][n] for n in k]
+            part["_spans"] = [g]
+            part["_joints"] = _minus([g], _union((q.a, q.b) for q in ps))
+            part["_open"] = [o for o in A["_open"] if g[0] <= o[0] and o[1] <= g[1]]
+            part["_band"] = (min(q.s for q in ps), max(q.e for q in ps))
+            part["pieces"] = [[round(z, 1) for z in q.rect()] for q in ps]
+            part["tags"] = sorted(t for ts in part["_ptags"] for t in ts)
+            part["drawn_lf"] = round(sum(q.length for q in ps) / ppi / 12, 2)
+            part["lf"] = round((g[1] - g[0]) / ppi / 12, 2)
+            part["joint_lf"] = round(part["lf"] - part["drawn_lf"], 2)
+            part["opening_lf"] = round(_span_len(part["_open"]) / ppi / 12, 2)
+            part["from_pt"], part["to_pt"] = round(g[0], 1), round(g[1], 1)
+            part["center_pt"] = round(ps[0].c, 1)
+            part["thick_in"] = round(sum(q.t * q.length for q in ps) / sum(q.length for q in ps) / ppi, 2)
+            part["joint_trimmed_lf"] = round((old - _span_len(left) / ppi / 12) / max(len(groups), 1), 2)
+            if space is not None:
+                part["apartments"] = {kk: round(f * part["lf"], 2) for kk, f in apportion(space, ps, ppi).items()}
+            out.append(part)
+    return out
+
+
+def merge_overlaps(ws: List[Dict[str, Any]], fits: Sequence[float], ppi: float, space, v) -> List[Dict[str, Any]]:
+    """The walls of one drawing with every cluster of overlapping parallel walls made one (see OVERLAP_MIN_IN).
+    Walls in no cluster are returned exactly as they were."""
+    n = len(ws)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    tol = OVERLAP_MIN_IN * ppi
+    for ax in ("h", "v"):
+        ids = [i for i in range(n) if ws[i]["axis"] == ax]
+        ids.sort(key=lambda i: ws[i]["_band"][0])
+        for k, i in enumerate(ids):
+            s1, e1 = ws[i]["_band"]
+            for j in ids[k + 1:]:
+                s2, e2 = ws[j]["_band"]
+                if s2 >= e1 - tol:
+                    break
+                if min(e1, e2) - max(s1, s2) <= tol:
+                    continue
+                if _common(ws[i]["_spans"], ws[j]["_spans"]) > 2 * EPS_PT:
+                    parent[find(j)] = find(i)
+    groups: Dict[int, List[int]] = defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(i)
+    out = []
+    for i in range(n):
+        g = groups.get(find(i))
+        if g is None:
+            continue
+        if len(g) == 1:
+            out.append(ws[i])
+        else:
+            out.append(_one_wall([ws[j] for j in g], fits, ppi, space, v))
+        groups.pop(find(i))
+    return out
+
+
+def _within(o: Dict[str, Any], sq: Tuple[float, float, float, float], tol: float) -> bool:
+    """Whether every drawn piece of wall `o` lies inside the square (x0, y0, x1, y1), to `tol`."""
+    x0, y0, x1, y1 = sq
+    return all(r[0] >= x0 - tol and r[1] >= y0 - tol and r[2] <= x1 + tol and r[3] <= y1 + tol
+               for r in (q.rect() for q in o["_ps"]))
+
+
+def take_corners(ws: List[Dict[str, Any]], ppi: float, space, stubs: Sequence[Piece] = ()) -> List[Dict[str, Any]]:
+    """Give each L corner square to ONE of its two walls (see CORNER_TOL_IN). The skins and layer lines drawn INSIDE
+    the square (the wall's layers turning the corner) are that corner, not walls of their own: they are taken with it.
+    An L whose other leg is a STUB (a short piece, shorter than it is thick: the wall between the corner and a window)
+    gives the square to the wall - the stub is counted nowhere, and the square was in no figure.
+    The walls of one drawing, those taken into a corner removed."""
+    tol = CORNER_TOL_IN * ppi
+    base = {id(w): w["lf"] for w in ws}
+    used = set()
+    gone = set()
+    hs = [w for w in ws if w["axis"] == "h"]
+    vs = [w for w in ws if w["axis"] == "v"]
+
+    def blockers(x, y, sq, skip):
+        """(another wall stands in the square and runs out of it, [walls drawn wholly inside it])"""
+        inside = []
+        for o in ws:
+            if o is skip[0] or o is skip[1] or id(o) in gone:
+                continue
+            ox0, oy0, ox1, oy1 = _box([q.rect() for q in o["_ps"]])
+            if ox1 < sq[0] - tol or ox0 > sq[2] + tol or oy1 < sq[1] - tol or oy0 > sq[3] + tol:
+                continue
+            if _within(o, sq, tol):
+                inside.append(o)
+                continue
+            s, e = o["_band"]
+            u, c = (x, y) if o["axis"] == "h" else (y, x)
+            if s - EPS_PT <= c <= e + EPS_PT and any(a - EPS_PT <= u <= b + EPS_PT for a, b in o["_spans"]):
+                return True, inside
+        return False, inside
+    def respan(w, spans):
+        w["_spans"] = _union(spans)
+        w["lf"] = round(_span_len(w["_spans"]) / ppi / 12, 2)
+        w["joint_lf"] = round(max(0.0, w["lf"] - w["drawn_lf"]), 2)
+        w["from_pt"], w["to_pt"] = round(w["_spans"][0][0], 1), round(w["_spans"][-1][1], 1)
+
+    def ends(w):
+        """Every end of the wall's spans: its two outer ends and each end at an opening (a door it runs on across)."""
+        return [(side, sp[0] if side < 0 else sp[1]) for sp in w["_spans"] for side in (-1, 1)]
+
+    def clip(w, side, at, face):
+        """The wall's span that ends at `at` cut back to `face`."""
+        out_ = []
+        for p, q in w["_spans"]:
+            if side < 0 and abs(p - at) <= EPS_PT:
+                p = max(p, face)
+            elif side > 0 and abs(q - at) <= EPS_PT:
+                q = min(q, face)
+            if q - p > EPS_PT:
+                out_.append((p, q))
+        return out_
+
+    for H in hs:
+        hs_, he_ = H["_band"]
+        for side, xe in ends(H):
+            if (id(H), round(xe, 1)) in used:
+                continue
+            # an end of H that stops at a face of V, or inside V's band (a joint run into it), is an L with V
+            for V in vs:
+                vs_, ve_ = V["_band"]
+                if not vs_ - tol <= xe <= ve_ + tol:
+                    continue
+                hit = None
+                for vside, ye in ends(V):
+                    if (id(V), round(ye, 1)) not in used and hs_ - tol <= ye <= he_ + tol:
+                        hit = (vside, ye)
+                        break
+                if hit is None:
+                    continue
+                vside, ye = hit
+                sq = (vs_, hs_, ve_, he_)
+                blocked, inside = blockers((vs_ + ve_) / 2, (hs_ + he_) / 2, sq, (H, V))
+                if blocked:
+                    continue
+                for o in inside:
+                    gone.add(id(o))
+                owner, other = (H, V) if base[id(H)] >= base[id(V)] - 0.005 else (V, H)
+                a, b = ((vs_, ve_) if owner is H else (hs_, he_))
+                had = _span_len(owner["_spans"])
+                respan(owner, list(owner["_spans"]) + [(a, b)])
+                owner["_corner_pt"] = owner.get("_corner_pt", 0.0) + (_span_len(owner["_spans"]) - had)
+                owner["corner_lf"] = round(owner["_corner_pt"] / ppi / 12, 2)
+                # the other wall runs to the FACE of the one that took the corner
+                if other is H:
+                    face, end_, at = (ve_ if side < 0 else vs_), side, xe
+                else:
+                    face, end_, at = (he_ if vside < 0 else hs_), vside, ye
+                clipped = clip(other, end_, at, face)
+                if clipped and _span_len(clipped) < _span_len(other["_spans"]) - EPS_PT:
+                    other["corner_trim_lf"] = round((_span_len(other["_spans"]) - _span_len(clipped)) / ppi / 12, 2)
+                    respan(other, clipped)
+                if inside:
+                    owner["corner_pieces"] = owner.get("corner_pieces", 0) + sum(len(o["_ps"]) for o in inside)
+                # the corner's ends, as they now stand, take no second corner
+                used.update({(id(H), round(xe, 1)), (id(V), round(ye, 1))})
+                for w_ in (H, V):
+                    used.update((id(w_), round(z, 1)) for _sd, z in ends(w_)
+                                if (w_ is H and vs_ - tol <= z <= ve_ + tol) or (w_ is V and hs_ - tol <= z <= he_ + tol))
+                break
+    # AN L WITH A STUB: a wall's free end inside a stub's band, the stub's end on the wall's band
+    for W in ws:
+        if id(W) in gone:
+            continue
+        ws_, we_ = W["_band"]
+        for side in (-1, 1):
+            xe = W["_spans"][0][0] if side < 0 else W["_spans"][-1][1]
+            if (id(W), round(xe, 1)) in used:
+                continue
+            for q in stubs:
+                if q.axis == W["axis"] or not q.s - tol <= xe <= q.e + tol:
+                    continue
+                # a LEG: one end on W's band, the other out of it (a piece wholly inside the band is the square itself)
+                if not any(ws_ - tol <= ye <= we_ + tol for ye in (q.a, q.b)) or (
+                        ws_ - tol <= q.a and q.b <= we_ + tol):
+                    continue
+                a, b = q.s, q.e
+                if (side < 0 and b > xe + tol) or (side > 0 and a < xe - tol):
+                    continue                                # the stub's band lies back over the wall: no corner
+                c = (ws_ + we_) / 2
+                x, y = ((a + b) / 2, c) if W["axis"] == "h" else (c, (a + b) / 2)
+                sq = (a, ws_, b, we_) if W["axis"] == "h" else (ws_, a, we_, b)
+                blocked, _inside = blockers(x, y, sq, (W, W))
+                if blocked:
+                    continue
+                had = _span_len(W["_spans"])
+                respan(W, list(W["_spans"]) + [(min(a, xe), max(b, xe))])
+                W["_corner_pt"] = W.get("_corner_pt", 0.0) + (_span_len(W["_spans"]) - had)
+                W["corner_lf"] = round(W["_corner_pt"] / ppi / 12, 2)
+                used.add((id(W), round(xe, 1)))
+                break
+    if space is not None:
+        for w in ws:
+            if w.get("corner_lf") and w.get("apartments") is not None:
+                w["apartments"] = {k: round(f * w["lf"], 2) for k, f in apportion(space, w["_ps"], ppi).items()}
+    return [w for w in ws if id(w) not in gone]
+
+
 # ── one plan ───────────────────────────────────────────────────────────────
 
+#: A DASHED OPENING (2026-12-23): a layer whose own name holds one of these WORDS and whose ink is mostly dashed draws
+#: openings, not walls - named "opening, not counted", never asked. Both facts are needed; the words are a closed list.
+OPENING_WORDS = frozenset({"OPEN", "OPENING", "OPENINGS"})
+#: a dash: a stroke no longer than DASH_MAX_PT on paper, its gap to the next collinear stroke DASH_GAP_PT; a dashed
+#: line is at least DASH_MIN_STROKES of them in a row; a layer is drawn dashed when DASHED_SHARE of its ink is
+DASH_MAX_PT, DASH_GAP_PT, DASH_MIN_STROKES, DASHED_SHARE = 18.0, (0.3, 18.0), 3, 0.8
+
+
+def is_opening_layer(layer_name) -> bool:
+    """Whether the layer's own name holds an OPENING_WORDS word (A-Wall-Open, A-WALL-OPENING)."""
+    from lib.plan_space_layers import _WORDS
+    return any(w.upper() in OPENING_WORDS for w in _WORDS.findall(own_layer_name(layer_name)))
+
+
+def dashed_share(lines: Dict[str, Sequence[Tuple[float, float, float]]]) -> float:
+    """The share of the ink {axis: [(coord, a, b)]} drawn as dashed lines (see DASH_MAX_PT)."""
+    total = dashed = 0.0
+    for ls in lines.values():
+        rows: Dict[float, List[Tuple[float, float]]] = {}
+        for c, a, b in ls:
+            rows.setdefault(round(c, 1), []).append((a, b))
+            total += b - a
+        for segs in rows.values():
+            segs.sort()
+            run: List[Tuple[float, float]] = []
+            for a, b in segs + [(float("inf"), float("inf"))]:
+                if (b - a <= DASH_MAX_PT and run and DASH_GAP_PT[0] <= a - run[-1][1] <= DASH_GAP_PT[1]):
+                    run.append((a, b))
+                    continue
+                if len(run) >= DASH_MIN_STROKES:
+                    dashed += sum(q - p for p, q in run)
+                run = [(a, b)] if b - a <= DASH_MAX_PT else []
+    return dashed / total if total > 0 else 0.0
+
+
+#: A LAYER PROVEN BY ITS TAGS: at least this many places where a wall-type diamond's leader ends on the layer's paired
+#: faces AND the pair's drawn thickness is that tag's legend thickness (within PROOF_AGREE_IN)
+PROOF_MIN_PLACES = 3
+PROOF_AGREE_IN = 0.5
+
+
+def prove_layers(unlisted: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], sheet,
+                 legend_tags: Dict[str, Optional[float]]) -> List[Dict[str, Any]]:
+    """[{layer, places: [{tag, at, thick_in, legend_in}], why}] - the unlisted layers its tags prove hold walls."""
+    out = []
+    for u in unlisted:
+        places = []
+        for t in tags:
+            want = legend_tags.get(t["text"])
+            if want is None or not t.get("end"):
+                continue
+            qx, qy = t["end"]
+            v = sheet.at(qx, qy)
+            if v is None or not v.verified or not v.pt_per_in:
+                continue
+            for r in u.get("all_pieces") or u["pieces"]:
+                x0, y0, x1, y1 = r
+                if not (x0 - 1 <= qx <= x1 + 1 and y0 - 1 <= qy <= y1 + 1):
+                    continue
+                w, h = x1 - x0, y1 - y0
+                if max(w, h) < 2 * min(w, h):
+                    continue                              # no clear axis: no thickness to compare
+                th = min(w, h) / v.pt_per_in
+                if abs(th - float(want)) <= PROOF_AGREE_IN:
+                    places.append({"tag": t["text"], "at": [round(t["x"], 1), round(t["y"], 1)],
+                                   "thick_in": round(th, 2), "legend_in": float(want)})
+                    break
+        if len(places) >= PROOF_MIN_PLACES:
+            out.append({"layer": u["layer"], "places": places,
+                        "why": (f"layer {u['layer']!r} is walls: {len(places)} wall-type tags' leaders end on its paired "
+                                f"faces, each drawn at its type's legend thickness "
+                                f"({', '.join(sorted({p['tag'] for p in places}, key=lambda x: (len(x), x)))})")})
+    return out
+
+
+#: an unlisted pair this much covered by counted walls' bands is those walls' inner lines
+INNER_SHARE = 0.9
+#: A STRUCTURAL OUTLINE (2026-12-23): a closed rectangle on an S-discipline layer of the architect's own sheet (S-Cols).
+#: An unlisted pair on one (inside it to OUTLINE_TOL_PT, its thickness the outline's short side to OUTLINE_TOL_PT) is a
+#: column under STRUCT_WALL_ASPECT, else a shear wall
+STRUCT_LAYER = re.compile(r"(?i)^S-[A-Z]")
+OUTLINE_TOL_PT = 1.5
+STRUCT_WALL_ASPECT = 3.0
+
+
+def structural_outlines(page) -> List[Tuple[float, float, float, float]]:
+    """Every closed axis-aligned outline drawn on an S-discipline layer of the page (STRUCT_LAYER)."""
+    from lib import plan_structural as PSt
+    return [box for box, _corners, _L in
+            PSt.closed_outlines(page.drawings, lambda d: bool(STRUCT_LAYER.match(own_layer_name(d.get("layer")))), None)]
+
+
+def on_outline(r: Sequence[float], outlines: Sequence[Tuple[float, float, float, float]]
+               ) -> Optional[Tuple[float, float, float, float]]:
+    """The structural outline the pair `r` lies on, or None."""
+    t = min(r[2] - r[0], r[3] - r[1])
+    for o in outlines:
+        if (o[0] - OUTLINE_TOL_PT <= r[0] and r[2] <= o[2] + OUTLINE_TOL_PT and o[1] - OUTLINE_TOL_PT <= r[1]
+                and r[3] <= o[3] + OUTLINE_TOL_PT and abs(min(o[2] - o[0], o[3] - o[1]) - t) <= OUTLINE_TOL_PT):
+            return o
+    return None
+
+
+def _aspect(o: Sequence[float]) -> float:
+    a, b = sorted((o[2] - o[0], o[3] - o[1]))
+    return b / a if a > 0 else float("inf")
+
+
+def _covered(r: Sequence[float], walls: Sequence[Dict[str, Any]], tol: float = 0.6) -> List[Tuple[float, float]]:
+    """The stretches of the rectangle `r` (a pair of an unlisted layer) that lie inside a counted wall's band."""
+    h = (r[2] - r[0]) >= (r[3] - r[1])
+    a, b, s_, e_ = (r[0], r[2], r[1], r[3]) if h else (r[1], r[3], r[0], r[2])
+    got = []
+    for w in walls:
+        if (w["axis"] == "h") != h:
+            continue
+        ws, we = w["_band"]
+        if not (ws - tol <= s_ and e_ <= we + tol):
+            continue
+        got += [(max(a, x), min(b, y)) for x, y in w["_spans"] if min(b, y) > max(a, x)]
+    return _union(got)
+
+
+def inner_lines(out: Dict[str, Any], sheet, outlines: Sequence[Tuple[float, float, float, float]] = ()) -> None:
+    """LINES INSIDE A COUNTED WALL ARE ITS OWN (in place): each unlisted layer's pairs that lie between a counted
+    wall's faces (INNER_SHARE of their length) are that wall's inner lines - one NOT COUNTED record per layer, never
+    asked; the layer is asked by the rest of its length alone, and not at all under UNLISTED_MIN_LF."""
+    keep = []
+    for u in out.get("unlisted_layers") or []:
+        rects = u.pop("all_pieces", None) or u["pieces"]
+        inner_pt, rest = 0.0, []
+        lf_rest = 0.0
+        cols: Dict[Tuple[float, ...], float] = {}
+        for r in rects:
+            o = on_outline(r, outlines) if outlines else None
+            if o is not None and _aspect(o) < STRUCT_WALL_ASPECT:
+                v0 = sheet.at((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+                ppi0 = getattr(v0, "pt_per_in", None) if v0 is not None else None
+                cols[tuple(round(z, 1) for z in o)] = cols.get(tuple(round(z, 1) for z in o), 0.0) + (
+                    max(r[2] - r[0], r[3] - r[1]) / ppi0 / 12 if ppi0 else 0.0)
+                continue
+            ln = max(r[2] - r[0], r[3] - r[1])
+            cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+            v = sheet.at(cx, cy)
+            ppi = getattr(v, "pt_per_in", None) if v is not None else None
+            if not ppi or ln <= 0:
+                continue
+            cov = _span_len(_covered(r, out["walls"]))
+            if cov >= INNER_SHARE * ln:
+                inner_pt += ln / ppi / 12
+            else:
+                rest.append(r)
+                lf_rest += ln / ppi / 12
+        if cols:
+            out["not_counted"].append({"why": (f"column: {len(cols)} of layer {u['layer']!r}'s fills lie on a structural "
+                                               f"column's outline (an S-discipline layer of this sheet) - the columns' "
+                                               f"count, not walls"), "lf": round(sum(cols.values()), 1), "axis": None,
+                                       "thick_in": None, "rect": u["bbox"], "columns": len(cols),
+                                       "outlines": [list(k) for k in cols][:UNLISTED_KEEP],
+                                       "viewport": ", ".join(u.get("viewports") or []), "layer": u["layer"]})
+        if inner_pt > 0:
+            out["not_counted"].append({"why": (f"inner lines: {inner_pt:.1f} LF of layer {u['layer']!r}'s paired lines lie "
+                                               f"inside counted walls (between their faces) - those walls' own lines, "
+                                               f"not walls"), "lf": round(inner_pt, 1), "axis": None, "thick_in": None,
+                                       "rect": u["bbox"], "viewport": ", ".join(u.get("viewports") or []),
+                                       "layer": u["layer"]})
+        if lf_rest < UNLISTED_MIN_LF:
+            continue
+        if inner_pt > 0:
+            u["paired_lf"] = round(lf_rest, 1)
+            u["pieces"] = sorted(rest, key=lambda r: -((r[2] - r[0]) + (r[3] - r[1])))[:UNLISTED_KEEP]
+            u["n_pieces"] = len(rest)
+            u["inner_lf"] = round(inner_pt, 1)
+            u["bbox"] = [min(r[0] for r in rest), min(r[1] for r in rest), max(r[2] for r in rest), max(r[3] for r in rest)]
+        keep.append(u)
+    if keep:
+        out["unlisted_layers"] = keep
+    else:
+        out.pop("unlisted_layers", None)
+
+
+def unlisted_layers(page, sheet, wall_layers: Iterable[str] = (), not_wall_layers: Iterable[str] = (),
+                    openings: Optional[List[Dict[str, Any]]] = None, keep_all: bool = False) -> List[Dict[str, Any]]:
+    """Every layer OUTSIDE the closed vocabulary that draws paired faces on this plan: [{layer, paired_lf, pieces,
+    bbox, viewports}], largest first. A layer a person answered about (`wall_layers` / `not_wall_layers`) is not one,
+    nor a layer named for what it is (is_known_not_wall), nor ink to be removed. Only drawings whose scale verified are
+    read: a length is stated in feet. A layer named an opening AND drawn dashed (is_opening_layer, dashed_share) is not
+    asked: it is appended to `openings` (when given) as "opening, not counted"."""
+    told = _upper_set(wall_layers) | _upper_set(not_wall_layers)
+    by_layer: Dict[str, Dict[str, list]] = {}
+    for d in page.drawings:
+        layer = d.get("layer")
+        name = own_layer_name(layer)
+        if not name or role_of(layer) is not None or is_known_not_wall(layer) or is_removal_layer(layer) \
+                or name.upper() in told:
+            continue
+        acc = by_layer.setdefault(name, {"h": [], "v": []})
+        for it in d["items"]:
+            if it[0] != "l":
+                continue
+            (x1, y1), (x2, y2) = it[1], it[2]
+            if abs(x2 - x1) < 0.1 and abs(y2 - y1) > 0:
+                acc["v"].append((x1, min(y1, y2), max(y1, y2)))
+            elif abs(y2 - y1) < 0.1 and abs(x2 - x1) > 0:
+                acc["h"].append((y1, min(x1, x2), max(x1, x2)))
+    out = []
+    for name, lines in sorted(by_layer.items()):
+        by_vp: Dict[int, Dict[str, list]] = {}
+        for ax, ls in lines.items():
+            for c, a, b in ls:
+                x, y = ((a + b) / 2, c) if ax == "h" else (c, (a + b) / 2)
+                v = sheet.at(x, y)
+                if v is None or not v.verified or not v.pt_per_in:
+                    continue
+                by_vp.setdefault(sheet.viewports.index(v), {"h": [], "v": []})[ax].append((c, a, b))
+        lf, rects, titles = 0.0, [], []
+        for k, ls in sorted(by_vp.items()):
+            v = sheet.viewports[k]
+            got = 0.0
+            for ax in ("h", "v"):
+                for s_, e_, a_, b_ in bands(ls[ax], v.pt_per_in, UNLISTED_MAX_T_IN):
+                    got += (b_ - a_) / v.pt_per_in / 12.0
+                    rects.append([round(a_, 1), round(s_, 1), round(b_, 1), round(e_, 1)] if ax == "h"
+                                 else [round(s_, 1), round(a_, 1), round(e_, 1), round(b_, 1)])
+            if got > 0:
+                lf += got
+                titles.append(v.title or v.scale_text)
+        if lf < UNLISTED_MIN_LF:
+            continue
+        if is_opening_layer(name) and dashed_share(lines) >= DASHED_SHARE:
+            if openings is not None:
+                openings.append({"layer": name, "lf": round(lf, 1), "axis": None, "thick_in": None,
+                                 "rect": [min(r[0] for r in rects), min(r[1] for r in rects),
+                                          max(r[2] for r in rects), max(r[3] for r in rects)],
+                                 "viewport": ", ".join(titles),
+                                 "why": (f"opening, not counted: layer {name!r} is named an opening and draws its "
+                                         f"{lf:.1f} LF of paired lines dashed - not a wall")})
+            continue
+        out.append({"layer": name, "paired_lf": round(lf, 1),
+                    "bbox": [min(r[0] for r in rects), min(r[1] for r in rects),
+                             max(r[2] for r in rects), max(r[3] for r in rects)],
+                    "pieces": sorted(rects, key=lambda r: -((r[2] - r[0]) + (r[3] - r[1])))[:UNLISTED_KEEP],
+                    **({"all_pieces": rects} if keep_all else {}),
+                    "n_pieces": len(rects), "viewports": titles})
+    out.sort(key=lambda u: -u["paired_lf"])
+    return out
+
+
 def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[float] = None,
-                legend_thickest_in: Optional[float] = None) -> Dict[str, Any]:
+                legend_thickest_in: Optional[float] = None, wall_layers: Iterable[str] = (),
+                not_wall_layers: Iterable[str] = (), set_legend: Optional[Tuple[float, str]] = None,
+                legend_thicknesses: Optional[Sequence[float]] = None,
+                legend_tags: Optional[Dict[str, Optional[float]]] = None) -> Dict[str, Any]:
     """Every wall on one plan with its type, length and apartments, or the
     reason it has none. `page` is a lib.plan_page.PlanPage; `scale_sheet`
     its plan_scale.Sheet (read when None); `space` its plan_space map (no
     apartments when None); `widest_door_in` the door schedule's widest door
-    (plan_derive.widest_door_in; None: no doorway joins two pieces)."""
+    (plan_derive.widest_door_in; None: no doorway joins two pieces).
+    `wall_layers` / `not_wall_layers`: the layers a person said do / do not draw walls on this set
+    (lib.plan_layer_questions); every OTHER unlisted layer that draws paired faces is listed in
+    "unlisted_layers" and the floor is not confirmed until it is answered.
+    `set_legend`: (thickest wall, where) of the SET's wall legend (lib.plan_wall_legend.thickest_in) - the bound on a
+    wall's thickness when this sheet prints no legend of its own; a sheet that prints one is bounded by it, as before.
+    `legend_thicknesses`: every wall thickness the legend prints for this floor (the SET's, lib.plan_wall_legend.
+    thicknesses_in); None: the sheet's own legend's. They settle the thickness of a wall drawn as overlapping bands.
+    `legend_tags`: {tag: its legend thickness or None} the set's legend defines. On a plan whose wall-tag layers draw
+    no diamond, its SYMBOL layers' diamonds of those tags are its tags (read_tags), and an unlisted layer they prove
+    holds walls (prove_layers) is read as walls with no question - a pair on it of no wall type's thickness is named,
+    not counted."""
     from lib import plan_scale
     from lib.plan_sheet import thickest_legend_wall_in
 
     out: Dict[str, Any] = {"refusal": None, "viewports": [], "walls": [], "by_type": {},
                            "untyped_lf": 0.0, "ambiguous_lf": 0.0, "tags": [], "unattached": [],
-                           "short_pieces": [], "refused_viewports": [], "off_viewport_pt": 0.0}
-    lines = wall_lines(page)
+                           "short_pieces": [], "refused_viewports": [], "off_viewport_pt": 0.0,
+                           "fill": [], "not_counted": []}
+    _sheet: List[Any] = []
+
+    def sheet_of():
+        if not _sheet:
+            _sheet.append(scale_sheet if scale_sheet is not None else plan_scale.read_sheet(page))
+        return _sheet[0]
+    proven_lines: Dict[str, Dict[float, List[Tuple[float, float]]]] = {}
+    if legend_tags:
+        # A LAYER ITS TAGS PROVE: read as walls, no question (prove_layers)
+        sym = read_tags(page, legend_tags)
+        if any(t.get("on_symbol_layer") for t in sym):
+            unl = unlisted_layers(page, sheet_of(), wall_layers, not_wall_layers, keep_all=True)
+            got = prove_layers(unl, sym, sheet_of(), {str(k).upper(): v for k, v in legend_tags.items()})
+            if got:
+                out["proven_layers"] = [{k: p[k] for k in ("layer", "places", "why")} for p in got]
+                wall_layers = tuple(wall_layers) + tuple(p["layer"] for p in got)
+                mine = wall_lines(page, tuple(p["layer"] for p in got), only_named=True)
+                for ax in ("h", "v"):
+                    for c, a, b in mine[ax]:
+                        proven_lines.setdefault(ax, {}).setdefault(round(c, 1), []).append((a, b))
+    lines = wall_lines(page, wall_layers)
+    # A FILL ON A STRUCTURAL SHEAR WALL'S OUTLINE IS A WALL: its two faces are read with the wall layers
+    souts = structural_outlines(page)
+    if souts:
+        for u in unlisted_layers(page, sheet_of(), wall_layers, not_wall_layers, keep_all=True):
+            for r in u["all_pieces"]:
+                o = on_outline(r, souts)
+                if o is None or _aspect(o) < STRUCT_WALL_ASPECT:
+                    continue
+                if (r[2] - r[0]) >= (r[3] - r[1]):
+                    lines["h"] += [(r[1], r[0], r[2]), (r[3], r[0], r[2])]
+                else:
+                    lines["v"] += [(r[0], r[1], r[3]), (r[2], r[1], r[3])]
+                out.setdefault("structural_walls", []).append({"layer": u["layer"], "rect": [round(z, 1) for z in r],
+                                                               "outline": [round(z, 1) for z in o]})
+
+    def ask_layers(keep=False):
+        # ONLY when there is one: a plan whose every paired-face layer is in the vocabulary writes what it wrote before
+        u = unlisted_layers(page, sheet_of(), wall_layers, not_wall_layers, openings=out["not_counted"], keep_all=keep)
+        if u:
+            out["unlisted_layers"] = u
     if not lines["h"] and not lines["v"]:
         # a drawing printed WITHOUT layers (Baily, Legion) has none to read: its walls are
         # read from what it draws (plan_walls_unlayered). A page that has layers - and no
@@ -568,15 +1427,42 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             return _ul.floor_walls(page, scale_sheet=scale_sheet, space=space,
                                    widest_door_in=widest_door_in, legend_thickest_in=legend_thickest_in)
         out["refusal"] = "no wall layer on this sheet"
+        ask_layers()
+        if out.get("unlisted_layers"):
+            inner_lines(out, sheet_of(), structural_outlines(page))
         return out
     if legend_thickest_in is None:
         try:
             legend_thickest_in = thickest_legend_wall_in(page.words)
         except ValueError:
-            out["refusal"] = "no wall legend on this sheet to bound a wall's thickness"
-            return out
+            if not set_legend or set_legend[0] is None:
+                out["refusal"] = "no wall legend on this sheet to bound a wall's thickness" + (
+                    f", and {set_legend[1]}" if set_legend else "")
+                ask_layers()
+                if out.get("unlisted_layers"):
+                    inner_lines(out, sheet_of(), structural_outlines(page))
+                return out
+            legend_thickest_in = float(set_legend[0])
+            out["thickness_bound"] = f"{legend_thickest_in:g} in, the thickest wall of the set's legend ({set_legend[1]})"
     max_t_in = legend_thickest_in + THICK_MARGIN_IN
-    sheet = scale_sheet if scale_sheet is not None else plan_scale.read_sheet(page)
+    if legend_thicknesses is None:
+        from lib.plan_sheet import legend_wall_thicknesses
+        try:
+            legend_thicknesses = [float(t) for t, _w in legend_wall_thicknesses(page.words)]
+        except Exception:                        # noqa: BLE001 - no legend on the sheet: no thickness settles
+            legend_thicknesses = []
+    fits = [float(t) for t in legend_thicknesses or ()]
+    _stairs: List[Any] = []
+
+    def flights():
+        if not _stairs:
+            got, why = stair_flights(page, sheet_of())
+            _stairs.append(got)
+            if why:
+                out["stair_read"] = why
+        return _stairs[0]
+    sheet = sheet_of()
+    ask_layers(keep=True)                         # every pair kept: the ones inside counted walls are theirs (inner_lines)
     by_vp: Dict[int, Dict[str, list]] = {}
     for ax, ls in lines.items():
         for c, a, b in ls:
@@ -589,7 +1475,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out["off_viewport_pt"] = round(out["off_viewport_pt"], 1)
     openings = opening_boxes(page)
     doors = opening_boxes(page, ("door",))
-    tags = read_tags(page)
+    tags = read_tags(page, legend_tags)
     out["tags"] = [{"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1)} for t in tags]
     claimed = set()
     for k in sorted(by_vp):
@@ -604,17 +1490,28 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 "wall_line_paper_pt": round(paper, 1)})
             continue
         ppi = v.pt_per_in
-        stubs = jamb_stubs(by_vp[k], doors, ppi)
+        # HATCH IS FILL: a family of short, parallel, evenly spaced strokes is a pattern, never a face
+        drop = fill_strokes(by_vp[k], ppi)
+        ink = {ax: [ln for i, ln in enumerate(by_vp[k][ax]) if i not in drop[ax]] for ax in ("h", "v")}
+        stubs = jamb_stubs(ink, doors, ppi)
         pieces = [Piece(ax, s, e, a, b, vp=k) for ax in ("h", "v")
-                  for s, e, a, b in bands(by_vp[k][ax], ppi, max_t_in, stubs[ax])]
+                  for s, e, a, b in bands(ink[ax], ppi, max_t_in, stubs[ax], fits)]
+        # ... and a piece inside a perpendicular wall's band is a stroke across that wall
+        across = inside_perpendicular(pieces)
+        fill_lf = sum(p.length for p, x in zip(pieces, across) if x) / ppi / 12
+        pieces = [p for p, x in zip(pieces, across) if not x]
+        if drop["h"] or drop["v"] or fill_lf:
+            out["fill"].append({"viewport": v.title, "strokes": len(drop["h"]) + len(drop["v"]),
+                                "pieces_across_a_wall": int(sum(across)), "pieces_across_lf": round(fill_lf, 1)})
         for p in pieces:
             p.jamb = p.length < MIN_FACE_IN * ppi - EPS_PT and any(
                 p.axis == ax and p.s - 1.0 <= c <= p.e + 1.0 and a < p.b and b > p.a
                 for ax in (p.axis,) for c, a, b in stubs[ax])
         short = [p for p in pieces if p.length < p.t and not p.jamb]
         pieces = [p for p in pieces if p.length >= p.t or p.jamb]
-        run_of, joints = join_runs(pieces, ppi, openings, by_vp[k], max_t_in, widest_door_in)
+        run_of, joints = join_runs(pieces, ppi, openings, ink, max_t_in, widest_door_in)
         ends, short = absorb_short(short, pieces, run_of, ppi)
+        stub_legs = list(short)                         # not a lone jamb return: those never take a corner
         # a jamb return that joined no wall is a short piece: listed, counted nowhere
         alone = defaultdict(list)
         for i, r in enumerate(run_of):
@@ -632,6 +1529,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 continue
             claimed.add(ti)
             i, how = attach(t, pieces)
+            for other in (t.get("others") or []) if i is None else ():
+                # A TAG POINTING TWO WAYS: its longest leader reaches no wall; another of its leaders may
+                j, _how = attach(dict(t, leader=other, end=(other[2], other[3])), pieces)
+                if j is not None:
+                    i, how = j, _how
+                    break
             if i is None:
                 out["unattached"].append({"text": t["text"], "x": round(t["x"], 1),
                                           "y": round(t["y"], 1), "why": how})
@@ -640,12 +1543,49 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         runs: Dict[int, List[int]] = defaultdict(list)
         for i, r in enumerate(run_of):
             runs[r].append(i)
+        vp_walls = []
         for r in sorted(runs, key=lambda r: (pieces[runs[r][0]].axis, round(pieces[runs[r][0]].c, 1),
                                              min(pieces[i].a for i in runs[r]))):
             if r in lone:
                 continue
             for part, types in split_types(runs[r], pieces, joints, tags_on):
-                out["walls"].append(_wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+                vp_walls.append(_wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+        # A STAIR'S RAIL IS NOT A WALL: named, in no figure
+        fl = flights() if vp_walls else []
+        if fl:
+            keep = []
+            for w in vp_walls:
+                if is_stair_line(w, fl, ppi):
+                    out["not_counted"].append({"why": "stair: a pair of lines along a flight, starting and stopping with "
+                                                      "it (a rail or the flight's open edge), not a wall",
+                                               "lf": w["lf"], "axis": w["axis"], "thick_in": w["thick_in"],
+                                               "rect": [round(z, 1) for z in _box(w["pieces"])], "viewport": v.title})
+                else:
+                    keep.append(w)
+            vp_walls = keep
+        # ON A PROVEN LAYER, a pair of no wall type's thickness (a door's, a fixture's outline) is named, not counted
+        if proven_lines:
+            keep = []
+            for w in vp_walls:
+                if _on_proven_layer(w, proven_lines) and not any(
+                        abs(w["thick_in"] - float(t)) <= PROOF_AGREE_IN for t in legend_tags.values() if t is not None):
+                    out["not_counted"].append({
+                        "why": (f"a pair of lines on layer {', '.join(p['layer'] for p in out['proven_layers'])!s} "
+                                f"{w['thick_in']:g} in apart: no wall type of the legend is that thick (a door's or a "
+                                f"fixture's outline), not a wall"),
+                        "lf": w["lf"], "axis": w["axis"], "thick_in": w["thick_in"],
+                        "rect": [round(z, 1) for z in _box(w["pieces"])], "viewport": v.title,
+                        "layer": ", ".join(p["layer"] for p in out["proven_layers"])})
+                else:
+                    keep.append(w)
+            vp_walls = keep
+        # ONE WALL, ONCE: a joint over another reading of the wall is not counted; overlapping bands are one wall; an
+        # L corner is taken once (and a corner over a parallel remnant is that wall's, once)
+        vp_walls = trim_joints(vp_walls, ppi, (max_t_in + THICK_TOL_IN) * ppi, space, legend_tags)
+        vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
+        vp_walls = take_corners(vp_walls, ppi, space, stub_legs)
+        vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
+        out["walls"].extend(vp_walls)
     for ti, t in enumerate(tags):
         if ti not in claimed:
             out["unattached"].append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
@@ -663,9 +1603,28 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out["ambiguous_lf"] = round(out["ambiguous_lf"], 2)
     out["figures"] = figures(out["by_type"], out["untyped_lf"], out["ambiguous_lf"])
     out["types_on_plan"] = sorted({t["text"] for t in tags if t["text"]})
+    if out.get("unlisted_layers"):
+        inner_lines(out, sheet, souts)
     for i, w in enumerate(out["walls"], 1):
         w["id"] = i
+        for key in [x for x in w if x.startswith("_")]:
+            del w[key]
     return out
+
+
+def _on_proven_layer(w: Dict[str, Any], proven: Dict[str, Dict[float, List[Tuple[float, float]]]]) -> bool:
+    """Whether both faces of every piece of wall `w` are drawn on a proven layer."""
+    for q in w["_ps"]:
+        rows = proven.get(q.axis) or {}
+        for c in (q.s, q.e):
+            segs = [seg for k in (round(c - 0.1, 1), round(c, 1), round(c + 0.1, 1)) for seg in rows.get(k, ())]
+            if not any(a < q.b - EPS_PT and b > q.a + EPS_PT for a, b in segs):
+                return False
+    return True
+
+
+def _box(rects: Sequence[Sequence[float]]) -> Tuple[float, float, float, float]:
+    return (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects))
 
 
 def figures(by_type: Dict[str, float], untyped_lf: float, ambiguous_lf: float
@@ -711,6 +1670,15 @@ def _wall(part, types, pieces, joints, ends, ppi, v, space, tags_on) -> Dict[str
         w.update(status=AMBIGUOUS, type=None, why="tags of different types: " + ", ".join(types))
     if space is not None:
         w["apartments"] = {k: round(f * w["lf"], 2) for k, f in apportion(space, ps, ppi).items()}
+    # what it counts, along its line (pieces, explained joints, absorbed ends) and its band: one wall, once
+    spans, opens, gaps = [(q.a, q.b) for q in ps], [], []
+    for i, j, why, _g in joints:
+        if i in inside and j in inside:
+            (opens if why == "opening" else gaps).append((pieces[i].b, pieces[j].a))
+    spans += gaps + [(q.a, q.b) for q, i in ends if i in inside]
+    w.update(_ps=ps, _ptags=[list(tags_on.get(i, ())) for i in part], _spans=_union(spans), _open=_union(opens),
+             _joints=_union(gaps),
+             _band=(min(q.s for q in ps), max(q.e for q in ps)))
     return w
 
 
@@ -889,13 +1857,75 @@ def render(page, result: Dict[str, Any], path: str, *, title: str = "", dpi: int
 
 #: Its own collection, like plan_areas: a wall row is no plan record, so
 #: search never ranks it and the eval's record baseline does not move.
+def wall_lf_parts(w: Dict[str, Any]) -> Tuple[Optional[float], float]:
+    """(the wall's own measured length or None when the row has none, the length carried from column faces), feet.
+    Takes a stored row, its payload or a reader's wall dict. See wall_lf."""
+    p = w.get("payload") if isinstance(w.get("payload"), dict) else w
+    try:
+        own = None if p.get("lf") is None else float(p.get("lf"))
+    except (TypeError, ValueError):
+        own = None
+    try:
+        on = float(p.get("lf_on_column_faces") or 0.0)
+    except (TypeError, ValueError):
+        on = 0.0
+    return own, (on if on > 0 else 0.0)
+
+
+def wall_lf(w: Dict[str, Any]) -> float:
+    """THE length of a wall (ruling 2026-12-22, P1-3): its own measured `lf` plus the framing on column faces that continues
+    its line (`lf_on_column_faces`, feet: lib.plan_walls_ink.face_pieces_of). Takes a stored row, its payload or a reader's
+    wall dict. The export, the wall confirmation and /wall-takeoff, and the reader's own totals all read a wall's length
+    HERE (or through wall_lf_parts): no other code reads either field for a quantity (tests/test_wall_effective_lf.py)."""
+    own, on = wall_lf_parts(w)
+    return round((own or 0.0) + on, 4) if on else (own or 0.0)
+
+
+def wall_length_share(payload: Dict[str, Any], share: float) -> Dict[str, Any]:
+    """`payload` holding only `share` (0 to 1) of its wall's length, both parts of it: some of a row's pieces as a row
+    of their own (lib.plan_wall_confirm.takeoff_rows)."""
+    own, on = wall_lf_parts(payload)
+    return {**payload, "lf": (own or 0.0) * share, **({"lf_on_column_faces": on * share} if on else {})}
+
+
 COLLECTION = "plan_walls"
 RECORD_TYPE = "wall"
-#: 1 (2026-10-28): first version.
+#: 1 (2026-10-28): first version. Rows of a LAYERED set carry this and nothing else; they are unchanged.
 WALLS_VERSION = 1
+#: a row for a layer outside the closed vocabulary that draws paired faces (status OPEN: asked, not answered)
+UNLISTED_LAYER = "unlisted_layer"
+OPEN = "open"
+#: a row for what is drawn like a wall and is not one (a stair's rail, a dashed opening) and one per drawing for its hatch
+NOT_COUNTED, FILL = "not_counted", "fill"
+#: Rows of a LAYERLESS set (source "unlayered") also carry `unlayered_version`. 2 (2026-12-21): the concrete stair, elevator
+#: and shear walls are read from their stipple; columns, rails drawn under a room label and free-standing fixtures are kept
+#: OUT of the walls (the oracle_proof row lists them: columns, not_walls); a door at a corner is bridged by its size
+#: label. 5 (2026-12-22): a column is a row of its own (kind "column": size, perimeter, exposed and wrapped faces); a short
+#: concrete body a wall tag's leader ends in, and a concrete wall's return, are walls; board that stays on a column is its wrap.
+#: 6 (2026-12-22): a column row says where it stands against the walls it touches (`stands`), the column size printed on the
+#: drawing that it is (`printed_size`) and its drawing's box (`viewport_box`); a column filled as two bodies is one column.
+#: The column count and sizes come from the structural plan at the takeoff; these bodies corroborate it
+#: (lib.plan_column_proof).
+#: 1 (implicit, no key): everything before.
+UNLAYERED_VERSION = 6
+
+#: THE WORDS A PERSON READS for how a wall got its type (takeoff, Excel, questions): a type the drawing TAGGED on the wall
+#: says nothing; every other way says so, plainly, and is never worded like a tag.
+TYPE_BY_WORDS = {
+    "tag": "tagged on the wall",
+    "legend": "type read from the legend (its paint and thickness are drawn for this one type)",
+    "legend thickness": "type read from the legend by thickness only, not tagged on the wall",
+    "same line": "type read from the same wall line, not tagged on this wall",
+    "other floor": "type read from the same wall on another floor, not tagged on this floor",
+    "room rule": "type read by a rule measured on this set, not tagged on the wall",
+    "paint": "furring painted on a concrete wall",
+}
 #: payload.kind of a row
 WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
     "wall", "refused_viewport", "refused_sheet", "unattached_tag")
+#: a COLUMN of a painted (layerless) set: its size, material, perimeter and exposed / wrapped faces (plan_walls_ink.column_faces);
+#: a wall's length stops at its faces. Status MEASURED: the geometry is the paint's; no length of it is in any wall.
+COLUMN, MEASURED = "column", "measured"
 REFUSED, UNATTACHED = "refused", "unattached"
 #: The page fields every row cites (plan_areas.CITE).
 CITE = ("project_id", "company_id", "file_id", "file_hash", "file_name",
@@ -937,6 +1967,10 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
     if result.get("refusal"):
         out.append(row(REFUSED_SHEET, REFUSED, why=result["refusal"]))
     scale = {v["title"]: v["scale"] for v in result.get("viewports") or []}
+    #: the drawing's box on the page, by title: a painted read's extent (the column census counts the structural plan's
+    #: columns inside it, lib.plan_column_proof)
+    vbox = {v["title"]: v.get("bbox") for v in result.get("viewports") or []}
+    leg_rows = (result.get("legend") or {}).get("rows") or []
     for w in result.get("walls") or []:
         xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
         ys = [r[1] for r in w["pieces"]] + [r[3] for r in w["pieces"]]
@@ -947,11 +1981,32 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        tags=w["tags"], apartments=w.get("apartments"),
                        **({"quads": w["quads"], "skew_deg": w["skew_deg"]} if w.get("quads") else {}),
                        **({"looks": w["looks"]} if w.get("looks") else {}),
+                       **({"open_air": w["open_air"]} if w.get("open_air") else {}),
+                       # one wall drawn as overlapping bands (merge_overlaps) and an L corner it took (take_corners)
+                       **({k: w[k] for k in ("merged_from", "thickness_settled", "legend_thick_in", "thickness_why")}
+                          if w.get("merged_from") else {}),
+                       **({"corner_lf": w["corner_lf"]} if w.get("corner_lf") else {}),
+                       **({"joint_trimmed_lf": w["joint_trimmed_lf"]} if w.get("joint_trimmed_lf") else {}),
+                       **({"corner_pieces": w["corner_pieces"]} if w.get("corner_pieces") else {}),
+                       **({"corner_trim_lf": w["corner_trim_lf"]} if w.get("corner_trim_lf") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
-                           "measured_type": w.get("measured_type"), "type_note": w.get("type_note")}
-                          if result.get("source") else {})))
+                           "measured_type": w.get("measured_type"), "type_note": w.get("type_note"),
+                           "unlayered_version": UNLAYERED_VERSION, "viewport_box": vbox.get(w.get("viewport"))}
+                          if result.get("source") else {}),
+                       # a painted set (plan_walls_ink): what kind of body the paint drew, and what is in doubt about it
+                       **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
+                           "free_ends": w.get("free_ends") or [], "furring_of": w.get("furring_of"),
+                           # framing on a column's face that continues this wall's line: its length goes with this wall,
+                           # once (feet; plan_walls_ink.face_pieces_of) - `lf` stays the wall's own measured length
+                           **({"lf_on_column_faces": w["lf_on_column_faces"]} if w.get("lf_on_column_faces") else {}),
+                           "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by"),
+                           **({"tag_conflict": w["tag_conflict"]} if w.get("tag_conflict") else {}),
+                           # a painted wall whose type the drawing does not show: the legend entries of its thickness, quoted
+                           **({"type_options": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or ""}
+                                                for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
+                              if w["status"] == "untyped" and w.get("proof_by") else {})} if w.get("kind") else {})))
     for o in result.get("oracle") or []:
         # layerless drawings only: what the room-area oracle found on this drawing
         rs = [x for x in o.get("rooms") or [] if x.get("oracle")]
@@ -963,12 +2018,37 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        dimension_strings_agreeing=(o.get("dimensions") or {}).get("agree"),
                        apartments=o.get("apartments") or [],
                        # where each printed room's label stands: a wall belongs to the apartment of the room it bounds
-                       room_marks=[{"name": x["name"], "x": x["at"][0], "y": x["at"][1]}
+                       room_marks=[{"name": x["name"], "x": x["at"][0], "y": x["at"][1], "value": x.get("value")}
                                    for x in (o.get("rooms") or []) if x.get("at")],
                        shaft_marks=list(result.get("shaft_marks") or []),
+                       # what the reader found and kept OUT of the walls (a picture shows it, a count never includes it)
+                       unlayered_version=UNLAYERED_VERSION, pt_per_in=o.get("pt_per_in"),
+                       columns=[c["rect"] for c in result.get("columns") or [] if c.get("viewport") == o.get("viewport")],
+                       paint=next((p_ for p_ in result.get("paint") or [] if p_.get("viewport") == o.get("viewport")), None),
+                       not_walls=[n for n in result.get("not_walls") or [] if n.get("viewport") == o.get("viewport")],
+                       window_openings=[c["rect"] for c in result.get("window_openings") or [] if c.get("viewport") == o.get("viewport")],
                        why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "
                             "match their printed area within 2%; a wall length is kept only beside such a room, or where a "
                             "chain of printed dimensions that agree with the drawing spans it end to end")))
+    for c in result.get("columns") or []:
+        if c.get("perimeter_in") is None:
+            continue              # (a column an older reading lists by its box only: no size, no faces - shown on the oracle row)
+        out.append(row(COLUMN, MEASURED, material=c.get("material"), size_in=c["size_in"], perimeter_in=c["perimeter_in"],
+                       exposed_in=c["exposed_in"], wrapped_in=c["wrapped_in"], faces=c.get("faces") or [], rect=c["rect"],
+                       quad=c.get("quad"), viewport=c.get("viewport"), scale_text=scale.get(c.get("viewport"), ""),
+                       viewport_box=vbox.get(c.get("viewport")) or c.get("extent"),
+                       # where it stands against the walls it touches, and a column size the drawing prints that it is
+                       # (plan_walls_ink.stands / printed_size_of): what lib.plan_column_proof needs besides the structure
+                       stands=c.get("stands"), stands_why=c.get("stands_why"), printed_size=c.get("printed_size"),
+                       face_strips=int(c.get("face_strips") or 0), face_framed=int(c.get("face_framed") or 0),
+                       # every piece on its faces and where each one went (plan_walls_ink.face_pieces_of): the takeoff's
+                       # furring, board and short-piece lengths, and the accounting that the parts add up
+                       **({"face_pieces": c["face_pieces"], "face_account": c["face_account"]}
+                          if c.get("face_account") is not None else {}),
+                       # a round or many-sided body (plan_walls_ink.round_columns): its size is its rectangle, its
+                       # perimeter its own outline's
+                       **({"shape": c["shape"]} if c.get("shape") else {}),
+                       why=c.get("why") or "", unlayered_version=UNLAYERED_VERSION))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)
     for u in result.get("unattached") or []:
@@ -981,6 +2061,23 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
         out.append(row(REFUSED_VIEWPORT, REFUSED, viewport=v["title"], rect=v["bbox"], why=v["why"],
                        wall_line_paper_pt=v["wall_line_paper_pt"],
                        tags_in_it=sorted(in_refused.get(k, []))))
+    for u in result.get("unlisted_layers") or []:
+        # a layer outside the closed vocabulary that draws paired faces: asked once per set (lib.plan_layer_questions);
+        # this floor's walls are not confirmed until it is answered. LAST, so no other row's ordinal moves
+        out.append(row(UNLISTED_LAYER, OPEN, layer=u["layer"], paired_lf=u["paired_lf"], rect=u["bbox"],
+                       pieces=u["pieces"], n_pieces=u["n_pieces"], viewports=u["viewports"],
+                       why=(f"layer {u['layer']!r} is not a wall layer by name and draws {u['paired_lf']:g} LF of paired "
+                            f"faces on this plan: nobody has said whether they are walls")))
+    # WHAT IS NOT A WALL, NAMED (2026-12-23): a stair's rail, a hatch, a dashed opening. LAST, so no other row's ordinal moves
+    for nc in result.get("not_counted") or []:
+        out.append(row(NOT_COUNTED, NOT_COUNTED, why=nc["why"], lf=nc.get("lf"), axis=nc.get("axis"),
+                       thick_in=nc.get("thick_in"), rect=nc.get("rect"), viewport=nc.get("viewport"),
+                       **({"layer": nc["layer"]} if nc.get("layer") else {})))
+    for f in result.get("fill") or []:
+        out.append(row(FILL, NOT_COUNTED, viewport=f["viewport"], strokes=f["strokes"],
+                       pieces_across_a_wall=f["pieces_across_a_wall"], pieces_across_lf=f["pieces_across_lf"],
+                       why=(f"hatch: {f['strokes']} strokes of evenly spaced families and {f['pieces_across_a_wall']} "
+                            f"pieces across another wall's band ({f['pieces_across_lf']:g} LF) are fill, not walls")))
     for i, r in enumerate(out):
         r["ordinal"] = i
     return out
@@ -990,4 +2087,8 @@ __all__ = ["MIN_FACE_IN", "MIN_T_IN", "LAYER_GAP_IN", "THICK_MARGIN_IN", "CENTER
            "SMALL_GAP_IN", "TYPED", "UNTYPED", "AMBIGUOUS", "Piece", "wall_lines", "bands",
            "opening_boxes", "read_tags", "attach", "join_runs", "absorb_short", "split_types", "scope_of",
            "apportion", "floor_walls", "figures", "floor_of", "wall_rows", "COLLECTION", "RECORD_TYPE",
-           "WALLS_VERSION", "WALL", "REFUSED_VIEWPORT", "REFUSED_SHEET", "UNATTACHED_TAG", "REFUSED", "UNATTACHED", "partition_types", "reconcile", "colours", "render"]
+           "WALLS_VERSION", "WALL", "COLUMN", "UNLISTED_LAYER", "OPEN", "NOT_COUNTED", "FILL", "fill_strokes",
+           "inside_perpendicular", "stair_flights", "is_stair_line", "merge_overlaps", "take_corners", "trim_joints", "unlisted_layers",
+           "is_opening_layer", "dashed_share", "OPENING_WORDS",
+           "prove_layers", "read_tags_on", "PROOF_MIN_PLACES", "is_wall_layer",
+           "UNLISTED_MAX_T_IN", "UNLISTED_MIN_LF", "MEASURED", "REFUSED_VIEWPORT", "REFUSED_SHEET", "UNATTACHED_TAG", "REFUSED", "UNATTACHED", "partition_types", "reconcile", "colours", "render"]

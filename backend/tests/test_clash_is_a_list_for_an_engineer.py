@@ -300,6 +300,13 @@ class NeverSilentNeverAVerdict(unittest.TestCase):
         self.assertIn(("stack", "P-204.00 S-3"), whats)
         self.assertTrue(all(n["reason"] for n in res["not_checked"]))
 
+    def test_stacks_on_a_plan_with_no_structure_are_not_checked_by_name(self):
+        """Placed on the roof's plan, whose structure is refused: their sheet's pipes were said, and the stacks were not."""
+        res = C.check([], [pipes([[0, 0, 9, 9]]), stack(700.0, 750.0), stack(720.0, 750.0, tag="W-5")])
+        said = [n for n in res["not_checked"] if n["what"] == "stack"]
+        self.assertEqual(sorted(n["label"] for n in said), ["P-204.00 V-3", "P-204.00 W-5"])
+        self.assertTrue(all("no shear wall or braced frame is placed on this architectural plan" in n["reason"] for n in said))
+
     def test_a_frame_no_plumbing_reached_is_not_checked(self):
         _present()
         res = C.check(structure(), [pipes([(1, 1, 2, 2, "sanitary")], a=A2)])
@@ -509,7 +516,7 @@ class RulingOneHundredSeventeen(unittest.TestCase):
         self.assertEqual([n for n in res["not_checked"] if "P-200" in str(n.get("label"))], [])
         sk = one([k for k in res["skipped"] if "P-200.00" in k["what"]])
         self.assertIn("below-slab", sk["why"])
-        self.assertIn("no cellar", sk["why"])
+        self.assertIn("in the ground under the lowest slab", sk["why"])
         self.assertEqual((sk["pipe_rows"], sk["stack_rows"]), (1, 1))
         self.assertEqual(sk["level"], "below slab")
 
@@ -531,7 +538,7 @@ class RulingOneHundredSeventeen(unittest.TestCase):
         sk = one([k for k in res["skipped"] if "P-200.00" in k["what"]])
         self.assertEqual((sk["pipe_rows"], sk["stack_rows"]), (1, 1))
         self.assertEqual(sk["level"], "below slab")
-        self.assertIn("no cellar", sk["why"])
+        self.assertIn("in the ground under the lowest slab", sk["why"])
         # the same row WITHOUT the level is a storey's row and IS flagged
         res2 = C.check(structure(), [pipes([SPARE_PIPE]), dict(slab_stack, level=None)])
         self.assertEqual(len(flags(res2, C.KIND_STACK)), 1)

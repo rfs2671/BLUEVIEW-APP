@@ -3,7 +3,7 @@ import {
   View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
 } from 'react-native';
 import Text from '../../../src/components/PlanText';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
@@ -686,6 +686,12 @@ export default function ProjectPlanToolsScreen() {
   // Every part of the page: after an outage the warnings must come back with the numbers.
   const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); setLooks((n) => n + 1); };
   const [looks, setLooks] = useState(0);      // the two parts that load by themselves load again when this changes
+  // Coming back to this screen (after answering the questions) asks for the counts again: the new lengths show at once.
+  const seenBefore = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (seenBefore.current) reloadSummary();
+    seenBefore.current = true;
+  }, [reloadSummary]));
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
@@ -991,6 +997,12 @@ export default function ProjectPlanToolsScreen() {
                 {cardQ.lines && cardQ.lines.length ? (
                   <View style={styles.tradeLines}>
                     {cardQ.lines.map((l) => <TradeLine key={l} line={l} colors={colors} />)}
+                  </View>
+                ) : null}
+                {cardQ.wallLines && cardQ.wallLines.length ? (
+                  <View style={styles.tradeLines}>
+                    <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>Walls, floor by floor</Text>
+                    {cardQ.wallLines.map((l) => <TradeLine key={l} line={l} colors={colors} />)}
                   </View>
                 ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}

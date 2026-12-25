@@ -24,11 +24,13 @@ NOTHING IS GUESSED, in order:
 """
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from lib.plan_isolation import FATAL, WHAT, PlanFileUnavailable, sheet_failed, sheet_name
+from lib import plan_align
 from lib import plan_derive as derive
 from lib import plan_emit as emit
 from lib import plan_stairs
@@ -102,7 +104,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
              opening_schedules: Sequence[Dict[str, Any]] = (),
              set_answers: Optional[Dict[str, str]] = None,
              progress: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
-             scale_sheets: Optional[Dict[Any, Any]] = None) -> Dict[str, Any]:
+             scale_sheets: Optional[Dict[Any, Any]] = None,
+             layer_answers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Every glyph row for the project's `track`, and what was done and
     refused.
 
@@ -136,6 +139,10 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     from this function's thread; one that raises is logged and ignored
     (plan_pass_progress.tell). It reads nothing the pass computes with, so
     the rows are the same with it or without it.
+
+    WALL LAYERS A PERSON ANSWERED (lib.plan_layer_questions, 2026-12-23): `layer_answers` is {layer name: yes | no}
+    for THIS track's set. A yes layer is read as a wall layer, a no layer is never asked about again; a layer
+    outside the closed vocabulary that nobody answered is written as an unlisted_layer row and its floor waits.
 
     MECHANICAL SCALES (ruling 5, 2026-10-28): every pair's mechanical plan's
     scale - its own, or borrowed from its architectural partner (mech_scale)
@@ -342,7 +349,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                 continue
         try:
             arch_pg = open_page(arch_p)
-            f["data"] = load_sheet(arch_pg)
+            f["data"] = plan_align.describe(load_sheet(arch_pg), arch_pg, arch_p)
             f["units"] = derive.unit_tags(f["data"]["words"], f["data"]["corners"])
         except Exception as e:
             f.pop("data", None)
@@ -408,11 +415,29 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # does not verify. Like areas, read BEFORE a void joins a unit, and on
     # every floor whether or not the set has an equipment schedule: a wall
     # needs none. A floor with no membership map gets no apartments.
+    # THE SET'S WALL LEGEND (lib.plan_wall_legend, 2026-12-23): every entry on every page of this track, keyed by tag.
+    # Read BEFORE the walls: a plan whose own sheet prints no legend is bounded by the set's thickest wall. After the
+    # walls, each tagged wall read from layers carries what its legend says (and whether its drawn thickness agrees
+    # within 1/2"), and each contradiction or stud with no width is a row to ask. A failure leaves the walls as read.
+    found = []
+    try:
+        from lib import plan_wall_legend as _wl
+        tell(progress, "stage", stage="wall_legend")
+        found = _wl.read_settled(pages, open_page)
+    except Exception as e:                       # noqa: BLE001 - never sinks the pass
+        summary["wall_legend"] = {"error": repr(e)[:200]}
     tell(progress, "stage", stage="walls")
     walls, summary["walls"] = step("walls", lambda: floor_wall_rows(
         floors_in, open_page, track=track, widest_door_in=door["inches"],
         others=[p for p, _why, role in paired["refused"]
-                if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")], failures=failures), ([], []))
+                if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")],
+        layer_answers=layer_answers, set_legend=found, failures=failures), ([], []))
+    if found:
+        try:
+            walls = _wl.apply(found, walls, track=track)
+            summary["wall_legend"] = {"entries": len(found), "pages": sorted({e.page for e, _p in found})}
+        except Exception as e:                   # noqa: BLE001 - never sinks the pass
+            summary["wall_legend"] = {"error": repr(e)[:200]}
     # STAIRS (lib.plan_stairs, 2026-12-16): each plan's stairs read from the drawing itself - outline, tread
     # lines, label. Read-only of every structure above and below (it adds rows, it moves none), its own
     # collection, and off entirely under STAIRS_ENABLED=0.
@@ -492,12 +517,13 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             rows.append(emit.sheet_refusal(mech_p, why_not_read(mech_p), pass_key=f"{a_sheet}|{m_sheet}", role=derive.ROLE_MECHANICAL))
             floor["refused"] = why_not_read(mech_p)
             continue
+        shared = {"mech": mech_sheet}       # the two sheets, their registration and the symbols: read once for every family
         for name, fam in run_fams.items():
             key = f"{a_sheet}|{m_sheet}|{name}"
             try:
                 res = run_takeoff(arch_pg, mech_pg, fam["tags"], fam["corroborations"],
                                   units["tags"], door["inches"], reads=reads,
-                                  space=space)
+                                  space=space, shared=shared)
             except Exception as e:                  # one floor never sinks the pass
                 log.exception("glyph pass %s failed: %r", key, e)
                 res = {"refused": f"takeoff failed: {type(e).__name__}"}
@@ -930,9 +956,37 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     return rows, notes
 
 
+def _layer_kwargs(layer_answers: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    """floor_walls' wall_layers / not_wall_layers from a track's answers; nothing when there are none (the call is
+    exactly the one made before)."""
+    if not layer_answers:
+        return {}
+    return {"wall_layers": sorted(k for k, v in layer_answers.items() if v == "yes"),
+            "not_wall_layers": sorted(k for k, v in layer_answers.items() if v == "no")}
+
+
+def _set_legend_kwargs(found: Sequence[Any], page: Dict[str, Any]) -> Dict[str, Any]:
+    """floor_walls' set_legend for one plan: the thickest wall the set's legend prints for its floor; nothing when the
+    set prints none (the call is exactly the one made before)."""
+    if not found:
+        return {}
+    from lib import plan_wall_legend as _wl
+    es = [e for e, _p in found]
+    t = _wl.thickest_in(es, str(page.get("sheet_title") or ""))
+    # every thickness it prints for the floor: what settles a wall drawn as overlapping bands (lib.plan_walls)
+    th = _wl.thicknesses_in(es, str(page.get("sheet_title") or ""))
+    # every tag it defines for the floor, with its thickness (None where it is open): a SYMBOL layer's diamonds of these
+    # tags are the plan's tags where no wall-tag layer draws one, and prove a layer of walls (lib.plan_walls.prove_layers)
+    tags = _wl.tags_in(es, str(page.get("sheet_title") or ""))
+    return {**({"set_legend": t} if t else {}), **({"legend_thicknesses": th} if th else {}),
+            **({"legend_tags": tags} if tags else {})}
+
+
 def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any], *,
                     track: str = "filed", widest_door_in: Optional[float] = None,
                     others: Sequence[Dict[str, Any]] = (),
+                    layer_answers: Optional[Dict[str, str]] = None,
+                    set_legend: Sequence[Any] = (),
                     failures: Optional[List[dict]] = None) -> "tuple[List[Dict[str, Any]], List[str]]":
     """(wall rows, a line per plan) - lib.plan_walls on every floor's
     architectural plan (its membership map, when the pass built one, gives
@@ -947,6 +1001,15 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     todo = [(f["arch_p"], f.get("space")) for f in floors] + [(p, None) for p in others]
     titles = [p.get("sheet_title") for p, _space in todo]
     failures = [] if failures is None else failures
+    results = []
+
+    def failed(page, sheet, e) -> str:
+        notes.append(f"{sheet}: walls failed ({type(e).__name__})")
+        why = f"{sheet_name(page)}: the walls on this plan could not be read"
+        failures.append({"sheet": sheet, "file_name": page.get("file_name"),
+                         "page_number": page.get("page_number"), "step": "walls", "why": why,
+                         "error": type(e).__name__})
+        return why
     for page, space in todo:
         key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
         if key in seen:
@@ -954,18 +1017,50 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
         seen.add(key)
         sheet = page.get("sheet_number")
         try:
-            res = plan_walls.floor_walls(open_page(page), space=space, widest_door_in=widest_door_in)
-            got = plan_walls.wall_rows(res, page, track=track, beside=titles)
+            pg, legend = open_page(page), _set_legend_kwargs(set_legend, page)
+            res = plan_walls.floor_walls(pg, space=space, widest_door_in=widest_door_in, **_layer_kwargs(layer_answers), **legend)
+            if not layer_answers:                   # the structure step checks its sheets against these very walls
+                from lib import plan_structural
+                plan_structural.keep_bodies(pg, legend, res)
         except Exception as e:                      # one plan never sinks the pass
             if isinstance(e, FATAL):
                 raise
             log.exception("walls %s failed: %r", sheet, e)
-            notes.append(f"{sheet}: walls failed ({type(e).__name__})")
-            why = f"{sheet_name(page)}: the walls on this plan could not be read"
-            failures.append({"sheet": sheet, "file_name": page.get("file_name"),
-                             "page_number": page.get("page_number"), "step": "walls", "why": why,
-                             "error": type(e).__name__})
-            got = plan_walls.wall_rows({"refusal": why}, page, track=track, beside=titles)
+            res = {"refusal": failed(page, sheet, e)}
+        results.append((page, sheet, res))
+    # a wall the drawing tags on one floor types its identical twin on another (painted sets only)
+    painted_pg = [(pg, r) for pg, _s, r in results if any(w.get("proof_by") for w in r.get("walls") or [])]
+    painted = [r for _pg, r in painted_pg]
+    if len(painted) > 1:
+        from lib import plan_walls_ink
+
+        def _floor_words(pg):
+            m = re.match(r"^FLOOR_(\d+)$", str(pg.get("level") or ""))
+            if not m:
+                return str(pg.get("sheet_title") or pg.get("sheet_number") or "") or None
+            n = int(m.group(1))
+            return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} floor"
+        as_read = [copy.deepcopy({k: r.get(k) for k in r if k != "space"}) for r in painted]
+        try:
+            plan_walls_ink.infer_across_floors([r["walls"] for r in painted], legends=[r.get("legend") for r in painted],
+                                               labels=[_floor_words(pg) for pg, _r in painted_pg])
+            plan_walls_ink.infer_by_room([r["walls"] for r in painted])
+            for r in painted:
+                r.setdefault("types_taken_back", []).extend(plan_walls_ink.enforce_inference_rules(r["walls"], r.get("legend") or {}))
+            from lib import plan_walls_unlayered
+            for r in painted:
+                plan_walls_unlayered.retotal(r)
+        except Exception as e:                      # the types taken from another floor are left out: the walls stand as each plan was read
+            log.exception("walls: types across floors failed: %r", e)
+            notes.append(f"types from another floor failed ({type(e).__name__}): each floor's walls as read")
+            for r, was in zip(painted, as_read):
+                r.update(was)
+    for page, sheet, res in results:
+        try:
+            got = plan_walls.wall_rows(res, page, track=track, beside=titles)
+        except Exception as e:
+            log.exception("walls %s failed: %r", sheet, e)
+            got = plan_walls.wall_rows({"refusal": failed(page, sheet, e)}, page, track=track, beside=titles)
         rows += got
         kinds: Dict[str, int] = {}
         for r in got:
@@ -1078,7 +1173,7 @@ def seed_from_stairs(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str
 
     def reg_of(a, b):
         if (a["a_sheet"], b["a_sheet"]) not in regs:
-            regs[(a["a_sheet"], b["a_sheet"])] = register(a["data"], b["data"])
+            regs[(a["a_sheet"], b["a_sheet"])] = plan_align.proven_shift(a["data"], b["data"], census=register, floors=True)
         return regs[(a["a_sheet"], b["a_sheet"])]
     failures = [] if failures is None else failures
 
@@ -1104,7 +1199,7 @@ def seed_from_stairs(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str
                 links.setdefault((*sorted((f["a_sheet"], t["a_sheet"])), u), []).append(
                     (f, t, lab, x, y, lands, why))
                 continue
-            reg_ = register(f["data"], t["data"])
+            reg_ = reg_of(f, t)
             if not reg_["usable"]:
                 notes.append(f"{f['a_sheet']} {u}: {f['a_sheet']} -> {t['a_sheet']} does not "
                              f"register ({reg_.get('refused')}) - not seeded")
@@ -1227,7 +1322,7 @@ def assign_voids(floors: List[Dict[str, Any]], failures: Optional[List[dict]] = 
             notes.extend([f"{f['a_sheet']} void at {v['box'][:2]}: no floor below to read - "
                       f"{why_t or 'it was not read'} - not assigned" for v in found])
             return
-        reg_ = register(f["data"], g["data"])
+        reg_ = plan_align.proven_shift(f["data"], g["data"], census=register, floors=True)
         if not reg_["usable"]:
             notes.extend([f"{f['a_sheet']} void at {v['box'][:2]}: {f['a_sheet']} -> {g['a_sheet']} "
                       f"does not register ({reg_.get('refused')}) - not assigned" for v in found])
@@ -1283,7 +1378,7 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     their registration is usable by the one offset rule
     (plan_sheet.register_offset, ruling 63; its margin is recorded) and the
     architectural viewport verified on its own dimensions (plan_scale.borrow,
-    ruling 5). The placement's own registration (register()) is untouched.
+    ruling 5). A position no second reading proves lends no scale.
     The result names the lender and the registration's evidence, or why
     there is no scale. Recorded in the pass summary ("mech_scales"); a read
     that fails is said there and never sinks the pass."""
@@ -1291,8 +1386,8 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     from lib.plan_sheet import load_sheet, matched_anchors, register_offset
     a_sheet, m_sheet = f.get("a_sheet"), f.get("m_sheet")
     try:
-        mech = f.get("mech_data") or load_sheet(open_page(f["mech_p"]))
-        reg_ = register_offset(f["data"], mech)
+        mech = f.get("mech_data") or _mech_sheet(f, open_page, load_sheet)
+        reg_ = plan_align.proven_shift(f["data"], mech, census=register_offset)
         if not reg_.get("usable"):          # refused before any sheet is read
             _v, res = ps.borrow(m_sheet, None, a_sheet, None, reg_, (), ())
         else:
@@ -1316,13 +1411,18 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     return res
 
 
+def _mech_sheet(f: Dict[str, Any], open_page, load_sheet) -> Dict[str, Any]:
+    pg = open_page(f["mech_p"])
+    return plan_align.describe(load_sheet(pg), pg, f["mech_p"])
+
+
 def _partner_registration(f: Dict[str, Any], open_page) -> Dict[str, Any]:
     """The floor's architectural sheet registered to its mechanical partner,
     read once; the partner sheet is kept for the placement that follows."""
     if "partner_reg" not in f:
         from lib.plan_sheet import load_sheet, register
-        f["mech_data"] = load_sheet(open_page(f["mech_p"]))
-        f["partner_reg"] = register(f["data"], f["mech_data"])
+        f["mech_data"] = _mech_sheet(f, open_page, load_sheet)
+        f["partner_reg"] = plan_align.proven_shift(f["data"], f["mech_data"], census=register)
     return f["partner_reg"]
 
 

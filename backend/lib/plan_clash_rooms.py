@@ -119,6 +119,7 @@ WALL_FEET = 60.0
 
 NO_PEN = "the sheet's walls could not be told from its pipes"
 NO_SCALE = "the scale of the sheet could not be read"
+TURNED = "the sheet is drawn turned a quarter or more against the architect's plan, and its pipes are not followed that way yet"
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -2201,8 +2202,11 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
     reg = next((r.get("registration") for r in rows if r.get("at_arch") and r.get("registration")), None)
     offset = (float(reg["dx"]), float(reg["dy"])) if arch_id and reg and reg.get("usable") else None
     out: Dict[str, Any] = {"why": None, "page": page_row, "arch": arch_id if offset else None, "offset": offset, "reg": reg, "groups": [], "lines": None}
+    if offset and int(reg.get("rotation") or 0):
+        return {**out, "why": TURNED}
     pg = ctx.open_page(page_row)
-    k = float((reg or {}).get("scale") or 1.0) if offset else 1.0
+    from lib.plan_lineup import scale_of
+    k = scale_of(reg) if offset else 1.0
     if k != 1.0:                                                   # a sheet drawn at another scale is read at the architect's
         from lib.plan_lineup import ScaledPage
         pg = ScaledPage(pg, k)

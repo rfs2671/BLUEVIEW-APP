@@ -39,12 +39,16 @@ fit measure that separates floors). `pair_by_title_level`: both titles must
 parse to the same single level, and the series' number offset (P-2xx = A+1,
 P-1xx = A+0) must be the one a strict majority of the series' level-matched
 sheets hold; a sheet that breaks it, or whose title does not parse, REFUSES.
+An architect who draws floors 4 to 6 on one sheet saves two numbers there and a
+discipline with one sheet a floor runs away from him by two: a series that holds
+ONE offset in ALL its sheets once those are counted keeps this rule and pairs.
 
-A BELOW-SLAB PLAN IS NOT A STOREY (Roy, as-built answer 117, 2026-10-30): "There
+A BELOW-SLAB PLAN lies under the storey whose slab its title names, or under the
+lowest storey the set draws. It IS NOT A STOREY (Roy, as-built answer 117, 2026-10-30): "There
 is no cellar. P-200 ("FIRST UNDERGROUND FLOOR") is the under-slab plumbing plan
 below the first-floor slab, not a storey." A plumbing plan whose title says
 UNDERGROUND / BELOW SLAB / UNDER SLAB (`below_slab_title`) has level BELOW_SLAB:
-no storey, no apartments, no area or floor counts. It pairs to the FIRST-FLOOR
+no storey, no apartments, no area or floor counts. There it pairs to the FIRST-FLOOR
 architectural plan's footprint, for the registration offset only (the series'
 number offset does not apply: P-200 is the sheet below the series' first
 floor). Its rows carry `level: "BELOW_SLAB"` and no `space`, so nothing reads a
@@ -65,6 +69,7 @@ anything with `.drawings`), page dicts as the index rows.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import threading
 import io
@@ -74,6 +79,8 @@ import queue
 import re
 from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from lib.plan_lineup import scale_of
 
 logger = logging.getLogger(__name__)
 
@@ -1691,7 +1698,7 @@ def pipe_symbols_row(track: str, p_page: dict, a_page: Optional[dict], got: dict
                      reason=got.get("symbols_failed") or "the sheet's pipe symbols were not read")]
     placed = refused is None and usable and reg is not None
     return [dict(symbols.row(base, got["symbols_named"], (lambda x, y: to_arch(x, y, reg)) if placed else None,
-                              float((reg or {}).get("scale") or 1.0)), status="read")]
+                              scale_of(reg)), status="read")]
 
 
 def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
@@ -1775,6 +1782,8 @@ from lib.plan_sheet_kind import in_building_order  # noqa: E402,F401  (kept name
 BELOW_SLAB = "BELOW_SLAB"
 #: the level token of the first-floor architectural plan (title_level)
 FIRST_FLOOR = "FLOOR_1"
+#: the storeys under it, whose slab is the one on the ground when the set draws them
+_UNDER_FIRST = ("SUBCELLAR", "CELLAR", "BASEMENT")
 #: what a plumbing plan's title says when it is drawn below the first-floor
 #: slab. NOT here: cellar, basement, below grade, sub-cellar - those name a
 #: storey, and a title naming one is not read as below-slab.
@@ -1788,6 +1797,12 @@ def below_slab_title(title: Optional[str]) -> Optional[str]:
     None. Read from the P plan's own title and nothing else."""
     m = _BELOW_SLAB_WORDS.search(str(title or ""))
     return re.sub(r"[\s-]+", " ", m.group(1).lower()) if m else None
+
+
+def _slab_of(title: Optional[str]) -> Optional[str]:
+    """The storey whose slab a below-slab title says its pipes run under ("CELLAR FLOOR SANITARY PLAN UNDERGROUND" -> CELLAR,
+    "FIRST UNDERGROUND FLOOR" -> FLOOR_1), or None when it names the ground only."""
+    return title_level(_BELOW_SLAB_WORDS.sub(" ", str(title or "")))[0]
 
 
 def _K_off(lvl: str, arch_levels: Iterable[str]) -> Optional[str]:
@@ -1909,8 +1924,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
 
     A BELOW-SLAB PLAN (`below_slab_title`) is none of those: it has no
     level to match and no offset to hold. It pairs, in "below_slab", with the
-    ONE architectural plan titled at the first floor (FLOOR_1), or is refused
-    when there is not exactly one. It never enters a series' majority."""
+    ONE architectural plan of the storey whose slab its title names (_slab_of), and where
+    it names none with the lowest storey the set draws: the first floor (FLOOR_1), or
+    the one storey under it. It is refused when there is not exactly one. It never
+    enters a series' majority."""
     others = list(others)
     arch_by_level: Dict[str, List[dict]] = defaultdict(list)
     arch_excluded: List[str] = []
@@ -1959,10 +1976,13 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             continue
         word = below_slab_title(p.get("sheet_title"))
         if word:
-            first = arch_by_level.get(FIRST_FLOOR) or []
+            under = [lv for lv in _UNDER_FIRST if arch_by_level.get(lv)]
+            slab = _slab_of(p.get("sheet_title")) or (under[0] if len(under) == 1 else None if under else FIRST_FLOOR)
+            first = (arch_by_level.get(slab) or []) if slab else [a for lv in under for a in arch_by_level[lv]]
             if len(first) != 1:
+                where = "the first floor" if slab == FIRST_FLOOR else f"level {slab}" if slab else "a storey under the first floor"
                 refused.append((p, f"{num}: a below-slab plan ('{word}'), but "
-                                   f"{len(first)} architectural plans are titled at the first floor"
+                                   f"{len(first)} architectural plans are titled at {where}"
                                    + (f" ({', '.join(a['sheet_number'] for a in first)})"
                                       if first else "")))
             else:
@@ -2075,9 +2095,11 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
 def register_pair(arch_sheet: dict, other_sheet: dict) -> Tuple[dict, bool, List[str]]:
     """(registration, usable, why not) for a pair ALREADY decided by title
     level: plan_sheet.register_offset, the one rule for S->A and P->A
-    (ruling 63) - the stack pass's only registration call."""
+    (ruling 63), and lib.plan_align for a pair it cannot place (another scale,
+    a quarter turn) - the stack pass's only registration call."""
+    from lib import plan_align as AL
     from lib.plan_sheet import register_offset
-    reg = register_offset(arch_sheet, other_sheet)
+    reg = AL.register_sheets(arch_sheet, other_sheet, census=register_offset)
     return reg, bool(reg.get("usable")), ([reg["refused"]] if reg.get("refused") else [])
 
 
@@ -2098,14 +2120,23 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             "corners_arch": reg.get("corners_arch"), "corners_other": reg.get("corners_other"),
             "anchor_fraction": reg.get("anchor_fraction"), **{k: reg[k] for k in ("scale", "turned") if reg.get(k)},
             "rms_in": r3(reg.get("rms_in")), "max_in": r3(reg.get("max_in")),
-            "usable": usable, "why_not": list(why_not) or None}
+            "usable": usable, "why_not": list(why_not) or None,
+            # False: the offset stands on the shift-only rule alone (lib.plan_align.confirm found the drawings too thin)
+            **({"independently_confirmed": reg["independently_confirmed"]} if "independently_confirmed" in reg else {}),
+            **({"confirmation": reg.get("confirmation")} if reg.get("independently_confirmed") is False else {}),
+            **({k: reg.get(k) for k in _row_keys()} if reg.get("proven_by") else {})}
+
+
+def _row_keys() -> Sequence[str]:
+    from lib.plan_align import ROW_KEYS
+    return ROW_KEYS
 
 
 def to_arch(x: float, y: float, reg: dict) -> Tuple[float, float]:
     """A point on the other sheet in the architectural sheet's frame
-    (register returns other = arch + (dx, dy))."""
-    k = float(reg.get("scale") or 1.0)           # a sheet drawn at another scale: its points times `scale` (lib.plan_lineup)
-    return x * k - reg["dx"], y * k - reg["dy"]
+    (arch = ratio * turn(other) - (dx, dy); plan_align.to_arch_point)."""
+    from lib.plan_align import to_arch_point
+    return to_arch_point(x, y, reg)
 
 
 # ── which space a stack is in ──────────────────────────────────────────────
@@ -2297,7 +2328,8 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                 ax, ay = to_arch(st["x"], st["y"], reg)
                 row.update(at_arch=(round(ax, 2), round(ay, 2)),
                            footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
-                                           "r": round(st["r"] * float(reg.get("scale") or 1.0), 2), "frame": "arch_page_pt"},
+                                           "r": round(st["r"] * scale_of(reg), 2),
+                                           "frame": "arch_page_pt"},
                            placement_refused=None)
                 if placed is not None and not level:
                     where, how = placed(ax, ay)
@@ -2372,7 +2404,8 @@ def _circle_rows(tbase: dict, t: dict, ld: dict, st: dict, reg, usable, why_not,
             ax, ay = to_arch(c["x"], c["y"], reg)
             row.update(at_arch=(round(ax, 2), round(ay, 2)),
                        footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
-                                       "r": round(c["r"] * float(reg.get("scale") or 1.0), 2), "frame": "arch_page_pt"},
+                                       "r": round(c["r"] * scale_of(reg), 2),
+                                       "frame": "arch_page_pt"},
                        placement_refused=None)
             if placed is not None and not level:
                 where_, how = placed(ax, ay)
@@ -2397,13 +2430,15 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
     P-204.00, 34 straight and 36 curved sanitary/vent pieces fall in SW 1,
     the 70 T3 counts."""
 
-    def fmtc(dx, dy, k=1.0):
-        return [[[[round(x * k - dx, 2), round(y * k - dy, 2)] for x, y in pl], layer_system(layer)]
+    own = {"dx": 0.0, "dy": 0.0}              # the P sheet's own frame
+
+    def fmtc(rg):
+        return [[[[round(v, 2) for v in to_arch(x, y, rg)] for x, y in pl], layer_system(layer)]
                 for pl, layer in curves]
-    def fmt(dx, dy, k=1.0):
-        return [[round(a[0] * k - dx, 2), round(a[1] * k - dy, 2), round(b[0] * k - dx, 2),
-                 round(b[1] * k - dy, 2), layer_system(layer)] for a, b, layer in segs]
-    k_ = float((reg or {}).get("scale") or 1.0)
+
+    def fmt(rg):
+        return [[*(round(v, 2) for v in to_arch(a[0], a[1], rg)), *(round(v, 2) for v in to_arch(b[0], b[1], rg)),
+                 layer_system(layer)] for a, b, layer in segs]
     placed = refused is None and usable and reg is not None
     lvl = {"level": level} if level else {}
     extra = {} if runs is None else {"runs": runs.get("runs"), "runs_why": runs.get("why"),
@@ -2419,10 +2454,10 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
                 "sheet_title", "file_hash")},
             "frame": "arch_page_pt",
             "systems": dict(Counter(layer_system(l) or "unknown" for _a, _b, l in segs)),
-            "segments": fmt(reg["dx"], reg["dy"], k_) if placed else None,
-            "segments_p": fmt(0.0, 0.0),
-            "curves": fmtc(reg["dx"], reg["dy"], k_) if placed else None,
-            "curves_p": fmtc(0.0, 0.0),
+            "segments": fmt(reg) if placed else None,
+            "segments_p": fmt(own),
+            "curves": fmtc(reg) if placed else None,
+            "curves_p": fmtc(own),
             "registration": _reg_view(reg, usable, why_not),
             "placement_refused": None if placed else (
                 refused or "registration not usable: " + "; ".join(why_not))}
@@ -2672,11 +2707,17 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 # else: the text of a page is its own 30 s parse, so it is
                 # read only for the sheet that is placed on (below)
                 A = load_sheet(_DrawingOnly(arch_pg))
-                O = load_sheet(_DrawingOnly(open_page(p)))
+                other_pg = open_page(p)
+                O = load_sheet(_DrawingOnly(other_pg))
+                for sh, pg, row in ((A, arch_pg, a), (O, other_pg, p)):
+                    if isinstance(sh, dict):
+                        sh.update(name=str(row.get("sheet_number") or "a sheet"), pt_per_in=_scale_of(pg))
                 reg, ok, why = register_pair(A, O)
                 if not ok:
+                    from lib import plan_align as AL
                     from lib.plan_lineup import at_one_scale
-                    reg = at_one_scale(reg, arch_pg, open_page(p), lambda q: register_pair(A, load_sheet(_DrawingOnly(q)))[0])
+                    from lib.plan_sheet import register_offset
+                    reg = at_one_scale(reg, arch_pg, other_pg, AL.at_another_scale(A, O, lambda q: load_sheet(_DrawingOnly(q)), census=register_offset))
                     ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
                 # WHY A LEGEND FIX SURFACES REGISTRATIONS (Baily, PR #1101): `reg` above
                 # reads only the two sheets' CORNERS - it never touched the wall legend and
@@ -2732,6 +2773,12 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
             "riser_tags": [{"sheet": p["sheet_number"],
                             "ids": [t.get("id") for t in located[str(p["page_id"])]["tags"]]}
                            for p in risers]}
+
+
+def _scale_of(page):
+    """The page's proven plan scale, read only when the registration asks."""
+    from lib.plan_align import plan_ppi
+    return functools.lru_cache(1)(lambda: plan_ppi(page))
 
 
 class _DrawingOnly:

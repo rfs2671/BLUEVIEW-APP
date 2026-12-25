@@ -365,7 +365,8 @@ class PlanPage:
             if got is None:
                 import pdfplumber
                 with pdfplumber.open(self.path) as pdf:
-                    page = pdf.pages[self.page_number - 1]
+                    from lib.plan_text import text_only
+                    page = text_only(pdf.pages[self.page_number - 1])      # words need no drawn path
                     try:
                         got = _word_boxes_by_direction(page)
                     finally:

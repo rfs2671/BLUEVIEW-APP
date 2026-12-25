@@ -33,7 +33,9 @@ def _takeoff(with_height=True):
     p2 = TS.wall("w1", "P2", 27.0, opening=3.0,
                  pieces=[[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]])
     p2b = TS.wall("w3", "P2", 12.0, track="post_co", sheet="A-101.00", page="pg2")
-    walls = [p2, p2b, TS.wall("w2", None, 5.0, status="untyped")]
+    # w2: no tag reaches it, so it counts on its own line, "Walls, type not shown" (2026-12-23). w4: ambiguous between two
+    # types, so it is left out and named on the red line
+    walls = [p2, p2b, TS.wall("w2", None, 5.0, status="untyped"), TS.wall("w4", None, 4.0, status="ambiguous")]
     recs = list(T5._world()) + [TS.opening("B", [244.0, 100.0, 298.0, 160.0])]
     return X.build(recs, T5.AREAS, T5.SOURCES, [], light_rows=[], wall_rows=walls,
                    stack_rows=[TS.stack("S-2"), TS.stack("S-2", track="post_co"), TS.stack("V-1", findings=["x"])],
@@ -447,7 +449,7 @@ def test_every_trade_with_unchecked_items_says_so_under_its_heading_with_the_sam
         assert PL.not_in_totals(p, k, tr)[0] == n
         assert f"Not in these totals: " in html
     assert html.count("class='gap'") == len(want)
-    assert "Walls (typed walls only)" in html and "Count sure?" in html
+    assert "typed walls only" not in html and "<h3>Walls</h3>" in html and "Count sure?" in html
 
 
 def test_the_red_line_check_fails_when_a_line_is_removed():
@@ -519,7 +521,8 @@ def test_a_wall_length_with_a_measured_basis_part_says_door_headers_are_missing_
     assert r2.checked and r2.checked_text == "Yes"                         # framing-only rows are unchanged
 
 
-# the plain rows' numbers, captured from the fixture BEFORE the first-time-reader wording pass
+# the plain rows' numbers, captured from the fixture BEFORE the first-time-reader wording pass. One row added 2026-12-23
+# by a RULE change, not a wording change: the 5 LF wall no tag reaches is now counted as "Walls, type not shown"
 _QTY_BEFORE = [
     ("latest", "Type A interior door", 2), ("latest", "Type B interior door", 4), ("latest", "Type E interior door", 4),
     ("latest", "Type F interior door", 1), ("latest", "Type G interior door", 4), ("latest", "PTAC-1 room AC unit", 3),
@@ -529,7 +532,8 @@ _QTY_BEFORE = [
     ("filed", "Type A interior door", 2), ("filed", "Type B interior door", 4), ("filed", "Type D interior door", 1),
     ("filed", "Type E interior door", 4), ("filed", "Type G interior door", 3), ("filed", "PTAC-1 room AC unit", 3),
     ("filed", "PTAC-2 room AC unit", 3), ("filed", "PTAC-3 room AC unit", 3), ("filed", "Apartment 2A net area", 482),
-    ("filed", "Apartment 2C net area", 467), ("filed", "Bike room", 113), ("filed", "Wall type P2 (length)", 30),
+    ("filed", "Apartment 2C net area", 467), ("filed", "Bike room", 113), ("filed", "Walls, type not shown (length)", 5),
+    ("filed", "Wall type P2 (length)", 30),
     ("filed", "Wall square feet", None), ("filed", "Pipe stacks found (each numbered stack once)", 1),
     ("filed", "Pipe stack positions (every floor counted)", 1), ("filed", "Posts", 1),
 ]

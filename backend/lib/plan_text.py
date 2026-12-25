@@ -766,6 +766,59 @@ def _open_pdf(source):
     return pdfplumber.open(source)
 
 
+#: the operators that only build a drawn path, with their numbers (m l c v y re h). A string, a hex string or an inline
+#: picture is matched first and kept whole, so a number and a letter written inside one are never taken for an operator.
+_PATH_OPERATORS = re.compile(
+    rb"(\((?:[^()\\]|\\.|\((?:[^()\\]|\\.){0,4000}\)){0,4000}\)|<[^<>]{0,8000}>|\bBI\b.*?\bEI\b)"
+    rb"|(?:[-+.\d]+\s+){2,6}(?:[mlcvy]|re)(?=\s)|(?<=\s)h(?=\s)", re.S)
+
+
+def without_paths(data: bytes) -> bytes:
+    """A content stream with its path-building operators taken out: what is left draws the same text."""
+    return _PATH_OPERATORS.sub(rb"\1 ", data)
+
+
+def text_only(page):
+    """`page` (pdfplumber) parsed WITHOUT building its drawn paths, for a reader that wants its characters and nothing
+    else. A CAD sheet holds hundreds of thousands of paths and pdfplumber makes a dict of each before it can hand over
+    one word; most of the parse is spent on their numbers, so those are taken out of the stream first. The characters
+    are the same objects in the same order; the page's lines, curves and rects read empty, so never hand such a page to a
+    reader of drawings."""
+    if hasattr(page, "_layout") or hasattr(page, "_objects"):
+        return page                                  # already parsed: nothing to save
+    try:
+        from pdfminer.pdfinterp import PDFPageInterpreter
+        from pdfminer.pdftypes import PDFStream, stream_value
+        from pdfplumber.page import PDFPageAggregatorWithMarkedContent
+
+        class _NoPaths(PDFPageAggregatorWithMarkedContent):
+            def paint_path(self, *a, **k):
+                return None
+
+        class _NoPathOperators(PDFPageInterpreter):          # the page's own stream and every form drawn from it
+            def execute(self, streams):
+                super().execute([PDFStream({}, without_paths(stream_value(s).get_data())) for s in streams])
+        device = _NoPaths(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
+        _NoPathOperators(page.pdf.rsrcmgr, device).process_page(page.page_obj)
+        page._layout = device.get_result()
+    except Exception:                                # the ordinary parse says what is wrong with the page
+        page.__dict__.pop("_layout", None)
+    return page
+
+
+def text_lines_at(pdf_path: str, page_number: int) -> List[Tuple[str, Tuple[float, float, float, float]]]:
+    """page_layout_at's text lines and their boxes, and nothing else of the page."""
+    with _open_pdf(pdf_path) as pdf:
+        page = text_only(pdf.pages[page_number - 1])
+        try:
+            L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
+                                 height=float(page.height), page_number=page_number, tables=[])
+        finally:
+            page.close()
+    return [(t, tuple(bb)) for b in L.get("blocks") or []
+            for t, bb in zip(b.get("lines") or [], b.get("line_bboxes") or [])]
+
+
 def file_context(pdf_path: str) -> Dict[str, Any]:
     """Whole-file facts from a PDF on disk, one page parsed and released at a
     time. Tables are not read here (they are read per page at index time).

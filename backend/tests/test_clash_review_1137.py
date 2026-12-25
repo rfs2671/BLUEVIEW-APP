@@ -299,7 +299,7 @@ class NonBaileyLayoutEndToEnd(unittest.TestCase):
 
     REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100,
            "corners_arch": 1000, "corners_other": 1000, "anchor_fraction": 0.9, "max_in": 1.0, "rms_in": 0.5,
-           "wall_share_best": 0.5, "wall_share_second": 0.1}
+           "wall_share_best": 0.5, "wall_share_second": 0.1, "wall_check": True}
     SCHEMES = {
         "A-1xx": ("A-10{n}", "S-20{n}", "P-20{n}", "S-001"),
         "A-2xx": ("A-20{n}", "S-30{n}", "P-30{n}", "S-001"),

@@ -195,6 +195,10 @@ class AsyncFakeCollection:
 
     async def insert_one(self, doc, **kw):
         doc.setdefault("_id", ObjectId())
+        # every Mongo collection has a unique index on _id: a second insert under one _id is refused, as on the server
+        if any(_eq(d.get("_id"), doc["_id"]) for d in self.docs):
+            from pymongo.errors import DuplicateKeyError
+            raise DuplicateKeyError(f"E11000 duplicate key error collection: {self.name} index: _id_ dup key: {doc['_id']!r}")
         self.docs.append(copy.deepcopy(doc))
         self.writes.append(("insert", doc["_id"]))
         return _Result(inserted_id=doc["_id"])

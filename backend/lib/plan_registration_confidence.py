@@ -65,6 +65,8 @@ def confidence(reg: Dict[str, Any], corners_a: int, corners_b: int, *,
     for the reason it carries). An unmeasurable fraction or margin FAILS CLOSED: confident is False
     and `reasons` says "unmeasured" (no second peak at all is the one
     exception: margin is infinite, the best peak is unambiguous). Never mutates `reg`."""
+    if reg.get("proven_by") == "evidence":
+        return _evidence_confidence(reg)
     frac = anchor_fraction(reg.get("best_peak_anchors"), corners_a, corners_b)
     margin = reg.get("margin")
     second = reg.get("second_peak_anchors")
@@ -88,6 +90,27 @@ def confidence(reg: Dict[str, Any], corners_a: int, corners_b: int, *,
     return {"fraction": frac, "margin": margin, "fraction_ok": frac_ok,
             "margin_ok": marg_ok, "confident": confident,
             "would_refuse": bool(already or not confident),
+            "already_refused": already, "reasons": reasons}
+
+
+def _evidence_confidence(reg: Dict[str, Any]) -> Dict[str, Any]:
+    """A placement lib.plan_align decided carries no census peaks: what it
+    stands on is re-read here instead, and anything missing fails closed."""
+    from lib.plan_align import MAX_HOLDOUT_IN, MAX_SCALE_DEV, enough_kinds
+    kinds = set((reg.get("evidence") or {}).get("kinds") or ())
+    holdout, scale = reg.get("holdout_in"), reg.get("scale_check")
+    reasons = []
+    if reg.get("frame_only") and reg.get("wall_check") is True:
+        kinds.add("walls")                  # laid by its frame, and its wall bodies stand in the plan's (plan_structural.wall_check)
+    if not enough_kinds(kinds):
+        reasons.append("two kinds of evidence, one of them the inner walls, are not recorded on the placement")
+    if holdout is None or holdout > MAX_HOLDOUT_IN:
+        reasons.append("the hold-out error is missing or over its limit")
+    if scale is None or abs(scale) > MAX_SCALE_DEV:
+        reasons.append("the scale check is missing or over its limit")
+    already = not reg.get("usable")
+    return {"fraction": None, "margin": None, "fraction_ok": not reasons, "margin_ok": not reasons,
+            "confident": not reasons, "would_refuse": bool(already or reasons),
             "already_refused": already, "reasons": reasons}
 
 

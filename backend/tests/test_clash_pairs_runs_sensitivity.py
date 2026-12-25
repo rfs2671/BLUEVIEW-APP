@@ -31,7 +31,7 @@ NOW = datetime(2026, 12, 14, tzinfo=timezone.utc)
 #: carries the numbers the gate re-reads
 GOOD = {"anchors": 209, "best_peak_anchors": 209, "second_peak_anchors": 80, "margin": 2.6,
         "corners_arch": 900, "corners_other": 800, "anchor_fraction": 0.26, "usable": True,
-        "wall_share_best": 0.71, "wall_share_second": 0.22, "wall_check": True}
+        "wall_share_best": 0.71, "wall_share_second": 0.22, "wall_check": True, "independently_confirmed": True}
 
 S_TITLE = "4TH FLOOR FRAMING PLAN"
 P_TITLE = "FOURTH FLOOR SANITARY & STORM PLAN"
@@ -76,8 +76,8 @@ class TheGateKeepsAGoodPair(unittest.TestCase):
         self.assertEqual(res["summary"]["pairs_refused"], 0)
         it = (res["flags"] + res["within_tolerance"])[0]
         self.assertEqual(it["pair_basis"]["level"], "FLOOR_4")
-        self.assertIn("independent wall check", it["pair_basis"]["s_basis"])
-        self.assertIn("no independent drawing check", it["pair_basis"]["p_basis"])
+        self.assertIn("walls standing in the architect's", it["pair_basis"]["s_basis"])
+        self.assertIn("a second reading of both drawings", it["pair_basis"]["p_basis"])
 
 
 class TheWrongPairMustRefuse(unittest.TestCase):

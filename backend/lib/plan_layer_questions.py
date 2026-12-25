@@ -1,0 +1,379 @@
+"""ARE THESE WALLS? ONE QUESTION PER LAYER PER SET (2026-12-23, walls on any set).
+
+A wall is read only from a layer in the CLOSED VOCABULARY (lib.plan_space_layers.role_of: NCS X-WALL, or a plain WALL /
+WALLS / PARTITION / PARTITIONS, after any xref prefix). A layer named for what it is and not a wall (doors, dimensions,
+hatch, columns: is_known_not_wall) is never asked about. EVERY OTHER LAYER that draws paired faces on a plan
+(lib.plan_walls.unlisted_layers: lines MIN_T_IN to UNLISTED_MAX_T_IN apart, over UNLISTED_MIN_LF, in a drawing whose
+scale verified) is written as an `unlisted_layer` row, and becomes ONE question for the set:
+
+  "Are these walls?" - a plan crop with that layer's paired faces drawn in red, on the floor where it draws the most.
+  ONE QUESTION PER (SET, LAYER NAME): the same layer on every floor of the set is one question, never asked twice.
+
+THE ANSWER: yes | no | not_sure, stored for that layer name and set (track) - one document per question, its `rev` checked
+inside the update, an evidence hash of what the picture showed echoed back (a stale one is 409) - with who answered,
+their role and when, and the evidence it was given on (the pages and the paired length).
+  yes       the layer draws walls: the next reading of the drawings reads it as a wall layer (the pass is handed it,
+            lib.plan_glyph_pass.run_pass `layer_answers`); until then the floors it is on are refused ("read again")
+  no        it does not: never asked again, and the floors it is on are no longer held for it
+  not_sure  still open: the floors stay refused
+A FLOOR'S WALLS ARE NOT CONFIRMED while an unlisted layer that draws paired faces on it is unanswered (the takeoff,
+lib.plan_takeoff_trades.wall_lines, refuses the floor's wall figures; a named leftover beside a confirmed total is not
+enough). Pure: no database, no network, no PDF (render_crop draws on the page it is handed).
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+COLLECTION = "plan_layer_answers"
+KIND = "layer_confirm"
+
+YES, NO, NOT_SURE = "yes", "no", "not_sure"
+ANSWERS = (YES, NO, NOT_SURE)
+BUTTONS = {YES: "Yes, these are walls", NO: "No, they are not walls", NOT_SURE: "Not sure"}
+ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager", "sm": "Site Manager"}
+
+RED = (220, 30, 30)
+
+
+def _track(r: Dict[str, Any]) -> str:
+    p = r.get("payload") or {}
+    return str(p.get("track") or p.get("drawing_track") or "filed")
+
+
+def layer_key(name: Any) -> str:
+    return str(name or "").strip().upper()
+
+
+def question_id(track: Any, layer: Any) -> str:
+    """A question is its SET and its LAYER NAME (or, for a legend question, its key: CONFLICT:<tag>, STUD:<tag>,
+    MISMATCH:<tag>:<inches>), nothing else."""
+    k = str(layer or "")
+    if not re.match(r"^(CONFLICT|STUD|MISMATCH|LAYER):", k):
+        k = layer_key(k)
+    elif k.startswith("LAYER:"):
+        k = k[len("LAYER:"):]
+    return "layer:" + hashlib.sha1(f"{track}|{k}".encode()).hexdigest()[:16]
+
+
+def answer_doc_id(project_id: Any, qid: Any) -> str:
+    """THE _id of a question's one answer document: a function of the project and the question only."""
+    return "layerq:" + hashlib.sha1(f"{project_id}|{qid}".encode()).hexdigest()[:24]
+
+
+def _fi(x: Any) -> str:
+    from lib.plan_wall_legend import _fi as f
+    return f(None if x is None else float(x))
+
+
+def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The wall-legend questions the rows raise, one per (set, kind, tag[, drawn thickness]):
+      legend_conflict  two sheets define a tag differently: "Is wall type 13 the one on A-102.00 ...?" (Yes: that
+                       sheet's; No: the other's)
+      stud_width       an entry names a stud with no width and prints one elsewhere: "Is the stud 2 1/2"?"
+      legend_mismatch  walls tagged X are drawn more than 1/2" off the legend's X: "Are these walls type X?"
+    A stud with no width printed ANYWHERE in its entry is not a yes / no question: it stays a refusal ("ask the
+    architect") and is not listed here."""
+    out = []
+    seen = set()
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "legend_issue":
+            continue
+        tr, tag, kind = _track(r), str(p.get("tag")), str(p.get("issue"))
+        places = p.get("places") or []
+        if kind == "stud_width" and not (places and places[0].get("width_elsewhere")):
+            continue
+        key = f"{'CONFLICT' if kind == 'legend_conflict' else 'STUD'}:{tag}"
+        if (tr, key) in seen:
+            continue
+        seen.add((tr, key))
+        geo = hashlib.sha1(repr([key, [(x.get("file_hash"), x.get("page"), x.get("thick_in"), x.get("title"))
+                                       for x in places]]).encode()).hexdigest()[:16]
+        out.append({"id": question_id(tr, key), "kind": kind, "track": tr, "key": key, "tag": tag, "layer": "",
+                    "why": p.get("why"), "places": places, "pages": [], "paired_lf": 0.0, "geometry_hash": geo})
+    mm: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") == "wall" and p.get("legend_mismatch"):
+            mm[(_track(r), mismatch_key(p))].append(r)
+    for (tr, key), rs in sorted(mm.items()):
+        p0 = rs[0]["payload"]
+        sheets = list(dict.fromkeys(str(r.get("sheet_number") or "") for r in rs))
+        lf = round(sum(float((r.get("payload") or {}).get("lf") or 0) for r in rs), 1)
+        geo = hashlib.sha1(repr([key, sorted((str(r.get("file_hash")), r.get("page_number"), tuple(r["payload"].get("rect") or ()))
+                                             for r in rs)]).encode()).hexdigest()[:16]
+        first = rs[0]
+        out.append({"id": question_id(tr, key), "kind": "legend_mismatch", "track": tr, "key": key,
+                    "tag": str(p0["wall_type"]), "layer": "", "legend": p0.get("legend"), "drawn_in": p0.get("thick_in"),
+                    "sheets": sheets, "lf": lf, "n": len(rs), "paired_lf": lf, "geometry_hash": geo,
+                    "places": [dict(p0.get("legend") or {}, **{k: first.get(k) for k in ("file_hash",)})],
+                    "pages": [{"sheet": first.get("sheet_number"), "file_id": first.get("file_id"),
+                               "file_hash": first.get("file_hash"), "page_number": first.get("page_number"),
+                               "rect": _union([r["payload"].get("rect") for r in rs if r.get("page_id") == first.get("page_id")]),
+                               "pieces": [r["payload"].get("rect") for r in rs if r.get("page_id") == first.get("page_id")],
+                               "paired_lf": lf, "n_pieces": len(rs)}]})
+    return out
+
+
+def mismatch_key(p: Dict[str, Any]) -> str:
+    return f"MISMATCH:{p.get('wall_type')}:{round(float(p.get('thick_in') or 0) * 2) / 2.0:g}"
+
+
+def _union(rects):
+    rs = [r for r in rects if r and len(r) == 4]
+    if not rs:
+        return None
+    return [min(r[0] for r in rs), min(r[1] for r in rs), max(r[2] for r in rs), max(r[3] for r in rs)]
+
+
+def units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every question the stored rows raise: the layer questions (one per set and layer, every floor it draws paired
+    faces on, the floor with the most first; largest first), then the legend questions (legend_units)."""
+    return layer_units(wall_rows) + legend_units(wall_rows)
+
+
+def layer_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One question per (set, layer), with every floor it draws paired faces on, the floor with the most first."""
+    by: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    names: Dict[Tuple[str, str], str] = {}
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "unlisted_layer":
+            continue
+        k = (_track(r), layer_key(p.get("layer")))
+        names.setdefault(k, str(p.get("layer")))
+        by[k].append(r)
+    out = []
+    for (track, lk), rs in by.items():
+        pages = []
+        for r in sorted(rs, key=lambda r: -float((r.get("payload") or {}).get("paired_lf") or 0)):
+            p = r["payload"]
+            pages.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
+                          "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "page_number": r.get("page_number"),
+                          "paired_lf": float(p.get("paired_lf") or 0), "rect": p.get("rect"), "pieces": p.get("pieces") or [],
+                          "n_pieces": p.get("n_pieces")})
+        geo = hashlib.sha1(repr([lk, [(pg["file_hash"], pg["page_number"], round(pg["paired_lf"], 1), pg["n_pieces"])
+                                      for pg in pages]]).encode()).hexdigest()[:16]
+        out.append({"id": question_id(track, lk), "kind": KIND, "track": track, "layer": names[(track, lk)],
+                    "key": "LAYER:" + lk,
+                    "pages": pages, "paired_lf": round(sum(pg["paired_lf"] for pg in pages), 1), "geometry_hash": geo})
+    out.sort(key=lambda u: (-u["paired_lf"], u["layer"]))
+    return out
+
+
+def answer_of(u_or_qid: Any, answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    qid = u_or_qid["id"] if isinstance(u_or_qid, dict) else str(u_or_qid)
+    return (answers or {}).get(qid)
+
+
+def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """The answer that stands for this layer and set: yes / no / not_sure, or None. It is bound to the layer NAME and the
+    SET (the ruling's key), not to the geometry: a re-read that moves a line keeps it."""
+    a = answer_of(u, answers)
+    return a.get("answer") if a and a.get("answer") in ANSWERS else None
+
+
+def rev_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> int:
+    a = answer_of(u, answers)
+    return 0 if not a else int(a.get("rev") or 1)
+
+
+def evidence_hash(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> str:
+    """What the question's picture showed and which answer stood when it was made: the layer's paired faces on every page
+    (geometry hash), the page the crop is cut from, and the answer rev. The screen echoes it back; any other is 409."""
+    first = (u.get("pages") or u.get("places") or [{}])[0]
+    return hashlib.sha1(repr([u["id"], u["geometry_hash"], str(first.get("file_hash") or ""),
+                              first.get("page_number") or first.get("page"), rev_of(u, answers)]).encode()).hexdigest()[:16]
+
+
+def legend_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], str]:
+    """{(track, key): answer} for the legend questions (CONFLICT / STUD / MISMATCH keys)."""
+    return {(str(a.get("track")), str(a.get("key"))): str(a.get("answer")) for a in (answers or {}).values()
+            if a.get("key") and not str(a.get("key")).startswith("LAYER:") and a.get("answer") in ANSWERS}
+
+
+def by_track(answers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    """{track: {layer name: yes | no}} - what the next reading of each set is handed (lib.plan_glyph_pass.run_pass
+    `layer_answers`). not_sure is not an answer the pass acts on."""
+    out: Dict[str, Dict[str, str]] = defaultdict(dict)
+    for a in (answers or {}).values():
+        if a.get("answer") in (YES, NO) and a.get("layer") and a.get("track") and str(a.get("key") or "LAYER:").startswith("LAYER:"):
+            out[str(a["track"])][str(a["layer"])] = a["answer"]
+    return dict(out)
+
+
+def lookup(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], str]:
+    """{(track, LAYER): answer} - what the takeoff checks a floor's unlisted layers against."""
+    return {(str(a.get("track")), layer_key(a.get("layer"))): str(a.get("answer"))
+            for a in (answers or {}).values() if a.get("layer") and a.get("track") and a.get("answer") in ANSWERS
+            and str(a.get("key") or "LAYER:").startswith("LAYER:")}
+
+
+def floor_hold(track: str, unlisted: Sequence[Dict[str, Any]], answers_by_key: Dict[Tuple[str, str], str]) -> str:
+    """Why a floor's walls cannot be confirmed for the unlisted layers on it, or "" when every one is answered No."""
+    open_, reread = [], []
+    for p in unlisted:
+        a = answers_by_key.get((track, layer_key(p.get("layer"))))
+        if a == NO:
+            continue
+        (reread if a == YES else open_).append(f"{p.get('layer')!r} ({float(p.get('paired_lf') or 0):g} LF of paired faces)")
+    why = []
+    if open_:
+        why.append("the drawing draws paired faces on a layer that is not a wall layer by name, and nobody has said "
+                   "whether they are walls: " + ", ".join(open_) + " - answer \"Are these walls?\"")
+    if reread:
+        why.append("a person said " + ", ".join(reread) + " draws walls: read the drawings again to count them")
+    return "; ".join(why)
+
+
+def role_name(role: Any) -> str:
+    return ROLE_NAMES.get(str(role or "").lower(), str(role or "").title() or "Unknown")
+
+
+def provenance(a: Dict[str, Any]) -> str:
+    when = a.get("answered_at")
+    try:
+        w = when.strftime("%b %d, %Y").replace(" 0", " ")
+    except Exception:
+        w = str(when or "")[:10]
+    return f"answered by {a.get('answered_by_name')}, {role_name(a.get('answered_by_role'))}, {w}"
+
+
+def _legend_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
+    ans = state(u, answers)
+    pl = u.get("places") or [{}]
+    tag = u["tag"]
+    if u["kind"] == "legend_conflict":
+        a, b = pl[0], (pl[1] if len(pl) > 1 else {})
+
+        def says(x):
+            return f"{x.get('title')}, {_fi(x.get('thick_in'))}" + (f", {x.get('rating')} hour" if x.get("rating") else "")
+        question = f"Is wall type {tag} the one on {a.get('sheet')}: {says(a)}?"
+        buttons = {YES: f"Yes, as on {a.get('sheet')}", NO: f"No, as on {b.get('sheet')}: {says(b)}", NOT_SURE: "Not sure"}
+        helps = (f"Two sheets of this set define wall type {tag} differently: {u.get('why')}. The picture shows both "
+                 f"entries. Until this is answered, walls tagged {tag} are not counted as any type.")
+        where = f"{a.get('sheet')} and {b.get('sheet')}"
+    elif u["kind"] == "stud_width":
+        e = pl[0]
+        question = f"Wall type {tag}: is its stud as the entry prints elsewhere ({e.get('width_elsewhere')})?"
+        buttons = {YES: "Yes, that width", NO: "No, ask the architect", NOT_SURE: "Not sure"}
+        helps = (f"On {e.get('sheet')}, wall type {tag}'s drawing says \"{e.get('no_width_stud')}\" with no width. "
+                 f"The same entry prints {e.get('width_elsewhere')}. The app never assumes a stud width.")
+        where = str(e.get("sheet"))
+    else:
+        lg = u.get("legend") or {}
+        question = f"Are these walls type {tag}? They are drawn {_fi(u.get('drawn_in'))} thick; the legend gives {_fi(lg.get('thick_in'))}."
+        buttons = {YES: f"Yes, type {tag}", NO: "No, type not shown", NOT_SURE: "Not sure"}
+        helps = (f"{u.get('n')} wall run(s), {u.get('lf'):g} LF on {', '.join(u.get('sheets') or [])}, carry tag {tag}, but "
+                 f"they are drawn {_fi(u.get('drawn_in'))} thick and the legend on {lg.get('sheet')} gives type {tag} as "
+                 f"{_fi(lg.get('thick_in'))} ({lg.get('thick_from')}). Yes counts them as type {tag}; No counts them with "
+                 f"the walls whose type is not shown.")
+        where = ", ".join(u.get("sheets") or [])
+    return {"kind": u["kind"], "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
+            "title": f"wall type {tag}", "question": question, "layer": "", "track": u["track"], "tag": tag,
+            "where": where, "help": helps, "finishes": "Answering lets the walls tagged " + tag + " be counted.",
+            "floors": u.get("sheets") or [], "sheets": u.get("sheets") or [], "geometry_hash": u["geometry_hash"],
+            "buttons": buttons, "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers), "answer": ans,
+            "stale": False, "provenance": provenance(answer_of(u, answers) or {}) if ans else ""}
+
+
+def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
+    """One question as the questions screen shows it."""
+    if u.get("kind") != KIND:
+        return _legend_question(u, answers, number, of)
+    first = u["pages"][0]
+    sheets = list(dict.fromkeys(str(pg.get("sheet") or "") for pg in u["pages"]))
+    ans = state(u, answers)
+    many = len(sheets) > 1
+    return {"kind": KIND, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
+            "title": f"the red lines on {first.get('sheet')}", "question": "Are these walls?",
+            "layer": u["layer"], "track": u["track"],
+            "where": (f"{first.get('sheet')}" + (f" (and {len(sheets) - 1} more floor{'s' if len(sheets) > 2 else ''}: "
+                                                 f"{', '.join(sheets[1:])})" if many else "")),
+            "help": (f"The red lines are everything the drawings put on the layer \"{u['layer']}\" that is drawn as two "
+                     f"faces of something: {u['paired_lf']:g} LF on {len(sheets)} floor{'s' if many else ''}. The layer's "
+                     f"name does not say what it is. Yes reads it as walls on every floor of this set; No leaves it out."),
+            "finishes": ("Answering lets the wall count of " + (f"{len(sheets)} floors" if many else str(first.get("sheet")))
+                         + " be confirmed. A Yes needs the drawings read again to count the new walls."),
+            "floors": sheets, "sheets": sheets, "geometry_hash": u["geometry_hash"], "buttons": dict(BUTTONS),
+            "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers), "answer": ans, "stale": False,
+            "provenance": provenance(answer_of(u, answers) or {}) if ans else ""}
+
+
+def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str, *, user_id: str, name: str,
+                role: str, now: Any) -> Dict[str, Any]:
+    return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
+            "track": u["track"], "layer": u["layer"], "key": u.get("key") or ("LAYER:" + layer_key(u["layer"])),
+            "kind": u.get("kind") or KIND, "tag": u.get("tag"), "geometry_hash": u["geometry_hash"],
+            "evidence": [{"sheet": pg.get("sheet"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
+                          "paired_lf": pg.get("paired_lf")} for pg in u["pages"]] +
+                        [{"sheet": x.get("sheet"), "file_hash": x.get("file_hash"), "page_number": x.get("page"),
+                          "thick_in": x.get("thick_in"), "title": x.get("title")} for x in u.get("places") or []],
+            "answered_by": user_id, "answered_by_name": name, "answered_by_role": role, "answered_at": now}
+
+
+def crop_box(rect: Sequence[float], page_w: float, page_h: float, pad_pt: float = 90.0) -> Tuple[float, float, float, float]:
+    x0, y0, x1, y1 = rect
+    return (max(0.0, x0 - pad_pt), max(0.0, y0 - pad_pt), min(page_w, x1 + pad_pt), min(page_h, y1 + pad_pt))
+
+
+def crop_targets(u: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What a question's picture shows, one tile each: {file_id, file_hash, page_number, rect, pieces, label}. A layer:
+    the floor where it draws the most, its paired faces filled red. A legend question: each legend entry asked about
+    boxed red (and, for walls drawn off their legend, the walls on the plan)."""
+    out = []
+    for pg in (u.get("pages") or [])[:1]:
+        if pg.get("rect"):
+            out.append({"file_id": pg.get("file_id"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
+                        "rect": pg["rect"], "pieces": pg.get("pieces") or [], "label": str(pg.get("sheet") or "")})
+    for x in (u.get("places") or [])[:2]:
+        if x.get("bbox") and x.get("file_id"):
+            b = x["bbox"]
+            out.append({"file_id": x.get("file_id"), "file_hash": x.get("file_hash"), "page_number": x.get("page"),
+                        "rect": [b[0] - 20, b[1] - 260, b[2] + 330, b[3] + 120], "box": b, "pieces": [],
+                        "label": str(x.get("sheet") or "")})
+    return out
+
+
+def render_crop(tiles: Sequence[Tuple[Any, Dict[str, Any]]], *, width_px: int = 1400):
+    """The question's picture: each (page, target) tile one under the other. -> (png bytes, width, height)."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    imgs = []
+    for page, t in tiles:
+        clip = crop_box(t["rect"], float(page.width), float(page.height), pad_pt=90.0 if t.get("pieces") else 10.0)
+        dpi = max(36, min(220, int(72 * width_px / max(1.0, clip[2] - clip[0]))))
+        img = page.render(clip, dpi).convert("RGB")
+        k = img.width / max(1.0, clip[2] - clip[0])
+        over = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(over)
+        for q in t.get("pieces") or []:
+            # a piece is stored corner to corner, either way round (a band read right to left): order it
+            x0, x1 = sorted((float(q[0]), float(q[2])))
+            y0, y1 = sorted((float(q[1]), float(q[3])))
+            d.rectangle(((x0 - clip[0]) * k - 1, (y0 - clip[1]) * k - 1, (x1 - clip[0]) * k + 1, (y1 - clip[1]) * k + 1),
+                        fill=RED + (110,), outline=RED + (255,), width=2)
+        if t.get("box"):
+            x0, y0, x1, y1 = t["box"]
+            d.rectangle(((x0 - clip[0]) * k - 6, (y0 - clip[1]) * k - 6, (x1 - clip[0]) * k + 6, (y1 - clip[1]) * k + 6),
+                        outline=RED + (255,), width=5)
+        imgs.append(Image.alpha_composite(img.convert("RGBA"), over).convert("RGB"))
+    gap = 16
+    w = max(i.width for i in imgs)
+    h = sum(i.height for i in imgs) + gap * (len(imgs) - 1)
+    out = Image.new("RGB", (w, h), (255, 255, 255))
+    y = 0
+    for i in imgs:
+        out.paste(i, (0, y))
+        y += i.height + gap
+    buf = BytesIO()
+    out.save(buf, "PNG")
+    return buf.getvalue(), out.width, out.height
+
+
+__all__ = ["COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
+           "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
+           "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "legend_says", "mismatch_key"]

@@ -77,7 +77,7 @@ and shows both pairs' registration margins on every flag.
     never dropped. The agreed
     position's relation to the frame is stated on the item. A stack whose
     floors do not agree with each other is not reclassified
-  * RULING 117: there is no cellar. P-200 ("FIRST UNDERGROUND FLOOR") is the
+  * RULING 117 (its set): there is no cellar. P-200 ("FIRST UNDERGROUND FLOOR") is the
     below-slab plumbing plan, not a storey: it is listed under "skipped" as
     a below-slab plan, never flagged and never read as a storey's clash
 
@@ -128,10 +128,13 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from lib import plan_empty
 from lib import plan_registration as reg
+from lib.plan_align import position_basis
 from lib.plan_sheet import PT_PER_INCH
 
 #: the stored rows' shape; bump when a row's meaning changes
-EMIT_VERSION = 2          # 2: every list says what it compared; a list without that record is not read as "nothing found"
+#: 2: every list says what it compared; a list without that record is not read as "nothing found"
+#: 3: only pairs whose position a second reading proves are compared, and the list says which reading
+EMIT_VERSION = 3
 #: where a pass would write them (designed, NOT written - see rows_for_store)
 COLLECTION = "plan_clash"
 
@@ -169,8 +172,8 @@ MATCH_PT = 0.35
 
 #: lib.plan_stacks.BELOW_SLAB, the level its below-slab rows carry
 BELOW_SLAB_LEVEL = "BELOW_SLAB"
-BELOW_SLAB_NOTE = ("below-slab plumbing plan (ruling 117: there is no cellar; the first underground "
-                   "floor is not a storey), not checked against a storey's lateral system")
+BELOW_SLAB_NOTE = ("below-slab plumbing plan: its pipes run in the ground under the lowest slab, which is not a storey, "
+                   "and are not checked against a storey's lateral system")
 
 #: a point on a boundary is ON it within this (display pt; rounding of the
 #: rows is 0.01pt)
@@ -368,7 +371,7 @@ def _margin_view(rg: Optional[dict]) -> Optional[dict]:
     if not rg:
         return None
     return {k: rg.get(k) for k in ("dx", "dy", "anchors", "best_peak_anchors",
-                                   "second_peak_anchors", "margin", "rms_in", "max_in", "usable")} | ({"scale": rg["scale"]} if rg.get("scale") else {})
+                                   "second_peak_anchors", "margin", "rms_in", "max_in", "usable")} | {k: rg[k] for k in ("scale", "ratio", "rotation") if rg.get(k)}
 
 
 def _is_below(row: dict) -> bool:
@@ -790,15 +793,20 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     "frame", f["label"], f["track"], f["level"], f["a_sheet"],
                     "no plumbing sheet is placed on this architectural plan",
                     structure_note=f.get("structure_note")))
+    no_frame = ("no shear wall or braced frame is placed on this architectural plan "
+                "(no structural sheet paired, every frame refused, or every frame drawn below)")
     for key, prs in prow_pages.items():
         if key not in frames:
             for prow in prs:
                 not_checked.append(_not_checked(
                     "pipes", f"{prow.get('plumbing_sheet')} pipes", key[0], None,
-                    _sheet(prow.get("a_sheet")),
-                    "no shear wall or braced frame is placed on this architectural plan "
-                    "(no structural sheet paired, every frame refused, or every frame drawn below)",
-                    plumbing_sheet=prow.get("plumbing_sheet")))
+                    _sheet(prow.get("a_sheet")), no_frame, plumbing_sheet=prow.get("plumbing_sheet")))
+    for key, sts in stacks_pages.items():
+        if key not in frames:
+            for s in sts:
+                not_checked.append(_not_checked(
+                    "stack", f"{s.get('plumbing_sheet')} {s.get('tag_id') or 'tag unread'}", key[0], None,
+                    _sheet(s.get("a_sheet")), no_frame, plumbing_sheet=s.get("plumbing_sheet"), stack_status=s.get("status")))
     touch = pts(TOUCH_IN)
     floors: Dict[Tuple, List[Tuple[Any, list]]] = defaultdict(list)
     if off_stacks:
@@ -1264,8 +1272,9 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 #     (a pass from before the floors: "run the pass again")
 #   * an S pair must also pass its own independent check, the wall check
 #     (plan_structural.wall_check: the walls stand on the architect's walls and
-#     the runner-up peak does not do as well). No such check exists for a P
-#     pair: it rests on its printed title level and offset, and says so
+#     the runner-up peak does not do as well), or be placed by the floor next
+#     to it; a P pair's position must be proven by a second reading of the two
+#     drawings (plan_align.confirm). Each result says which (position_basis)
 #
 # GRID-LINE LABELS were considered as a second independent check and are NOT
 # used: a stacked building prints the same grid on every floor, so matching
@@ -1279,12 +1288,6 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 # a plan sheet number: discipline letters, an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
 from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
 _PLAN_SHEET = _K.PLAN_NUMBER
-PAIR_BASIS_P = ("printed title level (P, A) and series offset; no independent drawing check exists "
-                "for a P->A pair: the registration only places it")
-PAIR_BASIS_S = ("printed title level (S, A) and series offset; independent wall check: the S walls "
-                "stand on the A walls and the runner-up peak does not")
-
-
 def _majority(values: Sequence[Any]) -> Any:
     n = len(values)
     counts: Dict[Any, int] = defaultdict(int)
@@ -1308,25 +1311,33 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
     if not c["confident"] and not (rg.get("confirmed_by") == "walls" and (c["fraction_ok"] or c["margin_ok"]) and _walls_far_ahead(rg)):
         return ("the registration does not meet the confidence floors: " + "; ".join(c["reasons"])
                 + " (a row stored before the floors carries no corner counts: run the pass again)")
-    return None
+    # a pipe compared with concrete is "checked" only where a second, independent reading proves the sheet's position
+    # (a structural sheet's is its wall check, judged by _wall_problem)
+    from lib.plan_align import not_proven
+    return not_proven(rg)
 
 
 def _walls_far_ahead(rg: dict) -> bool:
     """The walls' own proof (plan_structural.walls_prove), read again from the numbers on the row."""
     from lib import plan_structural as S
-    best, second, m = rg.get("wall_share_best"), rg.get("wall_share_second"), rg.get("margin")
+    best, second, m = rg.get("walls_here"), rg.get("walls_there"), rg.get("margin")
     return None not in (best, second, m) and m >= S.NEAR_MARGIN and (rg.get("anchor_fraction") or 0.0) >= S.NEAR_FRACTION and best >= S.WALLS_PROVE_SHARE and best >= S.WALLS_PROVE_RATIO * second
 
 
 def _wall_problem(rg: Optional[dict]) -> Optional[str]:
     """The S pair's independent check, from the numbers its row stores."""
+    from lib.plan_align import LOT, NEIGHBOUR, PROOF_NOT_RECORDED
     rg = rg or {}
     best, second = rg.get("wall_share_best"), rg.get("wall_share_second")
     if rg.get("wall_check") is False:
         return "the wall check failed: the S walls do not choose this offset"
+    if rg.get("wall_check") is True and rg.get("witness") == LOT:
+        return None                                 # the walls gave the offset, the lot line confirms it
     if best is None or second is None:
         return "the wall check is not on the row (its independent check cannot be shown)"
-    if not second < best:
+    if rg.get("wall_check") is not True:
+        return PROOF_NOT_RECORDED
+    if not second < best and rg.get("witness") != NEIGHBOUR:
         return (f"the wall check does not choose the offset: {best:.1%} of the S wall length on A walls "
                 f"at it, {second:.1%} at the runner-up peak")
     return None
@@ -1528,7 +1539,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
                                  f"{title_of(d['a'])!r}", "p": []})
             b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
-            b["s_basis"] = PAIR_BASIS_S
+            b["s_basis"] = position_basis(d["reg"])
             cw = _K.compared_with(d["s"].get("sheet_number"), d["sl"], d["a"].get("sheet_number"), d["al"])
             if cw:
                 b["compared_with"] = cw
@@ -1537,7 +1548,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
                                  f"{title_of(d['a'])!r}", "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
-            b["p_basis"] = PAIR_BASIS_P
+            b["p_basis"] = position_basis(d["reg"])
             cw = _K.compared_with(d["p_sheet"], d["pl"], d["a"].get("sheet_number"), d["al"])
             if cw:
                 b["compared_with"] = cw

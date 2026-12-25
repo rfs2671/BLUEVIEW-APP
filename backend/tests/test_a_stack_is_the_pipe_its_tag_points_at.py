@@ -360,6 +360,11 @@ class PairByTitleLevel(unittest.TestCase):
         self.assertIn("no architectural plan that could be used is titled for the bulkhead", refused["P-207.00"])
         self.assertIn("the ones that could are titled for", refused["P-207.00"])
 
+    def test_a_roof_and_bulkhead_plan_is_the_plan_of_the_bulkhead(self):
+        PS = _ps("pair_by_title_level")
+        got = PS.pair_by_title_level(P2 + [_pg("P-206.00", "BULKHEAD SANITARY & STORM PLAN")], ARCH)
+        self.assertIn(("P-206.00", "A-105.01"), [(p["sheet_number"], a["sheet_number"]) for p, a, *_ in got["pairs"]])
+
     def test_a_series_with_no_majority_offset_refuses_every_sheet(self):
         PS = _ps("pair_by_title_level")
         two = [_pg("P-201.00", "FIRST FLOOR SANITARY PLAN"), _pg("P-203.00", "SECOND FLOOR SANITARY PLAN")]
@@ -893,7 +898,7 @@ class OnTheBoylandSet(unittest.TestCase):
                                  "P-207.00": "A-105.01"})
         self.assertEqual(got["refused"], [])
         # P-200 is the below-slab plan (ruling 117): the first-floor plan's
-        # footprint, no storey, and not one of the series' six
+        # footprint, no storey, and not one of the series' seven
         self.assertEqual([(p["sheet_number"], a["sheet_number"]) for p, a in got["below_slab"]],
                          [("P-200.00", "A-100.01")])
         self.assertEqual(got["series"]["P-2"], {"offset": 1, "held_by": 6, "of": 7})

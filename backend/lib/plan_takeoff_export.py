@@ -99,6 +99,8 @@ class Takeoff(NamedTuple):
     not_read: Sequence[Dict[str, Any]] = ()
     #: lib.plan_title_block.single_source_floors: ((floor, sheet), ...)
     title_only: Sequence[tuple] = ()
+    #: THE wall result of a layerless set (lib.plan_wall_confirm.takeoff) or None
+    walls: Any = None
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -1463,7 +1465,10 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           level_table_in: Sequence[float] = (),
           schedules: Sequence[Dict[str, Any]] = (),
           deck_height: Optional[Dict[str, Any]] = None,
-          not_read: Sequence[Dict[str, Any]] = (), title_only: Sequence[tuple] = ()) -> Takeoff:
+          not_read: Sequence[Dict[str, Any]] = (), title_only: Sequence[tuple] = (),
+          column_answers: Optional[Dict[str, Dict[str, Any]]] = None,
+          project_id: Any = "", layer_answers: Optional[Dict[str, Dict[str, Any]]] = None,
+          wall_result: Optional[Dict[str, Any]] = None) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -1525,9 +1530,10 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         trades = _tt.build(wall_rows=wall_rows, opening_rows=openings, stack_rows=stack_rows,
                            structure_rows=structure_rows, sources=sources,
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
-                           schedules=schedules, deck_height=deck_height)
+                           schedules=schedules, deck_height=deck_height, column_answers=column_answers,
+                           project_id=project_id, layer_answers=layer_answers, wall_result=wall_result)
     from lib import plan_project_settings as _pps2
-    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()))
+    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()), wall_result)
 
 
 # ── the workbook ───────────────────────────────────────────────────────────
@@ -1681,7 +1687,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     for k in [k for k in sets if any(r.set_key == k for r in p.rows)]:
         wf.append([])
         banner(wf, _pl.SET_NAME[k])
-        head(wf, ["Item"] + [_pl.floor_label(f) for f in floors] + ["Whole building"])
+        head(wf, ["Item"] + [p.floor_heading(f) for f in floors] + ["Whole building"])
         for r in p.rows:
             if r.set_key == k and (r.floors or r.not_counted):
                 wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({_pl.shown_unit(r.unit)})")] + _pl.floor_cells(r, floors))
@@ -1696,6 +1702,8 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     wf.column_dimensions["A"].width = 58
     for i in range(len(floors) + 1):
         wf.column_dimensions[chr(66 + i)].width = 16
+
+    _write_walls(wb, takeoff, only, banner, head)
 
     wn = wb.create_sheet(NOT_CHECKED_SHEET)
     nc = [n for n in p.not_checked if n.in_set(only)]
@@ -1715,6 +1723,40 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         wn.append([n.sets_said(), n.trade, n.count if n.kind == "gap" else None, n.what])
     for col, w in zip("ABCD", (24, 26, 10, 80)):
         wn.column_dimensions[col].width = w
+
+
+WALLS_SHEET = "Walls by floor"
+_WALL_PIECE_COLUMNS = ("Floor", "Sheet", "What", "Length (feet)", "Why / who", "Wall type", "Where on the sheet (x, y)")
+
+
+def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> None:
+    """The wall result (lib.plan_wall_confirm.takeoff), as the screen says it: one line per floor, then every piece
+    counted, still open and left out, with its length."""
+    from openpyxl.styles import Alignment, Font
+    from lib import plan_takeoff_plain as _pl
+    floors = _pl.wall_floors(takeoff, only)
+    if not floors:
+        return
+    ws = wb.create_sheet(WALLS_SHEET)
+    ws.append(["Walls, floor by floor"])
+    ws["A1"].font = Font(bold=True, size=16)
+    ws.append([_pl.WALLS_INTRO])
+    head(ws, ["Floor", "Sheet", "Wall length (feet)", "Counted", "Still open", "Left out", "What this is"])
+    for label, f in floors:
+        ws.append([label, f["sheet"], f["lf_total"], round(f["counted_lf"], 2), round(f["open_lf"], 2),
+                   round(f["excluded_lf"], 2), _pl.wall_words(f)])
+        ws.cell(row=ws.max_row, column=7).alignment = Alignment(wrap_text=True, vertical="top")
+    ws.append([])
+    head(ws, list(_WALL_PIECE_COLUMNS))
+    for label, f in floors:
+        for what, entries in (("left out", f["excluded"]), ("still open", f["open"]), ("counted", f["counted"])):
+            for e in entries:
+                why = e.get("why") or (f"confirmed by {e['by']}" if e.get("by") else "read from the drawings")
+                if e.get("check"):
+                    why += "; " + e["check"]
+                ws.append([label, f["sheet"], what, round(e["lf"], 2), why, e["type"], f"{e['at'][0]}, {e['at'][1]}"])
+    for col, w in zip("ABCDEFG", (30, 14, 18, 16, 60, 14, 80)):
+        ws.column_dimensions[col].width = w
 
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",

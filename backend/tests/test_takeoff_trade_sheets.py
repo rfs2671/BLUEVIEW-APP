@@ -84,13 +84,21 @@ def test_a_window_inside_one_run_is_deducted_by_position():
     assert r.openings[0].matched and r.openings[0].width_ft == 5.0
 
 
-def test_an_untyped_wall_is_refused_with_its_reason_and_counts_in_no_type():
+def test_a_wall_no_tag_reaches_is_a_type_not_shown_line_of_the_total():
+    # 2026-12-23 (walls on any set, step 4): a wall no tag reaches is never typed by its look; its length is stated under
+    # "Walls, type not shown", a line of the floor's total - no longer a refusal outside it
     r = T.build(wall_rows=[wall("w1", "P2", 10.0), wall("w2", None, 7.5, status="untyped")])
-    assert [l.qty for l in by(r.lines, "Gross")] == [10.0]
+    assert sorted((l.item, l.qty) for l in by(r.lines, "Gross")) == [("Wall type P2", 10.0), ("Walls, type not shown", 7.5)]
+    assert not [l for l in r.refused if l.item == "Wall, no type"]
+    tot = {(t.item, t.qty) for t in r.totals if t.basis.startswith("Gross")}
+    assert tot == {("Wall type P2", 10.0), ("Walls, type not shown", 7.5)}
+
+
+def test_an_untyped_wall_with_no_scale_is_still_refused():
+    r = T.build(wall_rows=[wall("w1", "P2", 10.0), wall("w2", None, 7.5, status="untyped", scale="")])
     ref = [l for l in r.refused if l.item == "Wall, no type"]
-    assert len(ref) == 1 and "no wall-type tag" in ref[0].reason
-    tot = by(r.totals, "Gross")[0] if False else [t for t in r.totals if t.basis.startswith("Gross")][0]
-    assert tot.qty == 10.0 and "untyped wall length" in tot.missing and "7.5" in tot.missing
+    assert len(ref) == 1 and "no verified scale" in ref[0].reason or "no wall-type tag" in ref[0].reason
+    assert [l.qty for l in by(r.lines, "Gross")] == [10.0]
 
 
 def test_a_row_with_no_scale_is_refused_never_stated():
@@ -246,7 +254,8 @@ def test_a_structure_row_per_the_filed_set_is_marked_and_never_added_to_it():
 def test_the_workbook_has_the_trade_sheets_and_the_refusals_and_no_formula_errors():
     from openpyxl import load_workbook
     pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
-    walls = [wall("w1", "P2", 27.0, opening=3.0, pieces=pieces), wall("w2", None, 4.0, status="untyped")]
+    walls = [wall("w1", "P2", 27.0, opening=3.0, pieces=pieces), wall("w2", None, 4.0, status="untyped"),
+             wall("w3", None, 4.0, status="ambiguous")]
     records = [opening("B", [244.0, 100.0, 298.0, 160.0])]
     tk = X.build(records, wall_rows=walls, stack_rows=[stack("S-2"), stack("V-1", findings=["x"])],
                  structure_rows=[member("post", attrs={"size": "(2) 6J18"})])
@@ -259,7 +268,9 @@ def test_the_workbook_has_the_trade_sheets_and_the_refusals_and_no_formula_error
     basis = [c.value for c in walls_ws["C"]]
     assert any(str(b).startswith("Gross") for b in basis) and any(str(b).startswith("Net") for b in basis)
     refused = " ".join(str(c.value) for row in wb[X.details("Not verified - refused")].iter_rows() for c in row)
-    assert "no wall-type tag reaches this wall" in refused and "V-1" in refused
+    # the untagged wall is a line of the walls sheet (type not shown); the ambiguous one is refused with its reason
+    assert "Walls, type not shown" in [c.value for c in walls_ws["A"]] + [c.value for c in walls_ws["B"]]
+    assert "ambiguous between two types" in refused and "V-1" in refused
     for ws in wb:
         for row in ws.iter_rows():
             for c in row:

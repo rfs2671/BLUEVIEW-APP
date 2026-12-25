@@ -1198,6 +1198,13 @@ function itemWords(n) {
   return `${n} ${n === 1 ? 'item' : 'items'}`;
 }
 
+/** The walls of a set without wall layers, floor by floor, as the server words them (the downloads print the same
+ * words): the length, who confirmed it or why there is none yet, and what was left out. */
+export function wallFloorLines(data) {
+  const floors = data && data.walls && Array.isArray(data.walls.floors) ? data.walls.floors : [];
+  return floors.map((f) => [f.line, f.left_out, f.check].filter(Boolean).join(' ')).filter(Boolean);
+}
+
 export function quantitiesCard({ load, reading, now, takeoff }) {
   if (load !== 'ok') {
     const b = loadBadge(load);
@@ -1225,6 +1232,7 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   const leftOut = leftOutList(d, left);
   // One plain line per trade, each comparing like with like (types of types, rooms of rooms): from the server.
   const lines = tradeLines(d);
+  const wallLines = wallFloorLines(d);
   if (lines.length) {
     const anyCounted = d.by_trade.some((t) => t && Number(t.counted) > 0);
     // a count that is "at least" is still a count: the list above shows it
@@ -1235,13 +1243,13 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
                  + `${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
     }
     if (!anyCounted) {
-      return { tone: 'warn', canOpen: true, note, leftOut, lines,
+      return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
                badge: 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
     }
     if (left === 0 && checked > 0 && lines.every((l) => !/ left out| not counted|could not be matched|nothing could be counted/i.test(l))) {
-      return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut, lines };
+      return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut, lines, wallLines };
     }
-    return { tone: 'warn', canOpen: true, note, leftOut, lines,
+    return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
              badge: `Part of this could be counted. The lines below say how much, trade by trade.${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
   }
   if (checked === 0) {

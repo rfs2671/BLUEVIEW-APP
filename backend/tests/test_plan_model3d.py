@@ -48,7 +48,7 @@ LEVELS = {"record_type": "levels", "sheet_number": "A-900.00", "file_name": "set
               {"name": "ROOF", "token": "ROOF", "elevation_ft": 137.5}]}}
 # the S->A / P->A registration a pass stores ON a row, with the numbers the confidence floors read
 SREG = {"dx": 40.0, "dy": -20.0, "usable": True, "anchors": 120, "best_peak_anchors": 100, "second_peak_anchors": 40,
-        "margin": 2.5, "corners_arch": 500, "corners_other": 600}
+        "margin": 2.5, "corners_arch": 500, "corners_other": 600, "independently_confirmed": True}
 PAGES = {"FLOOR_1": ("p1", "A-1", "FIRST FLOOR PLAN"), "FLOOR_2": ("p2", "A-2", "SECOND FLOOR PLAN"),
          "FLOOR_3": ("p3", "A-3", "THIRD FLOOR PLAN")}
 SCALE = '1/4" = 1\'-0"'      # 18 pt per foot
@@ -97,7 +97,8 @@ def area(i, level, box, track="filed"):
 def reg(level, track="filed", base=False, usable=True, dx=0.0, dy=0.0, refused=None):
     pid, sn, _t = PAGES[level]
     return {"record_type": M.RECORD_REGISTRATION, "track": track, "page_id": pid, "sheet_number": sn,
-            "level": level, "is_base": base, "usable": usable, "dx": dx, "dy": dy, "refused": refused}
+            "level": level, "is_base": base, "usable": usable, "dx": dx, "dy": dy, "refused": refused,
+            "model_version": M.MODEL_VERSION}
 
 
 def rows(track="filed"):
@@ -881,7 +882,8 @@ class TypicalFloorSheet(unittest.TestCase):
     and says so; it must register to the base plan like any other floor, or it is refused by name."""
 
     TREG = {"record_type": M.RECORD_REGISTRATION, "track": "filed", "page_id": "pT", "sheet_number": "A-T",
-            "level": "FLOOR_2", "is_base": False, "usable": True, "dx": 18.0, "dy": -9.0, "refused": None}
+            "level": "FLOOR_2", "is_base": False, "usable": True, "dx": 18.0, "dy": -9.0, "refused": None,
+            "model_version": M.MODEL_VERSION}
 
     def rows(self, reg=None):
         pid, sn = "pT", "A-T"

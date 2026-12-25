@@ -129,11 +129,20 @@ class ANoteIsAcceptedOnlyWhenItsDimensionsAgree(unittest.TestCase):
         self.assertEqual(n, 2)
         self.assertIn("need 3", why)
 
-    def test_a_dimension_rounded_to_the_half_inch_still_agrees(self):
-        # A 1'-0" dimension printed for 12 1/4" drawn: 2.1% off, rounding.
+    def test_half_inch_rounding_agrees_on_a_long_dimension_and_not_on_a_short_one(self):
+        # RULED 2026-12-23 (window 3% -> 0.5%): a printed value is rounded to the nearest 1/2", so a
+        # dimension carries up to 1/4" of rounding. On 8'-0" and longer that is inside 0.5% and still agrees;
+        # on a 1'-0" dimension it is 2.1% and no longer counts - a drawing proves its scale on its long ones.
         ps = _ps("verify")
-        ok, _n, why = ps.verify(_note(QUARTER), _dims([1.5 * 12.25 / 12] * 3, inches=[12.0, 12.0, 24.0]))
+        long_ = [96.0, 120.0, 168.0]
+        ok, n, why = ps.verify(_note(QUARTER), _dims([1.5 * (v + 0.25) / v for v in long_], inches=long_))
         self.assertTrue(ok, why)
+        self.assertEqual(n, 3)
+        ok, n, why = ps.verify(_note(QUARTER), _dims([1.5 * 12.25 / 12] * 2 + [1.5 * 120.25 / 120],
+                                                     inches=[12.0, 12.0, 120.0]))
+        self.assertFalse(ok)
+        self.assertEqual(n, 1, "only the 10'-0\" agrees: 12 1/4\" drawn for 1'-0\" is 2.1% off")
+        self.assertIn("only 1 of 3 measured printed dimensions agree", why)
 
     def test_a_dimension_ten_percent_off_does_not_agree(self):
         ps = _ps("verify")
@@ -363,10 +372,14 @@ class P201NoNoteNoScale(_Sheet):
 class GN004AnEighthIsReadNotAssumed(_Sheet):
     FILE, PAGE = "AR - 3.28.25.pdf", 9
 
-    def test_egress_plans_verify_at_an_eighth(self):
+    def test_the_first_floor_egress_plan_is_refused_and_says_why(self):
+        # RULED 2026-12-23: it verified at 3% on five copies of 3'-0" and one 30'-5" drawn 2.05% short. At
+        # 0.5% the 30'-5" no longer agrees, one value is left, and the plan is refused - visibly, with why.
         v = self.titled("FIRST FLOOR EGRESS PLAN")
-        self.assertTrue(v.verified, v.refusal)
-        self.assertAlmostEqual(v.pt_per_in, EIGHTH, places=6)
+        self.assertFalse(v.verified)
+        self.assertIsNone(v.pt_per_in)
+        self.assertAlmostEqual(v.note.pt_per_in, EIGHTH, places=6)
+        self.assertIn("all read 3'-0\"", v.refusal)
 
     def test_two_agreeing_dimensions_are_not_enough(self):
         v = self.titled("MEZZANINE EGRESS PLAN")
@@ -385,12 +398,16 @@ class GN004AnEighthIsReadNotAssumed(_Sheet):
         x0, y0, x1, y1 = v.drawing_bbox
         self.assertIsNone(self.scale_at((x0 + x1) / 2, (y0 + y1) / 2))
 
-    def test_the_first_floor_still_verifies_on_two_values(self):
+    def test_the_first_floors_second_value_is_drawn_two_percent_short(self):
+        # What refuses it: its only other printed value, 30'-5", measures 2.05% short of 1/8".
+        ps = _ps("AGREE_TOL")
         v = self.titled("FIRST FLOOR EGRESS PLAN")
-        ok = [d for d in v.dimensions
-              if d.implied_pt_per_in and abs(d.implied_pt_per_in / EIGHTH - 1) <= 0.03]
-        self.assertGreaterEqual(len({round(d.inches * 16) for d in ok}), 2)
-        self.assertTrue(v.verified, v.refusal)
+        near = {round(d.inches * 16): d.implied_pt_per_in / EIGHTH - 1 for d in v.dimensions
+                if d.implied_pt_per_in and abs(d.implied_pt_per_in / EIGHTH - 1) <= 0.03}
+        self.assertEqual(len(near), 2, near)
+        off = near[round(365 * 16)]
+        self.assertAlmostEqual(off, -0.0205, delta=0.001)
+        self.assertGreater(abs(off), ps.AGREE_TOL)
 
 
 class A202_01AnElevationOfOneFloorHeight(_Sheet):

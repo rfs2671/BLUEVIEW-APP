@@ -65,6 +65,7 @@ from lib import plan_clash_match
 from lib import plan_fill_styles
 from lib import plan_member_marks
 from lib import plan_clash_more
+from lib.plan_align import position_basis
 from lib.plan_sheet import PT_PER_INCH
 
 CONCRETE = "concrete"
@@ -320,7 +321,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         if not d["why"]:
             b = basis.setdefault((k[0], k[2]), {"floors": d["floors"], "p": []})
             b["s"] = f"{d['s'].get('sheet_number')} {_title(d['s'], idx)!r}"
-            b["s_basis"] = C.PAIR_BASIS_S
+            b["s_basis"] = position_basis(d["reg"])
 
     # ── P pairs ───────────────────────────────────────────────────────────
     ppairs: Dict[Tuple, dict] = {}
@@ -390,7 +391,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         if not d["why"]:
             b = basis.setdefault((k[0], k[2]), {"floors": d["floors"], "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
-            b["p_basis"] = C.PAIR_BASIS_P
+            b["p_basis"] = position_basis(d["reg"])
 
     # ── sleeves: the registration re-read (the pair itself is title-decided in plan_sleeves) ──
     keep_sl: List[dict] = []
@@ -1516,6 +1517,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     nc.append(REDRAW_NOTE)
                 ck.append(f"{cnt['columns']} columns, {cnt['shear_walls']} concrete shear walls and {cnt['beams']} beams "
                           "placed on this plan" + (" (as redrawn on the sleeve sheet)" if using_redraw else ""))
+                # how closely the sheets behind these members were lined up, when that is in doubt
+                ck.extend(sorted({(e.get("registration") or {}).get("lined_up") for e in elements} - {None}))
                 if not cnt["beams"] and not any(e["element"] == "beam" for e in elements):
                     nc.append("no beam is placed on this plan: pipes through beams are not checked")
                 if cnt["beams_below_not_used"]:

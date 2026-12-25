@@ -1227,6 +1227,14 @@ function apiHandler(req, res) {
     body = current.pt === 'noslab' ? { questions: [] } : PLAN_TOOLS.wall_questions;
     if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.wall.has(q.id)); body = left.length ? { ...body, questions: left } : { state: 'none', questions: [], summary: body.summary }; }
   }
+  // IS THIS A COLUMN (backend lib/plan_column_questions.py): one question per place the structural reader could not measure.
+  else if (/\/column-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'c1h' };
+  else if (/\/column-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
+  else if (/\/column-questions(\?|$)/.test(url)) body = (current.pt === 'noslab' ? null : PLAN_TOOLS.column_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  // ARE THESE WALLS (backend lib/plan_layer_questions.py): one question per layer per set; none on the fixture projects
+  else if (/\/layer-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'l1h' };
+  else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
+  else if (/\/layer-questions(\?|$)/.test(url)) body = PLAN_TOOLS.layer_questions || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
   // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
   else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
@@ -1569,7 +1577,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           if (!(await hasZoom(page))) errors.push('spot question: no button to make the picture bigger');
-          for (const w of ['9 questions left', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['10 questions left', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1640,6 +1648,21 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await pickThickness(page, errors, 'picker', { inches: 10, part: '1/4', use: true });
           const sent = (seen.deckPosts || []).map((p) => p.choice);
           if (!sent.includes('slab:10.25')) errors.push(`picker: the answer sent was ${JSON.stringify(sent)}, not slab:10.25`);
+          // "Is this a column?" comes after the floor heights: "Not sure" through what is left to reach it
+          for (let i = 0; i < 8; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (now.includes('Is this a column?')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(500);
+          }
+          const ct = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Is this a column?', 'The same place on 2 floors: A-102, A-103', 'Yes, it is a column', 'No, it is not a column', 'Not sure', 'Make the picture bigger']) {
+            if (!ct.includes(w)) errors.push(`column question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(ct)) errors.push(`column question shows jargon: ${(ct.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `column-question-${theme}.png`), fullPage: true });
+          }
           // the wall questions come last (biggest first): "Not sure" through what is left to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
@@ -2353,7 +2376,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
           const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
           if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
+          const walls = await page.evaluate(() => ['Walls, floor by floor', 'Confirmed by Ann Rivera', 'no wall length yet'].filter((x) => !(document.body.innerText || '').includes(x)));
+          if (walls.length) errors.push(`Takeoff & Model did not show the walls floor by floor: ${walls.join(' | ')}`);
           if (process.env.SMOKE_SHOT_DIR) {
+            await page.getByText('Walls, floor by floor', { exact: true }).evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => null);
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-walls-${theme}.png`) });
             await page.getByText('Drawings that disagree (7)', { exact: true }).scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
             await page.getByText(/^Doors F1, F2 and F3: the door schedule shows/).first().scrollIntoViewIfNeeded();

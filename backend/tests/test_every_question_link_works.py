@@ -47,8 +47,10 @@ from async_fake_mongo import AsyncFakeDB  # noqa: E402
 from lib import plan_clash as pc  # noqa: E402
 from lib import plan_clash_concrete as pcc  # noqa: E402
 from lib import plan_clash_more as pcm  # noqa: E402
+from lib import plan_column_questions as cq  # noqa: E402
 from lib import plan_deck_height as dh  # noqa: E402
 from lib import plan_disagree as pd  # noqa: E402
+from lib import plan_layer_questions as lq  # noqa: E402
 from lib import plan_set_questions as setq  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_size_questions as sq  # noqa: E402
@@ -56,7 +58,9 @@ from lib import plan_spot_questions as psq  # noqa: E402
 from lib import plan_wall_confirm as wc  # noqa: E402
 from lib import plan_width_questions as wq  # noqa: E402
 from lib.plan_set_health import COLLECTION as HEALTH  # noqa: E402
+from lib.plan_structural import COLLECTION as STRUCT  # noqa: E402
 import wall_confirm_fixture as F  # noqa: E402
+import test_column_questions_routes as C  # noqa: E402
 from tests import test_deck_height as U  # noqa: E402
 
 CO, OTHER_CO = "co-links", "co-other"
@@ -109,6 +113,23 @@ def wall_rows(word):
         r["sheet_title"] = word
         r["payload"]["viewport"] = word
     return rows
+
+
+def printing(x, word):
+    """The rows of tests/test_column_questions_routes.py with `word` printed in every sheet's number."""
+    if isinstance(x, dict):
+        return {k: printing(v, word) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return type(x)(printing(v, word) for v in x)
+    return f"{x} {word}" if isinstance(x, str) and re.fullmatch(r"[AS]-\d{3}", x) else x
+
+
+def layer_row(word):
+    """A layer whose name is `word`, drawing two faces of something: "Are these walls?" """
+    return {"_id": f"layer {word}", "record_type": "wall", "page_id": "pg layer", "sheet_number": word, "sheet_title": word, "file_id": word,
+            "file_hash": word, "file_name": f"{word}.pdf", "page_number": 3,
+            "payload": {"kind": "unlisted_layer", "track": "filed", "layer": word, "paired_lf": 20.0, "n_pieces": 2, "rect": [10, 10, 90, 20],
+                        "pieces": [[10, 10, 90, 12], [10, 18, 90, 20]]}}
 
 
 #: every maker of ids on the list of door and window questions; a set asks at most three of them at once
@@ -201,13 +222,30 @@ class Kind:
         self.body, self.answered, self.ids, self.routes = body, answered, ids, routes
 
 
+def version(q):
+    """What the screen saw: the drawn lines, and the place's answer document (a stale one is refused)."""
+    return {k: q[k] for k in ("geometry_hash", "rev", "evidence_hash")}
+
+
 KINDS = {
     "wall": Kind("wall-questions", "questions",
                  picture=lambda q: f"wall-questions/{seg(q['id'])}/crop",
                  answer=lambda q: f"wall-questions/{seg(q['id'])}/answer",
-                 body=lambda q: {"answer": "yes", "geometry_hash": q["geometry_hash"]},
+                 body=lambda q: {"answer": "yes", **version(q)},
                  answered=lambda q: q["answer"] == "yes",
                  routes=("wall-questions/{question_id}/crop", "wall-questions/{question_id}/answer")),
+    "column": Kind("column-questions", "questions",
+                   picture=lambda q: f"column-questions/{seg(q['id'])}/crop",
+                   answer=lambda q: f"column-questions/{seg(q['id'])}/answer",
+                   body=lambda q: {"answer": "yes", **version(q)},
+                   answered=lambda q: q["answer"] == "yes",
+                   routes=("column-questions/{question_id}/crop", "column-questions/{question_id}/answer")),
+    "layer": Kind("layer-questions", "questions",
+                  picture=lambda q: f"layer-questions/{seg(q['id'])}/crop",
+                  answer=lambda q: f"layer-questions/{seg(q['id'])}/answer",
+                  body=lambda q: {"answer": "no", **version(q)},
+                  answered=lambda q: q["answer"] == "no",
+                  routes=("layer-questions/{question_id}/crop", "layer-questions/{question_id}/answer")),
     "slab": Kind("deck-height-questions", "questions",
                  picture=lambda q: f"deck-height-questions/{seg(q['id'])}/crop?part={q['pictures'][0]['part']}&n={q['pictures'][0]['n']}&k={q['pictures'][0]['k']}",
                  answer=lambda q: f"deck-height-questions/{seg(q['id'])}/answer",
@@ -245,14 +283,16 @@ class World:
         _upserting(self.db[wc.COLLECTION])
         pid = str(PROJ)
         self.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": pid, "quote": "x", "created_at": "2026-12-01"})
-        self.walls = {pid: wall_rows(word)}
+        cols, struct = (printing(x, word) for x in C.rows())
+        self.walls = {pid: wall_rows(word) + [layer_row(word)] + cols}
+        self.struct = {pid: struct}
         seed_spot(self.db, pid, word, makers)
         seed_set(self.db, pid, word)
         seed_disagreement(self.db, pid, word)
         seed_clash(self.db, pid, word)
 
-    async def _rows(self, pid, _collection, **_how):
-        return copy.deepcopy(self.walls.get(str(pid), []))
+    async def _rows(self, pid, collection, **_how):
+        return copy.deepcopy((self.struct if collection == STRUCT else self.walls).get(str(pid), []))
 
     async def _deck(self, pid):
         if str(pid) != str(PROJ):
@@ -281,6 +321,9 @@ class World:
                     patch.object(server, "_spot_blockers", blockers), \
                     patch("lib.plan_page.open_page", lambda *a, **k: _Page()), \
                     patch.object(wc, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
+                    patch.object(wc, "stack_pictures", lambda pics: pics[0]), \
+                    patch.object(cq, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
+                    patch.object(lq, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
                     patch.object(psq, "render_crop", lambda *a, **k: _png()), patch.object(psq, "render_floor", lambda *a, **k: _png()), \
                     patch.object(wq, "render_place", lambda *a, **k: _png()), patch.object(sq, "render", lambda *a, **k: _png()), \
                     patch.object(pd, "render_place", lambda *a, **k: _png()), \
@@ -327,6 +370,12 @@ class EveryKindIsWalked(unittest.TestCase):
 
     def test_wall_questions(self):
         self._walk("wall")
+
+    def test_column_questions(self):
+        self._walk("column")
+
+    def test_layer_questions(self):
+        self._walk("layer")
 
     def test_slab_questions(self):
         self._walk("slab")
@@ -387,7 +436,7 @@ class TheStoredIdIsUnchanged(unittest.TestCase):
         w = World("BULKHEAD / ROOF")
         self.assertEqual(self._stored_id(w), "pg15:filed:BULKHEAD / ROOF:apartment:2A BULKHEAD / ROOF")
         for q in w.questions(KINDS["wall"]):
-            r = w.ask("POST", KINDS["wall"].answer(q), {"answer": "no", "geometry_hash": q["geometry_hash"]})
+            r = w.ask("POST", KINDS["wall"].answer(q), {"answer": "no", **version(q)})
             self.assertEqual(r.status_code, 200, r.text[:120])
             self.assertEqual(r.json()["id"], q["id"])
         self.assertEqual({d["question_id"] for d in w.db[wc.COLLECTION].docs}, {self._stored_id(w), self._stored_id(w, "core")})
@@ -398,18 +447,25 @@ class TheStoredIdIsUnchanged(unittest.TestCase):
         w.db[wc.COLLECTION].docs.append({"_id": ObjectId(), **wc.make_answer(PROJ, CO, u, "yes", user_id="u", name="Bo", role="admin", now=NOW)})
         q = next(q for q in w.questions(KINDS["wall"]) if q["unit"] == "core")
         self.assertEqual(q["answer"], "yes")
-        r = w.ask("POST", KINDS["wall"].answer(q), {"answer": "no", "geometry_hash": q["geometry_hash"]})
+        r = w.ask("POST", KINDS["wall"].answer(q), {"answer": "no", **version(q)})
         self.assertEqual(r.status_code, 200, r.text[:120])
-        self.assertEqual([d["answer"] for d in w.db[wc.COLLECTION].docs], ["no"])       # the same row, not a second one
+        # ONE answer for the place, whichever way it was stored before (ruling 2026-12-22, P1-8): the document under the place's own _id
+        # is the one that counts, and it can be changed again
+        mine = [d for d in w.db[wc.COLLECTION].docs if d["_id"] == wc.answer_doc_id(PROJ, u["id"])]
+        self.assertEqual([d["answer"] for d in mine], ["no"])
+        q = next(q for q in w.questions(KINDS["wall"]) if q["unit"] == "core")
+        self.assertEqual(q["answer"], "no")
+        self.assertEqual(w.ask("POST", KINDS["wall"].answer(q), {"answer": "yes", **version(q)}).status_code, 200)
+        self.assertEqual([d["answer"] for d in w.db[wc.COLLECTION].docs if d["_id"] == mine[0]["_id"]], ["yes"])
 
     def test_a_screen_opened_before_the_update_still_gets_its_picture_and_its_answer(self):
         for word in HARD:
             with self.subTest(printed=word):
                 w = World(word)
                 raw = self._stored_id(w)
-                gh = next(q["geometry_hash"] for q in w.questions(KINDS["wall"]) if q["unit"] == "apartment")
+                seen = version(next(q for q in w.questions(KINDS["wall"]) if q["unit"] == "apartment"))
                 self.assertEqual(w.ask("GET", f"wall-questions/{seg(raw)}/crop").status_code, 200)
-                self.assertEqual(w.ask("POST", f"wall-questions/{seg(raw)}/answer", {"answer": "yes", "geometry_hash": gh}).status_code, 200)
+                self.assertEqual(w.ask("POST", f"wall-questions/{seg(raw)}/answer", {"answer": "yes", **seen}).status_code, 200)
 
 
 class NothingElseIsReached(unittest.TestCase):
@@ -423,7 +479,8 @@ class NothingElseIsReached(unittest.TestCase):
                         self.assertIn(w.ask("GET", kind.picture(q), project=other).status_code, (403, 404))
                     if kind.answer:
                         self.assertIn(w.ask("POST", kind.answer(q), kind.body(q), project=other).status_code, (403, 404, 409))
-        self.assertEqual(w.db[wc.COLLECTION].docs, [])
+        for coll in (wc.COLLECTION, cq.COLLECTION, lq.COLLECTION):
+            self.assertEqual(w.db[coll].docs, [])
         self.assertTrue(all(s["answer"] is None for g in w.db[psq.COLLECTION].docs for s in g["spots"]))
         self.assertTrue(all(q["status"] == setq.OPEN for q in w.db[setq.COLLECTION].docs))
 
@@ -450,6 +507,8 @@ class NothingElseIsReached(unittest.TestCase):
                 ("GET", "/drawing-disagreements/k/0/crop", "drawing_disagreement_crop"),
                 ("GET", "/plan-clash", "get_plan_clash"), ("GET", "/plan-clash.xlsx", "get_plan_clash_xlsx"), ("GET", "/plan-clash/a/b/crop", "get_plan_clash_crop"),
                 ("POST", "/plan-set-questions/q/answer", "answer_plan_set_question"),
+                ("GET", "/column-questions", "list_column_questions"), ("GET", "/layer-questions", "list_layer_questions"),
+                ("GET", "/column-questions/a/b/crop", "column_question_crop"), ("POST", "/layer-questions/a/b/answer", "answer_layer_question"),
                 ("GET", "/wall-questions/a/b/crop", "wall_question_crop"), ("POST", "/wall-questions/a/b/answer", "answer_wall_question")):
             with self.subTest(path=path):
                 self.assertEqual(goes_to(method, base + path), want)
