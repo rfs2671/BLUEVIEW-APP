@@ -1320,7 +1320,7 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
     why_not = [] if exact else CERT.not_proven(f)
     open_ = [n for n in named if n.get("open")]
     kind = lambda n: str(n.get("kind") or "")                                                    # noqa: E731
-    unfinished = [] if exact else [f"{_in_line(words)} ({'not counted' if no_number else '; '.join(why_not)})"]
+    unfinished = [] if exact else [f"{_in_line(words)} ({'not counted' + (f': {sheet}' if sheet else '') if no_number else '; '.join(why_not)})"]
     # a column whose size is in question is in the number and in no size's figure
     unsized = sum(n for z, n in by_size.items() if z.startswith("size "))
     typical = f"one plan drawn for the {_and([_in_line(floor_words(x)) for x in f['typical']])}: counted once on each" \

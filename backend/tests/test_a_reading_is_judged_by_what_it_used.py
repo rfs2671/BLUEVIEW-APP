@@ -434,8 +434,12 @@ class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
 
     def test_a_sheet_none_opens(self):
         for n, t in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
-                     ("S-501.00", "BRACED FRAME ISOMETRIC"), ("E-101.00", "ELECTRICAL FLOOR PLAN"), (None, None)):
+                     ("E-101.00", "ELECTRICAL FLOOR PLAN"), (None, None)):
             self.assertFalse(plan_derive.a_step_opens({"sheet_number": n, "sheet_title": t}), (n, t))
+
+    def test_every_structural_sheet_is_opened(self):
+        """Any of them may print the column schedule, whatever its title says (lib.plan_columns_by_mark)."""
+        self.assertTrue(plan_derive.a_step_opens({"sheet_number": "S-501.00", "sheet_title": "BRACED FRAME ISOMETRIC"}))
 
 
 class EveryEndOfARunIsKnown(unittest.TestCase):

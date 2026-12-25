@@ -103,6 +103,15 @@ def test_the_floor_to_be_built_is_the_floor(title):
     assert K.floors_of(title) == ("FLOOR_1",)
 
 
-@pytest.mark.parametrize("title", ["1ST DEMOLITION FLOOR PLAN", "1ST EXISTING FLOOR PLAN", "2 PROPOSED FLOOR PLAN"])
+@pytest.mark.parametrize("title", ["1ST DEMOLITION FLOOR PLAN", "2 PROPOSED FLOOR PLAN"])
 def test_another_drawing_of_the_floor_is_not(title):
     assert K.floors_of(title) == ()
+
+
+@pytest.mark.parametrize("title", ["1ST EXISTING FLOOR PLAN", "EXISTING 1ST FLOOR PLAN"])
+@pytest.mark.parametrize("disc", ["P", "S"])
+def test_the_floor_as_it_stands_today_is_never_taken_beside_the_floors_own_plan(title, disc):
+    """The one title parser reads its floor; nothing is laid on it where the new plan of the floor is there."""
+    a, o = [pg("A-101", title), pg("A-111", "1ST FLOOR PLAN"), pg("A-112", "2ND FLOOR PLAN")], [pg(f"{disc}-101", "1ST FLOOR PLAN"), pg(f"{disc}-102", "2ND FLOOR PLAN")]
+    got = PS.pair_by_title_level(o, a) if disc == "P" else T.pair_by_level(o + a)
+    assert [(p[1] if disc == "P" else p["a"])["sheet_number"] for p in got["pairs"]] == ["A-111", "A-112"]

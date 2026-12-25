@@ -910,14 +910,16 @@ def unread_list(items: Iterable[dict]) -> List[dict]:
 
 
 def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
-    """The clash list, naming every sheet not read among what was not checked."""
+    """The clash list as it is served (lib.plan_clash.route_payload), naming every sheet not read among what was not checked: its
+    own entries' keys, which the screen and the workbook read."""
     out = dict(payload)
     said = [str(n) for n in out.get("not_checked") or []]
-    more = [{"record_type": "clash_not_checked", "status": "not checked", "what": "sheet", "label": _what(u),
-             "track": u["track"], "level": None, "a_sheet": None, "reason": u["why"]}
+    more = [{"what": f"sheet {_what(u)}", "why": u["why"], "track": u["track"], "level": None}
             for u in grouped(unread_list(items)) if u.get("note") or not any(u["sheet"] in n for n in said)]
     if more:
         out["not_checked"] = more + list(out.get("not_checked") or [])
+        if "not_checked" in (out.get("summary") or {}):
+            out["summary"] = dict(out["summary"], not_checked=len(out["not_checked"]))
     return out
 
 

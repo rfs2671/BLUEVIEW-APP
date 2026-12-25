@@ -366,6 +366,8 @@ class OldPageRowsAreNeverOpenedWithAnotherPdf(unittest.TestCase):
         async def body(w):
             fid = await Q.first(w)
             pid = w.cos["co-a"][0]
+            for row in w.db.document_page_index.docs:           # a plan is a sheet titled as one: pages a reading opens
+                row["sheet_title"] = f"{row['page_number']}TH FLOOR PLAN"
             as_the_app_before_left_it(w, fid, Q.V2)
             with patch.object(plan_extract, "extract_page", _times_out):
                 await w.index("co-a", source="dropbox_sync")
