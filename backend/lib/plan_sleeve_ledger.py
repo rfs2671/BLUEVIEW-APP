@@ -119,10 +119,10 @@ def one_place(here: List[Any], near: float) -> List[Any]:
     return [m for m in here if any(m is q for q in out)]
 
 
-def words(ledger: Dict[str, Any]) -> str:
+def words(ledger: Dict[str, Any], sleeves: int = 0) -> str:
     """The sum of a floor in one sentence for the notes of its sheet."""
     n = ledger["marks"]
-    parts = [f"{ledger['holes']} {'are' if ledger['holes'] != 1 else 'is'} drawn as sleeves" if ledger["holes"] else "none is drawn as a sleeve"]
+    parts = [f"{ledger['holes']} belong{'s' if ledger['holes'] == 1 else ''} to the {sleeves} sleeve{'s' if sleeves != 1 else ''} drawn (a pipe that both plans draw has two marks or more)" if ledger["holes"] and sleeves else f"{ledger['holes']} {'are' if ledger['holes'] != 1 else 'is'} drawn as sleeves" if ledger["holes"] else "none is drawn as a sleeve"]
     parts += [f"{ledger['outlets']} {'are' if ledger['outlets'] != 1 else 'is'} drawn as {'outlets of fixtures' if ledger['outlets'] != 1 else 'the outlet of a fixture'}"] if ledger.get("outlets") else []
     parts += [f"{ledger['asked']} wait{'s' if ledger['asked'] == 1 else ''} for an answer"] if ledger["asked"] else []
     parts += [f"{ledger['named']} {'are' if ledger['named'] != 1 else 'is'} listed or counted in these notes with the reason"] if ledger["named"] else []

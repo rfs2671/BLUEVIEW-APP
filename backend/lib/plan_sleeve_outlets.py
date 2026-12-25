@@ -483,7 +483,7 @@ def _dims(at, grid: dict, ppi: float) -> Tuple[Optional[dict], Optional[str]]:
     dims = G.to_grid(at, grid, ppi)
     for d in (dims or {}).values():
         d["text"] = f"{feet(d['distance_in'])} {d['side']}{' of' if d['side'] in ('left', 'right') else ''} {d['grid']}"
-    return dims, None if dims else "no proven grid line runs beside it in both directions"
+    return dims, None if dims else G.why_none(at, grid)
 
 
 def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, tolerance: float, sleeves: Sequence[dict], members: Sequence[dict], openings: Sequence[dict]) -> Dict[str, Any]:
@@ -499,10 +499,13 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
     ground = on_ground(S, floor)
     fds = {v["sheet"]: sum(t["kind"] == "floor drain" for t in v["tags"]) for v in F.views}
     if ground is not False:
+        drawn = [s for s in sleeves if (s.get("passes") or {}).get("basis") == "drain" and "roof" not in str(s.get("service"))]
         what = [_many(k, count[k]) for k in ("toilet", "tub", "shower") if count[k]] + ([_many("floor drain", max(fds.values()))] if fds and max(fds.values()) else [])
         if what:
             one = sum(count.values()) + (max(fds.values()) if fds else 0) == 1
-            notes.append(f"{_and(what)} {'stands' if one else 'stand'} on this slab. It is taken to lie on the ground, so no outlet is drawn as a hole: the pipes are laid before the slab is poured.")
+            notes.append(f"{_and(what)} {'stands' if one else 'stand'} on this slab. It is taken to lie on the ground, so no outlet is drawn as a hole: the pipes are laid before the slab is poured."
+                         + (f" The {len(drawn)} drain{'s' if len(drawn) > 1 else ''} that the plumbing plan draws as a pipe of {'their' if len(drawn) > 1 else 'its'} own {'are' if len(drawn) > 1 else 'is'} drawn as sleeve{'s' if len(drawn) > 1 else ''} all the same "
+                            f"({', '.join(str(s['no']) for s in drawn)}): on the ground {'they need' if len(drawn) > 1 else 'it needs'} none." if drawn else ""))
             if ground is None:
                 ask.append({"id": "under:" + floor, "text": f"Is there an open space, a cellar or a crawl space, under the {H.ordinal(floor)}?",
                             "why": f"it is the lowest floor the plumbing plans draw. With a space below it, the outlets of {_and(what)} are holes in its slab", "sleeve_nos": [], "choices": None, "at_pt": None, "answer": None})

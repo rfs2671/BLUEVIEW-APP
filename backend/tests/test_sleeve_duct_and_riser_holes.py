@@ -359,7 +359,7 @@ def test_a_sheet_that_cannot_be_used_is_named_and_its_ducts_are_listed_not_drawn
     d = floors([sheet("1", [mark(300, 60, "12X8 UP", 12, 8)]), sheet("2", [mark(300, 60, "12X8 DN", 12, 8)], ok=False), sheet("3", lost=[lost])])
     two = d["2"]
     assert any("M-102" in t and "NOT USED" in t for t in two["not_read"]) and not any("registration" in t for t in two["not_read"] + reasons(two))
-    assert any("12X8 DN" in t and "M-102 was not used" in t for t in reasons(two))
+    assert any("12X8 DN" in t and "drawn already, D-1" in t for t in reasons(two, True)) and not reasons(two)      # one duct, told of from both sides: not listed again as missing
     r, = two["ducts"]                                                              # the plan below still shows it going up: drawn, and said to be known from there only
     assert r["basis"] == "up_note" and r["doubt"]
     assert not d["3"]["ducts"] and any("no leader could be followed" in t for t in reasons(d["3"]))
@@ -412,7 +412,7 @@ def test_two_plans_on_one_sheet_each_give_their_marks_to_their_own_floor_only(se
     assert not d["1"]["ducts"]
     assert [r["size"]["text"] for r in d["2"]["ducts"]] == (["12 x 8 in", "8 x 8 in"] if second else ["12 x 8 in"])
     assert all(0 <= r["at_pt"][1] <= 280 * PPI for x in d.values() for r in x["ducts"])
-    assert not reasons(d["1"]) and (second or len(reasons(d["2"])) >= 2)
+    assert not reasons(d["1"]) and (second or (len(reasons(d["2"])) == 1 and any("12X8 DN" in t and "drawn already, D-1" in t for t in reasons(d["2"], True))))
 
 
 def test_a_mark_beside_the_plan_is_listed_and_not_drawn():
@@ -445,12 +445,12 @@ def test_one_plan_for_two_floors_does_not_say_on_which_of_them_a_riser_starts(no
         assert not no["ducts"] and not reasons(no) and reasons(no, True)
 
 
-@pytest.mark.parametrize("tags, open_", [(("KE 1", "KE 1"), 0), (("KE 1", "KE 2"), 1), ((None, None), 1)])
+@pytest.mark.parametrize("tags, open_", [(("KE 1", "KE 1"), 0), (("KE 1", "KE 2"), 1), ((None, None), 0), (("KE 1-150", "KE 1-200"), 0)])
 def test_a_duct_below_that_cannot_be_placed_is_the_one_of_its_name_and_size_on_this_floor(tags, open_, monkeypatch):
     monkeypatch.setattr(P._Set, "shift", lambda self, a, b: None)                 # nothing proves how the one plan lies under the other
     d = floors([sheet("1", [mark(300, 60, "12X8 UP", 12, 8, tag=tags[0])]), sheet("2", [mark(300, 60, "12X8 DN", 12, 8, tag=tags[1])])])["2"]
     assert len(d["ducts"]) == 1 and len(reasons(d)) == open_
-    assert any(("could not be laid under" if open_ else "draws the one of that name and size") in t for t in reasons(d, not open_))
+    assert any(("could not be laid under" if open_ else "D-1") in t for t in reasons(d, not open_))
 
 
 def test_a_duct_in_an_opening_the_framing_plan_draws_is_no_new_hole():

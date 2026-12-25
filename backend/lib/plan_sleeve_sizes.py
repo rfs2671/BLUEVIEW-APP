@@ -20,15 +20,20 @@ _FIG = r"(\d{1,2}(?:\s*-\s*\d{1,2}/\d{1,2}| \d{1,2}/\d{1,2})?|\d{1,2}/\d{1,2})"
 _INCH = r"\s*(?:[\"”“]|''|’’|IN\b\.?|INCH(?:ES)?\b)\s*[ØøΦ]?"
 _SERVICE = {"DCW": "cold water", "CW": "cold water", "DHW": "hot water", "HW": "hot water", "DHWR": "hot water return", "HWR": "hot water return",
             "HWC": "hot water return", "S": "sanitary", "SAN": "sanitary", "W": "sanitary", "SW": "sanitary", "V": "vent", "VENT": "vent", "ST": "storm", "SD": "storm", "RWL": "storm",
-            "RL": "storm", "G": "gas", "GAS": "gas", "SPR": "sprinkler", "SP": "sprinkler", "FP": "sprinkler", "STP": "sprinkler"}
+            "RL": "storm", "G": "gas", "GAS": "gas", "SPR": "sprinkler", "SP": "sprinkler", "FP": "sprinkler", "STP": "sprinkler",
+            "SANITARY": "sanitary", "SOIL": "sanitary", "WASTE": "sanitary", "VENTS": "vent", "STORM": "storm", "LEADER": "storm", "R": "hot water return"}
 _WAYS = {"UP&DN": (UP, DOWN), "UP&DOWN": (UP, DOWN), "UP/DN": (UP, DOWN), "DN&UP": (UP, DOWN), "UP": (UP,), "DN": (DOWN,), "DOWN": (DOWN,), "RISE": (UP,), "RISE&DN": (UP, DOWN),
          "DROP": (DOWN,), "VTR": (UP,)}
+#: FROM BELOW is a pipe that comes through this floor's slab, TO ABOVE one that goes on to the next
+_PLACE = r"(?:FROM|TO)\s+(?:THE\s+)?(?:(?:FLOOR|FLR|FL|LEVEL)\b\.?\s+)?(?:ABOVE|BELOW)"
+#: what the pipe carries, and the words that say no more than that it is a pipe
+_WHAT = r"(?:(?!(?:UP|DN|DOWN|RISE|DROP|VTR|FROM|TO)\b)[A-Z]{1,8}(?:&[A-Z]{1,4})?\.?\s*)?(?:\b(?:RISERS?|STACKS?|PIPES?|PIPING|LINES?|MAIN|CONT(?:INUES|INUED|'D|D)?)\b\.?\s*)*"
 #: a note's line: (its size) (what the pipe carries) (the first way it goes) and nothing before it but a leader's dash or the "&" that carries on the line above
-_LINE = re.compile(r"^[-–&/\s]*(?:" + _FIG + _INCH + r"\s*)?((?:[A-Z]{1,4}(?:&[A-Z]{1,3})?\.?\s*)?)\s*(UP|DN|DOWN|RISE|DROP|VTR)\b(.*)$")
+_LINE = re.compile(r"^(?:[-–&\s]|/(?!\d))*(?:" + _FIG + _INCH + r"\s*)?(" + _WHAT + r")\s*(?<![A-Z])(UP|DN|DOWN|RISE|DROP|VTR|" + _PLACE + r")\b(.*)$")
 #: every way a line says; "from" turns it round: UP FROM BELOW is a pipe that comes through this floor's slab, DN FROM ABOVE one that does not
-_WAY = re.compile(r"\b(UP|DN|DOWN|RISE|DROP|VTR)\b\.?(\s*(?:FROM|FR\.)(?!\w))?")
+_WAY = re.compile(r"\b(UP|DN|DOWN|RISE|DROP|VTR)\b\.?(\s*FROM(?!\w))?|\b(?<!UP )(?<!DN )(?<!DOWN )(" + _PLACE + r")\b")
 #: a size with a way after it, later in a line: another pipe, or the other end of this one with its own size
-_NEXT = re.compile(_FIG + _INCH + r"\s*(?:[A-Z]{1,4}(?:&[A-Z]{1,3})?\.?\s*)?(?=(?:UP|DN|DOWN|RISE|DROP|VTR)\b)")
+_NEXT = re.compile(_FIG + _INCH + r"\s*" + _WHAT + r"(?<![A-Z])(?=(?:UP|DN|DOWN|RISE|DROP|VTR|" + _PLACE + r")\b)")
 _THROUGH_ROOF = re.compile(r"\bVTR\b|\bTHR(?:U|OUGH)\s+(?:THE\s+)?ROOF\b")
 #: pipe sizes that are made (nominal, inches)
 NOMINAL = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 14.0, 15.0, 16.0)
@@ -58,52 +63,92 @@ def said(v: float) -> str:
     return (f"{n}" if not r else f"{n}-{r}/{f.denominator}" if n else f"{r}/{f.denominator}") + '"'
 
 
+def _plain(line: Any) -> str:
+    """A note's line in one way of writing: capitals, straight quotes, FRM / FR / FR. / F/ as FROM, U&D and U/D as UP & DN."""
+    t = str(line or "").upper().replace("”", '"').replace("“", '"').replace("’", "'").strip()
+    t = re.sub(r"\b(?:FRM|FR)\b\.?(?=\s*(?:[A-Z\d]|$))\s*|\bF/\s*(?=[A-Z\d])", "FROM ", t)
+    t = re.sub(r"\b(?:DWN|DNWD)\b", "DN", t)
+    return re.sub(r"\bU\s*(?:&|/|\+)\s*D\b", "UP&DN", t).strip()
+
+
 def ways_said(text: str) -> Tuple[str, ...]:
-    """Every way a line of a note says a pipe goes from this floor."""
-    got, last = set(), None
-    for m in _WAY.finditer(text):
-        up = m.group(1) in ("UP", "RISE", "VTR")
-        joined = last is not None and re.fullmatch(r"[\s.&/,]*(?:AND)?\s*", text[last:m.start()])
-        got.add(UP if up != (bool(m.group(2)) and not joined) else DOWN)
+    """Every way a line of a note says a pipe goes from this floor. () when a way and the word behind it do not go together (UP ... BELOW, DN ... ABOVE, with
+    no FROM that could be read between them): the pipe may go either way."""
+    text = _plain(text)
+    got, last, single = set(), None, []
+    ms = list(_WAY.finditer(text))
+    for k, m in enumerate(ms):
+        joined = last is not None and re.fullmatch(r"[\s.&/,+]*(?:AND)?\s*", text[last:m.start()])
+        if m.group(3):                                            # FROM BELOW, TO ABOVE: a way of its own
+            got.add(DOWN if m.group(3).endswith("BELOW") else UP)
+            last = m.end()
+            continue
+        up, turned = m.group(1) in ("UP", "RISE", "VTR"), bool(m.group(2)) and not joined
+        got.add(UP if up != turned else DOWN)
+        rest = re.search(r"\b(ABOVE|BELOW)\b", text[m.end():ms[k + 1].start() if k + 1 < len(ms) else len(text)])
+        if rest and not joined and (rest.group(1) == "ABOVE") != (up != bool(m.group(2))):
+            single.append(m)
         last = m.end(1)
+    if single and len(got) < 2:
+        return ()
     return tuple(w for w in (UP, DOWN) if w in got)
+
+
+#: behind a way: what a note may go on to say before a character that was not read stands for something else
+def _cut_off(rest: str) -> bool:
+    """Whether a character that was not read stands behind a way where FROM, or a second way, may have stood. A bracket ends what is said of the way."""
+    return "?" in re.split(r"[(\[]", rest)[0]
 
 
 def parse_line(line: str) -> Optional[Dict[str, Any]]:
     """{"inches" | None, "service" | None, "ways": (..), "text"} for one line of a riser's note; None when it is no such line. A line with an unread
     character ("?") before its way, or in place of a second way, is not read at all."""
-    t = str(line or "").upper().replace("”", '"').replace("“", '"').replace("’", "'").strip()
+    t = _plain(line)
     m = _LINE.match(t)
-    if not m or "?" in t[:m.start(3) + 1] or re.match(r"\.?\s*(?:&|/|,|AND\b)\s*[A-Z]?\?", m.group(4)):
+    if not m or "?" in t[:m.start(3) + 1]:
         return None
-    word = re.sub(r"[\s.]", "", m.group(2) or "").split("&")[0]
-    if word and word not in _SERVICE:
+    what = _what(m.group(2))
+    ways = ways_said(t[m.start(3):])
+    if what is None or not ways or len(ways) < 2 and _cut_off(m.group(4)):
         return None
     v = inches(m.group(1)) if m.group(1) else None
     if m.group(1) and v not in NOMINAL:
         return None
-    return {"inches": v, "service": _SERVICE.get(word), "ways": ways_said(t[m.start(3):]), "text": t.strip("- "), "through_roof": bool(_THROUGH_ROOF.search(t[m.start(3):]))}
+    return {"inches": v, **what, "ways": ways, "text": t.strip("- "), "through_roof": bool(_THROUGH_ROOF.search(t[m.start(3):]))}
 
 
-_WAY_ONLY = re.compile(r"(?:\d\s*(?:[\"']+\s*)?|\?\s*[\"']+\s*)((?:[A-Z]{1,4}(?:&[A-Z]{1,3})?\.?\s*)?)\s*(UP|DN|DOWN)\b(.*)$")
+_FILLER = re.compile(r"\b(?:RISERS?|STACKS?|PIPES?|PIPING|LINES?|MAIN|CONT(?:INUES|INUED|'D|D)?)\b\.?")
+
+
+def _what(words: Optional[str]) -> Optional[Dict[str, Any]]:
+    """{"service" | None, "also": what else the same line speaks of (DHW&R is the hot water and its return)}; None for a word that is not known."""
+    ws = [w for w in re.sub(r"[\s.]", "", _FILLER.sub(" ", words or "")).split("&") if w]
+    if any(w not in _SERVICE for w in ws):
+        return None
+    sv = list(dict.fromkeys(_SERVICE[w] for w in ws))
+    return {"service": sv[0] if sv else None, "also": tuple(sv[1:])}
+
+
+_WAY_ONLY = re.compile(r"(?:\d\s*(?:[\"']+\s*)?|\?\s*[\"']+\s*)(" + _WHAT + r")\s*(?<![A-Z])(UP|DN|DOWN)\b(.*)$")
 
 
 def way_line(line: str) -> Optional[Dict[str, Any]]:
     """`parse_line` for a line whose size is damaged (3 4" DHW DN, 1 DHW UP&DN) while the letters behind it are read whole: which way that pipe goes is known,
     its size is not."""
-    t = str(line or "").upper().replace("”", '"').replace("“", '"').replace("’", "'").strip()
+    t = _plain(line)
     m = _WAY_ONLY.search(t)
-    word = re.sub(r"[\s.]", "", m.group(1) or "").split("&")[0] if m else ""
-    if not m or "?" in t[m.start(1):] or word and word not in _SERVICE:
+    what = _what(m.group(1)) if m else None
+    ways = ways_said(t[m.start(2):]) if m else ()
+    if what is None or not ways or "?" in t[m.start(1):]:
         return None
-    return {"inches": None, "service": _SERVICE.get(word), "ways": ways_said(t[m.start(2):]), "text": t.strip("- "), "through_roof": bool(_THROUGH_ROOF.search(t[m.start(2):]))}
+    return {"inches": None, **what, "ways": ways, "text": t.strip("- "), "through_roof": bool(_THROUGH_ROOF.search(t[m.start(2):]))}
 
 
 def _ends_of(line: str) -> List[str]:
     """A line that gives each way a size of its own (4" UP, 3" DN) as a line for each."""
-    t = str(line or "").upper().replace("”", '"').replace("“", '"').replace("’", "'").strip()
+    t = _plain(line)
     first = _WAY.search(t)
-    cuts = [m.start() for m in _NEXT.finditer(t, first.end(1))] if first else []
+    cuts = [m.start() for m in _NEXT.finditer(t, first.end(1) if first.group(1) else first.end())] if first else []
     if not cuts:
         return [line]
     return [t[a:b].strip().rstrip("&/, ").strip() for a, b in zip([0] + cuts, cuts + [len(t)])]
@@ -115,13 +160,13 @@ _GROUP = re.compile(r"^[-–\s]*(?:" + _FIG + r"(" + _INCH + r")?\s*)?([A-Z]{1,5
 def group_line(line: str) -> Optional[Dict[str, Any]]:
     """`parse_line` for the note of a riser GROUP, where a line may name a pipe and no way (4" SAN): its `ways` is then empty. None unless the line names
     a service. A figure without its inch mark is no size."""
-    t = str(line or "").upper().replace("”", '"').replace("“", '"').replace("’", "'").strip()
+    t = _plain(line)
     m = _GROUP.match(t)
     if not m or m.group(3) not in _SERVICE:
         return None
     v = inches(m.group(1)) if m.group(1) and m.group(2) else None
     way = re.sub(r"\s", "", m.group(4) or "").replace("AND", "&")
-    return {"inches": v if v in NOMINAL else None, "service": _SERVICE[m.group(3)], "ways": _WAYS[way] if way else (), "text": t.strip("- "), "through_roof": way == "VTR"}
+    return {"inches": v if v in NOMINAL else None, "service": _SERVICE[m.group(3)], "ways": _WAYS[way] if way else (), "also": (), "text": t.strip("- "), "through_roof": way == "VTR"}
 
 
 def note_lines(row: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -166,6 +211,8 @@ def _parsed(ls: Sequence[str]) -> List[Dict[str, Any]]:
 def _may_say(line: str) -> bool:
     """Whether a line that was not read may hold a way: a word that is one, or one that would be with its unread letters filled in."""
     t = re.sub(r"[\d\-/ .]+[\"'”“]+\s*", " ", str(line or "").upper().replace("”", '"'))
+    if re.search(r"\b(?:UP|DN|DOWN)(?![A-Z])", _plain(line)):
+        return True
     for w in re.sub(r"\s*([&/])\s*", r"\1", t).split():
         w = w.strip(".,&/-")
         if len(w) >= 2 and any(len(w) == len(k) and all(a in ("?", b) for a, b in zip(w, k)) for k in ("UP", "DN", "DOWN", "UP&DN", "UP/DN", "DN&UP", "UP&DOWN") if "?" not in w or len(k) != 4):
@@ -173,12 +220,29 @@ def _may_say(line: str) -> bool:
     return False
 
 
+def no_way(row: Dict[str, Any]) -> str:
+    """What stands beside a tag where no UP or DN could be read: nothing, a note with characters that were not read, or whole words that say no way the app
+    knows. The words are quoted, so that a person sees at once what the sheet says."""
+    ls = [str(x) for s in (row.get("note_strokes") or {}).values() for x in s if str(x).strip("? ")] or [str(x) for x in row.get("note_lines") or () if str(x).strip("? ")]
+    if not ls:
+        return "no UP or DN could be read beside it"
+    said_ = " / ".join(ls[:4])
+    if any("?" in x for x in ls):
+        return f"its note reads \"{said_}\", where ? is a character that could not be read: which way it goes could not be told from it"
+    if any(ways_said(x) or re.search(r"\b(?:UP|DN|DOWN|RISE|DROP)\b", _plain(x)) for x in ls):
+        odd = [w for x in ls for m in [_LINE.match(_plain(x))] for w in re.findall(r"[A-Z][A-Z&./]*", _plain(x) if m is None else m.group(2) or "") if _what(w) is None and not _WAY.fullmatch(w)]
+        return f"its note reads \"{said_}\"" + (f": the app does not know the word{'s' if len(set(odd)) > 1 else ''} {', '.join(dict.fromkeys(odd))}, and takes no way from a line it does not understand" if odd else
+                                               ": which way it goes could not be told from it for sure")
+    return f"its note reads \"{said_}\", and names no UP or DN"
+
+
 def unsure(row: Dict[str, Any], service: Optional[str]) -> Optional[str]:
     """Why the way read for this pipe may not be all that its note says: a line of the note that could not be read, or one that names no service between
     lines that name two. None when the note is read whole."""
     if row.get("riser_group") or service is None:
         return None
-    for ls in (row.get("note_strokes") or {}).values():
+    strokes = [ls for ls in (row.get("note_strokes") or {}).values() if ls]
+    for ls in strokes or [list(row.get("note_lines") or ())]:
         for ln in ls:
             t = str(ln or "").upper().replace("”", '"').strip()
             if not _parsed([ln]) and _may_say(t):
@@ -222,7 +286,7 @@ def row_ways(row: Dict[str, Any]) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
 def _whose(ls: List[dict], service: Optional[str]) -> Tuple[List[dict], bool]:
     """(the lines that speak of this pipe, whether a line's owner stays open). A line that names a service speaks of that pipe. One that names none carries on
     the line before it, or the other half of its own line (4" S UP/3" DN), when the note names one service only; in a note that names none it speaks of the pipe."""
-    own = [p for p in ls if p["service"] and p["service"] == service]
+    own = [p for p in ls if p["service"] and (p["service"] == service or service in p.get("also", ()))]
     if not own:
         if service == "hot water return" and any(p["service"] == "hot water" for p in ls):
             return [], False
@@ -235,7 +299,7 @@ def _whose(ls: List[dict], service: Optional[str]) -> Tuple[List[dict], bool]:
             if p["service"] or set(p["ways"]) <= said_:
                 continue
             near = here[k - 1] if k else None
-            if {q["service"] for q in here} - {None} != {service}:
+            if {q["service"] for q in here if q not in own} - {None}:
                 open_ = True
             elif here[k - 1 if k else 1].get("line") == p.get("line") or near is not None and not str(service).startswith("hot water"):
                 own.append(p)

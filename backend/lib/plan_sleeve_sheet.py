@@ -263,7 +263,7 @@ def _triangle(page: Page, x: float, y: float, no: Any, size: float = 10.2):
     """The number of a line of the engineer's list, in a red triangle whose middle is (x, y)."""
     h = size * 0.62
     page.polygon([(x, y - h * 1.12), (x + h * 1.12, y + h * 0.74), (x - h * 1.12, y + h * 0.74)], PAPER, RED, 0.9)
-    page.text(x, y + h * 0.55, str(no), size * (0.62 if len(str(no)) < 2 else 0.52), RED, bold=True, anchor="middle")
+    page.text(x, y + h * 0.55, str(no), size * (0.74 if len(str(no)) < 2 else 0.62), RED, bold=True, anchor="middle")
 
 
 def _marker(page: Page, s: dict, x: float, y: float, ppi: float, colour=None):
@@ -432,11 +432,16 @@ class _Plan:
         if g.get("datum"):
             return self._datum(page, taken, g["datum"]) if g["status"] == "proven" else None
         fams: Dict[Any, List[dict]] = defaultdict(list)
+        bubbles: List[Tuple[float, float]] = []
         for ln, p, q, u in self.grid_ends():
-            page.line([p, q], GRID, 1.15, (16, 4, 3, 4))
-            taken.add("grid", segs=[(*p, *q)])
-            for e, way in ((p, -1), (q, 1)):
-                c = (e[0] + way * u[0] * 13, e[1] + way * u[1] * 13)
+            ends = []
+            for e, way in ((p, -1), (q, 1)):             # two lines close together: the second bubble stands farther out, on its own line
+                c = next(c for k in range(4) for c in [(e[0] + way * u[0] * 13 * (1 + 2.1 * k), e[1] + way * u[1] * 13 * (1 + 2.1 * k))] if k == 3 or all(math.dist(c, o) >= 27 for o in bubbles))
+                bubbles.append(c)
+                ends.append((c, (c[0] - way * u[0] * 13, c[1] - way * u[1] * 13)))
+            page.line([e for _c, e in ends], GRID, 1.15, (16, 4, 3, 4))
+            taken.add("grid", segs=[(*ends[0][1], *ends[1][1])])
+            for c, _e in ends:
                 page.circle(*c, 13, PAPER, GRID, 1.4)
                 size = 13.0 if len(ln["name"]) < 3 else 9.5
                 page.text(c[0], c[1] + 0.36 * size, ln["name"], size, INK, bold=True, anchor="middle")
@@ -1109,6 +1114,9 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
                 else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the distance printed between them")
         out.append(f"{what}, to the centre of the {'hole' if doc.get('ducts') else 'sleeve'}. They are read from the drawings"
                    + (f" to within {said(tol['total_in'])} either way, and written to the nearest {said(step_of(tol['total_in']))}" if tol else "") + (". Measure on the floor before any hole is cut." if joists else ". Measure on the deck before the pour."))
+        if g.get("datum") and g["datum"].get("off"):
+            from lib.plan_sleeve_places import off_columns
+            out.append(f"{g['source_sheet']}: {g['datum']['columns']} of the {g['datum']['of']} columns stand where the sheet prints them" + off_columns(g["datum"]) + ".")
         if left:
             said_ = E.names(left)
             out.append(f"There was no clear room on the plan for every dimension of {said_[0].lower() + said_[1:]}: {'they are' if len(left) > 1 else 'it is'} in the schedule.")
@@ -1190,11 +1198,25 @@ def doubts(doc: dict) -> List[Tuple[List[int], str]]:
     return sorted(((v, t) for t, v in by.items()), key=lambda x: x[0])
 
 
+def unsized(doc: dict) -> List[Tuple[Optional[List[int]], str]]:
+    """Why a sleeve has no pipe size, the sleeves of one reason together. Where most of a floor has the one reason, it is said of the count and not number by number."""
+    by: Dict[str, List[int]] = defaultdict(list)
+    for s in doc["sleeves"]:
+        if not s["pipe_size"].get("inches"):
+            by[str(s["pipe_size"].get("why") or "no size could be read beside it")].append(s["no"])
+    out: List[Tuple[Optional[List[int]], str]] = []
+    for t, v in sorted(by.items(), key=lambda x: x[1]):
+        out.append((None, f"{len(v)} of the {len(doc['sleeves'])} sleeves have no pipe size (\"to confirm\" in the schedule): {t.rstrip('.')}.") if len(v) > 12 else (v, t))
+    return out
+
+
 def _to_confirm(doc: dict, w: float, f: float) -> Optional[_Block]:
     """One list for all: what is not sure of a pipe's sleeve, then of an outlet, then of a duct or a riser."""
     rows = []
     for nos, t in doubts(doc) + O.groups(doc) + DS.confirms(doc):
         rows += _para(f"{E.names(nos)}: {t.rstrip('.')}.", w, f, gap=3.5)
+    for nos, t in unsized(doc):
+        rows += _para(t if nos is None else f"{E.names(nos)}, size: {t.rstrip('.')}.", w, f, gap=3.5)
     n = len({n for v, _t in doubts(doc) for n in v})
     return _Block("TO CONFIRM" + (f"   {n} sleeve{'s' if n > 1 else ''}" if n and not O.rows_of(doc) and not doc.get("ducts") else ""), rows, colour=RED) if rows else None
 
@@ -1598,6 +1620,10 @@ def pdf(docs: Sequence[dict], under: Dict[str, bytes], meta: Optional[dict] = No
     return write(pages, f"Sleeve shop drawing, {what}, {name}", DRAFT)
 
 
+#: a hole that is drawn already, on the picture of a question
+_DRAWN = (0.45, 0.45, 0.45)
+
+
 def ends_page(doc: dict, under: Dict[str, bytes], choices: Sequence[dict]) -> Optional[Page]:
     """A picture for one question: the plan with each pipe end that has no tag, numbered as the buttons are. It is no sheet and carries no sleeve."""
     if not doc["frame"].get("ppi") or not choices:
@@ -1609,14 +1635,23 @@ def ends_page(doc: dict, under: Dict[str, bytes], choices: Sequence[dict]) -> Op
     plan.members(page)
     page.rect(0, 0, page.w, 26, RED)
     page.text(page.w / 2, 18, DRAFT, 14, PAPER, bold=True, anchor="middle")
+    held = [(s["at_pt"], str(s["no"])) for s in list(doc["sleeves"]) + list(doc.get("ducts") or ())]
+    for p, no in held:                                   # the holes that are drawn already: what is asked about is seen beside them
+        x, y = plan.at(p)
+        page.rect(x - 2.2, y - 2.2, x + 2.2, y + 2.2, None, _DRAWN, 0.9)
+        page.text(x + 3.4, y - 2.6, no, 5.2, _DRAWN)
+    if held:
+        page.rect(22, page.h - 15, 26.4, page.h - 10.6, None, _DRAWN, 0.9)
+        page.text(31, page.h - 10.6, "a hole that is drawn already, with its number on the sheet", 7.5, _DRAWN)
     for i, c in enumerate(choices, 1):
-        x, y = plan.at(c["at_pt"])
-        page.circle(x, y, 3.4, PAPER, colour_of(c.get("service") or ""), 1.6)
+        for p in c.get("at_pts") or [c["at_pt"]]:
+            x, y = plan.at(p)
+            page.circle(x, y, 3.4, PAPER, colour_of(c.get("service") or ""), 1.6)
     done: List[Tuple[float, float]] = []
     for i, c in enumerate(choices, 1):
         x, y = plan.at(c["at_pt"])
         spots = [(x + r * math.cos(a), y + r * math.sin(a)) for r in (15, 26, 38, 52, 68) for a in (0, math.pi, -math.pi / 2, math.pi / 2, -math.pi / 4, math.pi / 4, 3 * math.pi / 4, -3 * math.pi / 4)]
-        pts = [plan.at(q["at_pt"]) for q in choices]
+        pts = [plan.at(p) for q in choices for p in q.get("at_pts") or [q["at_pt"]]]
         x1, y1 = next((p for p in spots if all(math.dist(p, q) > 19 for q in done) and all(math.dist(p, q) > 12 for q in pts)), spots[-1])
         done.append((x1, y1))
         page.line([(x, y), (x1, y1)], INK, 0.7)
@@ -1653,5 +1688,5 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
         f.close()
 
 
-__all__ = ["sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
+__all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
            "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]

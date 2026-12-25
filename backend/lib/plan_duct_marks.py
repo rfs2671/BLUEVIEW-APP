@@ -20,7 +20,8 @@ import numpy as np
 
 from lib import plan_stroke_text as T
 
-UP, DOWN = "up", "down"
+#: OPEN: the note calls it a riser, or says THRU, and prints no direction
+UP, DOWN, OPEN = "up", "down", "open"
 Pt = Tuple[float, float]
 Box = Tuple[float, float, float, float]
 
@@ -42,13 +43,18 @@ MAX_HOPS, MAX_ENDS = 6, 4
 
 _NUM = r"\d{1,3}(?:\.\d)?"
 _FRAC = r"(?:\d{1,2}[ \-]?\d/\d{1,2}|\d/\d{1,2}|\d{1,2})"
+_FROM, _AT = r"(?:FROM|FRM\.?|FR\.?|F/)", r"(?:THE )?(?:(?:FLOOR|FLR|FL|LEVEL)\.? )?"
+_UP, _DN = r"(?:UP|RISES?)", r"(?:DN|DOWN|DWN|DROPS?)"
 _TOK = [
     ("floors", re.compile(r"(?:\d{1,2}(?:ST|ND|RD|TH)?(?: ?FL(?:OOR|R)?\.?)?(?: ?, ?| ?& ?| AND ))*\d{1,2}(?:ST|ND|RD|TH)? ?FL(?:OORS?|RS?|S)?\b\.?:?")),
     ("rect", re.compile(rf"({_NUM}) ?\"? ?X ?({_NUM}) ?\"?(?![\dX])")),
+    # 12"/8" or 14/6: a width over a height, where no fraction of an inch reads so (_slashed)
+    ("slash", re.compile(r"(\d{1,3}) ?(\"?) ?/ ?(\d{1,3}) ?(\"?)(?![\dX/])")),
     ("round", re.compile(rf"({_NUM}) ?\"? ?(?:Ø|DIA(?:METER)?\b\.?|ROUND\b|RD\b)|(?:Ø|DIA\.?) ?({_NUM}) ?\"?")),
-    ("both", re.compile(r"(?:UP|DN|DOWN) ?(?:/|&|AND|\+) ?(?:UP|DN|DOWN)\b\.?")),
-    ("down", re.compile(r"(?:DN|DOWN|FROM BELOW|FR\.? BELOW|TO BELOW)\b\.?")),
-    ("up", re.compile(r"(?:UP TO ROOF|UP THRU ROOF|UP THROUGH ROOF|THRU ROOF|THROUGH ROOF|UP|FROM ABOVE|FR\.? ABOVE|TO ABOVE)\b\.?")),
+    ("both", re.compile(rf"(?:{_UP}\.? ?(?:/|&|AND\b|\+)? ?{_DN}|{_DN}\.? ?(?:/|&|AND\b|\+)? ?{_UP}|U ?[/&+] ?D)\b\.?")),
+    ("down", re.compile(rf"(?:{_UP}\.? ?{_FROM} ?{_AT}BELOW|{_DN}\.? ?TO {_AT}BELOW|{_FROM} ?{_AT}BELOW|TO {_AT}BELOW|{_DN}(?!\.? ?{_FROM} ?{_AT}ABOVE))\b\.?")),
+    ("up", re.compile(rf"(?:{_DN}\.? ?{_FROM} ?{_AT}ABOVE|{_UP}\.? ?TO {_AT}ABOVE|{_UP} TO ROOF|{_UP} THRU ROOF|{_UP} THROUGH ROOF|THRU ROOF|THROUGH ROOF|{_FROM} ?{_AT}ABOVE|TO {_AT}ABOVE|{_UP}(?!\.? ?{_FROM} ?{_AT}BELOW))\b\.?")),
+    ("open", re.compile(r"(?:THRU|THROUGH)(?: (?:THE )?(?:FLOORS?|SLABS?))?\b\.?")),
     ("pipe", re.compile(rf"({_FRAC}) ?\"")),
     # a size of which a character could not be read, or is printed wrong (12'X8"): the direction after it still counts, the size does not
     ("smudged", re.compile(r"(?=[\d?X'\"Ø./]*[?X])(?=[\d?X'\"Ø./]*\d)[\d?X'\"Ø./]{2,}(?![\d\-])")),
@@ -81,8 +87,24 @@ def _inches(s: str) -> float:
     return (float(whole) if whole else 0.0) + (float(a) / float(b) if float(b) else 0.0)
 
 
-def tokens(text: str) -> Tuple[List[Tuple[str, Any]], List[str]]:
-    """(what a note's words say, the words that are not of its vocabulary)."""
+_POINTS = re.compile(r"\b(?:UP|DN|DOWN|DWN|ABOVE|BELOW|ROOF)\b|\bU ?[/&+] ?D\b")
+
+
+def _slashed(m) -> Optional[str]:
+    """What two figures over a stroke are: "rect" for a width and a height, None for a fraction of an inch (it is read as a pipe's size), SMUDGED where it can be
+    either. A figure with its own inch mark before the stroke is no upper half of a fraction."""
+    a, first, b = int(m.group(1)), bool(m.group(2)), int(m.group(3))
+    if not a or not b:
+        return SMUDGED
+    if first or b not in (2, 4, 8, 16) or a % 2 == 0:
+        return "rect"
+    if a < b or a >= 10 and a % 10 < b and (a // 10 + (a % 10) / b) in (1.25, 1.5, 2.5, 3.5):
+        return None
+    return SMUDGED if a >= 10 and a % 10 < b else "rect"
+
+
+def tokens(text: str, duct: bool = True) -> Tuple[List[Tuple[str, Any]], List[str]]:
+    """(what a note's words say, the words that are not of its vocabulary). `duct`: a plan of ducts; on any other, two figures over a stroke are no size."""
     s, out, odd, i = norm(text), [], [], 0
     while i < len(s):
         if s[i] == " ":
@@ -91,7 +113,12 @@ def tokens(text: str) -> Tuple[List[Tuple[str, Any]], List[str]]:
         for kind, rx in _TOK:
             m = rx.match(s, i)
             if m and m.end() > i:
-                if kind == "floors":
+                if kind == "slash":
+                    what = _slashed(m)
+                    if what is None:
+                        continue
+                    out.append(("rect", (float(m.group(1)), float(m.group(3)))) if what == "rect" and duct else (SMUDGED, None))
+                elif kind == "floors":
                     out.append((kind, tuple(sorted({int(v) for v in re.findall(r"\d+", m.group(0))}))))
                 elif kind == "rect":
                     out.append((kind, (float(m.group(1)), float(m.group(2)))))
@@ -99,9 +126,6 @@ def tokens(text: str) -> Tuple[List[Tuple[str, Any]], List[str]]:
                     out.append((kind, (float(m.group(1) or m.group(2)),)))
                 elif kind == "pipe":
                     out.append((kind, (_inches(m.group(1)),)))
-                elif kind == "both":
-                    a = m.group(0)
-                    out.append(("both", None) if ("UP" in a) and ("D" in a) else ("up" if "UP" in a else "down", None))
                 else:
                     out.append((kind, None))
                 i = m.end()
@@ -127,9 +151,16 @@ _SIZES = ("rect", "round", "pipe", SMUDGED)
 _WAYS = {"up": (UP,), "down": (DOWN,), "both": (UP, DOWN)}
 
 
-def parse(lines: Sequence[str]) -> Optional[Dict[str, Any]]:
-    """What a note says: {"says": [{floors, way, size, kind}], "service", "riser", "odd", "more"}; None when it prints no direction, or neither a size nor that it
-    is a riser. A size belongs to the direction written after it (8X6 UP) - or before it, when the note begins with its directions (UP 8X6)."""
+def _calls_it_a_riser(toks) -> bool:
+    """A size and the word RISER, or THRU, and no direction: the thing stands upright here, and which floors it passes the note does not say."""
+    kinds = [k for k, _v in toks]
+    return any(k in _SIZES for k in kinds) and ("open" in kinds or ("word", "RISER") in toks) and not any(k in _WAYS for k in kinds)
+
+
+def parse(lines: Sequence[str], duct: bool = True) -> Optional[Dict[str, Any]]:
+    """What a note says: {"says": [{floors, way, size, kind}], "service", "riser", "odd", "more"}; None when it prints no direction and does not call the thing a
+    riser, or neither a size nor that it is a riser. A size belongs to the direction written after it (8X6 UP) - or before it, when the note begins with its
+    directions (UP 8X6)."""
     text = " ".join(lines)
     if _STAIR.search(norm(text)):
         return None
@@ -137,33 +168,37 @@ def parse(lines: Sequence[str]) -> Optional[Dict[str, Any]]:
     cut = _AFTER_WITH.search(head)
     if cut and cut.start() > 0:
         head, more = head[:cut.start()], head[cut.start():]
-    toks, odd = tokens(head)
+    toks, odd = tokens(head, duct)
     kinds = [k for k, _v in toks]
-    if not any(k in _WAYS for k in kinds):
+    if len(odd) <= 2 and _calls_it_a_riser(toks):
+        size = [(k, v) for k, v in toks if k in _SIZES]
+        toks = [t for t in toks if t[0] not in ("open", *_SIZES)] + [size[0], (OPEN, None)]
+        toks += [] if len(size) == 1 else [size[1], (OPEN, None)]
+        kinds = [k for k, _v in toks]
+    elif not any(k in _WAYS for k in kinds):
         return None
     riser = ("word", "RISER") in toks or ("word", "DUCT") in toks
     if not any(k in _SIZES for k in kinds) and not riser:
         return None
-    first = next(k for k in kinds if k in _WAYS or k in _SIZES)
+    ways = dict(_WAYS, **({OPEN: (OPEN,)} if (OPEN, None) in toks[-1:] else {}))
+    first = next(k for k in kinds if k in ways or k in _SIZES)
     says, floors, size, held = [], None, None, []
     for k, v in toks:
         if k == "floors":
             floors, size, held = v, None, []
         elif k in _SIZES:
-            if first in _WAYS:
+            if first in ways:
                 for s in held:
                     s["size"], s["kind"] = v, k
                 held = []
             else:
                 size = (k, v)
-        elif k in _WAYS:
-            for w in _WAYS[k]:
+        elif k in ways:
+            for w in ways[k]:
                 says.append({"floors": floors, "way": w, "size": size[1] if size else None, "kind": size[0] if size else None})
                 held.append(says[-1])
-            if first not in _WAYS:
+            if first not in ways:
                 size = None
-    if first in _WAYS and len(kinds) > 1:
-        pass
     seen, clash = {}, False
     for s in says:
         key = (s["floors"], s["way"])
@@ -566,15 +601,18 @@ def _read_heap(heap, way, always=False) -> List[Dict[str, Any]]:
     return out if hit or always else []
 
 
-def _notes(lines: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _notes(lines: Sequence[Dict[str, Any]], duct: bool = True) -> List[Dict[str, Any]]:
     """The lines that stand under each other as one note, cut where a direction is said again: [{lines, boxes, way, box}]."""
     good = []
     for ln in lines:
-        toks, odd = tokens(ln["text"])
-        ln["pure"] = bool(toks) and not odd and any(k in _WAYS or k in _SIZES or k == "floors" for k, _v in toks)
+        toks, odd = tokens(ln["text"], duct)
+        ln["pure"] = bool(toks) and not odd and any(k in _WAYS or k in _SIZES or k == "floors" or (k, _v) == ("word", "CHUTE") for k, _v in toks)
         ln["ways"] = any(k in _WAYS for k, _v in toks)
         ln["sizes"] = any(k in _SIZES for k, _v in toks)
+        if ln["ways"] and not ln["sizes"] and not _POINTS.search(norm(ln["text"])):
+            ln["ways"] = ln["pure"] = False             # a rise or a drop without a size is a word of a sentence (a pressure drop)
         ln["said"] = ln["ways"] and (ln["sizes"] or any(k == "word" for k, _v in toks))
+        ln["pure"] = ln["pure"] or not odd and _calls_it_a_riser(toks)
         if ln["pure"] or ln["said"] or ln["ways"]:
             good.append(ln)
     good.sort(key=lambda q: (q["way"], q["box"][1], q["box"][0]))
@@ -602,7 +640,7 @@ def _notes(lines: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             n = after(note[-1])
             if n is None:
                 break
-            p = parse([x["text"] for x in note + [good[n]]])
+            p = parse([x["text"] for x in note + [good[n]]], duct)
             if p and _twice(p):
                 break
             used.add(n)
@@ -847,8 +885,8 @@ def read(page, duct: bool) -> Dict[str, Any]:
     tags = [c for c in pg.rings if 5.0 <= c["r"] <= 40.0 and not c.get("open")]
     lines = _word_lines(page, tags) + _stroke_lines(pg, tags)
     marks, lost = [], []
-    for note in _notes(lines):
-        p = parse(note["lines"])
+    for note in _notes(lines, duct):
+        p = parse(note["lines"], duct)
         if p is None:
             continue
         if duct and p["service"] and not any(s["kind"] in ("rect", "round", SMUDGED) for s in p["says"]):
@@ -891,9 +929,33 @@ def read(page, duct: bool) -> Dict[str, Any]:
                               turn=round(math.degrees(math.atan2(g["u"][1], g["u"][0])), 1) if g.get("u") else 0.0, together=len(got), alike=_alike(pg, g) if g.get("plain") else []))
     if duct:
         lost += _unread_tags(pg, tags, lines, marks, lost)
+    rings = [[round(c["x"], 2), round(c["y"], 2), round(c["r"], 2)] for c in pg.rings if RING_PT[0] <= c["r"] <= RING_PT[1]]
     return {"marks": _once(marks), "lost": _once(lost), "boxes": [{"at": [round(q["x"], 2), round(q["y"], 2)], "w": round(q["w"], 2), "h": round(q["h"], 2), "turn": round(math.degrees(math.atan2(q["u"][1], q["u"][0])), 1)}
                                                                   for q in pg.rects if q["cross"]] if duct else [],
-            "rings": [[round(c["x"], 2), round(c["y"], 2), round(c["r"], 2)] for c in pg.rings if RING_PT[0] <= c["r"] <= RING_PT[1]]}
+            "rings": rings, **({"joined": _joined(pg, rings)} if duct else {})}
+
+
+def _joined(pg: _Page, rings: Sequence[Sequence[float]]) -> List[List[int]]:
+    """The pairs of rings of one size that a straight line runs between, rim to rim: a duct that steps aside, drawn at both its ends."""
+    if len(rings) < 2:
+        return []
+    grid = defaultdict(list)
+    for i, (x, y, _r) in enumerate(rings):
+        grid[(int(x // 16), int(y // 16))].append(i)
+
+    def at(p):
+        near = [i for a in (-1, 0, 1) for b in (-1, 0, 1) for i in grid.get((int(p[0] // 16) + a, int(p[1] // 16) + b), ())]
+        return [i for i in near if abs(math.dist(p, rings[i][:2]) - rings[i][2]) <= 0.25 * rings[i][2] + 0.3]
+    out = set()
+    for a, b in pg.segs:
+        if math.dist(a, b) < 4.0:
+            continue
+        for i in at(a):
+            for j in at(b):
+                r = rings[i][2]
+                if i != j and abs(r - rings[j][2]) <= 0.04 * r + 0.05 and abs(math.dist(rings[i][:2], rings[j][:2]) - 2 * r - math.dist(a, b)) <= 0.5 * r + 0.6:
+                    out.add((min(i, j), max(i, j)))
+    return [list(p) for p in sorted(out)]
 
 
 def _unread_tags(pg, tags, lines, marks, lost) -> List[Dict[str, Any]]:
@@ -931,4 +993,4 @@ def _tag_text(c, lines) -> Optional[str]:
     return " ".join(q["text"] for q in ins) or None
 
 
-__all__ = ["read", "parse", "tokens", "norm", "UP", "DOWN", "SMUDGED"]
+__all__ = ["read", "parse", "tokens", "norm", "UP", "DOWN", "OPEN", "SMUDGED"]

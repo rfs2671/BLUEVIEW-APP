@@ -150,7 +150,7 @@ def test_every_mark_of_an_invented_building_has_one_end(seed):
 def test_the_sum_of_the_marks_is_on_the_sheet():
     d = build([riser("1", "S-1", "sanitary", 100, 100, '4" UP'), riser("2", "S-1", "sanitary", 100, 100, '4" UP&DN'), symbols("2", unread=[{"x": 300.0, "y": 90.0, "why": "its name could not be read"}])])["2"]
     assert (d["ledger"]["marks"], d["ledger"]["holes"], d["ledger"]["named"]) == (3, 2, 1)                  # both floors' ring of S-1, and the mark
-    assert any(n.startswith("The plumbing plans draw 3 marks") and "2 are drawn as sleeves" in n for n in d["notes"])
+    assert any(n.startswith("The plumbing plans draw 3 marks") and "2 belong to the 1 sleeve drawn" in n for n in d["notes"])
 
 
 # ── a row of pipes under one note ──────────────────────────────────────────

@@ -421,6 +421,8 @@ class Sheet:
         #: own circle by the path it was drawn in, not by distance
         self.strokes: List[Tuple[List[Tuple[float, float]], str, int]] = []
         self.arrows: List[Dict[str, Any]] = []
+        #: the own lettering to the right of the title block's rule, near it
+        self.over_edge: List[List[Tuple[float, float]]] = []
         #: indices into segs that are an arrowhead's sides - never a leader
         self.arrow_segs: set = set()
         #: every straight piece of pipe the sheet draws (own P-Pipe-* layers):
@@ -445,6 +447,9 @@ class Sheet:
             if self.layerless:
                 layer = ink_key(d)
             if not is_own_layer(layer) or d["rect"][0] >= self.edge:
+                if is_own_layer(layer) and d["rect"][0] < self.edge + NOTE_FAR_PT and not PIPE_LAYER.search(layer):
+                    # a note that starts in the drawing may run over the title block's rule: kept for that alone (note_strokes_on)
+                    self.over_edge += [pl for pl in map(polyline, d["items"]) if pl and not (self.layerless and d.get("filled"))]
                 continue
             if self.layerless:
                 ring = ring_of(d)
@@ -1119,8 +1124,17 @@ NOTE_SYSTEM = {"CW": "cold water", "HW": "hot water", "HWR": "hot water return",
 _NOTE_FLOW = {"UP", "DN", "DOWN", "RISE", "&", "AND", "TO", "RISER"}
 #: the longest a note's line gap is, as a multiple of the median gap, before it is another note
 NOTE_LINE_GAP = 1.6
+#: a gap between two words, in the widths of their letters, that no line of a note has
+NOTE_WORD_GAP = 2.5
 #: a note line starts within this of the tag's rim, sideways
 NOTE_NEAR_PT = 12.0
+
+
+def _note_system(text: str) -> Optional[str]:
+    """The service a line names in any of the words the riser notes are read with (lib.plan_sleeve_sizes); None when it names none, or one that is not known."""
+    from lib import plan_sleeve_sizes as Z
+    p = Z.parse_line(text) or Z.group_line(text)
+    return p["service"] if p else None
 
 
 def tag_text_from_words(tag: dict, words: Sequence[Tuple[str, float, float]]
@@ -1138,14 +1152,42 @@ def tag_text_from_words(tag: dict, words: Sequence[Tuple[str, float, float]]
     return {"id": f"{letter}-{number}", "letter": letter, "number": number}
 
 
-def note_lines_from_words(tag: dict, words: Sequence[Tuple[str, float, float]]
+def _pitch(rows: Sequence[Sequence[Tuple[str, float]]]) -> Optional[float]:
+    """The width of one character in the lines beside a tag: only the words' middles are known, and two words that follow each other are never closer than their letters."""
+    wide = [abs(b[1] - a[1]) / ((len(a[0]) + len(b[0])) / 2 + 1) for ws in rows for a, b in zip(ws, ws[1:]) if abs(b[1] - a[1]) > 0.5]
+    return min(wide) if wide else None
+
+
+def _unbroken(ws: Sequence[Tuple[str, float]], w: Optional[float]) -> List[Tuple[str, float]]:
+    """The words of a line from the tag outwards, up to the first gap a line of lettering does not have: what stands behind it is another note."""
+    ws = list(ws)
+    for k, (a, b) in enumerate(zip(ws, ws[1:])):
+        if w is not None and abs(b[1] - a[1]) > NOTE_WORD_GAP * w * ((len(a[0]) + len(b[0])) / 2 + 1):
+            return ws[:k + 1]
+    return ws
+
+
+def _nearer_tag(tag: dict, tags: Sequence[dict], side: int, x: float, y: float) -> bool:
+    """Whether the line of text that starts at (x, y) stands beside another tag as it does beside this one, and closer to that one's height."""
+    for t in tags:
+        if t is tag:
+            continue
+        r = t.get("r_outer") or t["r"]
+        if 0 < side * (x - t["x"]) and side * (x - t["x"]) - r <= NOTE_NEAR_PT + 14.0 and abs(y - t["y"]) < abs(y - tag["y"]) - 1.0 and abs(y - t["y"]) <= 1.5 * r:
+            return True
+    return False
+
+
+def note_lines_from_words(tag: dict, words: Sequence[Tuple[str, float, float]], tags: Sequence[dict] = ()
                           ) -> List[Dict[str, Any]]:
     """[{"text", "system"|None, "size"|None}] top to bottom: the lines of REAL
     TEXT beside a tag. Each side of the tag is read alone; a line counts when
     its word nearest the tag has its centre within NOTE_NEAR_PT + 14 of the rim;
     lines no more than NOTE_LINE_GAP median gaps apart are one block; the note
     is the block that holds a line within the tag's own height. Notes on both
-    sides, or none, give []. Words are (text, x, y) at the word's centre."""
+    sides, or none, give []. Words are (text, x, y) at the word's centre. `tags`:
+    every tag of the sheet; a line that stands beside another tag, nearer to that
+    one's height, is that tag's note and never this one's."""
     cx, cy, r = tag["x"], tag["y"], tag.get("r_outer") or tag["r"]
     found = []
     for side in (-1, 1):
@@ -1156,12 +1198,22 @@ def note_lines_from_words(tag: dict, words: Sequence[Tuple[str, float, float]]
             k = next((k for k in rows if abs(k - y) <= 2.0), y)
             rows.setdefault(k, []).append((t, x))
         rows = {k: v for k, v in rows.items()
-                if min(side * (x - cx) for _t, x in v) - r <= NOTE_NEAR_PT + 14.0}
+                if min(side * (x - cx) for _t, x in v) - r <= NOTE_NEAR_PT + 14.0
+                and not _nearer_tag(tag, tags, side, side * min(side * x for _t, x in v), k)}
+        for k, v in rows.items():
+            v += [(t, x) for t, x, y in words if abs(k - y) <= 2.0 and r + NOTE_REACH_PT < side * (x - cx) <= r + NOTE_FAR_PT]
+            v.sort(key=lambda t: side * t[1])
+        wide = _pitch(list(rows.values()))
+        # a line that goes on over or under the tag is not written beside it: its other words stand there, and it is the note of the tag it runs to
+        for k in [k for k, v in rows.items() for o in [[(t, x) for t, x, y in words if abs(k - y) <= 2.0 and -r <= side * (x - cx) <= r and math.hypot(x - cx, y - cy) > r]]
+                  if o and wide is not None and len(_unbroken([v[0], max(o, key=lambda t: side * t[1])], wide)) == 2]:
+            del rows[k]
+        rows = {k: _unbroken(v, wide) for k, v in rows.items()}
         ys = sorted(rows)
         if not ys:
             continue
         gaps = sorted(b - a for a, b in zip(ys, ys[1:]) if b - a > 2.0)
-        gap = gaps[len(gaps) // 2] if gaps else 12.0
+        gap = gaps[(len(gaps) - 1) // 2] if gaps else 12.0      # of two, the smaller: the larger is the step to the next note
         blocks, cur = [], [ys[0]]
         for a, b in zip(ys, ys[1:]):
             if b - a <= NOTE_LINE_GAP * gap:
@@ -1181,6 +1233,8 @@ def note_lines_from_words(tag: dict, words: Sequence[Tuple[str, float, float]]
         toks = re.findall(r"[A-Za-z]+", text.upper())
         lead = toks[0] if toks else ""
         system = NOTE_SYSTEM.get(lead) if all(t in _NOTE_FLOW for t in toks[1:]) else None
+        if system is None and lead not in _NOTE_FLOW:
+            system = _note_system(text)
         out.append({"text": text, "system": system, "size": printed_size(text), "lead": lead})
     return out
 
@@ -1566,9 +1620,9 @@ def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = 
 
 # ── the annotation printed beside a tag (size, UP / DN) ────────────────────
 
-#: how far beside the tag its note may run (pt): the longest printed on
-#: Boyland ("4" UP (72 GPM)") is ~90pt
+#: how far beside the tag its note is looked for (pt). A note that is still going on there is followed to its end (note_strokes_on), as far as NOTE_FAR_PT
 NOTE_REACH_PT = 140.0
+NOTE_FAR_PT = 600.0
 
 
 def _strokes_in_a_tag(sheet: Sheet, tags: Sequence[dict]) -> List[bool]:
@@ -1622,6 +1676,42 @@ def note_strokes(sheet: Sheet, tag: dict, leaders: Sequence[dict], tags: Sequenc
         elif all(cx - r - NOTE_REACH_PT <= x < cx - r for x in xs):
             out["left"].append(pl)
     return out
+
+
+def note_strokes_on(sheet: Sheet, tag: dict, out: Dict[str, list], leaders: Sequence[dict], tags: Sequence[dict]) -> Dict[str, list]:
+    """The strokes of `note_strokes` without the leaders of the OTHER tags (a leader's shelf that runs through a letter), and with the rest of a note that runs
+    on past NOTE_REACH_PT: a note cut there lost its first or its last characters, and what was left read as another size. Only lettering that goes on
+    without a gap a note does not have is taken."""
+    import numpy as np
+    from lib import plan_stroke_text as T
+    cx, cy, r = tag["x"], tag["y"], tag["r"]
+    ends = {(round(p[0], 1), round(p[1], 1)) for t in tags if t is not tag for ld in t.get("leaders") or () for p in ld.get("path") or ()}
+    mine = {side: [pl for pl in pls if not (len(pl) == 2 and all((round(p[0], 1), round(p[1], 1)) in ends for p in pl))] for side, pls in out.items()}
+    near_ends = [p for ld in leaders for p in ld["path"]]
+    a = sheet.stroke_arrays()
+    band = np.nonzero(a["own"] & ~a["empty"] & (a["y0"] >= cy - r - PREFILTER_SLOP_PT) & (a["y1"] <= cy + r + PREFILTER_SLOP_PT)
+                      & (a["x1"] >= cx - NOTE_FAR_PT) & (a["x0"] <= cx + NOTE_FAR_PT))[0].tolist()
+    in_tag = _strokes_in_a_tag(sheet, tags)
+    for side, s in (("right", 1), ("left", -1)):
+        if not mine[side]:
+            continue
+        tall = sorted(b[3] - b[1] for b in map(T.box, T.joined([pl for pl in mine[side] if pl])))      # of whole characters: a curve is drawn as many short pieces
+        h = tall[int(0.75 * (len(tall) - 1))]
+        edge = max(s * p[0] for pl in mine[side] for p in pl)
+        if h <= 0 or edge < s * cx + r + NOTE_REACH_PT - T.BLOCK_GAP * h and (s < 0 or not sheet.over_edge or edge < sheet.edge - T.BLOCK_GAP * h):
+            continue
+        have = {id(pl) for pl in out[side]}
+        far = [pl for pl in [sheet.strokes[k][0] for k in band if not in_tag[k]] + (sheet.over_edge if s > 0 else [])
+               if id(pl) not in have and max(s * p[0] for p in pl) > s * cx + r and all(cy - r <= p[1] <= cy + r for p in pl)
+               and max(p[0] for p in pl) - min(p[0] for p in pl) <= 3 * h
+               and not (len(pl) == 2 and (all((round(p[0], 1), round(p[1], 1)) in ends for p in pl) or any(_near(p, q) for p in pl for q in near_ends)))]
+        for lo, hi, pl in sorted(((min(s * p[0] for p in pl), max(s * p[0] for p in pl), k) for k, pl in enumerate(far)), key=lambda q: q[:2]):
+            if lo > edge + T.BLOCK_GAP * h:
+                break
+            if hi > edge - 3 * h:                      # what stands well inside the reach was already looked at
+                mine[side].append(far[pl])
+                edge = max(edge, hi)
+    return mine
 
 
 def read_note(polys, reader=None, scale: float = 10, width: int = 3) -> str:
@@ -1715,7 +1805,9 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
                 st, why = stack_at(ld, pipes)
             t["leaders"].append({"path": ld["path"], "tip": ld["tip"], "layer": ld["layer"],
                                  "stack": st, "why": why})
-        t["note_polys"] = note_strokes(sheet, t, [{"path": l["path"]} for l in t["leaders"]], tags)
+    for t in [] if tags_only else tags:
+        own = [{"path": l["path"]} for l in t["leaders"]]
+        t["note_polys"] = note_strokes_on(sheet, t, note_strokes(sheet, t, own, tags), own, tags)
     if sheet.layerless and not tags_only and tags:
         _layerless_reads(page, sheet, tags)
     out = {"tags": tags, "pipes": len(pipes), "sheet": sheet, "pipe_segments": sheet.pipe_segs,
@@ -1771,7 +1863,7 @@ def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
     except Exception:                                  # no text layer: strokes alone
         words = []
     for t in tags:
-        t["note_lines"] = note_lines_from_words(t, words) if words else []
+        t["note_lines"] = note_lines_from_words(t, words, tags) if words else []
         t["text_id"] = tag_text_from_words(t, words) if words else None
     claimed: Counter = Counter()
     for t in tags:

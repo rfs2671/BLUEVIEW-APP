@@ -271,7 +271,7 @@ def places_of(doc: dict, kind: str) -> List[dict]:
     """The places a question's picture numbers: the ends of one question (`ends`), or one place for each yes or no question (`yes_no`), in the order of the screen."""
     if kind == "ends":
         return next((q["choices"] for q in doc["questions"] if q["id"].startswith("ends:")), [])
-    return [{"at_pt": q["at_pt"], "service": ""} for q in _one_place(doc)]
+    return [{"at_pt": q["at_pt"], "at_pts": q.get("at_pts"), "service": ""} for q in _one_place(doc)]
 
 
 def _one_place(doc: dict) -> List[dict]:

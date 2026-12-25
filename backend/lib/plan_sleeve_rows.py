@@ -105,9 +105,9 @@ def right_over(here: Sequence[Any], lows: Sequence[Any], row_of, alike, sh: Opti
     return out
 
 
-def settled_by_below(here: Sequence[Any], lows: Sequence[Any], over: Dict[int, Tuple[int, float]], row_of, low_name: Optional[str]) -> Dict[int, Dict[str, Any]]:
+def settled_by_below(here: Sequence[Any], lows: Sequence[Any], over: Dict[int, Tuple[int, float]], row_of, low_name: Optional[str], beside: Optional[Dict[int, set]] = None) -> Dict[int, Dict[str, Any]]:
     """{circle: {"what": "comes" | "starts" | "open", "low", "among": the services it can be, "line": its own line when only one is left, "why"}} for the rows
-    whose note says that only some of their pipes go down."""
+    whose note says that only some of their pipes go down. `beside`: {circle: the pipes of the floor below within reach of it}."""
     rows = defaultdict(list)
     for i, m in enumerate(here):
         if row_of(m) and m.group and Z.DOWN in (m.some or ()):
@@ -122,6 +122,10 @@ def settled_by_below(here: Sequence[Any], lows: Sequence[Any], over: Dict[int, T
         down = [k for k, p in enumerate(ls) if Z.DOWN in p["ways"]]
         rest = [k for k in range(n) if k not in down]
         up = [i for i in g if i in over and Z.UP in (lows[over[i][0]].ways or ()) + tuple(lows[over[i][0]].some or ())]
+        if len(up) < len(down):                          # circles below whose note could not be read stand for pipes that come up, when they are just as many as are missing
+            bare = [i for i in g if i in over and i not in up and not (lows[over[i][0]].ways or lows[over[i][0]].some)]
+            up += bare if len(up) + len(bare) == len(down) else []
+        rise = "go up from" if all(lows[over[i][0]].ways or lows[over[i][0]].some for i in up) else "are drawn on"
         one = lambda ks: {"among": list(dict.fromkeys(ls[k]["service"] for k in ks if ls[k]["service"])), "line": ks[0] if len(ks) == 1 else None}
         note = f"{m.sheet} says that {len(down)} of the {n} pipes of this row go down"
         for i in g:
@@ -134,10 +138,13 @@ def settled_by_below(here: Sequence[Any], lows: Sequence[Any], over: Dict[int, T
                 sure = Z.UP in (low.ways or ())
                 k = [q for q in down if ls[q]["service"] in can] if can else []
                 out[i] = {"what": "comes", "low": low, "among": can or got["among"], "line": k[0] if len(k) == 1 else got["line"], "sure": sure,
-                          "why": f"{note}, and this one stands right over a pipe that goes up from {low_name}"}
+                          "why": f"{note}, and this one stands right over a pipe that {'goes up from' if low.ways or low.some else 'is drawn on'} {low_name}"}
             elif len(up) == len(down):
-                out[i] = {"what": "starts", "low": None, **one(rest), "why": f"{note}, and {'those are' if len(down) > 1 else 'that is'} the {str(len(down)) + ' that stand' if len(down) > 1 else 'one that stands'} over pipes that go up from "
+                out[i] = {"what": "starts", "low": None, **one(rest), "why": f"{note}, and {'those are' if len(down) > 1 else 'that is'} the {str(len(down)) + ' that stand' if len(down) > 1 else 'one that stands'} over pipes that {rise} "
                                                                              f"{low_name}. Nothing stands under this one: it starts on this floor"}
+            elif not up and (k := len(set().union(*((beside or {}).get(x, set()) for x in g)))):
+                out[i] = {"what": "open", "low": low, **one(list(range(n))), "why": f"{note}, and {k} pipe{'s' if k > 1 else ''} of {low_name} stand{'' if k > 1 else 's'} beside the row, too far to one side of its circles to tell which is under which: "
+                                                                                    "which of them come through this slab, the drawings do not say"}
             else:
                 out[i] = {"what": "open", "low": low, **one(list(range(n))), "why": f"{note}. {len(up) or 'None'} of them stand{'s' if len(up) < 2 else ''} over a pipe that goes up from {low_name}, and this one does not: whether it comes through "
                                                                                     "this slab, the drawings do not say"}

@@ -192,9 +192,16 @@ def lines(polys: Sequence[Poly]) -> List[List[List[Poly]]]:
     if not mids:
         return [pieces]
     out: List[List[List[Poly]]] = [[] for _ in mids]
+    full = [[b for b in bx if 0.7 * h <= b[3] - b[1] <= 1.6 * h and min(range(len(mids)), key=lambda i: abs(mids[i] - (b[1] + b[3]) / 2)) == k] for k in range(len(mids))]
     for b, p in zip(bx, pieces):
         c = (b[1] + b[3]) / 2
         k = min(range(len(mids)), key=lambda i: abs(mids[i] - c))
+        if b[3] - b[1] < 0.7 * h and len(mids) > 1:
+            # a mark (an inch sign, a dash) between two lines is of the line whose lettering it stands beside, not of one that begins farther on
+            can = [i for i in range(len(mids)) if abs(mids[i] - c) <= 0.85 * h]
+            gap = {i: min((max(q[0] - b[2], b[0] - q[2], 0.0) for q in full[i]), default=9e9) for i in can}
+            near = [i for i in can if gap[i] <= min(gap.values()) + h]
+            k = min(near, key=lambda i: abs(mids[i] - c)) if near else k
         if abs(mids[k] - c) <= 0.85 * h:
             out[k].append(p)
     return [r for r in out if r]

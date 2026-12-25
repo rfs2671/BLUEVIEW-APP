@@ -349,9 +349,10 @@ def _prove(fam: List[dict], lengths: Sequence[dict], ppi: float) -> Tuple[List[d
     groups = defaultdict(list)
     for i in range(len(fam)):
         groups[find(i)].append(i)
-    best = max(groups.values(), key=len)
+    # two wings of a building have a grid each, and no figure runs from the one to the other: every string of lines that its own figures tie together is proven
+    best = sorted(i for g in groups.values() if len(g) >= 2 for i in g)
     left = []
-    if len(best) < 2:
+    if not best:
         return [], checks, [{"name": f["name"], "why": "no printed dimension proves its place"} for f in fam]
     for i, f in enumerate(fam):
         if i not in best or f["name"] in twice:
@@ -371,6 +372,11 @@ def moved(grids: Dict[str, Any], place) -> Dict[str, Any]:
 _COORD = re.compile(r"^([XY])\s*[:=]\s*(-?)(?:(\d{1,3})')?(?:\s*-?\s*(\d{1,2})(?:\s+(\d)/(\d{1,2}))?\")?$")
 #: a printed coordinate belongs to a column this near (points), and agrees within this (real inches: they are printed to the inch)
 COORD_REACH_PT, COORD_IN = 120.0, 1.0
+#: a column drawn farther than this (real inches) from the place printed nearest it has another column's figure beside it: nothing is said of it
+DRAWN_OFF_IN = 24.0
+#: the figures of a column that name another point of it than the rest do (its lower left corner where the others name the upper left): within this of a
+#: corner it really has, a turned column's included. The sheet prints whole inches, both ways
+CORNER_IN = 1.5
 #: columns whose two printed coordinates give ONE zero: at least this many, this share of the columns read, and how much rarer any other zero must be
 DATUM_MIN, DATUM_SHARE, DATUM_OTHER = 8, 0.6, 0.7
 #: the point of a column its coordinates may name
@@ -407,7 +413,8 @@ def read_datum(boxes: Sequence[tuple], columns: Sequence[Sequence[Sequence[float
             pairs.append((vx, vy, x, ym))
     if len(pairs) < DATUM_MIN:
         return None
-    boxes_ = sorted({(round(min(p[0] for p in q), 1), round(min(p[1] for p in q), 1), round(max(p[0] for p in q), 1), round(max(p[1] for p in q), 1)) for q in columns})
+    outline = {(round(min(p[0] for p in q), 1), round(min(p[1] for p in q), 1), round(max(p[0] for p in q), 1), round(max(p[1] for p in q), 1)): q for q in columns}
+    boxes_ = sorted(outline)
     tol = COORD_IN * ppi
     tops = []
     for name, (fx, fy) in _POINTS.items():
@@ -424,7 +431,24 @@ def read_datum(boxes: Sequence[tuple], columns: Sequence[Sequence[Sequence[float
     if n < DATUM_MIN or n < DATUM_SHARE * len(boxes_) or other > DATUM_OTHER * n:
         return None
     xs, ys = sorted(q[0] for q in ag), sorted(q[1] for q in ag)
-    return {"at_pt": [round(float(xs[len(xs) // 2]), 2), round(float(ys[len(ys) // 2]), 2)], "columns": n, "of": len(boxes_), "names": name, "y_up": up, "ppi": ppi}
+    zero = (float(xs[len(xs) // 2]), float(ys[len(ys) // 2]))
+    # the columns that are drawn off the place printed at them: each with the figure nearest it, by how much (inches, right and down the page)
+    fx, fy = _POINTS[name]
+    off, turned = [], 0
+    for k, (x0, y0, x1, y1) in enumerate(boxes_):
+        if any(q[3] == k for q in ag):
+            continue
+        mid = ((x0 + x1) / 2, (y0 + y1) / 2)
+        d = sorted((math.dist((x, y), mid), i) for i, (_vx, _vy, x, y) in enumerate(pairs) if not any(q[2] == i for q in ag))
+        if d and d[0][0] <= COORD_REACH_PT:
+            vx, vy, _x, _y = pairs[d[0][1]]
+            dx, dy = (x0 + fx * (x1 - x0) - zero[0]) / ppi - vx, (y0 + fy * (y1 - y0) - zero[1]) / ppi + (vy if up else -vy)
+            says = (zero[0] + vx * ppi, zero[1] - (vy if up else -vy) * ppi)
+            if min(math.dist(says, p[:2]) for p in [*outline[boxes_[k]], mid]) <= CORNER_IN * ppi:
+                turned += 1                                        # it stands where it is printed: the figures name another corner of it
+            elif COORD_IN < math.hypot(dx, dy) <= DRAWN_OFF_IN:
+                off.append({"x_in": vx, "y_in": vy, "dx_in": round(dx, 1), "dy_in": round(dy, 1), "at_pt": [round(mid[0], 2), round(mid[1], 2)]})
+    return {"at_pt": [round(zero[0], 2), round(zero[1], 2)], "columns": n, "of": len(boxes_), "names": name, "y_up": up, "ppi": ppi, "corner": turned, "off": sorted(off, key=lambda o: (o["x_in"], o["y_in"]))}
 
 
 def to_datum(at: Sequence[float], zero: Sequence[float], y_up: bool, ppi: float) -> Dict[str, Dict[str, Any]]:
@@ -456,6 +480,19 @@ def _meet(a: dict, b: dict) -> bool:
     t = ((u0 - x0) * (y1 - y0) - (v0 - y0) * (x1 - x0)) / d
     past = [PAST_END_PT / max(math.dist(q["p1_pt"], q["p2_pt"]), 1e-6) for q in (a, b)]
     return -past[0] <= s <= 1 + past[0] and -past[1] <= t <= 1 + past[1]
+
+
+TWO_LINES = "two lines have this name"
+
+
+def why_none(at: Sequence[float], grids: Dict[str, Any]) -> str:
+    """Why a point has no dimension on a floor whose grid is proven: no line runs beside it, or the names of those that may are the names of others too."""
+    lines, left = grids["lines"], grids.get("left_out") or ()
+    both = sorted(set(twice(lines, [x for x in left if x["name"] not in twice(lines)])) | {str(x["name"]) for x in left if x.get("why") == TWO_LINES})
+    if not both:
+        return "no proven grid line runs beside it in both directions"
+    return f"{', '.join(both)}: more than one line of the sheet has {'each of these names' if len(both) > 1 else 'this name'}, so a dimension to {'one of them' if len(both) > 1 else 'it'} would not say a place, " \
+           "and no other proven lines run beside it in both directions"
 
 
 def to_grid(at: Sequence[float], grids: Dict[str, Any], ppi: float) -> Optional[Dict[str, Dict[str, Any]]]:
@@ -498,4 +535,4 @@ def to_grid(at: Sequence[float], grids: Dict[str, Any], ppi: float) -> Optional[
     return {"x": said(a, True), "y": said(b, False)}
 
 
-__all__ = ["read_grids", "printed_lengths", "moved", "to_grid", "twice", "read_datum", "to_datum", "NAME"]
+__all__ = ["read_grids", "printed_lengths", "moved", "to_grid", "why_none", "twice", "read_datum", "to_datum", "NAME"]
