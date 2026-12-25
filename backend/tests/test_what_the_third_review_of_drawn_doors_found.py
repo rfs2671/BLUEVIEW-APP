@@ -453,6 +453,123 @@ def test_a_width_is_no_sure_number_where_the_sheet_ties_it_to_another_door():
     assert left["proven"] == 1 and left["why"]
 
 
+def test_a_bare_number_at_a_door_of_another_kind_needs_the_rows_own_size():
+    """A window's or a wall's number in the door marks' outline stands at folding and sliding doors as well."""
+    from lib import plan_plan_tags as ppt
+    numbers = {"1": {"family": "DOOR SCHEDULE", "width": 36.0}, "4": {"family": "DOOR SCHEDULE", "width": 28.0}}
+    ones = [dict(_tag("1", x), shape="oval") for x in (130.0, 430.0, 730.0)]
+    four = dict(_tag("4", 1030.0), shape="oval")
+
+    def fold(leaf):
+        lf = {"a": (1000.0, 100.0), "b": (1000.0, 100.0 + leaf * PPI), "len": leaf * PPI, "hinge": None}
+        return dict(_door(1000.0, four, kind="folding"), leaves=[lf, lf], drawn_in=leaf)
+    for leaf, sure in ((15.0, 0), (14.0, 1)):                 # 30" in all, and 28"
+        doors = [_door(x, t) for x, t in zip((100.0, 400.0, 700.0), ones)] + [fold(leaf)]
+        items, _loose = ppt._numbers_at_doors(None, doors, numbers, [*ones, four], False)
+        by = {(it["subject"], it["counted"]): it["count"] for it in items}
+        assert by[("1", True)] == 3 and by.get(("4", True), 0) == sure and by.get(("4", False), 0) == 1 - sure
+
+
+def test_two_tags_read_as_one_text_lower_the_rows_they_may_belong_to():
+    from lib import plan_door_ledger as pdl
+    row, one = ("mark", "1"), _tag("1", 120.0)
+    run = _door(400.0, _tag("21", 420.0))
+    got = pdl.of_sheet([_door(100.0, one), run], [_entry(row, one)], read=True, ppi=PPI, sizes={"1": 36.0})["rows"]
+    assert [(r["proven"], r["why"]) for r in got] == [(1, ["1 more tag holds this number with another figure"])]
+    other = pdl.of_sheet([_door(100.0, one), run], [_entry(row, one)], read=True, ppi=PPI, sizes={"1": 24.0})["rows"]
+    assert not other                                          # (a door of another size is not that mark's)
+
+    wide, tag = ("width", 1, 36.0), _tag('36"', 120.0)
+    both = _door(400.0, _tag('36"36"', 420.0))
+    assert _held([_door(100.0, tag, width=36.0), both], [_entry(wide, tag)])[wide]["why"]
+    assert not _held([_door(100.0, tag, width=36.0), _door(400.0, _tag('30"', 420.0), kind="folding")], [_entry(wide, tag)])
+
+
+def test_a_width_that_is_not_drawn_as_at_the_sheets_other_doors_may_be_another_doors():
+    from lib import plan_door_ledger as pdl
+    row, pairs = ("untagged", 1, 36.0), ("untagged", 2, 36.0)
+    rest = [dict(_door(300.0 * i, width=36.0), drawn_in=33.0) for i in range(1, 6)]
+    stray = dict(_door(2100.0, width=30.0), drawn_in=29.0, gaps=[32.0])
+    odd = pdl.entry(("untagged", 1, 30.0), stray["box"][:2], stray["box"], words='30"')
+    rest = [dict(o, gaps=[36.0]) for o in rest]
+    held = _held([*rest, stray], [*map(_untagged, rest), odd])
+    assert held[("untagged", 1, 30.0)]["proven"] == 0 and row not in held
+    # a pair of the same size that is named and not counted makes the number of the pairs a minimum
+    pair = _door(300.0, width=36.0, n=2)
+    assert not _held([pair], [_untagged(pair, 2)])
+    assert _held([pair, _door(900.0, kind="two ways", n=2)], [_untagged(pair, 2)])[pairs]["proven"] == 1
+
+
+def test_a_leaf_drawn_a_little_long_in_a_doorway_of_its_printed_width_is_sure():
+    from lib import plan_door_ledger as pdl
+    rest = [dict(_door(300.0 * i, width=36.0), drawn_in=33.0, gaps=[36.0]) for i in range(1, 7)]
+    long = dict(_door(2400.0, width=24.0), drawn_in=24.0, gaps=[24.0])
+    own = pdl.entry(("untagged", 1, 24.0), long["box"][:2], long["box"], words='24"')
+    assert not _held([*rest, long], [*map(_untagged, rest), own])
+
+
+def test_a_width_at_an_unread_door_as_wide_as_two_leaves_is_not_a_single_doors():
+    row, a, b = ("width", 1, 30.0), _tag('30"', 120.0), _tag('30"', 720.0)
+    one, two = (dict(_still(_door(x, t, unread=True)), drawn_in=w) for x, t, w in ((100.0, a, 30.0), (700.0, b, 60.0)))
+    got = _held([one, two], [_entry(row, a), _entry(row, b)], read=False)[row]
+    assert (got["tags"], got["proven"]) == (2, 1)
+
+
+def test_a_width_run_together_with_a_letter_is_no_mark_and_holds_the_width():
+    from lib import plan_plan_tags as ppt
+    assert all(ppt._INCHES.search(x) for x in ('36"C', '3\'-0"W2', '136"', '36"36"')) and not ppt._INCHES.search("D36")
+    row, tag = ("width", 1, 36.0), _tag('36"', 120.0)
+    for text in ('36"C', '136"'):
+        assert _held([_door(100.0, tag, width=36.0), _door(400.0, _tag(text, 420.0))], [_entry(row, tag)])[row]["why"]
+    # a second tag of the width at a pair of two widths belongs to a door that is left out
+    odd = _door(400.0, _tag('36"', 420.0), kind="uneven", n=2)
+    assert not _held([_door(100.0, tag, width=36.0), odd], [_entry(row, tag)])
+    two = dict(odd, tags=[*odd["tags"], _tag('36"', 440.0)])
+    assert _held([_door(100.0, tag, width=36.0), two], [_entry(row, tag)])[row]["why"]
+
+
+def test_the_outline_at_the_swings_is_the_doors_where_the_doors_are_not_read():
+    from lib import plan_door_ledger as pdl
+    door = _tag("E", 120.0)
+    walls = [dict(_entry(("mark", "D"), _tag("D", x)), look="diamond") for x in (900.0, 1300.0, 1700.0)]
+    entries = [dict(_entry(("mark", "E"), door), look="circle"), *walls]
+    got = pdl.of_sheet([_door(100.0, door, unread=True)], entries, read=False, ppi=PPI, not_doors=["diamond"])
+    assert {tuple(r["row"]): r["proven"] for r in got["rows"]} == {("mark", "D"): 0}
+    assert [it["subject"] for it in got["items"]] == ["D"]
+
+
+def test_a_mark_of_single_doors_at_a_pair_and_a_mark_that_mostly_stands_at_no_door():
+    from lib import plan_door_ledger as pdl
+    tags = [_tag("A", 100.0 + 300 * i) for i in range(3)]
+    doors = [dict(_door(100.0 + 300 * i, t), gaps=[36.0]) for i, t in enumerate(tags)]
+    entries = [_entry(("mark", "A"), t) for t in tags]
+    rows = lambda ds, es, w: [(r["proven"], r["tags"]) for r in                     # noqa: E731
+                              pdl.of_sheet(ds, es, read=True, ppi=PPI, sizes={"A": w})["rows"]]
+    assert not rows(doors, entries, 36.0)
+    assert rows([*doors[:2], dict(doors[2], n=2)], entries, 36.0) == [(2, 3)]
+    assert not rows([dict(o, n=2) for o in doors], entries, 36.0)       # (all of them pairs: the schedule gives the leaf)
+    lost = [_entry(("mark", "A"), _tag("A", x)) for x in (3000.0, 3400.0)]
+    assert rows(doors[:1], [entries[0], *lost], 36.0) == [(1, 3)]
+    assert rows(doors[:1], [entries[0], *lost], 32.0) == [(0, 3)]
+
+
+def test_a_mark_with_no_door_beside_a_door_of_its_size_that_has_another_mark():
+    from lib import plan_door_ledger as pdl
+    b, c = _tag("B", 110.0), _tag("C", 170.0)
+    door = dict(_door(100.0, b), gaps=[30.0])
+    entries = [_entry(("mark", "B"), b), _entry(("mark", "C"), c)]
+    rows = lambda sizes: {tuple(r["row"]): r["proven"] for r in                    # noqa: E731
+                          pdl.of_sheet([door], entries, read=True, ppi=PPI, sizes=sizes)["rows"]}
+    assert rows({"B": 32.0, "C": 30.0}) == {("mark", "B"): 0, ("mark", "C"): 0}
+    assert ("mark", "B") not in rows({"B": 30.0, "C": 36.0})
+
+
+def test_a_width_at_doors_that_could_not_be_read_keeps_its_tag_count_as_a_minimum():
+    row, tag = ("width", 1, 36.0), _tag('36"', 120.0)
+    got = _held([_still(_door(100.0, tag, unread=True))], [_entry(row, tag)], read=False)[row]
+    assert (got["tags"], got["proven"]) == (1, 1) and got["why"]
+
+
 def test_a_tag_beside_a_door_that_could_not_be_read_is_not_said_to_have_no_door():
     from lib import plan_plan_tags as ppt
     said = [it["detail"] for it in ppt.tags_with_no_door([dict(_tag("D1", 100.0), near_unread=True), _tag("D1", 900.0),
@@ -469,7 +586,8 @@ def test_tags_on_a_sheet_where_no_hinged_door_is_read_are_not_called_tags_with_n
     assert not ppt.doors_read([], [tag])
     tagged = dict(_door(400.0, _tag("B", 420.0)), sliding=True)
     assert ppt.doors_read([tagged], []) and not ppt.doors_read([tagged], [tag])
-    assert ppt._TWO_WIDTHS.match('36"36"') and not ppt._TWO_WIDTHS.match('36"') and not ppt._TWO_WIDTHS.match("D36")
+    assert ppt._INCHES.search('36"36"') and not ppt._INCHES.search("D36")
+    assert not ppt.doors_read([swing], [])                      # something is drawn like a door, and no door is read
     assert ppt.doors_read([], []) and ppt.doors_read([dict(_door(100.0, tag), width_in=36.0), swing], [tag])
 
 

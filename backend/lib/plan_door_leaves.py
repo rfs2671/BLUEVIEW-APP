@@ -1142,7 +1142,7 @@ def _mates(out: Sequence[Dict[str, Any]], alone: Sequence[Dict[str, Any]], walls
         if o["n"] != 1 or o["kind"] is not None or o["sliding"]:
             continue
         a = o["leaves"][0]
-        if a.get("hinge") and a.get("sweep") and any(_fits(a, w, ppi) for w in _doorways(a, walls, weight)):
+        if a.get("hinge") and a.get("sweep") and any(abs(math.dist(*w) - a["len"]) <= AGREE_IN * ppi for w in _doorways(a, walls, weight)):
             continue                                        # it swings shut in a doorway of its own
         for b in alone:
             both = a["len"] + b["len"]

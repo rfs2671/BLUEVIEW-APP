@@ -121,6 +121,10 @@ def doors_outlines(tags: Sequence[Dict[str, Any]], at_door: Callable[[Dict[str, 
     return {z for z in by if z != best and share[z] < min(AT_DOORS + 0.2, share[best])}
 
 
+#: a width with more text run on to it: another tag's
+_RUN_ON = re.compile(r'\d["”]\s*[A-Z0-9(]|(?<![\d/])\d{3,}["”]')
+
+
 def _s(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
 
@@ -192,6 +196,25 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([entries[k]["at"] for k in ks], words,
              f'{words} ({n}): the door at {_s(n, "this tag", "each of these tags")} is a folding door, a pocket door or a pair '
              f'of two widths, and the schedule gives {words} as {sizes[words]:g}" wide, so {_s(n, "it is", "they are")} in no sure number')
+    # ── a mark of single doors at a pair of that leaf, and what is left of a mark that mostly stands at no door ──
+    away: Dict[str, List[int]] = defaultdict(list)
+    for row in {e["row"] for e in entries if e["row"][0] == "mark" and (sizes or {}).get(e["row"][1])} if read else ():
+        w = sizes[row[1]]
+        its = [k for k, e in enumerate(entries) if e["row"] == row and k not in doubt]
+        at = [k for k in its if door[k] is not None and door[k] >= 0 and found[door[k]].get("kind") is None
+              and not found[door[k]].get("unread") and not found[door[k]]["sliding"] and found[door[k]]["gaps"]]
+        size = {k: min(abs(g - w) for g in found[door[k]]["gaps"]) for k in at}
+        single = [k for k in at if found[door[k]]["n"] == 1 and size[k] <= dl.WIDTH_TOL_IN]
+        for k in at:
+            if found[door[k]]["n"] == 2 and size[k] <= dl.WIDTH_TOL_IN and len(single) >= 2 * sum(found[door[m]]["n"] == 2 for m in at) \
+                    or 2 * sum(door[m] is None for m in its) > len(its) and size[k] >= 1.5 and found[door[k]]["n"] == 1:
+                doubt[k] = "kind"
+                away[entries[k]["words"]].append(k)
+    for words, ks in sorted(away.items()):
+        n = len(ks)
+        name([entries[k]["at"] for k in ks], words,
+             f'{words} ({n}): the door at {_s(n, "this tag", "each of these tags")} is not drawn like the door the schedule gives '
+             f'{words}, so {_s(n, "it is", "they are")} in no sure number')
     # ── a leaf with no swing, and no doorway of its size at it: it may be the wide leaf of a pair ──
     bare: Dict[str, List[int]] = defaultdict(list)
     for k, e in enumerate(entries):
@@ -258,6 +281,36 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             name([found[door[k]]["box"] for k in its], words,
                  f"{words} ({n}): {_s(n, 'this door is', 'these doors are')} drawn the same as doors of another printed width, so "
                  f"the width may be another door's and {_s(n, 'it is', 'they are')} in no sure number")
+    # ── a sheet draws all its doors one way: one whose printed width stands off its leaf by more than theirs has another's ──
+    # (by its leaf and by its doorway: a leaf alone is drawn a little short or long on many plans)
+    off = {k: (round(e["row"][2] - found[door[k]]["drawn_in"], 1), round(e["row"][2] - max(found[door[k]]["gaps"]), 1)) for k, e in enumerate(entries)
+           if e["row"][:2] == ("untagged", 1) and k not in doubt and door[k] is not None and door[k] >= 0
+           and found[door[k]]["gaps"] and not found[door[k]].get("unread")}
+    if len(off) >= 5:
+        usual, _n = Counter(off.values()).most_common(1)[0]
+        strays = [k for k, v in off.items() if min(abs(v[0] - usual[0]), abs(v[1] - usual[1])) >= 1.5]
+        if sum(max(abs(v[0] - usual[0]), abs(v[1] - usual[1])) < 0.5 for v in off.values()) >= max(5, 4 * len(strays)) and strays:
+            for words in sorted({entries[k]["words"] for k in strays}):
+                its = [k for k in strays if entries[k]["words"] == words]
+                doubt.update(dict.fromkeys(its, "stray"))
+                n = len(its)
+                name([found[door[k]]["box"] for k in its], words,
+                     f"{words} ({n}): the width printed at {_s(n, 'this door', 'these doors')} is not the width drawn, as it is at the "
+                     f"sheet's other doors, so it may be another door's and {_s(n, 'it is', 'they are')} in no sure number")
+    # ── a mark left with no door beside a door that has another mark, and the door is of its size and not of the other's ──
+    for k, e in enumerate(entries if read and ppi and sizes else ()):
+        mine = sizes.get(e["row"][1]) if e["row"][0] == "mark" and door[k] is None else None
+        for i, ks in taken.items() if mine else ():
+            o, m = found[i], ks[0]
+            its = sizes.get(entries[m]["row"][1]) if len(ks) == 1 and entries[m]["row"][0] == "mark" else None
+            if its and entries[m]["row"] != e["row"] and m not in doubt and o.get("kind") is None and not o["sliding"] and o["gaps"] \
+                    and dl._reach(o, e["at"], ppi) <= dl.TAG_REACH_IN * ppi and min(abs(g - mine) for g in o["gaps"]) <= 0.5 \
+                    and min(abs(g - its) for g in o["gaps"]) >= 1.5:
+                doubt[m] = "shared"
+                both = sorted({e["words"], entries[m]["words"]})
+                name([o["box"]], " and ".join(both),
+                     f"1 door is marked both {' and '.join(both)}: which of them it is is not shown, so it is in no sure number")
+                break
     loose: List[int] = []
     if read:
         _outlines(entries, [k for k, e in enumerate(entries) if door[k] is None and e["look"] in set(not_doors)], doubt, name,
@@ -280,7 +333,8 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             o, w = found[i], next((sizes[entries[k]["row"][1]] for k in ks if entries[k]["row"][0] == "mark"
                                    and (sizes or {}).get(entries[k]["row"][1])), None)
             row = ("untagged", o["n"], o["width_in"])
-            if w and row in wide and row[2] is not None and o.get("kind") is None and min(abs(w - row[2]), abs(w - row[1] * row[2])) > dl.WIDTH_TOL_IN:
+            if w and row in wide and row[2] is not None and o.get("kind") is None and (
+                    any(doubt.get(k) == "kind" for k in ks) or min(abs(w - row[2]), abs(w - row[1] * row[2])) > dl.WIDTH_TOL_IN):
                 held[row].append("marked")
         for i, o in enumerate(found):
             if i in taken or o.get("removal") or o["sliding"] or o.get("window") or o.get("elevator"):
@@ -288,19 +342,49 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             if o["width_in"] is not None and o.get("kind") is None and ("untagged", o["n"], o["width_in"]) in wide:
                 held[("untagged", o["n"], o["width_in"])].append("marked" if o["tags"] else "named")
                 loose += [i] if o["tags"] else []
+            elif o.get("kind") in ("two ways", "same") and o["width_in"] is None:
+                for row in wide:
+                    if row[:2] == ("untagged", 2) and abs(row[2] - o["drawn_in"]) <= dl.WIDTH_TOL_IN:
+                        held[row].append("named")
             elif o.get("kind") == "pocket" and not swung and not o.get("by_text"):
                 for row in wide:
                     if row[1] == 1 and abs(row[2] - o["drawn_in"]) <= dl.WIDTH_TOL_IN:
                         held[row].append("pocket")
     else:
-        _unread_doubts(found, entries, door, doubt, ppi, name)
+        _unread_doubts(found, entries, door, doubt, ppi, name, set(not_doors))
+        broad: Dict[str, List[int]] = defaultdict(list)     # drawn as wide as two leaves of the width at it
+        for k, e in enumerate(entries):
+            o = found[door[k]] if door[k] is not None and door[k] >= 0 else None
+            if e["row"][:2] == ("width", 1) and k not in doubt and o and o.get("unread") and o.get("drawn_in") \
+                    and not _swings(o) and o["drawn_in"] >= 1.5 * e["row"][2]:
+                doubt[k] = "kind"
+                broad[e["words"]].append(k)
+        for words, ks in sorted(broad.items()):
+            n = len(ks)
+            name([entries[k]["at"] for k in ks], words,
+                 f"{words} ({n}): the door at {_s(n, 'this tag', 'each of these tags')} is drawn wider than a single door of this "
+                 f"width, so {_s(n, 'it is', 'they are')} in no sure number")
+        for k, e in enumerate(entries):                     # (the count of the tags stands; what kind of doors they are does not)
+            if e["row"][0] == "width" and k not in doubt and door[k] is not None and door[k] >= 0 \
+                    and found[door[k]].get("unread") and not _swings(found[door[k]]):       # (a swing of that width is a single door's)
+                held[e["row"]].append("form")
     # ── a listed number run together with another ──
     rows_ = {e["row"][1]: e["row"] for e in entries if e["row"][0] == "mark" and str(e["row"][1]).isdigit()}
     for i, o in enumerate(found if read else ()):
         text = str(o["tags"][0]["text"]) if o["tags"] and i not in taken else ""
         for mark, row in rows_.items():
-            if text.isdigit() and len(text) > len(mark) >= 2 and (text.endswith(mark) or text.startswith(mark)):
+            if text.isdigit() and len(text) > len(mark) and (text.endswith(mark) or text.startswith(mark)) and (
+                    len(mark) >= 2 or (w := (sizes or {}).get(mark)) and dl.drawn_as(o, w)):
                 held[row].append("joined")
+    for i, o in enumerate(found if read else ()):           # two width tags read as one text
+        text = str(o["tags"][0]["text"]) if o["tags"] and i not in taken else ""
+        for v in set(re.findall(r'\d{2}(?=["”])', text)) if _RUN_ON.search(text) else ():
+            if ("width", o["n"], float(v)) in {e["row"] for e in entries}:
+                held[("width", o["n"], float(v))].append("joined")
+    for i, o in enumerate(found if read else ()):           # a second width tag at a door that is counted by neither
+        for t in o["tags"][1:] if i not in taken else ():
+            if ("width", 1, v := dl.tag_width(t)) in {e["row"] for e in entries}:
+                held[("width", 1, v)].append("second")
     rows = []
     counted = Counter(e["row"] for e in entries)
     for row in sorted(counted, key=str):
@@ -322,6 +406,9 @@ def _why(kind: str, n: int) -> str:
             "kind": f"{n} more {_s(n, 'is', 'are')} at a door drawn another way",
             "bare": f"{n} more {_s(n, 'has', 'have')} no swing and no doorway of this width",
             "mate": f"{n} more may be {_s(n, 'a pair', 'pairs')} of two widths",
+            "form": f"{n} of them {_s(n, 'is at a door', 'are at doors')} that could not be read",
+            "second": f"{n} more tag{_s(n, ' of this width stands', 's of this width stand')} at a door that has another",
+            "stray": f"{n} more {_s(n, 'has a width', 'have widths')} printed that may be another door's",
             "swap": f"{n} more {_s(n, 'stands', 'stand')} beside a mark that may be {_s(n, 'its own', 'their own')}",
             "alike": f"{n} more {_s(n, 'door is', 'doors are')} drawn like these with another width printed",
             "named": f"{n} more {_s(n, 'door', 'doors')} of this width {_s(n, 'is', 'are')} not counted",
@@ -371,10 +458,13 @@ def _other_kinds(found, entries, door, doubt: Dict[int, str], ppi: Optional[floa
              f"width, so {_s(n, 'it is', 'they are')} in no sure number")
 
 
-def _unread_doubts(found, entries, door, doubt: Dict[int, str], ppi: Optional[float], name) -> None:
+def _unread_doubts(found, entries, door, doubt: Dict[int, str], ppi: Optional[float], name, not_doors: set = frozenset()) -> None:
     """What is never confirmed even where the doors are not read."""
     marks = [k for k, e in enumerate(entries) if e["row"][0] == "mark" and k not in doubt]
     # ── two outlines round the letters of one schedule: the one with fewer tags is not shown to be the doors' ──
+    # (where the swings show which outline stands at doors, that outline is the doors', and not the one with more tags)
+    _outlines(entries, [k for k in marks if entries[k]["look"] in not_doors and door[k] is None], doubt, name, "another thing's")
+    marks = [k for k in marks if k not in doubt]
     looks = Counter(entries[k]["look"] for k in marks if entries[k]["look"])
     if len(looks) > 1:
         top = looks.most_common(2)
