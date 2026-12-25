@@ -170,6 +170,14 @@ def coverage_why(title: Any) -> str:
     return TF.coverage(title)[1]
 
 
+_LEGEND_TITLE = re.compile(r"LEGEND|SYMBOL|PARTITION|WALL TYPE|GENERAL NOTES|ABBREVIATION", re.I)
+
+
+def may_carry_a_legend(title: Optional[str]) -> bool:
+    """Whether a sheet's title says it holds the legend of the set, or its notes."""
+    return bool(_LEGEND_TITLE.search(str(title or "")))
+
+
 def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
     """THE ONE QUESTION every pairing path asks of every sheet it would compare: is this a plan of a whole floor, made to be compared? Else the
     refusal (never None for a sheet that is: no plan of a floor (demolition, life-safety ... titles), only part of its floor, or made for

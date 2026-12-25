@@ -246,7 +246,6 @@ def paint_covers(arch: dict, members: Sequence[dict]) -> Tuple[int, int]:
 #: a fill is what the sheet paints concrete with, without a legend that says so, when it lies under this share of the structural columns and walls
 #: (and at least this many of them), and this share of what it paints on that part of the plan is at them
 PAINT_MIN, PAINT_SHARE, PAINT_AT_THEM = 6, 0.8, 0.5
-_LEGEND_TITLE = re.compile(r"LEGEND|SYMBOL|PARTITION|WALL TYPE|GENERAL NOTES|ABBREVIATION", re.I)
 LEGEND_PAGES = 4
 NO_PAINT = "no legend shows which fill is concrete, and no one fill matches the structural columns and walls"
 
@@ -308,7 +307,8 @@ def _share_at(poly, members: Sequence[dict], pad: float) -> float:
 
 def legend_pages(index_rows: Sequence[dict]) -> List[dict]:
     """The architect's sheets of the set that carry a legend, a few."""
-    out = [p for p in index_rows if str(p.get("sheet_number") or "").strip().upper().startswith("A") and _LEGEND_TITLE.search(str(p.get("sheet_title") or ""))]
+    from lib.plan_sheet_kind import may_carry_a_legend
+    out = [p for p in index_rows if str(p.get("sheet_number") or "").strip().upper().startswith("A") and may_carry_a_legend(p.get("sheet_title"))]
     return out[:LEGEND_PAGES]
 
 
