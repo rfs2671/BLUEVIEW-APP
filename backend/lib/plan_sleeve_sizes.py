@@ -12,6 +12,8 @@ import re
 from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib import plan_sleeve_rule_words as W
+
 UP, DOWN = "up", "down"
 
 _FIG = r"(\d{1,2}(?:\s*-\s*\d{1,2}/\d{1,2}| \d{1,2}/\d{1,2})?|\d{1,2}/\d{1,2})"
@@ -129,6 +131,8 @@ def note_lines(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         return [dict(p, side=side) for side, ls in sorted((row.get("note_strokes") or {}).items()) for p in map(group_line, ls) if p]
     for side, ls in sorted((row.get("note_strokes") or {}).items()):
         out += [dict(p, side=side) for p in _parsed(ls)]
+    if not out and row.get("boxed"):                 # the note of a boxed tag may name its pipe and no way: 4" ST
+        out = [dict(p, side=side) for side, ls in sorted((row.get("note_strokes") or {}).items()) for p in map(group_line, ls) if p]
     return out or _parsed(row.get("note_lines") or ())
 
 
@@ -178,7 +182,7 @@ def unsure(row: Dict[str, Any], service: Optional[str]) -> Optional[str]:
         for ln in ls:
             t = str(ln or "").upper().replace("”", '"').strip()
             if not _parsed([ln]) and _may_say(t):
-                return f"a line of the note beside it could not be read ({t})"
+                return "a line of the note beside it could not be read" + ("" if "?" in t else f" ({t})")
     if _whose(note_lines(row), service)[1]:
         return "one line of its note names no service, and the note does not say which pipe that line speaks of"
     return None
@@ -242,6 +246,11 @@ def _whose(ls: List[dict], service: Optional[str]) -> Tuple[List[dict], bool]:
 
 def _mine(ls: List[dict], service: Optional[str]) -> List[dict]:
     return _whose(ls, service)[0]
+
+
+def own_lines(row: Dict[str, Any], service: Optional[str]) -> List[dict]:
+    """The lines of a riser's note that speak of its pipe of this service."""
+    return _mine(note_lines(row), service)
 
 
 def pipe_size(row: Dict[str, Any], service: Optional[str], way: str) -> Dict[str, Any]:
@@ -335,14 +344,16 @@ def rules_in(text: str, sheet: Optional[str] = None) -> List[Dict[str, Any]]:
     figure for it could be read. A sentence about walls alone, foundations, footings, beams or ducts gives none."""
     t = _numbers(re.sub(r"\s+", " ", str(text or "").upper().replace("’", "'")))
     out = []
-    for s in re.split(r"(?<=[A-Z0-9\")][A-Z\")])(?<! IN)(?<!\bMAX)(?<!\bMIN)(?<!\bDIA)(?<!\bAPPROX)[.;](?=\s|$)", t):
+    end = r"(?<=[A-Z0-9\")][A-Z\")])(?<! IN)(?<!\bMAX)(?<!\bMIN)(?<!\bDIA)(?<!\bAPPROX)"
+    for whole, k_, s in ((w, i, c) for w in re.split(end + r"\.(?=\s|$)", t) for i, c in enumerate(re.split(r";(?=\s|$)", w))):
         s = s.strip()
+        beside = [c for i, c in enumerate(re.split(r";(?=\s|$)", whole)) if i != k_]
         if not _FOR_HOLES.search(s) or _NOT_FLOOR.search(s) or (_WALL_ONLY.search(s) and not _FLOOR.search(s)):
             continue
         n = re.match(r"(\d{1,2}|[A-Z])[.)]\s", s)
-        base = {"minimum": True, "sheet": sheet, "note": n.group(1) if n else None, "quote": s[-260:].strip()}
+        base = {"minimum": True, "sheet": sheet, "note": n.group(1) if n else None, "quote": (s if W.says_no_more(beside) else whole)[-260:].strip()}
         plain = re.sub(r"\b(?:(?:SHALL|MUST|TO|SHOULD)\s+)?NOT? (?:BE )?(?:LESS|SMALLER) THAN\b", "", s)
-        says = "most" if _MOST.search(plain) else "some" if _SOME.search(plain) else "rule"
+        says = "most" if _MOST.search(plain) else "some" if _SOME.search(plain) or not W.for_every_pipe(s) or not W.says_no_more(beside) else "rule"
         unread = {"kind": "unread", "add_in": None, "over": None, "says": "unread", **base}
         st, m, k, at = _STEPS.search(s), _BIGGER.search(s), 1.0, None
         if (_FORBIDS.search(plain) and says == "rule") or _APART.search(plain):
@@ -397,7 +408,7 @@ def rule_for(found: Iterable[Dict[str, Any]], picked: Optional[Dict[str, Any]] =
         why = "the notes give more than one rule: " + " / ".join(_quoted(r) for r in ok[:3])
     elif part:
         some, most = [r for r in part if r["says"] == "some"], [r for r in part if r["says"] == "most"]
-        why = " and ".join(([f"a note gives a rule for some pipes only ({_quoted(some[0])})"] if some else []) + ([f"a note gives only the most a hole may be ({_quoted(most[0])})"] if most else []))
+        why = " and ".join(([f"a note gives a rule for some pipes or some places only ({_quoted(some[0])})"] if some else []) + ([f"a note gives only the most a hole may be ({_quoted(most[0])})"] if most else []))
     elif found:
         why = "the notes speak of the size of sleeves, but no rule could be read from them: " + " / ".join(_quoted(r) for r in found[:2])
     else:
@@ -439,5 +450,5 @@ def hole_for(size: Dict[str, Any], rule: Dict[str, Any]) -> Dict[str, Any]:
     return dict(none, status="project_note" if rule["source"] == "project_note" else "user_rule", d_in=made, at_least_in=round(want, 3), why=None)
 
 
-__all__ = ["UP", "DOWN", "inches", "said", "parse_line", "ways_said", "group_line", "note_lines", "row_ways", "ways_of", "unsure", "pipe_size", "agreed", "SUGGESTED", "FORMED", "OUTSIDE", "text_of_words", "rules_in",
+__all__ = ["UP", "DOWN", "inches", "said", "parse_line", "ways_said", "group_line", "note_lines", "own_lines", "row_ways", "ways_of", "unsure", "pipe_size", "agreed", "SUGGESTED", "FORMED", "OUTSIDE", "text_of_words", "rules_in",
            "rule_for", "hole_for"]

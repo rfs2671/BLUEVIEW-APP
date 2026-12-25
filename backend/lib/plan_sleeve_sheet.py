@@ -30,6 +30,8 @@ EDGE, STRIP, BAND = 26.0, 452.0, 34.0
 AROUND = 104.0
 INK, GREY, PALE, PAPER = (0.10, 0.12, 0.15), (0.42, 0.45, 0.49), (0.80, 0.82, 0.84), (1.0, 1.0, 1.0)
 RED, GRID = (0.80, 0.05, 0.08), (0.20, 0.23, 0.28)
+#: a column or wall that ends under the slab: it holds the slab and does not go on through this floor
+UNDER = (0.45, 0.30, 0.62)
 #: letters are 3/32 of an inch high at least, as an engineer's office asks of a sheet that is printed
 S_TAG, S_DIM = 9.6, 9.5
 
@@ -341,7 +343,9 @@ class _Plan:
         order = {"beam": 0, "transfer_beam": 0, "stair": 0}
         for m in sorted(self.doc["frame_members"], key=lambda m: order.get(m["kind"], 1)):
             q = [self.at(p) for p in m["polygon_pt"]]
-            if m["kind"] in ("beam", "transfer_beam"):
+            if m.get("under"):
+                page.polygon(q, None, UNDER, 0.9, (3, 2))
+            elif m["kind"] in ("beam", "transfer_beam"):
                 page.polygon(q, None, (0.40, 0.47, 0.56), 0.8, (6, 3))
             elif m["kind"] == "stair":
                 page.polygon(q, None, GREY, 0.7)
@@ -358,7 +362,7 @@ class _Plan:
     def names(self, page: Page, taken: Optional[T.Taken] = None):
         """The names of columns and walls, each on its own member, clear of grid lines and writing; one that has no clear place on it is left out."""
         for m in self.doc["frame_members"]:
-            if not m.get("tag") or m["kind"] not in ("column", "shear_wall", "wall"):
+            if not m.get("tag") or m.get("under") or m["kind"] not in ("column", "shear_wall", "wall"):
                 continue
             q = [self.at(p) for p in m["polygon_pt"]]
             xs, ys = [p[0] for p in q], [p[1] for p in q]
@@ -672,7 +676,12 @@ def _values(ss: List[dict], axis: str, plan: _Plan, datum) -> List[dict]:
     return out
 
 
-def _dim_things(k: int, g: List[dict], plan: _Plan) -> List[T.Thing]:
+def _named(values: List[dict]) -> List[dict]:
+    return [dict(v, text=f"No. {', '.join(str(s['no']) for s in v['of'])}:  {v['text']}") for v in values]
+
+
+def _dim_things(k: int, g: List[dict], plan: _Plan, numbered: bool = False) -> List[T.Thing]:
+    """`numbered`: the words begin with the numbers of their sleeves."""
     datum = plan.doc["grids"].get("datum")
     out = []
     own = [_symbol_box(plan.at(s["at_pt"]), _radius_pt(s, plan.ppi)) for s in g]
@@ -681,14 +690,28 @@ def _dim_things(k: int, g: List[dict], plan: _Plan) -> List[T.Thing]:
         if not ss:
             continue
         if datum:
-            out.append(_coordinate_thing((axis, k), _values(ss, axis, plan, datum), axis, plan, own))
+            vals = _values(ss, axis, plan, datum)
+            out.append(_coordinate_thing((axis, k), _named(vals) if numbered else vals, axis, plan, own))
             continue
         groups: Dict[tuple, List[dict]] = defaultdict(list)
         for s in ss:
             groups[(s["dims"][axis]["grid"], s["dims"][axis]["side"])].append(s)
         for key, v in sorted(groups.items()):
-            out.append(_line_thing((axis, k) + key, _values(v, axis, plan, None), axis, plan, own))
+            vals = _values(v, axis, plan, None)
+            out.append(_line_thing((axis, k) + key, _named(vals) if numbered else vals, axis, plan, own))
     return out
+
+
+def _astray(d: dict, plan: _Plan) -> bool:
+    """Whether the words of a dimension stand nearer to a sleeve they are not of than to their own: a reader would give them to that one."""
+    x, y = (d["box"][0] + d["box"][2]) / 2, (d["box"][1] + d["box"][3]) / 2
+    far = {s["no"]: math.dist(plan.at(s["at_pt"]), (x, y)) - _radius_pt(s, plan.ppi) for s in plan.doc["sleeves"]}
+    other = min((v for n, v in far.items() if n not in d["of"]), default=1e9)
+    return other < min(far[n] for n in d["of"]) and other < ASTRAY_PT
+
+
+#: words of a dimension farther than this (points) from every strange sleeve are not taken for theirs
+ASTRAY_PT = 90.0
 
 
 def _line_thing(who, values: List[dict], axis: str, plan: _Plan, own) -> T.Thing:
@@ -830,6 +853,22 @@ def annotate(plan: _Plan, taken: T.Taken) -> Dict[str, List[Any]]:
         out["left"] += [n for q in t.at["ink"] for n in q["of"]]
         taken.lift(t.who)
         things.remove(t)
+    # words that stand nearer to a strange sleeve than to their own carry their own number
+    groups_of = {id(t): t for t in things if t.who[0] != "tag" and t.at and any(_astray(d, plan) for d in t.at["ink"])}
+    for t in groups_of.values():
+        axis, nos = t.who[0], {n for d in t.at["ink"] for n in d["of"]}
+        new = [x for x in _dim_things(t.who[1], [s for s in ss if s["no"] in nos], plan, True) if x.who[0] == axis and x.who[2:] == t.who[2:]]
+        held = t.at
+        taken.lift(t.who)
+        for x in new:
+            x.who, x.own = t.who, t.own
+            x.place(taken)
+        if len(new) == 1 and new[0].at and new[0].at["conflicts"] < max(T.THROUGH, held["conflicts"] + 1e-6):
+            things.remove(t)
+            things += new
+        else:                                             # no clear room for the longer words: they stay as they were, on their line
+            taken.lift(t.who)
+            taken.add(t.who, held["boxes"], held["segs"])
     out["left"] = sorted(set(out["left"]))
     for t in things:
         if t.at:
@@ -923,8 +962,10 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
 
     def solid(page, x, y):
         page.rect(x - 9, y - 4, x + 9, y + 4, (0.70, 0.74, 0.78), (0.30, 0.34, 0.40), 0.9)
-    if doc["frame_members"]:
-        mark(None, "Columns and structural walls, from the framing plan", solid)
+    if any(not m.get("under") for m in doc["frame_members"]):
+        mark(None, "Columns and structural walls of this floor, from the framing plan", solid)
+    if any(m.get("under") for m in doc["frame_members"]):
+        mark(None, "Broken outline: a column or wall of the floor below that ends under this slab and holds it", lambda page, x, y: page.rect(x - 9, y - 4, x + 9, y + 4, None, UNDER, 0.9, (3, 2)))
 
     def shut(page, x, y):
         page.rect(x - 9, y - 5, x + 9, y + 5, None, GREY, 0.8, (4, 2))
@@ -992,7 +1033,7 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
             from lib.plan_sleeve_places import _nos
             out.append(f"There was no clear room on the plan for every dimension of {_nos(left).lower()}: {'they are' if len(left) > 1 else 'it is'} in the schedule.")
     elif doc["sleeves"]:
-        out.append("NO DIMENSIONS ON THIS FLOOR: " + (g.get("why") or "no grid lines could be proven") + ". Do not measure this sheet with a ruler.")
+        out.append("NO DIMENSIONS ON THIS FLOOR: " + (g.get("why") or "no grid lines could be proven") + ". No hole may be laid out from this sheet: it shows which pipes go through and about where, and its places are not to be scaled off.")
         if tol:
             out.append(f"Places are read from the drawings to within {said(tol['total_in'])} either way.")
     if g.get("left_out"):
@@ -1119,7 +1160,15 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
         rows.append((h, ink))
     if not rows:
         return _Block("SLEEVE SCHEDULE", _para("No sleeve is drawn on this floor. " + (doc.get("reason") or ""), w, f))
-    return _Block(f"SLEEVE SCHEDULE   {len(doc['sleeves'])} sleeve{'s' if len(doc['sleeves']) > 1 else ''}", rows, (f + 5.5, head))
+    return _Block(f"SLEEVE SCHEDULE   {count_words(doc)}", rows, (f + 5.5, head))
+
+
+def count_words(doc: dict, where: str = "") -> str:
+    """97 sleeves (95 without a pipe size, 95 with their service not known). What a crew cannot drill by yet stands beside the number, not in a list."""
+    ss = doc["sleeves"]
+    n, bare, who = len(ss), sum(1 for s in ss if not s["pipe_size"].get("inches")), sum(1 for s in ss if str(s["service"]).startswith("one of "))
+    more = ([f"{bare} WITHOUT A PIPE SIZE"] if bare else []) + ([f"{who} WITH ITS SERVICE NOT KNOWN" if who == 1 else f"{who} WITH THEIR SERVICE NOT KNOWN"] if who else [])
+    return f"{n} sleeve{'s' if n != 1 else ''}{where}" + (" (" + ", ".join(more) + ")" if more else "")
 
 
 def riser_words(s: dict) -> str:
@@ -1173,7 +1222,7 @@ def _questions(doc: dict, w: float, f: float) -> Optional[_Block]:
 
 # ── the sheet itself ───────────────────────────────────────────────────────
 
-def _border(page: Page, meta: dict, doc: dict, sheet_title: str):
+def _border(page: Page, meta: dict, doc: dict, sheet_title: str, plan: bool = True):
     """The frame, the band and the title block, the same on every sheet. The count of sheets is written last."""
     w, h = page.w, page.h
     page.rect(EDGE, EDGE, w - EDGE, h - EDGE, None, INK, 2.2)
@@ -1201,7 +1250,7 @@ def _border(page: Page, meta: dict, doc: dict, sheet_title: str):
     split = w - EDGE - 134
     page.line([(split, y), (split, h - EDGE)], INK, 0.8)
     cw = (STRIP - 134) / 3
-    for i, (a, b) in enumerate((("DATE", meta.get("date") or ""), ("SCALE", scale_words(doc["frame"]["ppi"]) if doc["frame"].get("ppi") else "none"), ("DRAWN BY", "LeveLog, from the sheets listed"))):
+    for i, (a, b) in enumerate((("DATE", meta.get("date") or ""), ("SCALE", "none" if not plan or not doc["frame"].get("ppi") else scale_words(doc["frame"]["ppi"]) + ("" if measured(doc) else ", not for layout")), ("DRAWN BY", "LeveLog, from the sheets listed"))):
         page.text(x + 10 + cw * i, y + 11, a, 6.8, GREY, bold=True)
         for j, ln in enumerate(wrap(b, 8.6, cw - 12)[:2]):
             page.text(x + 10 + cw * i, y + 23 + 10 * j, ln, 8.6, INK)
@@ -1221,12 +1270,18 @@ def _scale_bar(page: Page, x: float, y: float, ppi: float):
         page.text(x + a * f, y + 14, f"{a}'", 7.6, INK, anchor="middle")
 
 
-def _plan_title(page: Page, plan: _Plan, x: float, y: float, text: str, sub: str):
+def measured(doc: dict) -> bool:
+    """Whether the sheet gives dimensions: without them it carries no scale bar, for nobody may lay out a hole by it."""
+    return doc["grids"]["status"] == "proven" and any(s.get("dims") for s in doc["sleeves"])
+
+
+def _plan_title(page: Page, plan: _Plan, x: float, y: float, text: str, sub: str, bar: bool = True):
     page.text(x, y + 16, text, 17, INK, bold=True)
     w = max(width(text, 17, True), 250)
     page.line([(x, y + 21), (x + w, y + 21)], INK, 1.6)
     page.text(x, y + 33, sub, 9.5, INK)
-    _scale_bar(page, x + max(w, width(sub, 9.5)) + 40, y + 14, plan.ppi)
+    if bar:
+        _scale_bar(page, x + max(w, width(sub, 9.5)) + 40, y + 14, plan.ppi)
 
 
 def _paper(plan: _Plan) -> Tuple[str, float, float]:
@@ -1247,7 +1302,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
 
     def new(title: str, paper) -> Page:
         p = Page(paper[1], paper[2])
-        marks.append(_border(p, meta, doc, title))
+        marks.append(_border(p, meta, doc, title, plan is not None and not pages))
         pages.append(p)
         titles.append(title)
         return p
@@ -1273,7 +1328,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         notes = annotate(plan, taken)
         _draw_notes(first, plan, notes)
         plan.names(first, taken)
-        _plan_title(first, plan, left + 26, y0 + bh + AROUND, title_of(doc), f"SCALE {scale_words(plan.ppi)}   |   sleeves through the {doc['floor']['slab']}, seen from above")
+        _plan_title(first, plan, left + 26, y0 + bh + AROUND, title_of(doc), f"SCALE {scale_words(plan.ppi)}{'' if measured(doc) else ', not for layout'}   |   {count_words(doc, ' through the ' + doc['floor']['slab'])}, seen from above", measured(doc))
         below = y0 + bh + AROUND + 52
     else:
         first.text(left + 26, top + 60, f"NO SLEEVE PLAN OF THE {doc['floor']['label'].upper()} CAN BE DRAWN", 20, RED, bold=True)
@@ -1312,20 +1367,38 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         elif foot - below > 160:                          # else as much of the schedule as goes there, on under the same heading on the next sheet
             more = _flow(more, spots(first, cw, below))
     if rest or more:
+        # what is left goes on the smallest sheet that holds it, under a name that says what is there
+        title = "SCHEDULE AND LISTS" if any(b.title.startswith("SLEEVE SCHEDULE") for b in more) else "LISTS" if more else "NOTES"
+        small = next((p for p in SMALL + PAPERS if p[1] <= paper[1] and _holds(p, rest, more, cw, sw)), paper)
+        right, foot = small[1] - EDGE - STRIP, small[2] - EDGE
+        strip = [right + 12, top + 10, sw, foot - 272]
         free: List[List[float]] = []
 
         def column():
             if not free:
-                free.extend(spots(new("SCHEDULE AND LISTS", paper), cw, top + 16))
+                free.extend(spots(new(title, small), cw, top + 16))
             return free.pop(0)
         if rest:
-            page = new("SCHEDULE AND LISTS", paper)
+            page = new(title, small)
             _flow(rest, [[page, *strip]])
             free.extend(spots(page, cw, top + 16))
         _flow(more, [], column)
     for p, (x, y) in zip(pages, marks):
         p.text(x, y, f"SHEET {pages.index(p) + 1} OF {len(pages)}", 7.6, GREY, bold=True, anchor="middle")
     return {"pages": pages, "titles": titles, "paper": paper[0], "conflicts": notes["conflicts"], "notes": notes, "plan": plan}
+
+
+#: sheets for lists alone
+SMALL = (("11 x 17 in", 1224.0, 792.0), ("18 x 24 in", 1728.0, 1296.0))
+
+
+def _holds(paper, rest: Sequence[_Block], more: Sequence[_Block], cw: float, sw: float) -> bool:
+    """Whether one sheet of this paper takes the notes that are left in its strip and the lists beside it."""
+    right, foot, top = paper[1] - EDGE - STRIP, paper[2] - EDGE, EDGE + BAND
+    n = int((right - EDGE - 26) // (cw + 26))
+    if rest and _flow(rest, [[_Blank(), right + 12, top + 10, sw, foot - 272]]):
+        return False
+    return not more or n >= 1 and not _flow(more, [[_Blank(), EDGE + 26 + i * (cw + 26), top + 16, cw, foot - 14] for i in range(n)])
 
 
 def beside_page(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> Optional[Page]:
@@ -1343,7 +1416,12 @@ def beside_page(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None)
     plan.names(page)
     by_no = {s["no"]: s for s in doc["sleeves"]}
     green, amber = (0.05, 0.50, 0.24), (0.85, 0.45, 0.0)
-    same, extra = set(c["same"]) | set(c.get("place_only") or ()), set(c["extra"])
+    same, place, extra, unsaid = set(c["same"]), set(c.get("place_only") or ()), set(c["extra"]), set(c.get("not_compared") or ())
+    blue, grey = (0.10, 0.35, 0.75), (0.45, 0.45, 0.45)
+    for m in c.get("other_trades") or ():
+        x, y = plan.at(m["at_pt"])
+        if EDGE + 8 < x < page.w - EDGE - STRIP - 8 and EDGE + BAND + 8 < y < page.h - EDGE - 8:
+            page.circle(x, y, 4.2, None, grey, 0.8)
     out = 0
     for m in c["missing"]:
         x, y = plan.at(m["at_pt"])
@@ -1358,20 +1436,21 @@ def beside_page(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None)
         page.circle(*q, 3.4, None, amber, 1.0)
     for n, s in by_no.items():
         x, y = plan.at(s["at_pt"])
-        col = green if n in same else INK if n in extra else amber
+        col = green if n in same else blue if n in place else grey if n in unsaid else INK if n in extra else amber
         page.rect(x - 2.4, y - 2.4, x + 2.4, y + 2.4, col)
     x = page.w - EDGE - STRIP + 12
     y = EDGE + BAND + 20
-    rows = [(green, "square", f"Same place: {len(same)}"), (amber, "square", f"Moved: {len(c['moved'])}. The line runs to where the job's sheet has it"), (INK, "square", f"Only in this drawing: {len(extra)}"),
-            (RED, "ring", f"Only on the job's sleeve sheet: {len(c['missing'])}" + (f", {out} of them off this page" if out else ""))]
+    rows = [(green, "square", f"Same place, same service: {len(same)}"), (blue, "square", f"A hole at its place; which pipe is not known here: {len(place)}"),
+            (amber, "square", f"Moved: {len(c['moved'])}. The line runs to where the job's sheet has it"), (grey, "square", f"Could not be compared (no service or size): {len(unsaid)}"), (INK, "square", f"Only in this drawing: {len(extra)}"),
+            (RED, "ring", f"Only on the job's sleeve sheet: {len(c['missing'])}" + (f", {out} of them off this page" if out else "")), (grey, "ring", f"Its holes for ducts and other trades: {len(c.get('other_trades') or ())}")]
     page.text(x, y, "WHAT THE MARKS MEAN", 9.5, INK, bold=True)
     for i, (col, kind, t) in enumerate(rows):
         yy = y + 20 + 16 * i
         page.rect(x + 3, yy - 6, x + 8, yy - 1, col) if kind == "square" else page.circle(x + 5.5, yy - 3.5, 4.2, None, col, 1.1)
         page.text(x + 18, yy, t, 8.4, INK)
     for i, ln in enumerate(wrap(c["text"] + " The job's sheet was laid beside this drawing after it was made.", 8.4, STRIP - 24)):
-        page.text(x, y + 96 + 11 * i, ln, 8.4, INK)
-    _plan_title(page, plan, EDGE + 26, plan.on[3] + AROUND, title_of(doc), f"SCALE {scale_words(plan.ppi)}   |   against {c['sheet'].get('sheet_number') or 'the job sleeve sheet'}")
+        page.text(x, y + 30 + 16 * len(rows) + 11 * i, ln, 8.4, INK)
+    _plan_title(page, plan, EDGE + 26, plan.on[3] + AROUND, title_of(doc), f"SCALE {scale_words(plan.ppi)}   |   against {c['sheet'].get('sheet_number') or 'the job sleeve sheet'}", measured(doc))
     return page
 
 

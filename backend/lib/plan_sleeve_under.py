@@ -60,9 +60,18 @@ def _grey(c: Any) -> bool:
     return max(v) - min(v) <= 12 and 90 <= sum(v) / 3 <= 215
 
 
+#: a filled letter is drawn round its outline: an I has few sides and an S many, and a word is kept whole or it is nonsense
+LETTER_ITEMS = 1000
+
+
+def _letter_size(d: dict) -> bool:
+    r = d.get("rect")
+    return bool(r) and max(r[2] - r[0], r[3] - r[1]) < LETTER_PT
+
+
 def rooms(drawings: Sequence[dict]) -> Optional[bytes]:
     """The grey background of a plumbing sheet; None when it has none."""
-    got = [d for d in drawings if _grey(d.get("colour")) and not (d.get("filled") and len(d.get("items") or ()) > 8)]
+    got = [d for d in drawings if _grey(d.get("colour")) and not (d.get("filled") and len(d.get("items") or ()) > (LETTER_ITEMS if _letter_size(d) else 8))]
     runs = _runs(got)
     return pack(runs) if sum(len(r) - 1 for r in runs) >= FEWEST else None
 

@@ -127,7 +127,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     def on(p):
         return at(plan.at(p))
     for m in doc["frame_members"]:
-        name = f.layer("STRUCTURE-" + str(m["kind"]).upper().replace("_", "-"), 8, "DASHED" if "beam" in m["kind"] else "CONTINUOUS")
+        name = f.layer("STRUCTURE-" + ("UNDER-THIS-SLAB-" if m.get("under") else "") + str(m["kind"]).upper().replace("_", "-"), 8, "DASHED" if "beam" in m["kind"] or m.get("under") else "CONTINUOUS")
         f.ring(name, [on(p) for p in m["polygon_pt"]])
     for o in doc["openings"]:
         f.ring(f.layer("STRUCTURE-OPENING", 9, "DASHED"), [on(p) for p in o["polygon_pt"]])

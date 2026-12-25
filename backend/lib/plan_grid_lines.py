@@ -203,7 +203,7 @@ def _read_at(page, ppi: Optional[float]) -> Dict[str, Any]:
         return none
     segs = _segments(drawings)
     near = _Near(segs)
-    found, bent = [], []
+    found, bent, open_ = [], [], []
     for c, n in named:
         ways = [(u, _reach(segs, c, u)[0]) for u in _direction(near, c)]
         ways = [(u, e) for u, e in ways if e - c[2] >= LONG_PT]
@@ -212,10 +212,13 @@ def _read_at(page, ppi: Optional[float]) -> Dict[str, Any]:
             found.append({"name": n, "c": c, "u": u, "end": e})
         elif not ways and _arc_leaves(drawings, c):
             bent.append(n)
+        else:
+            open_.append((c, n))
     if len(found) < 2:
         return dict(none, left_out=[{"name": n, "why": "its line is curved"} for n in bent])
-    fams = _families(found)
-    out: Dict[str, Any] = {"status": "not_proven", "why": None, "ppi": ppi, "lines": [], "checks": [], "left_out": [{"name": n, "why": "its line is curved"} for n in bent]}
+    fams, alone = _families(found)
+    out: Dict[str, Any] = {"status": "not_proven", "why": None, "ppi": ppi, "lines": [], "checks": [], "left_out": [{"name": n, "why": "its line is curved"} for n in bent]
+                           + [{"name": f["name"], "why": "no line runs beside it, so nothing printed can prove its place"} for f in alone] + _not_followed(open_, found, near)}
     if not ppi:
         return dict(out, why="the scale of the sheet was not read, so its grid could not be measured")
     lengths = printed_lengths(boxes)
@@ -250,7 +253,28 @@ def _arc_leaves(drawings, c) -> bool:
     return False
 
 
-def _families(found: List[dict]) -> List[List[dict]]:
+#: a bubble of a grid is about as large as the bubbles whose lines were followed (share), and it stands this near (its radii) beside its own line's axis when the
+#: line's other end was followed
+LIKE_BUBBLE, BESIDE_R = 0.06, 3.0
+
+
+def _not_followed(open_: Sequence[tuple], found: Sequence[dict], near: "_Near") -> List[Dict[str, str]]:
+    """The bubbles with a grid's name whose line was not found (a leader bent aside, a line cut short): the line is on the sheet all the same, and a second
+    line may have its name. A bubble at the other end of a line that was followed is that line's own."""
+    out = []
+    for c, n in open_:
+        if not any(abs(f["c"][2] - c[2]) <= LIKE_BUBBLE * f["c"][2] for f in found):
+            continue
+        if not any(abs(math.dist((x, y), c[:2]) - c[2]) <= RIM_PT and math.dist((u, v), c[:2]) > c[2] + RIM_PT for x, y, u, v in near.ends(c[0], c[1], c[2] + RIM_PT + 1)):
+            continue                                            # nothing leaves its rim: a room's or a door's number
+        if any(f["name"] == n and abs((c[0] - f["c"][0]) * f["u"][1] - (c[1] - f["c"][1]) * f["u"][0]) <= BESIDE_R * c[2] for f in found):
+            continue
+        out.append({"name": n, "why": "its line could not be followed"})
+    return out
+
+
+def _families(found: List[dict]) -> Tuple[List[List[dict]], List[dict]]:
+    """(the lines that run one way, direction by direction, the lines that run alone)"""
     fams: List[List[dict]] = []
     for f in found:
         a = math.degrees(math.atan2(f["u"][1], f["u"][0])) % 180.0
@@ -279,7 +303,7 @@ def _families(found: List[dict]) -> List[List[dict]]:
             else:
                 lines.append({"name": f["name"], "off": off, "u": u, "n": n, "p1": p1, "p2": p2, "c": [(cx, cy)]})
         out.append(sorted(lines, key=lambda q: q["off"]))
-    return [g for g in out if len(g) >= 2]
+    return [g for g in out if len(g) >= 2], [ln for g in out if len(g) < 2 for ln in g]
 
 
 def _prove(fam: List[dict], lengths: Sequence[dict], ppi: float) -> Tuple[List[dict], List[dict], List[dict]]:

@@ -1,7 +1,11 @@
 """THE APP'S SLEEVES AGAINST THE JOB'S OWN SLEEVE SHEET, when the set has one: same, moved and by how much, missing, extra, another size.
 
 Run only AFTER a floor's drawing is made (lib.plan_sleeve_places never sees the sheet): the comparison is laid beside the drawing and changes nothing in
-it. Each of the app's sleeves is matched with one hole of the sheet at most, of a service it can be, so that the whole floor's distances are smallest.
+it. Each of the app's sleeves is matched with one hole of the sheet at most, so that the whole floor's distances are smallest, and like only with like:
+  - at the same place: a hole of the pipe's own service (or, when the app does not know the service, of one it can be: a match by place alone);
+  - "moved": the same service AND the same size of hole. The sheet does not print which hole is a riser's and which a fixture's, so without both a riser near
+    a toilet's hole would be called moved to it. Without a service or a size the app says that it could not compare;
+  - the openings for ducts and other trades are counted, and never held against a pipe.
 
 Pure: rows in, plain data out."""
 from __future__ import annotations
@@ -43,27 +47,45 @@ def _centre(r: dict):
     return None if not p else (sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p))
 
 
+#: holes of the sheet that no pipe of a plumbing plan goes through, whatever stands near
+OTHER_TRADES = {"duct openings", "elec. lines", "electrical", "sprinkler", "ducts", "duct"}
+
+
+def _moves(s: dict, h: dict) -> bool:
+    """Whether a sleeve and a hole that stand apart may be called one hole moved: one known service and one known size on both."""
+    a, b = s["hole"]["d_in"], h.get("printed_size_in")
+    return not str(s["service"]).startswith("one of ") and bool(a) and isinstance(b, (int, float)) and abs(a - b) <= SIZE_IN
+
+
 def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = None) -> Optional[Dict[str, Any]]:
     """The `comparison` of one `sleeve_floor` document with the rows lib.plan_sleeves read from the job's sleeve sheet of the same floor; None when there is
     none or the two are not on one plan."""
     ppi, page = doc["frame"].get("ppi"), doc["frame"].get("a_page_id")
-    mine = [h for h in holes if str(h.get("floor")) == doc["floor"]["key"] and _centre(h) and (h.get("a_sheet") or {}).get("page_id") in (None, page)]
-    if not mine or not ppi:
+    all_ = [h for h in holes if str(h.get("floor")) == doc["floor"]["key"] and _centre(h) and (h.get("a_sheet") or {}).get("page_id") in (None, page)]
+    if not all_ or not ppi:
         return None
-    rms, _w = _lineup_in(mine[0].get("registration"), ppi)
+    mine = [h for h in all_ if h.get("kind") != "opening" and str(h.get("system")) not in OTHER_TRADES]
+    rest = [h for h in all_ if not any(h is x for x in mine)]
+    rms, _w = _lineup_in(all_[0].get("registration"), ppi)
     base = max((s["tolerance_in"] for s in doc["sleeves"]), default=1.0)
     same_in = round(math.hypot(base, 3 * (rms or 0.0)), 2)
     drawn = {str(h.get("system")) for h in mine}
     S, at = doc["sleeves"], [_centre(h) for h in mine]
     pair: Dict[int, int] = {}
-    if S:
+    near: Dict[int, float] = {}                          # a sleeve that may be a hole of the sheet near it, and that nothing shows to be
+    if S and mine:
         far = 1e6
         cost = np.full((len(S), len(mine)), far)
         for i, s in enumerate(S):
             ok = _can_be(s["service"], drawn)
             for j, h in enumerate(mine):
                 d = math.dist(s["at_pt"], at[j]) / ppi
-                if d <= MOVED_MAX_IN and str(h.get("system")) in ok:
+                if d > MOVED_MAX_IN or str(h.get("system")) not in ok:
+                    continue
+                if d > same_in and not _moves(s, h):
+                    if str(s["service"]).startswith("one of ") or not s["hole"]["d_in"] or not h.get("printed_size_in"):
+                        near[i] = min(d, near.get(i, far))
+                else:
                     cost[i, j] = d - MOVED_MAX_IN * 4          # one more pair is worth more than any shorter distance
         from scipy.optimize import linear_sum_assignment
         for i, j in zip(*linear_sum_assignment(cost)):
@@ -84,13 +106,16 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
             size.append({"no": s["no"], "ours_in": a, "sheet_in": b})
     used = set(pair.values())
     missing = [{"service": h.get("system"), "size_text": _size(h), "kind": h.get("kind"), "at_pt": [round(v, 2) for v in at[j]]} for j, h in enumerate(mine) if j not in used]
-    extra = [s["no"] for i, s in enumerate(S) if i not in pair]
-    sh = (sheet or mine[0]).get("sheet") or {}
+    extra = [s["no"] for i, s in enumerate(S) if i not in pair and i not in near]
+    unsaid = [s["no"] for i, s in enumerate(S) if i not in pair and i in near]
+    sh = (sheet or all_[0]).get("sheet") or {}
     return {"sheet": {"sheet_number": sh.get("sheet_number"), "title": sh.get("sheet_title"), "file_name": sh.get("file_name"), "page_number": sh.get("page_number"), "page_id": sh.get("page_id")},
-            "on_sheet": len(mine), "same": same, "place_only": place, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
-            "text": f"Of {len(mine)} holes on the job's sleeve sheet the app draws {len(same)} at the same place"
-                    + (f", {len(place)} at a place where the app could not say which pipe it is," if place else "") + f" and {len(moved)} moved; {len(missing)} are not in the app's drawing, and "
-                    f"{len(extra)} of the app's are not on the sheet."}
+            "on_sheet": len(all_), "pipes_on_sheet": len(mine), "other_trades": [{"service": h.get("system"), "size_text": _size(h), "at_pt": [round(v, 2) for v in _centre(h)]} for h in rest], "not_compared": unsaid, "same": same, "place_only": place, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
+            "text": f"The job's sleeve sheet has {len(mine)} round holes for pipes" + (f" (and {len(rest)} holes for ducts and other trades, not compared here)" if rest else "")
+                    + f". The app draws {len(same)} of them at the same place" + (f", {len(place)} at a place where it could not say which pipe it is," if place else "")
+                    + f" and {len(moved)} moved; {len(missing)} are not in the app's drawing."
+                    + (f" {len(unsaid)} of the app's sleeves stand near a hole that could be theirs, and without a known service and size nothing shows that it is." if unsaid else "")
+                    + f" {len(extra)} of the app's have no such hole on the sheet."}
 
 
 def by_group(rows: Sequence[dict], *keys: str) -> List[Dict[str, Any]]:
@@ -102,4 +127,4 @@ def by_group(rows: Sequence[dict], *keys: str) -> List[Dict[str, Any]]:
     return [dict(zip(keys, k), count=c) for k, c in sorted(n.items(), key=lambda kv: (-kv[1], str(kv[0])))]
 
 
-__all__ = ["compare", "by_group", "MOVED_MAX_IN"]
+__all__ = ["compare", "by_group", "MOVED_MAX_IN", "OTHER_TRADES"]

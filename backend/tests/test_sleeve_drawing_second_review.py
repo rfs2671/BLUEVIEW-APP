@@ -167,11 +167,11 @@ def test_a_plumbing_plan_whose_title_names_no_floor_is_named_everywhere():
     f.close()
 
 
-def test_a_ground_floor_title_is_found_among_the_pages():
+def test_a_title_that_names_no_floor_is_found_among_the_pages():
     pages = [{"page_id": str(i), "sheet_number": n, "sheet_title": t, "discipline": "P"} for i, (n, t) in enumerate((("P-101", "PLUMBING GROUND FLOOR PLAN"), ("P-102", "PLUMBING SECOND FLOOR PLAN"),
              ("P-103", "PLUMBING TYPICAL FLOOR PLAN (3RD THRU 9TH)"), ("P-300", "PLUMBING RISER DIAGRAM")))]
     find = getattr(P, "unnamed_sheets", lambda p: [])
-    assert [u["sheet"] for u in find(pages)] == ["P-101", "P-103"]
+    assert [u["sheet"] for u in find(pages)] == ["P-103"]              # a GROUND FLOOR is a floor with a name of its own
 
 
 # ── what holds the slab ────────────────────────────────────────────────────

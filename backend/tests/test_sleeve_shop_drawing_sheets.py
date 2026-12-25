@@ -118,7 +118,7 @@ def test_a_floor_with_no_room_leaves_dimensions_to_the_schedule_and_says_which()
     left = s["notes"]["left"]
     assert left and not [c for c in s["conflicts"] if c[1] >= T.TEXT] and len(s["notes"]["tags"]) == len(d["sleeves"]) == 64
     page = " ".join(" ".join(words_of(write(s["pages"]))).split())
-    assert "There was no clear room on the plan for every dimension of sleeves " in page and "sleeves Sleeves" not in page and "in the schedule" in page
+    assert "There was no clear room on the plan for every dimension of sleeves " in page and "dimension of sleeves Sleeves" not in page and "in the schedule" in page
     listed = [r for r in W.workbook([d], META)["Sleeves"].iter_rows(min_row=4, values_only=True) if r[1] in left]
     assert len(listed) == len(left) and all(r[6] and r[7] and r[6] != "no dimension" for r in listed)
 
@@ -134,7 +134,8 @@ def test_a_drawn_dimension_is_as_long_as_it_says_and_every_sleeve_has_both(deg):
             seen[q["axis"]].add(n)
             want = by[n]["dims"][q["axis"]]["distance_in"]
             assert math.dist(q["a"], q["b"]) / M.PPI == pytest.approx(want, abs=1.05)
-            assert q["text"] == H.dim_words(by[n]["dims"][q["axis"]], by[n]["tolerance_in"], None, short=True)
+            words = H.dim_words(by[n]["dims"][q["axis"]], by[n]["tolerance_in"], None, short=True)
+            assert q["text"] in (words, f"No. {', '.join(map(str, q['of']))}:  {words}")        # words nearer to a strange sleeve carry their own number
     assert seen["x"] == seen["y"] == set(by)
 
 

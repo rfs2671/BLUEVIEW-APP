@@ -31,6 +31,7 @@ ok(typeof S.noFloorSheets === 'function' && /P-109/.test(S.noFloorSheets({ sheet
 ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, 2 not placed.', 'a floor says its counts');
 ok(!/nothing for the engineer/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })) && /not checked against columns and walls/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })), 'a floor that was not checked never says all clear');
 ok(/2 to confirm/.test(S.floorLine({ drawn: true, placed: 5, decide: 0, confirm: 2 })), 'a floor says how many sleeves are not sure');
+ok(/^97 sleeves, 95 without a size, 90 not known which pipe/.test(S.floorLine({ drawn: true, placed: 97, no_size: 95, no_service: 90 })) && !/without a size|which pipe/.test(S.floorLine({ drawn: true, placed: 5 })), 'the count of a floor never stands without what is missing from it');
 ok(/Plumbing only/.test(card(FIX.ready.list).note), 'the card says that it is plumbing only');
 ok(S.wantedSet({ sets: [{ track: 'filed' }] }, 'post_co') === null && S.wantedSet({ sets: [{ track: 'filed' }] }, 'filed') === 'filed', 'a set the drawing does not have is never asked for');
 
@@ -50,6 +51,7 @@ ok(S.endsAnswer(c3, new Set(['b'])).join() === 'b' && S.endsAnswer(c3, new Set([
 ok(S.answeredLine({ text: 'Which?', value: ['a', 'b'], of: 5, by: 'Pat' }) === 'Which? 2 of 5 picked, said Pat.', 'an answer is shown with who gave it');
 ok(S.comparisonLine({ same: 16, moved: 51, missing: 179, extra: 28, wrong_size: 0 }) === "16 sleeves are in the same place, 51 moved, 179 only on the job's sheet, 28 only on this draft.", 'the comparison in one line');
 ok(/7 at a place where we could not tell/.test(S.comparisonLine({ same: 1, place_only: 7, moved: 0, missing: 0, extra: 0 })), 'a match by place alone is not called the same');
+ok(/53/.test(S.comparisonLine({ same: 0, moved: 0, missing: 200, extra: 16, not_compared: 53 })) && /24/.test(S.comparisonLine({ same: 0, moved: 0, missing: 0, extra: 0, other_trades: 24 })), 'what could not be compared, and the holes of other trades, are said');
 ok(!/last sheet of the PDF|Nothing in the way/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.checked\.framing/.test(read('src/components/SleeveDrawing.jsx')), 'the screen gives no all-clear of its own and sends nobody to the PDF for the comparison');
 
 ok(S.filePath('2', 'sheet.pdf', 'filed') === 'sleeve-drawings/2/sheet.pdf?set=filed' && S.filePath(null, 'sheet.pdf') === 'sleeve-drawings/all/sheets.pdf' && S.filePath(null, 'schedule.xlsx') === 'sleeve-drawings/all/schedule.xlsx', 'the files\' addresses');

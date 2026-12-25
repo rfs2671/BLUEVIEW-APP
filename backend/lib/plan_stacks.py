@@ -1919,6 +1919,22 @@ def _K_named(page: dict) -> Tuple[str, ...]:
     return tuple(lv) if st == "named" else ()
 
 
+def _own_name(title: Optional[str]) -> Optional[str]:
+    """A floor's own name (GROUND FLOOR, LOBBY LEVEL, PENTHOUSE) that lib.plan_title_floors does not number, as a token of its own; None when the
+    title names no floor, several, or one that is read already. It says nothing of which number the floor is: only a sheet titled the SAME name goes with it."""
+    from lib import plan_sheet_kind as K
+    from lib import plan_sleeve_titles as N
+    if K.floors_status(title)[0] == "named" or not N.in_known_words(title):
+        return None
+    got = N.floor_keys(title)
+    return f"NAME_{got[0].upper()}" if len(got) == 1 else None
+
+
+def _known_words(title: Optional[str]) -> Optional[str]:
+    from lib import plan_sleeve_titles as N
+    return N.in_known_words(title)
+
+
 def _K_same(level: str, levels: Sequence[str]) -> bool:
     from lib import plan_sheet_kind as K
     return K.same_floor([level], levels)
@@ -1965,6 +1981,8 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
     ONE architectural plan titled at the first floor (FLOOR_1), or is refused
     when there is not exactly one. It never enters a series' majority."""
     arch_by_level: Dict[str, List[dict]] = defaultdict(list)
+    #: a plan titled by a floor's own name (GROUND FLOOR), which only a sheet of the same name goes with
+    arch_by_name: Dict[str, List[dict]] = defaultdict(list)
     arch_excluded: List[str] = []
     #: a plan titled for SEVERAL numbered floors ("5TH, 6TH, 7TH FLOOR PLAN"), by those floors
     arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
@@ -1979,6 +1997,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
     for a in arch:
         s = _series(a.get("sheet_number"))
         if not s or not _K_is_arch(a) or not is_plan(a):
+            continue
+        own = _own_name(a.get("sheet_title"))
+        if own and not _K_whole(dict(a, sheet_title=_known_words(a.get("sheet_title")))):
+            arch_by_name[own].append(a)
             continue
         bad = _K_whole(a)
         if bad:
@@ -2018,6 +2040,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             continue
         lvl, why = title_level(p.get("sheet_title"))
         floors = None
+        named_same = [] if lvl else arch_by_name.get(_own_name(p.get("sheet_title")) or "") or []
+        if len(named_same) == 1:
+            cand[f"{s[0]}-{s[1]}"].append((p, named_same[0], s[2] - _series(named_same[0]["sheet_number"])[2]))
+            continue
         if not lvl:
             # THE TYPICAL FLOOR (operator ruling 2026-12-17, "count once per floor"): one plan
             # titled for floors 5, 6 and 7 counts once per floor its title names, labelled
@@ -2064,6 +2090,8 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
                                    f"({', '.join(a['sheet_number'] for a in match)}), and nothing says which one to use"))
             else:
                 # the count of plans that ANSWERED is not the count of plans there are: say what there is, and why each was not used
+                arch_excluded += [f"{a.get('sheet_number')} (title {a.get('sheet_title')!r} names its floor by a name and no number)" for v in arch_by_name.values() for a in v
+                                  if not any(str(x).startswith(f"{a.get('sheet_number')} (") for x in arch_excluded)]
                 there = sorted({w for w in arch_by_level} | {l for lv, _a in arch_compound for l in lv} | {f"FLOOR_{f}" for t in arch_typical for f in t})
                 refused.append((p, f"{num}: no architectural plan that could be used is titled for {word}"
                                    + (f" (the ones that could are titled for {K_level_words(there)})" if there else "")

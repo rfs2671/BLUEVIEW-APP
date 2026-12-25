@@ -327,7 +327,10 @@ def test_the_comparison_never_matches_another_service():
     h = sleeve_rows(d)
     h[0]["system"] = "sprinkler"
     c = C.compare(d, h)
-    assert not c["same"] and c["extra"] == [1] and len(c["missing"]) == 1
+    assert not c["same"] and c["extra"] == [1] and not c["missing"] and len(c["other_trades"]) == 1          # a hole of another trade is no pipe this drawing lost
+    h[0]["system"] = "vent"
+    c = C.compare(d, h)
+    assert not c["same"] and not c["moved"] and c["extra"] == [1] and len(c["missing"]) == 1
 
 
 # ── the sheets themselves ───────────────────────────────────────────────────

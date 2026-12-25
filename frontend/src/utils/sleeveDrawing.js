@@ -60,7 +60,7 @@ export function wantedSet(data, picked) {
 export function floorLine(f) {
   if (!f) return '';
   if (!f.drawn) return 'No plan could be drawn.';
-  return [n(f.placed, 'sleeve'), f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
+  return [n(f.placed, 'sleeve'), f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
     f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
 }
 
@@ -116,7 +116,7 @@ export function answeredLine(a) {
 
 export function comparisonLine(c) {
   if (!c) return '';
-  return [n(c.same, 'sleeve is', 'sleeves are') + ' in the same place', c.place_only ? `${c.place_only} at a place where we could not tell which pipe it is` : '', `${c.moved} moved`, `${c.missing} only on the job's sheet`, `${c.extra} only on this draft`, c.wrong_size ? `${c.wrong_size} with another size` : ''].filter(Boolean).join(', ') + '.';
+  return [n(c.same, 'sleeve is', 'sleeves are') + ' in the same place', c.place_only ? `${c.place_only} at a place where we could not tell which pipe it is` : '', `${c.moved} moved`, `${c.missing} only on the job's sheet`, `${c.extra} only on this draft`, c.not_compared ? `${c.not_compared} could not be compared (the service or the size is not known)` : '', c.other_trades ? `${n(c.other_trades, 'hole')} for ducts and other trades left aside` : '', c.wrong_size ? `${c.wrong_size} with another size` : ''].filter(Boolean).join(', ') + '.';
 }
 
 // ── the files ────────────────────────────────────────────────────────────────

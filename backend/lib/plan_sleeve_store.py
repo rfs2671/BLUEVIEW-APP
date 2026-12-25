@@ -191,7 +191,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers={a["id"]: a["value"] for a in person.get("answers") or ()}, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
-                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), **base)
+                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), **base)
     if holes:
         from lib import plan_sleeve_compare as C
         for d in docs:
@@ -216,10 +216,15 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
     return {"status": "ready", "draft": H.DRAFT, "made_at": made_at, "date": date, "sets": list(sets), "set": track,
             "rule": {"project_note": _note_of(rule), "notes": list(rule.get("notes") or ())[:3], "why": rule.get("why"), "source": rule.get("source"), "add_in": rule.get("add_in"), "words": H.rule_words(rule) if rule else "", "suggested_add_in": SUGGESTED["add_in"],
                      "needed": bool(needs and rule.get("source") == "none"), "by": rule.get("chosen_by"), "at": H.day_words(rule["chosen_at"]) if rule.get("chosen_at") else None},
-            "floors": [{"key": d["floor"]["key"], "label": d["floor"]["label"], "number": H.number_of(d["floor"]), "placed": len(d["sleeves"]), "not_placed": d["counts"]["not_placed"],
+            "floors": [{"key": d["floor"]["key"], "label": d["floor"]["label"], "number": H.number_of(d["floor"]), "placed": len(d["sleeves"]), **missing_of(d), "not_placed": d["counts"]["not_placed"],
                         "decide": len(d["trouble"]), "confirm": sum(1 for s in d["sleeves"] if s.get("doubt")), "checked": bool((d.get("checked") or {}).get("framing")) and bool(d["sleeves"]), "questions": sum(q["id"] != "hole_rule" for q in d["questions"]), "dimensions": d["grids"]["status"] == "proven" and bool(d["sleeves"]),
                         "drawn": bool(d["frame"].get("ppi") and d["sleeves"])} for d in docs],
             "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" for u in unnamed]}
+
+
+def missing_of(doc: dict) -> Dict[str, int]:
+    """What a crew cannot drill by yet: how many sleeves of a floor have no pipe size, and how many no known service."""
+    return {"no_size": sum(1 for s in doc["sleeves"] if not s["pipe_size"].get("inches")), "no_service": sum(1 for s in doc["sleeves"] if str(s["service"]).startswith("one of "))}
 
 
 def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
@@ -249,7 +254,8 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
             "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "hole": H.hole_words(s),
                          "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
                          "decide": s["trouble"], "confirm": s.get("doubt") or []} for s in doc["sleeves"]],
-            "comparison": None if not c else {"text": c["text"], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"])}}
+            "comparison": None if not c else {"text": c["text"], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
+                                                      "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ())}}
 
 
 def places_of(doc: dict, kind: str) -> List[dict]:
