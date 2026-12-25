@@ -3070,12 +3070,17 @@ def merge(elements: List[dict], colset: Optional[dict], page_row: dict) -> List[
         b = SC._poly_box(e["polygon"])
         return any(all(abs(b[i] - c[i]) <= 2.0 for i in range(4)) for c in boxes)
     out = [e for e in elements if not same(e)]
+    outlines = [(SC._poly_box(e["polygon"]), e) for e in elements if e.get("element") == "column" and same(e)]
     # the floors this sheet's own title names, in this module's words: an elevator bulkhead is its own level
     own = levels_of(page_row.get("sheet_title"))
     known = K.floors_of(page_row.get("sheet_title"))
     as_level = {known[0]: own[0]} if len(own) == len(known) == 1 and own != known else {}
     views = plan.get("views") or {}
-    for c in plan["columns"]:
+    for c, box in zip(plan["columns"], boxes):
+        was = next((e for b, e in outlines if all(abs(b[i] - box[i]) <= 2.0 for i in range(4))), None)
+        # its measured sides: the comparison with the architect's plan takes the scale of the sheet from them
+        sides = {k: (was.get("attrs") or {}).get(k) for k in ("thickness_in", "length_in")} if was else \
+            dict(zip(("thickness_in", "length_in"), sorted(c["drawn_in"]))) if c.get("drawn_in") else {}
         ev = {"mark_is": c["by"], "printed": c["printed"], "column_by_mark": {k: v for k, v in c.items() if k not in ("k", "view", "box", "witness", "fill")},
               "schedule": colset["schedule"]["sheets"]}
         if as_level:
@@ -3084,8 +3089,8 @@ def merge(elements: List[dict], colset: Optional[dict], page_row: dict) -> List[
             ev["only_levels"] = [lv for lv, i in views.items() if i == c.get("view")]
         out.append({"element": "column", "polygon": c["polygon"], "tag": c["mark"],
                     "attrs": {"system": "concrete_column", "material": "concrete", "mark": c["mark"], "drawn_as": "at_level", "shape": c["shape"],
-                              "drawn_in": c["drawn_in"], "size_from": "column schedule"},
-                    "evidence": ev})
+                              "drawn_in": c["drawn_in"], "size_from": "column schedule", **{k: v for k, v in sides.items() if v}},
+                    "evidence": ev, **({"outline": was} if was else {})})
     return out
 
 
@@ -3105,5 +3110,12 @@ def for_floor(element: dict, attrs: dict, colset: Optional[dict], level: str) ->
     return dict(attrs, size=r["size"], size_note=r["why"])
 
 
-__all__ = ["read_schedule", "read_plan", "read_set", "report", "merge", "for_floor", "floor_result", "resolve", "parse_size",
+def outline_on(element: dict, level: str) -> Optional[dict]:
+    """The drawn outline of a column by mark whose mark this floor contradicts: it is in no count, and it still stands on the
+    drawing, so what runs into it is looked at. None where no outline was read, or it stands on another floor's drawing."""
+    only = (element.get("evidence") or {}).get("only_levels")
+    return None if only is not None and level not in only else element.get("outline")
+
+
+__all__ = ["read_schedule", "read_plan", "read_set", "report", "merge", "for_floor", "outline_on", "floor_result", "resolve", "parse_size",
            "floor_label", "norm_mark", "levels_of"]

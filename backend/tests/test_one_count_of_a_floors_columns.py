@@ -6,6 +6,8 @@ from __future__ import annotations
 import pytest
 
 from lib import plan_column_certificate as CERT
+from lib import plan_columns_by_mark as CM
+from lib import plan_structure_vs_arch as V
 from lib import plan_takeoff_export as TX
 from lib import plan_takeoff_plain as PL
 from lib import plan_takeoff_trades as T
@@ -58,3 +60,37 @@ def test_a_floor_not_proven_whole_makes_the_concrete_figures_at_least(count):
     _r, p = read(count, exact=False)
     rows = concrete(p)
     assert rows and all(x.minimum and "not proven whole" in x.minimum_why for x in rows), [x.checked_text for x in rows]
+
+
+def drawn(mark="C1", views=None):
+    """One column by mark laid over the outline another reader made of it."""
+    box = [[100, 100], [118, 100], [118, 136], [100, 136]]
+    outline = {"element": "column", "polygon": box, "tag": None, "evidence": {},
+               "attrs": {"system": "concrete_column", "material": "concrete", "drawn_as": "at_level", "thickness_in": 12.0, "length_in": 24.0}}
+    page = {"page_id": "s", "sheet_number": "S-1", "page_number": 1}
+    colset = {"sheets": {("s", "S-1", 1): {"views": views, "columns": [
+        {"mark": mark, "printed": mark, "polygon": box, "shape": "rect", "by": "inside", "drawn_in": [12.0, 24.0], "view": 0}]}},
+        "schedule": {"sheets": ["S-301"], "levels": ["FLOOR_2"], "cells": {"C1": {"FLOOR_2": ("rect", 12.0, 24.0)}}, "gaps": [], "marks": ["C1"]}}
+    (e,) = CM.merge([outline], colset, page)
+    return e, outline, colset
+
+
+def test_an_outline_whose_mark_the_floor_contradicts_still_stands_in_the_way_and_in_no_count():
+    e, outline, colset = drawn("C9")                                     # the schedule has no C9
+    assert CM.for_floor(e, e["attrs"], colset, "FLOOR_2") is None and CM.outline_on(e, "FLOOR_2") is outline
+    row = {"record_type": "structure", "track": "filed", "level": "FLOOR_2", "element": "column", "placement": "placed",
+           "s_sheet": {"sheet_number": "S-1"}, "attrs": outline["attrs"], "polygon_s": outline["polygon"]}
+    track = {"record_type": "structure_track", "track": "filed", "columns_by_mark": {
+        "schedule_sheets": ["S-301"], "floors": {"FLOOR_2": {"count": 2, "sheet": "S-1", "by_size": {"12X24": 2}, "named": []}}}}
+    assert sum(l.qty for l in T.column_lines([row, track]).lines) == 2
+
+
+def test_an_outline_on_another_floors_drawing_of_the_sheet_stands_on_that_floor_only():
+    e, outline, _colset = drawn("C9", views={"FLOOR_2": 0, "FLOOR_3": 1})
+    assert CM.outline_on(e, "FLOOR_2") is outline and CM.outline_on(e, "FLOOR_3") is None
+
+
+def test_a_column_by_mark_still_gives_the_scale_of_its_sheet():
+    e, _outline, colset = drawn()
+    assert CM.for_floor(e, e["attrs"], colset, "FLOOR_2")["size"] == "12X24"
+    assert V.member_ppi([{"polygon_a": e["polygon"], "attrs": e["attrs"]}] * 2) == pytest.approx(1.5)

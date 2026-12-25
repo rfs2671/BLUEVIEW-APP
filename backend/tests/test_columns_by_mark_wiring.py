@@ -89,7 +89,7 @@ def test_the_takeoff_shows_columns_by_size_and_floor_and_the_disagreements_with_
     assert all(r.minimum and not r.checked for r in cols)
     assert all("not in this figure" in r.minimum_why for r in cols if "size to settle" not in r.what)
 
-    words = [n.what for n in plain.not_checked]
+    words = [n.what for n in plain.not_checked + plain.please_check()]
     want_bad = [w for w in words if w.startswith(f"Column {bad}, 2nd floor") and "drawn" in w]
     assert want_bad and "S-102" in want_bad[0] and "S-301" in want_bad[0], words
     want_arch = [w for w in words if w.startswith(f"Column {left_out}, 2nd floor") and "differ" in w]
@@ -135,7 +135,7 @@ def test_a_column_is_an_obstacle_in_the_clash_check_with_its_drawn_outline():
     st = {"page_id": "s2", "sheet_number": "S-102", "sheet_title": "2ND FLOOR FRAMING PLAN"}
     pl = {"page_id": "p2", "sheet_number": "P-102", "sheet_title": "2ND FLOOR PLUMBING PLAN"}
     row = dict(_column_row(), a_sheet=a, s_sheet=st)
-    row["registration"] = dict(row["registration"], wall_share_best=0.8, wall_share_second=0.2)    # the S pair's wall check
+    row["registration"] = dict(row["registration"], wall_share_best=0.8, wall_share_second=0.2, wall_check=True)    # the S pair's wall check
     riser = dict(M3.stack(1, "FLOOR_2", 109.0, 118.0), a_sheet=a, arch_page_id="a2", arch_sheet="A-102",
                  plumbing_page_id="p2", plumbing_sheet="P-102")
     res = X.check_concrete([row], [riser], [], [a, st, pl], scales={"a2": 1.5})

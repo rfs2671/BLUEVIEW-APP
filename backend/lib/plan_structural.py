@@ -2370,8 +2370,11 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     if not _floor_gets(e, floor, levels, typical):
                         continue
                     attrs = CM.for_floor(e, e["attrs"], columns, floor)
-                    if attrs is None:
-                        continue
+                    if attrs is None:                       # its mark is contradicted here: the outline as it was read, or nothing
+                        e = CM.outline_on(e, floor)
+                        if e is None:
+                            continue
+                        attrs = e["attrs"]
                     if typical:
                         attrs = dict(attrs, typical=True, typical_levels=list(levels))
                     pa = to_arch(e["polygon"], rg)
