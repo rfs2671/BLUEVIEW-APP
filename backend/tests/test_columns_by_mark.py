@@ -32,6 +32,8 @@ class Sheet:
         self.layered = layered
         self.placed = []
 
+    lane_short = 40.0
+
     def _p(self, x, y):
         return fitz.Point(x, y) * self.page.derotation_matrix
 
@@ -60,7 +62,8 @@ class Sheet:
 
     def slab(self, pad=70.0, lane=50.0):
         """The floor everything on the sheet stands in: its edge, a beam lane under each row, and a beam from each column to its
-        lane. Drawn in short pieces, and never touching what stands on the plan."""
+        lane. Drawn in short pieces, and never touching what stands on the plan. A lane stops short of the slab's edge: from edge to edge it
+        would close a strip of its own round a column that touches none of its beams, as a yard is closed round a detail."""
         def run(a, b):
             n = max(int(math.dist(a, b) // 150) + 1, 1)
             at = [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n + 1)]
@@ -76,7 +79,7 @@ class Sheet:
             x, y = (c[0] + c[2]) / 2, (c[1] + c[3]) / 2
             self.line((x, c[3] + 4), (x, y + lane), width=0.25)
         for y in sorted({(c[1] + c[3]) / 2 + lane for c in self.placed}):
-            run((x0, y), (x1, y))
+            run((x0 + self.lane_short, y), (x1 - self.lane_short, y))
 
     def circle(self, x, y, r, width=0.84):
         if r > 11.5:

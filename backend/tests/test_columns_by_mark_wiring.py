@@ -34,10 +34,10 @@ def _set_with_a_contradiction_and_an_architect(tmp_path):
         plan.line(a, b, width=0.25)
     bad = made["marks"][1]
     a, b = made["cells"][bad][1]
-    r = G.outline(plan, 1500, 950, (a, b + 6), False)
+    r = G.outline(plan, 1210, 830, (a, b + 6), False)                  # on the slab, in line with the others
     plan.rect(*r)
     G.speckle(plan, *r, __import__("random").Random(1))
-    plan.text(1500, 950, bad)
+    plan.text(1210, 830, bad)
     arch = G.Sheet(doc, 0, False)
     arch.text(700, 1040, '3/16" = 1\'-0"', size=10)
     left_out = made["marks"][0]

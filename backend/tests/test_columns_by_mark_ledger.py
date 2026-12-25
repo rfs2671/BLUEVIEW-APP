@@ -158,14 +158,19 @@ def test_a_mark_that_touches_a_note_does_not_drop_its_column(tmp_path, note):
     assert floor["by_mark"]["C2"] == 2
 
 
-def test_a_column_alone_in_the_one_other_bay_is_named_apart_and_never_lost(tmp_path):
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_column_alone_in_the_one_other_bay_is_named_apart_and_never_lost(closed, tmp_path):
     """nothing tells that bay from the open corner of a plan that a lot line closes: the column is named with its place, and the floor is at least"""
     rng = random.Random(4)
 
     def draw(sh):
         four(rng, speckled=False)(sh)
         column(sh, 700, 700, "C2", rng)
+        sh.lane_short = 0.0 if closed else 40.0
     floor = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])["floors"]["FLOOR_2"]
+    if not closed:                                                     # the beams between them part no bay from the other
+        assert floor["count"] == 5
+        return
     assert floor["count"] == 4 and not CM.CERT.floor_exact(floor)
     assert [(n["mark"], n["kind"]) for n in floor["named"] if n["open"]] == [("C2", "apart")]
 
