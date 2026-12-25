@@ -27,6 +27,7 @@ import {
 import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import { useTheme } from '../../../src/context/ThemeContext';
 import HeaderBrand from '../../../src/components/HeaderBrand';
+import { backOr } from '../../../src/utils/goBack';
 
 // Project → WhatsApp → Voice & media log (admins): every voice note of the
 // job -- when, who, where (group / DM), language and confidence, what was
@@ -104,7 +105,7 @@ export default function VoiceLogScreen() {
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="Back">
+          <Pressable onPress={() => backOr(router, `/projects/${projectId}/whatsapp-groups`)} hitSlop={12} accessibilityLabel="Back">
             <ArrowLeft size={22} color={text.color} />
           </Pressable>
           <HeaderBrand />

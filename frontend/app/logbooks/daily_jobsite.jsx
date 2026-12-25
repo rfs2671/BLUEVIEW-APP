@@ -106,6 +106,7 @@ import {
   stepComplete,
   rosterKey,
 } from '../../src/utils/dailyJobsiteModel';
+import { backOr } from '../../src/utils/goBack';
 
 // The DOB form number is an identifier, not prose — identical in every
 // language — so it is a module constant rather than a catalogue string.
@@ -2056,7 +2057,7 @@ export default function DailyJobsiteLog() {
       // call it was written for; the refusal it handled cannot occur, because
       // no finalize is attempted. The submit push above keeps its own split.
       toast.success(t('submittedTitle'), t('signedStaysOpen'));
-      router.back();
+      backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error(t('saveFailedTitle'), t('saveFailedTitle'));

@@ -267,8 +267,16 @@ class TestTheOrdinaryFlowsStillPass(unittest.TestCase):
     def test_a_locked_end_of_day_row_is_still_the_423(self):
         """Once the sweep freezes it, the older refusal is the one that fires."""
         db = _db([_row(status="submitted", is_locked=True)])
-        code, _ = _status(_post, db, data=FILED_DATA)
+        code, _ = _status(_post, db, data=dict(FILED_DATA, general_description="more"))
         self.assertEqual(code, 423)
+
+    def test_the_save_that_filed_it_sent_again_hears_the_same_answer(self):
+        """Its answer was lost, so the phone sends it once more. Nothing in it
+        is new, so nothing is rewritten and nothing is refused."""
+        for locked in (True, False):
+            db = _db([_row(status="submitted", is_locked=locked)])
+            self.assertEqual(_status(_post, db, data=FILED_DATA), (200, None))
+            self.assertEqual((db.logbooks.updates, db.logbooks.inserted), ([], []))
 
 
 if __name__ == "__main__":

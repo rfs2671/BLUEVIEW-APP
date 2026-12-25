@@ -5,6 +5,7 @@ import { GlassCard } from './GlassCard';
 import { IconTile } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
+import { LONGEST_WORD, wordColumn } from '../styles/wordWidth';
 import { runningView, keepForward } from '../utils/readingProgress';
 
 // The drawings are being read: one big, calm block. What it is doing now in plain words, a bar that only moves
@@ -72,8 +73,8 @@ export default function ReadingProgress({ status, job }) {
 const styles = StyleSheet.create({
   gap: { marginBottom: spacing.md },
   card: { padding: spacing.lg, gap: spacing.md },
-  top: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  grow: { flex: 1, minWidth: 0 },
+  top: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
+  grow: wordColumn(150),
   title: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.3 },
   step: { fontSize: 20, lineHeight: 28, fontWeight: '700', marginTop: 4 },
   body: { fontSize: 18, lineHeight: 27, marginTop: 2 },
@@ -87,6 +88,6 @@ const styles = StyleSheet.create({
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 32 },
   mark: { width: 28, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 2 },
-  stepText: { flex: 1, fontSize: 18, lineHeight: 26 },
+  stepText: { flex: 1, ...LONGEST_WORD, fontSize: 18, lineHeight: 26 },
   leave: { fontSize: 18, lineHeight: 27, fontWeight: '700' },
 });

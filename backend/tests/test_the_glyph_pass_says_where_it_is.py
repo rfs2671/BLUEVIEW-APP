@@ -280,7 +280,7 @@ class _Route(unittest.TestCase):
         """The real _plan_glyph_pass and run_pass on FILED + OWNER, with the
         OCR, R2, the database reads and the three writers stubbed. Returns
         {rows, health, areas, walls}: what each writer was handed."""
-        async def pages(pid):           # every file has an R2 key: open_page reaches the stub
+        async def pages(pid, **_kw):           # every file has an R2 key: open_page reaches the stub
             return [("filed", FILED), ("post_co", OWNER)], {
                 f: {"r2_key": f"k/{f}"} for f in ("mech", "ar", "own", "plumb")}
 
@@ -437,7 +437,7 @@ class TheStatusSaysHowTheLastPassEnded(_Route):
         _present()
         db = self.db
 
-        async def pages(pid):
+        async def pages(pid, **_kw):
             now = datetime.now(timezone.utc)
             db[server.PLAN_INDEX_JOBS].docs.append({
                 "_id": "file-ar328", "project_id": PID, "file_name": "AR - 3.28.25.pdf",

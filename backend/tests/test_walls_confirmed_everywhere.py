@@ -46,6 +46,11 @@ import wall_confirm_fixture as F  # noqa: E402
 _clock = [datetime(2026, 12, 23, tzinfo=timezone.utc)]
 
 
+def _today():
+    """The day an answer given in this run is stamped with, as the product writes it (the answers are given now, not on a fixed day)."""
+    return wc._when(datetime.now(timezone.utc))
+
+
 def _tiny_png():
     from PIL import Image
     b = io.BytesIO()
@@ -173,8 +178,8 @@ def detail_wall_lf(wb):
 
 
 def number(v):
-    """A cell of the order sheets: 117, "at least 12", "1,234.50", None / "not finished" (0)."""
-    if v is None or v == "not finished":
+    """A cell of the order sheets: 117, "at least 12", "1,234.50", None / "not finished" / "not counted" (0)."""
+    if v is None or v in ("not finished", "not counted"):
         return 0.0
     return float(str(v).replace("at least ", "").replace(",", ""))
 
@@ -266,14 +271,14 @@ def identity(t, h, where=None):
             if f["status"] == "not_finished":
                 t.assertIn(f["name"], sure, where)
     # a number of the Details sheets that is not this one is explained, in feet
-    times = {f["sheet"]: len(f["floors"]) or 1 for f in screen}
+    # (a plan titled for several floors has a line there for EACH floor it names, so the lines are simply added)
     detail = 0.0
     for name in wb.sheetnames:
         if name.startswith("Details") and name.endswith(" Walls"):
             for r in wb[name].iter_rows(values_only=True):
-                item, basis, qty, lvl = str(r[0]), str(r[2]), r[6], str(r[3])
+                item, basis, qty = str(r[0]), str(r[2]), r[6]
                 if basis.startswith("Gross LF") and "furring" not in item.lower() and "too thin" not in item:
-                    detail += float(qty or 0) * times.get(str(r[4] or r[3]), 1)
+                    detail += float(qty or 0)
     if abs(detail - want) > 0.05:
         t.assertRegex(str(wb["What to order"].values and [c for r in wb["What to order"].values for c in r]),
                       r"Details wall sheets add up to [\d,.]+ feet", where)
@@ -361,15 +366,17 @@ class ANoStands(unittest.TestCase):
             self.assertEqual((f["status"], f["lf_total"], f["counted_lf"]), ("not_finished", None, 0.0), name)
             qs = h.questions()
             self.assertEqual(len(qs), 1, name)
-            for words in ("Pm_Full (Project Manager) said No on Dec 23, 2026", "drawings now read"):
+            for words in (f"Pm_Full (Project Manager) said No on {_today()}", "drawings now read"):
                 self.assertIn(words, qs[0].get("callout", ""), name)
             self.assertEqual(h.answer("admin", old, "yes").status_code, 409, name)     # proof status is evidence
             identity(self, h, name)
+            told = str([c for r in h.workbook()["What to order"].values for c in r if c])
+            self.assertIn("a person said walls are missing, question open", told, name)     # it IS asked: never "not asked"
             self.assertEqual(h.answer("admin", qs[0], "yes").status_code, 200, name)
             f = h.screen()[0]
             self.assertEqual((f["status"], f["lf_total"]), ("confirmed", 20.0), name)
             line = h.summary()[0]["line"]
-            self.assertIn("Confirmed by Admin (Admin) on Dec 23, 2026; Pm_Full (Project Manager) said No on Dec 23, 2026", line, name)
+            self.assertIn(f"Confirmed by Admin (Admin) on {_today()}; Pm_Full (Project Manager) said No on {_today()}", line, name)
             identity(self, h, name)
 
     def test_the_proof_status_alone_makes_an_old_screen_stale(self):
@@ -387,7 +394,7 @@ class ANoStands(unittest.TestCase):
         for q in h.questions():
             if q["answer"] != "yes":
                 h.answer("admin", q, "yes")
-        self.assertIn("Pm_Full (Project Manager) said No on Dec 23, 2026", h.summary()[0]["line"])
+        self.assertIn(f"Pm_Full (Project Manager) said No on {_today()}", h.summary()[0]["line"])
         self.assertIn("Pm_Full (Project Manager) said No", h.pdf())
 
 
@@ -504,7 +511,8 @@ class OneResult(unittest.TestCase):
         wb = h.workbook()
         self.assertEqual(walls_sheet(wb)[0], screen)
         # (the 5 ft wall with no type at all is in the floor's length and listed on Details - Walls as type not shown)
-        self.assertEqual(detail_wall_lf(wb), {"A-15": 117.0, "A-18": 100.0})
+        # (A-18 is titled for three floors: Details lists its 100 ft once on each of them)
+        self.assertEqual(detail_wall_lf(wb), {"A-15": 117.0, "A-18": 100.0 * 3})
         self.assertIn("117.0 LF", h.pdf())
         self.assertEqual(identity(self, h), 117.0 + 100.0 * 3)
 

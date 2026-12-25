@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
-  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
+  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, useWindowDimensions,
 } from 'react-native';
 import Text from '../../../src/components/PlanText';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import {
-  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, ChevronDown, ChevronUp, CloudOff, Download, RefreshCw, X,
+  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, CloudOff, Download, RefreshCw, X,
 } from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
@@ -18,7 +18,11 @@ import {
   PlanButton, StatusPill, Segmented, SectionHeading, IconTile, useWash,
 } from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
+import { useWordBackRoom } from '../../../src/components/CornerInset';
 import ModelViewer from '../../../src/components/ModelViewer';
+import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
+import { learnFloors } from '../../../src/components/modelViewerWords';
+import { backOr } from '../../../src/utils/goBack';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ClashSpot from '../../../src/components/ClashSpot';
@@ -31,17 +35,27 @@ import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/uti
 import { useAuth } from '../../../src/context/AuthContext';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
+import { useAfterFirstPaint } from '../../../src/hooks/useAfterFirstPaint';
 import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
+import { LONGEST_WORD, typedName, wordColumn } from '../../../src/styles/wordWidth';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, styleNotesFor, unreadFor, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
   downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
-  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups, firstPlaces, everyPlace, placesTap, comparedFor, nothingFoundLine,
+  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, placeWords, disagreeLine, floorsLine, floorCount, itemDetails, groupByFloor, pageGroups, firstPlaces, everyPlace, placesTap, comparedFor, nothingFoundLine,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
+import { lastKey, readLast, peekLast, keepLast, dropLast, showLast, showAgain, showFresh, showFailed, freshLine } from '../../../src/utils/lastKnown';
+import { cacheProject } from '../../../src/utils/projectCache';
+import { spotAhead, answersSent, answersWaiting, answersIn } from '../../../src/utils/questionsAhead';
+import { readingSeen, readingRunning } from '../../../src/utils/readingWatch';
+import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
+import { useCover } from '../../../src/hooks/useCover';
+import Only from '../../../src/components/Only';
+import { useTapFirst } from '../../../src/hooks/useTapFirst';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -50,42 +64,121 @@ import {
 // The words and the rules are in src/utils/planTools.js: every reason the server
 // gives is turned into a plain sentence there, and the server's own text stays
 // behind a "More detail" tap. Each card fills in on its own: nothing waits for the
-// 3D library or the model file, which load only when the 3D card is opened.
+// 3D library (fetched quietly once the page has settled) or the model file, which loads only when the 3D card is opened.
 // Every word is 16 points or more, every tap 48 or more, in light and in dark.
 
 const PAGE = 30;
+const FIRST_ROWS = 6;
 
 // ── one part's fetch: loading | ok | unavailable | forbidden | offline | failed ─
-function usePart(load, online) {
+// `keep` (optional) = { key, shape, ok }: the answer is kept on this device under `key` and shown at once on the next visit,
+// marked with its date until the server has answered (src/utils/lastKnown.js). `shape` turns the server's answer into
+// what the screen reads; `ok(raw)` false = this answer is only true right now (a reading in progress), so it is not kept.
+const asIs = (x) => x;
+const MISSES = 3;                   // looks in a row that may fail before the screen says so
+function usePart(load, online, keep) {
   const [part, setPart] = useState({ loadState: 'loading', data: null });
   const loadRef = useRef(load);
   loadRef.current = load;
+  const keepRef = useRef(keep);
+  keepRef.current = keep;
+  // Where the device can answer at once (the web) the last visit is in the very first drawing, not in a second one.
+  const { key: keyNow = null, shape: shapeNow = asIs } = keep || {};
+  const peeked = useMemo(() => showLast(null, peekLast(keyNow), shapeNow), [keyNow, shapeNow]);
+  const peekedRef = useRef(peeked);
+  peekedRef.current = peeked;
   const seq = useRef(0);
-  // `quiet`: one of the looks every few seconds, which leaves on the page what is there until its answer comes.
-  const run = useCallback(async (quiet) => {
+  // `after` (optional): ask again, once this has settled. Until the new answer is here the screen says it is being checked.
+  // `quiet`: a look by itself, while the page is open. One that fails now and then changes nothing on the screen.
+  const misses = useRef(0);
+  const run = useCallback(async ({ after = null, quiet = false } = {}) => {
     const n = (seq.current += 1);
+    if (after) {
+      setPart(showAgain);
+      await after;
+      if (n !== seq.current) return;
+    }
     // A refresh of a REAL answer already showing keeps showing it (no flicker every poll). An "ok" with nothing in it
     // is not an answer: it goes back to loading.
-    if (quiet !== true) setPart(startPart);
+    if (!quiet) setPart(startPart);
+    if (peekedRef.current) setPart((p) => (p.data == null ? peekedRef.current : p));
+    const { key = null, shape = asIs, ok = null } = keepRef.current || {};
+    let answered = false;
+    const last = (peekedRef.current ? Promise.resolve(null) : readLast(key)).then((l) => {
+      if (l && !answered && n === seq.current) setPart((p) => showLast(p, l, shape));
+    });
     try {
       const data = await loadRef.current();
+      answered = true;
+      misses.current = 0;
+      if (n !== seq.current) return;
       // NOT_YET (the account is not known yet) is still loading, never "loaded with nothing".
-      if (n === seq.current) setPart(settlePart(data));
+      if (data === NOT_YET) { setPart(settlePart(data)); return; }
+      setPart((p) => showFresh(p, data, shape));
+      if (!ok || ok(data)) keepLast(key, data); else dropLast(key);
     } catch (e) {
-      if (n === seq.current) { setPart({ loadState: classifyFailure(e).state, data: null }); }
+      const { state } = classifyFailure(e);
+      misses.current += 1;
+      if (quiet && (state === 'offline' || state === 'failed') && misses.current < MISSES) return;
+      if (state === 'forbidden' || state === 'unavailable') dropLast(key);
+      await last;                       // no connection: what is kept here is shown, with its date
+      if (n === seq.current) setPart((p) => (key && (!ok || (p.raw && ok(p.raw))) ? showFailed(p, state) : { loadState: state, data: null }));
     }
   }, []);
   // `load` changes when the account arrives (a signed-in user is not known on the first render).
   useEffect(() => { run(); }, [run, load]);
   // Back online: whatever failed for want of a connection tries again.
   const loadStateRef = useRef(part.loadState);
-  loadStateRef.current = part.loadState;
+  loadStateRef.current = part.checkFailed || part.loadState;
   const was = useRef(online);
   useEffect(() => {
     if (online && !was.current && loadStateRef.current === 'offline') run();
     was.current = online;
   }, [online, run]);
-  return [part, run];
+  return [part.data == null && part.loadState === 'loading' && peeked ? peeked : part, run];
+}
+
+// Kept for the other screens of this job and for the page that shows before the app is here, like the project page does.
+const openProject = async (projectId) => { const p = await projectsAPI.getById(projectId); cacheProject(p); return p; };
+
+// A reading that finished and is not running: the only state worth showing again on another day.
+const readingAtRest = (raw) => {
+  const r = describePlanReading(raw);
+  return r.hasData && !r.running && !r.failedLast && !r.busyReindex;
+};
+
+const seenOn = (ms) => {
+  const d = shortDate(ms);
+  return d === shortDate(Date.now()) ? 'earlier today' : `on ${d}`;
+};
+
+// The line under the job's name that says how fresh this page is. Once it is there its place stays there and only its
+// words change, so nothing under a thumb moves when the check is done. "Nothing has changed" is true for a moment only:
+// it goes after SAME_MS, and at once while the drawings are being read (`quiet`).
+const SAME_MS = 8000;
+function FreshLine({ line, colors, onRetry, online, quiet }) {
+  const kind = line ? line.kind : '';
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    setGone(false);
+    if (kind !== 'same') return undefined;
+    const t = setTimeout(() => setGone(true), SAME_MS);
+    return () => clearTimeout(t);
+  }, [kind]);
+  if (!line) return null;
+  if (kind === 'same' && (gone || quiet)) return <View style={styles.freshLine} />;
+  const Icon = { checking: null, unchecked: CloudOff, changed: RefreshCw, same: CheckCircle2 }[line.kind];
+  const loud = line.kind === 'changed' || line.kind === 'unchecked';
+  return (
+    <View style={[styles.freshLine, loud && { backgroundColor: line.kind === 'changed' ? colors.status.successBg : colors.status.warningBg }]}
+          accessibilityLiveRegion="polite">
+      <View style={styles.freshIcon}>
+        {Icon ? <Icon size={20} color={colors.text.primary} /> : <ActivityIndicator size="small" color={colors.text.primary} />}
+      </View>
+      <Text style={[styles.small, styles.grow, loud && styles.strong, { color: colors.text.primary }]}>{line.text}</Text>
+      {line.kind === 'unchecked' && online ? <PlanButton title="Try again" onPress={onRetry} /> : null}
+    </View>
+  );
 }
 
 // Looks again every 10 seconds while something goes on, and does not stop when one look gets no answer: as far as anyone
@@ -185,7 +278,7 @@ function Hero({ hero, onAction, colors, isDesktop }) {
             : bad ? <AlertTriangle size={28} color={c} />
               : <FileSpreadsheet size={28} color={c} />)}
         </IconTile>
-        <View style={styles.grow} accessibilityLiveRegion="polite">
+        <View style={styles.words} accessibilityLiveRegion="polite">
           <Text style={[styles.heroTitle, { color: colors.text.primary }]}>{hero.title}</Text>
           {hero.body ? <Text style={[styles.heroBody, { color: colors.text.secondary }]}>{hero.body}</Text> : null}
         </View>
@@ -219,17 +312,30 @@ function Hero({ hero, onAction, colors, isDesktop }) {
   );
 }
 
+// The bottom row of a card that opens. It turns over by itself the moment the card is tapped; the page follows.
+function OpenRow({ open, openWord, closeWord, colors, tapRef, onPress }) {
+  const [shown, tap] = useTapFirst(open);
+  useImperativeHandle(tapRef, () => () => tap(!shown, onPress));
+  return (
+    <View style={[styles.openRow, { borderTopColor: colors.border.subtle }]}>
+      <Text style={[styles.openText, { color: colors.primary }]}>{shown ? closeWord : openWord}</Text>
+      {shown ? <ChevronUp size={24} color={colors.primary} /> : <ChevronDown size={24} color={colors.primary} />}
+    </View>
+  );
+}
+
 // One of the three results: what it is, its status in one pill, and (for the two that open) a plain "open" row.
 // The whole tile is the button for the two that open; Quantities carries its own two download buttons instead.
 function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors, detail, lead }) {
   const opens = open !== undefined;
+  const row = useRef(null);
   const wideScreen = useIsDesktop();
   const warned = card.tone === 'warn' || card.tone === 'stop';
   const body = (
     <>
       <View style={styles.tileHead}>
         <IconTile tone={card.tone === 'warn' || card.tone === 'stop' ? 'warn' : undefined}>{icon}</IconTile>
-        <View style={styles.grow}>
+        <View style={styles.words}>
           <Text style={[styles.tileTitle, { color: colors.text.primary }]}>{title}</Text>
           <Text style={[styles.tileMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
         </View>
@@ -243,19 +349,14 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
       {warned ? lead : null}
       {detail ? <CardDetails text={detail} colors={colors} about={title} /> : null}
       {children}
-      {opens ? (
-        <View style={[styles.openRow, { borderTopColor: colors.border.subtle }]}>
-          <Text style={[styles.openText, { color: colors.primary }]}>{open ? closeWord : openWord}</Text>
-          {open ? <ChevronUp size={24} color={colors.primary} /> : <ChevronDown size={24} color={colors.primary} />}
-        </View>
-      ) : null}
+      {opens ? <OpenRow open={open} openWord={openWord} closeWord={closeWord} colors={colors} tapRef={row} onPress={onPress} /> : null}
     </>
   );
   if (onPress) {
     return (
       <SoftBox
         kind="card"
-        onPress={onPress}
+        onPress={() => (row.current ? row.current() : onPress())}
         style={[styles.tileSlot, !wideScreen && styles.tileSlotPhone]}
         contentStyle={styles.tileBody}
         accessibilityRole="button"
@@ -270,9 +371,9 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
 }
 
 // An opened result: one wide surface under the tiles, with its own title and a Close button.
-function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
+function OpenPanel({ title, icon, onClose, right, children, colors, wide, picture }) {
   return (
-    <GlassCard style={styles.panelGap} contentStyle={styles.panel} hoverEffect={false}>
+    <GlassCard style={styles.panelGap} contentStyle={[styles.panel, picture && !wide ? styles.panelPicture : null]} hoverEffect={false}>
       <View style={styles.panelHead}>
         {icon}
         <Text style={[styles.panelTitle, styles.grow, { color: colors.text.primary }]}>{title}</Text>
@@ -395,7 +496,7 @@ function PlacePicture({ projectId, item, colors }) {
   );
 }
 
-function ProblemRow({ item, colors, projectId }) {
+const ProblemRow = React.memo(function ProblemRow({ item, colors, projectId, onSee }) {
   const [open, setOpen] = useState(false);
   const [seePlaces, setSeePlaces] = useState(false);
   const many = !!(item.places && item.places.length);
@@ -407,7 +508,8 @@ function ProblemRow({ item, colors, projectId }) {
       <View style={[styles.sev, { backgroundColor: flag ? colors.state.attention : colors.border.medium }]} />
       <View style={[styles.grow, styles.problemBody]}>
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
-        <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
+        {/* the heading above names the floor; a place that has its own words, or no floor, says it itself */}
+        {(item.title || !item.level ? whereWords : placeWords)(item) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{(item.title || !item.level ? whereWords : placeWords)(item)}</Text> : null}
         {many ? null : item.title ? <PlacePicture projectId={projectId} item={item} colors={colors} /> : (item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null)}
         {item.story && item.story.length ? (
           <View style={styles.gap2}>
@@ -424,13 +526,17 @@ function ProblemRow({ item, colors, projectId }) {
             <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
                         style={styles.detailsTap} />
           ) : null}
+          {onSee ? (
+            <PlanButton title="See this floor in 3D" hint={`See the ${levelLabel(item.level).replace(/^./, (c) => c.toLowerCase())} in 3D`} variant="plain"
+                        onPress={() => onSee(item.level)} style={styles.detailsTap} />
+          ) : null}
         </View>
         {many && seePlaces ? (
           <View>
             {item.places.map((p, n) => (
               <View key={p.id}>
                 {n > 0 ? <Rule colors={colors} /> : null}
-                <ProblemRow item={p} colors={colors} projectId={projectId} />
+                <ProblemRow item={p} colors={colors} projectId={projectId} onSee={p.level === item.level ? onSee : undefined} />
               </View>
             ))}
           </View>
@@ -447,9 +553,9 @@ function ProblemRow({ item, colors, projectId }) {
       </View>
     </View>
   );
-}
+});
 
-function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId, onShow }) {
+const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId, onShow, floors3d, onSee }) {
   const [shown, setShown] = useState(PAGE);
   const [seeChecked, setSeeChecked] = useState(false);
   const [checkedDetail, setCheckedDetail] = useState(false);
@@ -458,7 +564,17 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   useEffect(() => { setShown(PAGE); setAll(false); }, [set]);
   const everything = filterClash(clash.items, { track: set });
   const mine = firstPlaces(everything, all);
-  const groups = pageGroups(groupByFloor(mine), shown);
+  // The list opens by itself with the page. The rows a phone can see come first, the rest of this page a few at a time
+  // right after, so the screen answers a tap while they are being drawn.
+  const [drawn, setDrawn] = useState(FIRST_ROWS);
+  const due = Math.min(shown, mine.length);
+  useEffect(() => {
+    if (drawn >= due) return undefined;
+    const t = setTimeout(() => setDrawn((n) => n + FIRST_ROWS), 60);
+    return () => clearTimeout(t);
+  }, [drawn, due]);
+  const byFloor = groupByFloor(mine, floors3d);
+  const groups = pageGroups(byFloor, Math.min(shown, drawn));
   const compared = comparedFor(clash, set);
   const disagree = filterClash(clash.inconsistencies, { track: set });
   const sum = summaryFor(clash, set);
@@ -500,18 +616,19 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       {mine.length === 0 ? styleNotesFor(clash, set).map((r) => (
         <Text key={r.why} style={[styles.small, { color: colors.text.secondary }]}>{plain(r.why)}</Text>
       )) : null}
+      {byFloor.length > 1 && floorsLine(byFloor) ? <Text style={[styles.body2, { color: colors.text.primary }]}>{floorsLine(byFloor)}</Text> : null}
       {groups.map((g) => (
         <View key={g.label}>
-          <Text style={[styles.floorHead, { color: colors.text.primary }]}>{g.label}</Text>
+          <Text accessibilityRole="header" style={[styles.floorHead, { color: colors.text.primary }]}>{floorCount(g)}</Text>
           {g.items.map((i, n) => (
             <View key={i.id}>
               {n > 0 ? <Rule colors={colors} /> : null}
-              <ProblemRow item={i} colors={colors} projectId={projectId} />
+              <ProblemRow item={i} colors={colors} projectId={projectId} onSee={floors3d.includes(i.level) ? onSee : undefined} />
             </View>
           ))}
         </View>
       ))}
-      {mine.length > shown ? (
+      {drawn >= due && mine.length > shown ? (
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
       {mine.length <= shown && everything.length > mine.length ? (
@@ -540,7 +657,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           {disagree.map((r) => (
             <View key={r.id} style={styles.gap2}>
               <Text style={[styles.small, { color: colors.text.primary }]}>{whereWords(r)}</Text>
-              <Text style={[styles.small, { color: colors.text.secondary }]}>{r.plain ? `${plain(r.plain)} ${plain(r.action)}`.trim() : 'Two drawings do not match here. Ask the engineer to look.'}</Text>
+              <Text style={[styles.small, { color: colors.text.secondary }]}>{r.plain ? `${plain(r.plain)} ${plain(r.action)}`.trim() : `${disagreeLine(r) || 'Two drawings do not match here.'} Ask the engineer to look.`}</Text>
               {r.note ? <CardDetails text={plain(r.note)} about={whereWords(r)} colors={colors} /> : null}
             </View>
           ))}
@@ -594,6 +711,17 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       ) : null}
     </View>
   );
+});
+
+// Nobody waits for the 3D: once the page has settled and there IS a building to open, what its first picture needs comes down
+// quietly (the 3D library, the model, the first floor's drawing), so the tap finds it here. Not on a phone told to save data.
+function useWarmBuilding(track) {
+  const url = track ? track.url : null;
+  useEffect(() => {
+    if (!url) return undefined;
+    const t = setTimeout(() => { warmBuilding({ url, plans: track.floorPlans }); }, 400);
+    return () => { clearTimeout(t); dropStage(); };
+  }, [url]);
 }
 
 /** One line for every floor: what was checked, what was not and why. */
@@ -611,29 +739,52 @@ function FloorLines({ floors, never, colors }) {
   );
 }
 
-function ModelPanel({ track, colors, isDesktop, online, onRetry, floors, never }) {
-  const [failed, setFailed] = useState(false);
+const calmScreen = () => {
+  try { return !!window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_e) { return false; }
+};
+
+// Only the page's own list is moved: scrollIntoView would also push the frame round it, and the top bar with it.
+function toTopOfList(el) {
+  let list = el.parentElement;
+  while (list && !/auto|scroll/.test(window.getComputedStyle(list).overflowY)) list = list.parentElement;
+  if (!list) return;
+  list.scroll({ top: list.scrollTop + el.getBoundingClientRect().top - list.getBoundingClientRect().top - 4, behavior: calmScreen() ? 'auto' : 'smooth' });
+}
+
+// Making a window narrower or wider lays the whole page out afresh (the side menu comes or goes): what was open is open again.
+let lastOpen = null;
+
+// On a wide window: big, and never past the lower edge of a short one (the top bar and the panel's own heading take 172 above it).
+const pictureHeight = (winH) => Math.max(260, Math.min(winH - 330, 780), Math.min(440, winH - 188));
+
+function ModelPanel({ track, colors, active, onRetry, floor, onFloor, floors, never }) {
+  const { height: winH } = useWindowDimensions();
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
   return (
     <View style={styles.panelBody}>
       <ModelViewer
         url={track.url}
+        level={floor}
+        onLevelChange={onFloor}
         fileName={`levelog_${track.track}_3d.glb`}
-        height={isDesktop ? 600 : 320}
+        height={pictureHeight(winH)}
         refused={track.refused}
         levels={track.levels}
         notDrawn={track.notDrawn}
         scaleNote={track.scaleNote}
         typical={track.typical}
-        onFail={() => setFailed(true)}
+        doorMarks={track.doorMarks}
+        floorPlans={track.floorPlans}
+        fileBytes={track.bytes}
+        onRetry={onRetry}
+        active={active}
       />
       {floors.length ? (
         <Collapsible title="Pipes against structure, by floor" colors={colors}>
           <FloorLines floors={floors} never={never} colors={colors} />
         </Collapsible>
       ) : null}
-      {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
     </View>
   );
 }
@@ -665,22 +816,35 @@ export default function ProjectPlanToolsScreen() {
   const isDesktop = useIsDesktop();
   const { isOnline } = useNetworkStatus();
   const allowed = canUsePlanTools(user);
+  const drawn = useAfterFirstPaint();
   const text = { color: colors.text.primary };
 
   // ── the parts: each loads and shows by itself ────────────────────────────
+  // What this person saw here last time is shown at once, with its date, while the server is asked (see usePart).
+  const who = allowed ? String((user && (user.id || user._id)) || '') : '';
+  const kept = (part) => lastKey(who, projectId, part);
   const [projectRes, reloadProject] = usePart(
-    useCallback(async () => (allowed ? projectsAPI.getById(projectId) : NOT_YET), [projectId, allowed]), isOnline);
+    useCallback(async () => (allowed ? openProject(projectId) : NOT_YET), [projectId, allowed]), isOnline,
+    { key: kept('job') });
   const [modelPart, reloadModel] = usePart(
-    useCallback(async () => (allowed ? normalizeModel(await planToolsAPI.model(projectId)) : NOT_YET),
-      [projectId, allowed]), isOnline);
+    useCallback(async () => (allowed ? planToolsAPI.model(projectId) : NOT_YET),
+      [projectId, allowed]), isOnline, { key: kept('model'), shape: normalizeModel });
   const [clashPart, reloadClash] = usePart(
-    useCallback(async () => (allowed ? normalizeClash(await planToolsAPI.clash(projectId)) : NOT_YET),
-      [projectId, allowed]), isOnline);
+    useCallback(async () => (allowed ? planToolsAPI.clash(projectId) : NOT_YET),
+      [projectId, allowed]), isOnline, { key: kept('clash'), shape: normalizeClash });
   const [readingPart, reloadReading] = usePart(
-    useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : NOT_YET),
-      [projectId, allowed]), isOnline);
+    useCallback(async () => (allowed ? readingSeen(projectId, await planToolsAPI.planReadingStatus(projectId)) : NOT_YET),
+      [projectId, allowed]), isOnline, { key: kept('reading'), ok: readingAtRest });
   const [summaryPart, reloadSummary] = usePart(
-    useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline);
+    useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline,
+    { key: kept('takeoff') });
+  // The questions box needs its list too: asked for now, beside the rest, not after the reading's answer has come.
+  // Not while the drawings are being read: those questions would be about the old ones.
+  useEffect(() => { if (who && !readingRunning(projectId)) spotAhead(who, projectId).catch(() => {}); }, [who, projectId]);
+  // A reading that is going on is not a change to name: the box under this line shows how far it is.
+  const running = !!(readingPart.data && readingPart.data.running);
+  const fresh = freshLine([['Job details', projectRes], ['Drawings read', running ? null : readingPart], ['Quantities', summaryPart],
+    ['3D building', modelPart], ['Problems to check', clashPart]], seenOn);
   const [filesPart, reloadFiles] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.drawingFiles(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   // Every part of the page: after an outage the warnings must come back with the numbers.
@@ -703,24 +867,51 @@ export default function ProjectPlanToolsScreen() {
     : 'The name of this job did not load. Leave this screen and open it again.';
   const confirmBox = runConfirm(job);
 
-  // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
-  const running = !!(readingPart.data && readingPart.data.running);
+  // A reading in progress is looked at again every 10 seconds (useReadingWatch, below), and so is one that waits its turn.
   const waiting = !!(readingPart.data && readingPart.data.queue && readingPart.data.queue.state === 'queued');
   // So is a start whose answer never came: the reading may have begun.
   const [runMessage, setRunMessage] = useState('');
   const [answerLost, setAnswerLost] = useState(false);
-  useFollow(readingPart, running || waiting || answerLost, useCallback(() => { reloadReading(true); }, [reloadReading]));
-  const wasRunning = useRef(running);
-  const answered = readingPart.data != null;     // no answer just now: the reading has not ended
+  useFollow(readingPart, waiting || answerLost, useCallback(() => { reloadReading({ quiet: true }); }, [reloadReading]));
+  // Bring a section opened from further up into view.
   const bodyRef = useRef(null);
-  useEffect(() => {
-    if (!answered) return;
-    if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); }
-    wasRunning.current = running;
-  }, [answered, running, reloadModel, reloadClash, reloadSummary, reloadFiles]);
+  const showInView = useCallback((node) => {
+    if (!node) return;
+    if (node.getBoundingClientRect) { toTopOfList(node); return; }
+    const page = bodyRef.current;
+    if (page && node.measureLayout && page.getInnerViewRef) {
+      node.measureLayout(page.getInnerViewRef(), (x, y) => page.scrollTo({ y, animated: true }), () => {});
+    }
+  }, []);
   // A file still being read is looked at again every 10 seconds.
   useFollow(filesPart, anyReading(filesPart.data),
-            useCallback(() => { reloadFiles(true); reloadReading(true); }, [reloadFiles, reloadReading]));
+            useCallback(() => { reloadFiles({ quiet: true }); reloadReading({ quiet: true }); }, [reloadFiles, reloadReading]));
+
+  // A reading in progress is looked at again every 10 seconds. When one has ENDED, everything on this page that was asked
+  // for before is about the old drawings: the results, the questions box and the drawings that disagree are asked for again.
+  const ends = useReadingWatch(projectId, allowed, () => reloadReading({ quiet: true }));
+  useEffect(() => {
+    if (!ends) return;
+    const after = answersIn();
+    reloadModel({ after }); reloadClash({ after }); reloadSummary({ after }); reloadFiles();
+    setLooks((n) => n + 1);
+  }, [ends, reloadModel, reloadClash, reloadSummary, reloadFiles]);
+
+  // Back from the questions, and something was answered there: the results and the questions box are asked for again, once
+  // the last answer is in. If that one was not saved, it is said here: its own screen is gone.
+  const answersSeen = useRef(answersWaiting() ? -1 : answersSent());
+  useFocusEffect(useCallback(() => {
+    if (!allowed || answersSeen.current === answersSent()) return;
+    answersSeen.current = answersSent();
+    const after = answersIn();
+    if (answersWaiting()) {
+      after.then((saved) => {
+        if (!saved) toast?.error?.('Your last answer was not saved', 'The question is still open. Please answer it again.');
+      });
+    }
+    reloadSummary({ after }); reloadModel({ after }); reloadClash({ after });
+    setLooks((n) => n + 1);
+  }, [allowed, reloadSummary, reloadModel, reloadClash])); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── which drawings: the latest unless somebody switches; one set at a time ─
   const model = modelPart.data;
@@ -742,17 +933,67 @@ export default function ProjectPlanToolsScreen() {
   const cardM = modelCard({ load: modelPart.loadState, model, finished });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet, finished });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
+  // Not from what was kept on this device: megabytes of a building that has changed since would come down for nothing.
+  useWarmBuilding(cardM.canOpen && !modelPart.asOf ? track : null);
+  if (track) learnFloors(track.levels.shown);       // the floors are called the same in the list as in the building
   // The date a result was made is said once: the header says when the drawings were read, so a result made the same
   // day does not repeat it.
   const readOn = reading && reading.updatedAt ? shortDate(reading.updatedAt) : null;
-  const dateNote = (card) => (card.note && readOn && card.note === `Updated ${readOn}` ? '' : card.note);
+  // A result that is different from the one shown a moment ago says so on its own card as well.
+  const dateNote = (card, part) => (part && part.changed && !part.asOf && !part.again ? (part.since === 'now' ? 'Updated' : 'Changed since your last visit')
+    : card.note && readOn && card.note === `Updated ${readOn}` ? '' : card.note);
 
   // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
-  const [picked, setPicked] = useState(undefined);       // undefined = nobody chose yet
-  const openCard = picked !== undefined ? picked : (cardP.canOpen && cardP.count > 0 ? 'problems' : null);
+  // (The new page is made while the old one is still there: `lastOpen` is only ever the old one's then, and is let go when a page is left.)
+  const [picked, setPicked] = useState(() => (lastOpen && lastOpen.job === projectId ? lastOpen.card : undefined));       // undefined = nobody chose yet
+  useEffect(() => {
+    const mine = { job: projectId, card: picked };
+    lastOpen = mine;
+    return () => { if (lastOpen === mine) lastOpen = null; };
+  }, [projectId, picked]);
+  const opensItself = cardP.canOpen && cardP.count > 0 ? 'problems' : null;
+  const openCard = picked !== undefined ? picked : opensItself;
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
-  const toggle = (name) => setPicked(openCard === name ? null : name);
+  // A tap on the 3D card brings the building to the top of the screen: under a long list it would open out of sight.
+  const box3d = useRef(null);
+  const view3d = useRef(null);
+  // (A page laid out anew because the window changed is no tap: the viewer itself brings the picture back when it was being looked at.)
+  const tapped3d = useRef(false);
+  const [brought, setBrought] = useState(0);       // somebody asked for the building from another place on this page: it comes to the top, open or not
+  const has3d = seen3d && cardM.canOpen;
+  useEffect(() => {
+    if (openCard !== '3d' || !has3d || !tapped3d.current || Platform.OS !== 'web') return undefined;
+    const t = setTimeout(() => {
+      tapped3d.current = false;
+      const el = window.innerHeight < 520 && view3d.current ? view3d.current : box3d.current;      // a phone on its side has room for the picture only
+      if (!el || !el.getBoundingClientRect) return;
+      toTopOfList(el);
+    }, 30);
+    return () => clearTimeout(t);
+  }, [openCard, has3d, brought]);
+  // Read from what was tapped last, not from what is drawn: a second tap can come before the page has followed the first.
+  const toggle = (name) => {
+    tapped3d.current = name === '3d';                   // looked at only when the 3D card is the open one
+    setPicked((p) => ((p !== undefined ? p : opensItself) === name ? null : name));
+  };
+  // THE BUTTON ANSWERS FIRST, THE LONG LIST FOLLOWS. What was tapped (the card's row, which drawings) changes at once, by
+  // itself (useTapFirst); the page and the panel under it are built right after. For other drawings the old list is
+  // dimmed for that moment, so it never stands there as the new one; a list that is being hidden just goes (dimming it
+  // first took longer than taking it away).
+  const openPanel = useDeferredValue(openCard);
+  const panelSet = useDeferredValue(activeSet);
+  const catchingUp = panelSet !== activeSet;
+  // The floor a problem is on, shown in the building; the floor buttons there take over from it.
+  const [floor3d, setFloor3d] = useState(null);
+  const see3d = useCallback((level = null) => {
+    tapped3d.current = true;
+    if (level) setFloor3d(level);
+    setPicked('3d');
+    setBrought((n) => n + 1);
+  }, []);
+  const has3dFloors = cardM.canOpen && track ? track.levels.shown : null;
+  const floors3d = useMemo(() => (has3dFloors || []).map((l) => l.level), [has3dFloors]);
 
   const tapModel = () => {
     if (modelPart.loadState === 'failed' || modelPart.loadState === 'offline') { reloadModel(); return; }
@@ -801,15 +1042,29 @@ export default function ProjectPlanToolsScreen() {
     setConfirmRun(true);
   };
 
-  const pageWidth = { maxWidth: 1180, alignSelf: 'center', width: '100%' };
+  // What the next visit opens on before the app has started: only what the server has just said.
+  const parts = [projectRes, readingPart, summaryPart, modelPart, clashPart];
+  const settled = allowed && hero.kind === 'ready' && parts.every((p) => p.loadState === 'ok' && !p.asOf && !p.again);
+  const refused = parts.some((p) => p.loadState === 'forbidden');
+  useCover(who, projectId, 'plan-tools', refused ? false : !settled ? null : {
+    title: projectName, page: 'Takeoff & Model',
+    cards: [{ h: hero.title }, { h: 'Quantities', lines: cardQ.lines && cardQ.lines.length ? cardQ.lines : [cardQ.badge] }, { h: '3D building', lines: [cardM.badge] },
+      { h: 'Problems to check', lines: [cardP.badge] }],
+  });
 
+  const { width: pageW } = useWindowDimensions();
+  const pageWidth = { maxWidth: pageW >= 1680 ? 1480 : 1180, alignSelf: 'center', width: '100%' };      // on a big screen the building gets the room
+
+  // Opened from a link there is no page before this one: Back then goes to the job.
+  const goBack = () => backOr(router, `/project/${projectId}`);
+  const brandRoom = useWordBackRoom(136);
   const header = (
     <View style={styles.header}>
-      <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
+      <Pressable onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <ArrowLeft size={24} strokeWidth={2} color={text.color} />
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
-      <HeaderBrand />
+      <HeaderBrand style={brandRoom} />
     </View>
   );
 
@@ -862,38 +1117,32 @@ export default function ProjectPlanToolsScreen() {
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
 
-  // The opened results. On a desktop they sit under the three cards; on a phone each sits right UNDER the card that was
-  // tapped, so what was opened is on the screen where the thumb is, not pages further down.
-  const panel3d = seen3d && cardM.canOpen ? (
-    <View style={[styles.fullWidth, openCard === '3d' ? null : styles.hidden]}>
-      <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+  // The opened results. On a desktop they sit under the three cards (`last` puts them there); on a phone each sits right UNDER the card that was
+  // tapped, so what was opened is on the screen where the thumb is, not pages further down. One place in the tree for both:
+  // the page's order is the same at every width, for the eye and for a screen reader.
+  const panel3d = has3d ? (
+    <View ref={box3d} style={[styles.fullWidth, isDesktop && styles.last, openCard === '3d' ? null : styles.hidden]}>
+      <OpenPanel title="The building" picture wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
-          <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                      online={isOnline} onRetry={reloadModel} floors={floorGroupsFor(clash, activeSet)}
-                      never={floorSummaryFor(clash, activeSet) || (clash ? clash.neverChecked : '')} />
+          <View ref={view3d}>
+            <ModelPanel key={track.track} track={track} colors={colors}
+                        active={openCard === '3d'} onRetry={reloadModel} floor={floor3d} onFloor={setFloor3d}
+                        floors={floorGroupsFor(clash, activeSet)} never={floorSummaryFor(clash, activeSet) || (clash ? clash.neverChecked : '')} />
+          </View>
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
         )}
       </OpenPanel>
     </View>
   ) : null;
-  // bring a section opened from further up into view (a browser scrolls the element itself; a phone app scrolls the page)
-  const showInView = (node) => {
-    if (!node) return;
-    if (node.scrollIntoView) { node.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
-    const page = bodyRef.current;
-    if (page && node.measureLayout && page.getInnerViewRef) {
-      node.measureLayout(page.getInnerViewRef(), (x, y) => page.scrollTo({ y, animated: true }), () => {});
-    }
-  };
-
-  const panelProblems = openCard === 'problems' && cardP.canOpen && clash ? (
-    <View style={styles.fullWidth}>
+  const panelProblems = drawn && openPanel === 'problems' && cardP.canOpen && clash ? (
+    <View style={[styles.fullWidth, isDesktop && styles.last, catchingUp ? styles.dim : null]}>
       <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
-        <ProblemsPanel clash={clash} set={activeSet} colors={colors}
-                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} onShow={showInView} />
+        <ProblemsPanel clash={clash} set={panelSet} colors={colors}
+                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} onShow={showInView}
+                       floors3d={floors3d} onSee={see3d} />
       </OpenPanel>
     </View>
   ) : null;
@@ -905,11 +1154,12 @@ export default function ProjectPlanToolsScreen() {
         <ScrollView ref={bodyRef} contentContainerStyle={styles.body}>
           <View style={pageWidth}>
             {/* ── WHICH JOB, and (once read) when the drawings were read ───── */}
+            <Only on={[projectRes, readingPart, summaryPart, modelPart, clashPart, activeSet, isOnline, starting, colors, isDesktop]} draw={() => (
             <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>
               <View style={styles.bandRow}>
                 <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
-                <View style={styles.grow}>
-                  {projectName ? <Text style={[styles.jobName, text]}>{projectName}</Text>
+                <View style={styles.jobWords}>
+                  {projectName ? <Text style={[styles.jobName, text]}>{typedName(projectName)}</Text>
                     : projectRes.loadState === 'loading'
                       ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
                       : <Text style={[styles.jobName, text]}>This job</Text>}
@@ -917,9 +1167,15 @@ export default function ProjectPlanToolsScreen() {
                 </View>
                 {readyLine ? <StatusPill tone={someFailed || missing || changed || unchecked ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
               </View>
+              <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} />
               {someFailed ? <Text style={[styles.body2, text]}>{someFailed}</Text> : null}
               {missing ? <StatusPill tone="warn">{missing}</StatusPill> : null}
+              {/* On a phone the building's own card is a few screens down. */}
+              {!isDesktop && cardM.canOpen && track ? (
+                <PlanButton title="See the 3D building" onPress={() => see3d()} icon={(c) => <Box size={20} color={c} />} style={styles.see3d} />
+              ) : null}
             </GlassCard>
+            )} />
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />
@@ -946,11 +1202,11 @@ export default function ProjectPlanToolsScreen() {
             {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
 
             {/* a few questions a person can answer by looking at the drawing */}
-            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} again={looks} onShown={setAskingQuestions} /> : null}
+            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={looks} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
-              <View style={styles.switchBlock}>
-                <View style={styles.grow}>
+              <Only on={[activeSet, sets.join(), colors, isDesktop]} draw={() => <View style={styles.switchBlock}>
+                <View style={styles.switchWords}>
                   <Text style={[styles.label, text]}>Which drawings?</Text>
                   <Text style={[styles.small, { color: colors.text.secondary }]}>
                     Latest = the newest drawings. City-filed = the set filed with the city.
@@ -964,19 +1220,19 @@ export default function ProjectPlanToolsScreen() {
                   minWidth={150}
                   style={styles.switchTrack}
                 />
-              </View>
+              </View>} />
             ) : null}
 
             <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
 
             {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
             <View style={[styles.tiles, !isDesktop && styles.tilesPhone]}>
-              <ResultTile
+              <Only on={[readingPart, summaryPart, takeoff, takeoffPdf, askingQuestions, isOnline, colors, isDesktop]} draw={() => <ResultTile
                 icon={(c) => <FileSpreadsheet size={26} color={c} />}
                 title="Quantities"
                 meaning="Download the Excel list of what to order."
                 card={cardQ}
-                note={dateNote(cardQ)}
+                note={dateNote(cardQ, summaryPart)}
                 busy={takeoff.busy}
                 busyText="Getting the Excel list..."
                 colors={colors}
@@ -1006,30 +1262,31 @@ export default function ProjectPlanToolsScreen() {
                   </View>
                 ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}
-              </ResultTile>
+              </ResultTile>} />
 
-              <ResultTile
+              {/* `openCard` is what tapModel turns over: with it in the list the tap is never an old one */}
+              {drawn || isDesktop ? <Only on={[modelPart, readingPart, openCard, firstTime, colors, isDesktop]} draw={() => <ResultTile
                 icon={(c) => <Box size={26} color={c} />}
                 title="3D building"
                 meaning="See the building floor by floor."
                 card={cardM}
                 detail={firstTime ? '' : cardM.detail}
-                note={dateNote(cardM)}
+                note={dateNote(cardM, modelPart)}
                 open={cardM.canOpen && modelPart.loadState === 'ok' ? openCard === '3d' : undefined}
                 openWord="Open the 3D building"
                 closeWord="Close the 3D building"
                 onPress={cardM.canOpen || ['failed', 'offline'].includes(modelPart.loadState) ? tapModel : undefined}
                 colors={colors}
-              />
-              {!isDesktop ? panel3d : null}
+              />} /> : null}
+              {panel3d}
 
-              <ResultTile
+              {drawn || isDesktop ? <ResultTile
                 icon={(c) => <AlertTriangle size={26} color={c} />}
                 title="Problems to check"
                 meaning={problemsMeaning(clash)}
                 card={cardP}
                 detail={firstTime ? '' : cardP.detail}
-                note={dateNote(cardP)}
+                note={dateNote(cardP, clashPart)}
                 open={cardP.canOpen && clashPart.loadState === 'ok' ? openCard === 'problems' : undefined}
                 openWord="See the list"
                 closeWord="Hide the list"
@@ -1042,19 +1299,17 @@ export default function ProjectPlanToolsScreen() {
                     <ReasonRows rows={clash.notChecked} colors={colors} />
                   </Collapsible>
                 ) : null}
-              </ResultTile>
-              {!isDesktop ? panelProblems : null}
+              </ResultTile> : null}
+              {panelProblems}
             </View>
 
             {/* places where the drawings contradict themselves, each with its picture */}
-            {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}
-
-            {isDesktop ? <>{panel3d}{panelProblems}</> : null}
+            {drawn && hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}
 
             {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
-            {hero.kind === 'ready' && hero.again ? (
+            {hero.kind === 'ready' && hero.again && !readingPart.asOf ? (
               <View style={[styles.againBlock, { borderTopColor: colors.border.subtle }]}>
-                <Text style={[styles.small, styles.grow, { color: colors.text.secondary }]}>
+                <Text style={[styles.small, styles.againWords, { color: colors.text.secondary }]}>
                   Added or changed drawings? Read them again to bring these lists up to date.
                 </Text>
                 <PlanButton title={hero.again.label} onPress={() => setConfirmRun(true)}
@@ -1080,7 +1335,11 @@ export default function ProjectPlanToolsScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  grow: { flex: 1 },
+  grow: { flex: 1, ...LONGEST_WORD },
+  words: wordColumn(150),
+  jobWords: wordColumn(220),
+  switchWords: wordColumn(260),
+  againWords: wordColumn(240),
   spinner: { marginTop: spacing.xl },
   header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md,
             paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
@@ -1089,6 +1348,7 @@ const styles = StyleSheet.create({
   cardGap: { marginBottom: spacing.md },
   panelGap: { marginTop: spacing.md, marginBottom: spacing.md },
   band: { padding: spacing.md },
+  see3d: { marginTop: spacing.md },
   bandRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md },
   jobName: { fontSize: 28, lineHeight: 34, fontWeight: '800', letterSpacing: -0.6 },
   jobNameWait: { height: 30, width: '60%', borderRadius: 8, opacity: 0.5, marginBottom: 4 },
@@ -1097,6 +1357,9 @@ const styles = StyleSheet.create({
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },
   small: { fontSize: 16, lineHeight: 24 },
+  freshLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, marginTop: spacing.sm, borderRadius: 12, paddingHorizontal: spacing.sm },
+  dim: { opacity: 0.4 },
+  freshIcon: { width: 24, alignItems: 'center' },
   strong: { fontWeight: '700' },
   label: { fontSize: 18, fontWeight: '700' },
   gap2: { gap: 2, marginBottom: spacing.sm },
@@ -1105,9 +1368,9 @@ const styles = StyleSheet.create({
   tradeHead: { fontWeight: '800' },
   offlineBar: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
   switchBlock: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm, marginBottom: spacing.md },
-  switchTrack: { flexGrow: 1, maxWidth: 520 },
+  switchTrack: { flexGrow: 1, flexShrink: 1, flexBasis: 330, maxWidth: 520 },
   hero: { padding: spacing.lg, gap: spacing.md },
-  heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  heroTop: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
   heroTitle: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.3 },
   heroBody: { fontSize: 18, lineHeight: 27, marginTop: 4, maxWidth: 680 },
   heroAction: { gap: spacing.sm, alignItems: 'flex-start' },
@@ -1122,7 +1385,7 @@ const styles = StyleSheet.create({
   // One column on a phone: the width is the card's own, and its height is whatever it holds (a basis of 300 would be a height here).
   tileSlotPhone: { flexBasis: 'auto', flexGrow: 0, minWidth: 0, width: '100%' },
   tileBody: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
-  tileHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  tileHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
   tileTitle: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.3 },
   tileMeaning: { fontSize: 16, lineHeight: 24, marginTop: 2 },
   statusLine: { gap: spacing.xs },
@@ -1130,16 +1393,18 @@ const styles = StyleSheet.create({
   dlRow: { gap: spacing.sm, marginTop: spacing.xs },
   openRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48,
              borderTopWidth: 1, paddingTop: spacing.sm, marginTop: 'auto' },
-  openText: { fontSize: 18, fontWeight: '700' },
+  openText: { fontSize: 18, fontWeight: '700', flexShrink: 1, ...LONGEST_WORD },
   errLine: { marginBottom: spacing.sm, marginTop: spacing.xs },
-  panel: { padding: spacing.md },
-  panelHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
+  panel: { overflow: 'visible', padding: spacing.md },
+  panelPicture: { paddingHorizontal: 10, paddingTop: 6 },
+  panelHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
   panelTitle: { fontSize: 21, fontWeight: '800', letterSpacing: -0.3 },
   panelBody: { gap: spacing.md },
   panelFoot: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   afterTiles: { marginTop: spacing.md },
   hidden: { display: 'none' },
   fullWidth: { width: '100%' },
+  last: Platform.OS === 'web' ? { order: 1 } : {},
   tilesPhone: { flexDirection: 'column', alignItems: 'stretch', gap: spacing.md },
   floorHead: { fontSize: 20, fontWeight: '800', marginTop: spacing.md, marginBottom: spacing.xs },
   rule: { height: 1 },

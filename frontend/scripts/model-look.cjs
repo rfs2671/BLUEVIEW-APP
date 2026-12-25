@@ -77,7 +77,7 @@ function modelAnswer() {
     for (const e of Array.isArray(m.elements) ? m.elements : []) counts[e.kind] = (counts[e.kind] || 0) + 1;
     track.elements = counts;
     track.refused = m.refused || [];
-    for (const k of ['levels', 'not_drawn', 'typical', 'scale']) if (m[k] != null) track[k] = m[k];
+    for (const k of ['levels', 'not_drawn', 'typical', 'scale', 'door_marks']) if (m[k] != null) track[k] = m[k];
   }
   if (TRACK_EXTRA) Object.assign(track, JSON.parse(fs.readFileSync(TRACK_EXTRA, 'utf8')));
   return { status: 'ready', reason: null, tracks: [track], made_at: '2026-12-05T10:00:00Z' };
@@ -182,11 +182,13 @@ function modelAnswer() {
       if (!n) console.log(`NAMES ${rest}: no measure hook`);
       else console.log(`NAMES ${rest}: ${n.length} names, max error ${n.length ? Math.max(...n.map((x) => x.err)).toFixed(1) : '0'} px, under the floor chip ${n.filter((x) => x.underChip).length}, under the note ${n.filter((x) => x.underNote).length}${n.length ? ` [${n.map((x) => `${x.text}:${x.err.toFixed(0)}`).join(' ')}]` : ''}`);
     } else if (cmd === 'gl') {
-      // draw calls in ONE frame: poke the picture (a wheel turn redraws it) and read what the GL saw between two clears
+      // draw calls in ONE frame: poke the picture (a wheel turn with Ctrl held redraws it) and read what the GL saw between two clears
       const r = await page.evaluate(() => { const c = document.querySelector('[data-testid="model-canvas"]').getBoundingClientRect(); return { x: c.left + c.width / 2, y: c.top + c.height / 2 }; });
       await page.mouse.move(r.x, r.y);
       await page.evaluate(() => { window.__gl.draws = 0; window.__gl.clears = 0; });
+      await page.keyboard.down('Control');
       for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 60); await page.waitForTimeout(250); }
+      await page.keyboard.up('Control');
       const g = await page.evaluate(() => window.__gl);
       console.log(JSON.stringify({ tag: TAG, glFrames: g.clears, glDraws: g.draws, drawCallsPerFrame: g.clears ? Math.round(g.draws / g.clears) : null }));
     } else if (cmd === 'tapkind') {

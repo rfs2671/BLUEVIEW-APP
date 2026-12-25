@@ -49,7 +49,7 @@ ok(/403|company admin/.test(M.failWords({ response: { status: 403 } })) && /not 
 // ── wired ───────────────────────────────────────────────────────────────────
 const tools = read('app/projects/[id]/plan-tools.jsx');
 ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.match(/<PlanQuestionsBanner/g) || []).length === 1, 'Takeoff & Model mounts the banner once (one import, one use)');
-ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( again=\{looks\})?( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
+ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( onShown=\{setAskingQuestions\})?( again=\{looks\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
 const api = read('src/utils/api.js');
 ok(['spotQuestions', 'spotPrepare', 'spotCrop', 'spotAnswer'].every((n) => api.includes(`${n}: async`)), 'the four calls exist');
 ok(/spot-questions\/\$\{encodeURIComponent\(groupId\)\}\/\$\{encodeURIComponent\(spotId\)\}\/answer`,\s*\{ verdict, shown, seen: seen \|\| ''/.test(api), 'an answer is sent as what the button said, the question as shown and what the person saw');
@@ -104,7 +104,7 @@ ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_oth
   'each refusal has its own words');
 ok(M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e1' }) !== M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e2' }) && /const k = imageKey\(q\);/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
   'a picture is kept for the evidence it was fetched with');
-ok(/const imageKey = \(q\) => `\$\{pictureKey\(q\)\}\$\{q\.plan_n \?/.test(read('app/projects/[id]/plan-questions.jsx'))
+ok(M.imageKey({ group_id: 'g', spot_id: 's' }) === M.pictureKey({ group_id: 'g', spot_id: 's' }) && M.imageKey({ group_id: 'g', spot_id: 's', plan_n: 1 }) !== M.imageKey({ group_id: 'g', spot_id: 's', plan_n: 2 })
   && M.pictureKey({ group_id: 'columns', spot_id: 'c', geometry_hash: 'g', picture_hash: 'd1' }) !== M.pictureKey({ group_id: 'columns', spot_id: 'c', geometry_hash: 'g', picture_hash: 'd2' }),
   'a picture is kept for the plan and the drawings it was cut from (the column question says which by its picture hash)');
 
@@ -134,7 +134,7 @@ const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1,
 ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
 ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
 ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
-ok(/wallAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, null, versionOf\(q\), sent\.choice\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id, q\.plan_n \|\| 0\)/.test(scr),
+ok(/wallAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, null, versionOf\(q\), sent\.choice\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id, q\.plan_n \|\| 0\)/.test(read('src/utils/questionsAhead.js')),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
@@ -144,8 +144,8 @@ const mc = M.mergeColumns({ state: 'none', questions: [] }, { questions: [CQ('c1
 ok(mc.state === 'ready' && mc.questions.length === 2, 'column questions make a list to answer');
 ok(M.mergeColumns({ state: 'none' }, null).state === 'none' && M.mergeColumns({ state: 'none' }, { questions: [] }).state === 'none', 'no column list changes nothing');
 ok(/size is left to be measured/.test(M.COLUMN_ANSWER_NOTES.yes) && /left out/.test(M.COLUMN_ANSWER_NOTES.no), 'Yes and No say what they do to the count');
-ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(scr)
-  && M.QUESTION_LISTS.columns === 'columnQuestions' && /planToolsAPI\[call\]\(projectId\)/.test(scr) && /column-questions/.test(read('src/utils/api.js')),
+ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(read('src/utils/questionsAhead.js'))
+  && M.QUESTION_LISTS.columns === 'columnQuestions' && /listsAhead\(who, projectId\)/.test(scr) && /planToolsAPI\[call\]\(projectId\)/.test(read('src/utils/questionsAhead.js')) && /column-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
 
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): one yes / no question per layer per set ──
@@ -157,7 +157,7 @@ ok(ml.state === 'ready' && ml.questions.length === 1, 'layer questions make a li
 ok(M.mergeLayers({ state: 'none' }, null).state === 'none' && M.mergeLayers({ state: 'none' }, { questions: [] }).state === 'none', 'no layer list changes nothing');
 ok(/read as walls/.test(M.LAYER_ANSWER_NOTES.yes) && /not asked about again/.test(M.LAYER_ANSWER_NOTES.no) && /unconfirmed/.test(M.LAYER_ANSWER_NOTES.not_sure),
   'each answer says what it does to the walls');
-ok(/layerAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, versionOf\(q\), sent\.choice\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(scr)
+ok(/layerAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, versionOf\(q\), sent\.choice\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(read('src/utils/questionsAhead.js'))
   && M.QUESTION_LISTS.layers === 'layerQuestions' && /layer-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a layer question through its own endpoints');
 
@@ -183,11 +183,13 @@ ok(M.isLayerQuestion(TB) && M.isPickQuestion(TB) && !M.isThicknessQuestion(TB),
   'a wall between two tags is a layer question whose type is picked');
 ok(/\(q\.evidence \|\| \[\]\)\.map/.test(scr), 'what the other floors tag at the same place is said on the question (evidence, never a pick)');
 // (merged with the slab lane: a deck question's laptop choices are its height list and its proposal, in one View)
-ok(/typeQ = !!q\.choices && \(wall \|\| thick\)/.test(scr) && (scr.match(/\{pickButtons\}/g) || []).length === 2 && /\{thick \? pickBlock : null\}/.test(scr), 'the choices show on a laptop and on a phone');
+ok(/typeQ = !!q\.choices && \(wall \|\| thick\)/.test(scr) && /\{under \? null : pickButtons\}/.test(scr) && /const under = phone && \(thick \|\| \(typeQ && low\)\)/.test(scr) && /const pickBlock = under \? \([\s\S]{0,120}\{pickButtons\}/.test(scr) && /\{proposalBlock\}\{pickBlock\}/.test(scr), 'the choices show on a laptop and on a phone');
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
-ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && nameOf\(q\), finished, !!asked\]/.test(screen), 'a new question starts at the top of the page');
+ok(/const y = backAt\.current;\s*backAt\.current = 0;[^}]*scrollTo\(\{ y, animated: false \}\);\s*\}, \[q && nameOf\(q\), finished, !!asked\]/.test(screen) && (screen.match(/backAt\.current = mine\.y/g) || []).length === 1, 'a new question starts at the top of the page; only one whose answer was not saved comes back where it stood');
+ok(/y: standsAt\(\) \}/.test(screen) && /box && typeof box\.scrollTop === 'number' \? box\.scrollTop : scrolledTo\.current/.test(screen), 'where the page stood is read at the tap: the list tells it a moment late');
+ok(/backAt\.current = mine\.y;\s*setIndex\(i\);\s*const its = pictureHere\(qs\[i\]\);\s*if \(its\) setImage\(its\);/.test(screen), 'a question that comes back brings its picture in the same drawing, so the page is tall enough to stand there');
 ok(/const side = \(wall \|\| sizeQ \|\| isPickQuestion\(q\)\) && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
 ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
 ok(/onPress=\{\(\) => ready && show\(\)\}/.test(zoomSrc) && /const show = [^\n]*setOpen\(true\)/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
@@ -276,8 +278,8 @@ ok(/spotAnswerMany\(projectId, q\.members, verdict, q\.shown\)/.test(scrOnce) &&
 ok(/isGroupQuestion\(q\) && verdict === 'open_one_by_one'/.test(scrOnce), 'only a button that says open_one_by_one opens the places one at a time, and saves nothing');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
 ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
-ok(/const heading = unknown \? UNCONFIRMED : changing \? CHANGING\s*: withArchitect\(q\) && !openCount\(questions, visit\.skipped, visit\.seen\) \? WITH_ARCHITECT : leftWords\(questions, visit\.skipped, visit\.seen\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
-ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
+ok(/const heading = data\.checking \? 'Your next question' : data\.more \? `Question \$\{index \+ 1\}` : unknown \? UNCONFIRMED : changing \? CHANGING\s*: withArchitect\(q\) && !openCount\(questions, visit\.skipped, visit\.seen\) \? WITH_ARCHITECT : leftWords\(questions, visit\.skipped, visit\.seen\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
+ok(/const ahead = \(i\) => i >= 0 && i !== index && !isFloorQuestion\(questions\[i\]\)/.test(scrOnce) && (scrOnce.match(/fetchCrop\(questions\[/g) || []).length === 2 && /ahead\(to\) \? fetchCrop\(questions\[to\]\)/.test(scrOnce) && /if \(ahead\(then\) && then !== to\) return fetchCrop\(questions\[then\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
 ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
 
 // a doubtful outline and the floor's "No, one has no circle"
@@ -383,6 +385,16 @@ ok((block.match(/q\.one_figure \? \(\s*<View style=\{styles\.buttons\}/g) || [])
   'a one-figure question has Yes, then No, then Not sure, and Not sure turns nothing down');
 ok(/phone && \(deck \|\| sizeQ\) \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
   'on a phone the notes of a slab question (a conflict too) sit under its answers');
+// A SHORT, WIDE WINDOW: a phone on its side (844x390, 667x375, 568x320) or a zoomed laptop page (720x450, 1093x520). The picture was
+// above the answers there: after a Yes the next one came with its buttons in sight and its picture scrolled away.
+ok(M.lowWindow && [[844, 390], [667, 375], [568, 320], [720, 450], [1093, 520]].every(([w, h]) => M.lowWindow(w, h)), 'a phone on its side and a zoomed page are low windows');
+ok(M.lowWindow && [[390, 844], [320, 568], [320, 260], [430, 400], [768, 1024], [1280, 900], [1366, 657]].every(([w, h]) => !M.lowWindow(w, h)), 'a phone held upright (also with its keyboard up), a tablet and a laptop are not');
+ok(/const low = lowWindow\(win\.width, win\.height\);/.test(screen) && /const phone = low \|\| win\.width < PHONE_MAX;/.test(screen), 'the screen asks');
+{
+  const beside = screen.slice(screen.indexOf('if (low) return'), screen.indexOf('return (', screen.indexOf('if (low) return') + 20));
+  const [left, right] = [beside.slice(0, beside.indexOf('styles.lowAsk')), beside.slice(beside.indexOf('styles.lowAsk'))];
+  ok(/\{pic\}/.test(left) && !/ScrollView/.test(left) && /ScrollView/.test(right) && /\{answerBar\}/.test(right), 'the picture stands beside the question and its answers, and nothing scrolls it away');
+}
 // on a phone the zoom button is a magnifier and "Bigger", on one line; the full words are its accessibility label
 ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLines=\{1\}>Bigger</.test(screen) && !/whereStack/.test(screen),
   'the zoom button on a phone says "Bigger" on one line, in the same place on every question');
@@ -496,7 +508,7 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   ok(skips.length === 4 && /text=\{follow\.floor \? SKIP : 'Skip'\}/.test(code) && skips.every((b) => !/disabled|busy/.test(b)), 'it is on every question, phone and laptop, and is never greyed out');
   ok(!/id === q\.id\)/.test(code.slice(code.indexOf('const load = '), code.indexOf('const skip = '))) && /note\.id === nameOf\(q\)/.test(code) && /inOrder\(queue, nameOf\(q\)/.test(code) && /inOrder\(queue, f\.name/.test(code), 'a question is found again by the name every kind has: a tag question has no id, a wall question\'s is the one for its link');
   ok(/if \(!q \|\| tooSoon\(\)\) return;/.test(skipFn) && (code.match(/\|\| !settled\} onPress=\{\(\) => answer\(/g) || []).length === 6 && /looked && \(group \? groupSeen === pictureKey\(q\) : image\.state/.test(code), 'the second of two quick taps answers nothing and skips nothing');
-  ok(['yes', 'no'].every((v) => new RegExp(`savingKey === '${v}'\\}\\s*disabled=\\{saving \\|\\| \\(opens\\('${v}'\\) \\? !settled : blind\\)\\} onPress=\\{\\(\\) => answer\\(${v === 'yes' ? "q\\.marks \\? 'which_mark' : " : ''}'${v}'\\)`).test(code))
+  ok(['yes', 'no'].every((v) => new RegExp(`savingKey === '${v}'\\}\\s*disabled=\\{hold \\|\\| \\(opens\\('${v}'\\) \\? !settled : blind\\)\\} onPress=\\{\\(\\) => answer\\(${v === 'yes' ? "q\\.marks \\? 'which_mark' : " : ''}'${v}'\\)`).test(code))
     && /disabled=\{saving \|\| blind\} onPress=\{\(\) => answer\(markValue\(m\)\)\}/.test(code), 'Yes, No and a mark need their picture on the screen');
   ok(/const opens = \(v\) => group && !!q\.verdicts && q\.verdicts\[v\] === 'open_one_by_one';/.test(code), 'only the button that saves nothing does not wait for the pictures of a group');
   const picks = [...code.matchAll(/onPress=\{\(\) => answer\((o\.id|sameAs\.option_id)[^\n]*/g)].map((m) => code.slice(code.lastIndexOf('<PlanButton', m.index), m.index));

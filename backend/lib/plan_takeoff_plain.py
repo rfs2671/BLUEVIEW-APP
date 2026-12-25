@@ -1385,7 +1385,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                     for s, m in (d.get("once") or {}).items()]
             least = list(dict.fromkeys([x for x in d["least"] if x] + once))
             some = bool(d["least"] or once)
-            rows.append(Item(sk, TRADE_NAME["Walls"], what + (AT_LEAST_NAME if some else ""), _r(tot), _unit(d["unit"]),
+            rows.append(Item(sk, TRADE_NAME["Walls"], what + (AT_LEAST_NAME if d["least"] else ""), _r(tot), _unit(d["unit"]),
                              not d["conf"] and not some, "", tuple((f, _r(v)) for f, v in d["fl"].items()), caveat=cav,
                              minimum=some, minimum_why=("At least this many - " + "; ".join(least)) if least else ""))
         # concrete walls of a set the wall result does not hold: their own lines, under Concrete

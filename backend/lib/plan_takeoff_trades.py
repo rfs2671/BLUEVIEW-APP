@@ -948,7 +948,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                         f"between walls tagged {' and '.join(btw)}, not tagged itself" if btw else
                         f"tagged {' and '.join(tg_)}, which do not agree" if tg_ else
                         _SHORT_WHY.get(why.split(" (")[0], why.split(" (ambiguous")[0]))}
-                    q_ = "question open" if hd["open"] else hd.get("q") or "not asked"
+                    q_ = "question open" if hd["open"] else hd.get("q") or (_confirm_question(why) if p.get("source") == "unlayered" else "not asked")
                     hk = held_agg.setdefault((label, track, sheet, level, str(wt or hd.get("tag") or ""), hd["key"], q_), {
                         "lf": 0.0, "n": 0, "say": hd["say"], "whys": [], "left": [], "tags": btw or tg_, "file": first.get("file_name"),
                         "page": first.get("page_number"), "scale": p.get("scale_text")})
@@ -1025,8 +1025,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                              "wall layer faces + wall-type tags + verified viewport scale", _src(sheet_, hk["file"], hk["page"]),
                              f"length {_r2(hk['lf'])} LF measured; not stated as any type"
                              + ("; " + "; ".join(hk["left"][:3]) if hk["left"] else ""), REFUSED, "",
-                             f"{head}: not counted, {hk['say']}, {q_}. " + "; ".join(hk["whys"][:4]),
-                             held_lf=_r2(hk["lf"]), held_why=f"{hk['say']}, {q_}", held_tag=wt_ or ", ".join(hk["tags"])))
+                             f"{head}: not counted, {hk['say']}{', ' if q_ else ''}{q_}. " + "; ".join(hk["whys"][:4]),
+                             held_lf=_r2(hk["lf"]), held_why=f"{hk['say']}{', ' if q_ else ''}{q_}", held_tag=wt_ or ", ".join(hk["tags"])))
     for (label_, track_, sheet_, level_, what_, _t), u_ in sorted(unread.items(), key=lambda kv: tuple(map(str, kv[0][1:]))):
         no_wall = what_ in NOT_WALL_INK
         refused.append(TLine(WALLS, "Wall lines not measured" if not no_wall else "Lines that are not walls",
@@ -1288,6 +1288,17 @@ INK_WORDS = {"concrete, not measured": "concrete drawn as one shape that is not 
              "lines beside a wall": "a line beside a wall, too close to be a wall of its own",
              "wall at a column": "wall faces not drawn at a column"}
 _SHORT_WHY = {"no wall type": "the drawing marks no type on them", "no length on the row": "no length was read"}
+
+
+def _confirm_question(why: Any) -> str:
+    """Where the question about a wall of a drawing with no CAD layers stands ("are all walls of this apartment there", asked by
+    lib.plan_wall_confirm), from the reason that module gave for leaving the wall out; "" when the reason says it itself."""
+    from lib import plan_wall_confirm as wc
+    if str(why or "").startswith(wc.WALLS_NOT_ASKED):
+        return ""
+    if why in (wc.REASON_NO_STANDS, wc.REASON[wc.NOT_CONFIRMED], wc.REASON[wc.DISPUTED]):
+        return "question open"
+    return "answered" if why == wc.REASON[wc.MISSING] else "not asked"
 
 
 def _materials(p: Dict[str, Any], legend: Optional[Dict[str, Any]]) -> Tuple[List[str], List[str], str]:

@@ -22,6 +22,7 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lib import plan_model3d as M  # noqa: E402
 
@@ -262,6 +263,19 @@ class Build(unittest.TestCase):
             for k in ("kind", "sheet", "level", "status", "height_status", "id"):
                 self.assertIn(k, n["extras"])
             self.assertTrue(n["name"].startswith(n["extras"]["kind"]))
+
+    def test_a_part_read_from_another_drawing_names_it(self):
+        # `sheet` is the plan it stands on; the drawing a person opens to check a beam is the structural one
+        said = {}
+        js, _b = M.read_glb(self.m["glb"])
+        for n in M.element_nodes(js):
+            x = n["extras"]
+            said.setdefault(x["kind"], set()).add((x["sheet"], x.get("read_sheet")))
+        for kind, first in (("structural post", "S-"), ("beam", "S-"), ("plumbing stack", "P-")):
+            self.assertTrue(said[kind])
+            for sheet, read in said[kind]:
+                self.assertEqual(read, first + sheet)
+        self.assertEqual({r for _s, r in said["wall"]}, {None})
 
     def test_walls_are_level_to_level_and_say_the_height_is_not_confirmed(self):
         w = [e for e in self.m["elements"] if e["kind"] == "wall" and e["level"] == "FLOOR_2"]
@@ -559,8 +573,10 @@ class Refusals(unittest.TestCase):
         s = M.summary(out, "p1")
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
-        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical"})
-        self.assertTrue(s["tracks"][0]["url"].endswith("/plan-model3d/filed.glb"))
+        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical",
+                                                "bytes", "floor_plans", "door_marks"})
+        self.assertEqual(s["tracks"][0]["bytes"], len(out[s["tracks"][0]["track"]]["glb"]))
+        self.assertTrue(s["tracks"][0]["url"].split("?v=")[0].endswith("/plan-model3d/filed.glb"))
 
     def test_summary_is_not_ready_with_the_reasons_when_no_track_can_be_built(self):
         W, S, K, A = rows("filed")
@@ -714,6 +730,15 @@ class Route(unittest.TestCase):
         r = patch.object(server, "_sheet_not_read_items", _nothing_unread)
         r.start()
         self.addCleanup(r.stop)
+        # the routes keep the built file against its stored inputs (test_plan_model3d_served_from_store.py): none here
+        from async_fake_mongo import AsyncFakeDB
+        d = patch.object(server, "db", AsyncFakeDB())
+        d.start()
+        self.addCleanup(d.stop)
+        server._MODEL3D_SERVED.clear()
+        self.addCleanup(server._MODEL3D_SERVED.clear)
+        server._NOT_READ_SERVED.clear()
+        self.addCleanup(server._NOT_READ_SERVED.clear)
         return TestClient(server.app)
 
     def _inputs(self, levels=LEVELS):
@@ -729,15 +754,62 @@ class Route(unittest.TestCase):
         self.assertEqual(j["status"], "ready")
         self.assertEqual([t["track"] for t in j["tracks"]], ["filed"])      # post_co has no rows
         t = j["tracks"][0]
-        self.assertEqual(t["url"], "/api/projects/p1/plan-model3d/filed.glb")
+        self.assertRegex(t["url"], r"^/api/projects/p1/plan-model3d/filed\.glb\?v=[0-9a-f]{16}$")
         self.assertIn("wall", t["elements"])
         g = c.get(t["url"])
         self.assertEqual(g.status_code, 200)
         self.assertEqual(g.headers["content-type"], "model/gltf-binary")
         js, _b = M.read_glb(g.content)
         self.assertEqual(len(M.element_nodes(js)), sum(t["elements"].values()))
+        self.assertEqual(g.headers.get("content-encoding"), "gzip")          # squeezed for whoever can read it
+        plain = c.get(t["url"], headers={"accept-encoding": "identity"})
+        self.assertIsNone(plain.headers.get("content-encoding"))
+        self.assertEqual(plain.content, g.content)
+        self.assertEqual(t["bytes"], len(g.content))
         self.assertEqual(c.get("/api/projects/p1/plan-model3d/post_co.glb").status_code, 404)
         self.assertEqual(c.get("/api/projects/p1/plan-model3d/other.glb").status_code, 404)
+
+    def test_opening_builds_the_model_once_and_the_file_may_be_kept(self):
+        import server
+        built = []
+        real = server._model3d_build
+
+        async def counted(pid):
+            built.append(1)
+            return await real(pid)
+
+        async def of_these(_pid):
+            return repr(inputs)
+        inputs = self._inputs()
+        c = self._client(inputs)
+        with patch.object(server, "_model3d_build", counted), patch.object(server, "_model3d_fingerprint", of_these):
+            t = c.get("/api/projects/p1/plan-model3d").json()["tracks"][0]
+            g = c.get(t["url"])
+            self.assertEqual(g.headers["cache-control"], "private, max-age=31536000, immutable")
+            c.get("/api/projects/p1/plan-model3d")
+            c.get(t["url"])
+            self.assertEqual(len(built), 1)                               # twice per open before this
+            # without its name, or with an old one, the newest file comes and is not kept by the browser
+            for u in ("/api/projects/p1/plan-model3d/filed.glb", "/api/projects/p1/plan-model3d/filed.glb?v=" + "0" * 16):
+                r = c.get(u)
+                self.assertEqual((r.headers["cache-control"], r.content), ("private, no-cache", g.content))
+            # the drawings are read again and one wall is gone: the very next look builds again, and the file has another name
+            inputs["walls"] = inputs["walls"][1:]
+            t2 = c.get("/api/projects/p1/plan-model3d").json()["tracks"][0]
+            self.assertEqual(len(built), 2)
+            self.assertNotEqual(t2["url"], t["url"])
+            self.assertNotEqual(c.get(t2["url"]).content, g.content)
+
+    def test_every_wall_and_column_that_stands_on_the_plan_is_handed_to_the_look(self):
+        W, S, K, A = rows()
+        m = M.build_track("filed", wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A, level_record=LEVELS, registrations=REGS)
+        kinds = [e["kind"] for e in m["elements"] if e["kind"] in M._STANDS and e["status"] != "window" and not e.get("above_opening")]
+        self.assertEqual(sum(len(v) for v in m["solids"].values()), len(kinds))
+        self.assertTrue(kinds)
+        o = m["outline_ft"]
+        for v in m["solids"].values():
+            for x0, z0, x1, z1 in v:
+                self.assertTrue(o["x0"] - 1.5 <= x0 < x1 <= o["x1"] + 1.5 and o["z0"] - 1.5 <= z0 < z1 <= o["z1"] + 1.5)
 
     def test_not_ready_names_the_reason(self):
         c = self._client(self._inputs(levels=None))
@@ -876,17 +948,17 @@ class LayerlessScale(unittest.TestCase):
         self.assertEqual(m["status"], "ready", m["reason"])
         (w,) = [x for x in m["not_drawn"] if x["kind"] == "wall"]
         self.assertEqual(w["what"], "Walls")
-        self.assertEqual(w["why"], "these drawings have no wall layers, so no wall is read from them")
+        self.assertEqual(w["why"], "these drawings do not tell walls from other lines, so we could not read them")
 
     def test_a_wall_refusal_for_another_reason_is_named_as_it_is_not_as_no_layer(self):
         m = self.build_with_walls([self.refused_sheet("FLOOR_1", "no wall legend on this sheet")])
         (w,) = [x for x in m["not_drawn"] if x["kind"] == "wall"]
         self.assertIn("no wall legend on this sheet", w["why"])
-        self.assertNotIn("no wall layers", w["why"])
+        self.assertNotIn("do not tell walls", w["why"])
 
     def test_no_wall_row_at_all_is_said_without_a_reason_that_was_not_read(self):
         (w,) = [x for x in self.build_with_walls([])["not_drawn"] if x["kind"] == "wall"]
-        self.assertEqual(w["why"], "no wall was read from these drawings")
+        self.assertEqual(w["why"], "no wall could be read from these drawings")
 
     def test_a_model_that_draws_walls_does_not_say_walls_are_missing(self):
         W, S, K, A = rows()
@@ -895,11 +967,25 @@ class LayerlessScale(unittest.TestCase):
         self.assertEqual([x for x in m["not_drawn"] if x["kind"] == "wall"], [])
         self.assertEqual(m["not_drawn"], [])
 
+    def test_strong_walls_alone_are_not_the_rooms_walls_and_doors_windows_and_pipes_are_owned_up_to(self):
+        why = [self.refused_sheet("FLOOR_1")]
+        rows_ = {r["kind"]: r for r in M.not_drawn({"shear wall": 70, "column": 235}, why, [{"element": "shear_wall"}], [])}
+        self.assertEqual(list(rows_), ["wall", "door", "stack"])
+        self.assertEqual(rows_["wall"]["what"], "Room walls")
+        self.assertIn("do not tell walls from other lines", rows_["wall"]["why"])
+        self.assertEqual(rows_["door"]["what"], "Doors and windows")
+        self.assertEqual(rows_["stack"]["what"], "Pipes")
+        self.assertIn("no plumbing drawing", rows_["stack"]["why"])
+        placed = {r["kind"]: r for r in M.not_drawn({"wall": 3, "shear wall": 1, "column": 1}, [], [{}], [{"status": "located"}])}
+        self.assertEqual(list(placed), ["stack"])
+        self.assertNotIn("no plumbing drawing", placed["stack"]["why"])
+        self.assertEqual(M.not_drawn({"wall": 3, "beam": 1, "plumbing stack": 4}, [], [{}], [{}]), [])
+
     def test_the_route_summary_carries_what_is_not_drawn_and_the_scale_sentence(self):
         st, ar = self.good()
         m = layerless(st, ar)
         t = M.summary({"filed": m}, "p1")["tracks"][0]
-        self.assertEqual([x["kind"] for x in t["not_drawn"]], ["wall", "structure"])
+        self.assertEqual([x["kind"] for x in t["not_drawn"]], ["wall", "door", "structure", "stack"])
         self.assertIn("3/16", t["scale"])
         self.assertIn("agree", t["scale"])
         self.assertNotIn("1/4", t["scale"])
@@ -957,13 +1043,13 @@ class TypicalFloorSheet(unittest.TestCase):
         self.assertEqual(sorted(e["level"] for e in a), ["FLOOR_2", "FLOOR_3"])
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]), "every element id is unique")
         for e in a:
-            self.assertEqual(e["typical_note"], "typical floor - drawn once, shown on floors 2, 3")
+            self.assertEqual(e["typical_note"], "floors 2 and 3 share one drawing")
 
     def test_the_typical_stair_makes_a_shaft_per_floor_and_carries_the_note(self):
         m = self.build()
         sh = sorted((e["level"], e["level_to"]) for e in m["elements"] if e["kind"] == "stair")
         self.assertEqual(sh, [("FLOOR_1", "FLOOR_2"), ("FLOOR_2", "FLOOR_3")])
-        self.assertTrue(all("typical floor - drawn once" in e.get("typical_note", "")
+        self.assertTrue(all("share one drawing" in e.get("typical_note", "")
                             for e in m["elements"] if e["kind"] == "stair" and e["level"] == "FLOOR_2"))
 
     def test_a_typical_sheet_that_does_not_register_is_refused_by_name_on_every_floor_it_names(self):
@@ -974,7 +1060,7 @@ class TypicalFloorSheet(unittest.TestCase):
 
     def test_the_model_says_in_one_sentence_that_the_floors_share_one_plan(self):
         m = self.build()
-        self.assertEqual(m["typical"], ["Floors 2, 3 share one plan, A-T: it is one drawing, shown on each of them."])
+        self.assertEqual(m["typical"], ["Floors 2 and 3 share one drawing, A-T. It is shown on each of them."])
         self.assertEqual(M.summary({"filed": m}, "p1")["tracks"][0]["typical"], m["typical"])
 
     def test_the_rows_are_counted_once_however_many_floors_they_stand_on(self):

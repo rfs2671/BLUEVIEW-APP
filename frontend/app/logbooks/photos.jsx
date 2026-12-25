@@ -22,6 +22,7 @@ import {
 } from '../../src/utils/filedPhotoQueue';
 import { useT } from '../../src/i18n';
 import { outdoor, spacing, borderRadius, typography } from '../../src/styles/theme';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * PHOTOGRAPHS FOR A LOG THAT IS ALREADY FILED.
@@ -84,7 +85,7 @@ export default function LogbookPhotosScreen() {
     if (!logbookId) { setLoading(false); setReadFailed(true); return; }
     setLoading(true);
     try {
-      const doc = await logbooksAPI.getById(logbookId);
+      const doc = await logbooksAPI.getById(logbookId, { light: true });
       // The by-project read is paginated through this same client and answers
       // with an ARRAY; a shape check here is the difference between the record
       // and a screen that quietly says there is nothing on it.
@@ -251,7 +252,7 @@ export default function LogbookPhotosScreen() {
         style={s.barBack}
         accessibilityRole="button"
         accessibilityLabel={t('back')}
-        onPress={() => router.back()}
+        onPress={() => backOr(router, '/logbooks')}
       >
         <ArrowLeft size={24} strokeWidth={2} color={outdoor.onBar} />
       </Pressable>

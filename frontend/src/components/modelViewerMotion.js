@@ -10,11 +10,14 @@
  *   easeInOut / progressOf  the one easing used for every move
  */
 
-export const MOVE_MS = 800;          // camera and floors: between 600 and 900
-export const FADE_MS = 500;          // a legend highlight
+export const MOVE_MS = 420;          // a floor picked by a button: quick enough that nobody waits for it, slow enough to follow
+export const FADE_MS = 260;          // a legend highlight
 export const INTRO_STAGGER_MS = 260; // one floor lands every 260 ms, bottom first
 export const INTRO_FLOOR_MS = 600;
 export const INTRO_HOLD_MS = 350;
+
+// Two floors of a stack are never closer than this: the walls are cut 4.5 ft high there, and must not reach the board above.
+export const LEAST_GAP_FT = 6.5;
 
 export function easeInOut(t) {
   const x = t < 0 ? 0 : t > 1 ? 1 : t;
@@ -52,7 +55,8 @@ export function viewReducer(state, action) {
     case 'floor': {
       const level = action.level == null ? null : action.level;
       if (level === s.floor) return s;
-      return { ...s, floor: level, above: level == null ? false : s.above };
+      // A floor is looked at on its own: the stack it was picked from is over, so its names and its ten-foot bar are there.
+      return { ...s, floor: level, split: level == null ? s.split : false, above: level == null ? false : s.above };
     }
     case 'split':
       return s.split && s.floor == null ? s : { ...s, split: true, floor: null, above: false };
@@ -76,12 +80,15 @@ export function viewReducer(state, action) {
 /**
  * How far each floor slides up when split. `heights` are the floors' heights,
  * bottom to top. One gap for every floor, more than a floor's height, so
- * the stack reads as separate floors and still as one building.
+ * the stack reads as separate floors and still as one building. `least` a wide floor needs more (its board would cover the one below);
+ * `most` the whole stack is not to be taller than this, or thirty floors are a thread in the middle of the picture (0 = no limit).
  */
-export function explodeOffsets(heights, factor = 1.3) {
+export function explodeOffsets(heights, factor = 1.3, least = 0, most = 0) {
   const hs = (heights || []).filter((h) => Number.isFinite(h) && h > 0).sort((a, b) => a - b);
   const med = hs.length ? hs[Math.floor(hs.length / 2)] : 10;
-  const gap = Math.max(med * factor, 4);
+  const n = (heights || []).length;
+  const wanted = Math.max(med * factor, least, 4);
+  const gap = most > 0 && n > 1 ? Math.min(wanted, Math.max(most / (n - 1), LEAST_GAP_FT)) : wanted;
   return (heights || []).map((_, i) => i * gap);
 }
 
@@ -125,7 +132,7 @@ export function splitLabel(view) {
   return view && view.split ? 'Put floors back together' : 'Split floors apart';
 }
 export function aboveLabel(view) {
-  return view && view.above ? 'Look from the side' : 'Look from above';
+  return view && view.above ? 'Side view' : 'Look from above';
 }
 
 /**
@@ -139,7 +146,7 @@ export function aboveLabel(view) {
 export function viewDirection(view, az, stack, tall = false) {
   const v = view || initialView();
   // A tall picture (a phone held upright) looks down more steeply, so a floor takes up its height as well as its width.
-  const k = v.above && v.floor != null ? 0.08 : stack ? 1.5 : v.floor != null ? (tall ? 0.55 : 0.8) : 1.2;
+  const k = v.above && v.floor != null ? 0.025 : stack ? (tall ? 2.1 : 1.8) : v.floor != null ? (tall ? 0.55 : 0.8) : 1.2;
   const a = v.above && v.floor != null ? 0 : az;
   const x = k * Math.sin(a);
   const z = k * Math.cos(a);
@@ -155,15 +162,4 @@ export function screenUp(dir) {
   const uz = 0 - dir.z * d;
   const n = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
   return { x: ux / n, y: uy / n, z: uz / n };
-}
-
-/**
- * How far above a flat floor the camera must be for the floor to fill `fill` (0.8) of the
- * picture: half-width sx/2 across, half-depth sz/2 up and down, both measured on the floor's
- * top, `sy` above its middle.
- */
-export function topFitDistance(sx, sy, sz, vfov, aspect, fill = 0.8) {
-  const th = Math.tan(vfov / 2);
-  const tw = th * aspect;
-  return Math.max(sz / 2 / (fill * th), sx / 2 / (fill * tw)) + sy / 2;
 }

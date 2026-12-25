@@ -150,7 +150,7 @@ console.log('\n-- the drain asks the real predicate, not a copy of it --');
 const drainSrc = fs.readFileSync(path.join(UTILS, 'draftSync.js'), 'utf8');
 ok(!/^function isAffirmedSignature/m.test(drainSrc),
   'draftSync no longer defines its own copy');
-ok(/import \{ isAffirmedSignature \} from '\.\/signatureAffirmed'/.test(drainSrc),
+ok(/import \{[^}]*\bisAffirmedSignature\b[^}]*\} from '\.\/signatureAffirmed'/.test(drainSrc),
   'it imports the shared one instead');
 ok(/status === 'submitted' && !isAffirmedSignature\(body\.cp_signature\)/.test(drainSrc),
   'and the drain still refuses an UNAFFIRMED submit, not merely an absent one');

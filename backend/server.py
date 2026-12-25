@@ -7,6 +7,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 import resend
+from html import escape as _html_escape
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import UploadFile, File, Form
 import base64
@@ -25,7 +26,7 @@ from datetime import date as _Date  # noqa: E402  (Upcoming: a calendar day)
 from email.utils import parsedate_to_datetime
 # perf_counter only — `time` itself is deliberately not a module-level
 # import here (see the local `import time as _time` further down).
-from time import perf_counter
+from time import monotonic as _monotonic, perf_counter
 import jwt
 import bcrypt
 from bson import ObjectId
@@ -162,6 +163,7 @@ from lib.logbook.signature_provenance import (  # noqa: E402
     SIGNED_AT_TIMESTAMP as PROVENANCE_SIGNED_AT_TIMESTAMP,
 )
 import re
+import gzip
 import hashlib
 import hmac
 from urllib.parse import quote_plus
@@ -1669,6 +1671,11 @@ def sanitized_client_request_id(raw):
     return None
 
 
+#: the requests being answered now, and when the last one was done. The host's checks that the server is up are nobody.
+_SERVING: Dict[str, float] = {"now": 0, "last": 0.0}
+_ASKED_BY_NOBODY = frozenset({"/api/health", "/api/version", "/health", "/"})
+
+
 # REGISTERED BEFORE CORS ON PURPOSE. Starlette PREPENDS, so the block below
 # still wraps this one and the ordering CORS depends on is unchanged; this sits
 # OUTSIDE the rate limiter, which means a 429 is tagged and logged too — the
@@ -1686,7 +1693,16 @@ async def client_request_id_middleware(request: Request, call_next):
     request.state.client_request_id = request_id
     request.state.client_request_id_origin = "client" if supplied else "server"
 
-    response = await guard_hangup(request, lambda: call_next(request))
+    # WHO IS BEING ANSWERED NOW: work nobody asked for waits for them (_nobody_is_waiting).
+    person = request.method != "OPTIONS" and request.url.path not in _ASKED_BY_NOBODY
+    if person:
+        _SERVING["now"] += 1
+    try:
+        response = await guard_hangup(request, lambda: call_next(request))
+    finally:
+        if person:
+            _SERVING["now"] -= 1
+            _SERVING["last"] = _monotonic()
 
     # Echoed so a device — and a support call — can quote the id it was served
     # under. Needs the expose_headers entry below or the web build cannot read
@@ -1871,6 +1887,13 @@ class CountingCORSMiddleware(CORSMiddleware):
                 # No running loop (a synchronous test harness). The dict and the
                 # log line above still carry the finding.
                 pass
+
+
+# TEXT ANSWERS LEAVE COMPRESSED -- see lib/json_gzip.py. Registered here so it
+# sits just INSIDE CORS (which must stay outermost, see below) and outside
+# everything that writes a body.
+from lib.json_gzip import JsonGzipMiddleware  # noqa: E402
+app.add_middleware(JsonGzipMiddleware)
 
 
 # ── CORS — REGISTERED LAST, WHICH MAKES IT THE OUTERMOST LAYER ────────────
@@ -8911,11 +8934,10 @@ async def require_approved(current_user = Depends(get_current_user)):
 # wrong mechanism here.
 #
 # A CP carries UNSYNCED signed logbooks on his phone. Revoke his token and the
-# reconnect drain takes a 401 — which `isServerRefusal` correctly classes as a
-# 4xx and records as a refusal. His records are not destroyed (draftSync never
-# calls clearPending on that branch) but they are stranded forever AND
-# bannered to him as "the server refused your log": a compliance judgement the
-# server never made and could not make, because it no longer knows who he is.
+# reconnect drain takes a 401 on every try. His records are not destroyed
+# (draftSync never calls clearPending on that branch, and says nothing was
+# refused: `isNotNow`) but they are stranded forever, because the server no
+# longer knows who he is.
 #
 # The right order is DRAIN, then delete. Only a person can confirm the drain
 # finished, which is why an admin executes.
@@ -11630,6 +11652,7 @@ async def get_logbook_audit(
     """
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
 
     # Date range
     end_d = _logbook.schema.str_to_date(end_date) if end_date else datetime.now(timezone.utc).date()
@@ -11688,6 +11711,7 @@ async def get_logbook_missing(
 ):
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     docs = await db.logbook_entries.find({
         "project_id": project_id,
         "status": _logbook.STATUS_MISSING,
@@ -11702,6 +11726,7 @@ async def get_logbook_deficiencies(
 ):
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     docs = await db.logbook_entries.find({
         "project_id": project_id,
         "category": _logbook.CATEGORY_DEFICIENCY,
@@ -11716,6 +11741,7 @@ async def get_logbook_attestations(
 ):
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     docs = await db.logbook_entries.find({
         "project_id": project_id,
         "category": _logbook.CATEGORY_LL196,
@@ -11771,6 +11797,7 @@ async def export_logbook(
     persistence — exports are point-in-time snapshots."""
     if not await _logbook_flag_enabled_for(current_user):
         _logbook_404()
+    await _assert_project_access(project_id, current_user)
     if format != "pdf":
         raise HTTPException(status_code=422, detail="format must be pdf")
 
@@ -11871,6 +11898,7 @@ async def export_logbook(
 async def get_project_risk_score(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     """Return the latest risk score for a project. 404 if no
     score has been calculated yet — frontend renders the
@@ -11919,6 +11947,7 @@ async def get_project_risk_score_history(
     project_id: str,
     days: int = Query(30, ge=1, le=365),
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     """Return the time series of risk scores for charting. Capped
     at 365 days of history; default 30.
@@ -11966,6 +11995,7 @@ async def calculate_project_risk_score(
 async def get_project_peer_cohort(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if project is None:
@@ -11987,6 +12017,7 @@ async def get_project_peer_cohort(
 async def get_project_defcon_status(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if project is None:
@@ -12008,6 +12039,7 @@ async def get_project_defcon_status(
 async def get_project_recent_complaint_buckets(
     project_id: str,
     current_user = Depends(get_current_user), _approved=Depends(require_approved),
+    _project = Depends(require_project_access),
 ):
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if project is None:
@@ -17954,6 +17986,14 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
             detail="legal_hold_reason needs an active legal hold to describe",
         )
 
+    # Before the roster, which is saved in a write of its own: a refused
+    # request must leave nothing changed.
+    if update_data.get("report_email_list") is not None:
+        _stored = await db.projects.find_one(
+            {"_id": to_query_id(project_id)}, {"report_email_list": 1}) or {}
+        update_data["report_email_list"] = _checked_report_emails(
+            update_data["report_email_list"], _stored.get("report_email_list"))
+
     # Roster rows carry a STABLE, SERVER-MINTED id. The $set below replaces
     # the whole array, so the ids cannot come from the client — they are
     # re-derived here by matching each submitted row against the stored
@@ -17966,10 +18006,6 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
         # merge read; another admin's save in between -> read again and merge
         # onto theirs (never their rows dropped by this request's old copy).
         await _save_roster(project_id, update_data.pop("trade_assignments"))
-
-    # Normalize email list to lowercase if present
-    if "report_email_list" in update_data and update_data["report_email_list"] is not None:
-        update_data["report_email_list"] = [e.lower() for e in update_data["report_email_list"]]
 
     # Re-classify when classification-relevant fields change
     classification_fields = {"building_stories", "building_height", "footprint_sqft", "has_full_demolition", "demolition_stories", "project_class"}
@@ -25950,6 +25986,34 @@ async def record_signature_event(
 # public ledger write. tests/test_signature_ledger_tenant_scope.py.
 
 
+async def _assert_signature_document_access(
+    document_type: str, document_id: str, current_user: dict,
+) -> None:
+    """Raise unless the caller can reach the project a signed document is on.
+
+    An event row carries no company or project, so its document is asked. The
+    ledger holds two kinds: a logbook, and the gate's pre-shift affirmation,
+    whose id is "<project>:<day>" (preshift_affirmation_document_id). Any
+    other kind has no project to check and is not served.
+
+    The project is read WITHOUT the active-only filter, and the logbook
+    without is_deleted: a signature stays readable by its own company after
+    the job closes."""
+    project_id = ""
+    if document_type == "logbook":
+        logbook = await db.logbooks.find_one(
+            {"_id": to_query_id(document_id)}, {"project_id": 1})
+        project_id = str((logbook or {}).get("project_id") or "")
+    elif document_type == PRESHIFT_AFFIRMATION_DOC_TYPE:
+        project_id = str(document_id or "").partition(":")[0]
+    project = await db.projects.find_one({"_id": to_query_id(project_id)}) \
+        if project_id else None
+    if not project:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not project_access_ok(project, project_id, current_user):
+        raise HTTPException(status_code=403, detail="Not authorized for this project")
+
+
 @api_router.get("/signature-events/document/{document_type}/{document_id}")
 async def get_signature_events_for_document(
     document_type: str,
@@ -25958,7 +26022,8 @@ async def get_signature_events_for_document(
 ):
     """Get all signature events for a specific document (audit trail view).
     Returns events in chronological order with hashes for verification."""
-    
+    await _assert_signature_document_access(document_type, document_id, current_user)
+
     events = await db.signature_events.find({
         "document_type": document_type,
         "document_id": document_id,
@@ -25989,6 +26054,8 @@ async def get_signature_event_detail(event_id: str, current_user=Depends(get_cur
     event = await db.signature_events.find_one({"_id": to_query_id(event_id)})
     if not event:
         raise HTTPException(status_code=404, detail="Signature event not found")
+    await _assert_signature_document_access(
+        event.get("document_type"), event.get("document_id"), current_user)
     
     return serialize_id(event)
  
@@ -26001,7 +26068,8 @@ async def verify_signature_integrity(
 ):
     """Verify that no signature events have been tampered with.
     Re-computes content_hash from stored snapshot and compares."""
-    
+    await _assert_signature_document_access(document_type, document_id, current_user)
+
     events = await db.signature_events.find({
         "document_type": document_type,
         "document_id": document_id,
@@ -26804,6 +26872,11 @@ async def get_single_logbook_pdf(logbook_id: str, token: Optional[str] = None, c
         raise HTTPException(status_code=404, detail="Logbook not found")
     
     project_id = logbook.get("project_id")
+    # The id alone used to be enough to print any company's logbook. A site
+    # device passes for its own project (project_access_ok, branch 1).
+    _owner = await db.projects.find_one({"_id": to_query_id(project_id)}) if project_id else None
+    if not _owner or not project_access_ok(_owner, str(project_id), current_user):
+        raise HTTPException(status_code=403, detail="Not authorized for this logbook")
     date = logbook.get("date")
     log_type = logbook.get("log_type")
     
@@ -32067,8 +32140,18 @@ async def get_project_logbooks(
     limit: int = Query(50, ge=1, le=500),
     skip: int = Query(0, ge=0),
     include_withdrawn: bool = False,
+    view: Optional[str] = Query(
+        None, max_length=16,
+        description="`index`: which records there are and their state, no "
+                    "content. `text`: whole records with each picture replaced "
+                    "by a `*_deferred` flag. Omit for whole records.",
+    ),
 ):
     """Get all logbooks for a project, optionally filtered by type and date.
+
+    `view` IS OPT-IN and absent means the body this route has always sent: an
+    installed app that has not updated asks without it. See LIGHT LOGBOOK
+    READS below for what each form leaves out and who may use it.
 
     ── WITHDRAWN AMENDMENTS ARE OUT BY DEFAULT, AND THIS IS THE LEVERAGE POINT ─
     This is the read every editor and the CP home makes, and TWELVE client
@@ -32104,12 +32187,299 @@ async def get_project_logbooks(
         query["log_type"] = log_type
     if date:
         query["date"] = date
+    if _logbook_view(view) == "index":
+        return await paginated_query(
+            db.logbooks, query, sort_field="date", limit=limit, skip=skip,
+            projection=LOGBOOK_STATUS_FIELDS)
+    if view == "text":
+        rows = await _rows_with_short_pictures(
+            db.logbooks, query, LOGBOOK_PICTURE_SITES,
+            {"$sort": {"date": -1}}, {"$skip": skip}, {"$limit": limit})
+        if rows is not None:
+            total = await db.logbooks.count_documents(query)
+            return {"items": [_light_logbook(serialize_id(row)) for row in rows],
+                    "total": total, "limit": limit, "skip": skip,
+                    "has_more": (skip + limit) < total}
     result = await paginated_query(db.logbooks, query, sort_field="date", limit=limit, skip=skip)
+    if view == "text":
+        result["items"] = [_light_logbook(row) for row in result["items"]]
     return result
 
+
+# ══ LIGHT LOGBOOK READS ══════════════════════════════════════════════════════
+#
+# A record carries its pictures inline: each worker's signature is ~42 KB, each
+# photo's small copy ~32 KB and, until the log is filed, its full copy ~200 KB.
+# So the list of 186 orientations was 8 MB, for a screen that shows names and
+# never draws a signature, and the CP's home was sent today's photos and every
+# signature at the gate to print "Filed" or "Draft".
+#
+#   view=index  the home screen. What logTypeStatus / collapseChains
+#               (frontend/src/utils/amendmentChain.js) and isPhotoWindowOpen
+#               read, and nothing else.
+#   view=text   the orientation list and the filed-record view. Everything but
+#               the pictures; `<field>_deferred: true` stands where each was, so
+#               a man whose picture is merely absent is never read as unsigned.
+#
+# A LIGHT RECORD MUST NEVER BE SAVED OVER A WHOLE ONE. The orientation screen
+# saves a row it got from its list, and a save replaces `data` whole -- so
+# without _restore_light_copy, assigning a man's trade would erase his
+# signature. Every route that stores a client's `data` calls it.
+LOGBOOK_STATUS_FIELDS = {
+    "date": 1, "log_type": 1, "status": 1, "is_locked": 1,
+    "is_amendment": 1, "parent_logbook_id": 1,
+    "created_at": 1, "updated_at": 1, "project_id": 1,
+    "data.worker_id": 1, "data.worker_name": 1,
+}
+
+
+# ── AND THE PICTURES STAY IN THE DATABASE ────────────────────────────────────
+#
+# Taking them out here still meant reading every one of them first: 8 MB from
+# the database to this server for the list of orientations.
+#
+# THE RULE FOR WHAT A PICTURE IS STAYS IN ONE PLACE, _light_logbook. The
+# database is not asked "did he sign"; it only sends the first characters of
+# each picture instead of all of it, and those are enough for _light_logbook to
+# give the answer it gives for the whole one. A value it does not shorten (a
+# blank, an object, anything that does not start like a picture) comes whole.
+# So a site missing from this table costs speed and cannot change an answer.
+PICTURE_STAND_IN = 24
+#: (list under `data` or None, list inside each of those or None, field).
+#: The signature sites are added where SIGNATURE_IMAGE_SITES is declared.
+LOGBOOK_PICTURE_SITES = (
+    ("activities", "photos", "thumb_base64"),
+    ("activities", "photos", "base64"),
+)
+
+
+def _short_picture(field: str) -> dict:
+    """Mongo expression: the start of `field` when it is a picture, else `field`."""
+    return {"$cond": [
+        {"$eq": [{"$type": field}, "string"]},
+        {"$cond": [{"$regexMatch": {"input": field, "regex": "^[A-Za-z0-9+/]"}},
+                   {"$substrCP": [field, 0, PICTURE_STAND_IN]}, field]},
+        field]}
+
+
+def _short_mark(field: str) -> dict:
+    """Mongo expression: a competent person's mark with one `true` standing for
+    its drawing (a list of strokes, ~9 KB), else `field` as it is."""
+    paths = f"{field}.paths"
+    return {"$cond": [
+        {"$eq": [{"$type": field}, "object"]},
+        {"$cond": [{"$isArray": paths},
+                   {"$cond": [{"$eq": [{"$size": paths}, 0]}, field,
+                              {"$mergeObjects": [field, {"paths": [True]}]}]}, field]},
+        field]}
+
+
+def _short_pictures_stage(sites, root: str = "data.") -> dict:
+    """The `$set` stage that shortens every picture at `sites`, and on a
+    logbook (`root` is its `data`) the competent person's drawing."""
+    def each(path, var, change):
+        # A list is walked; a row that is not an object is left as it is.
+        return {"$cond": [{"$isArray": path}, {"$map": {"input": path, "as": var, "in": {
+            "$cond": [{"$eq": [{"$type": f"$${var}"}, "object"]},
+                      {"$mergeObjects": [f"$${var}", change]}, f"$${var}"]}}}, path]}
+
+    out, lists = {}, {}
+    for listname, inner, field in sites:
+        if listname is None:
+            out[f"{root}{field}"] = _short_picture(f"${root}{field}")
+        else:
+            lists.setdefault(listname, {}).setdefault(inner, []).append(field)
+    for listname, inners in lists.items():
+        change = {}
+        for inner, fields in inners.items():
+            if inner is None:
+                change.update({f: _short_picture(f"$$row.{f}") for f in fields})
+            else:
+                change[inner] = each(f"$$row.{inner}", "item",
+                                     {f: _short_picture(f"$$item.{f}") for f in fields})
+        out[f"{root}{listname}"] = each(f"${root}{listname}", "row", change)
+    if root:
+        out["cp_signature"] = _short_mark("$cp_signature")
+    return {"$set": out}
+
+
+async def _rows_with_short_pictures(collection, query, sites, *stages, root="data."):
+    """The records `query` finds, each picture cut to its first characters.
+    None when the database would not do it; the caller then reads them whole,
+    which is slower and gives the same answer."""
+    from pymongo.errors import OperationFailure
+    try:
+        return [dict(row) async for row in collection.aggregate(
+            [{"$match": query}, *stages, _short_pictures_stage(sites, root)])]
+    except OperationFailure as e:
+        logger.warning("short pictures: the database refused, reading whole records: %r", e)
+        return None
+
+
+def _logbook_view(view):
+    """The view asked for, or None. A misspelt one is a 400: falling through to
+    the whole body would send megabytes with nothing saying why."""
+    if not isinstance(view, str):   # the Query() default, when called directly
+        return None
+    if view not in SUBMITTED_LOGBOOK_VIEWS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown view {view!r}; expected one of {sorted(SUBMITTED_LOGBOOK_VIEWS)}")
+    return view
+
+
+def _light_logbook(row: dict) -> dict:
+    """The record without its pictures, each replaced by a `*_deferred` flag.
+    A copy: the caller's record is not changed.
+
+    THE ORIENTATION'S OWN FLAG IS THE RECORD'S ID, not `true`: it says where the
+    signature is. A phone with no signal can send this copy back as a NEW
+    record, and _restore_light_copy has to find the one it was read from."""
+    row = _defer_photo_thumbs(_defer_signature_images(row))
+    flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
+    if isinstance(row.get("data"), dict) and row["data"].get(flag):
+        row = {**row, "data": {**row["data"], flag: str(row.get("id") or row.get("_id"))}}
+    mark = row.get("cp_signature")
+    if isinstance(mark, dict) and isinstance(mark.get("paths"), list) and mark["paths"]:
+        row = {**row, "cp_signature": {**{k: v for k, v in mark.items() if k != "paths"},
+                                       "paths" + SIGNATURE_DEFERRED_SUFFIX: True}}
+    acts = (row.get("data") or {}).get("activities") if isinstance(row.get("data"), dict) else None
+    if not isinstance(acts, list):
+        return row
+
+    def light(photo):
+        if not isinstance(photo, dict) or not photo.get("base64"):
+            return photo
+        return {**{k: v for k, v in photo.items() if k != "base64"},
+                "base64" + SIGNATURE_DEFERRED_SUFFIX: True}
+    acts = [{**a, "photos": [light(p) for p in a["photos"]]}
+            if isinstance(a, dict) and isinstance(a.get("photos"), list) else a
+            for a in acts]
+    return {**row, "data": {**row["data"], "activities": acts}}
+
+
+async def _restore_light_copy(data, stored, project_id, company_id):
+    """`data` as it may be stored: a picture a light read left out is put back
+    from the stored record, and no `*_deferred` flag is ever written.
+
+    `stored` is the record being saved over, None for a new one. When it does
+    not hold the signature, the record the copy was READ from is asked, deleted
+    or not: the office may have deleted it while the phone had no signal. It
+    must be on this job, in this company and about the same man. If nothing has
+    it, the save is refused (409): storing the record without it would file a
+    man who signed as one who never did.
+
+    ONLY THE ORIENTATION'S OWN SIGNATURE CAN BE PUT BACK, because it sits at one
+    fixed place. Inside a list (workers, attendees, photos) a row may have moved
+    since the light copy was read, and guessing would put one man's signature
+    under another man's name. No screen saves such a copy; if one ever does, it
+    is refused with the stored record untouched."""
+    if not isinstance(data, dict):
+        return data
+    flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
+    if flag in data:
+        source_id = data[flag]
+        data = {k: v for k, v in data.items() if k != flag}
+        if source_id and not _is_signature_image(data.get("worker_signature")):
+            kept = stored.get("worker_signature") if isinstance(stored, dict) else None
+            if not kept and isinstance(source_id, str):
+                source = ((await db.logbooks.find_one({
+                    "_id": to_query_id(source_id), "project_id": project_id, "company_id": company_id,
+                    "log_type": "subcontractor_orientation",
+                })) or {}).get("data") or {}
+                who = "worker_id" if source.get("worker_id") else "worker_name"
+                if source.get(who) == data.get(who):
+                    kept = source.get("worker_signature")
+            if not kept:
+                raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+            data["worker_signature"] = kept
+    for name in ("workers", "attendees", "activities"):
+        for holder in data.get(name) if isinstance(data.get(name), list) else []:
+            if not isinstance(holder, dict):
+                continue
+            photos = holder.get("photos") if isinstance(holder.get("photos"), list) else []
+            if any(str(k).endswith(SIGNATURE_DEFERRED_SUFFIX) and v is True
+                   for h in (holder, *photos) if isinstance(h, dict) for k, v in h.items()):
+                raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+    return data
+
+
+def _whole_mark(mark, stored):
+    """The competent person's mark as it may be stored: when a light read left
+    the drawing out, it is put back from the same mark on the stored record, or
+    the save is refused. No screen sends one back; none may lose the drawing."""
+    flag = "paths" + SIGNATURE_DEFERRED_SUFFIX
+    if not isinstance(mark, dict) or flag not in mark:
+        return mark
+    kept = stored if isinstance(stored, dict) else {}
+    if not kept.get("paths") or any(
+            mark.get(f) != kept.get(f) for f in _SIGNATURE_IDENTITY_FIELDS):
+        raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+    return {**{k: v for k, v in mark.items() if k != flag}, "paths": kept["paths"]}
+
+
+def _mark_over_new_content(record, data, incoming):
+    """The stored mark un-affirmed, when `data` is not what it was made over and
+    `incoming` is no fresh signature; else None. See NEW CONTENT ON A SIGNED
+    DRAFT in update_logbook: a PUT and a POST change a record by one rule."""
+    stored = record.get("cp_signature")
+    # WORK_TRADES IS DERIVED, NOT CONTENT. Stamped on every daily_jobsite
+    # write, so a log saved before the field existed differs from its own
+    # re-save by that field alone -- which must not un-affirm a signature.
+    if (data is None or not _is_affirmed_signature(stored)
+            or _without_work_trades(data) == _without_work_trades(record.get("data"))):
+        return None
+    # "Fresh" is the ledger's own identity of a signing act. A mark with no
+    # identity of its own is never fresh: nothing tells it from the old one.
+    if _is_affirmed_signature(incoming) and (
+            signature_ledger_key("logbook", "", "", incoming)
+            != signature_ledger_key("logbook", "", "", stored)):
+        return None
+    return {**stored, "affirmed": False,
+            "affirmation_cleared_at": datetime.now(timezone.utc).isoformat(),
+            "affirmation_cleared_reason": "data_changed_after_signature"}
+
+
+def _is_same_mark(a, b) -> bool:
+    """One signing act, by the ledger's own identity of one. Two marks that
+    have none are not known to be the same."""
+    key = signature_ledger_key("logbook", "", "", a)
+    return key is not None and key == signature_ledger_key("logbook", "", "", b)
+
+
+async def _is_the_filing_again(record, data, current_user) -> bool:
+    """Whether this is the save that filed `record`, sent once more.
+
+    On a bad line the save arrives and the answer does not. The phone sends it
+    again and was told the record is already filed, so it told the man his
+    signature was not used while it was the one on file. The second try is
+    answered as the first was, and NOTHING IS WRITTEN: the same signing act,
+    the same name and the same content, or it is not this and is refused."""
+    if (record.get("status") != "submitted" or data.status != "submitted"
+            or logbook_is_withdrawn(record)
+            or not _is_affirmed_signature(data.cp_signature)
+            or not _is_same_mark(data.cp_signature, record.get("cp_signature"))
+            or (data.cp_name is not None and record.get("cp_name") != _resolved_cp_name(
+                record.get("log_type") or "", data.cp_name, current_user))):
+        return False
+    if data.data is None:
+        return True
+    try:
+        sent = await _restore_light_copy(
+            data.data, record.get("data"), record.get("project_id"), record.get("company_id"))
+    except HTTPException:
+        return False
+    return _without_work_trades(sent) == _without_work_trades(record.get("data"))
+
+
 @api_router.get("/logbooks/{logbook_id}")
-async def get_logbook(logbook_id: str, current_user = Depends(get_current_user)):
-    """Get a single logbook entry.
+async def get_logbook(
+    logbook_id: str,
+    current_user = Depends(get_current_user),
+    view: Optional[str] = Query(None, max_length=16),
+):
+    """Get a single logbook entry. `view=text` leaves the pictures out (see
+    LIGHT LOGBOOK READS); without it the whole record, as always.
 
     This read used to match on `_id` alone — no company, no project, no
     is_deleted — so any authenticated user could read any company's logbook,
@@ -32127,15 +32497,20 @@ async def get_logbook(logbook_id: str, current_user = Depends(get_current_user))
     repo is logbooksAPI.getById (frontend/src/utils/api.js:815-818), which has
     no call sites.
     """
-    logbook = await db.logbooks.find_one({
-        "_id": to_query_id(logbook_id), "is_deleted": {"$ne": True},
-    })
+    this_one = {"_id": to_query_id(logbook_id), "is_deleted": {"$ne": True}}
+    light = _logbook_view(view) == "text"
+    rows = await _rows_with_short_pictures(
+        db.logbooks, this_one, LOGBOOK_PICTURE_SITES, {"$limit": 1}) if light else None
+    logbook = (await db.logbooks.find_one(this_one) if rows is None
+               else rows[0] if rows else None)
     if not logbook:
         raise HTTPException(status_code=404, detail="Logbook not found")
     project_id = str(logbook.get("project_id") or "")
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if not project or not user_can_act_on_project(project, project_id, current_user):
         raise HTTPException(status_code=403, detail="Not authorized for this logbook")
+    if light:
+        logbook = _light_logbook(logbook)
     return serialize_id(logbook)
 
 def _parse_iso_dt(raw):
@@ -33284,6 +33659,8 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
 
     existing = await db.logbooks.find_one(dedupe_filter)
     if existing:
+        if await _is_the_filing_again(existing, data, current_user):
+            return serialize_id(existing)
         # Tier 1 (1): a FINALIZED (locked) log is immutable (§28-211.1). An upsert
         # onto it is a tamper attempt — reject; corrections go through /amend.
         if existing.get("is_locked"):
@@ -33327,6 +33704,11 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
                 detail={"code": "FILED_LOG_DATA_IMMUTABLE"},
             )
 
+    # AFTER the two refusals above, which the app acts on by name.
+    data.data = await _restore_light_copy(
+        data.data, (existing or {}).get("data"), data.project_id, company_id)
+    data.cp_signature = _whole_mark(data.cp_signature, (existing or {}).get("cp_signature"))
+    if existing:
         # Update existing
         _set_ops = {
             "data": data.data,
@@ -33340,6 +33722,18 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
             "is_locked": (data.status == "submitted") and is_immediate_preshift(data.log_type),
             "updated_at": now,
         }
+        # AN ORIENTATION'S SIGNATURE IS NOT TAKEN OFF BY A SAVE WITHOUT ONE.
+        # A trade typed on another phone arrives here late, with no signature,
+        # and nobody clears this mark on purpose: no screen offers it. Over a
+        # changed record it is kept un-affirmed, so he must sign again before
+        # it can be filed.
+        if (data.log_type == "subcontractor_orientation" and data.cp_signature is None
+                and existing.get("cp_signature")):
+            for _field in ("cp_signature", "cp_name"):
+                _set_ops.pop(_field)
+            _cleared = _mark_over_new_content(existing, data.data, None)
+            if _cleared is not None:
+                _set_ops["cp_signature"] = _cleared
         await db.logbooks.update_one({"_id": existing["_id"]}, {"$set": _set_ops})
         # SAME READ-BACK, SAME MISS, SAME FIX as the insert below — see the
         # long note there. This branch is the one a CLIENT WITH NO LOG ID takes
@@ -33590,6 +33984,8 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     # that fetch was CP-only; it has not been for some time, so the test bought
     # a redundant read for every non-CP and, worse, read like a third write-
     # scope gate next to the two real ones.
+    if await _is_the_filing_again(existing_lb, data, current_user):
+        return serialize_id(existing_lb)
     _lock_target = existing_lb
     if _lock_target and _lock_target.get("is_locked"):
         raise HTTPException(status_code=423, detail="This log is finalized and cannot be edited. Create an amendment instead.")
@@ -33668,6 +34064,13 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
             status_code=409, detail={"code": "FILED_LOG_DATA_IMMUTABLE"},
         )
 
+    # A light copy made whole BEFORE anything below reads or compares `data`,
+    # and AFTER the refusals above, which the app acts on by name.
+    data.data = await _restore_light_copy(
+        data.data, existing_lb.get("data"),
+        existing_lb.get("project_id"), existing_lb.get("company_id"))
+    data.cp_signature = _whole_mark(data.cp_signature, existing_lb.get("cp_signature"))
+
     # ── NEW CONTENT ON A SIGNED DRAFT NEEDS A FRESH SIGNATURE ───────────────
     #
     # The mark attests to the content it was made over. When `data` changes
@@ -33680,23 +34083,7 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     #
     # Production 2026-10-13: zero affirmed drafts (all 433 affirmed logs are
     # submitted), so no flow in use reaches this; it closes the shape.
-    _cleared_sig = None
-    _stored_sig = (existing_lb or {}).get("cp_signature")
-    # WORK_TRADES IS DERIVED, NOT CONTENT. Stamped below on every daily_jobsite
-    # write, so a log saved before the field existed differs from its own
-    # re-save by that field alone -- which must not un-affirm a signature.
-    if (data.data is not None
-            and _without_work_trades(data.data) != _without_work_trades((existing_lb or {}).get("data"))
-            and _is_affirmed_signature(_stored_sig)):
-        _incoming = data.cp_signature
-        _fresh = (_is_affirmed_signature(_incoming)
-                  and signature_ledger_key("logbook", logbook_id, "", _incoming)
-                  != signature_ledger_key("logbook", logbook_id, "", _stored_sig))
-        if not _fresh:
-            _cleared_sig = dict(_stored_sig)
-            _cleared_sig["affirmed"] = False
-            _cleared_sig["affirmation_cleared_at"] = datetime.now(timezone.utc).isoformat()
-            _cleared_sig["affirmation_cleared_reason"] = "data_changed_after_signature"
+    _cleared_sig = _mark_over_new_content(existing_lb or {}, data.data, data.cp_signature)
 
     # ── SUBMIT GATE ─────────────────────────────────────────────────────────
     # THE PRIMARY PATH, not a mirror of create_logbook's. The ordinary CP flow is
@@ -34979,7 +35366,9 @@ async def amend_logbook(logbook_id: str, data: dict, current_user = Depends(get_
         "log_type": original.get("log_type"),
         "date": original.get("date"),
         # Start from the original's data unless the caller supplies corrected data.
-        "data": (data or {}).get("data", original.get("data")),
+        "data": await _restore_light_copy(
+            (data or {}).get("data", original.get("data")), original.get("data"),
+            original.get("project_id"), original.get("company_id")),
         "cp_signature": None,      # an amendment must be re-signed
         "cp_name": None,
         "status": "draft",
@@ -36083,30 +36472,37 @@ async def get_logbook_notifications(project_id: str, current_user = Depends(get_
                 covered_worker_ids.add(a["worker_id"])
 
     # Missing workers = on site this week but not in toolbox
+    #
+    # THE COMPANY IS PER PROJECT, and the workers document deliberately does not
+    # carry one — see the note at the register_and_checkin insert: "no `trade` /
+    # `company` here. Those are per-project and live in worker_project_trades; a
+    # worker-level copy is what bled across jobs."
+    #
+    # So worker.get("company") was ALWAYS None, and the CP home rendered "Andre
+    # Duval ()" — a worker nobody can place, against a Tool Box Talk somebody
+    # has to go and give.
+    #
+    # _get_worker_project_trade returns None rather than reaching for the worker
+    # doc, so an absent pairing stays absent: the client is told there is no
+    # company, not given a wrong one.
+    #
+    # EVERY MAN AT ONCE. Two round trips each, one man after another, is what
+    # the CP's home waited for every time it was opened.
     missing_toolbox = []
-    for wid in worker_ids_this_week:
-        if wid not in covered_worker_ids:
-            worker = await db.workers.find_one({"_id": to_query_id(wid)})
-            if worker:
-                # THE COMPANY IS PER PROJECT, and the workers document
-                # deliberately does not carry one — see the note at the
-                # register_and_checkin insert: "no `trade` / `company` here.
-                # Those are per-project and live in worker_project_trades; a
-                # worker-level copy is what bled across jobs."
-                #
-                # So worker.get("company") was ALWAYS None, and the CP home
-                # rendered "Andre Duval ()" — a worker nobody can place,
-                # against a Tool Box Talk somebody has to go and give.
-                #
-                # _get_worker_project_trade returns None rather than reaching
-                # for the worker doc, so an absent pairing stays absent: the
-                # client is told there is no company, not given a wrong one.
-                _pairing = await _get_worker_project_trade(wid, project_id)
-                missing_toolbox.append({
-                    "worker_id": wid,
-                    "worker_name": worker.get("name"),
-                    "company": (_pairing or {}).get("company") or None,
-                })
+
+    async def _missing(wid):
+        worker = await db.workers.find_one({"_id": to_query_id(wid)}, {"name": 1})
+        if not worker:
+            return None
+        _pairing = await _get_worker_project_trade(wid, project_id)
+        return {
+            "worker_id": wid,
+            "worker_name": worker.get("name"),
+            "company": (_pairing or {}).get("company") or None,
+        }
+    missing_toolbox.extend(row for row in await asyncio.gather(*(
+        _missing(wid) for wid in worker_ids_this_week
+        if wid not in covered_worker_ids)) if row)
 
     # Count orientation docs that haven't been CP-signed yet.
     #
@@ -36924,7 +37320,7 @@ async def get_weather(lat: Optional[float] = None, lng: Optional[float] = None, 
         raise HTTPException(status_code=502, detail="Could not fetch weather data")
 
 @api_router.get("/logbooks/project/{project_id}/checkins-today")
-async def get_project_checkins_today(project_id: str, date: Optional[str] = None, envelope: bool = False, current_user = Depends(get_current_user), _proj = Depends(require_project_access)):
+async def get_project_checkins_today(project_id: str, date: Optional[str] = None, envelope: bool = False, signatures: bool = True, current_user = Depends(get_current_user), _proj = Depends(require_project_access)):
     """Get all workers checked in to a project on a given date (for
     auto-populating log books).
 
@@ -36955,6 +37351,12 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
     two id spaces have no join key (WorkerEnrollment carries no worker_id;
     card_audit.py:272-290). So the drop is COUNTED rather than silently taken,
     and a non-zero count means the headcount may be short by that many.
+
+    SIGNATURES (`?signatures=0`) — OPT-OUT, AND THE DEFAULT SENDS THEM. A
+    legacy row carries the man's signature picture inline (~42 KB each, 2.5 MB
+    for a gate of sixty) and only the pre-shift sheet draws it. The other four
+    screens ask without it; such a row then says `worker_signature_deferred:
+    true`, so a picture left out is never read as a man who did not sign.
 
     Merges two sources so the rollout from the legacy `checkins`
     collection to the new gate-based `sign_ins` + `worker_enrollments`
@@ -37232,6 +37634,27 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
         project_id, [c.get("worker_id") for c in legacy],
     )
 
+    # AT ONCE, NOT ONE AFTER ANOTHER. This was one round trip per man, in
+    # line, on the roster every log waits for. Same reads, only the fields the
+    # row below uses.
+    _legacy_wids = list(dict.fromkeys(
+        c.get("worker_id") for c in legacy if c.get("worker_id")))
+    _worker_fields = {"name": 1, "company": 1, "osha_number": 1,
+                      "certifications": 1, "signature": 1}
+    # Without the pictures, one question for all of them, and the pictures stay
+    # in the database (see _rows_with_short_pictures).
+    _short = None if signatures is not False or not _legacy_wids else (
+        await _rows_with_short_pictures(
+            db.workers, {"_id": {"$in": [to_query_id(w) for w in _legacy_wids]}},
+            ((None, None, "signature"),), {"$project": _worker_fields}, root=""))
+    if _short is not None:
+        _by_id = {str(w["_id"]): w for w in _short}
+        _worker_by_wid = {w: _by_id.get(str(w)) for w in _legacy_wids}
+    else:
+        _worker_by_wid = dict(zip(_legacy_wids, await asyncio.gather(*(
+            db.workers.find_one({"_id": to_query_id(w)}, _worker_fields)
+            for w in _legacy_wids))))
+
     seen_legacy_wids: set = set()
     for c in legacy:
         wid = c.get("worker_id")
@@ -37241,7 +37664,7 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
         if wid and str(wid) in seen_worker_ids:
             _collapsed += 1
             continue          # same id, already emitted by an earlier pass
-        worker = await db.workers.find_one({"_id": to_query_id(wid)}) if wid else None
+        worker = _worker_by_wid.get(wid)
         # Same rule as the first pass: a token meaning "nothing was
         # read" must not be a dedupe key. See lib/ocr_text.py.
         name = norm_ocr_str(c.get("worker_name")
@@ -37416,6 +37839,12 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
             "review_decision": None,
             "cert_warnings": [],
         })
+
+    if signatures is False:
+        for row in result:
+            if row.get("worker_signature"):
+                row["worker_signature"] = None
+                row["worker_signature" + SIGNATURE_DEFERRED_SUFFIX] = True
 
     if not envelope:
         # The shape three screens already parse. Unchanged, deliberately.
@@ -41743,6 +42172,8 @@ SIGNATURE_IMAGE_SITES = (
     ("attendees", "signature"),
     (None, "worker_signature"),
 )
+LOGBOOK_PICTURE_SITES += tuple(
+    (listname, None, field) for listname, field in SIGNATURE_IMAGE_SITES)
 
 # The sibling flag. `<field>_deferred` rather than a sentinel VALUE on the field
 # itself, and that is the whole safety argument of this change -- see
@@ -42408,6 +42839,40 @@ async def get_logbook_signature_images(
     }
 
 
+#: The most outside addresses one job's daily report may be sent to.
+REPORT_EMAIL_LIST_MAX = 25
+
+
+def _checked_report_emails(submitted, stored) -> List[str]:
+    """The daily report's address list, cleaned, or a 422.
+
+    ONLY WHAT IS NEW IS JUDGED. The app sends the whole list back on every
+    change, so refusing an address that is already saved would stop an admin
+    from removing it. For the same reason a list already over the maximum may
+    shrink; it may not grow."""
+    from email_validator import EmailNotValidError, validate_email
+    if not isinstance(submitted, list):
+        raise HTTPException(status_code=422, detail="report_email_list must be a list.")
+    had = {str(e or "").strip().lower() for e in (stored or [])}
+    out: List[str] = []
+    for raw in submitted:
+        email = str(raw or "").strip().lower()
+        if not email or email in out:
+            continue
+        if email not in had:
+            try:
+                validate_email(email, check_deliverability=False)
+            except EmailNotValidError:
+                raise HTTPException(
+                    status_code=422, detail=f"Not an email address: {email[:80]}")
+        out.append(email)
+    if len(out) > REPORT_EMAIL_LIST_MAX and len(out) >= len(had) and set(out) - had:
+        raise HTTPException(
+            status_code=422,
+            detail=f"A daily report can go to at most {REPORT_EMAIL_LIST_MAX} addresses.")
+    return out
+
+
 @api_router.put("/projects/{project_id}/report-settings", dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def update_report_settings(project_id: str, data: dict, current_user = Depends(get_current_user)):
     """Update report email list + send time with validation."""
@@ -42433,7 +42898,8 @@ async def update_report_settings(project_id: str, data: dict, current_user = Dep
     update = {"updated_at": now}
     
     if "report_email_list" in data and data["report_email_list"] is not None:
-        update["report_email_list"] = [email.lower() for email in data["report_email_list"]]
+        update["report_email_list"] = _checked_report_emails(
+            data["report_email_list"], project.get("report_email_list"))
     
     if "report_send_time" in data and data["report_send_time"] is not None:
         update["report_send_time"] = data["report_send_time"]
@@ -43293,7 +43759,7 @@ async def _send_critical_dob_alert(project: dict, dob_log: dict, *, event: str):
     # HTML — neutral transactional layout. No red banner, no uppercase
     # pill labels, no emoji. Looks like any other account notification.
     link_html = (
-        f'<p style="margin:16px 0 0;"><a href="{dob_link}" '
+        f'<p style="margin:16px 0 0;"><a href="{_html_escape(str(dob_link))}" '
         f'style="color:#1d4ed8;text-decoration:none;">View on NYC DOB</a></p>'
         if dob_link else ""
     )
@@ -43304,16 +43770,16 @@ async def _send_critical_dob_alert(project: dict, dob_log: dict, *, event: str):
     <tr><td style="padding:24px 28px;">
       <p style="margin:0 0 12px;font-size:14px;color:#6b7280;">Levelog</p>
       <h1 style="margin:0 0 18px;font-size:18px;font-weight:600;color:#111827;">
-        {subject}
+        {_html_escape(str(subject))}
       </h1>
       <p style="margin:0 0 14px;font-size:15px;">Hi,</p>
-      <p style="margin:0 0 4px;font-size:15px;">{intro}</p>
-      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{intro_es}</p>
-      <p style="margin:0 0 4px;font-size:15px;"><strong>{line_en}</strong></p>
-      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{line_es}</p>
-      <p style="margin:0 0 14px;font-size:15px;"><strong>Summary:</strong> {summary}</p>
-      <p style="margin:0 0 14px;font-size:15px;"><strong>Recommended next step:</strong> {next_action}</p>
-      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">Detected {detected_str}.</p>
+      <p style="margin:0 0 4px;font-size:15px;">{_html_escape(str(intro))}</p>
+      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{_html_escape(str(intro_es))}</p>
+      <p style="margin:0 0 4px;font-size:15px;"><strong>{_html_escape(str(line_en))}</strong></p>
+      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">{_html_escape(str(line_es))}</p>
+      <p style="margin:0 0 14px;font-size:15px;"><strong>Summary:</strong> {_html_escape(str(summary))}</p>
+      <p style="margin:0 0 14px;font-size:15px;"><strong>Recommended next step:</strong> {_html_escape(str(next_action))}</p>
+      <p style="margin:0 0 14px;font-size:13px;color:#6b7280;">Detected {_html_escape(str(detected_str))}.</p>
       {link_html}
       <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0;">
       <p style="margin:0;font-size:12px;color:#6b7280;">
@@ -48438,7 +48904,7 @@ async def _send_annotation_emails(annotation: dict, project_name: str, recipient
 
         screenshot_block = ""
         if screenshot_url:
-            screenshot_block = f'<img src="{screenshot_url}" alt="Plan screenshot" style="max-width:400px;border-radius:8px;border:1px solid #e2e8f0;margin:12px 0;" /><br/>'
+            screenshot_block = f'<img src="{_html_escape(str(screenshot_url))}" alt="Plan screenshot" style="max-width:400px;border-radius:8px;border:1px solid #e2e8f0;margin:12px 0;" /><br/>'
 
         html = f"""
         <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#ffffff;">
@@ -48446,11 +48912,11 @@ async def _send_annotation_emails(annotation: dict, project_name: str, recipient
                 <span style="font-size:20px;font-weight:700;color:#1e3a5f;">LEVELOG</span>
             </div>
             <div style="background:#f8fafc;border-radius:12px;padding:20px;border:1px solid #e2e8f0;">
-                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">New Plan Note on <strong>{project_name}</strong></p>
-                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{creator_name}</strong> left a note:</p>
+                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">New Plan Note on <strong>{_html_escape(str(project_name))}</strong></p>
+                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{_html_escape(str(creator_name))}</strong> left a note:</p>
                 {screenshot_block}
                 <div style="background:#ffffff;border-radius:8px;padding:16px;border-left:4px solid #3b82f6;margin:12px 0;">
-                    <p style="margin:0;font-size:14px;color:#334155;">{comment_text}</p>
+                    <p style="margin:0;font-size:14px;color:#334155;">{_html_escape(str(comment_text))}</p>
                 </div>
                 <a href="{short_link}" style="display:inline-block;margin-top:16px;padding:10px 24px;background:#3b82f6;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:600;">View Note</a>
             </div>
@@ -48520,10 +48986,10 @@ async def _send_reply_notification(annotation: dict, thread_entry: dict):
                 <span style="font-size:20px;font-weight:700;color:#1e3a5f;">LEVELOG</span>
             </div>
             <div style="background:#f8fafc;border-radius:12px;padding:20px;border:1px solid #e2e8f0;">
-                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">Reply on <strong>{project_name}</strong></p>
-                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{replier_name}</strong> replied to your note:</p>
+                <p style="margin:0 0 8px;font-size:14px;color:#64748b;">Reply on <strong>{_html_escape(str(project_name))}</strong></p>
+                <p style="margin:0 0 16px;font-size:16px;color:#1e293b;"><strong>{_html_escape(str(replier_name))}</strong> replied to your note:</p>
                 <div style="background:#ffffff;border-radius:8px;padding:16px;border-left:4px solid #10b981;margin:12px 0;">
-                    <p style="margin:0;font-size:14px;color:#334155;">{reply_text}</p>
+                    <p style="margin:0;font-size:14px;color:#334155;">{_html_escape(str(reply_text))}</p>
                 </div>
                 <a href="{short_link}" style="display:inline-block;margin-top:16px;padding:10px 24px;background:#3b82f6;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:600;">View Thread</a>
             </div>
@@ -48688,6 +49154,24 @@ async def _annotation_for_user(annotation_id: str, current_user: dict) -> dict:
     return annotation
 
 
+async def _plan_note_recipients(project: dict, project_id: str, ids: List[str]) -> List[str]:
+    """The submitted user ids that may be sent a note on this project: people
+    in its company, or assigned to it. The ids come from the request, and each
+    one is emailed the note's text, so any other id would let a caller write to
+    another company's people from LeveLog's address. Others are left out
+    without saying which."""
+    company = str(project.get("company_id") or "")
+    keep = []
+    for uid in dict.fromkeys(ids):
+        user = await db.users.find_one(
+            {"_id": to_query_id(uid), "is_deleted": {"$ne": True}},
+            {"company_id": 1, "assigned_projects": 1})
+        if user and ((company and str(user.get("company_id") or "") == company)
+                     or str(project_id) in (user.get("assigned_projects") or [])):
+            keep.append(uid)
+    return keep
+
+
 @api_router.post("/annotations")
 async def create_annotation(data: dict, background_tasks: BackgroundTasks, current_user=Depends(get_current_user)):
     """Create a document annotation (plan note).
@@ -48714,7 +49198,7 @@ async def create_annotation(data: dict, background_tasks: BackgroundTasks, curre
     #
     # _assert_project_access, not require_project_access: the id is in the body,
     # so there is no path parameter for a dependency to resolve. Same rule.
-    await _assert_project_access(project_id, current_user)
+    project = await _assert_project_access(project_id, current_user)
     # Prefer file_id when present — it's stable across renames / R2 keys
     # (direct-upload files have empty dropbox_path).
     if file_id:
@@ -48738,7 +49222,8 @@ async def create_annotation(data: dict, background_tasks: BackgroundTasks, curre
     else:
         recipient_ids = recipients_input if isinstance(recipients_input, list) else [recipients_input]
         # Coerce any IDs to strings
-        recipient_ids = [str(r) for r in recipient_ids if r]
+        recipient_ids = await _plan_note_recipients(
+            project, project_id, [str(r) for r in recipient_ids if r])
 
     now = datetime.now(timezone.utc)
     doc = {
@@ -69383,6 +69868,7 @@ async def _opening_schedules_for_questions(pid: str, page_ids: List[str],
         logger.warning("pass-read door and window schedules unreadable for %s: %r", pid, e)
         if failures is None:
             raise
+        _could_not_read("door and window schedules", e)
         failures.append(repr(e))
         read = []
     return stored + read
@@ -69472,10 +69958,12 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
     return out
 
 
-async def _glyph_inputs(pid: str, *, text: bool = True) -> Tuple[List[dict], Dict[str, dict], set]:
+async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> Tuple[List[dict], Dict[str, dict], set]:
     """(the project's index rows, its files, the live file ids) - what
     _glyph_track_pages splits into tracks. Not `text`: without what each page
-    prints, which splitting them does not need."""
+    prints, which splitting them does not need. Not `opens`: without which PDF
+    each file's pages were read from, for a caller that opens none (what is
+    kept against the files' fields is then not made again when a copy is replaced)."""
     await _finish_switches(pid)
     live = set(await _live_plan_file_ids(pid) or [])
     raw = await db.document_page_index.find(
@@ -69489,8 +69977,10 @@ async def _glyph_inputs(pid: str, *, text: bool = True) -> Tuple[List[dict], Dic
     ).to_list(5000)
     files = {str(f["_id"]): f for f in await db.project_files.find(
         {"project_id": pid, "is_deleted": {"$ne": True}},
-        {"r2_key": 1, "name": 1, "created_at": 1, "drawing_track": 1,
-         "drawing_track_label": 1, "read_r2_key": 1, "read_hash": 1}).to_list(2000)}
+        {"name": 1, "created_at": 1, "drawing_track": 1, "drawing_track_label": 1,
+         **({"r2_key": 1, "read_r2_key": 1, "read_hash": 1} if opens else {})}).to_list(2000)}
+    if not opens:
+        return raw, files, live
     # The PDF that is opened is the one the pages in use were read from. A
     # kept copy whose content no page carries any more (the app before this one
     # read the newer file over them) is not it.
@@ -69520,15 +70010,16 @@ async def _set_decisions(pid: str, skip: Optional[str] = None) -> List[dict]:
         return await db[psq.COLLECTION].find(flt).to_list(500)
     except Exception as e:
         logger.warning("plan set decisions unreadable for %s: %r", pid, e)
+        _could_not_read("set decisions", e)
         return []
 
 
-async def _glyph_pages(pid: str) -> Tuple[List[Tuple[str, List[dict]]], Dict[str, dict]]:
+async def _glyph_pages(pid: str, opens: bool = True) -> Tuple[List[Tuple[str, List[dict]]], Dict[str, dict]]:
     """Each track's current index rows (_glyph_track_pages), with the office's
     answers to the drawing-set questions applied (_set_decisions), and the
     files. The pass, the census scope and the per-track reads all come
     through here, so they read the same pages."""
-    raw, files, live = await _glyph_inputs(pid)
+    raw, files, live = await _glyph_inputs(pid, opens=opens)
     return _glyph_track_pages(raw, files, live, await _set_decisions(pid)), files
 
 
@@ -69540,10 +70031,11 @@ async def _glyph_page_ids(pid: str) -> List[str]:
     the fetch and the count share - it is logged, not raised."""
     ids = set(await _current_record_page_ids(pid))
     try:
-        tracks, _files = await _glyph_pages(pid)
+        tracks, _files = await _glyph_pages(pid, opens=False)
         ids |= {str(p["_id"]) for _t, ps in tracks for p in ps}
     except Exception as e:
         logger.warning("glyph track pages unavailable for %s: %r", pid, e)
+        _could_not_read("track pages", e)
     return sorted(ids)
 
 
@@ -71185,7 +71677,7 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
                                                {"_id": 0, "created_at": 0}).to_list(2000)
     # and the ledger of sheets (lib.plan_sheet_ledger): every current page is used, set aside, or named here
     pid = str(project_id)
-    raw, files, live = await _glyph_inputs(pid)
+    raw, files, live = await _glyph_inputs(pid, opens=False)
     pages = [p for p in raw if str(p.get("file_id")) in live]
     decisions = await _set_decisions(pid)
     tracks = _glyph_track_pages(raw, files, live, decisions)
@@ -71198,6 +71690,7 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
                   for lv in (r.get("payload") or {}).get("levels") or []]
     except Exception as e:                                   # noqa: BLE001 - the used plans still name the floors
         logger.warning("sheet ledger: the section's levels could not be read (%r)", e)
+        _could_not_read("the section's levels", e)
         levels = []
     from lib import plan_set_questions as _psq
     try:        # the pages an answer put IN the set are read by the pass: they are not asked about again
@@ -71205,11 +71698,13 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
             {"project_id": pid, "status": _psq.ANSWERED, "answer": _psq.INCLUDE}).to_list(500))
     except Exception as e:                                   # noqa: BLE001 - unread: the question is asked again
         logger.warning("sheet ledger: the drawing-set answers could not be read (%r)", e)
+        _could_not_read("drawing-set answers", e)
         included = set()
     try:
         late = _health.later_items(pages, await _pages_added_since_the_pass(pid, tracks))
     except Exception as e:                                   # noqa: BLE001 - the ledger's own lines still stand
         logger.warning("sheets added since the last reading could not be told (%r)", e)
+        _could_not_read("sheets added since the reading", e)
         late = []
     fixtures = await _plumbing_evidence(pid)
     return list(failed) + late + await asyncio.to_thread(
@@ -73003,6 +73498,7 @@ async def _plan_index_worker() -> None:
 SHEET_TILES_OFF = os.environ.get("SHEET_TILES_OFF", "").strip().lower() in ("1", "true", "yes")
 SHEET_TILE_IDLE_SECONDS = 5
 _SHEET_TILE_WORKER_TASK = None
+_PLAN_WARM_TASK = None
 
 
 async def get_current_user_header_only(
@@ -74083,6 +74579,7 @@ async def _finish_switches(project_id: str) -> None:
             {"_id": 1, "switching": 1}).to_list(100)
     except Exception as e:
         logger.warning("switches of %s not looked for: %r", project_id, e)
+        _could_not_read("drawing switches", e)
         return
     for row in [r for r in rows if r.get("switching")]:
         async with _switch_lock(project_id):
@@ -74555,6 +75052,13 @@ def _cosine_similarity(a: list, b: list) -> float:
     return dot / (math.sqrt(na) * math.sqrt(nb))
 
 
+def _could_not_read(what: str, error: BaseException) -> None:
+    """Beside every log line that says a plan read failed and the answer goes on without it: whatever is being built from
+    it (the takeoff, the 3D file) is shown and NEVER kept in memory (lib.plan_takeoff_cache.could_not_read)."""
+    from lib import plan_takeoff_cache as _tc
+    _tc.could_not_read(what, error)
+
+
 async def _live_plan_file_ids(project_id: str, *, strict: bool = False) -> list:
     """The `project_files` ids this project still has, as index `file_id`s.
 
@@ -74614,6 +75118,7 @@ async def _live_plan_file_ids(project_id: str, *, strict: bool = False) -> list:
         if strict:
             raise
         logger.warning(f"live plan file ids lookup failed for {project_id}: {e!r}")
+        _could_not_read("live files", e)
         return None
 
 
@@ -74760,6 +75265,7 @@ async def _file_tracks(project_id: str, file_ids: Any, *, strict: bool = False) 
         if strict:
             raise
         logger.warning(f"drawing tracks lookup failed for {project_id}: {type(e).__name__}")
+        _could_not_read("file tracks", e)
         return {}
     return {str(r["_id"]): r.get("drawing_track") for r in rows if str(r["_id"]) in set(ids)}
 
@@ -74800,6 +75306,7 @@ async def _default_track_hidden_ids(project_id: str, live_ids: Optional[list],
         if strict:
             raise
         logger.warning(f"default track hiding failed for {project_id}: {type(e).__name__}")
+        _could_not_read("hidden pages", e)
         return set()
     return plan_sources.default_track_hidden(pages, tracks, owner_set)
 
@@ -74923,6 +75430,7 @@ async def _plan_file_sources(project_id: str, file_ids: Any) -> Dict[str, dict]:
             {"name": 1, "drawing_track": 1, "drawing_track_label": 1}).to_list(len(ids))
     except Exception as e:
         logger.warning(f"plan file sources lookup failed for {project_id}: {type(e).__name__}")
+        _could_not_read("file names", e)
         return {}
     out = {}
     for r in rows:
@@ -74975,6 +75483,7 @@ async def _unnumbered_marks(project_id: str, file_rows: Any) -> Dict[str, Dict[i
         return plan_sources.unnumbered_marks(decisions, pages, files)
     except Exception as e:
         logger.warning(f"unnumbered replacing pages lookup failed for {project_id}: {type(e).__name__}")
+        _could_not_read("replacing pages", e)
         return {}
 
 
@@ -75849,7 +76358,7 @@ async def _read_after_counts(pid: str) -> bool:
             read_at = kept.get("read_at") or (await _old_reading(pid) or {}).get("read_at")
             if not rows and not read_at:
                 return False
-        raw, files, live = await _glyph_inputs(pid, text=False)
+        raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
         tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
         if kept.get("sheets") is not None and (
                 _symbol_sheets(tracks) - {tuple(s) for s in kept["sheets"]}):
@@ -75867,6 +76376,7 @@ async def _read_after_counts(pid: str) -> bool:
         return any(page in content and counted[page] < n for page, n in found.items())
     except Exception as e:
         logger.warning("could not tell whether %s was read after its counts: %r", pid, e)
+        _could_not_read("whether the drawings changed after the counts", e)
         return False
 
 
@@ -75932,6 +76442,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         plan_only = {n: po_all[n] for n in po_want}
     except Exception as e:
         logger.warning("plan-only families unavailable for %s: %r", pid, e)
+        _could_not_read("plan-only families", e)
     want = dict(want, **{n: plan_only[n]["tags"] for n in plan_only})
     # SET HEALTH (PR 5): what the pass recorded about the set, and - read
     # live, from the same schedules - every family with no identifier column,
@@ -75960,6 +76471,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                     if stored else [_health.not_assessed()])]
     except Exception as e:
         logger.warning("plan set health read failed for %s: %r", pid, e)
+        _could_not_read("set health", e)
         health.append(dict(_health.unavailable(e, datetime.now(timezone.utc)),
                            record_type="set_health"))
     # DRAWING-SET QUESTIONS (ruling 21): the open ones, so the render can say
@@ -75973,6 +76485,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                 {"project_id": pid, "status": {"$in": [_psq.OPEN, _psq.ANSWERED]}}).to_list(200)]
         except Exception as e:
             logger.warning("plan set questions unreadable for %s: %r", pid, e)
+            _could_not_read("set questions", e)
     if not want and not owant:
         unrec = plan_search.unreconciled_families_for(
             subject, [h["subject"] for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED])
@@ -75994,7 +76507,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     reads: Dict[Optional[str], dict] = {}
     if want and len(tracks) > 1:
         try:
-            now = (await _glyph_pages(pid))[0]
+            now = (await _glyph_pages(pid, opens=False))[0]
             for t, ps in now:
                 reads[t] = {"pages": [str(p["_id"]) for p in ps],
                             "sheets": sorted({str(p["sheet_number"]) for p in ps
@@ -76005,6 +76518,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                             "sheets": [x for x in reads[t]["sheets"] if x not in set(late.values())]}
         except Exception as e:
             logger.warning("glyph track reads unavailable for %s: %r", pid, e)
+            _could_not_read("track reads", e)
             reads = {}
     checks = []
     for track in tracks:
@@ -76047,6 +76561,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     rows: List[dict] = []
     census: List[dict] = []
     for flt, (kind, name, tags, track, scope) in checks:
+        await _let_people_go_first()
         rows += await db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX)
         n = await db[PLAN_RECORDS].count_documents(flt)
         # A door/window schedule's QTY (none on A-400.00) is a cross-check
@@ -90303,6 +90818,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
         await _record_glyph_pass_result(pid, tracker, **({"pages_read": pages_read} if finished_ok else {}))
         if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
             await _warm_takeoff_summary(pid)
+            await _warm_model3d(pid)
     return outcome
 
 
@@ -90853,17 +91369,19 @@ async def _spot_pages_now(pid: str, page_ids: List[str]) -> Dict[Tuple[Any, int]
     out: Dict[Tuple[Any, int], dict] = {}
     if not page_ids:
         return out
+    # (the fields by name: a whole row is changed by things nobody reads here, _TAKEOFF_PAGE_FIELDS)
     docs = await db.document_page_index.find(
-        {"_id": {"$in": [to_query_id(i) for i in page_ids]}}).to_list(5000)
+        {"_id": {"$in": [to_query_id(i) for i in page_ids]}}, {f: 1 for f in CITE if f != "page_id"}).to_list(5000)
     sets: Dict[str, List[Tuple[str, Any]]] = {}
     try:
-        tracks_, files_ = await _glyph_pages(pid)
+        tracks_, files_ = await _glyph_pages(pid, opens=False)
         for t_, rows_ in tracks_:
             for p_ in rows_:
                 f_ = files_.get(str(p_.get("file_id"))) or {}
                 sets.setdefault(str(p_.get("_id") or p_.get("page_id")), []).append((t_, f_.get("drawing_track_label")))
     except Exception as e:
         logger.warning("person-confirmed counts: the drawing sets are unreadable for %s: %r", pid, e)
+        _could_not_read("the drawing sets", e)
     for d in docs:
         try:
             key = (d.get("file_hash"), int(d.get("page_number") or 0))
@@ -90902,6 +91420,7 @@ async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict])
         return sc.mark_open(sc.apply(out, checks, pages, groups))
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
+        _could_not_read("counted places", e)
         from lib import plan_sheet_check as sc
         return sc.mark_open(records)
 
@@ -90926,6 +91445,7 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
         return sq.apply(str(pid), out, await _size_answers(pid)) if sq.items_of(out) else out
     except Exception as e:                  # every size stays "to settle": never a half-read answer
         logger.warning("door size answers unreadable for %s: %r", pid, e)
+        _could_not_read("door sizes to order", e)
         return out
 
 
@@ -90939,6 +91459,7 @@ async def _apply_width_answers(pid: str, page_ids: List[str], records: List[dict
         return wq.apply(str(pid), out, answers) if answers else out
     except Exception as e:
         logger.warning("door width answers unreadable for %s: %r", pid, e)
+        _could_not_read("door widths", e)
         return out
 
 
@@ -90954,8 +91475,8 @@ async def _spot_blockers(pid: str) -> Dict[Tuple[str, str], List[str]]:
     answer changes none of THESE reasons, so the result is kept against the
     takeoff's own fingerprint WITHOUT the answers (the same inputs, so a new
     reading or new drawings still rebuild it) and warmed when the questions
-    are prepared."""
-    from lib import plan_takeoff_export as _tx
+    are prepared. The reasons come with the takeoff summary (_takeoff_built):
+    the screen asks for both at once, and the takeoff is built once for them."""
     pid = str(pid)
     try:
         key = await _takeoff_summary_fingerprint(pid, with_answers=False)
@@ -90964,20 +91485,32 @@ async def _spot_blockers(pid: str) -> Dict[Tuple[str, str], List[str]]:
     held = _SPOT_BLOCKERS.get(pid)
     if key and held and held[0] == key:
         return {k: list(v) for k, v in held[1].items()}
-    out: Dict[Tuple[str, str], List[str]] = {}
+    from lib import plan_takeoff_cache as _tc
     try:
-        takeoff, _name, _now = await _takeoff_for(pid, queue=False)
+        with _tc.reads_watched() as unread:
+            out = (await _takeoff_built(pid))[_BLOCKERS_KEY]
     except Exception as e:
         logger.warning("spot questions: takeoff unreadable for %s: %r", pid, e)
-        return out
+        return {}
+    if key and not unread:
+        _SPOT_BLOCKERS[pid] = (key, {k: list(v) for k, v in out.items()})
+    return {k: list(v) for k, v in out.items()}
+
+
+#: where the built takeoff summary carries _blockers_of (never sent to anybody: _takeoff_summary_for leaves it out)
+_BLOCKERS_KEY = "_blockers"
+
+
+def _blockers_of(takeoff) -> Dict[Tuple[str, str], List[str]]:
+    """_spot_blockers' reasons, read off one built takeoff."""
+    from lib import plan_takeoff_export as _tx
+    out: Dict[Tuple[str, str], List[str]] = {}
     for ln in takeoff.refused:
         if ln.trade == _tx.DOORS_WINDOWS and ln.scope == _tx.BUILDING \
                 and str(ln.reason).startswith("sheets that could carry these symbols could not be read"):
             track = "filed" if ln.set_label == plan_search._FILED_LABEL else "post_co"
             tag = str(ln.tag).replace("Type ", "")
             out.setdefault((track, tag), []).append(str(ln.reason).split(": ", 1)[-1][:200])
-    if key:
-        _SPOT_BLOCKERS[pid] = (key, {k: list(v) for k, v in out.items()})
     return out
 
 
@@ -92753,11 +93286,18 @@ async def _deck_fingerprint(pid: str) -> str:
     created_at: every writer deletes and inserts) and its pages (id, superseded_by, complete)."""
     from lib import plan_takeoff_cache as _tc
     by_project = {"project_id": str(pid)}
-    mark = await _coll_mark(PLAN_RECORDS, by_project, strict=True)
+    from lib.plan_walls import COLLECTION as _WALLS
+    mark = [await _coll_mark(PLAN_RECORDS, by_project, strict=True)]
+    try:                                     # the wall rows too: they alone may tell a wall type drawn to the slab (_deck_build)
+        mark.append(await _coll_mark(_WALLS, by_project, strict=True))
+    except Exception as e:                   # noqa: BLE001 - it refuses no question; what is built now is found again by nobody
+        logger.warning("deck height: the wall rows' mark could not be read for %s: %r", pid, e)
+        _could_not_read("wall rows", e)
+        mark.append(uuid.uuid4().hex)
     pages = await _whole_read(db.document_page_index, by_project, {"superseded_by": 1, "page_complete": 1}, 50000)
     # the live files too: which pages are current is read from them (_current_record_page_ids)
-    files = await _whole_read(db.project_files, by_project, None, 5000)
-    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), sorted(_tc.digest(f) for f in files), _code_sha())
+    files = await _whole_read(db.project_files, by_project, dict.fromkeys(_LIVE_FILE_FIELDS, 1), 5000)
+    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _tc.fields_of(files, _LIVE_FILE_FIELDS), _code_sha())
 
 
 async def _deck_inputs(pid: str) -> dict:
@@ -92771,7 +93311,7 @@ async def _deck_inputs(pid: str) -> dict:
     built, types, facts = (await _deck_build(pid)) if fresh else hit[1]
     stored = await _deck_get(_whole_read(db[dh.COLLECTION], {"project_id": pid}, None, 2000), "answers", pid)
     # kept only once every read of the request came back; and not while the slab notes could not be checked
-    if fresh and not built.get("notes_unchecked"):
+    if fresh and not (built.get("notes_unchecked") or built.get("walls_unread")):
         _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
     answers = {str(a["_id"]): a for a in stored}
     # a floor with no question keeps a stored entry against ALL its slab notes: without them it is neither applied nor
@@ -92864,8 +93404,9 @@ async def _deck_build(pid: str):
                 neighbour_pages.add(hp)
         except DeckReadFailed:                               # a failed read never decides anything
             raise
-        except Exception:                                    # a page that cannot be joined is left unmarked: its head asks
+        except Exception as e:                               # a page that cannot be joined is left unmarked: its head asks
             logger.exception("deck height: neighbour rows failed for %s", pid)
+            _could_not_read("neighbour rows", e)
             neighbour_pages = set()
     if rows:
         # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
@@ -92891,17 +93432,19 @@ async def _deck_build(pid: str):
         levels = dh.levels_from_record(lv[0]) if lv else None
     except Exception:
         logger.exception("deck height: level read failed for %s", pid)
-    types = dh.full_height_types(rows)
+    types, walls_unread = dh.full_height_types(rows), False
     if not types:
         # a set whose legend the text records do not show as slab-to-deck may still draw a type to BOTTOM OF SLAB
         # (lib.plan_wall_legend). Only where none was found: a set that already has full-height types keeps exactly
         # those, so no answered question changes.
+        from lib import plan_wall_legend as _wl
+        from lib.plan_walls import COLLECTION as _WALLS
         try:
-            from lib import plan_wall_legend as _wl
-            from lib.plan_walls import COLLECTION as _WALLS
-            types = _wl.full_height_types(await _takeoff_pass_rows(pid, _WALLS))
-        except Exception:
+            types = _wl.full_height_types(await _takeoff_pass_rows(pid, _WALLS, strict=True))
+        except Exception as e:                               # the questions stand without it; this build is not kept
             logger.exception("deck height: wall legend full-height types unreadable for %s", pid)
+            _could_not_read("wall legend", e)
+            walls_unread = True
     if levels is not None and lv:
         levels["proof"] = await _deck_levels_are_proof(pid, lv[0].get("page_id"), src)
     # the storeys a bare "TYPICAL FLOOR" plan can be derived from, and every current sheet's title (not only those with a note)
@@ -92926,9 +93469,10 @@ async def _deck_build(pid: str):
                 LEVEL_EVIDENCE_MAX, pid, "slab notes")
             unchecked = len(more_said) > LEVEL_EVIDENCE_MAX
             said = rows + more_said
-        except DeckReadFailed:
+        except DeckReadFailed as e:
             # these records only show words under a floor that has no question: say they were not checked
             unchecked = True
+            _could_not_read("slab notes", e)
     built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
                                mentions=dh.slab_mentions(said), notes_unchecked=unchecked)
     # the slab the structural plans print against the architect's is computed at request time from these
@@ -92936,6 +93480,7 @@ async def _deck_build(pid: str):
     built["levels"], built["facts"] = levels, facts
     built["elevations"] = dh.structural_elevations(rows)
     built["unscoped"] = unscoped
+    built["walls_unread"] = walls_unread
     return built, types, facts
 
 
@@ -93254,9 +93799,10 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
         inp = await _deck_inputs(str(project_id))
     except DeckReadFailed:
         raise                  # a takeoff without the stored picks would drop wall square feet without saying so
-    except Exception:
+    except Exception as e:
         # the takeoff must never fail for want of a question: without the inputs it is exactly what it was
         logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
+        _could_not_read("wall heights people picked", e)
         return None
     qs = inp["built"]["questions"]
     # the floors nothing gives the slab of: their takeoff lines say why
@@ -93275,8 +93821,9 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
         inp = await _deck_inputs(str(project_id))
     except DeckReadFailed:
         raise
-    except Exception:
+    except Exception as e:
         logger.exception("deck height progress failed for %s", project_id)
+        _could_not_read("wall height progress", e)
         return None
     qs = inp["built"]["questions"]
     states = [dh.resolve(q, inp["answers"])["state"] for q in qs]
@@ -93403,8 +93950,9 @@ async def _wall_result(pid: str, wall_rows: list) -> Optional[dict]:
         return None
     try:
         answers = await _wall_answers(pid)
-    except Exception:
+    except Exception as e:
         logger.exception("wall answers could not be read for %s; walls built without them", pid)
+        _could_not_read("wall answers", e)
         answers = {}
     return await asyncio.to_thread(wc.takeoff, wall_rows, answers, await _wall_structure(pid), await _layer_answers(pid))
 
@@ -93588,8 +94136,9 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     try:
         inp = await _wall_inputs(str(project_id))
         t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
-    except Exception:
+    except Exception as e:
         logger.exception("wall confirmation progress failed for %s", project_id)
+        _could_not_read("wall confirmations", e)
         return None
     return {"trade": "Walls", "text": wc.headline(t).rstrip(".") + ".", "counted": t["apartments_settled"], "of": t["apartments"],
             "unit": "apartments"} if t["apartments"] else None
@@ -93622,8 +94171,9 @@ async def _column_answers(pid: str) -> Dict[str, dict]:
     try:
         return _one_answer_per_place(await db[cq.COLLECTION].find({"project_id": str(pid)}).to_list(5000),
                                      lambda q: cq.answer_doc_id(str(pid), q))
-    except Exception:
+    except Exception as e:
         logger.exception("column answers could not be read for %s; takeoff built without them", pid)
+        _could_not_read("column answers", e)
         return {}
 
 
@@ -93757,8 +94307,9 @@ async def _layer_answers(pid: str) -> Dict[str, dict]:
     try:
         return _one_answer_per_place(await db[lq.COLLECTION].find({"project_id": str(pid)}).to_list(2000),
                                      lambda q: lq.answer_doc_id(str(pid), q))
-    except Exception:
+    except Exception as e:
         logger.exception("layer answers could not be read for %s; built without them", pid)
+        _could_not_read("layer answers", e)
         return {}
 
 
@@ -93884,8 +94435,9 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
     level_in: list = []
     try:
         level_in = [float(x) for x in _f2f.stated_floor_to_floor(await _level_evidence(pid, False))]
-    except Exception:
+    except Exception as e:
         logger.exception("takeoff level table read failed for %s", pid)
+        _could_not_read("level table", e)
     return {"plan_settings": (proj or {}).get("plan_settings"), "level_table_in": level_in,
             "schedules": schedules}
 
@@ -93897,21 +94449,18 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     takeoff and writes nothing."""
     from lib import plan_takeoff_export as _tx
     pid = str(project_id)
-    records = await _glyph_evidence(pid, "", everything=True)
-    areas = await _area_evidence(pid)
-    legend = await _legend_count_evidence(pid)
-    lights = await _light_fixture_evidence(pid)
-    plumbing = await _plumbing_evidence(pid)
     from lib import plan_takeoff_trades as _tt
     from lib.plan_walls import COLLECTION as _WALLS
     from lib.plan_stacks import COLLECTION as _STACKS
     from lib.plan_structural import COLLECTION as _STRUCT
-    wall_rows = await _takeoff_pass_rows(pid, _WALLS)
-    stack_rows = await _takeoff_pass_rows(pid, _STACKS)
-    structure_rows = await _takeoff_pass_rows(pid, _STRUCT)
+    # asked together: one after the other, every read waits for the answer to the one before it
+    (records, areas, legend, lights, plumbing, wall_rows, stack_rows, structure_rows, settings_in,
+     deck_in) = await asyncio.gather(
+        _glyph_evidence(pid, "", everything=True), _area_evidence(pid), _legend_count_evidence(pid),
+        _light_fixture_evidence(pid), _plumbing_evidence(pid), _takeoff_pass_rows(pid, _WALLS),
+        _takeoff_pass_rows(pid, _STACKS), _takeoff_pass_rows(pid, _STRUCT), _takeoff_settings_inputs(pid),
+        _deck_height_for_takeoff(pid))
     fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
-    settings_in = await _takeoff_settings_inputs(pid)
-    deck_in = await _deck_height_for_takeoff(pid)
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
@@ -93926,6 +94475,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     title_only = _ptb.single_source_floors(await db.document_page_index.find(
         {"project_id": pid, "superseded_by": None},
         {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000))
+    await _let_people_go_first()
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
                                       light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
                                       stack_rows=stack_rows, structure_rows=structure_rows,
@@ -93971,6 +94521,39 @@ async def _coll_mark(collection: str, flt: dict, *, strict: bool = False) -> lis
     return [n, str((newest or {}).get("created_at"))]
 
 
+# ── WHAT A STORED RESULT IS KEPT AGAINST: WHAT IT IS MADE FROM, AND NOTHING ELSE ──────────────────────
+#
+# The file rows used to be hashed whole. Every Sync stamps `last_synced_at` on every one of them, changed or not, so one
+# press threw away the stored takeoff and building and the next open waited for the same bytes to be built again. So the
+# fields are named. They are the ones the builds ask the database for, and tests/test_a_sync_builds_no_plans_again.py
+# reads them off what the builds really ask: a build that starts to use another field fails there until it is added.
+# A changed file changes nothing here until its pages are read again, and that reading writes new rows.
+
+#: which files are live, on which drawing track, and which has a new version being put in place (_live_plan_file_ids,
+#: _file_tracks, _finish_switches)
+_LIVE_FILE_FIELDS = ("is_deleted", "index_status.state", "drawing_track", "switching")
+#: the takeoff also names the files, and orders pages by them (_glyph_inputs, _plan_file_sources)
+_TAKEOFF_FILE_FIELDS = _LIVE_FILE_FIELDS + ("name", "drawing_track_label", "created_at")
+#: which page of a sheet is the current one
+_MODEL_PAGE_FIELDS = ("file_id", "sheet_number", "superseded_by")
+#: `indexed_at` stands for the page's words (_PAGE_WORDS), which every reading writes with it: too much to fetch on every open
+_PAGE_WORDS = ("raw_text", "spaces", "notes", "summary")
+_TAKEOFF_PAGE_FIELDS = _MODEL_PAGE_FIELDS + (
+    "company_id", "discipline", "file_hash", "file_name", "page_number", "page_complete", "revision_date",
+    "sheet_position", "sheet_title", "text_source", "indexed_at",
+    # which sheet a page is, and what the ledger of sheets says of it (lib.plan_sheet_ledger)
+    "title_read", "index_state", "kept_reading", "is_spec_page", "sheet_type")
+
+
+async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fields: Tuple[str, ...]) -> list:
+    from lib import plan_takeoff_cache as _tc
+    by_project = {"project_id": pid}
+    files, pages = await asyncio.gather(
+        db.project_files.find(by_project, dict.fromkeys(file_fields, 1)).to_list(5000),
+        db.document_page_index.find(by_project, dict.fromkeys(page_fields, 1)).to_list(50000))
+    return [_tc.fields_of(files, file_fields), _tc.fields_of(pages, page_fields)]
+
+
 async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = True) -> str:
     """A hash of EVERY stored input _takeoff_for reads, from cheap reads only. Input -> what changes it:
 
@@ -93978,14 +94561,18 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
     plan_areas / plan_legend_symbols / plan_light_fixtures / plan_plumbing_counts / plan_set_health   same
     plan_opening_schedules (the schedules the pass read off sheets)            same
-    document_page_index (live pages, superseded_by)     hash of each page's id, file, page, sheet, discipline,
-                                                        floors, superseded_by, page_complete (updated in place)
-    project_files (live files, tracks, names)           hash of every file row of the project (updated in place)
+    document_page_index (live pages, superseded_by)     _TAKEOFF_PAGE_FIELDS of each page (updated in place)
+    project_files (live files, tracks, names)           _TAKEOFF_FILE_FIELDS of each file row (updated in place)
     plan_set_questions (answers shape the pages)        hash of every question row of the project
     people's answers (lib.plan_answers, the registry)   hash of every answer document, whole
     projects.plan_settings                              hash of the value
-    plan_glyph_pass_runs                                the last pass's result and times
     the code that builds it                             _code_sha()
+
+    plan_reading_files (what the counts were made from) and, for a reading older than it, when that reading ran
+                                                        reading_mark: only what _read_after_counts asks, and the pages
+                                                        the last whole reading read (_pages_added_since_the_pass)
+
+    A reading that only began, or failed, changes none of them: with it, the same takeoff was built again.
     """
     from lib import plan_takeoff_cache as _tc
     from lib.plan_areas import COLLECTION as AREAS
@@ -94000,30 +94587,36 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     pid = str(project_id)
     by_project = {"project_id": pid}
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
-    marks = {c: await _coll_mark(c, by_project)
-             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH,
-                       OPENING_SCHEDULES)}
-    pages = await db.document_page_index.find(by_project, {
-        "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
-        "superseded_by": 1, "page_complete": 1}).to_list(50000)
-    files = await db.project_files.find(by_project).to_list(5000)
-    questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
     # EVERY STORED ANSWER OF A PERSON IS AN INPUT, whole document: the collections are the registry's (lib.plan_answers)
     from lib.plan_answers import ANSWER_COLLECTIONS
-    spots: list = []
-    if with_answers:
-        for coll in ANSWER_COLLECTIONS:
-            spots += [{"in": coll, **d} for d in await db[coll].find(by_project).to_list(10000)]
-    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
-    run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
+
+    async def answers(coll):
+        return [{"in": coll, **d} for d in await db[coll].find(by_project).to_list(10000)] if with_answers else []
+    colls = (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH, OPENING_SCHEDULES)
+
+    async def reading_mark():
+        kept = await db[PLAN_READ_FILES].find_one(by_project, {"read_at": 1, "sheets": 1, "counted": 1}) or {}
+        old = await db[GLYPH_PASS_RUNS].find_one({**by_project, "result": "ok"}, {"started_at": 1, "pages_read": 1}) or {}
+        return [kept.get("read_at"), kept.get("sheets"), kept.get("counted"),
+                None if kept.get("sheets") is not None else old.get("started_at"), old.get("pages_read")]
+    # asked together: this is read on EVERY open, and one after the other it is thirty trips to the database
+    asked = await asyncio.gather(
+        _files_and_pages_mark(pid, _TAKEOFF_FILE_FIELDS, _TAKEOFF_PAGE_FIELDS),
+        reading_mark(),
+        db[_psq.COLLECTION].find(by_project).to_list(2000),
+        db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
+        *(_coll_mark(c, by_project) for c in colls),
+        *(answers(c) for c in ANSWER_COLLECTIONS))
+    drawings, reading, questions, project = asked[:4]
+    marks = dict(zip(colls, asked[4:4 + len(colls)]))
+    spots = [d for got in asked[4 + len(colls):] for d in got]
     return _tc.digest(
         marks,
-        sorted(_tc.digest(p) for p in pages),
-        sorted(_tc.digest(f) for f in files),
+        drawings,
+        reading,
         sorted(_tc.digest(q) for q in questions),
         sorted(_tc.digest(q) for q in spots),
         (project or {}).get("plan_settings"),
-        {k: (run or {}).get(k) for k in ("result", "ended_at", "started_at")},
         _code_sha())
 
 
@@ -94045,7 +94638,11 @@ async def _plan_sheet_index(pid: str) -> "tuple[list, list, bool]":
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
-    out = _pl.summary(_pl.plain(takeoff, takeoff.height), await _deck_height_progress(project_id))
+    await _let_people_go_first()
+    progress = await _deck_height_progress(project_id)
+    # off the event loop: on a big set the plain page alone is long enough for every other request to wait on it
+    out = await asyncio.to_thread(lambda: _pl.summary(_pl.plain(takeoff, takeoff.height), progress))
+    out[_BLOCKERS_KEY] = _blockers_of(takeoff)
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
@@ -94064,13 +94661,19 @@ async def _takeoff_summary_build(project_id: str) -> dict:
 _DO_NOT_KEEP = "_do_not_keep"
 
 
-async def _takeoff_summary_for(project_id: str) -> dict:
-    """The summary, from memory when no input changed since it was built (lib/plan_takeoff_cache.py)."""
+async def _takeoff_built(project_id: str) -> dict:
+    """_takeoff_summary_build's result, from memory when no input changed since it was built
+    (lib/plan_takeoff_cache.py). One build at a time per project: a second caller waits for the first one's."""
     from lib import plan_takeoff_cache as _tc
     pid = str(project_id)
     value, _hit = await _tc.get_or_build(
         pid, lambda: _takeoff_summary_fingerprint(pid), lambda: _takeoff_summary_build(pid))
-    return dict(value)
+    return value
+
+
+async def _takeoff_summary_for(project_id: str) -> dict:
+    """The summary the Quantities card shows."""
+    return {k: v for k, v in (await _takeoff_built(project_id)).items() if k != _BLOCKERS_KEY}
 
 
 async def _warm_takeoff_summary(project_id: str) -> None:
@@ -94090,6 +94693,7 @@ async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_
     checked (the PDF's "Yes" rows). `not_checked`: the PDF's "Not checked (N)" count, the lines left
     out of the totals. `left_out`: [{trade, what, count}], one per Not-checked entry, in plain words.
     The cache key carries _code_sha(), so a deploy rebuilds it. Same gate as the downloads: admin or PM/SM."""
+    await _note_plans_opened(project_id, current_user)
     return await _takeoff_summary_for(project_id)
 
 
@@ -94155,10 +94759,13 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
 #
 # One GLB per drawing track, built from the rows the glyph pass stored
 # (plan_walls, plan_structural, plan_stacks, plan_areas, plan_model3d) and the
-# level marks a section prints. READ-ONLY: nothing is written here and no PDF
-# is opened; the registrations the model stacks its levels with are the
-# glyph pass's model3d step (an operator action). Building is numpy over
-# about two thousand rows - well under a second - so it is built per request.
+# level marks a section prints. READ-ONLY on the plans: no record is written
+# but the time a person opened it (_note_plans_opened), and no PDF is opened;
+# the registrations the model stacks its levels with are the glyph pass's
+# model3d step (an operator action). Building reads every row and
+# takes seconds on a real set (4,800 parts), so the finished file is kept and
+# served again until one of its inputs changes (_model3d_fingerprint). Each
+# floor's small plan picture is stored beside the page's own image.
 
 async def _model3d_inputs(pid: str) -> dict:
     """Every stored row the model reads, and each track's printed levels and
@@ -94175,40 +94782,74 @@ async def _model3d_inputs(pid: str) -> dict:
     proj = {"embedding": 0}
 
     async def rows(col, extra=None):
-        return await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
-    walls, struct, stacks, areas = (await rows(WALLS), await rows(STRUCT), await rows(STACKS), await rows(AREAS))
-    stairs = await rows(_ps.COLLECTION) if _ps.enabled() else []
-    regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
-    doors = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS})
-    for coll in (walls, struct, stacks, areas, stairs, regs, doors):
-        for r in coll:
+        got = await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
+        for r in got:
             r["_id"] = str(r.get("_id"))
-    levels: Dict[str, Optional[dict]] = {}
-    for track in ("filed", "post_co"):
+        return got
+
+    async def no_rows():
+        return []
+
+    async def level(track):
         got = await _level_evidence(pid, False, (), owner_set=(track == "post_co"))
-        levels[track] = got[0] if got else None
-    heights: Dict[str, dict] = {}
-    try:
-        page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=True)
-        found = await db[PLAN_RECORDS].find(
-            {"project_id": pid, "page_id": {"$in": page_ids},
-             "quote": {"$regex": r"(WALL|PARTITION)S?\s+(HEIGHT|HT)|(HEIGHT|HT)\.?\s+OF\s+(ALL\s+)?(WALL|PARTITION)",
-                       "$options": "i"}},
-            {"_id": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
-        printed = _m3.printed_wall_heights(found)
-        heights = {"filed": printed, "post_co": printed}
-    except Exception as e:
-        logger.warning("model3d wall-height notes unreadable for %s: %r", pid, e)
-    ftf = None
-    try:        # the project's confirmed floor-to-floor, wherever the settings are kept; unset when absent
-        from bson import ObjectId as _Oid
-        ftf = _m3.read_floor_to_floor(await db.projects.find_one({"_id": _Oid(pid)}, {"plan_settings": 1}))
-        if ftf is None:
-            ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
-    except Exception as e:
-        logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
+        return got[0] if got else None
+
+    async def wall_heights() -> Dict[str, dict]:
+        try:
+            page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=True)
+            found = await db[PLAN_RECORDS].find(
+                {"project_id": pid, "page_id": {"$in": page_ids},
+                 "quote": {"$regex": r"(WALL|PARTITION)S?\s+(HEIGHT|HT)|(HEIGHT|HT)\.?\s+OF\s+(ALL\s+)?(WALL|PARTITION)",
+                           "$options": "i"}},
+                {"_id": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
+            printed = _m3.printed_wall_heights(found)
+        except Exception as e:
+            logger.warning("model3d wall-height notes unreadable for %s: %r", pid, e)
+            _could_not_read("printed wall heights", e)
+            printed = {"inches": None, "unread": True}      # never worded as "no sheet prints one"
+        return {"filed": printed, "post_co": printed}
+
+    async def floor_to_floor():
+        try:    # the project's confirmed floor-to-floor, wherever the settings are kept; unset when absent
+            ftf = _m3.read_floor_to_floor(await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}))
+            if ftf is None:
+                ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
+            return ftf
+        except Exception as e:
+            logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
+            _could_not_read("floor to floor", e)
+            return None
+
+    async def opening_marks():
+        """What the drawings PRINT beside doors and windows."""
+        return await db[PLAN_RECORDS].find(
+            {**q, "record_type": "glyph", "payload.kind": "opening"},
+            {"_id": 0, "page_id": 1, "label": 1, "glyph_status": 1, "payload.kind": 1, "payload.track": 1,
+             "payload.family": 1, "payload.label_at": 1, "payload.symbol_at": 1}).to_list(20000)
+
+    async def opening_schedules(track) -> List[dict]:
+        """The schedules those marks are rows of: a set's doors are sized by its own schedules only."""
+        try:
+            return await _opening_schedules_for_questions(
+                pid, await _current_record_page_ids(pid, retrieval=True, owner_set=(track == "post_co")), [])
+        except Exception as e:
+            logger.warning("model3d door schedules unreadable for %s: %r", pid, e)
+            _could_not_read("door and window schedules", e)
+            return []
+    # asked together: one after the other, every read waits for the answer to the one before it
+    (walls, struct, stacks, areas, stairs, regs, doors, filed, post_co, heights, ftf, marks, sized_filed,
+     sized_post) = await asyncio.gather(
+        rows(WALLS), rows(STRUCT), rows(STACKS), rows(AREAS),
+        rows(_ps.COLLECTION) if _ps.enabled() else no_rows(),
+        rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION}),
+        rows(_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS}),
+        level("filed"), level("post_co"), wall_heights(), floor_to_floor(), opening_marks(),
+        opening_schedules("filed"), opening_schedules("post_co"))
+    levels = {"filed": filed, "post_co": post_co}
     return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas, "stairs": stairs,
-            "registrations": regs, "doors": doors, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
+            "registrations": regs, "doors": doors, "opening_marks": marks,
+            "opening_schedules": {"filed": sized_filed, "post_co": sized_post}, "levels": levels,
+            "wall_heights": heights, "floor_to_floor": ftf}
 
 
 async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
@@ -94218,13 +94859,382 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     if t:
         from lib import plan_wall_confirm as _wc
         inp["walls"] = _wc.takeoff_rows(inp["walls"], t, drop_left_out=True)
+    await _let_people_go_first()
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
         wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
         stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [],
+        opening_rows=inp.get("opening_marks") or [], opening_schedules=inp.get("opening_schedules") or {},
         # the people's answers about walls: the model states a wall's type exactly as the takeoff does
         layer_answers=await _layer_answers(pid))
+
+
+#: pictures are made one at a time: each is a few seconds of one processor
+_MODEL3D_DRAWING = asyncio.Semaphore(1)
+#: what is stored in place of a picture that was looked at and does not line up
+_MODEL3D_NOT_SHOWN = b"does not line up"
+#: the answer while a picture is still being made. A request is held open so many seconds at most, less than the app waits for
+#: it, so the app always hears that a picture is coming and never has to guess that it failed
+_MODEL3D_COMING = b"coming"
+_MODEL3D_HOLD_S = 40.0
+#: the pictures being made now {key: Task}: however many ask, each is made once, also when nobody waits for it any more
+_MODEL3D_MAKING: Dict[str, asyncio.Task] = {}
+#: the last few pictures that could not be stored, or the next one to ask would have them made again
+_MODEL3D_MADE: "OrderedDict[str, bytes]" = OrderedDict()
+_MODEL3D_MADE_MAX = 24
+#: {project: the model whose pictures were made ahead (its "mark")}
+_MODEL3D_WARMED: Dict[str, str] = {}
+
+
+async def _model3d_floor_picture(pid: str, page_id: str, name: str, hold: Optional[float] = None) -> Optional[bytes]:
+    """One floor's plan drawing, from the store or made now and kept there. None when there is no such picture or it cannot
+    be made; _MODEL3D_NOT_SHOWN when it was made and does not fit under the parts drawn on it; _MODEL3D_COMING when it is not
+    made within `hold` seconds (it goes on being made). The picture must be one the project's own model asks for: a page of
+    another project, or a name nobody handed out, is None."""
+    from bson import ObjectId as _Oid
+    from lib import plan_floor_picture as _fp
+    if not _fp.clean_name(name) or not _Oid.is_valid(page_id):
+        return None
+    page = await db.document_page_index.find_one(
+        {"_id": _Oid(page_id)}, {"file_id": 1, "page_number": 1, "page_jpeg_r2_key": 1, "file_hash": 1, "file_name": 1})
+    rec = None
+    if page and _Oid.is_valid(str(page.get("file_id"))):
+        rec = await db.project_files.find_one({"_id": _Oid(str(page["file_id"])), "project_id": pid,
+                                               "is_deleted": {"$ne": True}}, {"name": 1})
+    if not rec:
+        return None
+    n = int(page.get("page_number") or 1)
+    drawn_from = hashlib.sha256(str(page.get("file_hash") or "").encode()).hexdigest()[:8]
+    key = f"plans/{pid}/{page['file_id']}/page_{n}_floor_{drawn_from}_{name}.webp"
+
+    async def stored() -> Optional[bytes]:
+        if key in _MODEL3D_MADE:
+            return _MODEL3D_MADE[key]
+        if not (_r2_client and R2_BUCKET_NAME):
+            return None
+        try:
+            got = await asyncio.to_thread(_r2_client.get_object, Bucket=R2_BUCKET_NAME, Key=key)
+            return await asyncio.to_thread(got["Body"].read)
+        except Exception:
+            return None                   # not made yet
+    got = await stored()
+    if got:
+        return got
+    if (page_id, name) not in _MODEL3D_PLANS.get(pid, {}):
+        await _model3d_served(pid)
+    place = _MODEL3D_PLANS.get(pid, {}).get((page_id, name))
+    if not place:
+        return None
+
+    async def make_and_keep() -> Optional[bytes]:
+        async with _MODEL3D_DRAWING:
+            got = await stored()              # somebody else made it while this one waited
+            if got:
+                return got
+            jpeg = await _fetch_page_jpeg(page)
+            if not jpeg:
+                return None
+            dpi = _render_dpi_for(page.get("file_name") or rec.get("name") or "", n)
+
+            def make():
+                pic = _fp.picture(jpeg, dpi, place["box_pt"], words=place.get("words") or (),
+                                  core_pt=place.get("core_pt"), ppf=place.get("ppf"))
+                return (pic, _fp.lines_up(pic, place["box_ft"], place["solids"])) if pic else (None, None)
+            made, look = await asyncio.to_thread(make)
+            if not made:
+                return None
+            if not look[0]:
+                logger.warning("floor picture %s of %s is not shown: it does not line up %s", place["sheet"], pid, look[1])
+                made = _MODEL3D_NOT_SHOWN
+            try:
+                if not (_r2_client and R2_BUCKET_NAME):
+                    raise RuntimeError("no store")
+                await asyncio.to_thread(_upload_to_r2, made, key, "image/webp")
+            except Exception as e:
+                logger.warning("floor picture %s not kept: %r", key, e)
+                _MODEL3D_MADE[key] = made
+                while len(_MODEL3D_MADE) > _MODEL3D_MADE_MAX:
+                    _MODEL3D_MADE.popitem(last=False)
+        return made
+
+    task = _MODEL3D_MAKING.get(key)
+    if task is None:
+        task = _MODEL3D_MAKING[key] = asyncio.create_task(make_and_keep())
+
+        def over(t):
+            if _MODEL3D_MAKING.get(key) is t:
+                del _MODEL3D_MAKING[key]
+            if not t.cancelled() and t.exception():      # whoever still waits gets it too; the next one to ask has it tried again
+                logger.warning("floor picture %s was not made: %r", key, t.exception())
+        task.add_done_callback(over)
+    done, _ = await asyncio.wait({task}, timeout=hold)
+    return task.result() if done else _MODEL3D_COMING
+
+
+_MODEL3D_TASKS: set = set()
+
+
+def _spawn_model3d_warm(pid: str) -> None:
+    """_model3d_warm in the background; the task is held so it is not collected half way."""
+    t = asyncio.create_task(_model3d_warm(pid))
+    _MODEL3D_TASKS.add(t)
+    t.add_done_callback(_MODEL3D_TASKS.discard)
+
+
+async def _model3d_warm(pid: str) -> None:
+    """Make the floor pictures before anybody asks, lowest floor first, once per model. Only where they can be kept. Begun by
+    a build made ahead, it lets people go first between two pictures."""
+    if not (_r2_client and R2_BUCKET_NAME):
+        return
+    try:
+        kept = await _model3d_served(pid)
+        if not kept["whole"] or _MODEL3D_WARMED.get(pid) == kept["mark"]:
+            return
+        _MODEL3D_WARMED[pid] = kept["mark"]
+        for page_id, name in list(kept["plans"]):
+            await _let_people_go_first()
+            await _model3d_floor_picture(pid, page_id, name)
+    except Exception as e:
+        _MODEL3D_WARMED.pop(pid, None)
+        logger.warning("floor pictures of %s were not made ahead: %r", pid, e)
+
+
+async def _model3d_fingerprint(project_id: str) -> str:
+    """A hash of every stored input _model3d_build reads, from cheap reads, and of nothing else: the walls, structure,
+    stacks, areas and stairs (and the stairs' switch), the model's own registrations and doors, the printed level marks and
+    wall-height notes and the marks beside doors (plan_records), the door and window schedules, which files and pages are
+    current, the project's settings, the people's answers about walls (a wall's type, a wall left out) and the code. A
+    legend read again or a count a person answers changes the takeoff and not the building, so the building does not wait for it.
+    tests/test_plan_model3d_served_from_store.py and test_a_sync_builds_no_plans_again.py take the list from what the build
+    really reads, in both directions."""
+    from lib import plan_model3d as _m3, plan_stairs as _ps, plan_takeoff_cache as _tc
+    from lib.plan_areas import COLLECTION as AREAS
+    from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
+    from lib.plan_stacks import COLLECTION as STACKS
+    from lib.plan_structural import COLLECTION as STRUCT
+    from lib.plan_walls import COLLECTION as WALLS
+    pid = str(project_id)
+    by_project = {"project_id": pid}
+    colls = (PLAN_RECORDS, WALLS, STRUCT, STACKS, AREAS, _ps.COLLECTION, _m3.COLLECTION, OPENING_SCHEDULES)
+    from lib.plan_layer_questions import COLLECTION as LAYER_ANSWERS
+    from lib.plan_wall_confirm import COLLECTION as WALL_ANSWERS
+    drawings, project, settings, walls_said, layers_said, *found = await asyncio.gather(
+        _files_and_pages_mark(pid, _LIVE_FILE_FIELDS, _MODEL_PAGE_FIELDS),
+        db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
+        db["plan_settings"].find(by_project).to_list(100),
+        db[WALL_ANSWERS].find(by_project).to_list(10000), db[LAYER_ANSWERS].find(by_project).to_list(10000),
+        *(_coll_mark(c, by_project) for c in colls))
+    return _tc.digest(dict(zip(colls, found)), drawings, (project or {}).get("plan_settings"), settings,
+                      sorted(_tc.digest(a) for a in walls_said), sorted(_tc.digest(a) for a in layers_said),
+                      _ps.enabled(), _code_sha())
+
+
+#: {project_id: (fingerprint, what the two model routes send)}. The file is kept packed (about 0.25 MB for the biggest
+#: real set), so this holds a few MB; a project that falls out is simply built again.
+_MODEL3D_SERVED: Dict[str, tuple] = {}
+_MODEL3D_SERVED_MAX = 24
+#: {project: {(page, name): where a floor's plan picture lies}} of the building last sent, also of one that is not kept: the
+#: pictures it names are asked for next, and none of them may have the building made again
+_MODEL3D_PLANS: Dict[str, dict] = {}
+
+
+#: said over a building made while something could not be read (that building is not kept, so opening again mends it)
+MODEL3D_UNREAD = {"kind": "unread", "what": "Some parts or heights",
+                  "why": "the app could not read all of the drawings just now. Open this page again"}
+
+
+def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str, whole: bool = True) -> dict:
+    """{"summary": the contract, "files": {track: {"etag", "gz"}}, "why": {track: the reason it has no file}, "whole":
+    False when something could not be read, "plans": {(page, name): where a floor's plan picture lies}, "mark": this very
+    building}. Each file's address (lib.plan_model3d.summary) carries the name of its bytes: a browser that holds that
+    address never has to ask again. Runs in a thread."""
+    from lib import plan_floor_picture as _fp, plan_model3d as _m3, plan_takeoff_cache as _tc
+    files, plans = {}, {}
+    for t, m in models.items():
+        if m.get("status") == "ready" and m.get("glb"):
+            files[t] = {"etag": _m3.file_name(m), "gz": gzip.compress(m["glb"], 6, mtime=0)}
+            plans.update({(p["page_id"], _fp.digest(p)): p for p in _fp.placements(m)})
+    out = _m3.summary(models, pid)
+    for t in out.get("tracks") or []:
+        if not whole:
+            t["not_drawn"] = [MODEL3D_UNREAD] + list(t.get("not_drawn") or [])
+    return {"summary": out, "files": files, "whole": whole, "plans": plans,
+            "mark": _tc.digest({t: f["etag"] for t, f in files.items()}, sorted(plans)),
+            "why": {t: m.get("reason") for t, m in models.items() if t not in files}}
+
+
+async def _model3d_served(project_id: str) -> dict:
+    """What the two routes send, built once per fingerprint; two people opening the screen together share one build. One
+    made while a read failed is sent, says so, and is not kept (lib.plan_takeoff_cache.could_not_read)."""
+    from lib import plan_takeoff_cache as _tc
+    pid = str(project_id)
+
+    async def _build() -> dict:
+        with _tc.reads_watched() as unread:
+            models = await _model3d_build(pid)
+        return await asyncio.to_thread(_model3d_pack, models, pid, not unread)
+    value, _hit = await _tc.get_or_build(pid, lambda: _model3d_fingerprint(pid), _build,
+                                         cache=_MODEL3D_SERVED, max_entries=_MODEL3D_SERVED_MAX)
+    if pid not in _MODEL3D_PLANS and len(_MODEL3D_PLANS) >= _MODEL3D_SERVED_MAX:
+        _MODEL3D_PLANS.pop(next(iter(_MODEL3D_PLANS)))
+    _MODEL3D_PLANS[pid] = value["plans"]
+    return value
+
+
+#: {project: (fingerprint, the sheets not read)}: a few lines each
+_NOT_READ_SERVED: Dict[str, tuple] = {}
+
+
+async def _sheets_not_read_kept(pid: str) -> List[dict]:
+    """_sheet_not_read_items for the building's screen, kept while nothing it is made from changed. It reads every page's words
+    and is an input of the takeoff, so what the takeoff is kept against (without the people's counts) holds for it. Not part
+    of the building's own key: a legend read again builds no building again."""
+    from lib import plan_takeoff_cache as _tc
+    value, _hit = await _tc.get_or_build(pid, lambda: _takeoff_summary_fingerprint(pid, with_answers=False),
+                                         lambda: _sheet_not_read_items(pid), cache=_NOT_READ_SERVED)
+    return value
+
+
+async def _warm_model3d(project_id: str) -> None:
+    """Called when a glyph pass ends, like _warm_takeoff_summary; the floors' plan pictures follow in the background.
+    Never raises."""
+    try:
+        await _model3d_served(project_id)
+        await _sheets_not_read_kept(str(project_id))
+        _spawn_model3d_warm(str(project_id))
+    except Exception as e:
+        logger.warning("3D model warm-up for %s failed: %r", project_id, e)
+
+
+# ── BUILT AHEAD, BEHIND EVERYBODY ELSE ──────────────────────────────────────────────────────────────────
+#
+# A deploy empties the memory, and the first person to open a building then waits for it. So the few projects somebody
+# opened last are built before anybody asks: one at a time, with a rest between two, only in a moment when nobody is being
+# answered, and never while a drawing reading runs. What nobody opens is not built.
+
+#: how long a new server settles first; how many projects it then builds, and how lately a person must have opened one
+PLAN_WARM_AFTER_S = 45
+PLAN_WARM_PROJECTS = 3
+PLAN_WARM_OPENED_DAYS = 14
+#: the rest between two projects; how long nobody must have asked for anything before a build begins; how often it looks
+PLAN_WARM_PAUSE_S = 20
+PLAN_WARM_QUIET_S = 3
+PLAN_WARM_LOOK_S = 1
+#: no quiet moment in this long: it stops, and whoever opens a project first waits for the build as before
+PLAN_WARM_GIVE_UP_S = 30 * 60
+#: a build under way never stands still longer than this at one place (somebody's upload may take minutes)
+PLAN_WARM_YIELD_S = 20
+
+#: an opening is written down once in this long for a project ({project: when}): it says which were opened lately, not how often
+PLANS_OPENED_EVERY_S = 6 * 3600
+_PLANS_OPENED: Dict[str, float] = {}
+
+
+async def _note_plans_opened(project_id: str, who: Any) -> None:
+    """A person asked for this project's takeoff or 3D building. Kept on the project, because the memory is what a deploy
+    empties. A demo account writes nothing. Never raises: nobody is refused their building over a note."""
+    pid, now = str(project_id), _monotonic()
+    if is_demo(who) or now - _PLANS_OPENED.get(pid, float("-inf")) < PLANS_OPENED_EVERY_S:
+        return
+    _PLANS_OPENED[pid] = now
+    try:
+        await db.projects.update_one({"_id": to_query_id(pid)}, {"$set": {"plans_opened_at": datetime.now(timezone.utc)}})
+    except Exception as e:
+        _PLANS_OPENED.pop(pid, None)                    # the next opening tries again
+        logger.warning("plans opened: not noted for %s: %r", pid, e)
+
+
+def _nobody_is_waiting(quiet_s: float = 0.0) -> bool:
+    """No request is being answered, and none was for `quiet_s` seconds."""
+    return _SERVING["now"] <= 0 and _monotonic() - _SERVING["last"] >= quiet_s
+
+
+async def _let_people_go_first() -> None:
+    """Called between the steps of a build. In one a person asked for it does nothing. One made ahead waits here while
+    anybody is being answered - unless somebody now waits for this very build: then it is theirs, and goes on."""
+    from lib import plan_takeoff_cache as _tc
+    pid = _tc.AHEAD.get()
+    if pid is None:
+        return
+    until = _monotonic() + PLAN_WARM_YIELD_S
+    while not _nobody_is_waiting() and not _tc.somebody_waits(pid) and _monotonic() < until:
+        await asyncio.sleep(0.05)
+
+
+async def _drawings_being_read() -> bool:
+    """A drawing reading runs, for any project: a pass here, a pass of the server this one replaces (its heartbeat is
+    fresh), or a file being read or waiting to be. True when it cannot tell."""
+    from lib.plan_pass_progress import still_alive_elsewhere
+    if _GLYPH_PASS_RUNNING:
+        return True
+    try:
+        if await db[PLAN_INDEX_JOBS].find_one({"status": {"$in": list(PLAN_INDEX_ACTIVE)}}, {"_id": 1}):
+            return True
+        running = await db[GLYPH_PASS_RUNS].find(
+            {"result": "running"}, {"result": 1, "heartbeat_at": 1, "started_at": 1}).to_list(200)
+        return any(still_alive_elsewhere(r, 3 * GLYPH_PASS_HEARTBEAT_S) for r in running)
+    except Exception as e:
+        logger.warning("plans built ahead: cannot tell whether a reading runs: %r", e)
+        return True
+
+
+async def _built_ahead(build, pid: str) -> bool:
+    """`build(pid)`, begun before anybody asked. False when a reading started meanwhile: the build is dropped, because its
+    rows are about to be replaced - unless somebody waits for it by now."""
+    from lib import plan_takeoff_cache as _tc
+
+    async def run():
+        _tc.AHEAD.set(pid)
+        await build(pid)
+    task = asyncio.create_task(run())
+    try:
+        while True:
+            done, _pending = await asyncio.wait({task}, timeout=PLAN_WARM_LOOK_S)
+            if done:
+                return True
+            if await _drawings_being_read() and not _tc.somebody_waits(pid):
+                return False
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def _plans_opened_lately() -> List[str]:
+    """The projects to build ahead: opened by a person in the last PLAN_WARM_OPENED_DAYS, the last one first, with a
+    finished reading to build from."""
+    since = datetime.now(timezone.utc) - timedelta(days=PLAN_WARM_OPENED_DAYS)
+    opened = await db.projects.find({"plans_opened_at": {"$gte": since}, "is_deleted": {"$ne": True}},
+                                    {"plans_opened_at": 1}).to_list(1000)
+    opened.sort(key=lambda p: p["plans_opened_at"], reverse=True)
+    pids = [str(p["_id"]) for p in opened]
+    read = {str(r.get("project_id")) for r in await db[GLYPH_PASS_RUNS].find(
+        {"project_id": {"$in": pids}, "result": "ok"}, {"project_id": 1}).to_list(1000)}
+    return [p for p in pids if p in read][:PLAN_WARM_PROJECTS]
+
+
+async def _warm_plans_after_a_deploy() -> None:
+    """The takeoff and the 3D building of the projects people opened last, built before anybody opens them again. Somebody
+    who opens one meanwhile waits for that same build, never starts a second. READ ONLY. Never raises."""
+    try:
+        await asyncio.sleep(PLAN_WARM_AFTER_S)
+        until = _monotonic() + PLAN_WARM_GIVE_UP_S
+        for i, pid in enumerate(await _plans_opened_lately()):
+            if i:
+                await asyncio.sleep(PLAN_WARM_PAUSE_S)
+            for build in (_warm_takeoff_summary, _warm_model3d):
+                built = False
+                while not built:
+                    if _monotonic() >= until:
+                        logger.info("plans built ahead: stopped, the server was never quiet")
+                        return
+                    if _nobody_is_waiting(PLAN_WARM_QUIET_S) and not await _drawings_being_read():
+                        built = await _built_ahead(build, pid)
+                    else:
+                        await asyncio.sleep(PLAN_WARM_LOOK_S)
+    except Exception as e:
+        logger.warning("plans not built ahead after the deploy: %r", e)
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",
@@ -94233,33 +95243,73 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     """The 3D model's contract: {status: ready|not_ready, reason, tracks:
     [{track, label, url, elements: {kind: n}, refused: [{what, why}],
     heights_basis}]}. A track the rows cannot support is named with its
-    reason, never drawn broken; not_ready when none can be."""
-    from lib import plan_model3d as _m3
+    reason, never drawn broken; not_ready when none can be. `url` carries
+    ?v=<name of the file>: the same address is always the same bytes."""
     pid = str(project_id)
-    models = await _model3d_build(pid)
-    out = _m3.summary(models, pid)
-    from lib import plan_empty as _pe
+    await _note_plans_opened(pid, current_user)
+    served = await _model3d_served(pid)
+    if served["whole"] and _MODEL3D_WARMED.get(pid) != served["mark"]:
+        _spawn_model3d_warm(pid)
+    out = served["summary"]
+    from lib import plan_empty as _pe, plan_set_health as _health
     if _pe.model_has_no_rows(out):
         out = _pe.model_answer(out, *(await _plan_sheet_index(pid)))
-    from lib import plan_set_health as _health
-    return _health.add_to_model(out, await _sheet_not_read_items(pid))
+    return _health.add_to_model(out, await _sheets_not_read_kept(pid))
 
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_model3d_glb(project_id: str, track: str, current_user=Depends(get_project_admin_user)):
+async def get_project_plan_model3d_glb(project_id: str, track: str, request: Request, v: Optional[str] = None,
+                                       current_user=Depends(get_project_admin_user)):
     """One track's model file (glTF binary, feet, X east / Y up / Z south).
-    404 when the track has no model, and the reason says why."""
+    404 when the track has no model, and the reason says why.
+
+    `v` is the hash the plan-model3d answer put in the address. When it names the file sent, the browser may keep the
+    file for good and open the building with no download; any other address (none, or one from before a new reading) is
+    sent today's file and told to ask again next time. KEPT PER SIGNED-IN PERSON (Vary: Authorization): on a shared
+    computer the next account's request does not match, is asked again here, and passes this route's own access check."""
     if track not in DRAWING_TRACKS:
         raise HTTPException(status_code=404, detail="no such drawing track")
-    models = await _model3d_build(str(project_id))
-    m = models.get(track)
-    if not m or m["status"] != "ready" or not m.get("glb"):
+    served = (_MODEL3D_SERVED.get(str(project_id)) or (None, {"files": {}}))[1]
+    f = served["files"].get(track)
+    if not (v and f and f["etag"] == v):        # not the very bytes asked for: look today's up
+        served = await _model3d_served(project_id)
+        f = served["files"].get(track)
+    if not f:
         raise HTTPException(status_code=404,
-                            detail=(m or {}).get("reason") or "no plan rows are stored for this track")
-    return Response(content=m["glb"], media_type="model/gltf-binary",
-                    headers={"Content-Disposition": f'inline; filename="model_{track}.glb"',
-                             "Cache-Control": "private, no-store"})
+                            detail=served["why"].get(track) or "no plan rows are stored for this track")
+    tag = f'W/"{f["etag"]}"'
+    headers = {"ETag": tag, "Vary": "Authorization, Accept-Encoding",
+               "Cache-Control": ("private, max-age=31536000, immutable" if v == f["etag"] and served["whole"]
+                                 else "private, no-cache")}
+    if f["etag"] in (request.headers.get("if-none-match") or ""):
+        return Response(status_code=304, headers=headers)
+    headers["Content-Disposition"] = f'inline; filename="model_{track}.glb"'
+    if re.search(r"\bgzip\b(?!\s*;\s*q=0(?:\.0*)?(?:\s*,|\s*$))", request.headers.get("accept-encoding") or "", re.I):
+        return Response(content=f["gz"], media_type="model/gltf-binary",
+                        headers={**headers, "Content-Encoding": "gzip"})
+    return Response(content=await asyncio.to_thread(gzip.decompress, f["gz"]), media_type="model/gltf-binary",
+                    headers=headers)
+
+
+@api_router.get("/projects/{project_id}/plan-model3d/floor/{page_id}.webp",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_model3d_floor(project_id: str, page_id: str, v: str = "",
+                                         current_user=Depends(get_project_admin_user)):
+    """A floor's own plan drawing, cut to the patch the 3D floor covers and cleaned of small writing (lib/plan_floor_picture.py).
+    The page image the indexer already stored is the only thing read. Made once, off the event loop, then kept beside the
+    plan's other pictures. 409 when it does not fit under the parts the model drew: it is never shown in the wrong place. 202,
+    with nothing in it, while it is still being made: it is asked for again. Kept per signed-in person, like the file."""
+    got = await _model3d_floor_picture(str(project_id), page_id, v, hold=_MODEL3D_HOLD_S)
+    if got is None:
+        raise HTTPException(status_code=404, detail="no such floor picture")
+    if got == _MODEL3D_NOT_SHOWN:
+        raise HTTPException(status_code=409, detail="this drawing does not line up with the model, so it is not shown")
+    if got is _MODEL3D_COMING:
+        return Response(status_code=202, headers={"Cache-Control": "private, no-store", "Retry-After": "1"})
+    return Response(content=got, media_type="image/webp",
+                    headers={"Vary": "Authorization", "Cache-Control": "private, max-age=31536000, immutable"})
+
 
 #: the lists already built, by project and the rows they were built from: a big job's takes a second to build
 _CLASH_LISTS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -97005,6 +98055,10 @@ async def startup_event():
 
     global _SHEET_TILE_WORKER_TASK
     _SHEET_TILE_WORKER_TASK = asyncio.create_task(_sheet_tile_worker())
+
+    # held in a name so it is not collected half way (asyncio keeps only a weak reference)
+    global _PLAN_WARM_TASK
+    _PLAN_WARM_TASK = asyncio.create_task(_warm_plans_after_a_deploy())
 
     await ensure_plan_run_indexes()
 

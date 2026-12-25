@@ -26,6 +26,9 @@
         "track": "post_co",
         "label": "Owner's",
         "url": "/api/projects/p1/plan-model3d/post_co.glb",
+        "floor_plans": [
+          { "level": "FLOOR_1", "sheet": "A-101.00", "url": "/api/projects/p1/plan-model3d/floor/invented.webp?box=0,0,10,10&v=1", "box_ft": { "x0": -1, "z0": -1, "x1": 61, "z1": 41 } }
+        ],
         "elements": {
           "wall": 17,
           "slab": 4

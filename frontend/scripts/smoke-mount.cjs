@@ -535,11 +535,7 @@ function glbParts(buf) {
 }
 const V3_PARTS = glbParts(PLAN_TOOLS_GLB_V3);
 const v3Count = (level, f) => V3_PARTS.filter((x) => x.level === level && f(x)).length;
-const V3_WALLS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status !== 'window');
 const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'unproven');
-const V3_DOORS = (level) => v3Count(level, (x) => x.kind === 'door');
-const V3_COLUMNS = (level) => v3Count(level, (x) => x.kind === 'column');
-const V3_WINDOWS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'window');
 // a 2x2 grey PNG for the picture of a question: what matters is that the screen mounts and shows it
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
@@ -812,7 +808,7 @@ async function modelLookChecks(page, errors, phone, theme) {
   const L1 = 'FLOOR_1';
   const first = await page.evaluate(() => {
     const body = document.body.innerText || '';
-    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim());
+    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.getAttribute('aria-label') || '').trim());
     const rooms = [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none')
       .map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, l: r.left, t0: r.top, r: r.right, b: r.bottom }; });
     const info = window.__mvInfo ? window.__mvInfo() : null;
@@ -830,6 +826,11 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (first.info.calls > 24) errors.push(`${tag}: ${first.info.calls} draw calls for one floor of ${V3_PARTS.length} parts (want 24 or fewer: parts are merged per floor and look)`);
     if (first.info.drawnMeshes >= first.info.parts) errors.push(`${tag}: ${first.info.drawnMeshes} meshes for ${first.info.parts} parts: nothing was merged`);
   }
+  // THE PLAN UNDER THE FLOOR: printed only on the floor the server named one for, and the page says whose drawing it is.
+  const prints = await page.waitForFunction(() => { const i = window.__mvInfo && window.__mvInfo(); return i && i.prints && i.prints.length ? i.prints : null; }, null, { timeout: 8000 }).then((h) => h.jsonValue()).catch(() => []);
+  if (prints.join() !== 'FLOOR_1') errors.push(`${tag}: the server named a plan drawing for the 1st floor only; the viewer printed one on "${prints.join() || 'nothing'}"`);
+  if (!/architect's own floor plan, drawing A-101\.00/.test(first.body)) errors.push(`${tag}: the page does not say which drawing lies under the floor`);
+  if (!first.body.includes('It is not the floor slab.')) errors.push(`${tag}: the page does not say the board is only a stand`);
   // THE NAMES ARE ON THEIR PLACES: each name's dot is within 2px of a fresh projection of the place it names, and no name sits under the
   // floor's name or the note. (Names used to be placed with the PREVIOUS frame's camera: on a phone's first open they were 74px off.)
   const checkNames = async (when) => {
@@ -841,23 +842,42 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (worst.err > 2) errors.push(`${tag}: the name "${worst.text}" is ${worst.err.toFixed(1)}px from the place it names (${when}; want 2px or less)`);
     for (const x of n) {
       if (x.underChip) errors.push(`${tag}: the name "${x.text}" sits under the floor's name (${when})`);
+      if (x.overOther) errors.push(`${tag}: the name "${x.text}" sits on another name or its dot (${when})`);
       if (x.underNote) errors.push(`${tag}: the name "${x.text}" sits under the apartments note (${when})`);
     }
   };
   await checkNames('first open');
+  // THE FLOOR BUTTONS DO NOT MOVE when "All" is tapped, and a floor picked from the stack has its names again.
+  const allAt = () => page.evaluate(() => { const e = [...document.querySelectorAll('[role="radio"]')][0]; const c = document.querySelector('[data-testid="model-canvas"]'); return e && c ? e.getBoundingClientRect().top - c.getBoundingClientRect().top : NaN; });
+  const before = await allAt();
+  const chips = page.locator('[role="radio"]');
+  await chips.nth(0).click({ timeout: 4000 }).catch(() => null);
+  await page.waitForTimeout(700);
+  const after = await allAt();
+  if (!(Math.abs(after - before) < 1)) errors.push(`${tag}: the floor buttons moved ${Math.round(after - before)}px when "All" was tapped`);
+  await chips.nth(1).click({ timeout: 4000 }).catch(() => null);
+  await checkNames('a floor picked after "All"');
   // 1. THE NAMES ARE THE APARTMENTS, once each. A room word printed all over the floor ("Bathroom") is not shown by default.
   const shown = first.rooms.map((r) => r.t);
   for (const apt of ['1A', '1B', '1C']) if (!shown.includes(apt)) errors.push(`${tag}: the apartment name ${apt} is not on the floor (shows: ${shown.join(', ') || 'nothing'})`);
   const said = new Set();
   for (const t of shown) { if (said.has(t)) errors.push(`${tag}: the name "${t}" is shown more than once on the floor`); said.add(t); }
   if (shown.some((t) => /bathroom|kitchenette/i.test(t))) errors.push(`${tag}: a room name printed over and over is shown by default (${shown.join(', ')})`);
-  // 2. A PHONE'S PICTURE IS THE FLOOR'S SHAPE: the floor covers most of its width and height, with no empty dark bands.
+  // 2. THE FLOOR FILLS A PHONE'S PICTURE one way or the other (the picture keeps one height for every floor, so the buttons never move),
+  // and no part of it runs off the picture.
   if (phone && first.info && !first.info.fill) errors.push(`${tag}: the viewer does not measure how much of the picture the floor covers`);
-  if (phone && first.info && first.info.fill && (first.info.fill.w < 0.85 || first.info.fill.h < 0.7)) {
-    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% and 70%)`);
+  if (phone && first.info && first.info.fill && ((first.info.fill.w < 0.85 && first.info.fill.h < 0.7) || !first.info.fill.inside)) {
+    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% or 70%, and nothing cut off)`);
   }
   // 5. THE STRUCTURE (framing, beams) is muted until asked for, and there is a button to ask.
-  if (!first.body.includes('Show the structure in colour')) errors.push(`${tag}: no button to show the structure in colour`);
+  await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
+  const ways = await page.waitForFunction(() => (document.body.innerText || '').includes('Show the structure in colour'), null, { timeout: 4000 }).then(() => true).catch(() => false);
+  if (!ways) errors.push(`${tag}: no button to show the structure in colour under "More ways to look"`);
+  await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
+  // THE LINES UNDER THE PICTURE name what is drawn, with no figure a person could take for the floor's own count, and say what may be missing.
+  if (/\d+ (walls|doors|windows)\b/.test(first.body)) errors.push(`${tag}: a number of walls, doors or windows stands under the picture: what is drawn is not the floor's own count`);
+  if (!first.body.includes('Some doors and windows may be missing or wrong.')) errors.push(`${tag}: nothing under the picture says that doors and windows may be missing or wrong`);
+  if (!/Drawing A-101\.00/.test(first.body)) errors.push(`${tag}: no tag on the picture says which drawing the floor was read from`);
   // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
   if (!first.body.includes('Columns (concrete)')) errors.push(`${tag}: the legend has no line for columns`);
   for (let i = 0; i < first.rooms.length; i++) for (let j = i + 1; j < first.rooms.length; j++) {
@@ -866,6 +886,8 @@ async function modelLookChecks(page, errors, phone, theme) {
   }
   // A TAP says what it is and which drawing it is on. A door: only from the part of kind "door".
   const tapSays = async (kind) => {
+    // the answer to the last tap stands on the picture until it is closed (or another part is tapped beside it)
+    await page.evaluate(() => { const b = document.querySelector('[aria-label="Close this answer"]'); if (b) b.click(); });
     await page.evaluate(() => document.querySelector('[data-testid="model-canvas"]').scrollIntoView({ block: 'center' }));
     await page.waitForTimeout(150);
     const at = await page.evaluate((k) => (window.__mvPartAt ? window.__mvPartAt(k) : null), kind);
@@ -873,25 +895,39 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (!at) return null;
     await page.mouse.click(at.x, at.y);
     await page.waitForTimeout(250);
-    // the tapped part's card, not the standing lighter-walls note that shares the live-region marking
-    return page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText)
-      .filter((t) => !/^Lighter walls: read from the drawing, length not confirmed\. \d+ (on this floor|in the building)\.$/.test(t)).join(' | '));
+    // The answer takes a third of the picture at most and never lies over what was tapped; the rest of a long one is behind "More".
+    const lies = await page.evaluate(([x, y]) => {
+      const c = document.querySelector('[aria-label="Close this answer"]'); const p = document.querySelector('[data-testid="model-canvas"]').getBoundingClientRect();
+      const r = c && c.parentElement.getBoundingClientRect();
+      return r && { share: r.height / p.height, over: x > r.left && x < r.right && y > r.top && y < r.bottom };
+    }, [at.x, at.y]);
+    if (lies && (lies.share > 0.34 || lies.over)) errors.push(`${tag}: the answer to a tap (${kind}) takes ${Math.round(lies.share * 100)}% of the picture${lies.over ? ' and covers what was tapped' : ''}`);
+    await page.evaluate(() => { const b = document.querySelector('[aria-label="Show all of this answer"]'); if (b) b.click(); });
+    await page.waitForTimeout(120);
+    // the tapped part's card and the whole answer under it, not the standing lighter-walls note that shares the live-region marking
+    return page.evaluate(() => [...[...document.querySelectorAll('[aria-label="Show less of this answer"]')].map((e) => e.parentElement), ...document.querySelectorAll('[aria-live]')].map((e) => e.innerText.replace(/\s+/g, ' ').trim())
+      .filter((t) => t.length > 6 && !/^Lighter walls: read from the drawing, length not confirmed\. \d+ (on this floor|in the building)\.$/.test(t)).sort((a, b) => b.length - a.length).join(' | '));
   };
   const door = await tapSays('door');
-  if (!door || !/^Door, (3 ft|2 ft 10 in) wide, 1st floor\. The open door is shown the way the drawing draws it\./.test(door.split(' | ').find((t) => /^Door/.test(t)) || '')
-      || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, <width> wide, 1st floor ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
+  if (!door || !/^Door, 1st floor\. Its size was not read\. The open door is shown the way the drawing draws it\./.test(door.split(' | ').find((t) => /^Door/.test(t)) || '')
+      || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, 1st floor. Its size was not read. ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
   const gap = await tapSays('opening');
-  if (!gap || !/Opening in a wall, 4 ft wide, 1st floor\. No door is drawn here\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
+  if (!gap || !/Opening in a wall, 1st floor\. No door is drawn here\. Its size was not read\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
   const col = await tapSays('column');
-  if (!col || !/Column, 1st floor\. Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
+  if (!col || !/Column, 1st floor\.( Its height is not confirmed\.)? Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
   const lw = await tapSays('lighter wall');
   if (!lw || !/Lighter wall: read from the drawing, length not confirmed\./.test(lw) || !/Drawing A-101\.00\./.test(lw)) errors.push(`${tag}: tapping a lighter wall did not say why it is lighter and which drawing (got: ${String(lw).slice(0, 160)})`);
-  // THE TOUR counts what is in the file, floor by floor, and never makes a door of a gap.
+  // The answer stands on the picture and can be closed.
+  await page.locator('[aria-label="Close this answer"]').first().click({ timeout: 3000 }).catch(() => null);
+  await page.waitForTimeout(150);
+  if (await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].some((e) => /^Wall, 1st floor/.test(e.innerText)))) errors.push(`${tag}: the answer to a tap could not be closed`);
+  // THE TOUR names what is in the file, floor by floor, without figures.
+  await page.waitForTimeout(400);                 // (right after an answer is closed the tour button lets the second half of a double tap pass)
   await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
-  await page.waitForFunction(() => (document.body.innerText || '').includes('1st floor:'), null, { timeout: 8000 }).catch(() => null);
+  await page.waitForFunction(() => (document.body.innerText || '').includes('We start here.'), null, { timeout: 8000 }).catch(() => null);
   const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
-  const want = `1st floor: ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows, ${V3_COLUMNS(L1)} columns`;
-  if (!cap.includes(want)) errors.push(`${tag}: the tour's first caption should say "${want}" (the file's own counts); it said "${cap.slice(0, 160)}"`);
+  const want = 'You can see walls, doors, windows, columns';
+  if (!cap.includes(want)) errors.push(`${tag}: the tour's first sentence should say "${want}" (the kinds in the file); it said "${cap.slice(0, 160)}"`);
   await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
   await page.waitForTimeout(300);
   // A printed box that serves two floors reads "2M,3M": each floor shows only its own.
@@ -908,11 +944,12 @@ async function modelLookChecks(page, errors, phone, theme) {
     && [...document.querySelectorAll('[role="radio"]')].some((e) => e.getAttribute('aria-checked') === 'true'), null, { timeout: 20000 }).catch(() => null);
   await page.waitForTimeout(600);
   const old = await page.evaluate(() => ({
-    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim()),
+    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.getAttribute('aria-label') || '').trim()),
     body: document.body.innerText || '',
     canvas: !!document.querySelector('[data-testid="model-canvas"]'),
   }));
-  if (!old.canvas || old.on.join() !== '1st floor') errors.push(`${tag}: the older-shaped model did not open on the 1st floor (opened on "${old.on.join()}")`);
+  // Changing the set of drawings keeps the floor the person is on (the 3rd, from the check above).
+  if (!old.canvas || old.on.join() !== '3rd floor') errors.push(`${tag}: the older-shaped model did not keep the 3rd floor (opened on "${old.on.join()}")`);
   if (/(^|\n)(Doors|Windows)(\n|$)|Lighter walls: read from/.test(old.body)) errors.push(`${tag}: the older-shaped model (no doors, no windows) is shown with doors, windows or lighter walls`);
 }
 
@@ -1017,6 +1054,11 @@ function apiHandler(req, res) {
   // That mounts green while executing none of the retention branches.
   else if (url.includes('/api/projects/pending-deletion')) body = PENDING_DELETION;
   // The Takeoff & Model reads, BEFORE the generic /api/projects match below.
+  // A floor's plan drawing, printed under it (backend lib/plan_floor_picture.py): an invented line on white. (SPOT_PNG will not do: it does not decode).
+  else if (/\/plan-model3d\/floor\//.test(url)) {
+    res.writeHead(200, { ...cors, 'Content-Type': 'image/png' });
+    return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAAAAADhZOFXAAAAFklEQVR4nGP8zwABTFAaCwMOGHErBgBixAIL9nRkCgAAAABJRU5ErkJggg==', 'base64'));
+  }
   else if (/\/plan-model3d\/(filed|post_co)\.glb(\?|$)/.test(url)) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
@@ -1411,6 +1453,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.floors = /pt=floors/.test(route) ? { taken: false, unsure: false, sent: [] } : null;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
+      // A FIRST VISIT. The routes share one browser, and this screen opens on the question the last visit left open: one that
+      // a plan-tools route above had looked at came up instead of question 1, when the machine was slow enough to keep it.
+      if (route.startsWith('/projects/p1/plan-questions')) {
+        await page.addInitScript(() => Object.keys(localStorage).filter((k) => k.startsWith('bv_last:')).forEach((k) => localStorage.removeItem(k)));
+      }
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
@@ -2403,6 +2450,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         }
         if (route === '/projects/p1/plan-tools?pt=noslab') {
           const want = 'Wall square feet can\'t be worked out for 2 floors';
+          await page.waitForTimeout(1500);   // the page is drawn anew when the laptop layout gives way to the phone's: the words are gone for a moment
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), want, { timeout: 20000 }).catch(() => null);
           if (!(await page.evaluate(() => document.body.innerText || '')).includes(want)) errors.push('no questions: Takeoff & Model has no way to the floors with no slab question');
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-banner-${theme}.png`), fullPage: false });
@@ -2499,7 +2547,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const body = document.body.innerText || '';
             const c = document.querySelector('[data-testid="model-canvas"]');
             return { canvas: !!c, nonBlank: !!(c && c.width > 0 && c.height > 0),
-                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s)) };
+                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s) && !document.querySelector(`[aria-label="${s}"]`)) };      // a phone's button is short: its full name is read out
           });
           if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
           if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);
@@ -2521,7 +2569,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
         }
         if (CHANGED_MUST_SHOW[route]) {
-          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), CHANGED_MUST_SHOW[route][0], { timeout: 20000 }).catch(() => null);
+          await page.waitForFunction((all) => all.every((w) => (document.body.innerText || '').includes(w)), CHANGED_MUST_SHOW[route], { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
           if (PHONE && /plan-questions/.test(route)) {

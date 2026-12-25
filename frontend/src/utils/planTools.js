@@ -29,8 +29,10 @@
  * entry. Hiding the entry is a courtesy; the gate is the endpoint.
  */
 
+import { floorName } from '../components/modelViewerWords';
 import { isOfflineError } from './offlineState';
 import { stoppedWords } from './readingProgress';
+import { monthDay } from './plainDates';
 
 // ── who ──────────────────────────────────────────────────────────────────────
 
@@ -123,8 +125,13 @@ function cleanTracks(list) {
       levels: cleanLevels(t.levels),
       notDrawn: (Array.isArray(t.not_drawn) ? t.not_drawn : []).filter((n) => n && n.what && n.why)
         .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
+      // how many doors the drawings mark on each floor, and how many of them are drawn
+      doorMarks: (Array.isArray(t.door_marks) ? t.door_marks : []).filter((m) => m && m.level && Number(m.marked) >= 0)
+        .map((m) => ({ level: String(m.level), marked: Number(m.marked), drawn: Number(m.drawn) || 0 })),
       typical: (Array.isArray(t.typical) ? t.typical : []).filter((x) => typeof x === 'string' && x).map(String),
       scaleNote: typeof t.scale === 'string' ? t.scale : '',
+      floorPlans: (Array.isArray(t.floor_plans) ? t.floor_plans : []).filter((p) => p && p.level && p.url && p.box_ft),
+      bytes: Number(t.bytes) > 0 ? Number(t.bytes) : null,
     });
   }
   // The latest drawings first: they are the ones shown unless somebody switches.
@@ -136,6 +143,8 @@ function cleanTracks(list) {
 function cleanLevels(l) {
   const o = l && typeof l === 'object' ? l : {};
   return {
+    // the floors that ARE in the model, by the names the drawings give them
+    shown: (Array.isArray(o.shown) ? o.shown : []).filter((m) => m && m.level && m.label).map((m) => ({ level: String(m.level), label: String(m.label) })),
     missing: (Array.isArray(o.missing) ? o.missing : [])
       .filter((m) => m && m.level)
       .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || '') })),
@@ -199,7 +208,8 @@ export function normalizeClash(body) {
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
-      basis: basisWords(i.pair_basis),
+      basis: basisWords(i.pair_basis),        // newer servers send the drawings' own data there: not words
+      counts: i.counts && typeof i.counts === 'object' ? i.counts : null,
       // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
       floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
       title: typeof i.title === 'string' ? i.title : '',
@@ -570,13 +580,9 @@ export function lengthWords(inches) {
   return inch === 0 ? `${ft} ft` : `${ft} ft ${frac(inch)} in`;
 }
 
-/** 'FLOOR_2' -> 'Floor 2', 'MEZZANINE' -> 'Mezzanine', '3' -> 'Level 3'. */
+/** 'FLOOR_2' -> '2nd floor', 'MEZZANINE' -> 'Mezzanine': the same name the 3D building gives the floor. */
 export function levelLabel(level) {
-  if (level == null || level === '') return 'No level';
-  const s = String(level).trim();
-  if (/^\d+$/.test(s)) return `Level ${s}`;
-  const t = s.replace(/[_-]+/g, ' ').toLowerCase();
-  return t.charAt(0).toUpperCase() + t.slice(1);
+  return level == null || level === '' ? 'No level' : floorName(level);
 }
 
 function levelRank(level) {
@@ -761,29 +767,59 @@ export function toCheckLine(flags) {
   return flags > 0 ? `${flags} to check` : 'Nothing to check';
 }
 
-/** Where an item is, in words: its floor and the place, without the drawing sheet (that is a detail). */
+// The number of a drawing: letters, a dash or not, and three figures or more ("S-101.00"). "D-1" and "HD4" are marks of a part.
+const SHEET = '[A-Z]{1,3}-?\\d{3,}(?:\\.\\d+)?';
+
+/** The place on the floor, when the server named one: without the drawing's number, the floor again, or the set. */
+export function placeWords(item) {
+  const level = String((item && item.level) || '');
+  return plain(String((item && item.where) || '').replace(/\((?:filed|post_co)\)/gi, ''))
+    .replace(new RegExp(`,?\\s*(?:\\bsheets?\\s+[A-Z0-9][A-Z0-9.\\-]*|\\b${SHEET})`, 'gi'), '')
+    .split(level || '\n').join('')
+    .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
+}
+
+/** Where an item is, in words: its floor and the place. */
 export function whereWords(item) {
   // a room's figure stays with its unit on a narrow screen (no-break space)
   if (item && item.place) return plain(item.place).replace(/(\d) (SF|LF)\b/g, '$1\u00a0$2');
-  const where = plain(item && item.where)
-    .replace(/,?\s*\bsheets?\s+[A-Z0-9][A-Z0-9.\-]*/gi, '')
-    .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
   // no level is not a place: a line over several floors says its floors ("Floors 2 to 7"), never "No level"
   const level = item && item.level ? levelLabel(item.level) : '';
-  const words = [level, where].filter(Boolean).join(', ');
+  const words = [level, placeWords(item)].filter(Boolean).join(', ');
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** "Duct D-1 meets Beam B-4". */
-export function meetsLine(item) {
-  if (item && item.title) return plain(item.title);
-  const a = plain(item && item.a).trim();
-  const b = plain(item && item.b).trim();
-  if (a && b) return `${a} meets ${b}`;
-  return a || b || 'Two things on the drawings meet';
+/** "S-101.00 SW 1 (shear wall)" -> "shear wall SW 1"; "P-201.00 vent pipe" -> "a vent pipe". What it does not know stays as it is. */
+function plainThing(label) {
+  const t = plain(label).trim().replace(new RegExp(`^(?:${SHEET}\\s*,?\\s+)+`), '');
+  if (/^stacks?$/i.test(t)) return 'pipes going up through the floors';
+  const pipe = /^([a-z][a-z &/]*) pipes?$/i.exec(t);
+  if (pipe) return `${/^[aeiou]/i.test(pipe[1]) ? 'an' : 'a'} ${pipe[1].toLowerCase()} pipe`;
+  const wall = /^(.*?)\s*\(?\b((?:concrete )?shear wall|braced frame)\b\)?\s*(.*)$/i.exec(t);
+  if (!wall) return t;
+  const kind = wall[2].toLowerCase().replace('braced frame', 'steel brace');
+  return `${kind}${wall[1] ? ` ${wall[1]}` : ''}${/hold-down/i.test(wall[3]) ? ' (its tied-down end)' : ''}`;
 }
 
-/** The lines under an item's "Details" tap. Only what the server sent. */
+/** "Shear wall SW 1 meets a vent pipe". */
+export function meetsLine(item) {
+  if (item && item.title) return plain(item.title);
+  const a = plainThing(item && item.a);
+  const b = plainThing(item && item.b);
+  const line = a && b ? `${a} meets ${b}` : a || b || 'Two things on the drawings meet';
+  return line.charAt(0).toUpperCase() + line.slice(1);
+}
+
+/** Two drawings that put one pipe in two places, as a sentence; '' when the server's note is not that. */
+export function disagreeLine(item) {
+  const m = /^(\S+) drawn ([\d.]+) in off its stack position on (\S+?);/.exec(String((item && item.note) || ''));
+  if (!m) return '';
+  const ft = Math.round(Number(m[2]) / 12);
+  const far = Number(m[2]) >= 12 ? `about ${ft} ft` : lengthWords(Number(m[2]));
+  return `Pipe ${m[1]} is drawn ${far} away from where the other floors show it. See drawing ${m[3]}.`;
+}
+
+/** The lines under an item's "Details" tap. Only what the server sent, and none of the engineers' own working notes. */
 export function itemDetails(item) {
   const rows = [];
   const i = item || {};
@@ -793,21 +829,37 @@ export function itemDetails(item) {
   if (i.title && i.perFloor && i.perFloor.length) {
     for (const p of i.perFloor) rows.push({ label: `Floor ${p.floor}${p.sheet ? ` (${p.sheet})` : ''}`, value: plain(p.text) });
   }
-  if (i.where && !i.title) rows.push({ label: 'Where', value: plain(i.where) });
+  const c = i.counts || {};
+  const pipes = [c.runs > 0 ? `${c.runs} running across` : '', c.risers > 0 ? `${c.risers} going up` : ''].filter(Boolean).join(', ');
+  if (i.where && !i.title) rows.push({ label: 'Where', value: whereWords(i) });
+  if (pipes && !i.title) rows.push({ label: 'Pipes here', value: pipes });
   if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
   if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
   if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });
   if (i.typical && i.typical.length > 1) rows.push({ label: 'Same on several floors', value: `One drawing for floors ${i.typical.join(', ')}. It is listed once for each floor.` });
-  if (i.note) rows.push({ label: 'Note', value: plain(i.note) });
+  if (i.note && !/^flag for engineer|\bmargins?\b|->/i.test(i.note)) rows.push({ label: 'Note', value: plain(i.note) });
   return rows;
+}
+
+/** "To check: 1st floor 6, 2nd floor 8.": they add up to the number on the card. */
+export function floorsLine(groups) {
+  const some = (groups || []).filter((g) => g.flags);
+  return some.length ? `To check: ${some.map((g) => `${g.label.replace(/^[A-Z]/, (c) => c.toLowerCase())} ${g.flags}`).join(', ')}.` : '';
+}
+
+/** "1st floor: 4 for an engineer, 3 to check on site". A group that is no floor has its count in its own name. */
+export function floorCount(g) {
+  const n = [g.flags ? `${g.flags} for an engineer` : '', g.fine ? `${g.fine} to check on site` : '', g.differ ? `${g.differ} where the plans differ` : ''].filter(Boolean).join(', ');
+  return n ? `${g.label}: ${n}` : g.label;
 }
 
 /**
  * Items grouped by floor, lowest floor first; inside a floor the ones to check
- * come first. [{ level, label, items }]
+ * come first. [{ level, label, flags, fine, items }]. `building`: the floors of the 3D building from the bottom up, when it is there: it
+ * knows where a mezzanine really is.
  */
-export function groupByFloor(items) {
+export function groupByFloor(items, building = []) {
   if ((items || []).length && items.every((i) => i.title)) {
     // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
     const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
@@ -824,11 +876,14 @@ export function groupByFloor(items) {
     by.get(key).push(it);
   }
   const keyed = [...by.keys()].filter((k) => k !== '');
-  const order = sortLevels(keyed);
+  const order = keyed.every((k) => building.includes(k)) ? [...keyed].sort((a, b) => building.indexOf(a) - building.indexOf(b)) : sortLevels(keyed);
   if (by.has('')) order.push('');
   return order.map((k) => ({
     level: k === '' ? null : k,
     label: k === '' ? 'Floor not stated' : levelLabel(k),
+    flags: countClash(by.get(k)).flags,
+    fine: countClash(by.get(k)).withinTolerance,
+    differ: countClash(by.get(k)).planDifferences,
     items: [...by.get(k)].sort((x, y) => (x.status === CLASH_STATUS.flag ? 0 : 1) - (y.status === CLASH_STATUS.flag ? 0 : 1)),
   }));
 }
@@ -909,16 +964,14 @@ export const PLAN_READING_TAKES = 'up to an hour and a half';
 function dateWords(iso) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, true);
 }
 
 /** "Dec 15" (this year) or "Dec 15, 2025"; null when there is no usable date. `now` is for tests. */
 export function shortDate(iso, now = new Date()) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' }
-    : { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, d.getFullYear() !== now.getFullYear());
 }
 
 /**

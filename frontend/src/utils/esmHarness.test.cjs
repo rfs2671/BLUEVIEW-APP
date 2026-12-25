@@ -49,6 +49,7 @@ const RN_STUBS = {
     readDraft: async () => null,
     setDraftBackendId: async () => {},
     clearPending: async () => {},
+    markPending: async () => {},
     writeDraft: async () => {},
     uploadPendingActivityPhotos: async () => {},
   },
@@ -113,7 +114,7 @@ console.log('\n-- a relative import resolves FOR REAL --');
     ok(real.created.length === 0,
       'with the REAL predicate the drain refuses an unaffirmed submit');
 
-    const faked = run({ './signatureAffirmed': { isAffirmedSignature: () => true } });
+    const faked = run({ './signatureAffirmed': { isAffirmedSignature: () => true, sameMark: () => true } });
     await faked.mod.syncPendingDrafts();
     ok(faked.created.length === 1,
       'and stubbing ./signatureAffirmed CHANGES that — so the import is live, '

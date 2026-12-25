@@ -55,6 +55,7 @@ import DateInput from '../../src/components/DateInput';
 import { VoiceLanguageSetting } from '../../src/components/whatsapp/VoiceLanguagePicker';
 import ChaseEscalationToggle from '../../src/components/ChaseEscalationToggle';
 import { dateEntryError, toStoredDate } from '../../src/utils/dateEntry';
+import { backOr } from '../../src/utils/goBack';
 
 export default function AdminUsersScreen() {
   const { colors, isDark } = useTheme();
@@ -868,7 +869,7 @@ export default function AdminUsersScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, '/')}
             />
             <HeaderBrand style={brandRoom} />
           </View>

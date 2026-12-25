@@ -415,6 +415,10 @@ export const WALL_ANSWER_NOTES = {
 
 /** Zoom steps for the big picture: times the width of the screen. */
 export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8];
+// A short, wide window (a phone on its side, a zoomed laptop page): the picture goes beside the question. Under 480 wide it is a phone
+// held upright whose keyboard took the rest.
+export const lowWindow = (w, h) => w >= 480 && w > h && h < 600;
+
 export const zoomWidth = (viewWidth, zoom) => Math.round((Number(viewWidth) || 0) * (Number(zoom) || 1));
 export function nextZoom(zoom, dir) {
   const i = ZOOM_LEVELS.indexOf(zoom);
@@ -658,6 +662,8 @@ export function tapWords(n) {
  * draws (picture_hash: a wall question can stand for several apartments).
  * A question that was skipped is remembered by it too, so one whose drawing changed is asked again. */
 export const pictureKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}${q.picture_hash ? `/${q.picture_hash}` : ''}${circlesOf(q)}`;
+/** The same for the picture itself: walls on several plans have one for each plan (`plan_n`), under one question. */
+export const imageKey = (q) => `${pictureKey(q)}${q.plan_n ? `#plan${q.plan_n}` : ''}`;
 
 /** The circles a floor question's picture shows (the server puts them after the "~" of `seen`): with other circles it is another picture. */
 const circlesOf = (q) => (q.kind !== 'complete' && q.kind !== 'complete_group' ? ''

@@ -458,7 +458,7 @@ def test_a_typical_plan_stands_on_every_floor_in_the_model(title, floors, kind):
     els = [{"kind": kind, "row": r, "level": every[0], "z0": 0.0, "z1": 9.0, "rid": "r", "sheet": "A-105"}]
     M._spread_typical(els, lv)
     assert [e["level"] for e in els] == every and [e["z0"] for e in els] == [10.0 * k for k in range(len(floors))]
-    assert M.typical_sentences(els) == [f"Floors {', '.join(floors)} share one plan, A-105: it is one drawing, shown on each of them."]
+    assert M.typical_sentences(els) == [f"Floors {', '.join(floors[:-1])} and {floors[-1]} share one drawing, A-105. It is shown on each of them."]
 
 
 def test_a_stair_row_stands_on_its_own_floor_first():

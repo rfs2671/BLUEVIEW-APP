@@ -303,7 +303,7 @@ class World:
         async def items(_pid):
             return [], {("filed", f"{self.word} 2"): sheet_page(self.word)} if str(_pid) == str(PROJ) else {}, {}
 
-        async def pages(_pid):
+        async def pages(_pid, **_kw):
             return [("filed", [CLASH_PAGE])] if "plan-clash" in path else [], {}
 
         async def pdf(*_a, **_k):
