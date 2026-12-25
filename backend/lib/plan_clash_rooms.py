@@ -1825,6 +1825,8 @@ def _tags(rows: Sequence[dict]) -> str:
 TURN_LONG_IN = 12.0
 #: the room a pipe line leaves for its own letters ("- CW -"), at most (in)
 LETTERS_IN = 18.0
+#: two pieces of one line meet within this many points
+JOINED_PT = 0.6
 
 
 def _quote(notes: Sequence[str]) -> str:
@@ -2494,8 +2496,9 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
         if not len(runs):                                          # a sheet without layers: the pipe lines as the stacks reader took them from the ink
             runs = np.array([[v * k for v in q[:4]] for w in ctx.plumbing if w.get("record_type") == "pipe_segments" and str(w.get("plumbing_page_id")) == str(page_row.get("page_id"))
                              and w.get("track") == rows[0].get("track") for q in w.get("segments_p") or []], dtype=float).reshape(-1, 4)
+        runs = without_circles(runs, [(*r["_xy"], float(r.get("stack_radius_pt") or 3.0)) for r in todo])
         for r in todo:
-            r["_met"] = way([r]) in ("up", "down") and met_sideways(runs, r["_xy"], float(r.get("stack_radius_pt") or 3.0), ppi)
+            r["_met"] = met_sideways(runs, r["_xy"], float(r.get("stack_radius_pt") or 3.0), ppi)
             r["_turned"] = r["_met"] and way([r]) == "up"
         if out["arch"] and any(m.get("polygon_a") and str((m.get("a_sheet") or {}).get("page_id")) == arch_id for m in (ctx.gated or {}).get("structure") or []):
             out["ink"] = ink()                                     # the doors beside the structural members are looked for in it
@@ -2528,31 +2531,42 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
     return out
 
 
+def without_circles(runs: np.ndarray, circles: Sequence[Tuple[float, float, float]]) -> np.ndarray:
+    """The pipe lines without the pieces that draw the pipes' own circles: two circles that touch are no line from one to the other."""
+    keep = np.ones(len(runs), dtype=bool)
+    for x, y, r in circles:
+        e = np.stack([np.hypot(runs[:, i] - x, runs[:, i + 1] - y) for i in (0, 2)])
+        keep &= ~(np.abs(e - r).max(0) <= 0.35)
+    return runs[keep]
+
+
 def met_sideways(runs: np.ndarray, at: Tuple[float, float], r: float, ppi: float) -> bool:
-    """A pipe line of the plan ends at the circle and goes on for TURN_LONG_IN: the pipe turns here. The line may be broken by its own letters."""
+    """A pipe line of the plan ends at the circle and goes on until it is TURN_LONG_IN away: the pipe turns here. It may go round a corner on the way,
+    begin with the short piece before a fitting, and be broken by its own letters."""
+    runs = without_circles(runs, [(*at, r)]) if len(runs) else runs
     if not len(runs):
         return False
-    ends = np.stack([np.hypot(runs[:, i] - at[0], runs[:, i + 1] - at[1]) for i in (0, 2)])
-    near, far = ends.min(0), ends.max(0)
+    P = runs.reshape(-1, 2, 2) - np.array(at)
+    ends = np.hypot(P[:, :, 0], P[:, :, 1])
     want = r + TURN_LONG_IN * ppi
-    for k in np.flatnonzero((np.abs(near - r) <= 1.5) | (near < r)):
-        if far[k] >= want:
+    todo = [(k, int(ends[k, 1] >= ends[k, 0])) for k in np.flatnonzero((np.abs(ends.min(1) - r) <= 1.5) | (ends.min(1) < r))]
+    seen = {k for k, _i in todo}
+    while todo:
+        k, i = todo.pop()                                          # the line k is followed to its end i
+        if ends[k, i] >= want:
             return True
-        i = 0 if ends[0, k] >= ends[1, k] else 2                   # the end away from the circle: the pieces after it on the same line
-        u = np.array([runs[k, i] - at[0], runs[k, i + 1] - at[1]])
-        if far[k] <= near[k] or not np.hypot(*u):
-            continue
-        u = u / np.hypot(*u)
-        rel = runs - np.array([*at, *at])
-        along = np.sort(np.stack([rel[:, 0] * u[0] + rel[:, 1] * u[1], rel[:, 2] * u[0] + rel[:, 3] * u[1]]), axis=0)
-        side = np.maximum(np.abs(rel[:, 0] * u[1] - rel[:, 1] * u[0]), np.abs(rel[:, 2] * u[1] - rel[:, 3] * u[0]))
-        reached = far[k]
-        for n in sorted(np.flatnonzero((side <= 0.75) & (along[0] >= near[k] - 0.5)), key=lambda q: along[0, q]):
-            if along[0, n] - reached > LETTERS_IN * ppi:
-                break
-            reached = max(reached, along[1, n])
-        if reached >= want:
-            return True
+        here = P[k, i]
+        on = [(int(n), 1 - int(m)) for n, m in zip(*np.nonzero(np.hypot(*(P - here).transpose(2, 0, 1)) <= JOINED_PT)) if int(n) not in seen]
+        u = here - P[k, 1 - i]                                     # and the next pieces of the same line, after a gap for the letters
+        if ends[k, i] > ends[k, 1 - i] and np.hypot(*u) >= 1.0:
+            u = u / np.hypot(*u)
+            rel = P - here
+            along, side = rel @ u, np.abs(rel[:, :, 0] * u[1] - rel[:, :, 1] * u[0]).max(1)
+            near = np.flatnonzero((side <= 0.75) & (along.max(1) > 0.5) & (along.min(1) <= LETTERS_IN * ppi))
+            on += [(int(n), int(along[n, 1] >= along[n, 0])) for n in near if int(n) not in seen]
+        for n, m in on:
+            seen.add(n)
+            todo.append((n, m))
     return False
 
 
@@ -2629,9 +2643,9 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
             moved = lambda r: any(q is not r and q.get("tag_id") == r["tag_id"] and math.dist(q["stack_at"], r["stack_at"]) > 6.0 * float(r.get("stack_radius_pt") or 3.0) for q in rs)
             by_[k] = [dict(r, _below=lowest[(t_, r["tag_id"])] < floor_no(r) and not moved(r)) if r.get("tag_id") else r for r in rs]
         every = [r for rs in by_.values() for r in rs]
-        if CE.signs_proven(every, lambda r: way([r])):
+        if CE.signs_proven(every):
             for k, rs in by_.items():
-                by_[k] = [dict(r, _sign={"open": "down", "closed": "up"}.get(r.get("pipe_drawn"))) if len(r.get("pipe_layers") or []) <= 1 else r for r in rs]
+                by_[k] = [dict(r, _sign={"open": "down", "closed": "not down"}.get(r.get("pipe_drawn"))) if len(r.get("pipe_layers") or []) <= 1 else r for r in rs]
     tracks = list(dict.fromkeys([r.get("track") for r in ctx.plumbing] + [r.get("track") for r in ctx.structure] + [t for t, _p in ctx.by_track or ()]))
     tracks = [t for t in tracks if t is not None] or tracks[:1]    # a summary row carries no track of its own
     what = "Pipes standing on the open floor, in corridors and in doorways"

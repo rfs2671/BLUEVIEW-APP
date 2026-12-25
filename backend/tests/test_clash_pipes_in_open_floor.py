@@ -867,3 +867,31 @@ def test_a_tub_or_a_door_without_a_room_name_says_where_on_the_sheet_it_is():
     p = plan()
     items, _ = run(p, rows_for(p, [(232, 145)]))
     assert items[0]["place"].lower().startswith("in a bathtub, ") and f"{R.part_of_sheet(*p.at(232, 145), (p.width, p.height))} of sheet " in items[0]["place"], items[0]["place"]
+
+
+def _runs(*lines):
+    import numpy as np
+    return np.array([l for l in lines], dtype=float)
+
+
+@pytest.mark.parametrize("name,lines,met", [
+    ("one line", [(3, 0, 60, 0)], True),
+    ("a short piece, a fitting, the line a hair off its middle", [(3, 0.0, 6, 0.04), (6, -3, 6, 3), (6, 0.04, 230, 0.04)], True),
+    ("round a corner", [(0, 3, 0, 9), (0, 9, 30, 9)], True),
+    ("round an elbow", [(3, 0, 6, 0), (6, 0, 8, 1), (8, 1, 9, 3), (9, 3, 9, 60)], True),
+    ("broken by its letters", [(3, 0, 11, 0), (13, -1, 13, 1), (13, 1, 15, 0.5), (20, 0, 28, 0)], True),
+    ("two pieces that lap, then a corner", [(3, 0, 6, 0), (4.5, 0, 13, 0), (13, 0, 13, 40)], True),
+    ("a stub alone", [(3, 0, 6, 0), (6, -3, 6, 3)], False),
+    ("a line that passes by", [(-60, 8, 60, 8)], False),
+    ("a line that ends short of it", [(9, 0, 60, 0)], False),
+    ("the circle beside it has the line", [(3, 0, 5, 0), (12, 3, 12, 60)], False),
+    ("nothing", [], False)])
+def test_a_sideways_pipe_that_ends_at_the_circle_is_seen_however_it_is_drawn(name, lines, met):
+    import math
+    turn = lambda x, y, a: (x * math.cos(a) - y * math.sin(a) + 500, x * math.sin(a) + y * math.cos(a) + 300)
+    ring = lambda x, y, r: [(x + r * math.cos(t), y + r * math.sin(t), x + r * math.cos(t + math.pi / 16), y + r * math.sin(t + math.pi / 16)) for t in [k * math.pi / 16 for k in range(32)]]
+    for a in (0.0, 0.7, math.pi / 2, 4.0):
+        got = [(*turn(p[0], p[1], a), *turn(p[2], p[3], a)) for p in lines + ring(0, 0, 3) + ring(9, 0, 3)]
+        got += [q[2:] + q[:2] for q in got[:len(lines)]]            # drawn twice, the other way round
+        runs = R.without_circles(_runs(*got), [(*turn(0, 0, a), 3.0), (*turn(9, 0, a), 3.0)])
+        assert R.met_sideways(runs, turn(0, 0, a), 3.0, 1.5) == met, (name, a)

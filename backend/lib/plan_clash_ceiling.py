@@ -5,7 +5,10 @@ of the sheet hang under the ceiling of the floor the sheet is titled for, that c
 is how most offices draw a riser that moves over between two floors, and a garage under apartments has one for every bathroom above. Another office
 draws the sideways pipes that lie UNDER the floor of the sheet; then the same circle is a pipe standing in the room. So nothing is taken for granted:
 
-    the note      the pipe's own note says UP and not DN (plan_clash_rooms.way), and the circle is not drawn with the set's sign for a pipe going down
+    the note      the pipe's own note says UP and not DN (plan_clash_rooms.way), and the circle is not drawn with the set's sign for a pipe going down.
+                  One note "UP & DN" often points at both ends of a pipe that moves over, and now and then a note cannot be read. Such a pipe counts too
+                  where the set shows that it draws a pipe going down with an open circle and this circle is closed, and the floor above draws the
+                  pipe at the same place: it goes up from here
     the turn      a sideways pipe of the sheet ends at the circle
     the floor below   its plan of the same kind of pipes is in the set, lies on this one, and draws no pipe at the place: nothing comes up from there
     the ceiling   the set itself shows where its sideways pipes hang (`hangs`): the pipes that turn DOWN out of a sideways pipe stand on their own
@@ -16,6 +19,7 @@ All four, or the pipe is listed as before. The pipes left out are counted in the
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -24,8 +28,10 @@ from lib import plan_floor_order as FO
 
 #: a pipe of the floor below stands at the same place: within this (in), of the same kind of pipe, and of any kind
 SAME_IN, SAME_ANY_IN = 6.0, 2.0
-#: tags that must agree on how two floors' sheets lie on one another (points)
-FRAME_TAGS, FRAME_TOL_PT = 4, 1.5
+#: tags that must agree on how two floors' sheets lie on one another (points), and one more where another move is agreed on by nearly as many
+FRAME_TAGS, FRAME_TOL_PT = 3, 1.5
+#: through so many sheets at most
+STEPS = 3
 #: the set's sign for up and down (a closed circle, an open one): so many circles with a plain note at least, and so large a share of them that agree
 SIGN_LEAST, SIGN_EACH, SIGN_AGREE = 20, 5, 0.9
 #: how sure the difference between the pipes going down and the pipes going up has to be, and how many of those going down are in walls at least
@@ -40,17 +46,30 @@ def family(r: dict) -> Optional[str]:
     return "other" if any(w in s for w in ("vent", "storm", "water", "gas")) else None
 
 
-def signs_proven(rows: Sequence[dict], way_of) -> bool:
-    """Whether this set draws a pipe going up as a closed circle and one going down as an open one: the notes that say plainly UP or DN agree with it."""
-    n: Counter = Counter()
-    for r in rows:
-        if r.get("pipe_drawn") in ("open", "closed") and len(r.get("pipe_layers") or []) <= 1:
-            w = way_of(r)
-            if w in ("up", "down"):
-                n[(r["pipe_drawn"], w)] += 1
-    good, bad = n[("closed", "up")] + n[("open", "down")], n[("closed", "down")] + n[("open", "up")]
-    return min(n[("closed", "up")], n[("open", "down")]) >= SIGN_EACH and good >= SIGN_LEAST and good >= SIGN_AGREE * (good + bad) \
-        and n[("open", "up")] <= 0.1 * n[("open", "down")]
+def said(r: dict) -> frozenset:
+    """The direction words of this pipe's own note, lettered or read from its picture: {"UP"}, {"DN"}, both, or none."""
+    from lib.plan_clash_rooms import _NOTE_DOWN, _NOTE_UP, notes_of
+    note = r.get("note_ocr")
+    texts = notes_of([r]) or (list(note.values()) if isinstance(note, dict) else [note] if note else [])
+    words = {w for t in texts for w in re.findall(r"[A-Z]+", str(t or "").upper())}
+    return frozenset(["UP"] * bool(words & _NOTE_UP) + ["DN"] * bool(words & _NOTE_DOWN))
+
+
+def signs_proven(rows: Sequence[dict]) -> bool:
+    """Whether this set draws a pipe that only goes down as an open circle, and one that goes up as a closed one: the notes that say only UP or only DN
+    agree with it. A pipe that goes both ways, and the lower end of one that comes from above, may be drawn closed."""
+    n = Counter((r["pipe_drawn"], *said(r)) for r in rows if r.get("pipe_drawn") in ("open", "closed") and len(r.get("pipe_layers") or []) <= 1 and len(said(r)) == 1)
+    good = n[("closed", "UP")] + n[("open", "DN")]
+    return min(n[("closed", "UP")], n[("open", "DN")]) >= SIGN_EACH and good >= SIGN_LEAST \
+        and n[("open", "UP")] <= (1 - SIGN_AGREE) * (n[("open", "UP")] + n[("open", "DN")]) and n[("closed", "DN")] <= 0.5 * n[("open", "DN")]
+
+
+def turns(r: dict, way_of) -> str:
+    """"up" or "down" for a pipe whose note says only that, or whose circle settles a note with both words; "" for the others."""
+    w = way_of(r)
+    if len(said(r)) == 2:
+        return "down" if r.get("_sign") == "down" else ""
+    return w if w in ("up", "down") else ""
 
 
 def by_chance(down_in: int, down: int, up_in: int, up: int) -> float:
@@ -68,7 +87,7 @@ def hangs(read: Sequence[Dict[str, Any]], way_of) -> Dict[str, Dict[str, int]]:
     for sh in read:
         for g in sh["groups"]:
             for r, p in zip(g["rows"], g["places"]):
-                fam, w = family(r), way_of(r)
+                fam, w = family(r), turns(r, way_of)
                 if fam and r.get("_met") and w in ("up", "down") and p["where"] in ("wall", "chase", "open"):
                     seen.setdefault((fam, w, r.get("tag_id") or "", round(r["_xy"][0] / (12 * sh["ppi"])), round(r["_xy"][1] / (12 * sh["ppi"]))), (fam, w, p["where"] != "open"))
     out = {}
@@ -107,8 +126,25 @@ class Below:
             self.under[pid] = r.get("level") == "BELOW_SLAB"
         self.floors = {pid: X.floors_of(titles[pid]) for pid in self.pipes}
         named = {f for p in ctx.pages for f in X.floors_of(p.get("sheet_title"))}
-        self.order = FO.ordered(named) if all(FO.placed(f) for f in named) else []
+        known = {f for f in named if FO.placed(f)}
+        # a floor whose place is not known may lie between two others: then no floor is known to be the one under another. The top of a roof or of a
+        # bulkhead lies under none
+        self.order = FO.ordered(known) if all(any(w in FO.key(f) for w in ("roof", "bulkhead")) for f in named - known) else []
         self._moves: Dict[Tuple[str, str], Optional[Tuple[float, float]]] = {}
+        self._ways: Dict[Tuple[str, str], Optional[Tuple[float, float]]] = {}
+
+    def goes_on(self, pid: str, r: dict, ppi: float) -> bool:
+        """Whether the plan of the floor over this one draws the same kind of pipe at this place."""
+        fl, fam = self.floors.get(pid) or [], family(r)
+        k = self.order.index(fl[0]) + 1 if len(fl) == 1 and fl[0] in self.order else 0
+        if not fam or not 0 < k < len(self.order):
+            return False
+        for q, f in self.floors.items():
+            if self.order[k] in f and not self.under[q]:
+                mv = self._move(pid, q)
+                if mv is not None and any(f2 == fam and math.dist((u - mv[0], v - mv[1]), r["_xy"]) <= SAME_IN * ppi for u, v, f2, _t in self.pipes[q]):
+                    return True
+        return False
 
     def _sheets(self, pid: str, fam: str) -> List[str]:
         """The sheets of the floor under this one that draw this kind of pipe; [] when that floor is not known or not drawn."""
@@ -122,31 +158,62 @@ class Below:
             got = [q for q in self.pipes if self.under[q]]
         return got if any(p[2] == fam for q in got for p in self.pipes[q]) else []
 
-    def _move(self, a: str, b: str) -> Optional[Tuple[float, float]]:
-        """What moves a point of sheet `a` onto sheet `b`: the pipes with the same tag on both agree on it, or the two draw the same walls."""
+    def _tags(self, a: str, b: str) -> Optional[Tuple[float, float]]:
+        """The move from `a` to `b` that the pipes with the same tag on both agree on."""
+        votes: List[Tuple[float, float, str]] = []
+        at = defaultdict(list)
+        for x, y, _f, tag in self.pipes[b]:
+            if tag:
+                at[tag].append((x, y))
+        for x, y, _f, tag in self.pipes[a]:
+            votes += [(u - x, v - y, tag) for u, v in at.get(tag, ())]
+        tags = {t for *_d, t in votes}
+        best: set = set()
+        mv = None
+        for dx, dy, _t in votes:
+            same = {t for u, v, t in votes if abs(u - dx) <= FRAME_TOL_PT and abs(v - dy) <= FRAME_TOL_PT}
+            if len(same) > len(best):
+                best, mv = same, (dx, dy)
+        if mv is None or len(best) < FRAME_TAGS or 2 * len(best) < len(tags):
+            return None
+        other = max((len({t for u, v, t in votes if abs(u - dx) <= FRAME_TOL_PT and abs(v - dy) <= FRAME_TOL_PT}) for dx, dy, _t in votes
+                     if abs(dx - mv[0]) > 2 * FRAME_TOL_PT or abs(dy - mv[1]) > 2 * FRAME_TOL_PT), default=0)
+        return mv if 2 * other <= len(best) else None
+
+    def _step(self, a: str, b: str) -> Optional[Tuple[float, float]]:
+        """The move from `a` to `b` the two show by themselves: both lie on one architect's plan, or their tags agree."""
         if (a, b) not in self._moves:
-            votes: List[Tuple[float, float, str]] = []
-            at = defaultdict(list)
-            for x, y, _f, tag in self.pipes[b]:
-                if tag:
-                    at[tag].append((x, y))
-            for x, y, _f, tag in self.pipes[a]:
-                votes += [(u - x, v - y, tag) for u, v in at.get(tag, ())]
-            tags = {t for *_d, t in votes}
-            best: set = set()
-            mv = None
-            for dx, dy, _t in votes:
-                same = {t for u, v, t in votes if abs(u - dx) <= FRAME_TOL_PT and abs(v - dy) <= FRAME_TOL_PT}
-                if len(same) > len(best):
-                    best, mv = same, (dx, dy)
-            if len(best) < FRAME_TAGS or 2 * len(best) < len(tags):
-                mv = None
-                A, B = self.read.get(a), self.read.get(b)
-                if A is not None and B is not None:
-                    from lib.plan_clash_rooms import _one_frame
-                    mv = _one_frame(A, B)
+            A, B = self.read.get(a), self.read.get(b)
+            if A and B and A.get("arch") and A["arch"] == B.get("arch") and A.get("offset") and B.get("offset") and abs(A["ppi"] - B["ppi"]) <= 1e-6:
+                mv = (B["offset"][0] - A["offset"][0], B["offset"][1] - A["offset"][1])
+            else:
+                mv = self._tags(a, b)
             self._moves[(a, b)] = mv
         return self._moves[(a, b)]
+
+    def _move(self, a: str, b: str) -> Optional[Tuple[float, float]]:
+        """What moves a point of sheet `a` onto sheet `b`: the two show it by themselves, or through sheets between them (the drains of this floor lie on
+        its water pipes, and those on the water pipes of the floor below), or they draw the same walls. None: not shown."""
+        if (a, b) not in self._ways:
+            seen, row = {a: (0.0, 0.0)}, [a]
+            for _step in range(STEPS):
+                row = [(q, m) for q in row for m in list(self.pipes) if m not in seen]
+                nxt = []
+                for q, m in row:
+                    mv = self._step(q, m) if m not in seen else None
+                    if mv is not None:
+                        seen[m] = (seen[q][0] + mv[0], seen[q][1] + mv[1])
+                        nxt.append(m)
+                row = nxt
+                if b in seen or not row:
+                    break
+            got = seen.get(b)
+            A, B = self.read.get(a), self.read.get(b)
+            if got is None and A is not None and B is not None:
+                from lib.plan_clash_rooms import _one_frame
+                got = _one_frame(A, B)
+            self._ways[(a, b)] = got
+        return self._ways[(a, b)]
 
     def nothing(self, pid: str, r: dict, ppi: float) -> bool:
         """PROOF that no pipe comes up from the floor below at this pipe's place."""
@@ -174,8 +241,9 @@ def settle(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]], way_of) -> 
     for sh in read:
         pid = str(sh["page"]["page_id"])
         for n, g in enumerate(sh["groups"]):
-            look = [r for r in (g.get("open_rows") or []) + g["unsure"] if r.get("_met") and way_of(r) == "up" and r.get("_sign") != "down" and family(r) in proof]
-            gone = {id(r) for r in look if under.nothing(pid, r, sh["ppi"])}
+            look = [r for r in (g.get("open_rows") or []) + g["unsure"] if r.get("_met") and r.get("_sign") != "down" and family(r) in proof
+                    and (way_of(r) == "up" or r.get("_sign") == "not down" and len(said(r)) != 1)]
+            gone = {id(r) for r in look if under.nothing(pid, r, sh["ppi"]) and (way_of(r) == "up" or under.goes_on(pid, r, sh["ppi"]))}
             if not gone:
                 continue
             for r in g["rows"]:

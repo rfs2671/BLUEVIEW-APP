@@ -156,6 +156,15 @@ def test_a_floor_missing_from_the_set_proves_nothing_about_the_one_above_it():
     assert set(top) <= spots(b, items)
 
 
+@pytest.mark.parametrize("title,floor,left_out", [("PROPOSED TOP OF BULKHEAD FLOOR PLAN", "bulkhead_top", True), ("LEVEL 2 PLAN", "level_2", False)])
+def test_only_a_floor_that_may_lie_between_two_others_hides_which_one_is_under_which(title, floor, left_out):
+    from lib import plan_clash_concrete as X
+    assert X.floors_of(title) == [floor] and not R.FO.placed(floor)
+    b, truth = hung(each=6)
+    items, text = b.run(extra=[{"page_id": "X1", "sheet_number": "A-010.00", "sheet_title": title, "page_number": 90}])
+    assert (len(spots(b, items)) < len(truth)) == left_out and ("only go up from a pipe hung" in text) == left_out, text
+
+
 @pytest.mark.parametrize("system,other", [("vent", "sanitary"), ("cold water", "sanitary"), ("sanitary", "storm")])
 def test_the_vents_do_not_speak_for_the_drains(system, other):
     b, truth = hung(system=system)
@@ -190,12 +199,62 @@ def test_no_pipe_that_stands_in_a_room_is_ever_left_out(seed):
 
 def test_the_sign_for_down_settles_a_note_with_both_words_only_where_the_set_uses_it():
     row = {"note_ocr": {"right": "4 DN 3 UP"}, "note_lines": []}
-    assert R.ocr_way(row) == "unclear" and R.ocr_way(dict(row, _sign="down")) == "down" and R.ocr_way(dict(row, _sign="up")) == "unclear"
+    assert R.ocr_way(row) == "unclear" and R.ocr_way(dict(row, _sign="down")) == "down" and R.ocr_way(dict(row, _sign="not down")) == "unclear"
     assert R.ocr_said(dict(row, _sign="down")) == ["DN"]
     rows = [{"pipe_drawn": d, "note_ocr": {"right": n}} for d, n in [("closed", "S UP")] * 12 + [("open", "S DN")] * 12]
-    assert CE.signs_proven(rows, lambda r: R.way([r]))
-    assert not CE.signs_proven(rows + [{"pipe_drawn": "open", "note_ocr": {"right": "S UP"}}] * 5, lambda r: R.way([r]))
-    assert not CE.signs_proven([dict(r, pipe_drawn="closed") for r in rows], lambda r: R.way([r]))
+    assert CE.signs_proven(rows)
+    assert not CE.signs_proven(rows + [{"pipe_drawn": "open", "note_ocr": {"right": "S UP"}}] * 5)
+    assert not CE.signs_proven([dict(r, pipe_drawn="closed") for r in rows])
+
+
+def shared(b, truth, k=4):
+    """`k` of the pipes that move over get one note for their two ends, and the floor above draws them where they go up."""
+    out = []
+    for f, q in [t for t in truth if t[0] < max(b.pages)][:k]:
+        tag = next(r["tag_id"] for r in b.rows if r["plumbing_page_id"] == f"P{f}" and near(b, r, q))
+        for r in b.rows:
+            if r["plumbing_page_id"] == f"P{f}" and r["tag_id"] == tag:
+                r["note_lines"] = ["S UP & DN"]
+        b.pipe(f + 1, q, "through", tag)
+        out.append((f, q))
+    return out
+
+
+def near(b, r, q):
+    p = next(iter(b.pages.values()))
+    return abs(p.at(*q)[0] - r["stack_at"][0]) < 0.5 and abs(p.at(*q)[1] - r["stack_at"][1]) < 0.5
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_one_note_for_both_ends_is_settled_by_the_circle_and_the_floors_over_and_under_it(seed):
+    b, truth = hung(floors=5, each=5, rnd=random.Random(seed))
+    ends = shared(b, truth)
+    items, text = b.run()
+    assert not set(ends) & spots(b, items), text
+    # the same pipes where one of the proofs is missing: they stay
+    for lost in ("sign", "above", "below"):
+        b, truth = hung(floors=5, each=5, rnd=random.Random(seed))
+        ends = shared(b, truth)
+        if lost == "sign":
+            for r in b.rows:
+                r["pipe_drawn"] = "closed"
+        elif lost == "above":
+            b.rows = [r for r in b.rows if not any(r["plumbing_page_id"] == f"P{f + 1}" and near(b, r, q) for f, q in ends)]
+        else:
+            for f, q in ends:
+                b.pipe(f - 1, q, "up", "S-77")
+        items, text = b.run()
+        assert set(ends) <= spots(b, items), (lost, text)
+
+
+def test_a_note_that_could_not_be_read_is_settled_the_same_way():
+    b, truth = hung(floors=5, each=5)
+    ends = shared(b, truth)
+    for r in b.rows:
+        if any(r["plumbing_page_id"] == f"P{f}" and near(b, r, q) for f, q in ends):
+            r["note_lines"] = []
+    items, _text = b.run()
+    assert not set(ends) & spots(b, items)
 
 
 def test_the_sentence_is_plain():
@@ -204,3 +263,35 @@ def test_the_sentence_is_plain():
     text = text[text.index("every pipe"):text.index("one turns up")]
     assert "  " not in text and "_" not in text and "; ;" not in text, text
     json.dumps(text)
+
+
+def _below(pipes, on=(), ppi=1.5):
+    """What the sheets draw, {sheet: [(x, y, tag)]}, and the architect's plan and offset of those that lie on one."""
+    u = CE.Below.__new__(CE.Below)
+    u.pipes = {k: [(x, y, "drain", t) for x, y, t in v] for k, v in pipes.items()}
+    u.read = {k: {"arch": a, "offset": o, "ppi": ppi} for k, (a, o) in dict(on).items()}
+    u._moves, u._ways = {}, {}
+    return u
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_two_sheets_lie_on_one_another_through_the_sheets_between_them(seed):
+    r = random.Random(seed)
+    tags = [(r.uniform(0, 900), r.uniform(0, 600), f"S-{k}") for k in range(r.randint(3, 9))]
+    d, e = (r.uniform(-200, 200), r.uniform(-200, 200)), (r.uniform(-50, 50), r.uniform(-50, 50))
+    over = [(x, y, t) for x, y, t in tags] + [(5.0, 5.0, None)]
+    lower = [(x + d[0], y + d[1], t) for x, y, t in tags]
+    water = [(x + 40, y, f"CW-{k}") for k, (x, y, _t) in enumerate(tags)]
+    on = {"S2": ("A2", (10.0, 20.0)), "W2": ("A2", (10.0 + e[0], 20.0 + e[1])), "S1": ("A1", (0.0, 0.0))}
+    u = _below({"S2": over, "W2": water, "S1": lower}, on)
+    mv = u._move("W2", "S1")
+    assert mv is not None and abs(mv[0] - (d[0] - e[0])) < 1e-6 and abs(mv[1] - (d[1] - e[1])) < 1e-6
+    assert _below({"S2": over, "W2": water, "S1": lower}, {k: v for k, v in on.items() if k == "S1"})._move("W2", "S1") is None
+
+
+def test_tags_that_agree_on_two_moves_prove_none():
+    over = [(0.0, 0.0, "A"), (100.0, 0.0, "B"), (0.0, 100.0, "C")]
+    twice = [(x + dx, y, t) for x, y, t in over for dx in (0.0, 300.0)]           # the same three pipes in two halves of the plan
+    assert _below({"a": over, "b": over})._move("a", "b") == (0.0, 0.0)
+    assert _below({"a": over, "b": twice})._move("a", "b") is None
+    assert _below({"a": over[:2], "b": over[:2]})._move("a", "b") is None
