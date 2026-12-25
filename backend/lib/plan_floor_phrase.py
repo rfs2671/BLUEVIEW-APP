@@ -193,6 +193,8 @@ _AN_ORDINAL = r"(?:\d{1,3}(?:ST|ND|RD|TH)|(?:" + "|".join(TENS) + r")(?:[\s-]*(?
 #: "2) 5TH FLOOR PLAN", "1. PROPOSED 7TH FLOOR PLAN": the item's number, in front of a floor with an ordinal of its own
 _ITEM = re.compile(r"^\s*\(?\d{1,2}[.)]\s+(?=(?:(?!AND\b|OR\b|TO\b|THRU\b|THROUGH\b)[A-Z]+\s+){0,3}" + _AN_ORDINAL + r"\s+FL)", re.I)
 _UNTIL = re.compile(r"\b(?:UNTIL|TILL|UP\s+TO)\b(?=\s+" + _AN_ORDINAL + r"\s+FL)", re.I)
+#: ... with the floor it starts at in front of it. "PLANS UP TO 5TH FLOOR" does not say where it starts: it is not the plan of the 5th
+_STARTS = re.compile(r"(?:\b\d{1,3}|\b(?:FLOORS?|FLRS?|FL|LEVELS?|LVLS?)\b\.?|\b" + _AN_ORDINAL + r")\W*$", re.I)
 _PLUS = re.compile(r"\bPLUS\b(?=\s+(?:ROOF|CELLAR|BASEMENT|PENTHOUSE|BULKHEAD|MEZZANINE|" + _AN_ORDINAL + r"))", re.I)
 
 
@@ -238,7 +240,7 @@ def floor_number(t: str) -> str:
     """FLOOR TWO, FLOOR NO. 2, FLOOR: 2 and FLOOR #2 are FLOOR 2, unless FLOOR has a number in front of it already; 2'ND is 2ND; the
     mark of an item on its list is dropped; PLUS between two floors is "&", and UNTIL is TO."""
     t = _ITEM.sub("", t)
-    t = _PLUS.sub("&", _UNTIL.sub("TO", t))
+    t = _PLUS.sub("&", _UNTIL.sub(lambda m: "TO" if _STARTS.search(m.string[:m.start()]) else m.group(0) if m.group(0).upper().startswith("UP") else "THRU", t))
     t = _FLOOR_WRITTEN.sub(lambda m: f"{m.group(1)} {_CARDINAL[m.group(2).upper()]}", _APOSTROPHE.sub("", t))
     return _FLOOR_MARKED.sub(r"\1 ", t)
 
@@ -706,12 +708,14 @@ def _read(title: str) -> Read:
                 continue
             if t.kind == "word":
                 nxt, prev = i + 1, text(i - 1)
-                if (t.text in ("UP", "UPWARD", "UPWARDS", "LOWER", "HIGHER") and (prev in ("AND", "OR", "&") or kind(nxt) == "to")) \
+                if (t.text in ("UP", "UPWARD", "UPWARDS", "DOWN", "LOWER", "HIGHER") and (prev in ("AND", "OR", "&") or kind(nxt) == "to")) \
                         or (t.text == "BETWEEN" and nxt in in_phrase) \
                         or (t.text == "FROM" and any(p.a == nxt and len(p.numbers) == 1 for p in tied)):
                     return Read(None, f"its title says {t.text}", frozenset(), tuple(names))
                 if t.text in _OVER and not _over_settled(toks, i, in_phrase):
                     return Read(None, f"its title says {t.text}", frozenset(), tuple(names))
+            elif t.kind == "to" and t.text != "TO" and i + 1 in in_phrase:
+                return Read(None, "it names a range and not the floor it starts at", frozenset(), tuple(names))
             elif t.kind == "floor" and text(i - 1) in ("TYPICAL", "TYP") and any(
                     toks[j].text in ("&", "AND", "+") for p in tied for j in range(min(i, p.b), max(i, p.a))):
                 return Read(None, "it names a typical floor beside a numbered one", frozenset(), tuple(names))

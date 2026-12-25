@@ -54,6 +54,14 @@ def test_a_range_of_floors_is_every_floor_whatever_trade_follows(title):
     assert levels == keys == ["3", "4", "5", "6"] and one == [None, None]
 
 
+@pytest.mark.parametrize("title", ["{} UP TO 5TH FLOOR", "UNTIL 5TH FLOOR {}", "THRU 5TH FLOOR {}", "THROUGH 5TH FLOOR {}", "{} DOWN TO 5TH FLOOR"])
+@pytest.mark.parametrize("trade", TRADE.values())
+def test_a_range_with_no_first_floor_is_never_the_plan_of_its_last(title, trade):
+    from lib import plan_floor_phrase as P
+    got = P.read(title.format(trade))
+    assert got.numbers is None and got.why
+
+
 @pytest.mark.parametrize("form", ["{n} FLOOR", "FLOOR {w}", "FLOOR NO. {n}", "FLOOR: {n}", "FLOOR #{n}", "{n}'{s} FLOOR", "{o} ({W}) FLOOR", "{W} ({o}) FLOOR",
                                   "{o}-FLOOR", "2) {o} FLOOR", "1. {W} FLOOR"])
 @pytest.mark.parametrize("n,word,said_as", [(1, "ONE", "FIRST"), (2, "TWO", "SECOND"), (3, "THREE", "THIRD")])
