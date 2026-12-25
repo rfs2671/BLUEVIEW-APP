@@ -2328,7 +2328,7 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         for col in (1, 2):
             ws.cell(row=ws.max_row, column=col).font = Font(bold=True, color="8A1C1C")
     for f in payload.get("floors") or []:
-        ws.append(["Floor checked", f"{f['text']} ({SET_NAME[which_set(f.get('track'))]})"])
+        ws.append(["Floor", f"{f['text']} ({SET_NAME[which_set(f.get('track'))]})"])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         if f.get("status") != "full":
             ws.cell(row=ws.max_row, column=2).font = Font(bold=True, color="8A1C1C")
@@ -2378,34 +2378,36 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
                f"List computed by the pass of {str(ca)[:16].replace('T', ' ')} UTC. "
                + close_line((payload.get("summary") or {}).get("sensitivity"))])
     ws.append([])
-    head = ["Status", "Track", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
+    from lib.plan_takeoff_plain import SET_NAME, which_set
+    set_of = lambda t: SET_NAME[which_set(t)] if t else None        # noqa: E731
+    head = ["Status", "Drawings", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
     ws.append(head)
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
     for it in _places(payload.get("items") or []):
-        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), it["track"], it["level"],
+        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), set_of(it["track"]), it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")
-    w2.append(["Track", "Level", "Where", "Note"])
+    w2.append(["Drawings", "Level", "Where", "Note"])
     for it in payload.get("inconsistencies") or []:
-        w2.append([it["track"], it["level"], it["where"], it["note"]])
+        w2.append([set_of(it["track"]), it["level"], it["where"], it["note"]])
     from lib import plan_clash_pages as _P
     w3 = wb.create_sheet("Details - Not checked")
-    w3.append(["What", "Why", "Track", "Level"])
+    w3.append(["What", "Why", "Drawings", "Level"])
     for n in payload.get("not_checked") or []:
         # a line that says the same in plain words stands for a reason written for the program
-        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], n.get("track"), n.get("level")])
+        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], set_of(n.get("track")), n.get("level")])
     sheets = [ws, w2, w3]
     if payload.get("sheets_compared"):
         w5 = wb.create_sheet("Details - Drawings")
-        w5.append(["Drawing", "Title", "Compared?", "With what, or for what", "What was not compared", "Track"])
+        w5.append(["Drawing", "Title", "Compared?", "With what, or for what", "What was not compared", "Drawings"])
         for r in payload["sheets_compared"]:
             word = "Not compared" if r["state"] != "compared" else "Compared in part" if r.get("missing") else "Compared"
-            w5.append([r.get("sheet"), r.get("title"), word, "; ".join(r.get("checks") or []) or None, r.get("why") or r.get("missing"), r.get("track")])
+            w5.append([r.get("sheet"), r.get("title"), word, "; ".join(r.get("checks") or []) or None, r.get("why") or r.get("missing"), set_of(r.get("track"))])
         for k in payload.get("comparisons") or []:
             for word, key in (("Compared", "done"), ("Not compared", "not_done")):
                 for x in k.get(key) or []:
-                    w5.append([x, None, word, None, None, k.get("track")])
+                    w5.append([x, None, word, None, None, set_of(k.get("track"))])
         sheets.append(w5)
     if payload.get("coverage"):
         w4 = wb.create_sheet("Details - What was checked")

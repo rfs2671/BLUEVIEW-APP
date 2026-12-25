@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 #: rows to compare from which a process of its own is worth its start (a few seconds)
 WORTH_A_PROCESS = 300
-#: no comparison measured has taken a quarter of this
+#: the longest comparison measured, of a set of some 90 sheets, took 22 minutes on a slow machine
 CEILING_S = 3600.0
 #: PLAN_CLASH_WORKER=0 keeps the comparison in the web server's process
 SWITCH = "PLAN_CLASH_WORKER"

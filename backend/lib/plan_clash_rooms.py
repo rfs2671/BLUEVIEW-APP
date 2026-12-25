@@ -1642,7 +1642,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
     proof = {k: v and not any(id(r) == k for r in in_tub) for k, v in proof.items()}
     boxed = [r for r in rows if proof[id(r)] and id(r) in alone]
     if all(proof.values()):
-        out.update(where="unknown" if boxed else "in", places=[walled for _r in rows], unsure=boxed)
+        out.update(where="unknown" if boxed else "in", places=[dict(walled, where="unknown") if any(r is q for q in boxed) else walled for r in rows], unsure=boxed)
         return out
     loose = [r for r in rows if not proof[id(r)]]
     # most pipes stand in a wall: doors and tubs are looked for only round the others
@@ -2339,7 +2339,9 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
                 g["unsure"] = [r for r in g["unsure"] if id(r) not in told]
                 if g["where"] == "unknown" and not g["unsure"]:
                     g["where"] = "in"
-        out["in_walls"] = sum(p["where"] in ("wall", "chase") for g in out["groups"] for p in g["places"]) - sum(q["in_wall"] for q in out["marked"])
+        wall_marked = {id(q["row"]) for q in out["marked"] if q["in_wall"]}
+        out["in_walls"] = sum(p["where"] in ("wall", "chase") and id(r) not in wall_marked and not any(r is q for q in g["unsure"])
+                              for g in out["groups"] for r, p in zip(g["rows"], g["places"]))
     finally:
         pg.close()
     return out
