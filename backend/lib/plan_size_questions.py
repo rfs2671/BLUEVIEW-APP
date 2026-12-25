@@ -874,7 +874,12 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
         if not any(t["text"] in marks for t in tags):
             return []
         found = ppt.drawn_doors(page, tags, declared)[0]
-    if not found or not any(t["text"] in marks for o in found for t in o.get("tags") or []):
+    # A TAG WHOSE DOOR COULD NOT BE READ (a pocket door, a cased opening, a leaf drawn as one line) is a door all the same:
+    # the width printed with the tag as one label is that door's
+    found = list(found or []) + [
+        {"leaves": [], "n": 1, "centre": (t["x"], t["y"]), "box": (t["x"] - 12, t["y"] - 12, t["x"] + 12, t["y"] + 12), "drawn_in": None, "width_in": None,
+         "why": None, "sliding": False, "tags": [t]} for t in getattr(page, "size_loose", None) or [] if t["text"] in marks]
+    if not any(t["text"] in marks for o in found for t in o.get("tags") or []):
         return []
     words = pts.word_frame(page)[0] or []
     ppi = dl.sheet_scale(words) or 1.0
@@ -889,6 +894,8 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
         if t is None:
             continue
         own, label = book["own"], None
+        if own and o.get("leaves") == []:                 # no leaf is there to agree or to disagree with
+            own = dict(own, fits=True)
         if own:
             label = own["box"] or (_label_box(o, own["width_in"], words) or (None,))[0]
         drawn = None
@@ -1218,7 +1225,7 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
             continue                                # the schedule's own size once more
         if settled and own["fits"] and (x.get("sure") or x["v"] > pw.WIDEST_LEAF_IN * d["leaves"]):
             continue                                # the door has the schedule's size printed and drawn: the other is another door's, or no leaf is that wide
-        why = {"clear": "it is a clear or a least opening", "uneven": "it gives two leaves of two widths", "bare": "it has no unit", "wide": "one leaf is drawn, and no leaf is that wide",
+        why = {"clear": "it is a clear or a least opening", "hole": "it is the opening in the wall or the frame, not the door", "thing": "its words say it is the size of something else", "uneven": "it gives two leaves of two widths", "bare": "it has no unit", "wide": "one leaf is drawn, and no leaf is that wide",
                "untagged": "it is as near to a door that has no mark", "next": "it may be the next door's, whose leaf is drawn so",
                "opening": f'it is the length of a line drawn beside the doorway, and {"the leaf is" if d["leaves"] == 1 else "the leaves are"} drawn about {round(d.get("drawn_in") or 0)}" wide',
                "second": f"{_as_text(own['text']) or _inch(own['v'])} is printed at the door itself" if own else ""}.get(x["why"]) or "it is not certain that it is this door's"
@@ -1859,12 +1866,19 @@ def _floors_alike(ask: Dict[str, Any]) -> str:
     return f"One plan can stand for several floors: {_units('place', places)} on the plans, {_units(ask['kind_of'], n)} in the building" if n > places > 0 else ""
 
 
+def _about(ask: Dict[str, Any]) -> str:
+    """"This is about 3 of 6 doors. The other 3 stay 2'-10"."; "" where the answer is about every door of the type."""
+    if not _apart(ask) or not any(w.get("counted", True) for w in ask["plan"]):
+        return ""
+    return f"This is about {_how_many(ask)} of this type. {_the_others(ask)}."
+
+
 def architect_line(ask: Dict[str, Any]) -> str:
-    """What to send the architect, whole."""
+    """What to send the architect, whole: with how many doors his answer is used for, or he answers for the whole type."""
     noun = ask["kind_of"]
     at = _and([f"{_w(w)} on {_sheets(list(w['sheets']))}" for w in ask["plan"]])
     return (f"{_name(ask)}: the {noun} schedule on sheet {ask['schedule_place']['sheet']} says {ask['says']} wide. The {_plan_noun(ask)} says {at}. "
-            f"Which width is right?")
+            f"Which width is right?{' ' if _about(ask) else ''}{_about(ask)}")
 
 
 def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None,
@@ -1933,7 +1947,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Di
                         "text": _w(first), "name": _plan_noun(ask).capitalize()}],
             "count": count, "set": ask.get("set") or "", "building": ask.get("building") or "", "shown": shown, "evidence": shown, "answer": prev.get("answer") if current else None,
             "picked": picked, "seen": stamp_of(answers, gid), "building_blocked_by": [],
-            "architect_line": architect_line(ask), "waiting": picked == ARCHITECT, "from_architect": bool(current and prev.get("asked_architect")),
+            "architect_line": architect_line(ask), "about": _about(ask), "waiting": picked == ARCHITECT, "from_architect": bool(current and prev.get("asked_architect")),
             "chosen": _chosen(ask, picked, prev), "marks": list(ask["marks"]),
             "chosen_by": who, "name": _name(ask), **_asked_words(prev if current else {}, me),
             "finishes": f"Your answer is the size on the order list for type {mark}{_in_set(ask)}."})

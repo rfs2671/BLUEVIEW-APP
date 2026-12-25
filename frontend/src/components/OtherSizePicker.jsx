@@ -12,7 +12,7 @@ import { PARTS } from '../utils/slabPicker';
 const FEET = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const INCHES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
-export default function OtherSizePicker({ visible, name, saving, onUse, onClose }) {
+export default function OtherSizePicker({ visible, name, about, saving, onUse, onClose }) {
   const { colors } = useTheme();
   const [feet, setFeet] = useState(null);
   const [inches, setInches] = useState(null);
@@ -31,6 +31,7 @@ export default function OtherSizePicker({ visible, name, saving, onUse, onClose 
         <ScrollView contentContainerStyle={styles.body}>
           <Text style={[styles.title, text]}>What width did the architect say?</Text>
           <Text style={[styles.small, sub]}>{name}</Text>
+          {about ? <Text style={[styles.small, text]}>{about}</Text> : null}
           <Text style={[styles.step, text]}>1. Tap the feet</Text>
           <View style={styles.grid}>{FEET.map((n) => chip(n, `${n}'`, feet === n, () => setFeet(n), `${n} feet`))}</View>
           <Text style={[styles.step, text]}>2. Tap the inches</Text>

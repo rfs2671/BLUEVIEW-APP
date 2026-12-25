@@ -158,9 +158,13 @@ def drawn_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
                   if not any(n["text"] == mark and math.hypot(n["x"] - x, n["y"] - y) < 12 for n in named)]
     loose = dl.claim(found, named, ppi)
     _may_be(found, [t for t in loose if width_of(t["text"]) is None], ppi)
+    for o in found:
+        if o["tags"] and width_of(o["tags"][0]["text"]) is None and dl.out_of_place(o, ppi):
+            loose += o["tags"]
+            o.update(may_be=o["tags"][0]["text"], tags=[], far=True)
     if missed is not None:
         missed += loose
-    page.size_doors = found             # read once more by lib.plan_size_questions, from the same page
+    page.size_doors, page.size_loose = found, loose     # read once more by lib.plan_size_questions, from the same page
     return found, None
 
 
@@ -225,7 +229,8 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if o.get("elevator"):
             lifts.append(o)
         elif o.get("may_be"):
-            asked.append(dict(o, why=f"may be the door the tag {o['may_be']} names, which is counted as a tag"))
+            asked.append(dict(o, why=f"may be the door the tag {o['may_be']} names, which is counted as a tag"
+                                       + (f'; {o["width_in"]:g}" is printed at it' if o.get("far") and o["width_in"] is not None else "")))
         elif o["width_in"] is not None:
             by[(o["n"], o["width_in"])].append(o)
         elif proven and o.get("unprinted") and (o["gaps"] or o["on_layer"]) and _from_drawing(o, printed):

@@ -165,7 +165,8 @@ class _Ink:
 
 def swing_of(leaf: Dict[str, Any], ink: _Ink, ppi: float) -> Optional[Point]:
     """The hinge (one end of the leaf) a swing is drawn round, or None. The swing is a quarter circle whose radius is
-    the leaf's length (or the opening's, a little more) running ON from the leaf's free end."""
+    the leaf's length (or the opening's, a little more) running ON from the leaf's free end. The leaf is told where its free
+    end stands when the door is shut ("shut"), unless something is drawn round the hinge on both its sides."""
     best = None
     for hinge, tip in ((leaf["a"], leaf["b"]), (leaf["b"], leaf["a"])):
         base = math.atan2(tip[1] - hinge[1], tip[0] - hinge[0])
@@ -180,9 +181,12 @@ def swing_of(leaf: Dict[str, Any], ink: _Ink, ppi: float) -> Optional[Point]:
                 turn = math.degrees((math.atan2(vy, vx) - base + math.pi) % (2 * math.pi) - math.pi)
                 if 3 <= abs(turn) <= 100:
                     hit[1 if turn > 0 else -1].add(int(abs(turn) // 10))
-            for side in hit.values():
+            for turn, side in hit.items():
                 if len(side) * 10 >= SWING_DEG and (best is None or len(side) > best[0]):
-                    best = (len(side), hinge)
+                    shut = base + turn * math.radians(min(90, 10 * (max(side) + 1)))
+                    best = (len(side), hinge, None if len(hit[-turn]) * 10 >= SWING_DEG else
+                            (hinge[0] + leaf["len"] * math.cos(shut), hinge[1] + leaf["len"] * math.sin(shut)))
+    leaf["shut"] = best[2] if best else None
     return best[1] if best else None
 
 
@@ -245,6 +249,23 @@ def _face_each_other(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, 
     return all(any(w >= weight and n >= 18.0 * ppi and abs((q[0] - p[0]) * ux + (q[1] - p[1]) * uy) <= 0.1 * n
                    and _seg_dist(h, p, q) <= 8.0 * ppi for p, q, w, n in walls.near(h, 8.0 * ppi))
                for h in (ha, hb))
+
+
+def _two_doorways(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, Point], walls: "_Walls", weight: float) -> bool:
+    """Each leaf stands in a doorway of its own, and the two together stand in none, or both doorways run across the line
+    between the hinges: two single doors that face each other over a corridor, or that are hung on the two sides of one short
+    pier. (Told only of two leaves with a swing drawn round each: folding panels and lights beside a door have none.)"""
+    if not (a["hinge"] and b["hinge"]):
+        return False
+    own = [{"leaves": [lf], "sliding": False} for lf in (a, b)]
+    if not all([gaps_of(o, walls, weight) for o in own]):
+        return False
+    if not gaps_of({"leaves": [a, b], "sliding": False, "hinges": hinges}, walls, weight):
+        return True
+    d = math.dist(*hinges)
+    ux, uy = (hinges[1][0] - hinges[0][0]) / d, (hinges[1][1] - hinges[0][1]) / d
+    return all(o["way"] and abs((o["way"][1][0] - o["way"][0][0]) * ux + (o["way"][1][1] - o["way"][0][1]) * uy) <= 0.3 * math.dist(*o["way"])
+               for o in own)
 
 
 def _stacked(a: Dict[str, Any], b: Dict[str, Any], run: float = 1.0) -> bool:
@@ -512,7 +533,8 @@ def _gap_from(walls: _Walls, h: Point, u: Point, lo: float, hi: float, weight: f
 
 
 def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
-    """The widths, inches per leaf, of the wall gap one opening's leaves stand in; [] when no wall gap is found."""
+    """The widths, inches per leaf, of the wall gap one opening's leaves stand in; [] when no wall gap is found. A single leaf's
+    gap is kept with the opening ("way": from the hinge to the other jamb); None where several are found, or its swing says another."""
     ppi, leaves = walls.ppi, o["leaves"]
     length = sum(lf["len"] for lf in leaves) / len(leaves)
     found: List[float] = []
@@ -526,14 +548,21 @@ def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
                    for lf_ in leaves):
                 found = [g / 2 for g in _gap_from(walls, ha, u, d - 5.0 * ppi, d + 7.0 * ppi, weight)]
     else:
-        lf = leaves[0]
+        lf, ways = leaves[0], []
         for h, tip in ((lf["a"], lf["b"]), (lf["b"], lf["a"])):
             for u in walls.directions(h, weight):
                 cos = (u[0] * (tip[0] - h[0]) + u[1] * (tip[1] - h[1])) / lf["len"]
                 if not o["sliding"] and not -0.2 <= cos <= 0.966:           # a leaf 15 to about 100 degrees open
                     continue
                 hi = 2.2 * length if o["sliding"] else length + 7.0 * ppi
-                found += _gap_from(walls, h, u, 0.85 * length, hi, weight)
+                got = _gap_from(walls, h, u, 0.85 * length, hi, weight)
+                found += got
+                if got:
+                    ways.append((h, (h[0] + u[0] * length, h[1] + u[1] * length)))
+        if ways:
+            hinge, shut = lf.get("hinge"), lf.get("shut")
+            ways = [w for w in ways if (hinge is None or w[0] == hinge) and (shut is None or math.dist(w[1], shut) <= 0.5 * length)]
+            o["way"] = ways[0] if ways and all(math.dist(p, q) <= 0.3 * length for w in ways for p, q in zip(w, ways[0])) else None
     return sorted({round(g / ppi, 1) for g in found})
 
 
@@ -591,7 +620,7 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
                 # other are also a door's width apart: a wall runs between those, and between no pair's free ends
                 if hinges and not (a["hinge"] and leaves[j]["hinge"]) and _parted(a, leaves[j], hinges, walls, weight):
                     hinges = None
-                if hinges and _face_each_other(a, leaves[j], hinges, walls, weight):
+                if hinges and (_face_each_other(a, leaves[j], hinges, walls, weight) or _two_doorways(a, leaves[j], hinges, walls, weight)):
                     hinges = None
                 if hinges:
                     pairs.append((math.dist(a["a"], leaves[j]["a"]), i, j, hinges))
@@ -687,6 +716,57 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float) -
             o["width_in"] = width
 
 
+def out_of_place(o: Dict[str, Any], ppi: float) -> bool:
+    """The one tag in reach of the door stands a door's width (36" at least) and a quarter more from its doorway, and past
+    the end of it: neither before the doorway nor where the door swings. It may name another door, one that could not be read."""
+    way = _doorway(o) if len(o["tags"]) == 1 else None
+    if not way:
+        return False
+    (x, y), (x1, y1), t = way[0], way[1], o["tags"][0]
+    n = math.dist(*way)
+    along = ((t["x"] - x) * (x1 - x) + (t["y"] - y) * (y1 - y)) / n
+    return _doorway_dist(o, t) > 1.25 * max(36.0 * ppi, o["leaves"][0]["len"]) and not -12.0 * ppi <= along <= n + 12.0 * ppi
+
+
+def _doorway(o: Dict[str, Any]) -> Optional[Tuple[Point, Point]]:
+    """A single door's own doorway: the gap in the wall it stands in, or else from the hinge to where its swing says that the
+    free end stands when it is shut."""
+    leaf = o["leaves"][0]
+    return None if o["n"] != 1 else o["way"] if "way" in o else (leaf["hinge"], leaf["shut"]) if leaf.get("hinge") and leaf.get("shut") else None
+
+
+def _doorway_dist(o: Dict[str, Any], t: Dict[str, Any]) -> float:
+    return _seg_dist((t["x"], t["y"]), *_doorway(o))
+
+
+def _uncross(found: Sequence[Dict[str, Any]], loose: List[Dict[str, Any]]) -> None:
+    """Doors across a hall: a leaf that stands open into the hall comes nearer to another door's tag than that door's own leaf,
+    which opens away from it. Where two tags or more are each nearer to the other one's DOORWAY, they change doors, all of
+    them for a nearer one. A tag left without a door is one of them: its own door was taken."""
+    singles = [o for o in found if len(o["tags"]) < 2 and _doorway(o)]
+    for a in [o for o in singles if o["tags"]] if loose else ():
+        s = a["tags"][0]
+        own = min(loose, key=lambda t: _doorway_dist(a, t))
+        to = min((o for o in singles if not o["tags"]), key=lambda o: _doorway_dist(o, s), default=None)
+        if own["text"] != s["text"] and to and _doorway_dist(a, own) < _doorway_dist(a, s) > _doorway_dist(to, s):
+            a["tags"], to["tags"] = [own], [s]
+            loose[:] = [t for t in loose if t is not own]
+            if not loose:
+                break
+    held = [(o, o["tags"][0]) for o in singles if o["tags"]]
+    while held:                                     # each tag wants the nearest doorway: a ring of them is changed at once
+        wants = [min(range(len(held)), key=lambda k: (_doorway_dist(held[k][0], t), k != i)) for i, (_o, t) in enumerate(held)]
+        k = 0
+        for _ in held:
+            k = wants[k]
+        ring = [k]
+        while wants[ring[-1]] != k:
+            ring.append(wants[ring[-1]])
+        for i in ring:
+            held[wants[i]][0]["tags"] = [held[i][1]]
+        held = [h for i, h in enumerate(held) if i not in ring]
+
+
 def claim(found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: float) -> List[Dict[str, Any]]:
     """Give every door tag ({"text", "x", "y"}) its opening, one tag to one opening, nearest first; a PAIR may take a
     second tag of the same text (a mark written over each leaf of one double door). Sets each opening's "tags" and
@@ -702,4 +782,6 @@ def claim(found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: 
             continue
         o["tags"].append(t)
         done.add(j)
-    return [t for j, t in enumerate(tags) if j not in done]
+    loose = [t for j, t in enumerate(tags) if j not in done]
+    _uncross(found, loose)
+    return loose
