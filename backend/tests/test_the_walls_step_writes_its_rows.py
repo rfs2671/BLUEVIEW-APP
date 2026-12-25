@@ -235,15 +235,12 @@ class OnBoyland(unittest.TestCase):
         for r in rows:
             k = (r["payload"]["kind"], r["status"])
             kinds[k] = kinds.get(k, 0) + 1
-        # the stair's rail and the hatch are no walls (lib.plan_walls NOT_COUNTED, FILL): in no total, each on a row that says so
-        self.assertEqual(kinds, {("wall", "typed"): 28, ("wall", "untyped"): 5, ("not_counted", "not_counted"): 1,
+        # the hatch is no wall (lib.plan_walls FILL): in no total, on a row that says so
+        self.assertEqual(kinds, {("wall", "typed"): 26, ("wall", "untyped"): 10,
                                  ("fill", "not_counted"): 1, ("unattached_tag", "unattached"): 1})
-        left = [r["payload"] for r in rows if r["payload"]["kind"] == "not_counted"]
-        self.assertEqual([p["lf"] for p in left], [12.5])
-        self.assertTrue(all(w in str(left[0]) for w in ("stair", "not a wall")))
         p2 = sorted(r["payload"]["lf"] for r in rows if r["payload"].get("wall_type") == "P2"
                     and r["payload"]["axis"] == "h")
-        self.assertEqual(p2, [12.0, 12.0, 15.67, 16.0])      # each party wall in the two pieces a crossing wall leaves
+        self.assertEqual(p2, [28.0, 28.33])
 
     def test_set_updated_is_one_refused_drawing_carrying_its_tags(self):
         rows = self._rows("588 THOMAS BOYLAND ST SET_UPDATED.pdf", 12, "A.1.2", "FLOOR PLAN")

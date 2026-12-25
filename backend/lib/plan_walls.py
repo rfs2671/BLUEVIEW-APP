@@ -158,7 +158,8 @@ OVERLAP_MIN_IN = 0.25
 LEGEND_FIT_IN = 0.5
 #: A STAIR'S RAIL IS NOT A WALL (2026-12-23). A counted wall along a flight (lib.plan_stairs: its length runs the way the
 #: stair climbs), starting and stopping with it within STAIR_END_TOL_IN, its band no farther than STAIR_RAIL_REACH_IN
-#: beyond the flight's sides, is the flight's rail or open edge: listed "not counted, stair", in no figure.
+#: beyond the flight's sides, is the flight's rail or open edge: listed "not counted, stair", in no figure. A wall tag on
+#: it, or diagonal hatch between its lines (is_hatched), says it is a wall, and it stays one: the wall between two flights.
 STAIR_END_TOL_IN = 6.0
 STAIR_RAIL_REACH_IN = 8.0
 #: AN L CORNER IS TAKEN ONCE (2026-12-23). Where a wall's end meets the far face of a perpendicular wall's band and that
@@ -798,6 +799,24 @@ def is_stair_line(w: Dict[str, Any], flights: Sequence[Dict[str, Any]], ppi: flo
         if lo >= t0 - end and hi <= t1 + end and s >= a0 - reach and e <= a1 + reach:
             return True
     return False
+
+
+def slanted_strokes(page) -> np.ndarray:
+    """[(x0, y0, x1, y1)] of every straight stroke of the page that runs along neither axis."""
+    got = [(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])) for d in page.drawings for it in d["items"]
+           if it[0] == "l" for a, b in [(it[1], it[2])] if abs(a[0] - b[0]) > EPS_PT and abs(a[1] - b[1]) > EPS_PT]
+    return np.array(got, dtype=float).reshape(-1, 4)
+
+
+def is_hatched(box: Sequence[float], slanted: np.ndarray) -> bool:
+    """Slanted strokes drawn between this band's faces, enough of them and along at least half of it: a cut body."""
+    t = INSIDE_TOL_PT
+    q = slanted[(slanted[:, 0] >= box[0] - t) & (slanted[:, 1] >= box[1] - t) & (slanted[:, 2] <= box[2] + t) & (slanted[:, 3] <= box[3] + t)]
+    if len(q) < HATCH_MIN_STROKES:
+        return False
+    k = 0 if box[2] - box[0] >= box[3] - box[1] else 1
+    cells = {int(4 * (m - box[k]) / (box[k + 2] - box[k])) for m in (q[:, k] + q[:, k + 2]) / 2}
+    return len(cells & {0, 1, 2, 3}) >= 3       # quarters of its length that hold one: a break line crosses a rail in one place
 
 
 def _one_wall(members: Sequence[Dict[str, Any]], fits: Sequence[float], ppi: float, space, v) -> Dict[str, Any]:
@@ -1555,9 +1574,13 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         # A STAIR'S RAIL IS NOT A WALL: named, in no figure
         fl = flights() if vp_walls else []
         if fl:
-            keep = []
+            keep, slanted = [], None
             for w in vp_walls:
-                if is_stair_line(w, fl, ppi):
+                rail = not w["tags"] and is_stair_line(w, fl, ppi)
+                if rail:
+                    slanted = slanted_strokes(page) if slanted is None else slanted
+                    rail = not is_hatched(_box(w["pieces"]), slanted)
+                if rail:
                     out["not_counted"].append({"why": "stair: a pair of lines along a flight, starting and stopping with "
                                                       "it (a rail or the flight's open edge), not a wall",
                                                "lf": w["lf"], "axis": w["axis"], "thick_in": w["thick_in"],

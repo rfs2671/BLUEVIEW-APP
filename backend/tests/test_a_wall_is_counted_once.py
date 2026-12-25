@@ -305,6 +305,18 @@ class AStairsRailIsNotAWall(unittest.TestCase):
     def test_the_enclosure_is_a_wall(self):
         self.assertAlmostEqual(self.res["walls"][0]["lf"], (121.0 + 120.0) / 12, places=1)
 
+    def between_flights(self, strokes):
+        y = 600 + 42.0 * Q
+        slanted = [_draw("A-HATCH", _seg(x, y + 4.0 * Q, x + 4.0 * Q, y)) for x in strokes]
+        res = read(flight(600.0, 600.0) + h_band(y, 600.0, self.x1, 4.0) + slanted, boxes=[word("UP", 640, 630)])
+        return [round(w["thick_in"], 1) for w in res["walls"]], len(res.get("not_counted") or [])
+
+    def test_a_hatched_wall_between_two_flights_is_a_wall(self):
+        self.assertEqual(self.between_flights(range(602, 775, 6)), ([4.0], 0))
+
+    def test_a_rail_the_break_line_crosses_is_still_a_rail(self):
+        self.assertEqual(self.between_flights((680, 682, 684, 686, 688, 690)), ([], 1))
+
     def test_with_no_flight_the_same_pair_is_a_wall(self):
         res = read(h_band(600 + 42.0 * Q, 600, self.x1, 4.0), boxes=[word("UP", 640, 630)])
         self.assertEqual(len(res["walls"]), 1)

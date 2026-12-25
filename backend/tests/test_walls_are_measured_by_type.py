@@ -450,12 +450,13 @@ class FiledSecondFloor(unittest.TestCase):
             self.assertAlmostEqual(w["lf"], 35 + 8 / 12 - 2 * 11 / 12, delta=0.05)
             self.assertEqual(w["thick_in"], 10.0)
 
-    def test_the_long_walls_are_the_building_length_less_the_side_walls(self):
-        # printed 70'-0" BUILDING, less two W1 walls drawn 10" thick
+    def test_the_long_walls_are_the_building_length_the_corners_in_them_once(self):
+        # printed 70'-0" BUILDING: each corner square is in ONE of its two walls, the longer (lib.plan_walls CORNER_TOL_IN),
+        # and the side walls above stop at its face
         w2 = typed(self.r, "W2")
         self.assertEqual(len(w2), 2)
         for w in w2:
-            self.assertAlmostEqual(w["lf"], 70 - 2 * 10 / 12, delta=0.05)
+            self.assertAlmostEqual(w["lf"], 70.0, delta=0.05)
 
     def test_the_demising_wall_is_its_printed_28_4(self):
         p2 = [w for w in typed(self.r, "P2") if w["axis"] == "h"]
@@ -498,12 +499,12 @@ class FiledFirstFloor(unittest.TestCase):
     """AR 3.28.25 A-100.00 (page 11)."""
 
     def test_where_a_side_wall_opens_at_the_corner_the_long_wall_runs_to_the_face(self):
-        # the right W1 begins below an opening at both corners, so each W2
-        # runs from the left W1's face to the building's: 70'-0" less ONE W1
-        # (10") = 69'-2". The corner square is read as the W2's end - and
-        # 0.3" hatch strokes read as faces would block that (69'-0").
+        # the right W1 begins below an opening at both corners and the left
+        # corners are counted in the longer wall, so each W2 is the printed
+        # 70'-0". The corner square is read as the W2's end - and 0.3" hatch
+        # strokes read as faces would block that (69'-10").
         r = _boyland("AR - 3.28.25.pdf", 11)
-        self.assertEqual([w["lf"] for w in typed(r, "W2")], [69.17, 69.17])
+        self.assertEqual([w["lf"] for w in typed(r, "W2")], [70.0, 70.0])
 
     def test_the_stair_wall_is_cut_where_it_leaves_the_stair(self):
         # one 6" wall line tagged P1 along the stair and P2 past it, top and
