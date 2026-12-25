@@ -19,7 +19,8 @@ def _p():
     ("it is not confirmed. pipes through beams are not checked", "it is not confirmed. Pipes through beams are not checked"),
     ("a hole 8 in. wide by 3 ft. long", "a hole 8 in. wide by 3 ft. long"),
     ("it goes there. 12 x 14 in opening", "it goes there. 12 x 14 in opening"),
-    ("near the store and and 2 more", "near the store and 2 more"),
+    ("near the store and and 2 more", "near the store and 2 more"), ("floors 2 and and 3", "floors 2 and 3"), ("drawn in in the wall", "drawn in the wall"),
+    ("10 ft 4 in x 22 in in the slab of floor 2", "10 ft 4 in x 22 in in the slab of floor 2"), ("7 1/2 in in the wall", "7 1/2 in in the wall"),
     ("P-100.00: title 'SITE PLAN & LEGEND' names no level", 'P-100.00: its title "SITE PLAN & LEGEND" names no floor'),
     ("title \"OWNER'S PLAN\" names no level", 'its title "OWNER\'S PLAN" names no floor'),
     ("Compared as it is drawn.", "Compared as it is drawn."), (None, None), ("", "")])

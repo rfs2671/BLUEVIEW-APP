@@ -9,7 +9,8 @@ _ABBREVIATED = r"(?<!\bin)(?<!\bft)(?<!\bno)(?<!\bfl)(?<!\bst)(?<!\bdia)(?<!\bty
 _NEW_SENTENCE = re.compile(r"(?<=[a-z0-9)\"'])" + _ABBREVIATED + r"(\.\s+)([a-z])(?=[a-z]*[\s,:;.])", re.I)
 _NO_LEVEL = re.compile(r"title (['\"])(.*?)\1 names no level")
 _FRAME = re.compile(r"^frame (\S+) (.+?) \(([^()]+)\)$")
-_TWICE = re.compile(r"\b(and|or|the|of|a|in|on|to)( \1\b)+", re.I)
+#: "22 in in the slab" is a size and a place, no word said twice
+_TWICE = re.compile(r"\b(and|or|the|of|a|on|to)(?: \1\b)+|(?<!\d )\b(in)(?: in\b)+", re.I)
 
 
 def sentence(text: Any) -> Any:
@@ -17,7 +18,7 @@ def sentence(text: Any) -> Any:
     if not isinstance(text, str) or not text:
         return text
     t = _NO_LEVEL.sub(lambda m: f'its title "{m.group(2)}" names no floor', text)
-    t = _TWICE.sub(r"\1", t)
+    t = _TWICE.sub(lambda m: m.group(1) or m.group(2), t)
     return _NEW_SENTENCE.sub(lambda m: m.group(1) + m.group(2).upper(), t)
 
 

@@ -110,3 +110,43 @@ def test_every_solid_front_is_listed_and_no_other(seed):
     spans = [(-10, 106)] if solid else [(-10, 48 - g / 2), (48 + g / 2, 106)]
     items, _l = _run(p, p.wall(*spans), err=R.uniform(.3, 2.0))
     assert len(items) == int(solid)
+
+
+def _both(gap=42.0, turn=0.0, word="ELEVATOR", second=None, floors=("FLOOR_3",)):
+    """The same front wall through both checks: the comparison of the two plans, and the elevator's doors. (places of the first, places of the second)"""
+    from lib import plan_clash_concrete as X
+    from tests import test_every_column_and_wall_ends_in_the_ledger as E
+    p = Plan(gap=gap, turn=turn)
+    side = lambda u0, u1, v0, v1: [p.p(u0, v0), p.p(u1, v0), p.p(u1, v1), p.p(u0, v1)]
+    rows = [E.row("shear_wall", poly, level=lv, size=size) for lv in floors for poly, size in ((p.wall((-10, 106))[0], (10, 116)), (side(-10, 0, 0, 72), (10, 72)), (side(96, 106, 0, 72), (10, 72)), (side(-10, 106, 72, 82), (10, 116)))]
+    back = [side(-10, 106, 72, 82)] if second is None else [side(-10, second[0], 72, 82), side(second[1], 106, 72, 82)]
+    arch = p.wall((-10, 48 - gap / 2), (48 + gap / 2, 106)) + [side(-10, 0, 0, 72), side(96, 106, 0, 72)] + back
+    for k in range(4):
+        col = side(300 + 120 * k, 312 + 120 * k, 0, 24)
+        arch.append(col)
+        rows += [E.row("column", col, level=lv, size=(12, 24)) for lv in floors]
+    for r in rows:
+        r.update(track="t", registration={"max_in": .4, "rms_in": .2})
+    pd = X.plan_difference_views(E.check(rows, arch, PPI), "t")
+    ctx = M.Ctx(structure=rows, gated={"structure": rows}, pages=[{"page_id": "A", "sheet_number": "A-004.00"}], scales={"A": PPI}, open_page=lambda r: p,
+                facts={"labels": {"A": [{"text": word, "x": p.word[0], "y": p.word[1]}]}}, result={"plan_differences": pd})
+    return pd, _mod().clash_more(ctx)["items"]
+
+
+@pytest.mark.parametrize("gap", [36, 42, 54])
+@pytest.mark.parametrize("turn", [0, 90, 31])
+def test_the_doors_of_an_elevator_are_said_by_one_check_only(gap, turn):
+    pd, lifts = _both(gap, turn)
+    core = [d for d in pd if "architect's concrete stops" in d["title"]]
+    assert len(core) == 1 and len(lifts) == 1                                # both see it
+    assert _mod().said_once(lifts, pd, {"A": PPI}) == [d for d in pd if d is not core[0]]
+
+
+def test_a_wall_with_anything_more_to_say_stays():
+    pd, lifts = _both(second=(20, 60))                                       # the back wall stops too, and that is no elevator's door
+    assert _mod().said_once(lifts, pd, {"A": PPI}) == pd
+    pd, lifts = _both(word="STORAGE")
+    assert not lifts and _mod().said_once(lifts, pd, {"A": PPI}) == pd
+    pd, lifts = _both(floors=("FLOOR_3", "FLOOR_4"))
+    assert _mod().said_once(lifts, pd, {"A": PPI}) != pd and _mod().said_once([dict(lifts[0], floors=["3"])], pd, {"A": PPI}) == pd
+    assert _mod().said_once(lifts, pd, {}) == pd and _mod().said_once([dict(l, track="other") for l in lifts], pd, {"A": PPI}) == pd

@@ -3663,7 +3663,9 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         views.append(_plain_json({"rank": _plan_rank(it, place), "id": f"plandiff-{track}-{n}", "level": None, "track": track, "a": title, "b": place, "where": place,
                                   "status": status, "kind": V.KIND, "note": " ".join(story + [d_["value"] for d_ in detail]),
                                   "title": title, "place": place, "story": story[:2], "detail": detail, "per_floor": [], "less_certain_floors": [],
-                                  "floors": fl, "floors_text": ft, "crop": crop, "sheets": it.get("sheets_all") or [s for s in ((it["sheets"].get("structural") if moved else None), it["sheets"]["architectural"]) if s],
+                                  "floors": fl, "floors_text": ft, "crop": crop,
+                                  **({"bare_at": [{"centre": x["centre"], "long_in": x["long_in"]} for x in it["stretches"]]} if el == "shear_wall_core" and it.get("stretches") and not doors and not it.get("hits") else {}),
+                                  "sheets": it.get("sheets_all") or [s for s in ((it["sheets"].get("structural") if moved else None), it["sheets"]["architectural"]) if s],
                                   **({"sort": "moved", "off_in": it.get("shift_in") or it.get("out_in")} if moved else
                                      {"sort": "walls", "off_in": it.get("bare_in") or (abs(it["arch_in"][0] - it["struct_in"][0]) if it.get("arch_in") else 0)} if el == "wall" else {}),
                                   "label": None, "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": "structure against architect"}))

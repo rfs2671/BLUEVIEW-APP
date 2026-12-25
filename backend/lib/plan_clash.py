@@ -2708,7 +2708,8 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
     pd_ = result.get("plan_differences") or []
     if pd_:
         shown = [r for r in pd_ if r.get("status") in (STATUS_FLAG, STATUS_WITHIN, STATUS_DIFF)]
-        result["plan_differences"] = L1.join_over_floors(shown, frame, floors_words) + [r for r in pd_ if r not in shown]
+        from lib import plan_clash_lifts
+        result["plan_differences"] = plan_clash_lifts.said_once(rows, L1.join_over_floors(shown, frame, floors_words), ctx.scales) + [r for r in pd_ if r not in shown]
     from lib import plan_clash_floors as F
     for r in rows:
         if r.get("crop"):

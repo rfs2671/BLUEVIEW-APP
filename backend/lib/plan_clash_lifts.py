@@ -185,4 +185,23 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
     return {"items": items, "lines": lines}
 
 
-__all__ = ["KIND", "clash_more", "door_gaps", "lift_words", "solid_across"]
+def said_once(rows: Sequence[dict], differences: Sequence[dict], scales: Dict[str, float]) -> List[dict]:
+    """The places of the comparison of the two plans, without a wall core whose EVERY stretch with no concrete on the architect's plan is the doors of an
+    elevator that has its own line here, on each of its floors. A core with any other such stretch, or on any other floor, stays."""
+    from lib import plan_structural_concrete as SC
+    lifts = [r for r in rows if r.get("kind") == KIND and r.get("record_type") == "clash_more_item" and (r.get("crop") or {}).get("hits")]
+
+    def same(d: dict, at: dict) -> bool:
+        page = str((d.get("crop") or {}).get("page_id"))
+        ppi = scales.get(page)
+        for r in lifts:
+            box = r["crop"]["hits"][0]
+            if ppi and r.get("track") == d.get("track") and str(r["crop"].get("page_id")) == page and {str(f) for f in d.get("floors") or []} <= {str(f) for f in r.get("floors") or []}:
+                wide = math.dist(box[0], box[1]) / ppi
+                if abs(wide - at["long_in"]) <= 6.0 and SC.inside([tuple(map(float, q)) for q in box], np.array([at["centre"]], dtype=float))[0]:
+                    return True
+        return False
+    return [d for d in differences if not (d.get("bare_at") and d.get("status") == M.DIFFERENCE and all(same(d, at) for at in d["bare_at"]))]
+
+
+__all__ = ["KIND", "clash_more", "door_gaps", "lift_words", "said_once", "solid_across"]
