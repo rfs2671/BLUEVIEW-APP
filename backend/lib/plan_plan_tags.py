@@ -1129,7 +1129,9 @@ def _numbers_at_doors(page, found: Sequence[Dict[str, Any]], numbers: Dict[str, 
         looks = {look(t) for _o, t in held}
         at = lambda here, z: sum(look(t) == z for _o, t in here)                    # noqa: E731
         in_look = {z: sum(t["text"] in numbers and look(t) == z for t in tags) for z in looks}
-        good = {z for z in looks if at(agree, z) >= max(1, 3 * at(differ, z)) and 2 * at(held, z) > in_look[z]}
+        # (one number beside one swing of a door that is not read is a room's as well: it takes two of those, or a door read whole)
+        whole = {z for z in looks if sum(1 if o.get("unread") else 2 for o, t in agree if look(t) == z) >= 2}
+        good = {z for z in whole if at(agree, z) >= max(1, 3 * at(differ, z)) and 2 * at(held, z) > in_look[z]}
         if len(good) > 1:                                   # two outlines hold numbers at doors: which is the doors'?
             good = set()
     ok = agree + other + (differ if layered else [])

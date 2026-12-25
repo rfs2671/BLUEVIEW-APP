@@ -515,6 +515,16 @@ def test_a_width_at_an_unread_door_as_wide_as_two_leaves_is_not_a_single_doors()
     assert (got["tags"], got["proven"]) == (2, 1)
 
 
+def test_one_number_beside_one_swing_that_is_not_read_is_not_counted():
+    from lib import plan_plan_tags as ppt
+    tags = [dict(_tag("2", 420.0 * i), shape="round") for i in (1, 2)]
+    doors = [dict(_door(400.0 * i, t, unread=True), arcs=[((400.0 * i, 100.0), 54.0, None)]) for i, t in zip((1, 2), tags)]
+    row = {"2": {"family": "door", "width": 36.0}}
+    counted = lambda ds, ts: sum(it["count"] for it in ppt._numbers_at_doors(None, ds, row, ts, False)[0] if it["counted"])   # noqa: E731
+    assert counted(doors[:1], tags[:1]) == 0 and counted(doors, tags) == 2
+    assert counted([dict(doors[0], unread=False)], tags[:1]) == 1
+
+
 def test_a_width_run_together_with_a_letter_is_no_mark_and_holds_the_width():
     from lib import plan_plan_tags as ppt
     assert all(ppt._INCHES.search(x) for x in ('36"C', '3\'-0"W2', '136"', '36"36"')) and not ppt._INCHES.search("D36")
