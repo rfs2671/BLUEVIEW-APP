@@ -243,6 +243,32 @@ def test_the_time_left_follows_the_sheets_once_they_are_told():
     assert most["high_s"] < half["high_s"] and most["low_s"] < half["low_s"]
 
 
+def test_the_pairs_of_plans_are_told_after_the_sheets_read_for_columns(monkeypatch):
+    """laying the plans of a floor on one another goes on for minutes after the last column is counted, or where none is"""
+    from lib import plan_structural as ST
+    pages = [{"sheet_number": f"S-10{k}", "page_id": str(k)} for k in range(3)]
+    monkeypatch.setattr(ST, "pair_by_level", lambda *a, **k: {"offset": 0, "refused": [], "pairs": [
+        {"s": pages[k], "a": pages[k], "level": f"FLOOR_{k + 1}"} for k in range(2)]})
+    monkeypatch.setattr(ST, "_corroborate_below", lambda staged: staged.clear())
+    monkeypatch.setattr(ST.PS, "load_sheet", lambda pg: {"att": []})
+    monkeypatch.setattr(ST, "register_pair", lambda a, b: {})
+    monkeypatch.setattr(ST, "read_structure", lambda pg: {})
+
+    class Pg:
+        drawings = [{"layer": "x"}]
+
+        def close(self):
+            pass
+    for reads, want in ((3, [(0, 5), (1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]), (0, [(0, 5), (1, 2), (2, 2)])):
+        def read_set(pages, open_page, tick=None, reads=reads):
+            for k in range(reads):
+                tick(k + 1, reads)
+        monkeypatch.setattr(CM, "read_set", read_set)
+        told = []
+        ST.run_track(pages, lambda p: Pg(), track="filed", tick=lambda d, t: told.append((d, t)))
+        assert told == want
+
+
 def test_two_tracks_are_told_as_one_run(monkeypatch):
     from lib import plan_structural as ST
 

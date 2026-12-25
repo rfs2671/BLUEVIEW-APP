@@ -1515,8 +1515,16 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     # concrete columns by their schedule mark (None when no sheet prints a column schedule): counted per floor in the summary
     # whether or not the sheet pairs, and put among a paired sheet's elements below
     from lib import plan_columns_by_mark as CM
+    # a plan read for its columns and a pair of plans laid on one another take about as long as each other, and are told as one run
+    pairs_n, read_n = len(pairing["pairs"]), [0]
+
+    def reading(done: int, total: int) -> None:
+        read_n[0] = total
+        tick(done, total + pairs_n)
+    if tick:
+        tick(0, len(_structural_pages(pages)) + pairs_n)
     try:
-        columns = CM.read_set(pages, open_page, tick)
+        columns = CM.read_set(pages, open_page, reading if tick else None)
         if columns:
             summary["columns_by_mark"] = CM.report(columns)
     except Exception as e:                                                # noqa: BLE001 - recorded, and said by the takeoff
@@ -1551,6 +1559,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             spg.close()
             apg.close()
         staged.append((pr, s, a, lv, levels, typical, rg, got, asheet))
+        if tick:
+            tick(read_n[0] + len(staged), read_n[0] + pairs_n)
     _corroborate_below(staged)
     for pr, s, a, lv, levels, typical, rg, got, asheet in staged:
         rg = with_wall_check(rg, wall_check(got["elements"], asheet, rg))

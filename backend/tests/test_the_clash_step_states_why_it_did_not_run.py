@@ -54,7 +54,7 @@ class TheClashStepStatesItsRefusal(G._Route):
         return [r for r in logs.records if "plan clash" in r.getMessage()]
 
     def test_no_structure_is_a_stated_refusal_not_a_logged_crash(self):
-        def no_structure(tracks, open_page, *, project_id, company_id=None):
+        def no_structure(tracks, open_page, *, project_id, company_id=None, tick=None):
             return {"rows": [], "by_track": {}, "clash_input": []}
         logs, stored, last = self._run(no_structure)
         recs = self._clash_records(logs)
@@ -89,7 +89,7 @@ class TheClashStepStatesItsRefusal(G._Route):
         self.assertFalse(any(r.exc_info for r in self._clash_records(logs)))
 
     def test_a_clash_check_that_crashes_still_logs_its_traceback(self):
-        def one_frame(tracks, open_page, *, project_id, company_id=None):
+        def one_frame(tracks, open_page, *, project_id, company_id=None, tick=None):
             return {"rows": [], "by_track": {}, "clash_input": [{"x": 1}]}
 
         def crash(*a, **k):
