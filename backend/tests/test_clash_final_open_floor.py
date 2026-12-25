@@ -244,3 +244,12 @@ def test_a_door_drawn_half_open_across_a_stair_shuts_along_the_stair_edge(tilt, 
     S = np.array([edge] + walls)
     got = R.door_swings(S, np.array([edge] + walls + arc), 500, 500, ppi)
     assert len(got) == 1 and math.dist(got[0]["open"], at(leaf, 0)) < 1
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0])
+@pytest.mark.parametrize("xs, title", [((112, 118, 124), "3 pipes drawn in a door opening"), ((130, 139, 148), "3 pipes drawn in a door opening or beside it"),
+                                       ((139, 145), "2 pipes drawn right beside a door opening")])
+def test_a_row_of_pipes_that_reaches_past_the_door_is_not_called_all_in_the_opening(xs, title, turn):
+    p = plan(turn=turn)                                             # the door's opening runs from 100 to 136
+    found, _unsure = pipes(run(p, rows_for(p, [(x, 6) for x in xs]), [CORR(p)]))
+    assert [i["title"] for i in found] == [title]

@@ -1696,7 +1696,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
         return out
     if hits:
         r, h = min(hits, key=lambda q: (order[q[1]["how"]], q[1]["beside_in"]))
-        out.update(kind="door", door=h, door_rows=[q for q, _h in hits], stair=not names and sees_stair(S, *mid["_xy"], ppi))
+        out.update(kind="door", door=h, door_rows=[q for q, _h in hits], door_all=len(opened) == sum(q["how"] == h["how"] for _r, q in hits), stair=not names and sees_stair(S, *mid["_xy"], ppi))
         return out
     sealed = next(p.get("closed_sf") for r, p in pl if r is mid) is not None
     psg = None if sealed else passage_at(S, *mid["_xy"], ppi)
@@ -1818,6 +1818,8 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
         d = h["door"]
         near = len(g["door_rows"])
         where = {"swing": "in the swing of a door", "opening": "in a door opening", "beside": "right beside a door opening"}[h["how"]]
+        if h["how"] != "beside" and not all(q["g"].get("door_all", True) for q in grp):
+            where += " or beside it"                              # one of a row stands there, not every one
         title = f"{word} drawn {where}"
         place = f"In the {room}, at a door" if room else "At a door" + (" in sight of a stair" if g.get("stair") else "") + by
         if h["how"] == "beside":
