@@ -516,13 +516,17 @@ class ThePassKeepsWhatItCannotPlace(unittest.TestCase):
         self.assertEqual(row["tag_id"], "V-3")
 
 
-class TheNoteBesideATagIsNotRead(unittest.TestCase):
-    """The note's OCR was stored and read by nothing (no size is stored from it): it is not made any more."""
+class TheNoteBesideATagSaysOnlyWhichWayThePipeGoes(unittest.TestCase):
+    """The clash check needs the UP and the DN of the note beside a tag (plan_clash_rooms.ocr_way). NO SIZE is stored from it: that ruling stands."""
 
-    def test_no_note_image_reaches_the_reader(self):
+    def test_the_note_is_on_the_row_and_no_size_is(self):
         PS = _ps("run_stacks", "note_strokes", "note_image")
         page, _pc = _sheet_with_one_stack()
-        note = {"top": [[(10.0, 10.0), (40.0, 14.0)]]}
+        (tag,) = PS.locate(page)["tags"]
+        page, _pc = _sheet_with_one_stack()
+        x, y = tag["x"], tag["y"]
+        letters = lambda x0: [[(x0, y - 3), (x0, y + 3)], [(x0, y + 3), (x0 + 3, y + 3)], [(x0 + 4.5, y + 3), (x0 + 4.5, y - 3)], [(x0 + 4.5, y - 3), (x0 + 7.5, y - 3)]]
+        note = {"left": letters(x - tag["r"] - 10.0), "right": letters(x + tag["r"] + 2.0)}
         real, PS.note_strokes = PS.note_strokes, lambda *a, **k: dict(note)
         self.addCleanup(setattr, PS, "note_strokes", real)
         seen = []
@@ -530,13 +534,16 @@ class TheNoteBesideATagIsNotRead(unittest.TestCase):
 
         def reader(png):
             seen.append(png)
+            if png == word:
+                return [(5, 10, "UP", 0.9)]
             return [(0.2 * _width(png), 10, "V", 0.9), (0.55 * _width(png), 10, "3", 0.9)]
+        word = PS.note_image(note["left"])[0]
         got = PS.run_stacks([("filed", [p])], lambda pg: page, reader=reader, place=False)
         (row,) = [r for r in got["rows"] if r.get("record_type") == "stack"]
         self.assertEqual(row["tag_id"], "V-3")
-        self.assertTrue(seen)
-        self.assertNotIn(PS.note_image(note["top"])[0], seen)
-        self.assertNotIn("note_ocr", row)
+        self.assertEqual(seen.count(word), 1)
+        self.assertEqual(set(row["note_ocr"].values()), {"UP"})
+        self.assertFalse([k for k in row if "size" in k and row[k]], row)
 
 
 class ThePipeRunsGoToC1Too(unittest.TestCase):

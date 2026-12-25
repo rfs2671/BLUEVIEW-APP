@@ -36,6 +36,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_clash_ceiling as CE
 from lib import plan_clash_more as M
 from lib import plan_floor_order as FO
 
@@ -1615,6 +1616,8 @@ _BOTH = re.compile(r"\b(?:UP|RISES?)\s*(?:&|8|\+|/|AND)\s*(?:DN|DOWN)\b|\b(?:DN|
 def ocr_said(row: dict) -> List[str]:
     """The direction words read from the picture of this pipe's note, as they stand there: ["UP", "DN"]."""
     note = row.get("note_ocr")
+    if row.get("_sign") == "down" and ocr_way(row) == "down" and ocr_way(dict(row, _sign=None)) != "down":
+        return ["DN"]
     text = " ".join(str(t or "").upper() for t in (note.values() if isinstance(note, dict) else [note] if note else ()))
     return ["UP"] * any(w in _NOTE_UP for w in re.findall(r"[A-Z]+", text)) + ["DN"] * any(w in _NOTE_DOWN for w in re.findall(r"[A-Z]+", text))
 
@@ -1635,8 +1638,8 @@ def ocr_way(row: dict) -> str:
         if any(w not in _NOTE_PIPES | _NOTE_UP | _NOTE_DOWN and (len(w) > 2 or w in ("TO", "FR", "BE")) and w not in _NOTE_MARKS for w in words):
             return ""
         got.add("unclear" if up and down and not _BOTH.search(plain) else "down" if down else "up")
-    if len(got) > 1:
-        return "unclear"
+    if len(got) > 1 or "unclear" in got:
+        return "down" if row.get("_sign") == "down" else "unclear"  # both words stand there, and the circle is the set's own sign for a pipe going down
     if got == {"up"} and row.get("_below"):                        # the same tag stands on a lower floor: a DN beside this UP was not read
         return ""
     return got.pop() if len(got) == 1 else ""
@@ -2468,12 +2471,20 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
             stay = [r for r in todo if not any(point_in_poly(r["_xy"], [tuple(q) for q in c]) for c in polys)] if polys else todo
             out[key] = len(todo) - len(stay)
             todo = stay
-        runs = segments([d for d in pg.drawings if layers and str(d.get("layer") or "") in layers]) if any(way([r]) == "up" for r in todo) else np.zeros((0, 4))
+        runs = segments([d for d in pg.drawings if layers and str(d.get("layer") or "") in layers])
+        if not len(runs):                                          # a sheet without layers: the pipe lines as the stacks reader took them from the ink
+            runs = np.array([[v * k for v in q[:4]] for w in ctx.plumbing if w.get("record_type") == "pipe_segments" and str(w.get("plumbing_page_id")) == str(page_row.get("page_id"))
+                             and w.get("track") == rows[0].get("track") for q in w.get("segments_p") or []], dtype=float).reshape(-1, 4)
         for r in todo:
-            r["_turned"] = way([r]) == "up" and met_sideways(runs, r["_xy"], float(r.get("stack_radius_pt") or 3.0), ppi)
+            r["_met"] = way([r]) in ("up", "down") and met_sideways(runs, r["_xy"], float(r.get("stack_radius_pt") or 3.0), ppi)
+            r["_turned"] = r["_met"] and way([r]) == "up"
         if out["arch"] and any(m.get("polygon_a") and str((m.get("a_sheet") or {}).get("page_id")) == arch_id for m in (ctx.gated or {}).get("structure") or []):
             out["ink"] = ink()                                     # the doors beside the structural members are looked for in it
         out["groups"] = [read_group(S, ink, g, labels, ppi, bg["solid"], bg["small"]) for g in together(todo, ppi)]
+        for g in out["groups"]:                                    # some of them may turn out to hang under the ceiling (plan_clash_ceiling): the others are then read alone
+            if g["where"] == "open" and len({r["_turned"] for r in g["rows"]}) == 2:
+                beside_ = _near(ink(), *g["centre"], (REACH_IN / 2 + TOGETHER_IN * len(g["rows"])) * ppi)
+                g["_again"] = lambda rows_, beside_=beside_: read_group(S, beside_, rows_, labels, ppi, bg["solid"], bg["small"])
         # no engineer's plan lies under this sheet: a wall or a column the sheet itself marks as the structure's is still told
         out["marked"] = []
         if not any(solid.values()):
@@ -2595,7 +2606,13 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
             lowest[(t_, r["tag_id"])] = min(lowest.get((t_, r["tag_id"]), 99), floor_no(r))
     for t_, by_ in by_track.items():
         for k, rs in by_.items():
-            by_[k] = [dict(r, _below=lowest[(t_, r["tag_id"])] < floor_no(r)) if r.get("tag_id") else r for r in rs]
+            # a second circle of the same tag on this sheet is the other end of a pipe that moves over here: the UP is then the whole note of this one
+            moved = lambda r: any(q is not r and q.get("tag_id") == r["tag_id"] and math.dist(q["stack_at"], r["stack_at"]) > 6.0 * float(r.get("stack_radius_pt") or 3.0) for q in rs)
+            by_[k] = [dict(r, _below=lowest[(t_, r["tag_id"])] < floor_no(r) and not moved(r)) if r.get("tag_id") else r for r in rs]
+        every = [r for rs in by_.values() for r in rs]
+        if CE.signs_proven(every, lambda r: way([r])):
+            for k, rs in by_.items():
+                by_[k] = [dict(r, _sign={"open": "down", "closed": "up"}.get(r.get("pipe_drawn"))) if len(r.get("pipe_layers") or []) <= 1 else r for r in rs]
     tracks = list(dict.fromkeys([r.get("track") for r in ctx.plumbing] + [r.get("track") for r in ctx.structure] + [t for t, _p in ctx.by_track or ()]))
     tracks = [t for t in tracks if t is not None] or tracks[:1]    # a summary row carries no track of its own
     what = "Pipes standing on the open floor, in corridors and in doorways"
@@ -2624,6 +2641,7 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
         for why, ps in bad.items():
             lines.append(M.not_compared(KIND_PIPES, track=track, what="Pipes in open rooms on " + _names([_sheet_no(p) for p in ps]), why=why,
                                         page_id=ps[0].get("page_id"), sheet=ps[0].get("sheet_number")))
+        hung = CE.settle(ctx, track, read, lambda r: way([r]))
         found, unsure, inside, framed = [], defaultdict(list), 0, 0
         for sh in read:
             inside += sh.get("in_concrete") or 0
@@ -2642,6 +2660,7 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
                                         why=f"it could not be told whether {'it stands' if n == 1 else 'they stand'} in a wall, a shaft, a fixture or on the open floor"))
         if read:
             t = f"every {'other ' if unsure else ''}pipe placed on {_names([_sheet_no(q['page']) for q in read])}, against the walls, doors and rooms drawn under it"
+            t += CE.words(hung, _sheet_no)
             if framed:
                 t += f"; {_n(framed)} inside a steel wall or post of the structural plan {'is' if framed == 1 else 'are'} not on the open floor and not listed here"
             against = any(c.get("track") == track and any((c.get("counts") or {}).get(k) for k in ("columns", "shear_walls")) for c in (ctx.result or {}).get("coverage") or [])
