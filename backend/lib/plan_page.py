@@ -376,6 +376,37 @@ class PlanPage:
             self._word_boxes = self._reconcile_frame(list(got))
         return self._word_boxes
 
+    def letters(self) -> List[Tuple[str, float, float, float, float]]:
+        """[(letter, x0, top, x1, bottom)] of every printed letter, by its own shape and in the ink's frame. A word's box does
+        not say that one of its digits is small and raised (lib.plan_printed_widths.spelled_raised). A page that is closed is
+        opened once more for it; one whose file is gone has no letters."""
+        if self.too_dense:
+            return []
+        out = []
+        with PDFIUM_LOCK:
+            doc, pg = None, self._pg
+            if pg.raw is None:
+                import pypdfium2 as pdfium
+                try:
+                    doc = pdfium.PdfDocument(self.path)
+                    pg = doc[self.page_number - 1]
+                except (OSError, pdfium.PdfiumError):
+                    return []
+            tp = pg.get_textpage()
+            try:
+                for i in range(tp.count_chars()):
+                    ch = tp.get_text_range(i, 1)
+                    if ch and not ch.isspace():
+                        l, b, r, t = tp.get_charbox(i)
+                        (xa, ya), (xb, yb) = self._to_display(l, b), self._to_display(r, t)
+                        out.append((ch, min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
+            finally:
+                tp.close()
+                if doc is not None:
+                    pg.close()
+                    doc.close()
+        return out
+
     # -- one frame for words and ink ---------------------------------------
     @property
     def frame_shift(self) -> Optional[Tuple[float, float]]:

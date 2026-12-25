@@ -192,7 +192,7 @@ def test_a_closets_depth_where_the_mark_stands_is_not_the_doors_width():
     door = {"mark": "D36", "leaves": 2, "own": own, "width_in": None, "text": None, "drawn_in": 22.0, "pair_said": False, "each": False,
             "spare": [{"text": '36" X 84"', "width_in": 18.0, "leaves": 2, "v": 36.0, "why": "untagged", "said": None, "box": [0, 0, 9, 9], "sure": True}]}
     got = sq._its_width(door, {36.0}, False, False)
-    assert got["leaves"] * got["width_in"] == 36.0 and "1'-10\"" in got["notes"][0][1] and "not used" in got["notes"][0][1]
+    assert got["leaves"] * got["width_in"] == 36.0 and "1'-10\"" in got["notes"][0]["figure"] and "not used" in got["notes"][0]["how"]
     marked = sq._its_width(door, {36.0}, True, False)               # V.I.F.: what is printed at the door still wins
     assert marked["width_in"] == 22.0
 
@@ -212,9 +212,18 @@ def test_a_text_that_is_not_read_whole_is_no_width():
 
 
 def test_a_second_width_at_a_door_is_named_with_the_one_that_is_used(tmp_path):
-    items = _one_type(tmp_path, "2'-10\" x 8'-0\"", "WIDTH V.I.F.", Sheet().put("D-3", 30, ['30"', ("2'-0\"", 0, 14)]))
+    items = _one_type(tmp_path, "2'-10\" x 8'-0\"", "WIDTH V.I.F.", Sheet().put("D-3", 30, ['30"', ("2'-0\"", 0, 26)]))
     said = _words(items, "D-3")
     assert "30\" doors 1" in said and "2'-0\" is printed near it and not used" in said and "sheet A-101" in said
+
+
+def test_two_widths_typed_one_under_the_other_are_the_doors_only_where_the_leaf_measures_one(tmp_path):
+    """Neither line says which of the two it is. (These sheets draw a leaf 2" short: the one of 32 is 30 long.)"""
+    lines = ['30"', ("2'-0\"", 0, 14)]
+    said = _words(_one_type(tmp_path, "2'-10\" x 8'-0\"", "WIDTH V.I.F.", Sheet().put("D-3", 32, lines)), "D-3")
+    assert "30\" doors 1" in said and "2'-0\" is printed near it and not used" in said, said
+    said = _words(_one_type(tmp_path, "2'-10\" x 8'-0\"", "WIDTH V.I.F.", Sheet().put("D-3", 30, lines)), "D-3")
+    assert "2'-10\" doors 1 (size to confirm)" in said and '30"' in said and "2'-0\"" in said and said.count("not used") == 1, said
 
 
 # ── no note: asked or named, never dropped ─────────────────────────────────

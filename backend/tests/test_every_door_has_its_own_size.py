@@ -211,19 +211,30 @@ def test_a_width_with_the_mark_of_a_door_that_cannot_be_read_is_not_lost(tmp_pat
 
 @pytest.mark.parametrize("text", ['42" H W.I. RAIL', '42" RAILING', '42" HIGH GUARDRAIL'])
 def test_the_height_of_a_railing_beside_a_balcony_doors_mark_is_no_width(tmp_path, text):
+    """It is not asked and not ordered. It is named, as every figure with other words beside it is: nothing knows what a railing is."""
     plan = Walled().plain()
     plan.oval((722, 726), "D-3")
     plan.text((722, 742), text)
     items = _items(tmp_path, plan, ["D-3", "3'-0\" x 8'-0\"", "AL", ""])
-    assert _qty(items, "D-3") == [1] and not sq.every("p", items) and "42" not in T._words(items, "D-3")
+    assert _qty(items, "D-3") == [1] and not sq.every("p", items) and not _sizes(items, "D-3")
+    said = T._words(items, "D-3")
+    assert '42"' in said and "printed near it and not used" in said and "RAIL" in said, said
 
 
 # ── however it is spelled ──────────────────────────────────────────────────
 
-@pytest.mark.parametrize("text", ["2'-06\"", "2'-06\" x 8'-00\"", "2/6", "2/6 x 8/0", "2-6/8-0", "30W x 96H", "2'-6\" x 1 3/4\" x 8'-0\"", "2'-6\" LONG LEAF"])
+@pytest.mark.parametrize("text", ["2'-06\"", "2'-06\" x 8'-00\"", "2/6", "2/6 x 8/0", "2-6/8-0", "30W x 96H", "2'-6\" x 1 3/4\" x 8'-0\""])
 def test_a_width_is_the_doors_however_it_is_spelled(tmp_path, text):
     items = T._one_type(tmp_path, "2'-10\" x 8'-0\"", VIF, T.Sheet().put("D-3", 30, text))
     assert _sizes(items, "D-3") == [(30, 1, 1)], T._words(items, "D-3")
+
+
+def test_a_word_that_is_not_one_of_a_doors_own_width_is_settled_by_the_leaf(tmp_path):
+    """Of two uneven leaves the long one may be meant. (These sheets draw a leaf 2" short: the one of 32 is 30 long.)"""
+    for drawn, sizes in ((32, [(30, 1, 1)]), (30, [])):
+        items = T._one_type(tmp_path, "2'-10\" x 8'-0\"", VIF, T.Sheet().put("D-3", drawn, "2'-6\" LONG LEAF"))
+        assert _sizes(items, "D-3") == sizes, T._words(items, "D-3")
+        assert sizes or "2'-6\" is printed near it and not used" in T._words(items, "D-3")
 
 
 @pytest.mark.parametrize("text", ['30"+30"', "2'-6\" + 2'-6\""])

@@ -884,7 +884,8 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
         return []
     words = pts.word_frame(page)[0] or []
     ppi = dl.sheet_scale(words) or 1.0
-    found = gate.settle_marks(found, ppi)
+    words = pw.spelled_raised(words, page, [o["centre"] for o in found if o.get("centre")], gate.FAR_IN * ppi)
+    found = gate.place_marks(found, getattr(page, "drawings", None), ppi, [_mid(w) for w in words])
     proven = [(o["drawn_in"], o["width_in"]) for o in found if o.get("width_in") is not None]
     held = [(t["x"], t["y"]) for o in found for t in o.get("tags") or []]
     loose = [_mid(w) for w in words if str(w[0]).strip().upper() in marks and re.search(r"[A-Za-z]", str(w[0]))
@@ -893,7 +894,7 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
     for o, book in zip(found, books):               # a door that a mark standing off it may name: its size is to be confirmed for that mark
         own = book["own"]
         if own and o.get("far") and own["text"]:
-            at = [(math.dist(o["centre"], x["centre"]), n) for n, x in enumerate(found) if x.get("leaves") == [] and x["tags"][0]["text"] == o.get("may_be")]
+            at = [(math.dist(o["centre"], x["centre"]), n) for n, x in enumerate(found) if x.get("leaves") == [] and x.get("tags") and not x.get("gap") and x["tags"][0]["text"] == o.get("may_be")]
             if at and not books[min(at)[1]]["own"]:
                 books[min(at)[1]]["spare"].append({k: own[k] for k in ("text", "width_in", "leaves", "v", "said", "box")} | {"why": "apart"})
     out = []
@@ -915,7 +916,7 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
                     "each": n == 2 and sum(x["text"] == t["text"] for x in o["tags"]) == 2,
                     "pair_said": bool(own and (own["said"] and not own.get("twin") or own["whole"])),
                     "unpaired": n == 2 and not (own and (own["said"] and not own.get("twin") or own["whole"] and own.get("dim"))) and not dl.one_opening(o),
-                    "width_in": None, "text": None, "own": own, "spare": book["spare"], "drawn_in": o.get("drawn_in"),
+                    "width_in": None, "text": None, "own": own, "spare": book["spare"], "drawn_in": o.get("drawn_in"), "measures": gate.measures(o, found),
                     "no_opening": bool(own and o.get("width_in") is None and "no wall opening" in str(o.get("why") or "")),
                     "box": [round(v, 1) for v in o["box"]], "label": [round(v, 1) for v in label] if label else None, "tag": _label_at(t, words),
                     "near": _near_room(o["box"], words, ppi), "drawn": drawn, "crowd": _crowd(o["box"], words)})
@@ -1145,7 +1146,8 @@ def settle(items: Sequence[Dict[str, Any]], facts: Sequence[Dict[str, Any]], rea
             elif other and stated:
                 agree = sum(len(d["levels"]) or 1 for d in printed if d not in other)
                 bare = sum(len(d["levels"]) or 1 for d in doors if d["width_in"] is None)
-                new = [dict(_doubt(f, mark, g, stated, other, track, agree, look, bare), group=f"{'/'.join(families)}#{mark}#{stated:g}") for f, g in zip(families, got)]
+                unsure = any(d["width_in"] is None and (d.get("unsure") or d.get("notes")) for d in doors)
+                new = [dict(_doubt(f, mark, g, stated, other, track, agree, look, bare), unsure=unsure, group=f"{'/'.join(families)}#{mark}#{stated:g}") for f, g in zip(families, got)]
                 placed = next((n for n in new if (n["schedule_place"] or {}).get("box")), None)
                 if placed:                          # one row stands in both: either sheet shows it
                     new = [n if (n["schedule_place"] or {}).get("box") else dict(n, schedule_place=placed["schedule_place"]) for n in new]
@@ -1196,6 +1198,10 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
     from lib import plan_size_gate as gate
     own, notes, spare = d.get("own"), [], list(d.get("spare") or [])
     out = dict(d, notes=notes)
+
+    def note(v: Any, text: str, how: str, why: str, kind: str, doubt: bool = True, beside: str = "") -> None:
+        """A width printed at the door that is not simply its width. `doubt`: it leaves the door's size open."""
+        notes.append({"v": v, "figure": text, "how": how, "why": why, "of": kind, "beside": beside, "doubt": doubt, "words": f"{text} {how}: {why}"})
     pair_row = bool(d.get("each")) and d["leaves"] == 2     # the row's width may be one leaf's or both's
 
     def agrees(x: Dict[str, Any]) -> bool:
@@ -1219,26 +1225,28 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
             drawn = "one leaf is drawn" if d["leaves"] == 1 else "two leaves are drawn"
         same = any(_fits(dict(d, **size), w, metric) for w in could)
         doubt = "" if same or agrees(own) else gate.against(d, own, could, vif)
-        if doubt and own.get("shared") and not own.get("foreign"):      # told with the other figures of the two doors
+        if (same or agrees(own)) and gate.not_its_own(d, own, could):       # APT 2-10 is no print of the 2'-10" the schedule gives, and nothing disagrees
+            out["unsure"] = True
+        elif doubt and own.get("shared") and not own.get("foreign"):      # told with the other figures of the two doors
             spare = [{"text": own["text"], "v": own["v"], "why": "either"}] + spare
         elif doubt:                                 # it does not pass the gate: the schedule's size stays, to be confirmed
-            notes.append((own["v"], f"{text} is printed near it and not used: {doubt}"))
+            note(own["v"], text, NEAR, doubt, "foreign" if own.get("foreign") else "lined" if own.get("lined") else "beside" if own.get("beside") else "unpaired", beside=str(own.get("foreign") or ""))
         elif own["fits"] and (vif or asks or same or not d.get("no_opening")) or same:
             out.update(size)
         elif agrees(own):
             pass
         elif own["fits"]:
-            notes.append((own["v"], f"{text} is printed at it and not used: no wall opening is found round the leaf, a cabinet or a shower door is drawn the same way"))
+            note(own["v"], text, AT, "no wall opening is found round the leaf, a cabinet or a shower door is drawn the same way", "cabinet")
         elif own.get("neighbour"):
-            notes.append((own["v"], f"{text} is printed near it and not used: it may be the next door's"))
+            note(own["v"], text, NEAR, WHY["either"][0], "either")
         elif vif or asks:
             out.update(size)
-            notes.append((None, f"{text} is printed at it and {'used' if vif else 'asked about'}: {drawn}"))
+            note(None, text, f"is printed at it and {'used' if vif else 'asked about'}", drawn, "drawn")
         else:
-            notes.append((own["v"], f"{text} is printed at it and not used: {drawn}"))
+            note(own["v"], text, AT, drawn, "drawn")
     either = [x for x in spare if x["why"] == "either" and not agrees(x)]
     if len(either) > 1 and out["width_in"] is None:                # what two doors could own is told once
-        notes.append(([x["v"] for x in either], f"{_and([_as_text(x['text']) for x in either[:3]] + ([f'{len(either) - 3} more'] if len(either) > 3 else []))} are printed near it and not used: each may be the next door's"))
+        note([x["v"] for x in either], _some([_as_text(x["text"]) for x in either]), "are printed near it and not used", WHY["either"][1], "either")
         spare = [x for x in spare if x["why"] != "either"]
     for x in spare:
         settled = out["width_in"] is not None and any(_fits(out, w, metric) for w in could)
@@ -1246,14 +1254,36 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
             continue                                # the schedule's own size once more
         if settled and own["fits"] and (x.get("sure") or x["v"] > pw.WIDEST_LEAF_IN * d["leaves"]):
             continue                                # the door has the schedule's size printed and drawn: the other is another door's, or no leaf is that wide
-        why = {"clear": "it is a clear or a least opening", "hole": "it is the opening in the wall or the frame, not the door", "thing": "its words say it is the size of something else", "uneven": "it gives two leaves of two widths", "bare": "it has no unit", "wide": "one leaf is drawn, and no leaf is that wide" if d.get("drawn_in") else "no leaf is that wide",
-               "untagged": "it is as near to a door that has no mark", "next": "it may be the next door's, whose leaf is drawn so", "either": "it may be the next door's", "apart": "it is printed at a door this mark stands apart from", "off": "it stands off the door's mark",
-               "opening": f'it is the length of a line drawn beside the doorway, and {"the leaf is" if d["leaves"] == 1 else "the leaves are"} drawn about {round(d.get("drawn_in") or 0)}" wide',
-               "second": f"{_as_text(own['text']) or _inch(own['v'])} is printed at {'the door itself' if out['width_in'] is not None or agrees(own) else 'it too'}" if own else ""}.get(x["why"]) or "it is not certain that it is this door's"
-        notes.append((x["v"], f"{_as_text(x['text'])} is printed near it and not used: {why}"))
+        if x["why"] == "second" and any(n["of"] == "foreign" and _as_text(x["text"]) in n["beside"] for n in notes):
+            continue                                # told with the figure it is printed with
+        why = {"wide": "one leaf is drawn, and no leaf is that wide" if d.get("drawn_in") else "no leaf is that wide",
+               "opening": "it is the length of a line drawn beside the doorway" + (f', and {"the leaf is" if d["leaves"] == 1 else "the leaves are"} drawn about {round(d["drawn_in"])}" wide' if d.get("drawn_in") else ""),
+               "second": f"{_as_text(own['text']) or _inch(own['v'])} is printed at {'the door itself' if out['width_in'] is not None or agrees(own) else 'it too'}" if own else ""}.get(x["why"]) \
+            or WHY.get(x["why"], WHY["near"])[0]
+        note(x["v"], _as_text(x["text"]), NEAR, why, x["why"], _leaves_open(x, d, could))
     # the schedule's size stays, and nothing says it is settled: not even that size once more, printed at the door itself
-    out["confirm"] = out["width_in"] is None and bool(notes) and not (own and agrees(own) and not own.get("shared") and not own.get("foreign"))
+    out["confirm"] = out["width_in"] is None and any(n["doubt"] for n in notes) and not (own and agrees(own) and not own.get("shared") and not own.get("foreign"))
     return out
+
+
+def _leaves_open(x: Dict[str, Any], d: Dict[str, Any], could: set) -> bool:
+    """A figure that is not used leaves the size of the door open. One that says itself what else it is does not, where the schedule's
+    size goes with it: a clear opening is no wider than its door, the hole in the wall or the frame is as wide or a little wider, and
+    the leaf is not drawn at another width."""
+    from lib import plan_printed_widths as pw
+    if x["why"] == "axis":
+        return False
+    if x["why"] not in ("clear", "hole"):
+        return True
+    n, sizes = d["leaves"], [w for w in could if w]
+    fits = [w for w in sizes if (x["v"] <= w + 0.01 if x["why"] == "clear" else w - 0.5 <= x["v"] <= w + pw.ROUGH_IN)]
+    return not (fits or sizes and x["v"] > pw.WIDEST_LEAF_IN * n + pw.ROUGH_IN) or bool(d.get("drawn")) and _drawn_apart(d, fits or sizes)
+
+
+def _drawn_apart(d: Dict[str, Any], sizes: Sequence[float]) -> bool:
+    """The leaf is clearly drawn at a width that is none of these."""
+    one, least = d["drawn"]["in"], CLEARLY_IN if d["drawn"]["proven"] else CLEARLY_UNPROVEN_IN
+    return all(abs(w - size) >= least for size in sizes for w in ({one} if d["leaves"] == 1 else {one, 2 * one}))
 
 
 def _look(doors: Sequence[Dict[str, Any]], stated: Optional[float], could: set, vif: bool) -> List[Dict[str, Any]]:
@@ -1263,11 +1293,11 @@ def _look(doors: Sequence[Dict[str, Any]], stated: Optional[float], could: set, 
     for d in doors:
         if d.get("joined"):
             out.append(dict(d, words="one mark, and the drawing seems to show two leaves: they may be two doors that stand near each other"))
-        out += [dict(d, words=words, printed=True, not_used=v, confirm=bool(d.get("confirm"))) for v, words in d.get("notes") or []]
+        out += [dict(d, **n, printed=True, not_used=n["v"], confirm=bool(d.get("confirm"))) for n in d.get("notes") or []]
         if d["width_in"] is not None or d.get("notes") or not (vif and stated and d.get("drawn")):
             continue
-        one, least = d["drawn"]["in"], CLEARLY_IN if d["drawn"]["proven"] else CLEARLY_UNPROVEN_IN
-        if all(abs(w - stated) >= least for w in ({one} if d["leaves"] == 1 else {one, 2 * one})):
+        one = d["drawn"]["in"]
+        if _drawn_apart(d, [stated]):
             out.append(dict(d, words=(f'drawn about {round(one)}" wide' if d["leaves"] == 1 else f'drawn as two leaves about {round(one)}" wide each')
                             + f", listed as {feet(stated)}"))
     return out
@@ -1275,7 +1305,7 @@ def _look(doors: Sequence[Dict[str, Any]], stated: Optional[float], could: set, 
 
 def _look_places(look: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [dict({"sheet": d["sheet"], "box": d["box"], "near": d["near"], "words": d["words"], "drawn": (d.get("drawn") or {}).get("in")},
-                 **({"printed": True, "not_used": d.get("not_used")} if d.get("printed") else {}),
+                 **({"printed": True, "not_used": d.get("not_used"), **{k: d.get(k) for k in ("figure", "how", "why", "of", "beside")}} if d.get("printed") else {}),
                  **({"confirm": max(1, len(d.get("levels") or []))} if d.get("confirm") else {})) for d in look]
 
 
@@ -1469,30 +1499,68 @@ def _note_words(note: Dict[str, str]) -> str:
     return f'says "{note["text"]}"' + (f' under {note["column"]}' if note.get("column") else "")
 
 
-#: how many places are told of the doors whose size is to be confirmed for one reason
-LOOK_PLACES = 6
+#: how many places are told of the doors that have one kind of reason, and how many figures and words of them
+LOOK_PLACES, LOOK_FIGURES = 6, 3
+NEAR, AT = "is printed near it and not used", "is printed at it and not used"
+#: why a figure is not used: of one, and of several
+WHY = {"clear": ("it is a clear or a least opening", "they are clear or least openings"),
+       "hole": ("it is the opening in the wall or the frame, not the door", "they are openings in the wall or frames, not doors"),
+       "thing": ("its words say it is the size of something else", "their words say they are sizes of something else"),
+       "axis": ("its words say that it is another measure than a width", "their words say that they are other measures than a width"),
+       "uneven": ("it gives two leaves of two widths", "each gives two leaves of two widths"), "bare": ("it has no unit", "they have no unit"),
+       "wide": ("no leaf is that wide", "no leaf is that wide"),
+       "untagged": ("it is as near to a door that has no mark", "each is as near to a door that has no mark"),
+       "next": ("it may be the next door's, whose leaf is drawn so", "each may be the next door's, whose leaf is drawn so"),
+       "either": ("it may be the next door's", "each may be the next door's"),
+       "apart": ("it is printed at a door this mark stands apart from", "each is printed at a door the mark stands apart from"),
+       "off": ("it stands off the door's mark", "they stand off the doors' marks"),
+       "near": ("it is not certain that it is this door's", "it is not certain that they are these doors'"),
+       "foreign": ("", "{beside} printed with them, so they may be the size of something else"),
+       "lined": ("", "a line as long as each says is drawn along it, so they may be the length of something else"),
+       "beside": ("", "another width is printed there too"), "second": ("", "another width is printed there too"),
+       "opening": ("", "each is the length of a line drawn beside a doorway, and the leaf is drawn at another width"),
+       "drawn": ("", "the leaves there are drawn at another width")}
+
+
+def _some(names: Sequence[str]) -> str:
+    """The first few of them, each once: 28", 30", 2-6 and 4 more."""
+    got = list(dict.fromkeys(names))
+    return _and(got[:LOOK_FIGURES] + ([f"{len(got) - LOOK_FIGURES} more"] if len(got) > LOOK_FIGURES else []))
+
+
+def _why_words(told: Sequence[Dict[str, Any]]) -> str:
+    """Why the widths of these places are not used, in one clause: the words of the one reason there is, or, where the figures differ,
+    the first figures and the kind of reason."""
+    if len({d["words"] for d in told}) == 1:
+        return str(told[0]["words"])
+    figures, beside, whys = _some([str(d["figure"]) for d in told]), list(dict.fromkeys(str(d.get("beside") or "") for d in told)), {str(d["why"]) for d in told}
+    many = len({str(d["figure"]) for d in told}) > 1
+    how = re.sub(r"^(?:is|are) ", "are " if many else "is ", str(told[0]["how"])).replace(" it ", " them ")
+    why = next(iter(whys)) if len(whys) == 1 and not many else WHY.get(str(told[0]["of"]), ("", next(iter(whys))))[1].format(beside=f"{_some(beside)} {'is' if len(beside) == 1 else 'are'}")
+    return f"{figures} {how}: {why}"
 
 
 def _look_words(look: Sequence[Dict[str, Any]]) -> str:
-    """"Size to confirm at 3 doors. Look at one on sheet A-101 near BATH and 2 on sheet A-102 (why)": the places of one reason together, the
-    first LOOK_PLACES of them. Every printed width is named; of the leaves that are only drawn at another width, four places."""
+    """"Size to confirm at 3 doors. Look at one on sheet A-101 near BATH and 2 on sheet A-102 (why)": the places of one kind of reason
+    together, the first LOOK_PLACES of them. Every printed width is named; of the leaves that are only drawn at another width, four places."""
     if not look:
         return ""
     n = _to_confirm({"look": look})
-    groups: Dict[str, Dict[Tuple[str, str], int]] = {}
+    groups: Dict[str, Tuple[Dict[Tuple[str, str], int], List[Dict[str, Any]]]] = {}
     left, plain = 0, 0
     for d in sorted(look, key=lambda d: not d.get("printed")):
-        at = (str(d["sheet"]), str(d.get("near") or ""))
-        if not d.get("printed") and at not in groups.get(str(d["words"]), {}):
+        at, kind = (str(d["sheet"]), str(d.get("near") or "")), f"{d['of']}|{d['how']}" if d.get("of") else str(d["words"])
+        if not d.get("printed") and at not in groups.get(kind, ({}, []))[0]:
             plain += 1
             if plain > 4:
                 left += 1
                 continue
-        got = groups.setdefault(str(d["words"]), {})
+        got, told = groups.setdefault(kind, ({}, []))
         got[at] = got.get(at, 0) + 1
+        told.append(d)
     said = ", ".join(_and([f"{'one' if k == 1 else k} on sheet {sheet}{' near ' + near if near else ''}" for (sheet, near), k in list(at.items())[:LOOK_PLACES]]
-                          + ([f"{sum(list(at.values())[LOOK_PLACES:])} more"] if len(at) > LOOK_PLACES else [])) + f" ({why})"
-                     for why, at in groups.items())
+                          + ([f"{sum(list(at.values())[LOOK_PLACES:])} more"] if len(at) > LOOK_PLACES else [])) + f" ({_why_words(told)})"
+                     for at, told in groups.values())
     return (f"Size to confirm at {_doors(n)}. " if n else "") + f"Look at {said}" + (f" and {left} more" if left else "")
 
 
@@ -1714,7 +1782,7 @@ def _ask_of(it: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "left": [w for w in _far(it["by_width"], stated) if w not in plan and abs(w["width_in"] - stated) >= SAME_SIZE_IN],
                 "places": places, "schedule_place": it["schedule_place"], "more": None,
                 "mark": str(it["subject"]), "family": str(it.get("family") or ""), "kind_of": "door", "remark": it.get("remark"), "note": it.get("note"),
-                "look": f" {_look_words(it['look'])}." if it.get("look") else "", "unsure": " that is surely its own" if it.get("look") and _to_confirm(it) else ""}
+                "look": f" {_look_words(it['look'])}." if it.get("look") else "", "unsure": bool(it.get("unsure"))}
     got = _label_widths(it)
     if got:
         stated, w, _same = got
@@ -1793,6 +1861,7 @@ def _asks(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         have["places"] = have["places"] + ask["places"]
         have["agree"] = have["agree"] if label else have["agree"] + ask["agree"]
         have["bare"] = have["bare"] if label else have["bare"] + ask["bare"]
+        have["unsure"] = bool(have.get("unsure") or ask.get("unsure"))
         have["remark"], have["note"] = have["remark"] or ask["remark"], have["note"] or ask["note"]
     for ask in got.values():
         ask["plan"].sort(key=lambda w: (-w["count"], w["leaves"], w["width_in"]))
@@ -1901,6 +1970,11 @@ def _how_many(ask: Dict[str, Any]) -> str:
     return f"Printed at {_units('place', n)} on a plan the app does not count from"
 
 
+def _surely(ask: Dict[str, Any], n: int) -> str:
+    """" that is surely its own", after "no width printed", where some of those doors have a width near them that is not used."""
+    return "" if not ask.get("unsure") else f" that is surely {'its' if n == 1 else 'their'} own"
+
+
 def _the_others(ask: Dict[str, Any]) -> str:
     """What becomes of the doors of the type the question is not about."""
     n, left = ask["agree"] + (ask["bare"] or 0), sum(w["count"] for w in ask["left"])
@@ -1974,7 +2048,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Di
                   if note else f"The schedule is the list the {noun}s are ordered from, so its size is suggested.")
         agree = (f" At {_units('other ' + noun, ask['agree'])} of this type the plan prints {says}, as the schedule: "
                  f"nothing is asked about {'it' if ask['agree'] == 1 else 'them'}." if ask["agree"] else "")
-        bare = (f" At {_units('more ' + noun, ask['bare'])} of this type the plan prints no width{ask.get('unsure') or ''}: {'it stays' if ask['bare'] == 1 else 'they stay'} {says}, "
+        bare = (f" At {_units('more ' + noun, ask['bare'])} of this type the plan prints no width{_surely(ask, 1)}: {'it stays' if ask['bare'] == 1 else 'they stay'} {says}, "
                 f"as the schedule says, whatever you answer." if ask["bare"] else "")
         frame = (f" If the bigger figure is the opening with its frame, say so: the {noun} itself is then the smaller one{', for every ' + noun + ' of this type' if ask['stated'] > plan[0]['width_in'] else ''}."
                  if _one_bigger(ask) else "")
@@ -2183,7 +2257,7 @@ def _said(ask: Dict[str, Any], ans: Dict[str, Any]) -> Tuple[str, Optional[float
     rest = over + (f". The {_units(noun, ask['agree'])} printed {ask['says']} stay{'s' if ask['agree'] == 1 else ''} so" if ask["agree"] and not whole else "")
     both += f" ({on})" if on else ""
     if ask["bare"] and not whole:
-        rest += f". The {_units(noun, ask['bare'])} with no width printed stay{'s' if ask['bare'] == 1 else ''} {ask['says']}, as scheduled"
+        rest += f". The {_units(noun, ask['bare'])} with no width printed{_surely(ask, ask['bare'])} stay{'s' if ask['bare'] == 1 else ''} {ask['says']}, as scheduled"
     rest += left
     if choice == SCHEDULE:
         return f"Size chosen: {text} wide{where}, the schedule's size, chosen by {who}. {both}{rest}", width
@@ -2343,7 +2417,7 @@ def split_words(h: Dict[str, Any], total: Optional[int]) -> str:
     parts = [f"{'' if w['leaves'] == 1 else 'pair, ' if w.get('whole') else 'pair of '}{_plan_words(1, w['width_in'], w.get('text'))} {noun}s {w['count']}"
              + (f" ({', '.join(f'{s}: {n}' for s, n in w['sheets'].items())})" if w["sheets"] else "") for w in h["by_width"]]
     if h.get("schedules"):
-        return f"Sizes by {noun}: {', '.join(parts)}. In two schedules or tables: {' and '.join(h['schedules'])}"
+        return ". ".join(x for x in (f"Sizes by {noun}: {', '.join(parts)}. In two schedules or tables: {' and '.join(h['schedules'])}", _look_words(h.get("look") or [])) if x)
     k, stated = sum(w["count"] for w in h["by_width"]), h.get("scheduled_in")
     text = h.get("scheduled_as") or (feet(stated) if stated else None)
     size = f"{text} {noun}s" if text else "size not given"
