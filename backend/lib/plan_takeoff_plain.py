@@ -110,6 +110,7 @@ class NotChecked(NamedTuple):
     what: str               # a short plain reason
     count: int
     kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line; "check": counted, worth a look;
+                           # "more": about a floor whose number is in the total, and may be larger;
                            # "settled": shown to be something else, in no number and no question
     noun: Tuple[str, str] = ()   # what one counted entry IS when it is not a "line" (a sheet, a riser tag)
 
@@ -151,7 +152,11 @@ class Plain(NamedTuple):
 
     def left_out(self) -> List[NotChecked]:
         """What is NOT in the numbers."""
-        return [n for n in self.not_checked if n.kind not in ("check", "settled")]
+        return [n for n in self.not_checked if n.kind not in ("check", "settled", "more")]
+
+    def may_be_more(self) -> List[NotChecked]:
+        """What IS in the numbers as "at least", and what may be added to it."""
+        return [n for n in self.not_checked if n.kind == "more"]
 
     def please_check(self) -> List[NotChecked]:
         """What IS in the numbers and worth a person's look."""
@@ -203,7 +208,7 @@ def _named_levels(reason: str) -> List[int]:
     return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
 
 
-from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, NO_NUMBER, NOT_IN_FIGURE, SETTLED  # noqa: E402
+from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, MAY_BE_MORE, NO_NUMBER, NOT_IN_FIGURE, SETTLED  # noqa: E402
 
 
 def _said_once(notes: Sequence[str]) -> str:
@@ -722,7 +727,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                and getattr(l, "stated", "") not in AREA_PRINTED_KINDS]
     if tr is not None:
         refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused
-                    if l.status not in (CHECK, SETTLED)]
+                    if l.status not in (CHECK, SETTLED) and l.note != MAY_BE_MORE]
     marks: Dict[Tuple[str, str, str], List[str]] = defaultdict(list)
     sf_types: Dict[str, set] = defaultdict(set)
     sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
@@ -775,6 +780,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     look = dict.fromkeys((which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason))
                          for l in (tr.refused if tr is not None else []) if l.status == CHECK)
     notc += [NotChecked(sk, t, w, 1, "check") for sk, t, w in look]
+    notc += [NotChecked(sk, t, w, 1, "more") for sk, t, w in dict.fromkeys(
+        (which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason)) for l in (tr.refused if tr is not None else [])
+        if l.status not in (CHECK, SETTLED) and l.note == MAY_BE_MORE)]
     notc += [NotChecked(sk, t, w, 1, "settled") for sk, t, w in dict.fromkeys(
         (which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason)) for l in (tr.refused if tr is not None else []) if l.status == SETTLED)]
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
@@ -853,8 +861,14 @@ def area_table(p: "Plain", k: str) -> Tuple[List[str], List[List[Any]], List[Any
 def printed_who(q: "PrintedRoom") -> str:
     return f"Apartment {q.unit}" if q.unit else "Floor level"
 
-def _counted_words(n: int) -> str:
-    return "No items are counted" if n == 0 else f"{n} item{'s are' if n != 1 else ' is'} counted"
+def _counted_words(rows: Sequence[Item]) -> str:
+    """How many rows of these show a number, those that are sure and those that are "at least" apart."""
+    rows = [r for r in rows if not is_sum_row(r)]
+    sure, least = sum(1 for r in rows if r.checked), sum(1 for r in rows if not r.checked and r.minimum and r.qty is not None)
+    if not least:
+        return "No items are counted" if sure == 0 else f"{sure} item{'s are' if sure != 1 else ' is'} counted"
+    return (f"{sure} item{'s are' if sure != 1 else ' is'} counted, and " if sure else "") + \
+        f"{least}{' more' if sure else f' item' + ('s' if least != 1 else '')} {'are' if least != 1 else 'is'} counted as \"at least\""
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -987,7 +1001,7 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
             # one entry per Not-checked entry, in the page's own plain words (the counts add up to `not_checked`)
             "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.left_out()],
             # counted, and worth a person's look: in the numbers, so never in `not_checked`
-            "please_check": [{"trade": n.trade, "what": n.what} for n in p.please_check()],
+            "please_check": [{"trade": n.trade, "what": n.what} for n in p.please_check() + p.may_be_more()],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
                          for t in tallies(p, heights)],
             "room_areas": areas}
@@ -1044,6 +1058,12 @@ def not_in_totals_lines(p: Plain, k: str, trade: str) -> List[str]:
         f"{left_out_words(n.trade, n.count, n.noun)} \u2013 {n.what}" for n in ns]
 
 
+def more_lines(p: Plain, k: str, trade: str) -> List[str]:
+    """The entries of one trade in one set that are in its numbers as "at least": a heading and a line for each."""
+    ns = [n for n in p.may_be_more() if n.set_key == k and n.trade == trade]
+    return [f"{MORE_TITLE}: {_plural(len(ns), 'entry', 'entries')}, one on each line."] + [n.what for n in ns] if ns else []
+
+
 def _fmt(q) -> str:
     if q is None:
         return ""
@@ -1057,6 +1077,9 @@ def _sets(p: Plain, only: Optional[str]) -> List[str]:
 CHECK_TITLE = "Counted, please check"
 CHECK_INTRO = ("These ARE in the numbers above. Two drawings disagree about them, or a size is not settled. Look at both sheets "
                "before you order.")
+MORE_TITLE = "In the numbers, but there may be more"
+MORE_INTRO = ("The floors below ARE in the numbers above, as \"at least\". Each line says what was seen and not counted, or what could not be "
+              "proven, on that floor. Please look at it on the drawings.")
 SETTLED_TITLE = "Appendix: looked at and left out"
 SETTLED_INTRO = ("Each of these was read as something else, for the reasons given. They are in no number above and nothing here is waiting "
                  "for an answer; the list is for whoever wants to see what was passed over.")
@@ -1173,8 +1196,12 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     if look:
         out.append(f"<h2>{e(CHECK_TITLE)} ({len(look)})</h2><p class='intro'>{e(CHECK_INTRO)}</p><ul>" + "".join(
             f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {e(n.what)}</li>" for n in look) + "</ul>")
+    more = [n for n in p.may_be_more() if only in (None, n.set_key)]
+    if more:
+        out.append(f"<h2>{e(MORE_TITLE)} ({len(more)})</h2><p class='intro'>{e(MORE_INTRO)}</p><ul>" + "".join(
+            f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {e(n.what)}</li>" for n in more) + "</ul>")
     nc = [n for n in p.left_out() if only in (None, n.set_key)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked and not is_sum_row(r)))} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words([r for r in p.rows if only in (None, r.set_key)])} above. The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul>")

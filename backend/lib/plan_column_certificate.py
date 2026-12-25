@@ -5,10 +5,11 @@ with what shows it. `floor_exact` and `building` are the only places that say a 
 asks them. A stored floor with no certificate is not exact.
 
 Something drawn at a column's size, or a mark of the schedule, that is not counted is left out only when TWO facts of different
-kinds say it is no column of this floor (FACTS: closed), and at least one of them says what it IS instead (IS_ELSE): a bar with its size,
-a tread, a grid label, a sheet's number. That it differs from the columns here - an odd size, no fill, a beam or a wall that touches it, its
-place, a line through it - never settles anything, however many such facts there are: a real column can be drawn with all of them. What is
-not settled is named with its size and place, and the floor is open.
+kinds say what it IS instead of a column of this floor (IS_ELSE: closed): a tread and a layer of dimensions, a bar and a row of like dots.
+That it differs from the columns here - an odd size, no fill, a wall that touches it, its place, a line through it - never settles anything,
+however many such facts there are: a real column can be drawn with all of them. Where the lines themselves show what a thing is, one
+difference may stand as the second fact, but only where the pair is on the list PAIRS: a word, a sign, or a wall in line has no such pair. What
+is not settled is named with its size and place, and the floor is open.
 
 Pure: plain dicts in and out, as they are stored.
 """
@@ -46,6 +47,14 @@ FACTS: Dict[str, Tuple[str, str]] = {
     "drawn_broken_here": ("line", "it is drawn broken here"),
     "drawn_empty_here": ("line", "it is drawn empty here, on a set that fills its columns"),
     "nothing_open": ("sheet", "nothing drawn like a column is left without an answer on the plan"),
+    "not_shown": ("sheet", "the plan does not show it"),
+    # its place: a column can stand beside a strip of notes, and a strip can be read wrong
+    "title_block": ("place", "in the title block of the sheet"),
+    # what is written in a column too: its bars, its ties, its level, its size
+    "bar_words": ("text", "with a bar's size, a level or a dimension printed in it"),
+    "halved": ("form", "a circle cut in half by a line, with a word over it and a word under it, as a section mark is"),
+    "no_end": ("line", "cut off only by a line of something else, where the wall goes on past it"),
+    "sign_size": ("form", "no larger on the paper than a drafting arrow"),
     # ── what it is instead ──
     "runs_on": ("line", "a space between lines of other things: every side of it runs on past it"),
     "treads": ("row", "one of a row of like spaces side by side, as the treads of a stair or the cells of a table are"),
@@ -62,17 +71,22 @@ FACTS: Dict[str, Tuple[str, str]] = {
     "opening_words": ("text", "with the words of an opening or a stair in it"),
     "leader_side": ("line", "a space beside a leader or dimension line: one of its sides is that line, with its arrow head on it"),
     "holds": ("joined", "a counted column of its own mark stands whole inside it, so it is a beam, a cap or a pier under that column"),
+    "within": ("joined", "inside the outline of a counted column, where no second one stands"),
     "in_sign": ("sign", "inside the circle of a section or detail sign, which has a sheet's number in it"),
     "sheet_ref": ("text", "with the number of another sheet of this set in it"),
     "grid_label": ("text", "the label of a grid line"),
     "note_number": ("text", "a note's number alone in a small circle"),
+    "title_sign": ("joined", "right before the title of the drawing and its scale, as the number of the drawing is"),
     "wall_mark": ("text", "with a mark of another schedule of this set"),
-    "bar_words": ("text", "with a bar's size, a level or a dimension printed in it"),
     "elsewhere": ("place", "at the same place on a sheet that holds no plan"),
     "in_table": ("table", "inside the column schedule's table"),
     "other_table": ("table", "in a ruled table or the title block, outside the plan"),
-    "title_block": ("table", "in the title block of the sheet"),
     "north": ("sign", "a north arrow: a circle with the letter N at it"),
+    "needle": ("line", "with the needle of a compass through it"),
+    "circles_alike": ("row", "one of several like circles on the sheet with a number alone in each, as the numbers of notes are"),
+    "dots_alike": ("row", "one of several like dots that end the leaders and the bars of this sheet"),
+    "tags_alike": ("row", "one of a row of like boxes, each with one mark and each at a column of its own"),
+    "tag_of": ("joined", "the box round the mark of the counted column it stands at"),
     "letter": ("text", "a printed letter itself"),
     "lettering": ("row", "one of a line of filled letters"),
     "bar": ("joined", "on a reinforcing bar with the bar's size beside it"),
@@ -86,16 +100,40 @@ FACTS: Dict[str, Tuple[str, str]] = {
     "schedule_ends": ("schedule", "the schedule ends it at this floor"),
 }
 #: the facts that say what a thing is instead of a column of this floor
-IS_ELSE = frozenset(("leader_side holds in_sign bar_side layer between wall_run step goes_under runs_on treads hatch_space arrow opening opening_words sheet_ref grid_label note_number wall_mark bar_words elsewhere in_table "
-                     "other_table title_block north letter lettering bar leader pointer panel sentence text_size bar_count schedule_ends").split())
+IS_ELSE = frozenset(("leader_side holds within in_sign bar_side layer between wall_run step goes_under runs_on treads hatch_space arrow opening opening_words sheet_ref grid_label note_number wall_mark elsewhere in_table "
+                     "other_table title_sign north needle circles_alike dots_alike tags_alike tag_of letter lettering bar leader pointer panel sentence text_size bar_count schedule_ends").split())
 #: named, and counted all the same: only its size is a question
 COUNTED_KINDS = ("size_contradiction", "size_gap")
 
 
+_LOOKS = ("size", "unfilled", "other_fill", "shape", "broken")
+#: what a thing is -> the differences that may stand as its second fact. Closed. A word in it, a sign, a wall in line with it, a place: none
+PAIRS: Dict[str, Tuple[str, ...]] = {
+    # the lines of the sheet show what it is: a space they leave, with no outline of its own
+    "runs_on": _LOOKS, "treads": _LOOKS, "hatch_space": _LOOKS, "bar_side": _LOOKS + ("long",), "leader_side": _LOOKS, "between": _LOOKS,
+    "step": ("other_fill", "small", "thin"), "goes_under": ("unfilled", "other_fill", "size"),
+    # the drawing's own layers name it: that it has an odd size says nothing more, a post may have one
+    "layer": ("unfilled", "other_fill", "broken", "shape", "small", "thin"),
+    # printed at the same place on a sheet that holds no plan, or in the schedule's own table
+    "elsewhere": _LOOKS + ("small", "thin", "title_block", "no_outline"), "in_table": _LOOKS + ("small", "thin"),
+    # joined to a counted column: no second one can stand there
+    "panel": ("unfilled", "other_fill", "size"), "overlaps": ("unfilled", "other_fill", "broken"),
+    "holds": _LOOKS, "within": _LOOKS + ("small", "thin"),
+    # signs with a form of their own on the paper
+    "grid_label": ("line_out",), "arrow": ("sign_size",), "north": ("needle",), "sheet_ref": ("halved",), "letter": ("thin", "small"), "lettering": ("thin", "small", "other_text"),
+    "in_sign": ("small", "thin", "loose"),
+    # a wall by the mark of the wall schedule, longer than any column can be; and what is written on something so long
+    "wall_mark": ("long",), "wall_run": ("long", "no_end"), "bar_words": ("long",),
+    # a mark of the schedule, not an outline
+    "sentence": ("no_outline",), "text_size": ("no_outline",), "bar_count": ("no_outline",),
+    "schedule_ends": ("drawn_broken_here", "drawn_empty_here", "broken", "unfilled", "not_shown", "nothing_open"),
+}
+
+
 def excluded(facts: Iterable[str]) -> bool:
-    """Two facts of two kinds, both on the closed list, and one of them says what it is instead."""
-    known = [f for f in facts or () if f in FACTS]
-    return len({FACTS[f][0] for f in known}) >= 2 and any(f in IS_ELSE for f in known)
+    """Two facts of two kinds that each say what it is instead, or one and a difference that is on the list of its partners."""
+    known = {f for f in facts or () if f in FACTS}
+    return len({FACTS[f][0] for f in known & IS_ELSE}) >= 2 or any(f in known and known & set(ws) for f, ws in PAIRS.items())
 
 
 def words(facts: Iterable[str]) -> str:
@@ -147,4 +185,4 @@ def building(col: Any) -> Dict[str, Any]:
     return {"exact": bool(floors) and whole and not missing and all(floor_exact(f) for f in floors.values()), "missing": missing}
 
 
-__all__ = ["PROOFS", "FACTS", "IS_ELSE", "COUNTED_KINDS", "excluded", "words", "is_open", "proof", "floor_exact", "not_proven", "building"]
+__all__ = ["PROOFS", "FACTS", "IS_ELSE", "PAIRS", "COUNTED_KINDS", "excluded", "words", "is_open", "proof", "floor_exact", "not_proven", "building"]

@@ -3,6 +3,8 @@
 PlanPage lists every painted path and every word of a page, also those on a layer that is off, outside their clip, or under an opaque
 patch drawn later. `only` gives the page with just what shows on its rendered picture: the picture is the second, independent witness of
 everything that is counted. `pasted` lists what shows and is no path or word: pictures and markups, which no reader here looks into.
+`hidden` lists what was taken away at a size a person would ask about, and `unread` finds ink on the picture that none of the paths kept
+explains: a gradient, a sign of a symbol font, a pattern.
 
 A page with no PDF behind it (a stored reading) is taken as it is.
 """
@@ -18,14 +20,17 @@ PX = 2.0                         # pixels to the point
 CONTRAST = 0.05                  # a stroke stands out from what is round it by at least this
 HIDDEN, PARTLY = 0.12, 0.6       # so little of a thing shows: it is hidden, or partly covered
 _STROKE_POINTS = 48
+WIDE_PT = 2.5                    # a stroke so wide is judged by its tone over its whole width: both its edges lie outside the window of CONTRAST
+UNREAD = 0.2                     # the picture is darker than the paths make it by this much: something else is drawn there
 
 
 class Shown:
     """A page whose `drawings` and `directed_word_boxes` are what shows. `veiled`: the boxes of things that show only in part;
-    `pasted`: [{"what", "box"}]."""
+    `pasted`: [{"what", "box"}]; `hidden`: the boxes of the closed or wide things that do not show; `grey`: the picture, None when there is none."""
 
-    def __init__(self, page, drawings, words, veiled, pasted_):
+    def __init__(self, page, drawings, words, veiled, pasted_, hidden=(), grey=None):
         self._page, self.drawings, self.directed_word_boxes, self.veiled, self.pasted = page, drawings, words, veiled, pasted_
+        self.hidden, self.grey = list(hidden), grey
 
     @property
     def directed_words(self):
@@ -65,13 +70,13 @@ def only(page) -> Any:
         pts += got
         own += [n] * len(got)
     if not pts:
-        return Shown(page, drawings, page.directed_word_boxes, [], pasted(page, grey))
+        return Shown(page, drawings, page.directed_word_boxes, [], pasted(page, grey), (), grey)
     i, j, ok = at(pts)
     seen = ok & (spread[i, j] >= CONTRAST) & (low[i, j] < 0.985)
     own_ = np.array(own)
     total = np.bincount(own_, minlength=len(drawings))
     share = np.bincount(own_, weights=seen, minlength=len(drawings)) / np.maximum(total, 1)
-    keep = []
+    keep, hidden = [], []
     for n, d in enumerate(drawings):
         r = d["rect"]
         w, h = r[2] - r[0], r[3] - r[1]
@@ -80,6 +85,10 @@ def only(page) -> Any:
             keep.append(d)                                             # a white patch shows by what it hides
             continue
         s = float(share[n])
+        wide = float(d.get("width") or 0.0)
+        if wide >= WIDE_PT and not d.get("filled") and _lum(d.get("colour")) < 0.9:
+            a, b, good = at(_across(d["items"], wide))                 # a filled bar: its own tone, or something darker, over all its width
+            s = max(s, float((good & (grey[a, b] <= _lum(d.get("colour")) + 0.25)).mean()) if len(a) else 0.0)
         if d.get("filled") and tone is not None and tone < 0.9 and min(w, h) >= 3.0:
             inside = _inside(d["items"], r)
             if len(inside):
@@ -90,6 +99,8 @@ def only(page) -> Any:
         if s <= HIDDEN:
             if max(w, h) < 1.5 and total[n] and ok[own_ == n].all():
                 keep.append(d)                                         # too small to be told from its paper
+            elif min(w, h) + wide >= 3.0 and max(w, h) + wide <= 420.0 and (d.get("filled") or wide >= WIDE_PT or _closed(d["items"])):
+                hidden.append((r[0] - wide / 2, r[1] - wide / 2, r[2] + wide / 2, r[3] + wide / 2) if w < 0.5 or h < 0.5 else tuple(r))
             continue
         keep.append(d)
         if s < PARTLY and 3.0 <= min(w, h) and max(w, h) <= 420.0:
@@ -101,7 +112,102 @@ def only(page) -> Any:
         i, j, good = at(np.stack([a.ravel(), b.ravel()], 1))
         if (good & (spread[i, j] >= CONTRAST)).mean() >= 0.1:
             words.append(q)
-    return Shown(page, keep, words, veiled, pasted(page, grey))
+    return Shown(page, keep, words, veiled, pasted(page, grey), hidden, grey)
+
+
+def _closed(items) -> bool:
+    return len(items) >= 3 and math.dist(items[0][1], items[-1][-1]) <= 1.0
+
+
+def _across(items, width: float) -> List[tuple]:
+    """Places along the strokes of a path and over their width."""
+    out = []
+    for it in items[:_STROKE_POINTS]:
+        (x1, y1), (x2, y2) = it[1], it[-1]
+        n = max(math.dist(it[1], it[-1]), 1e-6)
+        ux, uy = (x2 - x1) / n, (y2 - y1) / n
+        for t in (0.1, 0.3, 0.5, 0.7, 0.9):
+            for o in (-0.35, 0.0, 0.35):
+                out.append((x1 + ux * n * t - uy * o * width, y1 + uy * n * t + ux * o * width))
+    return out
+
+
+def _runs(items) -> List[list]:
+    """The connected runs of a path as points."""
+    out: List[list] = []
+    for it in items:
+        p, q = it[1], it[-1]
+        if not out or math.dist(out[-1][-1], p) > 1.0:
+            out.append([p])
+        if it[0] != "l":
+            for t in (0.25, 0.5, 0.75):
+                w = ((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3)
+                out[-1].append(tuple(sum(w[m] * it[m + 1][a] for m in range(4)) for a in (0, 1)))
+        out[-1].append(q)
+    return out
+
+
+def unread(shown, least: float, most: float) -> List[tuple]:
+    """The boxes of the patches of ink on the picture, `least` to `most` points on a side, that no path kept, no picture and no word explains.
+    A word explains its own letters; a sign of one solid block is no letter."""
+    grey = getattr(shown, "grey", None)
+    if grey is None:
+        return []
+    from PIL import Image, ImageChops, ImageDraw
+    from scipy import ndimage
+    img = Image.new("L", (grey.shape[1], grey.shape[0]), 255)
+    pen = ImageDraw.Draw(img)
+    for d in shown.drawings:
+        if d.get("filled"):
+            tone = _tone(d)
+            tone = 0 if tone is None else int(round(tone * 255))
+            runs = [[(x * PX, y * PX) for x, y in r] for r in _runs(d["items"]) if len(r) >= 3]
+            if len(runs) == 1:
+                pen.polygon(runs[0], fill=tone, outline=tone)
+            elif runs:                                                 # a run inside another is a hole in it
+                xs, ys = [p[0] for r in runs for p in r], [p[1] for r in runs for p in r]
+                x0, y0 = max(int(min(xs)) - 1, 0), max(int(min(ys)) - 1, 0)
+                x1, y1 = min(int(max(xs)) + 2, img.width), min(int(max(ys)) + 2, img.height)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                mask = Image.new("1", (x1 - x0, y1 - y0), 0)
+                if len(runs) > 400:
+                    q = ImageDraw.Draw(mask)
+                    for r in runs:
+                        q.polygon([(x - x0, y - y0) for x, y in r], fill=1)
+                else:
+                    for r in runs:
+                        one = Image.new("1", mask.size, 0)
+                        ImageDraw.Draw(one).polygon([(x - x0, y - y0) for x, y in r], fill=1)
+                        mask = ImageChops.logical_xor(mask, one)
+                img.paste(tone, (x0, y0, x1, y1), mask)
+        if d.get("width") is not None:
+            tone, w = int(round(_lum(d.get("colour")) * 255)), max(int(round(float(d["width"]) * PX)), 1)
+            for r in _runs(d["items"]):
+                pen.line([(x * PX, y * PX) for x, y in r], fill=tone, width=w)
+    rest = np.asarray(img, dtype=np.uint8).astype(np.float32) / 255.0 - grey >= UNREAD
+    for o in shown.pasted:                                             # said on its own
+        x0, y0, x1, y1 = (int(v * PX) for v in o["box"])
+        rest[max(y0 - 2, 0):y1 + 3, max(x0 - 2, 0):x1 + 3] = False
+    n = max(int(0.7 * least * PX), 5) | 1
+    kept = ndimage.minimum_filter(rest.astype(np.uint8), n) if rest.any() else np.zeros_like(rest)
+    if not kept.any():
+        return []
+    lab, _n = ndimage.label(ndimage.maximum_filter(kept, n) > 0, np.ones((3, 3)))
+    words = np.array([q[1:5] for q in shown.directed_word_boxes], dtype=float).reshape(-1, 4)
+    long_ = np.array([len(str(q[0]).strip()) > 1 for q in shown.directed_word_boxes], dtype=bool)
+    out = []
+    for i, sl in enumerate(ndimage.find_objects(lab), 1):
+        b = (sl[1].start / PX, sl[0].start / PX, sl[1].stop / PX, sl[0].stop / PX)
+        w, h = b[2] - b[0], b[3] - b[1]
+        if max(w, h) < least or max(w, h) > most:
+            continue
+        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        at = (words[:, 0] - 1 <= x) & (x <= words[:, 2] + 1) & (words[:, 1] - 1 <= y) & (y <= words[:, 3] + 1)
+        if at.any() and ((at & long_).any() or float((rest[sl]).mean()) < 0.7):
+            continue
+        out.append(b)
+    return out
 
 
 def _lum(c) -> float:
@@ -205,4 +311,4 @@ def pasted(page, grey: Optional[np.ndarray] = None) -> List[dict]:
     return keep
 
 
-__all__ = ["only", "pasted", "Shown"]
+__all__ = ["only", "pasted", "unread", "Shown"]

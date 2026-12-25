@@ -151,10 +151,23 @@ def test_a_mark_that_touches_a_note_does_not_drop_its_column(tmp_path, note):
         sh.text(304 + fitz.get_text_length(note, fontsize=9) / 2 + 3, 700, note, size=9)
         column(sh, 700, 700, "C2", rng)
         sh.text(712 + fitz.get_text_length(note, fontsize=9) / 2 + 6, 700, note, size=9)
+        column(sh, 900, 700, "C3", rng)                                       # a second one in that bay
     res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
     floor = res["floors"]["FLOOR_2"]
-    assert floor["count"] + sum(open_kinds(res).values()) >= 6
+    assert floor["count"] + sum(open_kinds(res).values()) >= 7
     assert floor["by_mark"]["C2"] == 2
+
+
+def test_a_column_alone_in_the_one_other_bay_is_named_apart_and_never_lost(tmp_path):
+    """nothing tells that bay from the open corner of a plan that a lot line closes: the column is named with its place, and the floor is at least"""
+    rng = random.Random(4)
+
+    def draw(sh):
+        four(rng, speckled=False)(sh)
+        column(sh, 700, 700, "C2", rng)
+    floor = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])["floors"]["FLOOR_2"]
+    assert floor["count"] == 4 and not CM.CERT.floor_exact(floor)
+    assert [(n["mark"], n["kind"]) for n in floor["named"] if n["open"]] == [("C2", "apart")]
 
 
 def test_plain_outlines_and_unknown_marks_are_named(tmp_path):
@@ -529,7 +542,7 @@ def test_a_small_dot_is_a_bar_mark_only_with_its_bar_and_without_one_it_is_named
 
     def draw(sh):
         four(rng)(sh)
-        for x, arrows, r in ((300, True, 4.5), (450, False, 4.5), (600, True, 4.5), (800, True, 9 * G.PPI)):
+        for x, arrows, r in ((300, True, 4.5), (450, False, 4.5), (600, True, 4.5), (1000, True, 4.5), (800, True, 9 * G.PPI)):
             sh.sh = sh.page.new_shape()
             sh.sh.draw_circle(sh._p(x, 700), r)
             sh.sh.finish(color=(0.6, 0.6, 0.6), fill=(0.6, 0.6, 0.6), width=0.3)
@@ -546,4 +559,4 @@ def test_a_small_dot_is_a_bar_mark_only_with_its_bar_and_without_one_it_is_named
     floor = res["floors"]["FLOOR_2"]
     assert open_kinds(res) == {"outline_other_size": 2}, floor["named"]      # the big one, and the small one no arrow ends
     assert "18 in round" in str(floor["named"])
-    assert [(g["n"], g["size"]) for g in floor["left_out"]] == [(2, "8 in round")], floor["left_out"]
+    assert [(g["n"], g["size"]) for g in floor["left_out"]] == [(3, "8 in round")], floor["left_out"]

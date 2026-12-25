@@ -1085,6 +1085,11 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="7A1818")
                 for col in range(1, 5):
                     ws.cell(row=ws.max_row, column=col).fill = red_fill
+            for line in _pl.more_lines(p, k, tname):
+                ws.append([line])
+                ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="5C3900")
+                for col in range(1, 5):
+                    ws.cell(row=ws.max_row, column=col).fill = amber_fill
     ws.append([])
     ws.append([_pl.FOOTNOTE])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
@@ -1161,6 +1166,15 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         wn.append([_pl.CHECK_INTRO])
         head(wn, ["Drawings", "Trade", "", "What"])
         for n in look:
+            wn.append([_pl.SET_NAME[n.set_key], n.trade, None, n.what])
+    more = [n for n in p.may_be_more() if only in (None, n.set_key)]
+    if more:
+        wn.append([])
+        wn.append([f"{_pl.MORE_TITLE} ({len(more)})"])
+        wn.cell(row=wn.max_row, column=1).font = Font(bold=True, size=16)
+        wn.append([_pl.MORE_INTRO])
+        head(wn, ["Drawings", "Trade", "", "What"])
+        for n in more:
             wn.append([_pl.SET_NAME[n.set_key], n.trade, None, n.what])
     for col, w in zip("ABCD", (24, 26, 10, 80)):
         wn.column_dimensions[col].width = w

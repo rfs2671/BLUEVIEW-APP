@@ -41,6 +41,7 @@ JOIN_PT = 1.2                     # ends of strokes nearer than this meet
 CORNER_PT, CORNER_SHARE = 4.4, 0.35  # sides that stop short of a corner, or run past it, by no more than this and this part of a side
 CORNER_MIN_PT = 2.5               # the shortest stroke that is still looked at as the side of one
 CELL_PX = 2.0                     # picture elements per point in the picture of the lines
+ARROW_PT = 14.0                   # a drafting arrow head is no longer on the paper, and longer than it is wide
 STROKE_GAP_PT = 10.0              # strokes of one hatch stand no farther apart
 
 
@@ -755,6 +756,32 @@ class Ink:
         got = self.bits_in(poly, box)
         return len(got) if spread(got) else 0
 
+    def borrowed(self, s: dict, over: Sequence[dict]) -> bool:
+        """All the ink in this outline stands in the outlines it lies under: the part of it that shows beside them, a tenth of it at least, is
+        empty."""
+        if s.get("hatched"):
+            return False
+        def beside(p: np.ndarray) -> np.ndarray:
+            out = np.ones(len(p), dtype=bool)
+            for q in over:
+                m = np.array([(q["box"][0] + q["box"][2]) / 2, (q["box"][1] + q["box"][3]) / 2])
+                k = 1.0 + 3.0 / max(q["sides"][0], 1.0)
+                out &= ~SC.inside([tuple(m + (np.array(v, dtype=float) - m) * k) for v in q["polygon"]], p)
+            return out
+        b, n = s["box"], 24
+        gx, gy = np.meshgrid(b[0] + (np.arange(n) + 0.5) * (b[2] - b[0]) / n, b[1] + (np.arange(n) + 0.5) * (b[3] - b[1]) / n)
+        pts = np.stack([gx.ravel(), gy.ravel()], 1)
+        pts = pts[SC.inside(s["polygon"], pts)]
+        free = pts[beside(pts)] if len(pts) else pts
+        if len(free) < max(8, 0.1 * len(pts)):
+            return False
+        i = np.clip((free[:, 1] * RASTER).astype(int), 0, self.filled.shape[0] - 1)
+        j = np.clip((free[:, 0] * RASTER).astype(int), 0, self.filled.shape[1] - 1)
+        if float(self.filled[i, j].mean()) > 0.1:
+            return False
+        got = self.bits_in(s["polygon"], b)
+        return not len(got) or int(beside(got[:, :2]).sum()) <= 0.15 * len(got) * len(free) / len(pts)
+
     def of_area(self, poly, box, inside: int) -> bool:
         """The speckle in an outline is the shading of the area it stands in: as thick on all sides of it as inside."""
         w, h = _size(box)
@@ -956,7 +983,7 @@ def _rows(cells: Sequence[dict]) -> None:
             for k in (0, 1):
                 by.setdefault((round(b[1 - axis] / 3.0), round((b[3 - axis] - b[1 - axis]) / 2.0 + 0.5 * k)), []).append(c)
         for run in by.values():
-            run.sort(key=lambda c: c["box"][axis])
+            run = sorted({id(c): c for c in run}.values(), key=lambda c: c["box"][axis])      # each once: both keys can be the same
             chain = [run[0]]
             for c in run[1:] + [None]:
                 last = chain[-1]["box"]
@@ -1048,15 +1075,17 @@ def raw_shapes(ink: Ink) -> List[dict]:
             poly = SC.simplify(o["vertices"]) if not o["curved"] else o["samples"]
             sides, shape = (_sides_of(poly), "rect") if not o["curved"] else (None, "rect")
             if not sides:
-                if len(poly) < 4 or len(poly) > 400:
+                if len(poly) < 3 or len(poly) > 400:
                     continue
                 sides, shape = _turned_box(poly), "odd"
+                if len(poly) == 3 and (is_arrow(sides) or not sides[0]):
+                    continue                                           # an arrow head: `ink.triangles`
         box = SC._poly_box(poly)
         key = tuple(round(v / 2.0) for v in box) + (shape,)
         s = out.get(key)
         if s is None:
             s = out[key] = {"polygon": [list(p) for p in poly], "box": box, "shape": shape, "sides": sides, "dark": False,
-                            "filled": False, "hint": False, "dashed": False, "draws": 0, "pale": o.get("pale"), "tone": None, "layers": set()}
+                            "filled": False, "triangle": shape == "odd" and len(poly) == 3, "hint": False, "dashed": False, "draws": 0, "pale": o.get("pale"), "tone": None, "layers": set()}
         s["draws"] += o["drawn"]
         if o.get("layer"):
             s["layers"].add(o["layer"])
@@ -1066,7 +1095,7 @@ def raw_shapes(ink: Ink) -> List[dict]:
         if o.get("sides"):
             s["joined"] = o["sides"]
         s["dark"] |= o["dark"]
-        s["filled"] |= o["body"] and o["area"] > 0 and shape != "odd"
+        s["filled"] |= o["body"] and o["area"] > 0 and (shape != "odd" or len(poly) == 3)
         s["hint"] |= o["hint"]
     for s in out.values():
         s["texture"] = ink.texture(s["polygon"], s["box"])
@@ -1075,6 +1104,11 @@ def raw_shapes(ink: Ink) -> List[dict]:
         s["filled"] = s["filled"] or ink.cover(s["polygon"], s["box"]) >= COVER_MIN
         s["hatched"] = not s["filled"] and s["texture"] < SC.SPECKLE_MIN and ink.hatched(s["polygon"], s["box"])
     return list(out.values())
+
+
+def is_arrow(sides) -> bool:
+    """Of the size and the form of a drafting arrow's head on the paper."""
+    return max(sides) <= ARROW_PT and max(sides) >= 1.3 * min(sides)
 
 
 def inked(s: dict) -> bool:
@@ -1135,10 +1169,82 @@ def lettering(shapes: Sequence[dict]) -> set:
     return {k for k in odd if len(link[k]) >= 3}
 
 
-def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[List[dict], List[tuple]]:
+def _bulges(piece: np.ndarray, b, least: float, longest: float) -> List[dict]:
+    """The parts of a long piece of ink that are no straight strip of even thickness longer than a column: a pilaster, a thickened end. `piece`:
+    the ink in its own box `b`. Strips run level or upright, or square to the ink's own direction when it is turned."""
+    from scipy import ndimage
+    n = int(math.ceil((longest + 2.0) * RASTER)) | 1
+    if piece.size > 4e7:
+        return []
+    m = np.pad(piece, 2)
+    p = np.argwhere(m)
+    way = 0.0
+    if len(p) > 50:
+        q = p - p.mean(axis=0)
+        v = np.linalg.eigh((q.T @ q).astype(float))[1][:, 1]
+        way = math.degrees(math.atan2(v[0], v[1])) % 90.0
+        way = way if way <= 45.0 else way - 90.0
+    turned = abs(way) > 3.0 and _extent(piece)[0] * _extent(piece)[1] < 0.8 * piece.shape[0] * piece.shape[1] / RASTER ** 2
+    if turned:
+        m = ndimage.rotate(m.astype(np.uint8), way, order=0, reshape=True) > 0
+
+    def strips(a, axis):
+        """What lies in a run of n along the axis; the run may have an end a little off."""
+        size = [1, 1]
+        size[axis] = n
+        return ndimage.maximum_filter(ndimage.minimum_filter(a.astype(np.uint8), size=size, mode="constant"), size=size, mode="constant") > 0
+    m = ndimage.binary_closing(m, np.ones((3, 3)))
+    rest = m & ~strips(m, 0) & ~strips(m, 1)
+    deep = max(int(round(max(0.3 * least, 1.5) * RASTER)), 2)          # a rounded corner, a rough edge: no part of its own
+    rest = ndimage.binary_opening(rest, np.ones((deep, deep)))
+    if not rest.any():
+        return []
+    lab, _k = ndimage.label(rest, np.ones((3, 3)))
+    parts = [[s[1].start, s[0].start, s[1].stop, s[0].stop] for s in ndimage.find_objects(lab)]
+    parts = [q for q in parts if max(q[2] - q[0], q[3] - q[1]) >= 0.6 * least * RASTER]
+    out: List[list] = []
+    for q in sorted(parts, key=lambda q: (q[0], q[1])):                # the two halves of one thickening, on both faces of the strip
+        for o in out:
+            i = 0 if abs(o[0] - q[0]) <= 3 and abs(o[2] - q[2]) <= 3 else 1 if abs(o[1] - q[1]) <= 3 and abs(o[3] - q[3]) <= 3 else None
+            if i is None:
+                continue
+            j = 1 - i
+            lo, hi = min(o[j + 2], q[j + 2]), max(o[j], q[j])
+            gap = m[lo:hi, q[0]:q[2]] if j == 1 else m[q[1]:q[3], lo:hi]
+            if hi - lo <= longest * RASTER and gap.size and gap.mean() > 0.9:
+                o[:] = [min(o[0], q[0]), min(o[1], q[1]), max(o[2], q[2]), max(o[3], q[3])]
+                break
+        else:
+            out.append(q)
+    got = []
+    for x0, y0, x1, y1 in out:
+        # the thickness of the strip it stands on is a part of it
+        for i in (0, 1):
+            across = m[(y0 + y1) // 2, :] if i == 0 else m[:, (x0 + x1) // 2]
+            lo, hi = (x0, x1) if i == 0 else (y0, y1)
+            while lo > 0 and across[lo - 1]:
+                lo -= 1
+            while hi < len(across) and across[hi]:
+                hi += 1
+            if hi - lo <= longest * RASTER:
+                x0, x1, y0, y1 = (lo, hi, y0, y1) if i == 0 else (x0, x1, lo, hi)
+        c = np.array([(y0 + y1) / 2 - m.shape[0] / 2, (x0 + x1) / 2 - m.shape[1] / 2])
+        w, h = (x1 - x0) / RASTER, (y1 - y0) / RASTER
+        if turned:
+            t = math.radians(way)
+            c = np.array([c[0] * math.cos(t) + c[1] * math.sin(t), -c[0] * math.sin(t) + c[1] * math.cos(t)])
+            w = h = max(w, h)
+        x, y = b[0] + (c[1] + piece.shape[1] / 2) / RASTER, b[1] + (c[0] + piece.shape[0] / 2) / RASTER
+        got.append(dict(_patch((x - w / 2, y - h / 2, x + w / 2, y + h / 2), "rect", filled=True), bulge=True,
+                        sides=tuple(sorted(((x1 - x0) / RASTER, (y1 - y0) / RASTER)))))
+    return got
+
+
+def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float], longest: float = 0.0) -> Tuple[List[dict], List[tuple]]:
     """(patches, walls): the filled and the speckled regions of a column's size that no outline in `shapes` accounts for, with
     "triangle" or "letter" on those of that form; and the boxes of the ink that is longer than any column. `ink.ways` says of each of those
-    what it is: "body" the ink fills its own area, "hollow" it leaves open spaces, "area" speckle strewn over it."""
+    what it is: "body" the ink fills its own area, "hollow" it leaves open spaces, "area" speckle strewn over it. `longest`: the longest side
+    of a scheduled column, in points; a part of long ink that is no straight strip longer than that is a patch of its own."""
     ink.ways = {}
     from scipy import ndimage
     unit = ppi or 1.0
@@ -1164,8 +1270,10 @@ def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[Lis
             if max(w, h) > most * 1.05:
                 if a / max(w, h) >= 0.5 * least:
                     walls.append(b)
-                    side = _extent(lab[_cells_of(b, lab.shape)] == i)
+                    piece = lab[_cells_of(b, lab.shape)] == i
+                    side = _extent(piece)
                     ink.ways[tuple(b)] = "body" if a >= 0.75 * side[0] * side[1] else "hollow"
+                    found += _bulges(piece, b, least, longest or most / 2)
                 continue
             sides = _extent(lab[_cells_of(b, lab.shape)] == i)
             if sides[0] < least * 0.93 or a < 0.35 * least * least:
@@ -1197,6 +1305,7 @@ def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[Lis
                     if max(_size(b)) > most:
                         walls.append(b)
                         ink.ways[tuple(b)] = "body" if o["area"] >= 0.75 * _size(b)[0] * _size(b)[1] else "area"
+                        found += [dict(q, filled=False, texture=SC.SPECKLE_MIN) for q in _bulges(_mask_of(o), b, least, longest or most / 2)]
         free = free[~taken]
         near = 8.0 * unit if ppi else 9.0
         # speckle strewn over an area far larger than any column is that area's shading
@@ -1219,7 +1328,20 @@ def patches(ink: Ink, shapes: Sequence[dict], ppi: Optional[float]) -> Tuple[Lis
                 walls.append(b)
             elif min(w, h) >= 0.5 * least and max(w, h) >= least and not any(_in_box(b, s["box"], 2.0) for s in own):
                 found.append(_patch(b, "odd", texture=len(pts)))
+
+    def shared(a, b) -> float:
+        return max(min(a[2], b[2]) - max(a[0], b[0]), 0.0) * max(min(a[3], b[3]) - max(a[1], b[1]), 0.0)
+    found = [f for f in found if not f.get("bulge") or not any(shared(f["box"], s["box"]) >= 0.6 * _size(f["box"])[0] * _size(f["box"])[1] for s in own)]
     return found, walls
+
+
+def _mask_of(o: dict) -> np.ndarray:
+    """What a closed outline encloses, as a picture of its own box."""
+    from PIL import Image, ImageDraw
+    b = o["box"]
+    img = Image.new("1", (max(int(round(_size(b)[0] * RASTER)), 1) + 1, max(int(round(_size(b)[1] * RASTER)), 1) + 1), 0)
+    ImageDraw.Draw(img).polygon([((x - b[0]) * RASTER, (y - b[1]) * RASTER) for x, y in o["samples"]], fill=1, outline=1)
+    return np.asarray(img, dtype=bool)
 
 
 def _denser(bits: np.ndarray, g: np.ndarray, strewn: np.ndarray) -> bool:
