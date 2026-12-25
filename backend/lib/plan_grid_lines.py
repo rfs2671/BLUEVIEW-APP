@@ -414,9 +414,11 @@ def to_datum(at: Sequence[float], zero: Sequence[float], y_up: bool, ppi: float)
 PAST_END_PT = 120.0
 
 
-def twice(lines: Sequence[dict]) -> List[str]:
-    """The names more than one line has (two wings of a building may each have a line 1): a dimension to such a name says no place."""
+def twice(lines: Sequence[dict], left_out: Sequence[dict] = ()) -> List[str]:
+    """The names more than one line of the sheet has (two wings of a building may each have a line 1): a dimension to such a name says no place. A line that is
+    left out because it could not be proven is on the sheet all the same, and its name counts."""
     names = [ln["name"] for ln in lines]
+    names += sorted({str(x["name"]) for x in left_out if str(x["name"]) in names})
     return sorted({n for n in names if names.count(n) > 1})
 
 
@@ -438,7 +440,7 @@ def to_grid(at: Sequence[float], grids: Dict[str, Any], ppi: float) -> Optional[
     if grids.get("status") != "proven":
         return None
     near: Dict[int, Tuple[float, dict, float]] = {}
-    twins = set(twice(grids["lines"]))
+    twins = set(twice(grids["lines"], [x for x in grids.get("left_out") or () if x["name"] not in twice(grids["lines"])]))
     for ln in grids["lines"]:
         if ln["name"] in twins:
             continue

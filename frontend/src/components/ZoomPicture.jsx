@@ -18,7 +18,7 @@ const DOUBLE_TAP_MS = 320;
 
 // `bigUri`: a sharper picture for the big view, once it is there (`onOpen` is told when somebody opens it, so it is fetched only then).
 // `ref.open()` opens the big view, so a button can sit OUTSIDE the picture (a phone: beside the question, never over the drawing).
-const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title, bigUri, onOpen, waiting }, ref) {
+const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title, bigUri, onOpen, waiting, startMiddle }, ref) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
@@ -36,6 +36,20 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
     fit = { width: Math.round(bw), height: Math.round(bw / ratio), alignSelf: 'center' };
   }
   const boxStyle = fit || [{ aspectRatio: ratio }, maxHeight ? { maxHeight } : null];
+  // `startMiddle`: the big view opens on the middle of the drawing, not on its corner.
+  const down = useRef(null);
+  const over = useRef(null);
+  const placed = useRef(false);
+  useEffect(() => { placed.current = false; }, [open]);
+  const middle = (e) => {
+    const { width: vw, height: vh } = e.nativeEvent.layout;
+    if (!startMiddle || placed.current || !vw || !vh) return;
+    placed.current = true;
+    setTimeout(() => {
+      if (over.current) over.current.scrollTo({ x: Math.max(0, (w - vw) / 2), animated: false });
+      if (down.current) down.current.scrollTo({ y: Math.max(0, (w / ratio - vh) / 2), animated: false });
+    }, 0);
+  };
   // a double tap inside the big view: in (to 3x) and out (to 1x)
   const flip = () => {
     const now = Date.now();
@@ -67,8 +81,9 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
           </View>
           {title ? <Text style={styles.title} numberOfLines={2}>{title}</Text> : null}
           <Text style={styles.hint}>Slide the picture with your finger to look around. Tap it twice to zoom in and out.</Text>
-          <ScrollView style={styles.flex} contentContainerStyle={{ width: w }} bounces={false} nestedScrollEnabled>
-            <ScrollView horizontal bounces={false} contentContainerStyle={{ width: w }} nestedScrollEnabled>
+          {/* the outer one goes up and down and is as wide as the screen; the inner one goes sideways: as wide as the picture, it would have nothing to slide */}
+          <ScrollView ref={down} onLayout={middle} style={styles.flex} contentContainerStyle={styles.across} bounces={false} nestedScrollEnabled>
+            <ScrollView ref={over} horizontal style={styles.across} bounces={false} contentContainerStyle={{ width: w }} nestedScrollEnabled>
               <Pressable onPress={flip} accessibilityLabel={label}>
                 <Image source={{ uri: bigUri || uri }} style={{ width: w, height: w / ratio, backgroundColor: '#ffffff' }} resizeMode="contain" />
               </Pressable>
@@ -84,6 +99,7 @@ export default ZoomPicture;
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  across: { width: '100%' },
   pic: { width: '100%', borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   img: { width: '100%', height: '100%' },
   wait: { alignItems: 'center', gap: spacing.sm, padding: spacing.lg },

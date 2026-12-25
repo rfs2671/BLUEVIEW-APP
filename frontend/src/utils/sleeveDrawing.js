@@ -33,14 +33,23 @@ export function sleeveCard({ load, data, running, now }) {
   };
 }
 
-/** The floors to pick from, and the one that opens first: the lowest with sleeves on it and dimensions, else with sleeves, else the first. */
+/** The floors to pick from, and the one that opens first: of those with dimensions and a framing plan to check against (else with sleeves), the one with
+ *  the largest part of its pipes placed, the lowest of them; none drawn: the first. */
 export function floorOptions(floors) {
   return (floors || []).map((f) => ({ key: f.key, label: cap(f.label), hint: `${cap(f.label)}. ${floorLine(f)}` }));
 }
 export function firstFloor(floors) {
   const all = floors || [];
-  const f = all.find((x) => x.drawn && x.dimensions) || all.find((x) => x.drawn) || all[0];
+  const drawn = all.filter((x) => x.drawn);
+  const good = [(x) => x.dimensions && x.checked !== false, (x) => x.dimensions, () => true].map((ok) => drawn.filter(ok)).find((l) => l.length) || [];
+  const share = (x) => { const p = Number(x.placed) || 0; return p / Math.max(1, p + (Number(x.not_placed) || 0)); };
+  const f = good.reduce((a, b) => (a && share(a) >= share(b) ? a : b), null) || all[0];
   return f ? f.key : null;
+}
+/** The plumbing plans no floor could be made of, in words; '' when there are none. */
+export function noFloorSheets(data) {
+  const s = (data && data.sheets_without_a_floor) || [];
+  return s.length ? `Not used: ${s.join('; ')}. ${s.length === 1 ? 'Its title names' : 'Their titles name'} no floor that could be read.` : '';
 }
 /** The set this card shows: the one picked for the page when the sleeve drawing has it, else its own first. */
 export function wantedSet(data, picked) {

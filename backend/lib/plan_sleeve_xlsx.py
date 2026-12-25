@@ -58,7 +58,7 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
         for s in d["sleeves"]:
             dims = s.get("dims") or {}
             x, y = dims.get("x"), dims.get("y")
-            rows.append([d["floor"]["label"], s["no"], H.service_word(s["service"]), s.get("tag") or "", H.pipe_words(s), H.hole_words(s),
+            rows.append([d["floor"]["label"], s["no"], H.service_word(s["service"]), (H.riser_words(s) if s.get("tag") or s.get("tag_unread") else ""), H.pipe_words(s), H.hole_words(s),
                          H.dim_words(x, s["tolerance_in"], datum) or "no dimension", H.dim_words(y, s["tolerance_in"], datum) or "no dimension",
                          s["pipe_size"].get("inches"), s["hole"].get("d_in"), _in(x, s), _in(y, s), round(s["tolerance_in"], 2), H.KNOWN.get(s["passes"]["basis"], s["passes"]["basis"]),
                          ", ".join(map(str, s["trouble"])), "; ".join(s.get("confirm") or ())])
@@ -74,7 +74,8 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
               [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d, True)])
     notes = []
     for d in docs:
-        notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Checked against", H.clear_words(d)[0]]] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
+        notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Checked against", H.clear_words(d)[0]]] + [[d["floor"]["label"], "Not checked", t] for t in H.not_held(d)] \
+            + [[d["floor"]["label"], f"{x['sheet']} on openings", x["text"]] for x in d.get("opening_notes") or ()] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
         notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"
                    + (f": {s['lineup']['why_not']}" if s["lineup"].get("why_not") else "")] for s in d["sheets_used"]]
         notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]]

@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, LIST_COMING, RULE_TITLE, answeredLine, cap, comparisonLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
+  DRAFT_LINE, LIST_COMING, RULE_TITLE, answeredLine, cap, comparisonLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -66,7 +66,7 @@ function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, 
     );
   }
   return (
-    <ZoomPicture uri={img.uri} bigUri={sharp} onOpen={getSharp} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} startZoom={2}
+    <ZoomPicture uri={img.uri} bigUri={sharp} onOpen={getSharp} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} startZoom={2} startMiddle
                  label={label} bigName={bigName} waiting="Drawing the sheet..." title={label} />
   );
 }
@@ -206,11 +206,12 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
       <StatusPill tone="warn">{DRAFT_LINE}</StatusPill>
       {from ? <Text style={[styles.body, text]}>{`From: ${from}`}</Text> : null}
       {data.last_reading_failed ? <Text style={[styles.body, text]}>The last reading could not make this drawing. This one is from the reading before it.</Text> : null}
-      <View style={styles.gap}>
+      {noFloorSheets(data) ? <Text style={[styles.body, text]}>{noFloorSheets(data)}</Text> : null}
+      {floors.length ? <View style={styles.gap}>
         <Text style={[styles.label, text]}>Which floor?</Text>
         <Segmented label="Which floor?" value={floor} onChange={setPicked} options={floorOptions(floors)} minWidth={104} />
         <Text style={[styles.body, text]}>{`${name}: ${floorLine(at)}`}</Text>
-      </View>
+      </View> : null}
 
       {drawn ? (
         <View style={styles.gap}>
@@ -240,7 +241,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
         ) : null}
       {error ? <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.status.error }]}>{error}</Text> : null}
 
-      <View style={styles.gap}>
+      {floors.length ? <View style={styles.gap}>
         <Text style={[styles.label, text]}>{`Download ${name}`}</Text>
         <View style={styles.wrap}>
           <FileButton title="PDF drawing" variant={rule.needed ? 'tonal' : 'primary'} path={filePath(floor, 'sheet.pdf', set)} deliver={deliver} disabled={!online} icon={(c) => <FileText size={20} color={c} />} />
@@ -254,14 +255,14 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           </View>
         ) : null}
         {!online ? <Text style={[styles.small, quiet]}>You are offline. Connect to the internet to download.</Text> : null}
-      </View>
+      </View> : null}
 
       {one.state === 'failed' ? (
         <View style={styles.gap}>
           <Text style={[styles.body, text]}>The list for this floor did not come.</Text>
           <PlanButton title="Try again" onPress={() => setTries((t) => t + 1)} style={styles.left} />
         </View>
-      ) : one.state === 'loading' ? <StatusPill tone="wait">{LIST_COMING}</StatusPill> : null}
+      ) : floors.length && one.state === 'loading' ? <StatusPill tone="wait">{LIST_COMING}</StatusPill> : null}
 
       {doc ? (
         <>
@@ -281,6 +282,12 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           {drawn && doc.checked ? (
             doc.checked.framing ? <Text style={[styles.body, text]}>{`${doc.checked.text} The engineer still has to check the whole drawing.`}</Text>
               : <StatusPill tone="stop">{doc.checked.text}</StatusPill>
+          ) : null}
+          {doc.opening_notes && doc.opening_notes.length ? (
+            <View style={styles.gap}>
+              <Text style={[styles.label, text]}>What the structural plan says about openings</Text>
+              {doc.opening_notes.map((o) => <Text key={o.sheet + o.text} selectable style={[styles.body, text]}>{`${o.sheet}: "${o.text}"`}</Text>)}
+            </View>
           ) : null}
           {doc.confirm && doc.confirm.length ? (
             <Fold title={`To confirm (${at ? at.confirm : doc.confirm.length})`} start>

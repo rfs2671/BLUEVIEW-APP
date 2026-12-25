@@ -939,14 +939,24 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
     return _Block("LEGEND", rows)
 
 
+def day_of(stamp: Any):
+    """The day of a time, as a date of New York, where the jobs are: a sheet made there in the evening does not carry the next day. None when it is no time."""
+    import datetime
+    from zoneinfo import ZoneInfo
+    t = str(stamp or "").strip()
+    try:
+        if len(t) <= 10:
+            return datetime.date.fromisoformat(t)
+        d = datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).astimezone(ZoneInfo("America/New_York")).date()
+
+
 def day_words(stamp: Any) -> str:
     """2026-12-24T.. -> December 24, 2026, as the title block writes it."""
-    import datetime
-    try:
-        d = datetime.date.fromisoformat(str(stamp)[:10])
-    except ValueError:
-        return str(stamp)[:10]
-    return f"{d:%B} {d.day}, {d.year}"
+    d = day_of(stamp)
+    return f"{d:%B} {d.day}, {d.year}" if d else str(stamp)[:10]
 
 
 def rule_words(rule: dict) -> str:
@@ -971,12 +981,13 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
     """The notes of the sheet, in the order they are numbered. `listed`: where the pipes that are not placed are listed."""
     tol = doc.get("tolerance")
     g = doc["grids"]
+    joists = bool(doc.get("joists"))
     out = ["This drawing was made by a program from the sheets listed here. The engineer and each trade must review it before any use."]
     if g["status"] == "proven" and doc["sleeves"]:
         what = (f"X and Y are the structural engineer's own, measured from the zero point he prints on {g['source_sheet']}" if g.get("datum")
                 else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the distance printed between them")
         out.append(f"{what}, to the centre of the sleeve. They are read from the drawings"
-                   + (f" to within {said(tol['total_in'])} either way, and written to the nearest {said(step_of(tol['total_in']))}" if tol else "") + ". Measure on the deck before the pour.")
+                   + (f" to within {said(tol['total_in'])} either way, and written to the nearest {said(step_of(tol['total_in']))}" if tol else "") + (". Measure on the floor before any hole is cut." if joists else ". Measure on the deck before the pour."))
         if left:
             from lib.plan_sleeve_places import _nos
             out.append(f"There was no clear room on the plan for every dimension of {_nos(left).lower()}: {'they are' if len(left) > 1 else 'it is'} in the schedule.")
@@ -993,10 +1004,16 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
     if blind:
         from lib.plan_sleeve_places import LEAST_HOLE_IN, _nos
         out.append(f"{_nos(blind)} ha{'ve' if len(blind) > 1 else 's'} no size: {'they were' if len(blind) > 1 else 'it was'} checked for overlap as the smallest hole that is formed, {said(LEAST_HOLE_IN)}. Check again when the sizes are known.")
-    out.append("Do not cut or move reinforcing, stud rails or steel for a sleeve. Reinforcing was not checked.")
+    unread = [s["no"] for s in doc["sleeves"] if s.get("tag_unread")]
+    if unread:
+        from lib.plan_sleeve_places import _nos
+        one = len(unread) == 1
+        out.append(f"The plan has a riser tag at {_nos(unread).lower()}, and its name could not be read (\"not read\" in the schedule): write {'it' if one else 'them'} in from the plumbing plan before the sheet is given out.")
+    out.append("This floor is framed with joists. Do not cut or notch a joist, a header, a track or a stud for a sleeve." if joists else
+               "Do not cut or move reinforcing, stud rails or steel for a sleeve. Reinforcing was not checked.")
     out += list(doc.get("not_read") or ())
     out += [n for n in doc.get("notes") or () if isinstance(n, str)] + [n["text"] for n in doc.get("notes") or () if isinstance(n, dict) and n.get("text")]
-    n = sum(1 for x in doc["not_placed"] if not x.get("settled"))
+    n = sum(x.get("count") or 1 for x in doc["not_placed"] if not x.get("settled"))
     if n:
         out.append(f"{n} pipe{'s' if n > 1 else ''} or pipe end{'s' if n > 1 else ''} the plans draw {'are' if n > 1 else 'is'} NOT on this plan. Each is listed {'under ' if listed == 'NOT PLACED' else 'on '}{listed} with the reason, and may still need a hole.")
     out.append("Fire stopping at each hole is by the contractor. The architect must review slab edges and openings.")
@@ -1015,7 +1032,17 @@ def _decide(doc: dict, w: float, f: float) -> _Block:
         rows.append((max(17.0, 6 + (f + 2.2) * len(lines)), ink))
     text, bad = clear_words(doc)
     rows += _para(text, w, f, colour=RED if bad else INK, bold=bad)
-    return _Block("ENGINEER MUST DECIDE", rows, colour=RED if doc["trouble"] or bad else INK)
+    lost = not_held(doc)
+    for t in lost:
+        rows += _para(t, w, f, colour=RED, bold=True)
+    for x in doc.get("opening_notes") or ():
+        rows += _para(f"{x['sheet']} says of openings: \"{x['text']}\"", w, f)
+    return _Block("ENGINEER MUST DECIDE", rows, colour=RED if doc["trouble"] or bad or lost else INK)
+
+
+def not_held(doc: dict) -> List[str]:
+    """What the set draws and the sleeves were not held against, a line each."""
+    return [f"NOT CHECKED against {t}." for t in (doc.get("checked") or {}).get("not_held") or ()] if doc["sleeves"] else []
 
 
 def clear_words(doc: dict) -> Tuple[str, bool]:
@@ -1024,7 +1051,8 @@ def clear_words(doc: dict) -> Tuple[str, bool]:
     if not doc["sleeves"]:
         return "No sleeve is drawn on this sheet, so nothing was checked.", False
     if not c["framing"]:
-        return c["text"] + ". The sleeves were held against each other only.", True
+        low = c.get("under")
+        return c["text"] + ". The sleeves were held against each other" + (f" and against the columns and walls under this slab ({', '.join(low)})" if low else "") + " only.", True
     return ("" if doc["trouble"] else "Nothing was found that a sleeve touches. ") + c["text"] + ". What was not read is in the notes.", False
 
 
@@ -1075,7 +1103,7 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
     rows = []
     for s in doc["sleeves"]:
         dims = s.get("dims") or {}
-        cells = [str(s["no"]), service_short(s["service"]), s.get("tag") or "-", pipe_words(s), hole_words(s), dim_words(dims.get("x"), s["tolerance_in"], datum) or "-",
+        cells = [str(s["no"]), service_short(s["service"]), riser_words(s), pipe_words(s), hole_words(s), dim_words(dims.get("x"), s["tolerance_in"], datum) or "-",
                  dim_words(dims.get("y"), s["tolerance_in"], datum) or "-", KNOWN.get(s["passes"]["basis"], s["passes"]["basis"]) + (" (?)" if s.get("doubt") else ""), ", ".join(str(n) for n in s["trouble"])]
         lines = [wrap(c, f, cw - 5) or [""] for c, (_n, cw) in zip(cells, cols)]
         h = 3.8 + lead * max(len(ln) for ln in lines)
@@ -1094,6 +1122,11 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
     return _Block(f"SLEEVE SCHEDULE   {len(doc['sleeves'])} sleeve{'s' if len(doc['sleeves']) > 1 else ''}", rows, (f + 5.5, head))
 
 
+def riser_words(s: dict) -> str:
+    """The riser's name in the schedule: a tag that is on the plan and could not be read is not the same as no tag."""
+    return s.get("tag") or ("not read" if s.get("tag_unread") else "-")
+
+
 def s_unsized(s: dict, column: int) -> bool:
     """Whether the pipe (3) or the hole (4) of a row still has no size."""
     return not s["pipe_size"].get("inches") if column == 3 else not (s["hole"].get("d_in") or s["hole"].get("w_in"))
@@ -1110,7 +1143,7 @@ def not_placed_groups(doc: dict, settled: bool = False) -> List[Dict[str, Any]]:
     for (sheet, why), ns in g.items():
         tags = sorted({n["tag"] for n in ns if n.get("tag")})
         names = tags or sorted({service_word(n["service"]) for n in ns if n.get("service") and "," not in n["service"]})
-        out.append({"count": len(ns), "names": names, "sheet": sheet, "reason": why})
+        out.append({"count": sum(n.get("count") or 1 for n in ns), "names": names, "sheet": sheet, "reason": why})
     return sorted(out, key=lambda r: (-r["count"], str(r["sheet"]), r["reason"]))
 
 
@@ -1276,6 +1309,8 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         if g:
             _flow(lists(g)[1][:1], spots(first, lists(g)[0], below))
             more = more[1:]
+        elif foot - below > 160:                          # else as much of the schedule as goes there, on under the same heading on the next sheet
+            more = _flow(more, spots(first, cw, below))
     if rest or more:
         free: List[List[float]] = []
 
@@ -1362,6 +1397,13 @@ def cover_page(docs: Sequence[dict], meta: Optional[dict] = None) -> Page:
         y += 10
         page.line([(x, y), (x + w, y)], PALE, 0.6)
         y += 6
+    left = meta.get("unnamed_sheets") or next((d["unnamed_sheets"] for d in docs if d.get("unnamed_sheets")), None)
+    if left:
+        page.text(x, y + 22, "PLUMBING PLANS THAT WERE NOT USED", 14, INK, bold=True)
+        y += 34
+        for ln in wrap("The title of each names no floor that could be read, so no drawing was made from it: " + "; ".join(f"{u['sheet']}, {u['title']}" for u in left) + ".", 12, w):
+            page.text(x, y + 12, ln, 12, INK)
+            y += 16
     return page
 
 
@@ -1429,4 +1471,4 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
 
 
 __all__ = ["sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
-           "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "doubts", "day_words", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]
+           "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]

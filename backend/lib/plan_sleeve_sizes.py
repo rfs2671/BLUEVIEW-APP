@@ -21,8 +21,8 @@ _SERVICE = {"DCW": "cold water", "CW": "cold water", "DHW": "hot water", "HW": "
             "RL": "storm", "G": "gas", "GAS": "gas", "SPR": "sprinkler", "SP": "sprinkler", "FP": "sprinkler", "STP": "sprinkler"}
 _WAYS = {"UP&DN": (UP, DOWN), "UP&DOWN": (UP, DOWN), "UP/DN": (UP, DOWN), "DN&UP": (UP, DOWN), "UP": (UP,), "DN": (DOWN,), "DOWN": (DOWN,), "RISE": (UP,), "RISE&DN": (UP, DOWN),
          "DROP": (DOWN,), "VTR": (UP,)}
-#: a note's line: (its size) (what the pipe carries) (the first way it goes) and nothing before it but a leader's dash
-_LINE = re.compile(r"^[-–\s]*(?:" + _FIG + _INCH + r"\s*)?((?:[A-Z]{1,4}(?:&[A-Z]{1,3})?\.?\s*)?)\s*(UP|DN|DOWN|RISE|DROP|VTR)\b(.*)$")
+#: a note's line: (its size) (what the pipe carries) (the first way it goes) and nothing before it but a leader's dash or the "&" that carries on the line above
+_LINE = re.compile(r"^[-–&/\s]*(?:" + _FIG + _INCH + r"\s*)?((?:[A-Z]{1,4}(?:&[A-Z]{1,3})?\.?\s*)?)\s*(UP|DN|DOWN|RISE|DROP|VTR)\b(.*)$")
 #: every way a line says; "from" turns it round: UP FROM BELOW is a pipe that comes through this floor's slab, DN FROM ABOVE one that does not
 _WAY = re.compile(r"\b(UP|DN|DOWN|RISE|DROP|VTR)\b\.?(\s*(?:FROM|FR\.)(?!\w))?")
 #: a size with a way after it, later in a line: another pipe, or the other end of this one with its own size
@@ -83,6 +83,20 @@ def parse_line(line: str) -> Optional[Dict[str, Any]]:
     return {"inches": v, "service": _SERVICE.get(word), "ways": ways_said(t[m.start(3):]), "text": t.strip("- "), "through_roof": bool(_THROUGH_ROOF.search(t[m.start(3):]))}
 
 
+_WAY_ONLY = re.compile(r"(?:\d\s*(?:[\"']+\s*)?|\?\s*[\"']+\s*)((?:[A-Z]{1,4}(?:&[A-Z]{1,3})?\.?\s*)?)\s*(UP|DN|DOWN)\b(.*)$")
+
+
+def way_line(line: str) -> Optional[Dict[str, Any]]:
+    """`parse_line` for a line whose size is damaged (3 4" DHW DN, 1 DHW UP&DN) while the letters behind it are read whole: which way that pipe goes is known,
+    its size is not."""
+    t = str(line or "").upper().replace("”", '"').replace("“", '"').replace("’", "'").strip()
+    m = _WAY_ONLY.search(t)
+    word = re.sub(r"[\s.]", "", m.group(1) or "").split("&")[0] if m else ""
+    if not m or "?" in t[m.start(1):] or word and word not in _SERVICE:
+        return None
+    return {"inches": None, "service": _SERVICE.get(word), "ways": ways_said(t[m.start(2):]), "text": t.strip("- "), "through_roof": bool(_THROUGH_ROOF.search(t[m.start(2):]))}
+
+
 def _ends_of(line: str) -> List[str]:
     """A line that gives each way a size of its own (4" UP, 3" DN) as a line for each."""
     t = str(line or "").upper().replace("”", '"').replace("“", '"').replace("’", "'").strip()
@@ -124,18 +138,50 @@ _SIZE_ONLY = re.compile(r"^[-–\s]*" + _FIG + _INCH + r"\s*(?:[A-Z]{1,4}(?:&[A-
 def _parsed(ls: Sequence[str]) -> List[Dict[str, Any]]:
     """The lines as pipes; a size alone on its line belongs to the line under it (1-1/4" / UP&DN)."""
     out, carry = [], None
-    for ln in (x for q in ls for x in _ends_of(q)):
+    for k, ln in ((k, x) for k, q in enumerate(ls) for x in _ends_of(q)):
         up = str(ln or "").upper().replace("”", '"').strip()
         p = parse_line(ln)
+        if p and not p["inches"] and not p["service"] and not carry and out and out[-1]["line"] in (k, k - 1):
+            # a way alone under a line, or after an "&", is the rest of that line: 4" S UP / & DN
+            on = parse_line(f"{out[-1]['text']} & {p['text'].lstrip('&/ ')}")
+            if on:
+                out[-1] = dict(on, line=k)
+                continue
         if not p and _SIZE_ONLY.match(up):
             carry = up
             continue
         if p and not p["inches"] and carry:
             p = parse_line(f"{carry} {up.lstrip('- ')}") or p
         carry = None
+        p = p or way_line(up)
         if p:
-            out.append(p)
+            out.append(dict(p, line=k))
     return out
+
+
+def _may_say(line: str) -> bool:
+    """Whether a line that was not read may hold a way: a word that is one, or one that would be with its unread letters filled in."""
+    t = re.sub(r"[\d\-/ .]+[\"'”“]+\s*", " ", str(line or "").upper().replace("”", '"'))
+    for w in re.sub(r"\s*([&/])\s*", r"\1", t).split():
+        w = w.strip(".,&/-")
+        if len(w) >= 2 and any(len(w) == len(k) and all(a in ("?", b) for a, b in zip(w, k)) for k in ("UP", "DN", "DOWN", "UP&DN", "UP/DN", "DN&UP", "UP&DOWN") if "?" not in w or len(k) != 4):
+            return True
+    return False
+
+
+def unsure(row: Dict[str, Any], service: Optional[str]) -> Optional[str]:
+    """Why the way read for this pipe may not be all that its note says: a line of the note that could not be read, or one that names no service between
+    lines that name two. None when the note is read whole."""
+    if row.get("riser_group") or service is None:
+        return None
+    for ls in (row.get("note_strokes") or {}).values():
+        for ln in ls:
+            t = str(ln or "").upper().replace("”", '"').strip()
+            if not _parsed([ln]) and _may_say(t):
+                return f"a line of the note beside it could not be read ({t})"
+    if _whose(note_lines(row), service)[1]:
+        return "one line of its note names no service, and the note does not say which pipe that line speaks of"
+    return None
 
 
 def ways_of(row: Dict[str, Any], service: Optional[str] = None) -> Optional[Tuple[str, ...]]:
@@ -169,14 +215,33 @@ def row_ways(row: Dict[str, Any]) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     return tuple(w for w in (UP, DOWN) if w in every), tuple(w for w in (UP, DOWN) if w in some)
 
 
-def _mine(ls: List[dict], service: Optional[str]) -> List[dict]:
-    """The lines that speak of this pipe: those that name its service; lines that name none when none does."""
+def _whose(ls: List[dict], service: Optional[str]) -> Tuple[List[dict], bool]:
+    """(the lines that speak of this pipe, whether a line's owner stays open). A line that names a service speaks of that pipe. One that names none carries on
+    the line before it, or the other half of its own line (4" S UP/3" DN), when the note names one service only; in a note that names none it speaks of the pipe."""
     own = [p for p in ls if p["service"] and p["service"] == service]
-    if own:
-        return own
-    if service == "hot water return" and any(p["service"] == "hot water" for p in ls):
-        return []
-    return [p for p in ls if not p["service"]]
+    if not own:
+        if service == "hot water return" and any(p["service"] == "hot water" for p in ls):
+            return [], False
+        return [p for p in ls if not p["service"]], False
+    open_ = False
+    for side in {p.get("side") for p in own}:
+        here = [p for p in ls if p.get("side") == side]
+        said_ = {w for p in own if p.get("side") == side for w in p["ways"]}
+        for k, p in enumerate(here):
+            if p["service"] or set(p["ways"]) <= said_:
+                continue
+            near = here[k - 1] if k else None
+            if {q["service"] for q in here} - {None} != {service}:
+                open_ = True
+            elif here[k - 1 if k else 1].get("line") == p.get("line") or near is not None and not str(service).startswith("hot water"):
+                own.append(p)
+            else:
+                open_ = True
+    return [p for p in ls if any(p is q for q in own)], open_
+
+
+def _mine(ls: List[dict], service: Optional[str]) -> List[dict]:
+    return _whose(ls, service)[0]
 
 
 def pipe_size(row: Dict[str, Any], service: Optional[str], way: str) -> Dict[str, Any]:
@@ -210,9 +275,17 @@ SUGGESTED = {"kind": "add", "add_in": 2.0, "over": "nominal", "text": "hole = pi
 #: holes are formed in these sizes; a wanted hole goes up to the next
 FORMED = (2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0)
 
-_VALUE = r"(\d{1,2}(?:\s*-?\s*\d{1,2}/\d{1,2})?|\d{1,2}/\d{1,2})\s*(?:(?:[\"”“]|'')\s*(?:INCH(?:ES)?\b)?|-?\s*(?:IN\b\.?|INCH(?:ES)?\b))"
-_BIGGER = re.compile(r"(?:AT LEAST|MIN(?:IMUM|\.)?(?: OF)?|NOT LESS THAN)?\s*" + _VALUE + r"\s*(?:\(?MIN(?:IMUM|\.)?\)?\s*)?(?:GREATER|LARGER|BIGGER|MORE)\s+(?:IN DIAMETER\s+)?THAN\s+(?:THE\s+)?([^.;]{0,90})")
+_VALUE = r"(?<![\d/])(\d{1,2}(?:\s*-?\s*\d{1,2}/\d{1,2})?|\d{1,2}/\d{1,2})\s*(?:(?:[\"”“]|'')\s*(?:INCH(?:ES)?\b)?|-?\s*(?:IN\b\.?|INCH(?:ES)?\b))"
+#: a figure that counts on both sides of the pipe
+_EACH_SIDE = r"ALL AROUND|ALL ROUND|ALL SIDES|EACH SIDE|EVERY SIDE|BOTH SIDES|EITHER SIDE|EACH WAY"
+_BIGGER = re.compile(r"(?:AT LEAST|MIN(?:IMUM|\.)?(?: OF)?|NOT LESS THAN)?\s*" + _VALUE + r"\s*(?:\(?MIN(?:IMUM|\.)?\)?\s*)?(?:GREATER|LARGER|BIGGER|MORE)\s+(?:IN DIAMETER\s+)?((?:ON\s+)?(?:" + _EACH_SIDE + r")\s+)?THAN\s+(?:THE\s+)?([^.;]{0,90})")
 _AROUND = re.compile(r"(?:AT LEAST|MIN(?:IMUM|\.)?(?: OF)?|NOT LESS THAN)?\s*" + _VALUE + r"\s*(?:MIN(?:IMUM|\.)?\s*)?(?:ANNULAR (?:SPACE|CLEARANCE|GAP)|CLEARANCE ALL AROUND|CLEAR ALL AROUND|ALL AROUND)")
+#: such words stand right behind the pipe they speak of; anywhere else in the sentence they may speak of a seal, and the figure is not counted
+_RIGHT_BEHIND = re.compile(r"(?:(?:THE|ITS|OF|A|EACH|PIPES?|PIPING|OUTSIDE|EXTERNAL|NOMINAL|DIAMETERS?|DIA|SIZES?|O\.?D|PASSING|THROUGH|THRU|IT|SERVED|BEING|AND|OR|ON|INSULATION|COVERING)\b[.,]?\s*)*(?:" + _EACH_SIDE + r")\b")
+#: what makes a sentence no rule for the size: it forbids, it sets sleeves apart from one another or from the bars and the columns, or its figure is a range
+_FORBIDS = re.compile(r"\bNOT (?:BE )?(?:PERMITTED|ALLOWED|ACCEPTABLE|ACCEPTED|PROVIDE|INSTALL|USE|MAKE|CORE|CUT)|\b(?:SHALL|MUST|DO|MAY|CAN|SHOULD|WILL)\s*NOT\b|\bCANNOT\b|\bPROHIBIT|\bNEVER\b|\bAVOID|\bUNACCEPTABLE|\bNO (?:SLEEVE|HOLE|OPENING|CORE|PENETRATION)|\bUNLESS\b|\bINSTEAD\b|\bIN LIEU\b")
+_APART = re.compile(r"\bADJACENT\b|\bSPAC(?:ED|ING)\b|\bAPART\b|\bBETWEEN (?!(?:THE )?(?:OUTSIDE (?:OF )?(?:THE )?)?(?:PIPES?|PIPING|SLEEVES?) AND\b)|\bC(?:ENTER|\.)?[- ]?(?:TO|/)[- ]?C|\bREINFORC(?:ING|EMENT)\b|\bREBARS?\b|\bBARS?\b|\bCOLUMNS?\b|\bCLEAR(?:ANCE)? (?:FROM|TO|OF)\b|\bAROUND FROM\b|\bEDGES?\b")
+_RANGE = re.compile(r"(?:\d|[\"”“]|\bIN\.?|\bINCH(?:ES)?)\s*(?:-|–|\bTO\b|\bOR\b|\bTHRU\b)\s*$")
 _FOR_HOLES = re.compile(r"\bSLEEVES?\b|\bCORE[SD]?\b|\bPENETRATIONS?\b|\bOPENINGS?\b|\bHOLES?\b")
 _NOT_FLOOR = re.compile(r"\bFOUNDATION|\bFOOTING|\bEXTERIOR WALL|\bBELOW GRADE|\bFOUNDATIONS?\b|\bWALL SLEEVES?\b|\bBEAMS?\b|\bJOISTS?\b|\bSTUDS?\b|\bDUCT")
 _WALL_ONLY = re.compile(r"\bWALLS?\b|\bPARTITIONS?\b")
@@ -244,8 +317,8 @@ _PLUS = re.compile(r"\b((?:PIPE|OUTSIDE|NOMINAL)\b[^.;+]{0,40}?)\s*(?:\+|\bPLUS\
 #: a note that gives the most a hole may be, or a size for some pipes only, is no rule for every pipe
 _MOST = re.compile(r"\bMAX(?:IMUM)?\b|\bNOT? (?:BE |TO BE )?(?:MORE|LARGER|GREATER|BIGGER)\b|\bNOT (?:TO )?EXCEED|\bAT MOST\b")
 _SOME = re.compile(r"\b(?:AND|OR|&) (?:LARGER|SMALLER|OVER|UNDER|ABOVE|LESS|GREATER|UP)\b|\bPIPES? (?:UP TO|OVER|UNDER|LESS|SMALLER|LARGER|GREATER)\b|\bUP TO \d|\d\s*\"?\s*(?:TO|THRU|THROUGH)\s*\d+(?:\s|\")"
-                   r"|\bSPRINKLER|\bSTANDPIPE|\bDOMESTIC|\b(?:HOT|COLD) WATER|\bWATER PIP|\bSANITARY|\bSOIL\b|\bWASTE\b|\bSTORM\b|\bDRAINAGE|\bGAS\b|\bVENTS?\b|\bSTEAM\b|\bREFRIGERANT|\bCONDUITS?\b|\bELECTRIC|\bEXCEPT\b"
-                   r"|\bUNINSULATED\b|\bINSULATED PIP|\bBARE\b")
+                   r"|\bSPRINKLER|\bSTANDPIPE|\bDOMESTIC|\b(?:HOT|COLD) WATER|\bWATER PIP|\bSANITARY|\bSOIL\b|\bWASTE\b|\bSTORM\b|\bDRAINAGE|\bGAS\b|\bVENTS?\b|\bSTEAM\b|\bREFRIGERANT|\bCONDUITS?\b|\bELECTRIC|\bEXCEPT\b|\bOTHERWISE\b|\bWHERE\b|\bWHEN\b"
+                   r"|\bDRAINS?\b|\bCLOSETS?\b|\bTOILETS?\b|\bSHOWERS?\b|\bTUBS?\b|\bFIXTURES?\b|\bUNINSULATED\b|\bINSULATED PIP|\bBARE\b")
 _ABOUT_SIZE = re.compile(r"\bLARGER\b|\bGREATER\b|\bBIGGER\b|\bOVERSIZED?\b|\bSIZES? OF (?:THE )?(?:SLEEVE|HOLE|OPENING)|(?:\bANNULAR\b|\bCLEARANCE\b|\bPLUS\b)[^.;]{0,60}\d|\d[^.;]{0,30}(?:\bANNULAR\b|\bCLEARANCE\b)")
 
 
@@ -262,29 +335,42 @@ def rules_in(text: str, sheet: Optional[str] = None) -> List[Dict[str, Any]]:
     figure for it could be read. A sentence about walls alone, foundations, footings, beams or ducts gives none."""
     t = _numbers(re.sub(r"\s+", " ", str(text or "").upper().replace("’", "'")))
     out = []
-    for s in re.split(r"(?<=[A-Z0-9\")][A-Z\")])[.;](?=\s|$)", t):
+    for s in re.split(r"(?<=[A-Z0-9\")][A-Z\")])(?<! IN)(?<!\bMAX)(?<!\bMIN)(?<!\bDIA)(?<!\bAPPROX)[.;](?=\s|$)", t):
         s = s.strip()
         if not _FOR_HOLES.search(s) or _NOT_FLOOR.search(s) or (_WALL_ONLY.search(s) and not _FLOOR.search(s)):
             continue
         n = re.match(r"(\d{1,2}|[A-Z])[.)]\s", s)
         base = {"minimum": True, "sheet": sheet, "note": n.group(1) if n else None, "quote": s[-260:].strip()}
-        plain = re.sub(r"\bNOT? LESS THAN\b", "", s)
+        plain = re.sub(r"\b(?:(?:SHALL|MUST|TO|SHOULD)\s+)?NOT? (?:BE )?(?:LESS|SMALLER) THAN\b", "", s)
         says = "most" if _MOST.search(plain) else "some" if _SOME.search(plain) else "rule"
-        st, m, k = _STEPS.search(s), _BIGGER.search(s), 1.0
+        unread = {"kind": "unread", "add_in": None, "over": None, "says": "unread", **base}
+        st, m, k, at = _STEPS.search(s), _BIGGER.search(s), 1.0, None
+        if (_FORBIDS.search(plain) and says == "rule") or _APART.search(plain):
+            if st or m or _ABOUT_SIZE.search(s):
+                out.append(unread)
+            continue
         if st:
             out.append({"kind": "sizes", "add_in": None, "steps": int(st.group(1)), "over": "nominal", "says": says, **base})
             continue
-        over, val = (m.group(2), m.group(1)) if m else ("", None)
-        if not m and _PLUS.search(s):
-            over, val = _PLUS.search(s).groups()
-        elif not m and _AROUND.search(s):
-            over, val, k = s, _AROUND.search(s).group(1), 2.0
+        over, val = (m.group(3), m.group(1)) if m else ("", None)
+        if m:
+            at, k = m.start(1), 2.0 if m.group(2) else 1.0
+        elif _PLUS.search(s):
+            p = _PLUS.search(s)
+            (over, val), at = p.groups(), p.start(2)
+        elif _AROUND.search(s):
+            over, val, k, at = s, _AROUND.search(s).group(1), 2.0, _AROUND.search(s).start(1)
+        if val and k == 1.0 and re.search(r"\b(?:" + _EACH_SIDE + r")\b", s):
+            behind = _RIGHT_BEHIND.match(s[m.start(3):] if m else s[p.end():].lstrip(" ,"))
+            k = 2.0 if behind else 0.0
         v = inches(re.sub(r"\s*-\s*", "-", val)) if val else None
-        if v and 0.25 <= v * k <= 8.0 and (k == 2.0 or re.search(r"PIPE|SERVED|DIAMETER|O\.? ?D|OUTSIDE|INSUL|COVER", over)):
-            what = "insulation" if "INSUL" in over or "COVERING" in over else "nominal" if "NOMINAL" in over or re.search(r"PIPE (?:SIZE|DIAMETER)", over) and "OUTSIDE" not in over else "outside"
+        if v and (not k or _RANGE.search(s[:at])):
+            out.append(unread)
+        elif v and 0.25 <= v * k <= 8.0 and re.search(r"PIPE|PIPING|SERVED|O\.? ?D\b|OUTSIDE|INSUL|COVER" + (r"|ANNULAR" if over is s else ""), over):
+            what = "insulation" if "INSUL" in over or "COVERING" in over else "nominal" if "NOMINAL" in over or re.search(r"PIPE SIZE" if k == 2.0 else r"PIPE (?:SIZE|DIAMETER)", over) and "OUTSIDE" not in over else "outside"
             out.append({"kind": "add", "add_in": v * k, "over": what, "says": says, **base})
-        elif _ABOUT_SIZE.search(s):
-            out.append({"kind": "unread", "add_in": None, "over": None, "says": "unread", **base})
+        elif _ABOUT_SIZE.search(re.sub(r"\b(MAX|MIN)\.", r"\1", s)):
+            out.append(unread)
     return out
 
 
@@ -353,5 +439,5 @@ def hole_for(size: Dict[str, Any], rule: Dict[str, Any]) -> Dict[str, Any]:
     return dict(none, status="project_note" if rule["source"] == "project_note" else "user_rule", d_in=made, at_least_in=round(want, 3), why=None)
 
 
-__all__ = ["UP", "DOWN", "inches", "said", "parse_line", "ways_said", "group_line", "note_lines", "row_ways", "ways_of", "pipe_size", "agreed", "SUGGESTED", "FORMED", "OUTSIDE", "text_of_words", "rules_in",
+__all__ = ["UP", "DOWN", "inches", "said", "parse_line", "ways_said", "group_line", "note_lines", "row_ways", "ways_of", "unsure", "pipe_size", "agreed", "SUGGESTED", "FORMED", "OUTSIDE", "text_of_words", "rules_in",
            "rule_for", "hole_for"]

@@ -31,6 +31,8 @@ from bson import ObjectId
 import httpx
 import asyncio
 import contextvars
+import weakref
+from contextlib import asynccontextmanager
 import difflib
 from concurrent.futures import ThreadPoolExecutor
 import io
@@ -90454,7 +90456,27 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
 _SLEEVE_FLOORS: "OrderedDict[tuple, dict]" = OrderedDict()
 _SLEEVE_SHEETS: "OrderedDict[tuple, dict]" = OrderedDict()
 _SLEEVE_PICTURES: "OrderedDict[tuple, dict]" = OrderedDict()
-_SLEEVE_ONE_AT_A_TIME = asyncio.Lock()
+_SLEEVE_ONE_AT_A_TIME = asyncio.Semaphore(2)          # two drawings at most are laid out at once, whoever asks
+_SLEEVE_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+@asynccontextmanager
+async def _sleeve_turn(project_id: str, done):
+    """One job's drawing is made once, however many screens ask for it; another job does not wait for it. `done()`: it is there already, nothing to wait for."""
+    if done():
+        yield
+        return
+    lock = _SLEEVE_LOCKS.get(project_id)
+    if lock is None:
+        lock = _SLEEVE_LOCKS[project_id] = asyncio.Lock()
+    async with lock:
+        if done():
+            yield
+            return
+        async with _SLEEVE_ONE_AT_A_TIME:
+            yield
+
+
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -90491,7 +90513,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
     out = {"status": "ready", "person": person, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
-    async with _SLEEVE_ONE_AT_A_TIME:
+    async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
         if key not in _SLEEVE_FLOORS:
             row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track, "run": run})
             if row is None:                 # a new reading came in between
@@ -90499,8 +90521,9 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
             beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
 
             def _build():
-                docs = _slv.floors(_slv.unpack(row["data"]), person, _slv.unpack(beside["data"]) if beside else None, project_id=pid, track=track, made_at=made_at)
-                return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs]}
+                held = _slv.unpack(row["data"])
+                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, project_id=pid, track=track, made_at=made_at)
+                return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs], "unnamed": list(held.get("unnamed") or ())}
             _lru_put(_SLEEVE_FLOORS, key, await asyncio.to_thread(_build), 6)
         _SLEEVE_FLOORS.move_to_end(key)
         out.update(_SLEEVE_FLOORS[key])
@@ -90528,7 +90551,7 @@ async def _sleeve_sheet(got: dict, doc: dict) -> dict:
     """One floor's file with the box of its plan, made once for each reading, rule and answer."""
     from lib import plan_sleeve_store as _slv
     key = got["key"] + (str(doc["floor"]["key"]),)
-    async with _SLEEVE_ONE_AT_A_TIME:
+    async with _sleeve_turn(got["key"][0], lambda: key in _SLEEVE_SHEETS):
         if key not in _SLEEVE_SHEETS:
             under = await _sleeve_under(got, doc)
             _lru_put(_SLEEVE_SHEETS, key, await asyncio.to_thread(_slv.drawn, doc, under, got["meta"]), 40)
@@ -90565,7 +90588,7 @@ async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, curren
     got = await _sleeve_floors(project_id, set)
     if got["status"] != "ready":
         return {"status": got["status"], "floors": [], "sets": []}
-    out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"])
+    out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"], unnamed=got["unnamed"])
     out["last_reading_failed"] = got["failed_since"]
     return out
 
@@ -90615,14 +90638,15 @@ async def _sleeve_person(project_id: str, change, user) -> dict:
 @api_router.get("/projects/{project_id}/sleeve-drawings/all/sheets.pdf",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_sleeve_sheets_pdf(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
-    """Every floor's sheets in one file. Floor by floor, so that other people's screens get their turn in between."""
+    """Every floor's sheets in one file, the list of the floors without one last. Floor by floor, so that other people's screens get their turn in between."""
     from lib import plan_sleeve_store as _slv
     got = await _sleeve_floors(project_id, set)
     if got["status"] != "ready":
         raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
     empty = [d for d in got["docs"] if _slv.nothing_to_draw(d)]
-    files = [await asyncio.to_thread(_slv.cover, empty, got["meta"])] if empty else []
-    files += [(await _sleeve_sheet(got, d))["pdf"] for d in got["docs"] if d not in empty]
+    files = [(await _sleeve_sheet(got, d))["pdf"] for d in got["docs"] if d not in empty]
+    if empty or got["unnamed"] or not files:
+        files.append(await asyncio.to_thread(_slv.cover, empty, dict(got["meta"], unnamed_sheets=got["unnamed"])))
     return _sleeve_file(await asyncio.to_thread(_slv.joined, files), "application/pdf", got, "all_floors", "pdf")
 
 

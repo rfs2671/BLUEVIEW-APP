@@ -24,6 +24,18 @@ def sleeve_layer(service: str) -> str:
     return "SLEEVE-" + (service.upper().replace(" ", "-") if service in H.SERVICES else "SERVICE-NOT-KNOWN")
 
 
+_LETTERS = {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00d8": "DIA", "\u00f8": "dia", "\u00bd": "1/2", "\u00bc": "1/4", "\u00be": "3/4", "\u00df": "ss",
+            "\u0141": "L", "\u0142": "l", "\u00a0": " ", "\u00c6": "AE", "\u00e6": "ae", "\u0131": "i"}
+
+
+def _plain(text: Any) -> str:
+    """Words in the letters of the oldest CAD programs: an accent is left off its letter, a curly mark becomes a straight one. What is left over (another
+    alphabet) is written as its number, the way CAD programs read it."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", "".join(_LETTERS.get(c, c) for c in str(text)))
+    return "".join(c if ord(c) < 128 else f"\\U+{ord(c):04X}" if ord(c) < 65536 else "?" for c in t if not unicodedata.combining(c)).replace("\n", " ")
+
+
 class _File:
     def __init__(self):
         self.layers: Dict[str, Tuple[int, str]] = {}
@@ -51,7 +63,7 @@ class _File:
 
     def text(self, layer: str, p, high: float, text: Any, angle: float = 0.0, side: int = 0, colour: Optional[int] = None):
         """`side`: 0 begins at p, 1 has its middle there, 2 ends there."""
-        t = str(text).encode("ascii", "replace").decode("ascii").replace("\n", " ")
+        t = _plain(text)
         x, y = float(p[0]), float(p[1])
         self.put((0, "TEXT"), (8, layer), *(((62, colour),) if colour else ()), (10, x), (20, y), (30, 0.0), (40, float(high)), (1, t), (50, float(angle)), (41, 0.85), (7, "LEVELOG"))
         if side:
@@ -82,7 +94,7 @@ def _zero(plan) -> Tuple[Tuple[float, float], str]:
     if g["status"] == "proven" and g.get("datum"):
         return plan.at(g["datum"]["at_pt"]), f"the zero point the structural engineer prints on {g['source_sheet']}"
     from lib.plan_grid_lines import CROSS_DEG, _cross, _meet, twice
-    twins = set(twice(g["lines"]))
+    twins = set(twice(g["lines"], g.get("left_out") or ()))
     ends = sorted((e for e in plan.grid_ends() if e[0]["name"] not in twins), key=lambda e: (e[0]["family"], len(e[0]["name"]), e[0]["name"]))
     for i, (l1, p, _q, u) in enumerate(ends):              # the first two lines that cross, whichever of a building's wings they are of
         for l2, r, _s, v in ends[i + 1:]:
@@ -148,6 +160,12 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
         r += 1.5
         f.line(name, (x - r, y), (x + r, y), c)
         f.line(name, (x, y - r), (x, y + r), c)
+    for n in doc["not_placed"]:                            # the marks that could not be read: a "?" at each, as on the sheet
+        if n.get("mark") and n.get("at_pt"):
+            name = f.layer("MARK-NOT-READ", 9)
+            x, y = on(n["at_pt"])
+            f.circle(name, (x, y), 5.0 / k)
+            f.text(name, (x, y - 2.4 / k), 5.6 / k, "?", side=1)
     f.layer("SLEEVE-TAGS", 7)
     f.layer("SLEEVE-DIMENSIONS", 7)
     for s, x, foot, _w, p, e in notes["tags"]:
@@ -167,7 +185,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     x0, y0 = at((plan.on[0] - H.AROUND, plan.on[1] - H.AROUND))
     x1, y1 = at((plan.on[2] + H.AROUND, plan.on[3] + H.AROUND))
     high = 9.0 / k
-    say = head + [H.clear_words(doc)[0], *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
+    say = head + [H.clear_words(doc)[0], *H.not_held(doc), *(f"{x['sheet']} says of openings: \"{x['text']}\"" for x in doc.get("opening_notes") or ()), *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
                   f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
         [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"])]
     f.text("DRAFT-NOTE", (x0, y0 + 2 * high), 2 * high, DRAFT)

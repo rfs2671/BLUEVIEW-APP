@@ -19,6 +19,10 @@ Seg = Tuple[float, float, float, float]
 TEXT, THROUGH, SOLID, ALONG, OUT = 4000.0, 420.0, 90.0, 60.0, 9000.0
 
 
+#: two lines nearer than this, one over the other, read as one
+ALONG_PT = 3.5
+
+
 def text_box(x: float, y: float, w: float, size: float, angle: float = 0.0, back: float = 0.0) -> Box:
     """The box of a line of text whose foot starts at (x, y), `back` of its width before it, turned by `angle` degrees counter-clockwise."""
     c, s = math.cos(math.radians(angle)), -math.sin(math.radians(angle))
@@ -32,32 +36,38 @@ def _over(boxes: np.ndarray, b: Box, pad: float = 0.0) -> np.ndarray:
     return (boxes[:, 0] < b[2] + pad) & (boxes[:, 2] > b[0] - pad) & (boxes[:, 1] < b[3] + pad) & (boxes[:, 3] > b[1] - pad)
 
 
-def _crosses(segs: np.ndarray, b: Box) -> np.ndarray:
-    """Which segments run through a box (Liang and Barsky)."""
-    x, y = segs[:, 0], segs[:, 1]
-    dx, dy = segs[:, 2] - x, segs[:, 3] - y
-    lo, hi, ok = np.zeros(len(segs)), np.ones(len(segs)), np.ones(len(segs), bool)
-    for d, near, far in ((dx, b[0] - x, b[2] - x), (dy, b[1] - y, b[3] - y)):
-        flat = np.abs(d) < 1e-9
-        ok &= ~flat | ((near < 0) & (far > 0))
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t0, t1 = np.where(flat, 0.0, near / d), np.where(flat, 1.0, far / d)
-        lo, hi = np.maximum(lo, np.minimum(t0, t1)), np.minimum(hi, np.maximum(t0, t1))
-    return ok & (hi - lo > 1e-6)
+def _reach(segs: np.ndarray) -> np.ndarray:
+    """The box around each segment."""
+    return np.concatenate([np.minimum(segs[:, :2], segs[:, 2:]), np.maximum(segs[:, :2], segs[:, 2:])], axis=1)
 
 
-def _along(segs: np.ndarray, s: Seg, near: float = 3.5) -> int:
-    """How many segments run on the same line as `s`, one over the other."""
-    a, b = np.array(s[:2]), np.array(s[2:])
-    n = float(np.hypot(*(b - a)))
-    if n < 4.0 or not len(segs):
-        return 0
-    u = (b - a) / n
-    p, q = segs[:, :2] - a, segs[:, 2:] - a
-    off = np.maximum(np.abs(p[:, 0] * u[1] - p[:, 1] * u[0]), np.abs(q[:, 0] * u[1] - q[:, 1] * u[0]))
-    t0, t1 = p @ u, q @ u
+def _pairs(boxes: np.ndarray, near: np.ndarray, pad: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+    """(i, j) of every box i of the first list that meets box j of the second."""
+    a = near[:, None, :]
+    return np.nonzero((boxes[:, 0] < a[..., 2] + pad) & (boxes[:, 2] > a[..., 0] - pad) & (boxes[:, 1] < a[..., 3] + pad) & (boxes[:, 3] > a[..., 1] - pad))[::-1]
+
+
+def _crosses(segs: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Whether each segment runs through its own box, row by row (Liang and Barsky)."""
+    at, step = segs[:, :2], segs[:, 2:] - segs[:, :2]
+    near, far = b[:, :2] - at, b[:, 2:] - at
+    flat = np.abs(step) < 1e-9
+    by = np.where(flat, 1.0, step)
+    t0, t1 = np.where(flat, 0.0, near / by), np.where(flat, 1.0, far / by)
+    lo, hi = np.maximum(np.minimum(t0, t1).max(1), 0.0), np.minimum(np.maximum(t0, t1).min(1), 1.0)
+    return (~flat | ((near < 0) & (far > 0))).all(1) & (hi - lo > 1e-6)
+
+
+def _along(segs: np.ndarray, s: np.ndarray, near: float = ALONG_PT) -> np.ndarray:
+    """Whether each segment runs on the same line as its own of `s`, one over the other, row by row."""
+    d = s[:, 2:] - s[:, :2]
+    n = np.hypot(d[:, 0], d[:, 1])
+    u = d / np.maximum(n, 1e-9)[:, None]
+    p, q = segs[:, :2] - s[:, :2], segs[:, 2:] - s[:, :2]
+    off = np.maximum(np.abs(p[:, 0] * u[:, 1] - p[:, 1] * u[:, 0]), np.abs(q[:, 0] * u[:, 1] - q[:, 1] * u[:, 0]))
+    t0, t1 = (p * u).sum(1), (q * u).sum(1)
     share = np.minimum(np.maximum(t0, t1), n) - np.maximum(np.minimum(t0, t1), 0.0)
-    return int(((off < near) & (share > 4.0)).sum())
+    return (n >= 4.0) & (off < near) & (share > 4.0)
 
 
 class Taken:
@@ -87,49 +97,49 @@ class Taken:
     def _arrays(self):
         if self._made is None:
             f = lambda v: np.array(v, float).reshape(-1, 4)
-            self._made = f([b for _w, b in self.boxes]), f([s for _w, s in self.segs]), f(self.solid), np.array([w in self.open for w, _b in self.boxes], bool)
+            self._made = f([b for _w, b in self.boxes]), (S := f([s for _w, s in self.segs])), f(self.solid), np.array([w in self.open for w, _b in self.boxes], bool), _reach(S)
         return self._made
 
     def cost(self, boxes: Sequence[Box], segs: Sequence[Seg], own: Sequence[Box] = (), stop: float = math.inf) -> float:
         """`own`: boxes this thing's lines are meant to touch (its sleeves)."""
         self.looked += 1
-        B, S, C, free = self._arrays()
+        B, S, C, free, R = self._arrays()
         x0, y0, x1, y1 = self.inside
         c = 0.0
-        for b in boxes:
-            if b[0] < x0 or b[1] < y0 or b[2] > x1 or b[3] > y1:
-                c += OUT
+        if len(boxes):
+            b = np.array(boxes, float)
+            c += OUT * int(np.count_nonzero((b[:, 0] < x0) | (b[:, 1] < y0) | (b[:, 2] > x1) | (b[:, 3] > y1)))
             if len(B):
-                c += TEXT * int(_over(B, b, 1.2).sum())
-            if len(S):
-                c += THROUGH * int(_crosses(S, b).sum())
+                c += TEXT * len(_pairs(B, b, 1.2)[0])
+            if c >= stop:
+                return c
             if len(C):
-                c += SOLID * int(_over(C, b).sum())
+                c += SOLID * len(_pairs(C, b)[0])
+            if len(S):                                   # only the few lines whose own box meets a box of this can run through it
+                i, j = _pairs(R, b)
+                if len(i):
+                    c += THROUGH * int(np.count_nonzero(_crosses(S[i], b[j])))
             if c >= stop:
                 return c
-        for s in segs:
+        if len(segs):
+            s = np.array(segs, float)
+            r = _reach(s)
             if len(B):
-                hit = _segment_hits(B, s) & ~free
-                if own and hit.any():
-                    for o in own:
-                        hit &= ~np.all(np.abs(B - np.array(o)) < 1e-6, axis=1)
-                c += THROUGH * int(hit.sum())
-            c += ALONG * _along(S, s)
-            if c >= stop:
-                return c
+                i, j = _pairs(B, r)
+                on = ~free[i]
+                i, j = i[on], j[on]
+                if len(i):
+                    i = i[_crosses(s[j], B[i])]
+                    for o in own if len(i) else ():
+                        i = i[~np.all(np.abs(B[i] - np.array(o)) < 1e-6, axis=1)]
+                    c += THROUGH * len(i)
+                    if c >= stop:
+                        return c
+            if len(S):
+                i, j = _pairs(R, r, ALONG_PT + 0.01)
+                if len(i):
+                    c += ALONG * int(np.count_nonzero(_along(S[i], s[j])))
         return c
-
-
-def _segment_hits(boxes: np.ndarray, s: Seg) -> np.ndarray:
-    """Which boxes one segment runs through."""
-    x, y, dx, dy = s[0], s[1], s[2] - s[0], s[3] - s[1]
-    lo, hi, ok = np.zeros(len(boxes)), np.ones(len(boxes)), np.ones(len(boxes), bool)
-    for d, near, far in ((dx, boxes[:, 0] - x, boxes[:, 2] - x), (dy, boxes[:, 1] - y, boxes[:, 3] - y)):
-        if abs(d) < 1e-9:
-            ok &= (near < 0) & (far > 0)
-        else:
-            lo, hi = np.maximum(lo, np.minimum(near / d, far / d)), np.minimum(hi, np.maximum(near / d, far / d))
-    return ok & (hi - lo > 1e-6)
 
 
 class Thing:
@@ -159,8 +169,13 @@ class Thing:
         for p, q in ((a, b), (b, a)):
             if q["boxes"]:
                 Q = np.array(q["boxes"], float)
-                if any(_over(Q, x, 1.2).any() for x in p["boxes"]) or any(_segment_hits(Q, s).any() for s in p["segs"]):
+                if p["boxes"] and len(_pairs(Q, np.array(p["boxes"], float), 1.2)[0]):
                     return True
+                if p["segs"]:
+                    s = np.array(p["segs"], float)
+                    i, j = _pairs(Q, _reach(s))
+                    if len(i) and _crosses(s[j], Q[i]).any():
+                        return True
         return False
 
 

@@ -25,6 +25,9 @@ ok(card({ status: 'ready', floors: [{ key: '1', drawn: false }], rule: {} }).ton
 
 ok(S.firstFloor([{ key: 'cellar', drawn: true, dimensions: false }, { key: '1', drawn: false }, { key: '2', drawn: true, dimensions: true }]) === '2', 'the first floor with a measured drawing opens');
 ok(S.firstFloor([{ key: '1', drawn: false }]) === '1' && S.firstFloor([]) === null, 'none drawn: the first floor; no floors: none');
+const FLS = [{ key: '1', drawn: true, dimensions: true, checked: true, placed: 6, not_placed: 45 }, { key: '3', drawn: true, dimensions: true, checked: true, placed: 95, not_placed: 3 }, { key: '4', drawn: true, dimensions: true, checked: false, placed: 97, not_placed: 0 }];
+ok(S.firstFloor(FLS) === '3', 'the drawing opens on a floor that was checked and has most of its pipes placed, not on the weakest one');
+ok(typeof S.noFloorSheets === 'function' && /P-109/.test(S.noFloorSheets({ sheets_without_a_floor: ['P-109 (PLUMBING PENTHOUSE PLAN)'] })) && !S.noFloorSheets({}), 'a plan whose title names no floor is named');
 ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, 2 not placed.', 'a floor says its counts');
 ok(!/nothing for the engineer/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })) && /not checked against columns and walls/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })), 'a floor that was not checked never says all clear');
 ok(/2 to confirm/.test(S.floorLine({ drawn: true, placed: 5, decide: 0, confirm: 2 })), 'a floor says how many sleeves are not sure');

@@ -826,7 +826,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await waits('Draft of 2 floors. Pick the hole size.');
   await tap(/^Sleeve drawing\./);
   await waits('How big should the holes be?');
-  await waits(`${SLEEVES.no_rule.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
+  await waits(SLEEVES.no_rule.floors['2'].checked.text);                      // the floor with most of its pipes placed opens first
   await page.waitForFunction(() => !!document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"] img'), null, { timeout: 20000 }).catch(() => null);
   const before = await page.evaluate(() => {
     const pic = document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"]');
@@ -841,12 +841,21 @@ async function sleeveChecks(page, errors, theme, phone) {
   if (JSON.stringify(seen.sleevePuts) !== '[["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
   await waits('Draft of 2 floors for the engineer');
   if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
+  await tap(/^1st floor\./);
+  await waits(`${SLEEVES.ready.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
   await tap(/^2nd floor\./);
   await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
   await waits(SLEEVES.ready.floors['2'].decide[0].text);
   await shot('ready');
   await tap(/^Make it bigger$/);
   await page.getByText('Close', { exact: true }).last().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: the big picture did not open`));
+  // The big view slides sideways under a finger, and opens on the middle of the drawing, not on its corner.
+  const slide = await page.waitForFunction(() => {
+    const box = [...document.querySelectorAll('[aria-modal="true"] div')].find((e) => ['auto', 'scroll'].includes(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 5);
+    return box && box.scrollLeft > 0 ? { left: box.scrollLeft, room: box.scrollWidth - box.clientWidth } : false;
+  }, null, { timeout: 8000 }).then((h) => h.jsonValue()).catch(() => null);
+  if (!slide) errors.push(`${tag}: the big picture does not slide sideways, or opens on its corner`);
+  else if (Math.abs(slide.left - slide.room / 2) > 5) errors.push(`${tag}: the big picture opens at ${slide.left} of ${slide.room}, not on its middle`);
   for (let i = 0; i < 40 && !seen.sleevePictures.some((q) => /large=true/.test(q)); i++) await page.waitForTimeout(200);
   if (!seen.sleevePictures.some((q) => /large=true/.test(q))) errors.push(`${tag}: the sharp picture was not fetched for the big view`);
   await page.getByText('Close', { exact: true }).last().click();

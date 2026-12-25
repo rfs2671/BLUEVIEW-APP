@@ -41,6 +41,7 @@ import {
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
 import { fileNameOf, sleeveCard, wantedSet } from '../../../src/utils/sleeveDrawing';
+import { easternToday } from '../../../src/utils/dates';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -88,7 +89,7 @@ function usePart(load, online) {
 
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
 async function deliverWorkbook(projectId, name) {
-  const own = name.startsWith('sleeve-drawings/') ? fileNameOf(name, new Date().toISOString().slice(0, 10)) : null;
+  const own = name.startsWith('sleeve-drawings/') ? fileNameOf(name, easternToday()) : null;
   if (Platform.OS === 'web') {
     const { blob, fileName } = await planToolsAPI.workbook(projectId, name, own);
     const url = window.URL.createObjectURL(blob);
