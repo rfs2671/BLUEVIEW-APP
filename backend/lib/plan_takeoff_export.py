@@ -38,6 +38,7 @@ import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_areas as _areas
+from lib import plan_words as _W
 from lib import plan_schedule_marks as _psm
 from lib import plan_search as S
 from lib import plan_size_questions as _psizeq
@@ -1544,7 +1545,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
 # ── the workbook ───────────────────────────────────────────────────────────
 
 _COLUMNS = ("Item", "Tag / type", "Scope", "Level", "Qty", "Unit", "Set", "Sheets",
-            "Source (file, page)", "Cross-check", "Verified as")
+            "Source (file, page)", "Cross-check", "What it says")
 NOT_COUNTED_SHEET = "Not counted, and why"
 _NOT_COUNTED_COLUMNS = ("Floor", "Sheet", "Where on the sheet", "Mark", "Why it was not counted", "Now", "Drawing set")
 _REFUSED_COLUMNS = ("Trade", "Item", "Tag / type", "Scope", "Level", "Set", "Sheets",
@@ -1554,7 +1555,7 @@ _REFUSED_COLUMNS = ("Trade", "Item", "Tag / type", "Scope", "Level", "Set", "She
 TOTALS_SHEET = "Totals by drawing set"
 OPENINGS_SHEET = "Wall openings"
 _TRADE_COLUMNS = ("Item", "Type / size / detail", "Basis", "Level", "Sheet", "Drawing set", "Qty", "Unit",
-                  "Status", "Method", "Source (file, page)", "What the rows say", "Note")
+                  "Status", "How it was found", "Source (file, page)", "What the drawings say", "Note")
 _TOTAL_COLUMNS = ("Trade", "Item", "Basis", "Drawing set", "Total", "Unit", "Lines added",
                   "What is missing from it")
 _OPENING_COLUMNS = ("Sheet", "Drawing set", "Tag", "Kind", "Match by position", "Wall type", "Width (ft)", "Note")
@@ -1574,13 +1575,13 @@ def details(name: str) -> str:
     return (DETAILS + name)[:31]
 
 
-PLAIN_SHEET = "What to order"
+PLAIN_SHEET = "Takeoff"
 FLOOR_SHEET = "By floor"
 NOT_CHECKED_SHEET = "Not checked"
 
 
 def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
-    """The three plain sheets, in this order: What to order, By floor, Not checked."""
+    """The three plain sheets, in this order: Takeoff, By floor, Not checked."""
     from openpyxl.styles import Alignment, Font, PatternFill
     from lib import plan_takeoff_plain as _pl
     p = _pl.plain(takeoff, takeoff.height)
@@ -1601,12 +1602,16 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
 
     ws = wb.active
     ws.title = PLAIN_SHEET
-    ws.append(["What to order"])
+    ws.append([_W.LABELS["takeoffTitle"]])
     ws["A1"].font = Font(bold=True, size=16)
+    if _W.BETA_LINE:
+        ws.append([_W.BETA_LINE])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=12, color="5C3900")
+    first = ws.max_row + 1
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(_pl.SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
-    for r in range(2, 6):
+    for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     ws.append([_pl.INTRO])
     ws.cell(row=ws.max_row, column=1).font = Font(size=11)
@@ -1627,9 +1632,9 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
             if trs:
-                head(ws, ["Item", "How many", "Unit", "Count sure?"])
+                head(ws, ["Item", "How many", "Unit", _W.LABELS["howWeKnow"]])
             for r in trs:
-                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), "Yes, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
+                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), f"{r.how}, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
                 if not r.checked:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
                     ws.cell(row=ws.max_row, column=4).alignment = Alignment(wrap_text=True, vertical="top")
@@ -1789,7 +1794,7 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
           code_sha: str = "", only: Optional[str] = None, not_counted: Sequence[Dict[str, Any]] = ()) -> bytes:
-    """The .xlsx: "What to order" first (plain words), then every detailed
+    """The .xlsx: "Takeoff" first (plain words), then every detailed
     sheet, "Details - <trade>", with the refused sheet last. `only` cuts the
     file to one drawing set ("filed" or "latest")."""
     from lib import plan_takeoff_plain as _pl
@@ -1801,12 +1806,9 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
     wb = Workbook()
     bold = Font(bold=True)
     head = (f"Takeoff - {project_name}" if project_name else "Takeoff")
-    note = ("Every figure here is one the plan check binds to the drawings (counts, areas) or one "
-            "whose stored rows meet the written standard in lib/plan_takeoff_trades.py (walls, "
-            "stacks, structure); anything not verified is on the '" + REFUSED_SHEET +
-            "' sheet with its reason. Drawing sets are never added together.")
-    meta = " · ".join(x for x in (f"Generated {generated}" if generated else "",
-                                   f"build {code_sha[:12]}" if code_sha else "") if x)
+    note = ("Every number here was read from the drawings or checked by a person. What could not be finished is on "
+            f"the '{details(REFUSED_SHEET)}' sheet with its reason. Drawing sets are never added together.")
+    meta = f"Made on {generated}" if generated else ""
 
     def sheet(ws, columns, rows):
         ws.append([head])
@@ -1873,6 +1875,7 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
          ln.source, ln.reason) for ln in takeoff.refused if not ln.counted] + extra_refused)
+    _W.clean_workbook(wb, code_sha, keep=[project_name])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

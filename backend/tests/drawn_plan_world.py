@@ -149,7 +149,7 @@ class World:
             p.close()
 
     def run(self, co):
-        async def pages(_p):
+        async def pages(_p, **_how):
             return [("filed", self.pages())], {"f": {"r2_key": "k"}}
 
         async def ids(_p):

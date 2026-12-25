@@ -1,4 +1,4 @@
-"""THE PROMISE, on random plans whose doors are known: what the "What to order" page and the export confirm is what is
+"""THE PROMISE, on random plans whose doors are known: what the "Takeoff" page and the export confirm is what is
 drawn, nothing drawn is left out without a word, and nothing is said twice. In all three layer situations.
 Synthetic drawings only.
 Run alone: python -m pytest tests/test_random_plans_come_to_what_is_drawn.py"""

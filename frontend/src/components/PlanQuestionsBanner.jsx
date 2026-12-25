@@ -34,19 +34,18 @@ function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
     const read = async () => {
       if (again) { setAsking('again'); await answersIn(); }
       if (!live) return;
-      // The lists the screen already asked for. When there is something to answer, the other lists and the first picture
-      // are fetched too, so the questions open at once.
+      // The lists the screen already asked for. When there is something to answer the first picture is fetched too, so the
+      // questions open at once.
       const { spot, deck } = boxAhead(who, projectId);
       const put = (name) => (d) => { if (live && !again) setData((was) => ({ ...was, [name]: d })); return d; };
       const [s, d] = await Promise.all([spot.then(put('spot')), deck.then(put('deck'))]);
       if (!live) return;
       const more = {};
       let missed = false;
-      if (!(bannerFor(s, d) || {}).primary) {        // the other lists are waited for only when these two have no question to lead to
-        const { columns, layers, walls } = listsAhead(who, projectId);
-        await Promise.all(Object.entries({ columns, layers, walls }).map(([name, p]) => p.then((r) => { more[name] = r; }, () => { missed = true; })));
-        if (!live) return;
-      }
+      // The box counts every kind: these two put it there, the other lists complete its number.
+      const { columns, layers, walls } = listsAhead(who, projectId);
+      await Promise.all(Object.entries({ columns, layers, walls }).map(([name, p]) => p.then((r) => { more[name] = r; }, () => { missed = true; })));
+      if (!live) return;
       const now = bannerFor(s, d, more);
       setData({ spot: s, deck: d, more, done: true });
       setAsking(missed && again ? 'failed' : '');
@@ -74,9 +73,10 @@ function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
         <IconTile size={52}>{(c) => <HelpCircle size={26} color={c} />}</IconTile>
         <View style={styles.grow}>
           <Text style={[styles.title, { color: colors.text.primary }]}>{box.words}</Text>
-          <Text style={[styles.small, { color: colors.text.secondary }]}>
-            {old || asking === 'again' ? 'Checking for new questions...' : asking === 'failed' ? 'We could not check for new questions.' : box.small}
-          </Text>
+          {old || asking || box.small ? (
+            <Text style={[styles.small, { color: colors.text.secondary }]}>
+              {old || asking === 'again' ? 'Checking for new questions...' : asking === 'failed' ? 'We could not check for new questions.' : box.small}
+            </Text>) : null}
         </View>
       </View>
       <PlanButton big variant={box.primary ? 'primary' : 'tonal'} title={box.button}

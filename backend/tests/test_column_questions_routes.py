@@ -80,7 +80,7 @@ class Harness:
             return r
         col.update_one = upserting
 
-    async def _rows(self, pid, collection):
+    async def _rows(self, pid, collection, **_how):
         return copy.deepcopy(self.walls if collection == WALLS else self.struct)
 
     async def send(self, who, method, path, **kw):

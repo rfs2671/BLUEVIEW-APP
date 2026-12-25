@@ -547,6 +547,7 @@ def _legend_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numb
 def _standing_words(st: Dict[str, Any], none: str, changed: str) -> Dict[str, Any]:
     """The state of a question that is not about a list of walls, for its screen: who answered it, or why it is open."""
     out = {"disputed": st["disputed"], "stale": st["stale"],
+           "answered_by": str(st["event"].get("answered_by_name") or "") if st["event"] and not st["disputed"] and not st["stale"] else "",
            "provenance": provenance(st["event"]) if st["event"] and not st["disputed"] and not st["stale"] else ""}
     if st["disputed"]:
         out["callout"] = "; ".join(st["sides"]) + f". These disagree, so {none} until it is settled: look, then answer."
@@ -584,6 +585,7 @@ def _mismatch_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], nu
             "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers),
             "disputed": st["disputed"], "stale": st["stale"],
             "answer": None if (st["disputed"] or not by) else st["answer"],
+            "answered_by": str(by.get("answered_by_name") or "") if by and not st["disputed"] else "",
             "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
 
@@ -1347,6 +1349,7 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
             "answer": None if (st["disputed"] or not by) else st["answer"],
             "choice": None if (st["disputed"] or not by) else st["choice"],
+            "answered_by": str(by.get("answered_by_name") or "") if by and not st["disputed"] else "",
             "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
 
@@ -1525,6 +1528,7 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
             "answer": None if (st["disputed"] or not by) else st["answer"],
             "choice": None if (st["disputed"] or not by) else st["choice"],
+            "answered_by": str(by.get("answered_by_name") or "") if by and not st["disputed"] else "",
             "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
 
@@ -1711,6 +1715,7 @@ def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], num
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
             "answer": None if (st["disputed"] or not by) else st["answer"],
             "choice": None if (st["disputed"] or not by) else st["choice"],
+            "answered_by": str(by.get("answered_by_name") or "") if by and not st["disputed"] else "",
             "provenance": provenance(by) if by and not st["disputed"] else "",
             **({"callout": " ".join(callout)} if callout else {})}
 

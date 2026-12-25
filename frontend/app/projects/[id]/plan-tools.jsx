@@ -24,12 +24,15 @@ import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm
 import { learnFloors } from '../../../src/components/modelViewerWords';
 import { backOr } from '../../../src/utils/goBack';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
+import BetaLine from '../../../src/components/BetaLine';
+import ScanNotice from '../../../src/components/ScanNotice';
+import { LABELS, downloadName } from '../../../src/utils/planWords';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ClashSpot from '../../../src/components/ClashSpot';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
-import { failedLine, missingLine, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
+import { failedLine, missingLine, needsLooking, namesSaid, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -41,7 +44,7 @@ import { spacing } from '../../../src/styles/theme';
 import { LONGEST_WORD, typedName, wordColumn } from '../../../src/styles/wordWidth';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
-  clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, emptyClashLine, neverCompared, noRecord, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, styleNotesFor, unreadFor, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
   downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
@@ -195,20 +198,20 @@ function useFollow(part, goingOn, look) {
 }
 
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
-async function deliverWorkbook(projectId, name) {
+async function deliverWorkbook(projectId, name, projectName) {
   if (Platform.OS === 'web') {
-    const { blob, fileName } = await planToolsAPI.workbook(projectId, name);
+    const { blob } = await planToolsAPI.workbook(projectId, name);
     const url = window.URL.createObjectURL(blob);
     const a = window.document.createElement('a');
     a.href = url;
-    a.download = fileName;
+    a.download = downloadName(projectName, name);
     a.click();
     window.setTimeout(() => window.URL.revokeObjectURL(url), 4000);
     return;
   }
   const token = await getToken();
   const base = apiClient.defaults.baseURL || '';
-  const target = `${FileSystem.cacheDirectory}${name.replace(/[^A-Za-z0-9._-]+/g, '_')}`;
+  const target = `${FileSystem.cacheDirectory}${encodeURIComponent(downloadName(projectName, name))}`;
   const { uri, status } = await FileSystem.downloadAsync(
     `${base}/api/projects/${projectId}/${name}`, target, { headers: { Authorization: `Bearer ${token}` } });
   if (status !== 200) {
@@ -224,17 +227,17 @@ async function deliverWorkbook(projectId, name) {
         UTI: 'org.openxmlformats.spreadsheetml.sheet', dialogTitle: 'Save the Excel list' });
 }
 
-function useWorkbook(projectId, name) {
+function useWorkbook(projectId, name, projectName) {
   const [state, setState] = useState({ busy: false, error: null });
   const go = useCallback(async () => {
     setState({ busy: true, error: null });
     try {
-      await deliverWorkbook(projectId, name);
+      await deliverWorkbook(projectId, name, projectName);
       setState({ busy: false, error: null });
     } catch (e) {
       setState({ busy: false, error: downloadErrorText(e) });
     }
-  }, [projectId, name]);
+  }, [projectId, name, projectName]);
   return [state, go];
 }
 
@@ -585,12 +588,16 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   const spots = openPlaces(clash, set);
   const floors = floorsFor(clash, set);
   const floorLine = floorSummaryFor(clash, set);
+  const empty = mine.length === 0;
+  // With nothing listed the limits are written out above, not folded away.
+  const folded = empty ? [] : limits;
   const showChecked = () => {
     setSeeChecked(true);
     setTimeout(() => { if (onShow) onShow(checkedAt.current); }, 50);
   };
   return (
     <View style={styles.panelBody}>
+      <BetaLine />
       {sum.headline ? (
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{sum.headline}</Text>
       ) : null}
@@ -613,9 +620,20 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
           {nothingFoundLine(clash, set, trackLabel(set))}
         </Text>
       ) : null}
-      {mine.length === 0 ? styleNotesFor(clash, set).map((r) => (
-        <Text key={r.why} style={[styles.small, { color: colors.text.secondary }]}>{plain(r.why)}</Text>
-      )) : null}
+      {empty ? (
+        <View style={styles.gap2}>
+          {!neverCompared(clash, set) || noRecord(clash) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{emptyClashLine(clash, set)}</Text> : null}
+          {mine.length === 0 ? styleNotesFor(clash, set).map((r) => (
+            <Text key={r.why} style={[styles.small, { color: colors.text.secondary }]}>{plain(r.why)}</Text>
+          )) : null}
+          {limits.some((r) => !r.styleNote) ? (
+            <>
+              <Text style={[styles.floorHead, { color: colors.text.primary }]}>{LABELS.notCheckedHead}</Text>
+              <ReasonRows rows={limits.filter((r) => !r.styleNote)} colors={colors} />
+            </>
+          ) : null}
+        </View>
+      ) : null}
       {byFloor.length > 1 && floorsLine(byFloor) ? <Text style={[styles.body2, { color: colors.text.primary }]}>{floorsLine(byFloor)}</Text> : null}
       {groups.map((g) => (
         <View key={g.label}>
@@ -702,10 +720,10 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
         </Collapsible>
         </View>
       ) : null}
-      {limits.length || sens ? (
-        <Collapsible title={limits.length ? `What we could not check (${limits.length})` : 'How sure is this?'}
+      {folded.length || sens ? (
+        <Collapsible title={folded.length ? `What we could not check (${folded.length})` : 'How sure is this?'}
                      colors={colors}>
-          <ReasonRows rows={limits} colors={colors} />
+          <ReasonRows rows={folded} colors={colors} />
           {sens ? <Text style={[styles.small, { color: colors.text.primary }]}>{sens}</Text> : null}
         </Collapsible>
       ) : null}
@@ -757,7 +775,7 @@ let lastOpen = null;
 // On a wide window: big, and never past the lower edge of a short one (the top bar and the panel's own heading take 172 above it).
 const pictureHeight = (winH) => Math.max(260, Math.min(winH - 330, 780), Math.min(440, winH - 188));
 
-function ModelPanel({ track, colors, active, onRetry, floor, onFloor, floors, never }) {
+function ModelPanel({ track, projectName, colors, active, onRetry, floor, onFloor, floors, never }) {
   const { height: winH } = useWindowDimensions();
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
@@ -767,7 +785,7 @@ function ModelPanel({ track, colors, active, onRetry, floor, onFloor, floors, ne
         url={track.url}
         level={floor}
         onLevelChange={onFloor}
-        fileName={`levelog_${track.track}_3d.glb`}
+        fileName={downloadName(projectName, '3d')}
         height={pictureHeight(winH)}
         refused={track.refused}
         levels={track.levels}
@@ -780,6 +798,8 @@ function ModelPanel({ track, colors, active, onRetry, floor, onFloor, floors, ne
         onRetry={onRetry}
         active={active}
       />
+      {/* (under the picture: the picture is as high as the window allows, pictureHeight) */}
+      <BetaLine />
       {floors.length ? (
         <Collapsible title="Pipes against structure, by floor" colors={colors}>
           <FloorLines floors={floors} never={never} colors={colors} />
@@ -856,10 +876,10 @@ export default function ProjectPlanToolsScreen() {
     if (seenBefore.current) reloadSummary();
     seenBefore.current = true;
   }, [reloadSummary]));
-  const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
-  const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
-  const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
   const projectName = projectRes.data && projectRes.data.name ? String(projectRes.data.name) : '';
+  const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx', projectName);
+  const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf', projectName);
+  const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx', projectName);
 
   // Every place a reading is started or confirmed names the job.
   const job = jobLabel(projectRes.data);
@@ -1114,6 +1134,8 @@ export default function ProjectPlanToolsScreen() {
   const unchecked = reading.hasData && filesPart.data == null && ['failed', 'offline'].includes(filesPart.loadState);
   const update = updateButton(hero);
   const drawingFiles = (filesPart.data && filesPart.data.files) || [];
+  // The files the list on this page already says are not in the numbers, each with why.
+  const listedFiles = needsLooking(filesPart.data) ? namesSaid(filesPart.data) : [];
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
 
@@ -1126,7 +1148,7 @@ export default function ProjectPlanToolsScreen() {
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <View ref={view3d}>
-            <ModelPanel key={track.track} track={track} colors={colors}
+            <ModelPanel key={track.track} track={track} projectName={projectName} colors={colors}
                         active={openCard === '3d'} onRetry={reloadModel} floor={floor3d} onFloor={setFloor3d}
                         floors={floorGroupsFor(clash, activeSet)} never={floorSummaryFor(clash, activeSet) || (clash ? clash.neverChecked : '')} />
           </View>
@@ -1176,6 +1198,7 @@ export default function ProjectPlanToolsScreen() {
               ) : null}
             </GlassCard>
             )} />
+            <BetaLine style={styles.cardGap} />
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />
@@ -1203,6 +1226,7 @@ export default function ProjectPlanToolsScreen() {
 
             {/* a few questions a person can answer by looking at the drawing */}
             {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={looks} /> : null}
+            {allowed ? <ScanNotice projectId={projectId} version={`${hero.kind} ${looks}`} listed={listedFiles} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <Only on={[activeSet, sets.join(), colors, isDesktop]} draw={() => <View style={styles.switchBlock}>
@@ -1230,7 +1254,7 @@ export default function ProjectPlanToolsScreen() {
               <Only on={[readingPart, summaryPart, takeoff, takeoffPdf, askingQuestions, isOnline, colors, isDesktop]} draw={() => <ResultTile
                 icon={(c) => <FileSpreadsheet size={26} color={c} />}
                 title="Quantities"
-                meaning="Download the Excel list of what to order."
+                meaning="Download the Excel list of what the drawings show."
                 card={cardQ}
                 note={dateNote(cardQ, summaryPart)}
                 busy={takeoff.busy}

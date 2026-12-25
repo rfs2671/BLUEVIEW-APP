@@ -62,11 +62,11 @@ def _by_set(ws):
 
 
 def _page1(wb):
-    """{(set, item): (how many, unit, checked)} from What to order."""
+    """{(set, item): (how many, unit, how we know)} from the first sheet."""
     out = {}
     for k, rows in _by_set(wb[X.PLAIN_SHEET]).items():
         for r in rows:
-            if r[0] and r[3] and r[1] is not None or (r[0] and str(r[3] or "").startswith("Not checked")):
+            if r[0] and r[3] and r[1] is not None or (r[0] and str(r[3] or "").startswith("Not finished")):
                 out[(k, r[0])] = (r[1], r[2], r[3])
     return out
 
@@ -195,11 +195,11 @@ def test_the_first_sheet_has_four_columns_the_set_and_no_floor_height_line():
     assert "588 Boyland" in flat and "2026-12-15" in flat
     assert "Floor height" not in flat and "given by" not in flat and "passed in" not in flat
     assert "Latest drawings" in flat and "City-filed drawings" in flat
-    assert ["Item", "How many", "Unit", "Count sure?"] in [list(r[:4]) for r in rows]
+    assert ["Item", "How many", "Unit", "How we know"] in [list(r[:4]) for r in rows]
     units = {r[2] for r in rows if isinstance(r[1], (int, float))}
     assert units <= {"each", "feet", "sq ft"}          # written out; the stored unit stays LF / SF
     checks = {r[3] for r in rows if isinstance(r[1], (int, float))}
-    assert "Yes" in checks
+    assert "Read from the drawings" in checks
     assert any(str(r[0]).startswith("Not in these totals") for r in rows)
     assert sum(1 for r in rows if r[0] and str(r[0]).startswith("Counts are for the whole building")) == 1
     assert not any("floor height" in str(c).lower() for r in rows for c in r if c)
@@ -355,7 +355,7 @@ def test_the_pdf_route_serves_a_pdf_with_the_same_gate_as_the_workbook():
     r = _route("/api/projects/proj1/takeoff.pdf")
     assert r.status_code == 200, r.text[:300]
     assert r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
-    assert 'filename="Levelog_what_to_order_588_Boyland_' in r.headers["content-disposition"]
+    assert 'filename="588 Boyland - Takeoff - ' in r.headers["content-disposition"]
     assert _route("/api/projects/proj1/takeoff.pdf?set=bogus").status_code == 422
     assert _route("/api/projects/proj1/takeoff.pdf", user_role="cp").status_code == 403
     assert _route("/api/projects/proj1/takeoff.xlsx?set=filed").status_code == 200
@@ -374,7 +374,7 @@ def test_a_real_pdf_has_the_words_and_the_numbers_when_weasyprint_can_run():
     t = _takeoff()
     pdf = HTML(string=PL.html(PL.plain(t, t.height), project_name="588 Boyland", generated="2026-12-15")).write_pdf()
     text = " ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages)
-    assert "What to order" in text and "Not checked (" in text and "588 Boyland" in text
+    assert "Takeoff: what the drawings show" in text and "Not checked (" in text and "588 Boyland" in text
     for word in JARGON:
         assert word.lower() not in text.lower(), word
     for r in PL.plain(t, t.height).rows:
@@ -449,7 +449,7 @@ def test_every_trade_with_unchecked_items_says_so_under_its_heading_with_the_sam
         assert PL.not_in_totals(p, k, tr)[0] == n
         assert f"Not in these totals: " in html
     assert html.count("class='gap'") == len(want)
-    assert "typed walls only" not in html and "<h3>Walls</h3>" in html and "Count sure?" in html
+    assert "typed walls only" not in html and "<h3>Walls</h3>" in html and "How we know" in html
 
 
 def test_the_red_line_check_fails_when_a_line_is_removed():
@@ -480,7 +480,7 @@ def test_wall_square_foot_refusals_are_never_counted_as_walls_left_out_of_the_le
     line = PL.not_in_totals(p, "latest", "Walls")
     assert line is None or "ceiling" not in line[1] and "could not be confirmed" not in line[1]
     html = PL.html(p, project_name="x", generated="d")
-    assert "Wall square feet" in html and "Not given – the ceiling height is not on the drawings" in html
+    assert "Wall square feet" in html and "Not finished. The ceiling height is not on the drawings" in html
 
 
 def test_no_refusal_collapses_into_the_catch_all_reason_except_what_is_unknown():
@@ -518,7 +518,7 @@ def test_a_wall_length_with_a_measured_basis_part_says_door_headers_are_missing_
     assert "framer must add" in PL.html(PL.plain(t), project_name="x", generated="y")   # the PDF page
     only = _walls_only([_wall_line("Second floor", 270.64, frm, "A-102")])
     r2 = [r for r in PL.plain(only).rows if r.what == "Wall type W1 (length)"][0]
-    assert r2.checked and r2.checked_text == "Yes"                         # framing-only rows are unchanged
+    assert r2.checked and r2.checked_text == "Read from the drawings"                         # framing-only rows are unchanged
 
 
 # the plain rows' numbers, captured from the fixture BEFORE the first-time-reader wording pass. One row added 2026-12-23

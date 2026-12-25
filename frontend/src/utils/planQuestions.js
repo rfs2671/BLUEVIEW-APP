@@ -7,6 +7,7 @@
  * "3 of 8", and the sentence a person reads when they are done. Every word is for somebody who has never
  * used an app.
  */
+import { nameList } from './planWords';
 
 import { isSizeQuestion, sizesBanner } from './planSizeQuestion';
 
@@ -111,9 +112,12 @@ export function mergeDeck(spot, deck) {
   const qs = [...(base.questions || []), ...d];
   const total = qs.length;
   const numbered = qs.map((q, i) => ({ ...q, number: i + 1, of: total }));
-  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
-  return { ...base, state, questions: numbered, ...extra };
+  return { ...base, state: mergedState(base.state), questions: numbered, ...extra };
 }
+
+// With questions added the screen is for answering them. While the tag pictures are still to be made it says so, and offers these
+// beside it (plan-questions.jsx `aside`): the list is read again until the pictures are there.
+const mergedState = (state) => (state === 'none' || state === 'done' ? 'ready' : state);
 
 /** The floors with full-height walls that have no slab question: each with its reason, ready to enter a thickness. */
 export function noSlabRows(data) {
@@ -144,7 +148,7 @@ export function mergeLists(was, got) {
     if (came[name]) unchecked = true; else lost = true;
     return came[name] ? kept : null;
   };
-  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted,
+  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted, answered: w.answered,
     answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
   const [columns, layers, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
@@ -177,26 +181,51 @@ export function openFailWords(errors) {
   return 'The app could not get them. Try again in a moment.';
 }
 
-/** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
- * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
- * have no slab question still get their way in. `more`: the column, layer and wall lists, asked for only when those two have nothing.
- * `also`: the way in to those floors beside the column, layer and wall questions. */
+/** Every answered question the lists still hold (a finished group of tags has left the open ones: `answered`), each once. A chosen
+ * size is not here: it has its own list, with its own words (planSizeQuestion). */
+export function answeredRows(data) {
+  const d = data || {};
+  const at = (q) => `${q.group_id}/${q.spot_id}`;
+  const asked = new Set((d.questions || []).map(at));               // one put back to be changed is as it is there
+  return [...(d.answered || []).filter((q) => !asked.has(at(q))), ...(d.questions || [])].filter((q) => q.answer && !isSizeQuestion(q));
+}
+
+/** "Yes, by Ann Lee" - what was answered, and who answered it. A question with its own buttons says the one that was pressed. */
+export function answerWords(q) {
+  const own = (q.choices || []).find((c) => c.value === q.choice);
+  const button = String((q.buttons || {})[q.answer] || '');
+  const word = q.answer === 'not_sure' ? 'Not sure' : isDeckQuestion(q) ? 'Answered' : q.answer === 'yes' && own ? own.text
+    : button && !/^(yes|no)$/i.test(button) ? button : q.answer === 'no' ? 'No' : 'Yes';
+  return q.answered_by ? `${word}, by ${q.answered_by}` : word;
+}
+
+/** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. It counts every open
+ * question of every kind the server lists (`more`: the column, layer and wall lists). With only tag questions the server words it
+ * (bannerWords). With nothing open, the answers can still be seen and changed, and floors that have no slab question still get
+ * their way in: `also`, beside the button for the questions. */
 export function bannerFor(spot, deck, more) {
   const small = 'Each one is a picture and a yes or no. It takes a few seconds.';
-  const words = bannerWords(spot);
-  if (words) return { words, small, button: 'Answer the questions', primary: true };
-  const open = ((deck && deck.questions) || []).filter((q) => !q.answer).length;
-  if (open) {
-    return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
-  }
+  const openIn = (list) => ((list && list.questions) || []).filter((q) => !q.answer).length;
+  const lists = more || {};
+  const tags = spot && spot.state === 'ready' ? Number(spot.summary && spot.summary.open) || 0 : 0;
+  const [heights, columns, sides] = [openIn(deck), openIn(lists.columns), openIn(lists.layers) + openIn(lists.walls)];
   const n = noSlabRows(mergeDeck(null, deck)).length;
   const floors = n ? { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
     small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' } : null;
-  const openIn = (name) => ((((more || {})[name] || {}).questions) || []).filter((q) => !q.answer).length;
-  const [columns, walls] = [openIn('columns'), openIn('layers') + openIn('walls')];
-  if (columns + walls) {
-    return { words: `${columns + walls} quick question${columns + walls === 1 ? '' : 's'} about ${[walls && 'walls', columns && 'columns'].filter(Boolean).join(' and ')}`,
-      small, button: 'Answer the questions', primary: true, also: floors };
+  const open = tags + heights + columns + sides;
+  const tagWords = bannerWords(spot);
+  const ask = (words) => ({ words, small, button: 'Answer the questions', primary: true, also: floors });
+  if (tagWords && tags === open) return ask(tagWords);             // tags only, or their pictures are still to be made
+  if (open) {
+    const about = heights === open ? ' about wall heights' : columns + sides === open
+      ? ` about ${[sides && 'walls', columns && 'columns'].filter(Boolean).join(' and ')}` : ' to answer';
+    return ask(`${open} quick question${open === 1 ? '' : 's'}${about}`);
+  }
+  const done = answeredRows(mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), lists.columns), lists.layers), lists.walls));
+  if (done.length) {
+    const who = [...new Set(done.flatMap((q) => String(q.answered_by || '').split(' and ')).filter(Boolean))];
+    return { words: 'Your questions are answered', small: who.length ? `Answered by ${nameList(who)}.` : '',
+      button: 'See or change your answers', primary: false, also: floors };
   }
   return floors || sizesBanner(spot);
 }
@@ -328,8 +357,7 @@ export function mergeWalls(spot, walls) {
   const w = walls && Array.isArray(walls.questions) ? walls.questions : [];
   if (!w.length) return spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
-  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
-  return { ...base, state, questions: [...(base.questions || []), ...w] };
+  return { ...base, state: mergedState(base.state), questions: [...(base.questions || []), ...w] };
 }
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): an outline the structural reader could not measure ──
@@ -341,7 +369,7 @@ export function mergeColumns(spot, cols) {
   const c = cols && Array.isArray(cols.questions) ? cols.questions : [];
   if (!c.length) return spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
-  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  const state = mergedState(base.state);
   return { ...base, state, questions: [...(base.questions || []), ...c] };
 }
 
@@ -378,7 +406,7 @@ export function mergeLayers(spot, layers) {
   const c = layers && Array.isArray(layers.questions) ? layers.questions : [];
   if (!c.length) return spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
-  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  const state = mergedState(base.state);
   return { ...base, state, questions: [...(base.questions || []), ...c] };
 }
 
@@ -474,7 +502,7 @@ export function doneWords(data) {
   return {
     title: 'All done. Thank you.',
     body: 'Your answers are saved with your name and the date. The counts they finish now say '
-      + '"confirmed by a person from the drawing".',
+      + '"Checked by" with your name.',
     // one paragraph each: what could not be turned into a question, what could not be read, then each tag the app now reads
     extra: [
       notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `

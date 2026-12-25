@@ -107,6 +107,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
                     "buttons": {"yes": f'Yes, {w}"', "no": "No", "not_sure": "Not sure"}, "verdicts": dict(VERDICTS),
                     "places": places, "count": k, "shown": shown,
                     "answer": prev.get("answer") if current else None, "seen": stamp(answers, gid),
+                    "answered_by": str(prev.get("answered_by_name") or "") if current and prev.get("answer") else "",
                     "building_blocked_by": [],
                     "finishes": f"Answering this counts {k} door{'s' if k > 1 else ''}."})
     return out

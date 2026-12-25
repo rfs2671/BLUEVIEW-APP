@@ -1,4 +1,4 @@
-"""A plan sheet drawn with known doors, and the whole way from it to the "What to order" page: a helper of the door
+"""A plan sheet drawn with known doors, and the whole way from it to the "Takeoff" page: a helper of the door
 tests. Synthetic drawings only. `mode`: "" (a PDF with no layers), "doors" (a door layer, no tag layer) or "ncs" (door,
 door tag, window and wall layers)."""
 import math
@@ -187,7 +187,7 @@ def schedule(widths, name="DOOR SCHEDULE", **more):
 
 
 class Read:
-    """What a sheet comes to: .rows (stored floor rows), .items (census), .takeoff (export), .page ("What to order")."""
+    """What a sheet comes to: .rows (stored floor rows), .items (census), .takeoff (export), .page ("Takeoff")."""
 
     def __init__(self, page, schedules=(), title="2ND FLOOR PLAN"):
         from lib import plan_openings as popen, plan_plan_tags as ppt, plan_search as ps

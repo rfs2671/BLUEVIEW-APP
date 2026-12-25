@@ -31,6 +31,7 @@
 
 import { floorName } from '../components/modelViewerWords';
 import { isOfflineError } from './offlineState';
+import { LABELS } from './planWords';
 import { stoppedWords } from './readingProgress';
 import { monthDay } from './plainDates';
 
@@ -239,6 +240,9 @@ export function normalizeClash(body) {
                closePlaces: Number.isInteger(s.sensitivity) && s.sensitivity > 0 ? s.sensitivity : 0,
                headlineByTrack: s.headline_by_track && typeof s.headline_by_track === 'object' ? s.headline_by_track : null,
                closeByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
+    // what the check had on each side, when the server says: {frames, pipes}, and a status per floor
+    compared: s.compared && typeof s.compared === 'object' ? s.compared : null,
+    noFloorChecked: Array.isArray(b.floors) && b.floors.length > 0 && b.floors.every((f) => f && f.status === 'not_checked'),
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
       .filter((i) => i && typeof i === 'object')
@@ -694,24 +698,29 @@ export function comparedFor(clash, set) {
   return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
 }
 
+/** The check had pipes and steel to compare, by its own count: a list from before the record of comparisons. */
+const bothSides = (clash) => !!(clash && clash.compared && clash.compared.frames && clash.compared.pipes);
+
 /** The list records no finished comparison of this set: rows with none made (a set that lacks a drawing gets such a row), or no record at
  *  all (an older list). Nothing found there means nothing. */
 export function neverCompared(clash, set) {
   const c = (clash && clash.comparisons) || [];
+  if (!c.length && bothSides(clash)) return false;
   return !c.some((x) => (!x.track || !set || x.track === set) && x.done.length > 0);
 }
 
 /** An older list that does not say what it compared: what is on it stands, but nothing is known about the rest. */
 export function noRecord(clash) {
-  return !((clash && clash.comparisons) || []).length;
+  return !((clash && clash.comparisons) || []).length && !bothSides(clash);
 }
 
-/** The words of an empty list of ONE set, `label` being the set's name: never "nothing found" about what was not compared, and never
+/** The words of an empty list of ONE set, `label` being the set's name: never "no problems" about what was not compared, and never
  *  without the places where a pipe goes through a thing the app could not name (openPlaces): they are listed under it. */
 export function nothingFoundLine(clash, set, label) {
   const name = String(label || 'drawings').toLowerCase();
   const spots = openPlaces(clash, set);
   const see = spots ? ` ${spots === 1 ? 'One place' : `${spots} places`} to check on site ${spots === 1 ? 'is' : 'are'} listed below.` : '';
+  if (nothingCompared(clash)) return `${nothingCompared(clash)}.${see}`;
   if (noRecord(clash)) return `This list does not say whether the ${name} were compared. Read the drawings again.${see}`;
   if (neverCompared(clash, set)) {
     const other = ((clash && clash.comparisons) || []).some((x) => x.track && x.track !== set && x.done.length > 0);
@@ -719,7 +728,7 @@ export function nothingFoundLine(clash, set, label) {
   }
   if (spots) return `Nothing found for certain in the ${name}.${see}`;
   if (unreadFor(clash, set).lines.length) return `Nothing found in what could be read of the ${name}.`;
-  return floorsNotChecked(clash, set) || floorsInPart(clash, set) || sheetsNotCompared(clash, set) ? `Nothing found in what was checked of the ${name}.` : `Nothing found for the ${name}.`;
+  return floorsNotChecked(clash, set) || floorsInPart(clash, set) || sheetsNotCompared(clash, set) ? `Nothing found in what was checked of the ${name}.` : `${LABELS.noProblems} of the ${name}.`;
 }
 
 /** The list a person sees first: without the places the server put under "more", until they ask for them. */
@@ -1258,6 +1267,13 @@ export function wallFloorLines(data) {
   return floors.map((f) => [f.line, f.left_out, f.check].filter(Boolean).join(' ')).filter(Boolean);
 }
 
+/** What the finished numbers are: read by the app, checked by a person, never one word for both. */
+function foundWords(checked, person) {
+  if (!person) return `${itemWords(checked)} read from the drawings`;
+  if (person >= checked) return `${itemWords(checked)} checked by a person`;
+  return `${itemWords(checked - person)} read from the drawings, ${person} checked by a person`;
+}
+
 export function quantitiesCard({ load, reading, now, takeoff }) {
   if (load !== 'ok') {
     const b = loadBadge(load);
@@ -1274,15 +1290,17 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   const when = shortDate(r.updatedAt, now);
   const note = when ? `Updated ${when}` : '';
   const t = takeoff || { load: 'unavailable', data: null };
-  if (t.load === 'loading') return { tone: 'wait', badge: 'Counting what was checked...', note, canOpen: true };
+  if (t.load === 'loading') return { tone: 'wait', badge: 'Counting what was read...', note, canOpen: true };
   const d = t.load === 'ok' && t.data && typeof t.data === 'object' ? t.data : null;
   const checked = d ? Math.max(0, Math.floor(Number(d.checked) || 0)) : null;
   const left = d ? Math.max(0, Math.floor(Number(d.not_checked) || 0)) : null;
   if (checked === null) {
     // The counts could not be had: say only what is known. Nothing here is promised as checked.
-    return { tone: 'idle', badge: 'The list can be downloaded. It shows each item and whether it was checked.', note, canOpen: true };
+    return { tone: 'idle', badge: 'The list can be downloaded. It says how each number was found, or that it is not finished.', note, canOpen: true };
   }
   const leftOut = leftOutList(d, left);
+  const person = Math.min(checked, Math.max(0, Math.floor(Number(d.checked_by_person) || 0)));
+  const byPerson = person ? ` ${person} of them ${person === 1 ? 'was' : 'were'} checked by a person.` : '';
   // One plain line per trade, each comparing like with like (types of types, rooms of rooms): from the server.
   const lines = tradeLines(d);
   const wallLines = wallFloorLines(d);
@@ -1291,7 +1309,7 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
     // a count that is "at least" is still a count: the list above shows it
     const atLeast = d.by_trade.some((t) => t && Number(t.at_least) > 0);
     if (!anyCounted && atLeast) {
-      return { tone: 'warn', canOpen: true, note, leftOut, lines,
+      return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
                badge: 'No count is final yet. The ones that say "at least" are what could be read so far.'
                  + `${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
     }
@@ -1300,7 +1318,7 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
                badge: 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
     }
     if (left === 0 && checked > 0 && lines.every((l) => !/ left out| not counted|could not be matched|nothing could be counted/i.test(l))) {
-      return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut, lines, wallLines };
+      return { tone: 'ready', badge: `Ready: ${foundWords(checked, person)}`, note, canOpen: true, leftOut, lines, wallLines };
     }
     return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
              badge: `Part of this could be counted. The lines below say how much, trade by trade.${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
@@ -1310,13 +1328,13 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
              badge: left === 0 ? 'Nothing could be counted from the drawings yet.'
                : 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
   }
-  if (left === 0) return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut };
+  if (left === 0) return { tone: 'ready', badge: `Ready: ${foundWords(checked, person)}`, note, canOpen: true, leftOut };
   const total = checked + left;
   // "Ready" is only for a list that is whole. Most of it left out is said first, in plain words.
   const badge = checked * 2 < total
     ? `Only some items could be counted: ${checked} counted, ${left} left out (rooms, tags and sheets, one by one). Open "What was left out" below to see what is missing and why.`
     : `${itemWords(checked)} counted. ${left} more (rooms, tags and sheets, one by one) were left out. Open "What was left out" below to see which and why.`;
-  return { tone: 'warn', badge, note, canOpen: true, leftOut };
+  return { tone: 'warn', badge: `${badge}${byPerson}`, note, canOpen: true, leftOut };
 }
 
 /**
@@ -1369,7 +1387,7 @@ export function downloadsWhy({ online, load, running }) {
  * way; a reading that gave nothing usable is a neutral note, never the success green.
  */
 export function readingTone({ quantities, model, problems }) {
-  const usable = (c) => !!(c && c.canOpen && (c.tone === 'ready' || c.tone === 'none' || c.tone === 'warn')
+  const usable = (c) => !!(c && c.canOpen && ['ready', 'none', 'info', 'warn'].includes(c.tone)
     && !/^Nothing could be/.test(c.badge || '') && !/^The list can be downloaded/.test(c.badge || ''));
   return usable(quantities) || usable(model) || usable(problems) ? 'ready' : 'info';
 }
@@ -1394,10 +1412,32 @@ export function basisWords(b) {
   return [sheets(b.s) ? `Structure: ${sheets(b.s)}` : '', sheets(b.p) ? `Pipes: ${sheets(b.p)}` : ''].filter(Boolean).join('. ');
 }
 
+/** "Nothing was compared: ..." when the check had nothing on one side and the list records no comparison at all, else ''. */
+export function nothingCompared(clash) {
+  if (((clash && clash.comparisons) || []).some((c) => c.done.length)) return '';
+  const got = clash && clash.compared;
+  if (got && !(got.frames && got.pipes)) {
+    const missing = [!got.pipes && 'no plumbing plans', !got.frames && 'no steel walls or braces'].filter(Boolean);
+    return `${LABELS.nothingCompared}: ${missing.join(' and ')} were read`;
+  }
+  return clash && clash.noFloorChecked ? `${LABELS.nothingCompared}: no floor could be checked` : '';
+}
+
+/** Under an empty list of ONE set: what was compared, or that the list proves nothing. */
+export function emptyClashLine(clash, set) {
+  const done = comparedFor(clash, set);
+  if (done.length) return `Compared: ${done.map(plain).join('; ')}.`;
+  return bothSides(clash) ? LABELS.comparedLine : LABELS.comparedUnknown;
+}
+
 /** `set`: the chosen drawing set; the count is for that set only. */
 export function problemsCard({ load, clash, set, now, finished }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
   if (clash.status !== 'ready') {
+    // Written for the reader already: shown as it is, never reworded into a general "not ready".
+    if (String(clash.reason || '').startsWith(LABELS.nothingCompared)) {
+      return { tone: 'warn', badge: clash.reason, note: '', canOpen: false, count: 0 };
+    }
     return { ...notReady(clash.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
   }
   const mine = filterClash(clash.items, { track: set });
@@ -1409,14 +1449,15 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : '',
     styles.some((r) => r.styleNote === 'not looked') ? 'some shapes not looked at' : ''].filter(Boolean).join(', ');
   const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
-  // a place where a pipe goes into something the app could not name is counted beside the list, never left to "None found"
+  // a place where a pipe goes into something the app could not name is counted beside the list, never left to an empty list
   const spots = openPlaces(clash, set);
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
-    if (neverCompared(clash, set)) return { tone: 'warn', badge: [noRecord(clash) ? 'Not known what was compared' : 'These drawings were not compared', toSee].filter(Boolean).join(', '), note, canOpen: true, count: 0 };
+    if (neverCompared(clash, set)) return { tone: 'warn', badge: [nothingCompared(clash) || (noRecord(clash) ? 'Not known what was compared' : 'These drawings were not compared'), toSee].filter(Boolean).join(', '), note, canOpen: true, count: 0 };
     const part = floorsInPart(clash, set) || (floorsNotChecked(clash, set) ? '' : sheetsNotCompared(clash, set));
     const open = unread || toSee || part;
-    return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee, part].filter(Boolean).join(', ')),
+    // Never the green of "all good": an empty list only speaks for what the app could check.
+    return { tone: open ? 'warn' : 'info', badge: beside([open ? 'Nothing found yet' : LABELS.noProblems, toSee, part].filter(Boolean).join(', ')),
       note: [note, styles.length ? 'Shapes in a drawing style the app does not know are not listed' : ''].filter(Boolean).join('. '), canOpen: true, count: 0 };
   }
   if (mine.every((i) => i.title)) {

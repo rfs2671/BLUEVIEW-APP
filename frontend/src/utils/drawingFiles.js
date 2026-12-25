@@ -34,6 +34,12 @@ export function needsLooking(data) {
     || (f.state === 'waiting' && !!f.next_step));    // held for the daily page limit
 }
 
+/** The files whose own line in a list of files says that they are not in the numbers, or not all of them: a notice beside that list
+ * (ScanNotice) does not say it again. */
+export function namesSaid(data) {
+  return [...filesById(data).values()].filter((f) => ['failed', 'partial', 'not_used', 'waiting'].includes(f.state)).map((f) => String(f.name || ''));
+}
+
 export function anyReading(data) {
   return [...filesById(data).values()].some((f) => f.state === 'reading');
 }

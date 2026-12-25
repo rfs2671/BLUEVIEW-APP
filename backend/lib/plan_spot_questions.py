@@ -1427,7 +1427,7 @@ def banner(open_n: int, finish: Dict[str, Any]) -> str:
                 f"counts floor by floor")
     if f:
         return (f"{q} would finish the {_and(f)} counts floor by floor; the whole-building total "
-                f"would still be refused")
+                f"would still not be finished")
     if finish.get("some"):
         return f"{q} would add to the door and window counts"
     return ""
@@ -2031,6 +2031,7 @@ def _single_spot(g: Dict[str, Any], s: Dict[str, Any], info: Dict[str, Any]) -> 
         "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
         # a place IN DISPUTE is asked again as an open question: its stored no is not shown as the answer
         "answer": None if is_disputed(g, s) else s.get("answer"), "seen": answer_stamp(g, s["id"]),
+        "answered_by": str(s.get("answered_by_name") or "") if s.get("answer") and not is_disputed(g, s) else "",
         **({"dispute": {"earlier_answer": NO, "by": s.get("answered_by_name"), "at": str(s.get("answered_at") or "")}}
            if is_disputed(g, s) else {}),
         "finishes": f"Answering these finishes {what}.",
@@ -2048,6 +2049,7 @@ def _single_complete(g: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
         "question": cw["question"], "where": cw["where"], "help": cw["help"],
         "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
         "answer": (g.get("completeness") or {}).get("answer"), "seen": answer_stamp(g, COMPLETE),
+        "answered_by": str((g.get("completeness") or {}).get("answered_by_name") or "") if (g.get("completeness") or {}).get("answer") else "",
         "finishes": f"This last look is what lets {what} count: a count is only as good as its list of places.",
         "building_blocked_by": info.get("building_blocked_by") or []}, "floor", floor_places([g]))
 
@@ -2059,11 +2061,27 @@ def _floor_question(mem: Sequence[Dict[str, Any]], info_of: Dict[str, Dict[str, 
     if len(mem) == 1:
         return q
     answers = {(g.get("completeness") or {}).get("answer") for g in mem}
+    who = dict.fromkeys(str((g.get("completeness") or {}).get("answered_by_name") or "") for g in mem)
+    q.update(answered_by=" and ".join(n for n in who if n) if len(answers) == 1 and answers != {None} else "")
     q.update(tag=", ".join(dict.fromkeys(g["tag"] for g in mem)), answer=answers.pop() if len(answers) == 1 else None,
              members=[{"group_id": g["_id"], "spot_id": COMPLETE, "seen": answer_stamp(g, COMPLETE),
                        "floor": q["floor"], "sheet": g.get("sheet_number")} for g in mem],
              finishes="One look settles this floor's lists of places.")
     return _stamp(q, "floors", floor_places(mem))
+
+
+def finished_questions(groups: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The questions of the groups that are finished, one a place and the look at the floor: to see what was answered, by
+    whom, and to change it. `finishes` is empty: nothing waits for them."""
+    out: List[Dict[str, Any]] = []
+    for g in groups:
+        if g.get("status") != READY or state(g) != "complete":
+            continue
+        cards = [_single_spot(g, s, {}) for s in g.get("spots") or []]
+        if needs_completeness(g):
+            cards.append(_single_complete(g, {}))
+        out += [dict(q, finishes="") for q in cards]
+    return out
 
 
 def _aside_words(reason: str, shape: str, layer: str, noun_: str) -> Tuple[str, str]:

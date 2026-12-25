@@ -1,5 +1,5 @@
 """Every drawn door is counted once, or named once with its sheet, its place and a true reason: on a PDF with no
-layers, on one with a door layer only, and on one with door tag layers. Each test reads the "What to order" page, not a
+layers, on one with a door layer only, and on one with door tag layers. Each test reads the "Takeoff" page, not a
 step on the way to it. Synthetic drawings only.
 Run alone: python -m pytest tests/test_every_drawn_door_is_counted_once_or_named.py"""
 import math

@@ -60,7 +60,7 @@ import { useToast } from '../../../src/components/Toast';
 import { useAuth, isCompanyAdmin } from '../../../src/context/AuthContext';
 import { dropboxAPI, projectsAPI, planToolsAPI, isRefusal } from '../../../src/utils/api';
 import { canUsePlanTools } from '../../../src/utils/planTools';
-import { filesById, anyReading } from '../../../src/utils/drawingFiles';
+import { filesById, anyReading, namesSaid } from '../../../src/utils/drawingFiles';
 import { DrawingFileState } from '../../../src/components/DrawingFiles';
 import { settleFetch } from '../../../src/utils/offlineState';
 import { mayCacheList } from '../../../src/utils/dropboxSyncState';
@@ -100,6 +100,7 @@ import {
   downloadSource, downloadFraction, signedUrlErrorKey,
 } from '../../../src/utils/fileDownloadPlan';
 import HeaderBrand from '../../../src/components/HeaderBrand';
+import ScanNotice from '../../../src/components/ScanNotice';
 import ConfirmDialog from '../../../src/components/ConfirmDialog';
 import { backOr } from '../../../src/utils/goBack';
 
@@ -1084,6 +1085,8 @@ export default function ProjectFilesScreen() {
               )}
             </View>
           </View>
+
+          <ScanNotice projectId={projectId} version={files.length} listed={namesSaid(drawings)} />
 
           {loading ? (
             <View style={s.loadingContainer}>

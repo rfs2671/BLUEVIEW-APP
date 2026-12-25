@@ -28,8 +28,8 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools, canRunPlanReading } from '../../../src/utils/planTools';
 import {
   progressShare, nextOpen, inOrder, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered, questionForFloors,
-  withSaved, sheetWords, picCaption, leftUnsure,
+  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, questionForFloors,
+  withSaved, answeredRows, answerWords, sheetWords, picCaption, leftUnsure,
   isWallQuestion, WALL_ANSWER_NOTES, wallSend, typeButtons, typeAnswerNote, wallNoAsksWhere,
   isColumnQuestion, COLUMN_ANSWER_NOTES, isPickQuestion, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
@@ -265,6 +265,27 @@ const versionOf = (q) => ({ rev: q.rev, evidence_hash: q.evidence_hash });
 const versionedNote = (q) => `${(isPickQuestion(q) ? typeAnswerNote(q) : isColumnQuestion(q) ? COLUMN_ANSWER_NOTES[q.answer] : q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer]
   : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`) || ''}${q.provenance ? ` (${q.provenance})` : ''}`;
 
+// "See or change your answers": every answered question, what was answered, who answered, and a button to change it.
+const ANSWER_PAGE = 20;
+function AnsweredList({ rows, onChange, disabled, text, sub }) {
+  const [shown, setShown] = useState(ANSWER_PAGE);
+  if (!rows.length) return null;
+  return (
+    <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
+      <Text style={[styles.label, text]}>See or change your answers</Text>
+      {rows.slice(0, shown).map((q) => (
+        <View key={`${q.group_id}/${q.spot_id}`} style={styles.optionBox}>
+          <Text style={[styles.body2, text]}>{q.question || q.where}</Text>
+          {q.question && q.where ? <Text style={[styles.small, sub]}>{q.where}</Text> : null}
+          <Text style={[styles.small, sub]}>{answerWords(q)}</Text>
+          <PlanButton variant="tonal" title="Change this answer" disabled={disabled} onPress={() => onChange(q)} />
+        </View>
+      ))}
+      {rows.length > shown ? <PlanButton variant="plain" title={`Show more (${rows.length - shown} left)`} onPress={() => setShown((n) => n + ANSWER_PAGE)} /> : null}
+    </GlassCard>
+  );
+}
+
 export default function PlanQuestionsScreen() {
   const router = useRouter();
   const { id, see } = useLocalSearchParams();                // see=floors: "See why" opens the floor list itself
@@ -294,7 +315,7 @@ export default function PlanQuestionsScreen() {
   // `want`: the last answer given to a question until the server took it (holdsAnswer); `gone`: refused, for the question left the list;
   // `unsure`: the floors left "Not sure"; `single`: the places the person asked to see one at a time; `reopened`: the chosen sizes put
   // back on the list to be changed
-  const visit = useRef({ skipped: new Set(), seen: new Map(), sent: new Map(), want: new Map(), gone: new Set(), unsure: new Set(), single: new Set(), reopened: new Set() }).current;
+  const visit = useRef({ skipped: new Set(), seen: new Map(), sent: new Map(), want: new Map(), gone: new Set(), unsure: new Set(), single: new Set(), reopened: new Set(), back: new Set() }).current;
   const [drawn, redrawn] = useState(0);
   const redraw = useCallback(() => redrawn((n) => n + 1), []);
   const queue = useRef(new Map()).current;          // the calls on their way, one after the other for each question (inOrder)
@@ -406,6 +427,10 @@ export default function PlanQuestionsScreen() {
       const x = d.questions.some((y) => y.group_id === gid) ? null : answeredSizes(d).find((y) => y.group_id === gid);
       if (x) { d.questions = [...d.questions, x]; if (!isWaiting(d.state)) d.state = 'ready'; }
     });
+    visit.back.forEach((name) => {
+      const x = d.questions.some((y) => nameOf(y) === name) ? null : (d.answered || []).find((y) => nameOf(y) === name);
+      if (x) { d.questions = [...d.questions, x]; if (!isWaiting(d.state)) d.state = 'ready'; }
+    });
     d.questions.forEach((x) => { if (leftUnsure(x, visit.unsure)) visit.seen.set(pictureKey(x), 'not_sure'); });
     if (first && was) {
       // Stay on the question somebody is looking at, unless the one of the last visit turns out to be answered or was skipped.
@@ -469,6 +494,7 @@ export default function PlanQuestionsScreen() {
 
   const prepare = useCallback(async () => {
     setNoteFor('');
+    setFinished(false); setAside(false);       // new questions are coming: the finished screen must not hide them
     try { await planToolsAPI.spotPrepare(projectId); } catch (e) { setNoteFor(prepareFailWords(e)); return; }
     await load();
   }, [projectId, load]);
@@ -622,9 +648,7 @@ export default function PlanQuestionsScreen() {
       // refused because of somebody else's answer: what is saved for these floors is shown, never "All done" over a tap that was lost
       const kept = same >= 0 ? same : questionForFloors(questions, floors);
       if (kept >= 0) { setIndex(kept); return; }
-      place(data, 0);
-      // everything has an answer and some floors have no slab question: the finished screen, where they are listed
-      if (allAnswered(questions) && noSlabRows(data).length) setFinished(true);
+      place(data, 0);          // (everything has an answer: the finished screen, where the answers can be seen and changed)
     }
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -769,6 +793,22 @@ export default function PlanQuestionsScreen() {
     setNoteFor(''); setChangedWords(''); setAside(true); setFinished(false);
     setIndex(Math.max(0, d.questions.findIndex((y) => y.group_id === x.group_id)));
   }, [saving, tooSoon, put, visit]);
+
+  // Open one answered question again. A finished group of tags has left the list: it is put back to be changed, and stays whatever is
+  // read meanwhile (visit.back).
+  const openAnswered = useCallback((x) => {
+    if (saving) return;
+    sending.current += 1;
+    let d = listNow.current;
+    if (!d.questions.some((y) => nameOf(y) === nameOf(x))) {
+      visit.back.add(nameOf(x));
+      d = { ...d, state: isWaiting(d.state) ? d.state : 'ready', questions: [...d.questions, x] };
+      startedFor.current = listKey(d);
+      put(d);
+    }
+    setNoteFor(''); setChangedWords(''); setAside(true); setFinished(false);
+    setIndex(d.questions.findIndex((y) => nameOf(y) === nameOf(x)));
+  }, [saving, put, visit]);
 
   // "Keep this answer": the chosen size leaves the list again, and it goes on where it was.
   const keepAnswer = useCallback(() => {
@@ -1338,6 +1378,7 @@ export default function PlanQuestionsScreen() {
           <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
             <AnsweredSizes data={chosen} waiting={waitingOf(questions)} onOpen={openSize} disabled={saving} />
           </GlassCard>) : null}
+        {waiting && !finished ? null : <AnsweredList rows={answeredRows(data)} onChange={(x) => { if (!tooSoon()) openAnswered(x); }} disabled={saving} text={text} sub={sub} />}
         {waiting && !finished ? null : <View><ReadByApp summary={data.summary} sub={sub} colors={colors} />{notCounted}</View>}
         {waiting && !finished ? null : (
           <PlanButton big variant={lead >= 0 ? 'plain' : 'primary'} title="Back to Takeoff & Model" onPress={calm(() => backOr(router, `/projects/${projectId}/plan-tools`))} style={styles.cardGap} />)}

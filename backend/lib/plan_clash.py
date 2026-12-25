@@ -128,6 +128,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from lib import plan_empty
 from lib import plan_registration as reg
+from lib import plan_words as _W
 from lib.plan_align import position_basis
 from lib.plan_sheet import PT_PER_INCH
 
@@ -2266,7 +2267,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
             "summary": {"flags": sum(1 for i in _places(items) if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
                         "within_tolerance": sum(1 for i in _places(items) if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
                         "drawing_inconsistencies": len(_inconsistency_lines(inc)) + len(notes_), "not_checked": len(out_nc),
-                        "sensitivity": _close_places(sm.get("sensitivity"))},
+                        "sensitivity": _close_places(sm.get("sensitivity")),
+                        **({"compared": sm["compared"]} if sm.get("compared") else {})},
             "items": items,
             "inconsistencies": _inconsistency_lines(inc) + [
                 {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
@@ -2347,13 +2349,27 @@ def was_compared(payload: Dict[str, Any], track: Any = None) -> bool:
     return any(c.get("done") for c in payload.get("comparisons") or [] if track is None or c.get("track") in (None, track))
 
 
+def _both_sides(payload: Dict[str, Any]) -> bool:
+    """The check had pipes and steel to compare, by its own count: a list from before the record of comparisons (planTools.js bothSides)."""
+    got = (payload.get("summary") or {}).get("compared") or {}
+    return not payload.get("comparisons") and bool(got.get("frames") and got.get("pipes"))
+
+
 def nothing_line(payload: Dict[str, Any]) -> str:
     """What an empty list says: "nothing found" only of what was compared."""
     if payload.get("status") != "ready":
         return ""
-    if not was_compared(payload):
-        return "Nothing is known: this list does not show that any drawings were compared. Read the drawings again."
-    return "No place to check was found in what was compared. See the sheet \u201cDetails - Not checked\u201d for what was not."
+    if not was_compared(payload) and not _both_sides(payload):
+        nothing = _W.nothing_compared(payload.get("summary"))
+        return f"{nothing}." if nothing else \
+            "Nothing is known: this list does not show that any drawings were compared. Read the drawings again."
+    return f"{_W.LABELS['noProblems']}."
+
+
+def compared_line(payload: Dict[str, Any]) -> str:
+    """The comparisons the list itself records as done, in one line (planTools.js emptyClashLine); "" when it records none."""
+    done = list(dict.fromkeys(str(x).strip().rstrip(".") for c in payload.get("comparisons") or [] for x in c.get("done") or []))
+    return f"Compared: {'; '.join(done)}." if done else _W.LABELS["comparedLine"] if _both_sides(payload) else ""
 
 
 def plain_label(label: Any) -> str:
@@ -2390,6 +2406,37 @@ def plain_items(payload: Dict[str, Any]) -> List[tuple]:
     return out
 
 
+def _long_line(ws, text: str, bold: bool = False) -> None:
+    """A sentence across the first sheet's four columns, wrapped: nothing is cut off."""
+    from openpyxl.styles import Alignment, Font
+    ws.append([text])
+    r = ws.max_row
+    ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=4)
+    ws.cell(row=r, column=1).alignment = Alignment(wrap_text=True, vertical="top")
+    ws.cell(row=r, column=1).font = Font(bold=bold, size=12 if bold else 11)
+    ws.row_dimensions[r].height = 17 * (1 + len(str(text)) // 130)
+
+
+def _empty_list(ws, payload: Dict[str, Any]) -> None:
+    """No item to list: what was compared, or that nothing was, then what was not checked."""
+    _long_line(ws, nothing_line(payload), bold=True)
+    if compared_line(payload):
+        _long_line(ws, compared_line(payload))
+    elif not _W.nothing_compared(payload.get("summary")):
+        _long_line(ws, _W.LABELS["comparedUnknown"])
+    ws.append([])
+    _long_line(ws, _W.LABELS["notCheckedHead"], bold=True)
+    whats = [str(n.get("what") or "") for n in payload.get("not_checked") or []]
+    # (where concrete WAS compared, "sleeves through concrete are not checked" would contradict the line above: its own words are on the tab)
+    short = {w: s for w, s in _W.PLAIN_LIMITS.items() if w != "sleeves through concrete" or "concrete" not in compared_line(payload)}
+    for what in whats:
+        if what in short:
+            _long_line(ws, short[what])
+    other = sum(1 for what in whats if what not in short)
+    if other:
+        _long_line(ws, f"{other} other {'place' if other == 1 else 'places'}: see the Details - Not checked tab.")
+
+
 def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str) -> None:
     from openpyxl.styles import Font, PatternFill
     from lib.plan_takeoff_plain import SET_NAME, SET_ORDER, which_set
@@ -2398,11 +2445,15 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     sets = [k for k in SET_ORDER if any(i[0] == k for i in items)]
     ws.append(["Problems to check"])
     ws["A1"].font = Font(bold=True, size=16)
+    if _W.BETA_LINE:
+        ws.append([_W.BETA_LINE])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=12, color="5C3900")
+    first = ws.max_row + 1
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
     ws.append(["Note", PROBLEMS_MEANING + " An engineer decides; this list only points."])
-    for r in range(2, 6):
+    for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     for u in (payload.get("summary") or {}).get("unread_lines") or []:
         ws.append(["Not all read", f"{u['text']} ({SET_NAME[which_set(u.get('track'))]}). This list is not complete."])
@@ -2432,9 +2483,10 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     ws.append([])
     if payload.get("status") != "ready":
-        ws.append([payload.get("reason") or "Nothing has been checked yet."])
+        why = str(payload.get("reason") or "Nothing has been checked yet.")
+        _long_line(ws, why[:1].upper() + why[1:])
     elif not items:
-        ws.append([nothing_line(payload)])
+        _empty_list(ws, payload)
     for k in sets:
         ws.append([SET_NAME[k]])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
@@ -2458,7 +2510,7 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.column_dimensions[col].width = w
 
 
-def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: str = "") -> bytes:
+def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: str = "", code_sha: str = "") -> bytes:
     """The same list as a workbook: Items (flags and within tolerance), Drawing inconsistencies, Not checked."""
     import io
     from openpyxl import Workbook
@@ -2466,41 +2518,45 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     wb = Workbook()
     _plain_sheet(wb.active, payload, project_name, generated)
     ws = wb.create_sheet("Details - Items")
-    ws.append([f"Clash list for {project_name}".strip(), "", "", "", "", "", "", ""])
+    from lib.plan_takeoff_plain import SET_NAME, which_set
+
+    def drawings(track):
+        return SET_NAME[which_set(track)] if track else track
+    ws.append([f"Problems list for {project_name}".strip(), "", "", "", "", "", "", ""])
     ws.append([f"{FLAG_LABEL}; never a pass or fail. File made {generated}".strip()])
     ca = payload.get("computed_at")
     ws.append([(payload.get("reason") or "") if payload.get("status") != "ready" else
-               f"List computed by the pass of {str(ca)[:16].replace('T', ' ')} UTC. "
+               f"List made on {str(ca)[:10]}. "
                + close_line((payload.get("summary") or {}).get("sensitivity"))])
     ws.append([])
-    head = ["Status", "Track", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
+    head = ["Status", "Drawings", "Level", "Where", "A", "B", "Overlap (in)", "Drawings line up within (in)", "Note"]
     ws.append(head)
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
     for it in _places(payload.get("items") or []):
-        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), it["track"], it["level"],
+        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), drawings(it["track"]), it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")
-    w2.append(["Track", "Level", "Where", "Note"])
+    w2.append(["Drawings", "Level", "Where", "Note"])
     for it in payload.get("inconsistencies") or []:
-        w2.append([it["track"], it["level"], it["where"], it["note"]])
+        w2.append([drawings(it["track"]), it["level"], it["where"], it["note"]])
     from lib import plan_clash_pages as _P
     w3 = wb.create_sheet("Details - Not checked")
-    w3.append(["What", "Why", "Track", "Level"])
+    w3.append(["What", "Why", "Drawings", "Level"])
     for n in payload.get("not_checked") or []:
         # a line that says the same in plain words stands for a reason written for the program
-        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], n.get("track"), n.get("level")])
+        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], drawings(n.get("track")), n.get("level")])
     sheets = [ws, w2, w3]
     if payload.get("sheets_compared"):
         w5 = wb.create_sheet("Details - Drawings")
-        w5.append(["Drawing", "Title", "Compared?", "With what, or for what", "What was not compared", "Track"])
+        w5.append(["Drawing", "Title", "Compared?", "With what, or for what", "What was not compared", "Drawings"])
         for r in payload["sheets_compared"]:
             word = "Not compared" if r["state"] != "compared" else "Compared in part" if r.get("missing") else "Compared"
-            w5.append([r.get("sheet"), r.get("title"), word, "; ".join(r.get("checks") or []) or None, r.get("why") or r.get("missing"), r.get("track")])
+            w5.append([r.get("sheet"), r.get("title"), word, "; ".join(r.get("checks") or []) or None, r.get("why") or r.get("missing"), drawings(r.get("track"))])
         for k in payload.get("comparisons") or []:
             for word, key in (("Compared", "done"), ("Not compared", "not_done")):
                 for x in k.get(key) or []:
-                    w5.append([x, None, word, None, None, k.get("track")])
+                    w5.append([x, None, word, None, None, drawings(k.get("track"))])
         sheets.append(w5)
     if payload.get("coverage"):
         w4 = wb.create_sheet("Details - What was checked")
@@ -2513,6 +2569,7 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     for w in sheets:
         for col, width in zip("ABCDEFGHI", (28, 30, 40, 40, 36, 36, 14, 14, 110)):
             w.column_dimensions[col].width = width
+    _W.clean_workbook(wb, code_sha, keep=[project_name])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

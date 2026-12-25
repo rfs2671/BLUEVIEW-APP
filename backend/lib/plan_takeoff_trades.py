@@ -1357,7 +1357,7 @@ def _say(line: "TLine", more: Optional[str], **over) -> "TLine":
 
 def _result_square_feet(agg, lines, refused, deck_height: dict, wall_result: dict) -> Tuple[set, Dict[tuple, str]]:
     """THE SQUARE FEET OF A WALL THE WALL RESULT HOLDS (lib.plan_wall_confirm.takeoff): for every NAMED floor of every
-    drawing, that floor's length x that floor's own height - the same figures What to order adds up. A plan titled for
+    drawing, that floor's length x that floor's own height - the same figures Takeoff adds up. A plan titled for
     floors 5, 6 and 7 has three lines, never one floor's height three times. -> (the agg keys these speak for,
     {(track label, item): why the total is only "at least"})."""
     from lib import plan_deck_height as _dh

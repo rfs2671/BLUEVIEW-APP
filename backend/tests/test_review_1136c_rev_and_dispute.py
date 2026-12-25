@@ -204,7 +204,7 @@ def test_a_dispute_whose_floor_has_no_refusal_left_is_asked_in_the_list_and_answ
     g, db, page_ids = _no_then_pass_reads_all()
     first = g["spots"][0]
 
-    async def pages(_pid):
+    async def pages(_pid, **_how):
         return [("filed", [dict(d) for d in db.document_page_index.docs])], {}
     with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids), patch.object(server, "_glyph_pages", pages), \
             patch.object(server, "_spot_blockers", T._no_blockers), patch.object(server, "audit_log", _noaudit):
@@ -226,7 +226,7 @@ def test_a_no_said_again_withdraws_only_that_row_from_the_takeoff():
     g, db, page_ids = _no_then_pass_reads_all()
     first = g["spots"][0]
 
-    async def pages(_pid):
+    async def pages(_pid, **_how):
         return [("filed", [dict(d) for d in db.document_page_index.docs])], {}
     with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids), patch.object(server, "_glyph_pages", pages), \
             patch.object(server, "_spot_blockers", T._no_blockers), patch.object(server, "audit_log", _noaudit):

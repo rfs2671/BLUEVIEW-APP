@@ -14,9 +14,9 @@ drawing itself is replaced: the crop route draws nothing and records which walls
   random          readings change, several people answer, group questions form and split
   typical floors  counted once per named floor, on the order, by floor, in the details totals and in the 3D
   floor sources   the title's floors and the stamped floors disagree: asked, never picked
-  partial         "No, at least N" while any floor is unfinished, naming it and why
+  partial         "Not finished. At least N" while any floor is unfinished, naming it and why
   a No stands     a re-read that proves the same walls makes a dispute, never a silent Yes
-  identity        all lines of What to order = every floor's length x its floors = screen = summary = PDF = 3D
+  identity        all lines of Takeoff = every floor's length x its floors = screen = summary = PDF = 3D
 Run alone: python -m pytest tests/test_walls_confirmed_everywhere.py
 """
 from __future__ import annotations
@@ -177,6 +177,11 @@ def detail_wall_lf(wb):
     return out
 
 
+def finished_words(how):
+    """The "How we know" of a line whose number is whole: read by the app, checked by a person, or partly."""
+    return str(how).startswith(("Read from the drawings", "Checked by "))
+
+
 def number(v):
     """A cell of the order sheets: 117, "at least 12", "1,234.50", None / "not finished" / "not counted" (0)."""
     if v is None or v in ("not finished", "not counted"):
@@ -185,7 +190,7 @@ def number(v):
 
 
 def sheet_rows(wb, name):
-    """{item: [cells]} of the walls rows of 'What to order' or 'By floor' (the columns, under "#head")."""
+    """{item: [cells]} of the walls rows of 'Takeoff' or 'By floor' (the columns, under "#head")."""
     out = {}
     for r in wb[name].iter_rows(values_only=True):
         if r and r[0] == "Item":
@@ -225,7 +230,7 @@ def identity(t, h, where=None):
         want += length * (len(f["floors"]) or 1)
     finished = all(f["status"] != "not_finished" for f in screen)
     wb = h.workbook()
-    order = sheet_rows(wb, "What to order")
+    order = sheet_rows(wb, "Takeoff")
     order.pop("#head", None)
     types = sum(number(r[1]) for k, r in order.items() if k.startswith(("Wall type ", "Type not shown")))
     # the framed walls, and the walls with no type on their own line: together, everything read (no concrete here)
@@ -233,7 +238,7 @@ def identity(t, h, where=None):
     by_floor = sheet_rows(wb, "By floor")
     head = by_floor.pop("#head")
     # no framed wall found yet: no line of feet, and the order page says "none counted yet" instead
-    none_yet = [r for r in wb["What to order"].values if r and r[0] == "Framed walls: none counted yet" and r[1] is None]
+    none_yet = [r for r in wb["Takeoff"].values if r and r[0] == "Framed walls: none counted yet" and r[1] is None]
     n = len([x for x in head if x])
     row = list(by_floor.get("Framed walls (length)") or ["Framed walls (length)"] + [0] * (n - 1))
     if "Type not shown (length)" in by_floor:
@@ -262,11 +267,11 @@ def identity(t, h, where=None):
         t.assertFalse(finished and none_yet, where)
         t.assertTrue(finished or none_yet, (where, "no framed line and no 'none counted yet'"))
     sure = str(order["Framed walls (length)"][3]) if "Framed walls (length)" in order else \
-        "No, at least " + str(none_yet[-1][3] if none_yet else "") if not finished else "Yes"
-    t.assertEqual(sure.startswith("Yes"), finished, (where, sure))
+        "Not finished. At least " + str(none_yet[-1][3] if none_yet else "") if not finished else "Read from the drawings"
+    t.assertEqual(finished_words(sure), finished, (where, sure))
     t.assertEqual(all(b["finished"] for b in summ.values()), finished, where)
     if not finished:
-        t.assertTrue(sure.startswith("No, at least "), (where, sure))
+        t.assertTrue(sure.startswith("Not finished. At least "), (where, sure))
         for f in screen:
             if f["status"] == "not_finished":
                 t.assertIn(f["name"], sure, where)
@@ -280,7 +285,7 @@ def identity(t, h, where=None):
                 if basis.startswith("Gross LF") and "furring" not in item.lower() and "too thin" not in item:
                     detail += float(qty or 0)
     if abs(detail - want) > 0.05:
-        t.assertRegex(str(wb["What to order"].values and [c for r in wb["What to order"].values for c in r]),
+        t.assertRegex(str(wb["Takeoff"].values and [c for r in wb["Takeoff"].values for c in r]),
                       r"Details wall sheets add up to [\d,.]+ feet", where)
     return want
 
@@ -298,7 +303,7 @@ class TypicalFloors(unittest.TestCase):
             h = App(F.rows(stamped=stamped))
             self.finish(h)
             wb = h.workbook()
-            order, by_floor = sheet_rows(wb, "What to order"), sheet_rows(wb, "By floor")
+            order, by_floor = sheet_rows(wb, "Takeoff"), sheet_rows(wb, "By floor")
             self.assertEqual(order["Wall type W1 (length)"][1], 50 + 60 * 3, stamped)
             self.assertEqual(order["Wall type P1A (length)"][1], 42 + 40 * 3, stamped)
             self.assertEqual([x.split(" - ")[0] for x in by_floor["#head"] if x][1:-1],
@@ -334,14 +339,14 @@ class PartialNumbers(unittest.TestCase):
     def test_no_at_least_names_the_floor_and_the_true_reason(self):
         h = App()
         wb = h.workbook()
-        rows = sheet_rows(wb, "What to order")
+        rows = sheet_rows(wb, "Takeoff")
         for k, r in rows.items():
             if k != "#head":
-                self.assertTrue(str(r[3]).startswith("No, at least "), (k, r))
+                self.assertTrue(str(r[3]).startswith("Not finished. At least "), (k, r))
                 self.assertIn("2nd floor (waiting for an answer: 2 of 3)", r[3])
         page = h.pdf()
-        self.assertIn("No, at least", page)
-        said = str([c for r in wb["What to order"].values for c in r]) + page
+        self.assertIn("Not finished. At least", page)
+        said = str([c for r in wb["Takeoff"].values for c in r]) + page
         self.assertNotIn("the wall type is not marked on the drawing", said)
 
 
@@ -370,7 +375,7 @@ class ANoStands(unittest.TestCase):
                 self.assertIn(words, qs[0].get("callout", ""), name)
             self.assertEqual(h.answer("admin", old, "yes").status_code, 409, name)     # proof status is evidence
             identity(self, h, name)
-            told = str([c for r in h.workbook()["What to order"].values for c in r if c])
+            told = str([c for r in h.workbook()["Takeoff"].values for c in r if c])
             self.assertIn("a person said walls are missing, question open", told, name)     # it IS asked: never "not asked"
             self.assertEqual(h.answer("admin", qs[0], "yes").status_code, 200, name)
             f = h.screen()[0]
@@ -404,11 +409,11 @@ class FloorLengthOnTheOrder(unittest.TestCase):
         for q in h.questions():
             h.answer("admin", q, "yes")
         wb = h.workbook()
-        order, by_floor = sheet_rows(wb, "What to order"), sheet_rows(wb, "By floor")
+        order, by_floor = sheet_rows(wb, "Takeoff"), sheet_rows(wb, "By floor")
         self.assertEqual(order["Type not shown (length)"][1], 5)
         self.assertEqual(order["Framed walls (length)"][1], 412)
         self.assertEqual([number(v) for v in by_floor["Framed walls (length)"][1:6]], [112, 100, 100, 100, 412])
-        said = str([c for r in wb["What to order"].values for c in r])
+        said = str([c for r in wb["Takeoff"].values for c in r])
         # the framed wall with no type is listed on Details - Walls too: the sheets leave nothing out
         self.assertNotIn("leave out 5 feet", said)
 
@@ -422,7 +427,7 @@ class FloorLengthOnTheOrder(unittest.TestCase):
             else:
                 o["payload"]["columns"] = [[188, 88, 232, 96]]
             h = App([o, w])
-            said = str([c for r in h.workbook()["What to order"].values for c in r])
+            said = str([c for r in h.workbook()["Takeoff"].values for c in r])
             self.assertIn("Please check 15 feet", said, how)
             self.assertIn("Please check 15 feet", h.pdf(), how)
 
@@ -680,7 +685,7 @@ class NothingVanishes(unittest.TestCase):
         self.assertEqual(sorted(p[3] for p in pieces if p[2] == "left out"), [0.7, 4.0])
         self.assertEqual(detail_wall_lf(wb), {"A-15": 27.0})
         page = h.pdf()
-        self.assertIn("scale not verified", page)
+        self.assertIn("scale not checked", page)
         self.assertIn("a window frame", page)
         summ = {f["name"]: f for f in h.summary()}
         self.assertEqual(len(summ["2nd floor"]["excluded"]), 2)
@@ -818,7 +823,7 @@ class SlabThenWallsThenSquareFeet(unittest.TestCase):
     is 10'-4" floor to floor less the 8" slab = 9'-8"."""
 
     def rows_of(self, h, typed):
-        return {k: v for k, v in ((str(r[0]), list(r)) for r in h.workbook()["What to order"].iter_rows(values_only=True) if r and r[0])
+        return {k: v for k, v in ((str(r[0]), list(r)) for r in h.workbook()["Takeoff"].iter_rows(values_only=True) if r and r[0])
                 if typed in k}
 
     def test_slab_confirmed_walls_confirmed_square_feet_on_the_order(self):
@@ -855,7 +860,7 @@ class SlabThenWallsThenSquareFeet(unittest.TestCase):
             # the walls are not confirmed yet: only the drawing-proven 12 ft, and only "at least"
             before = self.rows_of(h, "Wall type P1A framing wall area")
             self.assertEqual(before["Wall type P1A framing wall area"][1], 116)                    # 12 ft x 9'-8"
-            self.assertTrue(str(before["Wall type P1A framing wall area"][3]).startswith("No, at least 116 SF"), before)
+            self.assertTrue(str(before["Wall type P1A framing wall area"][3]).startswith("Not finished. At least 116 SF"), before)
             for wq in h.questions():
                 self.assertEqual(h.answer("admin", wq, "yes").status_code, 200)
             server._DECK_BUILT.clear()
@@ -865,12 +870,12 @@ class SlabThenWallsThenSquareFeet(unittest.TestCase):
             self.assertEqual(framing[1], 406)                                                       # 42 ft x 9'-8"
             self.assertEqual(board[1], 1624)                                                        # x 2 + 2 layers
             self.assertEqual(framing[2], "sq ft")
-            self.assertTrue(str(framing[3]).startswith("Yes"), framing)
-            said = str([c for r in h.workbook()["What to order"].values for c in r])
+            self.assertTrue(finished_words(framing[3]), framing)
+            said = str([c for r in h.workbook()["Takeoff"].values for c in r])
             self.assertNotIn("Wall square feet: not given", said)
             self.assertIn("406", h.pdf())
             self.assertNotIn("add up to 0 SF", said)                  # no Details figure is not a figure of zero
-            self.assertNotIn("ceiling height", str([r for r in h.workbook()["What to order"].values if r[0] == "Wall square feet"]))
+            self.assertNotIn("ceiling height", str([r for r in h.workbook()["Takeoff"].values if r[0] == "Wall square feet"]))
 
 
 class TheSlabPickOnTheColumns(unittest.TestCase):

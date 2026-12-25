@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # fixed: f5cb4eb. CI smoke test enforces this going forward.)
 from lib.server_http import ServerHttpClient
 from lib.client_hangup import guard_hangup
+from lib import plan_words as _plan_words
 # ONE LEGAL-DOCUMENT ENGINE. Fifteen schemas, not fifteen designs -- see
 # lib/legal_render/. A type named in CONVERTED_TYPES renders through it;
 # every other type falls through to the branch chain, unchanged.
@@ -92203,6 +92204,10 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         h for (t_, _s), h in cur_hash.items() if t_ == t)).encode()).hexdigest()[:20]
         for t in {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions}}
     pending = [g for g in groups if g.get("status") == psq.PENDING and g["_id"] not in old_ids]
+    # what already has its answer leaves the questions, and stays here to be seen and changed (a size has its own list)
+    said_already = [q_ for q_ in questions if q_.get("answer") in ("yes", "no")] + [
+        q_ for q_ in wq.every(pid, wq.items_of(health_now), await _width_answers(pid), sets=sq.set_names(size_items))
+        if q_["answer"] in ("yes", "no")] + psq.finished_questions(live)
     # WHICH QUESTIONS A SET IS ASKED IS CHOSEN FROM ALL OF THEM: while some are still being found nothing new is chosen
     whole = not (preparing or pending or unbuilt)
     place_of = {(str(d["_id"]), str(p_["id"])): (d, p_) for d in list(by_id.values()) for p_ in d.get("spots") or []}
@@ -92268,13 +92273,23 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         view = await _run_queue_view(job)
         if view and view["state"] == "queued":
             progress = dict(progress, seconds_left=None, waiting=view["message"])
+    not_counted = sc.not_counted(checks, [g for g in live + [
+        dict(g_, spots=[s_ for s_ in g_.get("spots") or [] if s_.get("answer") == psq.NO and s_.get("redecided")])
+        for g_ in superseded_ok if str(g_["_id"]) not in group_copies]
+        if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) in cur_hash])
+    # each answer is on the screen once: not here when it is asked now, or stands under "Not counted, and why" with its button
+    there = {(str(m_["group_id"]), str(m_["spot_id"])) for q_ in questions + not_counted for m_ in [q_] + (q_.get("members") or [])}
+    answered = []
+    for q_ in said_already:
+        k_ = (str(q_["group_id"]), str(q_["spot_id"]))
+        if k_ not in there:
+            there.add(k_)
+            answered.append(q_)
+    await _spot_say_circles(pid, answered, {**by_id, **{d["_id"]: d for d in checks}})
     return {"state": st, "questions": questions, "problem": problem,
             "progress": progress,
             # (a "no" said again about a tag the app reads takes that tag out even where nothing else is left to ask)
-            "not_counted": sc.not_counted(checks, [g for g in live + [
-                dict(g_, spots=[s_ for s_ in g_.get("spots") or [] if s_.get("answer") == psq.NO and s_.get("redecided")])
-                for g_ in superseded_ok if str(g_["_id"]) not in group_copies]
-                if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) in cur_hash]),
+            "not_counted": not_counted, "answered": answered,
             "answered_sizes": answered_sizes,
             # the types nobody is asked about, and still have two sizes; said once it is chosen who is asked what
             "sizes_left_out": sq.left_out(size_questions, questions, size_items) if whole else "",
@@ -93495,6 +93510,12 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     plan = dh.plan_asks(str(project_id), inp["built"]["questions"], inp["answers"])
     shown = dh.shown_questions(plan)
     out = [dh.person_question(q, inp["answers"], i, len(shown)) for i, q in enumerate(shown, 1)]
+    for q, card in zip(shown, out):
+        # who answered, for the question itself or for any floor it stands for
+        keys = list(q.get("floor_keys") or [dh.floor_key(q)])
+        stored = [inp["answers"].get(q["id"])] + [dh.floor_entry(k, inp["answers"]) for k in keys]
+        names = [str(a.get("unsure_by_name") if a.get("unsure") else a.get("answered_by_name") or "") for a in stored if a]
+        card["answered_by"] = " and ".join(dict.fromkeys(n for n in names if n and n != "None")) if card.get("answer") else ""
     # the floors the structural plans settle: nobody is asked; each says how its height was worked out
     settled = [{"floor": q["floor"], "height": r["answer"]["height_text"], "how": r["answer"]["provenance"]}
                for q, r in plan["settled"]]
@@ -94690,7 +94711,7 @@ async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_
     """What the takeoff downloads HOLD, as two numbers, so the screen never says "Ready" over a list
     where nothing was checked. READ ONLY and derived from the same build as takeoff.xlsx / takeoff.pdf
     (_takeoff_for with queue=False: no review-queue write). `checked`: items whose number is shown as
-    checked (the PDF's "Yes" rows). `not_checked`: the PDF's "Not checked (N)" count, the lines left
+    finished (read from the drawings, or checked by a person: `checked_by_person`). `not_checked`: the PDF's "Not checked (N)" count, the lines left
     out of the totals. `left_out`: [{trade, what, count}], one per Not-checked entry, in plain words.
     The cache key carries _code_sha(), so a deploy rebuilds it. Same gate as the downloads: admin or PM/SM."""
     await _note_plans_opened(project_id, current_user)
@@ -94724,7 +94745,7 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
-                 f'attachment; filename="Levelog_takeoff_{safe}_{now:%Y-%m-%d}.xlsx"'},
+                 _plan_words.attachment(name, "Takeoff", now.strftime("%Y-%m-%d"), "xlsx")},
     )
 
 
@@ -94732,14 +94753,14 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
                                   current_user=Depends(get_project_admin_user)):
-    """The "What to order" page of takeoff.xlsx as a PDF: the same rows and numbers,
+    """The "Takeoff" page of takeoff.xlsx as a PDF: the same rows and numbers,
     plain words, a table per trade and the short "Not checked" list at the end.
     Same gate as takeoff.xlsx. `set` cuts it to one drawing set (filed | latest)."""
     from lib import plan_takeoff_plain as _pl
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
     page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
-                    generated=now.strftime("%Y-%m-%d"), only=only, walls=_pl.wall_floors(takeoff, only))
+                    generated=now.strftime("%Y-%m-%d"), only=only, walls=_pl.wall_floors(takeoff, only), code_sha=_code_sha())
     page = drawing_files.stamp_page(page, await _drawings_changed_sentence(project_id))
     from weasyprint import HTML  # type: ignore
 
@@ -94750,7 +94771,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(content=content, media_type="application/pdf",
                     headers={"Content-Disposition":
-                             f'attachment; filename="Levelog_what_to_order_{safe}_{now:%Y-%m-%d}.pdf"'})
+                             _plan_words.attachment(name, "Takeoff", now.strftime("%Y-%m-%d"), "pdf")})
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -95442,6 +95463,71 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     return out
 
 
+@api_router.get("/projects/{project_id}/plan-scan-check",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_user)):
+    """What the numbers are missing, or rest on a picture, one file at a time. Whether a file is read is asked in one place
+    (lib/drawing_files.read_state), as the list of files does: one being read, or waiting its turn, is not mentioned here.
+    A file left unread for good is named: `stopped` (the reading failed or was cancelled) and `left_out` (skipped on
+    purpose), each with a reason code or "". A read file with no readable page is
+    in `unread_files`; its single unreadable pages (`text_source` "none" / "sparse") are in `partial`; `ocr` pages had
+    their text read from the picture, `where_ocr` naming them when they are only some of the pages. Read only."""
+    pid = str(project_id)
+    states = [(f, s) for f, s in await _drawing_states(pid) if str(f.get("drawing_track") or "") != IGNORED_TRACK]
+    rows = await db.document_page_index.find(
+        {"project_id": pid, "file_id": {"$in": [str(f["_id"]) for f, _s in states]}},
+        {"_id": 0, "text_source": 1, "page_complete": 1, "superseded_by": 1, "file_id": 1, "page_number": 1}).to_list(20000)
+    jobs = {str(j["_id"]): j for j in await db[PLAN_INDEX_JOBS].find(
+        {"project_id": pid}, {"status": 1, "error": 1}).to_list(5000)}
+    by_file: Dict[str, List[dict]] = {}
+    for r in sorted(rows, key=lambda r: r.get("page_number") or 0):
+        by_file.setdefault(str(r.get("file_id")), []).append(r)
+    why_skipped = {COMBINED_SET_SKIPPED: "copy_of_others"}
+    why_stopped = {"page count is 0": "open", "no R2 object for this file": "copy"}
+    unread_files: List[str] = []
+    partial: List[dict] = []
+    stopped: List[dict] = []
+    left_out: List[dict] = []
+    ocr: List[tuple] = []
+    total = 0
+    for f, said in sorted(states, key=lambda x: (str(x[0].get("name") or ""), str(x[0]["_id"]))):
+        fid, name = str(f["_id"]), str(f.get("name") or "")
+        job = jobs.get(fid) or {}
+        status = job.get("status")
+        if said["state"] == "reading" or said.get("own_report"):    # a report this app made is not a drawing: nothing to say
+            continue
+        if said["state"] == "not_used":
+            left_out.append({"file": name, "why": why_skipped.get((f.get("index_status") or {}).get("state"), "")})
+            continue
+        stored = by_file.get(fid, [])
+        # what is still to come says so itself; a reading that ended without the file does not come back
+        if said["state"] == "failed" or (status and status not in PLAN_INDEX_ACTIVE + ("done",)):
+            # an older finished reading still covers every page: that file is in the numbers
+            complete = {r.get("page_number") for r in stored if r.get("page_complete")}
+            if not f.get("page_count") or len(complete) < f["page_count"]:
+                if status == "skipped":
+                    left_out.append({"file": name, "why": ""})
+                else:
+                    why = ("open" if f.get("read_problem") else "copy" if not f.get("r2_key") or f.get("copy_failed")
+                           else why_stopped.get(job.get("error"), ""))
+                    stopped.append({"file": name, "why": why})
+                continue
+        pages = [r for r in stored if r.get("text_source") and not r.get("superseded_by")]
+        total += len(pages)
+        unread = [r.get("page_number") for r in pages if r["text_source"] in _NO_WORDS]
+        if pages and len(unread) == len(pages):
+            unread_files.append(name)
+        elif unread:
+            partial.append({"file": name, "pages": unread})
+        ocr += [(name, r.get("page_number")) for r in pages if r["text_source"] == "ocr"]
+    where_ocr: Dict[str, List[str]] = {}
+    if len(ocr) < total:
+        for name, number in ocr:
+            where_ocr.setdefault(name, []).append(f"page {number}")
+    return {"unread_files": unread_files, "partial": partial, "stopped": stopped, "left_out": left_out,
+            "ocr": len(ocr), "where_ocr": [{"file": f, "pages": p} for f, p in where_ocr.items()]}
+
+
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -95452,14 +95538,14 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
     now = datetime.now(timezone.utc)
     name = str((project or {}).get("name") or "project")
     content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
-                                      generated=now.strftime("%Y-%m-%d %H:%M UTC"))
+                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha())
     content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
-                 f'attachment; filename="Levelog_clash_{safe}_{now:%Y-%m-%d}.xlsx"'},
+                 _plan_words.attachment(name, "Problems to check", now.strftime("%Y-%m-%d"), "xlsx")},
     )
 
 
@@ -95613,6 +95699,10 @@ async def _drawing_rows(pid: str) -> List[dict]:
 PLAN_FILE_SUMMARIES = "plan_file_summaries"
 
 
+#: `text_source` of a page the app opened and could read no words on
+_NO_WORDS = ("none", "sparse")
+
+
 async def _store_drawing_summary(pid: str) -> None:
     """Never raises."""
     try:
@@ -95622,8 +95712,9 @@ async def _store_drawing_summary(pid: str) -> None:
             {"project_id": pid},
             {"file_id": 1, "sheet_number": 1, "superseded_by": 1,
              "page_complete": 1, "kept_reading": 1, "render_failed": 1,
-             "read_tries": 1}).to_list(50000)
+             "read_tries": 1, "text_source": 1}).to_list(50000)
         count: Dict[str, int] = {}
+        no_words: Dict[str, int] = {}
         unfinished: Dict[str, int] = {}
         unrendered: Dict[str, int] = {}
         tried_out: Dict[str, int] = {}
@@ -95637,11 +95728,13 @@ async def _store_drawing_summary(pid: str) -> None:
                     tried_out[fid] = tried_out.get(fid, 0) + 1
             else:
                 count[fid] = count.get(fid, 0) + 1
+                if p.get("text_source") in _NO_WORDS:
+                    no_words[fid] = no_words.get(fid, 0) + 1
         # One upsert: two writers cannot leave two documents.
         await db[PLAN_FILE_SUMMARIES].update_one(
             {"_id": pid},
             {"$set": {"project_id": pid, "pages": count, "unfinished": unfinished,
-                      "unrendered": unrendered, "tried_out": tried_out,
+                      "unrendered": unrendered, "tried_out": tried_out, "no_words": no_words,
                       "left_out": drawing_files.files_left_out(files, pages)}},
             upsert=True)
     except Exception as e:
@@ -95686,7 +95779,10 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
         {"project_id": str(pid)},
         {"status": 1, "error": 1, "resume": 1, "pages_total": 1,
          "tried_out": 1}).to_list(5000)}
+    if summary is None:
+        summary = await db[PLAN_FILE_SUMMARIES].find_one({"_id": str(pid)}) or {}
     count = await _page_counts(pid, files, summary)
+    no_words = summary.get("no_words") or {}
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"dropbox_folder_path": 1})
     linked = bool((project or {}).get("dropbox_folder_path"))
     out = []
@@ -95694,7 +95790,8 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
         read, unopened, unrendered, tried_out = count.get(str(f["_id"]), (0, 0, 0, 0))
         out.append((f, drawing_files.read_state(
             f, jobs.get(str(f["_id"])), read, admin=admin, linked=linked,
-            unopened=unopened, unrendered=unrendered, tried_out=tried_out)))
+            unopened=unopened, unrendered=unrendered, tried_out=tried_out,
+            no_words=int(no_words.get(str(f["_id"])) or 0))))
     return out
 
 

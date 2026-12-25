@@ -70,7 +70,7 @@ class World:
         self.db.project_files.docs[:] = [{"_id": f, "project_id": T.PID, "company_id": T.CID, "name": "AR.pdf", "is_deleted": False}
                                          for f in sorted({p["file_id"] for p in self.pages().values()})]
 
-        async def glyph_pages(_p):
+        async def glyph_pages(_p, **_how):
             return [("filed", list(w.pages().values()))], {}
 
         async def items(_p):

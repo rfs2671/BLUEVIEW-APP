@@ -1262,6 +1262,7 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
                 "choice": said.get("choice") if said else None,
                 "answer": (said.get("answer") if said and (st == CONFIRMED or said.get("answer") == NOT_SURE) else None),
                 "state": st, "reason": u["reason"], "stale": u["stale"],
+                "answered_by": str(said.get("answered_by_name") or "") if said else "",
                 "provenance": provenance(said) if said else ""}
     callout = " ".join(earlier_words(u))
     return {**({"callout": callout} if callout else {}),
@@ -1281,6 +1282,7 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
                        YES if st == CONFIRMED else NO if st == MISSING else
                        NOT_SURE if (a and a.get("answer") == NOT_SURE and not u["stale"]) else None),
             "state": st, "reason": u["reason"], "stale": u["stale"],
+            "answered_by": str(a.get("answered_by_name") or "") if a and not u["stale"] else "",
             "provenance": provenance(a) if a and not u["stale"] else ""}
 
 

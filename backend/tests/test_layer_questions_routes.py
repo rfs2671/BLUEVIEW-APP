@@ -62,7 +62,7 @@ class Harness:
             self.users[key] = doc
         self.walls = rows()
 
-    async def _rows(self, pid, collection):
+    async def _rows(self, pid, collection, **_how):
         return copy.deepcopy(self.walls if collection == WALLS else [])
 
     async def send(self, who, method, path, **kw):

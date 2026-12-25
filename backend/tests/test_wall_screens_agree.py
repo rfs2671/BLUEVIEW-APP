@@ -2,10 +2,10 @@
 
 Real requests through server.app (the harness of tests/test_walls_confirmed_everywhere.py). One random fixture: typical
 plans, a title and a sheet reading that disagree about the floors (with and without a floor in common), floors with no
-ceiling height, type answers that disagree, and every material. Read from: What to order, By floor, Walls by floor,
+ceiling height, type answers that disagree, and every material. Read from: Takeoff, By floor, Walls by floor,
 Details, the headline, the wall takeoff, the summary and the PDF.
 
-  square feet   Details = What to order = By floor = PDF, each named floor with its own height
+  square feet   Details = Takeoff = By floor = PDF, each named floor with its own height
   floors        only the floors the title and the reading both name are counted; none in common counts nothing
   type answers  cover what was shown, on every plan; a changed wall is asked again; disagreeing answers count nothing
 Run alone: python -m pytest tests/test_wall_screens_agree.py
@@ -125,9 +125,9 @@ def agree(t, h, where):
     server._DECK_BUILT.clear()
     wb = h.workbook()
     order, by_floor = {}, {}
-    for r in wb["What to order"].iter_rows(values_only=True):
+    for r in wb["Takeoff"].iter_rows(values_only=True):
         if r and r[2] in ("feet", "sq ft") and r[1] is not None:
-            order[str(r[0]).replace(" (at least)", "")] = (number(r[1]), str(r[3]).startswith("No, at least "), r[2])
+            order[str(r[0]).replace(" (at least)", "")] = (number(r[1]), str(r[3]).startswith("Not finished. At least "), r[2])
     head = None
     for r in wb["By floor"].iter_rows(values_only=True):
         if r and r[0] == "Item":
@@ -161,7 +161,7 @@ def agree(t, h, where):
         tot = [r for r in details(wb, "Totals by drawing set") if r and r[1] == f"Wall type {typ}" and r[5] == "SF"
                and str(r[2]).startswith("Sheetrock") == board]
         t.assertAlmostEqual(sum(float(r[4]) for r in tot), qty, delta=0.11, msg=(where, name, "details total"))
-    said = str([c for r in wb["What to order"].values for c in r])
+    said = str([c for r in wb["Takeoff"].values for c in r])
     t.assertNotIn("give no square feet", said, where)
     # feet: the wall result (screen, headline, summary) against the order page
     building = wt["building"].get("filed") or {"lf": 0.0, "by_type": {}, "concrete": {}, "conflict": {}, "block": {},
@@ -206,7 +206,7 @@ def agree(t, h, where):
                                                               "Walls": ("Wall type", "Framed", "Type not")}
                                                              .get(line["trade"], "~"))], (where, line["text"]))
     # "not given" names its types, none of them one with a figure
-    for r in wb["What to order"].iter_rows(values_only=True):
+    for r in wb["Takeoff"].iter_rows(values_only=True):
         if r and r[0] == "Wall square feet":
             m = re.search(r"\(([^()]*)\)\s*$", str(r[3]))
             t.assertTrue(m, (where, r[3]))
@@ -302,7 +302,7 @@ class NothingCounted(unittest.TestCase):
     def test_by_floor_keeps_its_floors_and_no_line_says_counted_3_times(self):
         h = Deck(reading({18: [unproven(18, 0, 40.0)]}))
         self.addCleanup(h.close)
-        order = str(self.sheet(h, "What to order"))
+        order = str(self.sheet(h, "Takeoff"))
         self.assertIn("Framed walls: none counted yet", order)
         self.assertNotIn("counted 3 times", order)
         rows = self.sheet(h, "By floor")
@@ -319,7 +319,7 @@ class NothingCounted(unittest.TestCase):
         rows = self.sheet(h, "By floor")
         self.assertIn("No floor is shown yet", str(rows))
         self.assertIn("which floors", str(rows))
-        self.assertNotIn("By floor page shows", str(self.sheet(h, "What to order")) + h.pdf())
+        self.assertNotIn("By floor page shows", str(self.sheet(h, "Takeoff")) + h.pdf())
 
 
 class DetailsWords(unittest.TestCase):
@@ -356,7 +356,7 @@ class FloorsInCommon(unittest.TestCase):
             self.assertAlmostEqual(x["Framed walls (length)"][0], 62.0 + 100.0 * floors, msg=stamped)
             self.assertTrue(x["Framed walls (length)"][1], stamped)
             if not floors:
-                self.assertIn("A-18", str([c for r in h.workbook()["What to order"].values for c in r]))
+                self.assertIn("A-18", str([c for r in h.workbook()["Takeoff"].values for c in r]))
                 self.assertIn("nothing on this plan is counted", h.pdf())
 
 
@@ -386,7 +386,7 @@ class TypeAnswers(unittest.TestCase):
         h.pick("admin", q, "P2")
         agree(self, h, "picked")
         self.assertIn("Type picked by Admin (Admin) for all 4 in walls with no tag, on 2 floor plans",
-                      str([c for r in h.workbook()["What to order"].values for c in r]))
+                      str([c for r in h.workbook()["Takeoff"].values for c in r]))
 
     def test_an_answer_is_for_that_thickness_and_those_types(self):
         for change in ({"thick18": 6.0, "options": (("P1", 4.0), ("P2", 4.0), ("P6", 6.0))},
@@ -417,7 +417,7 @@ class TypeAnswers(unittest.TestCase):
             q = h.tq()[0]
             self.assertTrue(q["disputed"])
             self.assertIsNone(q["answer"])
-            said = q["callout"] + str([c for r in h.workbook()["What to order"].values for c in r])
+            said = q["callout"] + str([c for r in h.workbook()["Takeoff"].values for c in r])
             for name in ("Pm_Full", "Admin"):
                 self.assertIn(name, said)
             h.pick("admin", q, "P2")
@@ -442,7 +442,7 @@ class Words(unittest.TestCase):
         h = Deck(reading({15: [piece(15, 0, 40.0, thick=8.0, kind="concrete")]}))
         self.addCleanup(h.close)
         agree(self, h, "concrete only, finished")
-        said = str([c for r in h.workbook()["What to order"].values for c in r]) + h.pdf() + str(h.get("wall-takeoff").json()["headline"]) \
+        said = str([c for r in h.workbook()["Takeoff"].values for c in r]) + h.pdf() + str(h.get("wall-takeoff").json()["headline"]) \
             + str(h.get("takeoff-summary").json())
         self.assertNotIn("Framed walls", said)
         self.assertIn("Concrete walls, 8 in", said)
@@ -451,15 +451,15 @@ class Words(unittest.TestCase):
         h = Deck(reading({15: [piece(15, 0, 40.0, thick=8.0, kind="concrete")], 18: []}))
         self.addCleanup(h.close)
         agree(self, h, "concrete only, unfinished")
-        rows = [r for r in h.workbook()["What to order"].values if r and str(r[0]).startswith("Framed walls")]
+        rows = [r for r in h.workbook()["Takeoff"].values if r and str(r[0]).startswith("Framed walls")]
         rows = [r for r in rows if not str(r[0]).endswith(".")]      # (the trade's summary line is above the item)
         self.assertEqual([(r[0], r[1]) for r in rows], [("Framed walls: none counted yet", None)])
-        self.assertIn("not finished", str(rows[0][3]))
+        self.assertTrue(str(rows[0][3]).startswith("Not finished. Floors 5, 6 and 7 (typical plan)"), rows)
         headline = h.get("wall-takeoff").json()["headline"]
         self.assertIn("Framed walls: none counted yet (a drawing is not finished).", headline)
         summary = " ".join(x["text"] for x in h.get("takeoff-summary").json()["by_trade"])
         self.assertIn("Framed walls: none counted yet", summary)
-        for said in (headline, summary, h.pdf(), str([c for r in h.workbook()["What to order"].values for c in r])):
+        for said in (headline, summary, h.pdf(), str([c for r in h.workbook()["Takeoff"].values for c in r])):
             self.assertNotIn("at least 0", said)
         self.assertIn("Framed walls: none counted yet", h.pdf())
 
@@ -467,7 +467,7 @@ class Words(unittest.TestCase):
         h = Deck(reading(base_pieces()))
         self.addCleanup(h.close)
         h.heights("the 1st floor", "the 2nd floor", "the 7th floor")
-        row = next(r for r in h.workbook()["What to order"].values if r and r[0] == "Wall square feet")
+        row = next(r for r in h.workbook()["Takeoff"].values if r and r[0] == "Wall square feet")
         self.assertTrue(str(row[3]).endswith("(W1)"), row)
 
     def test_an_untyped_framed_wall_is_listed_in_the_details(self):

@@ -94,7 +94,7 @@ def test_r10_neither_answer_route_accepts_an_answer_on_a_replaced_drawing():
     g = T._groups(only={(3, "F1")})[0]
     db, _ = T._evidence(groups=[g], index_hash="NEW" + "0" * 29)
 
-    async def pages(_pid):
+    async def pages(_pid, **_how):
         return [("filed", [dict(d) for d in db.document_page_index.docs])], {}
     with patch.object(server, "db", db), patch.object(server, "_glyph_pages", pages), patch.object(server, "audit_log", _noaudit):
         for spot in (g["spots"][0]["id"], Q.COMPLETE):
@@ -133,7 +133,7 @@ def _no_then_pass_reads_all():
 
 def test_r3_a_no_blocks_the_count_when_the_refusal_disappeared_and_the_conflict_is_shown():
     g, db, page_ids = _no_then_pass_reads_all()
-    async def pages(_pid):
+    async def pages(_pid, **_how):
         return [("filed", [dict(d) for d in db.document_page_index.docs])], {}
     with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids), \
             patch.object(server, "_glyph_pages", pages), patch.object(server, "_spot_blockers", T._no_blockers):

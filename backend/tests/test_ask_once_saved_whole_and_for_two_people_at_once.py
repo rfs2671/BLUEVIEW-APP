@@ -68,7 +68,7 @@ class World:
         async def audit(*a, **k):
             self.said.append(a)
 
-        async def now_pages(_pid):
+        async def now_pages(_pid, **_how):
             return [("filed", list(self.pages.values()))], {}
 
         async def none_(*a, **k):

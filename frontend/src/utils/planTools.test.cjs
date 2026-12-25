@@ -171,7 +171,7 @@ const done = { running: false, last_written_at: '2026-12-15T10:00:00Z', rows: 5,
 const q1 = M.quantitiesCard({ load: 'ok', reading: rd(none), now: NOW });
 ok(q1.badge === 'Waiting for the drawings to be read' && q1.canOpen === false && q1.tone === 'idle', 'quantities: nothing read yet -> calm "waiting" line, not an error');
 const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'ok', data: { checked: 3, not_checked: 0 } } });
-ok(q2.badge === 'Ready: 3 items checked' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
+ok(q2.badge === 'Ready: 3 items read from the drawings' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
 ok(/Being made now/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: true, progress: { sheets_done: 1, sheets_total: 9 } }), now: NOW }).badge), 'quantities: reading now');
 ok(/did not finish/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: false, last_result: { result: 'failed' } }), now: NOW }).badge), 'quantities: a failed reading says so');
 ok(M.quantitiesCard({ load: 'loading' }).tone === 'wait' && M.quantitiesCard({ load: 'offline' }).badge === 'You are offline'
@@ -187,11 +187,12 @@ const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00
 const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });
 ok(pc.badge === '2 to check, 1 to check on site' && pc.count === 2 && pc.note === 'Updated Dec 3' && pc.canOpen, 'problems card: the count for the chosen set only');
 ok(M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).badge === '1 to check', 'problems card: the other set has its own count');
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).badge === 'None found', 'problems card: none found');
+const NONE = 'No problems found in what the app could check';
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).badge === NONE, 'problems card: none found');
 const onlyFiled = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'filed', done: ['pipes against columns'], not_done: [] }] });
 ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).badge === 'These drawings were not compared' && M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).tone === 'warn',
   'problems card: a set the check never compared does not say none found');
-ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'filed', now: NOW }).badge === 'None found', 'problems card: the compared set may say none found');
+ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'filed', now: NOW }).badge === NONE, 'problems card: the compared set may say none found');
 // A SET WHOSE ROW SAYS THAT NO COMPARISON WAS MADE (it lacks a drawing) was not compared, on its own and beside a set that was
 for (const beside of [[], [{ track: 'filed', done: ['pipes against columns'], not_done: [] }]]) {
   const none = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: [], not_done: ['pipes against columns'] }, ...beside] });
@@ -205,8 +206,8 @@ for (const [status, words] of [['partial', '1 floor checked in part'], ['not_che
   const some = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }],
     floors: [{ track: 'post_co', level: 'FLOOR_1', status, text: 'Floor 1: x.' }, { track: 'post_co', level: 'FLOOR_2', status: 'full', text: 'Floor 2: x.' }] });
   const c = M.problemsCard({ load: 'ok', clash: some, set: 'post_co', now: NOW });
-  ok(words ? c.badge === `Nothing found yet, ${words}` && c.tone === 'warn' : c.badge === 'None found' && c.tone === 'none', `problems card: a floor that is ${status}`);
-  ok(M.nothingFoundLine(some, 'post_co', 'X') === (words ? 'Nothing found in what was checked of the x.' : 'Nothing found for the x.'), `the empty list: a floor that is ${status}`);
+  ok(words ? c.badge === `Nothing found yet, ${words}` && c.tone === 'warn' : c.badge === NONE && c.tone === 'info', `problems card: a floor that is ${status}`);
+  ok(M.nothingFoundLine(some, 'post_co', 'X') === (words ? 'Nothing found in what was checked of the x.' : `${NONE} of the x.`), `the empty list: a floor that is ${status}`);
 }
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === '1 to check on site',
   'problems card: places to check on site are counted, never called nothing');
@@ -216,7 +217,7 @@ ok(pn.badge === 'Not ready yet: ' + M.FALLBACK_REASON && !pn.canOpen && pn.count
 ok(pc.tone === 'warn' && M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).tone === 'warn',
   'a problem count above 0 is amber (warn), never the green of all-good');
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'warn'
-  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).tone === 'none',
+  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).tone === 'info',
   'green only when there is nothing to check');
 const longWhy = 'The plan reading has not been run for this project yet, so there is nothing to build a model from at all.';
 const sr = M.shortReason(longWhy);   // still exported; the cards no longer cut anything
@@ -580,7 +581,7 @@ ok(/^Nothing could be counted from these drawings yet\./.test(qNone.badge || '')
 const qSome = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 40 }) });
 ok(/^Only some items could be counted: 12 counted, 40 left out/.test(qSome.badge) && !/Ready/.test(qSome.badge) && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
 const qAll = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 1, not_checked: 0 }) });
-ok(qAll.badge === 'Ready: 1 item checked' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
+ok(qAll.badge === 'Ready: 1 item read from the drawings' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
 const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'loading', data: null } });
 ok(qLoad.tone === 'wait' && !/Ready/.test(qLoad.badge), 'truth 1: counts still loading -> never "Ready"');
 const qUnk = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'unavailable', data: null } });
@@ -866,8 +867,8 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
       const old = M.normalizeClash({ status: 'ready', summary: {}, items: [], comparisons, floors });
       const card = M.problemsCard({ load: 'ok', clash: old, set: 'filed', now: NOW });
       const line = M.nothingFoundLine(old, 'filed', 'Filed drawings');
-      ok(comparisons === done ? card.badge === 'None found' && /^Nothing found/.test(line)
-        : card.tone === 'warn' && !/none found|nothing found/i.test(card.badge + line), `a list that records ${JSON.stringify(comparisons)} is${comparisons === done ? '' : ' not'} calm`);
+      ok(comparisons === done ? card.badge === NONE && card.tone === 'info' && line.startsWith(NONE)
+        : card.tone === 'warn' && !/none found|nothing found|no problems found/i.test(card.badge + line), `a list that records ${JSON.stringify(comparisons)} is${comparisons === done ? '' : ' not'} calm`);
     }
   }
   const py = fs.readFileSync(path.join(__dirname, '../../../backend/lib/plan_clash.py'), 'utf8');
@@ -881,10 +882,10 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
 {
   const place = { id: 'u1', what: 'x', why: 'y', crosses: true, crop: { page_id: 'p', box: [0, 0, 1, 1] } };
   const card = (items, places) => M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items, not_checked: places, comparisons: [{ track: 'filed', done: ['pipes against columns'] }] }), set: 'filed', now: NOW });
-  ok(card([], [place]).badge === 'Nothing found yet, 1 place to check on site' && card([], [place]).tone === 'warn', 'never "None found" over a place to check');
+  ok(card([], [place]).badge === 'Nothing found yet, 1 place to check on site' && card([], [place]).tone === 'warn', 'never "No problems found" over a place to check');
   ok(card([], [place, { ...place, id: 'u2' }]).badge === 'Nothing found yet, 2 places to check on site', 'two places');
   ok(card([], [place, { ...place, id: 'u3', places: 4 }]).badge === 'Nothing found yet, 5 places to check on site', 'one line for four places counts four');
-  ok(card([], [{ ...place, crosses: false }]).badge === 'None found', 'an area no pipe goes through is not a place to check');
+  ok(card([], [{ ...place, crosses: false }]).badge === NONE, 'an area no pipe goes through is not a place to check');
   ok(/1 more place to check on site/.test(card([{ id: 'a', track: 'filed', status: 'flag', title: 'A pipe' }], [place]).badge), 'beside the list too');
   // the opened list says the same as the card: never "Nothing found" over a place to check, and the places are open to see
   const both = M.normalizeClash({ status: 'ready', items: [], not_checked: [{ ...place, track: 'filed' }, { ...place, id: 'u4', places: 3, track: 'filed' }, { ...place, id: 'u5', track: 'post_co' }, { ...place, id: 'u6', crosses: false }] });
@@ -895,7 +896,7 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   for (const comparisons of [[{ track: 'filed', done: ['x'] }, { track: 'post_co', done: ['x'] }], [{ track: 'filed', done: [] }], undefined]) {
     const at = { ...both, comparisons: M.normalizeClash({ status: 'ready', items: [], comparisons }).comparisons };
     const said = M.nothingFoundLine(at, 'filed', 'Filed drawings');
-    ok(said.endsWith(' 4 places to check on site are listed below.') && !/Nothing found (?:for the|in what)/.test(said), `the empty list says the places: ${said}`);
+    ok(said.endsWith(' 4 places to check on site are listed below.') && !/Nothing found in what|No problems found/.test(said), `the empty list says the places: ${said}`);
     ok(/4 places to check on site/.test(M.problemsCard({ load: 'ok', clash: at, set: 'filed', now: NOW }).badge), 'and so does the card, whatever was compared');
   }
   ok(M.nothingFoundLine({ ...both, comparisons: [{ track: 'post_co', done: ['x'] }] }, 'post_co', 'Owner drawings') === 'Nothing found for certain in the owner drawings. One place to check on site is listed below.', 'one place');
@@ -907,20 +908,20 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
     const left = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'filed', done: ['x'] }], floors: [{ track: 'filed', level: 'FLOOR_1', status: 'full', text: 'Floor 1: x.' }],
       sheets_compared: [{ track: 'filed', role, sheet: 'P-107', state }] });
     const k = M.problemsCard({ load: 'ok', clash: left, set: 'filed', now: NOW });
-    ok(open ? k.badge === 'Nothing found yet, 1 drawing not compared' && k.tone === 'warn' && /in what was checked/.test(M.nothingFoundLine(left, 'filed', 'X')) : k.badge === 'None found', `a ${role} drawing that is ${state}: ${k.badge}`);
+    ok(open ? k.badge === 'Nothing found yet, 1 drawing not compared' && k.tone === 'warn' && /in what was checked/.test(M.nothingFoundLine(left, 'filed', 'X')) : k.badge === NONE, `a ${role} drawing that is ${state}: ${k.badge}`);
     ok(M.sheetsNotCompared(left, 'post_co') === '', 'of the chosen set only');
   }
-  // "None found" never stands without which drawing styles are looked for
+  // "No problems found" never stands without which drawing styles are looked for
   const kinds = { what: 'Shapes in another drawing style', why: 'S-201 and S-202: the app looks for hatched shapes. Shapes drawn in any other style are not listed.', track: 'filed', style_note: 'kinds' };
   const late = { ...kinds, why: 'S-203: the app could not go through everything drawn here.', style_note: 'not looked' };
   const none = card([], [kinds]);
-  ok(none.badge === 'None found' && /style the app does not know are not listed/.test(none.note) && /Updated|^Shapes/.test(none.note), `the card says so beside "None found": ${none.note}`);
+  ok(none.badge === NONE && /style the app does not know are not listed/.test(none.note) && /Updated|^Shapes/.test(none.note), `the card says so beside it: ${none.note}`);
   ok(card([], []).note === 'No date for the last update' || !/style/.test(card([], []).note || ''), 'a set the search did not go over says nothing of it');
-  ok(/some shapes not looked at/.test(card([], [kinds, late]).badge) && card([], [kinds, late]).badge !== 'None found', 'a sheet that was not looked at is on the badge');
+  ok(/some shapes not looked at/.test(card([], [kinds, late]).badge) && !card([], [kinds, late]).badge.includes(NONE), 'a sheet that was not looked at is on the badge');
   const two = M.normalizeClash({ status: 'ready', items: [], not_checked: [kinds, { ...late, track: 'post_co' }] });
   ok(M.styleNotesFor(two, 'filed').length === 1 && M.styleNotesFor(two, 'post_co')[0].styleNote === 'not looked' && M.styleNotesFor(null, 'filed').length === 0, 'each set has its own');
   ok(M.clashReasonRows(M.styleNotesFor(two, 'filed'))[0].why.includes('any other style are not listed'), 'under what is not checked the sentence is whole');
-  ok(/mine\.length === 0 \? styleNotesFor\(clash, set\)\.map/.test(shown) && shown.indexOf('styleNotesFor(clash, set).map') > shown.indexOf('{nothingFoundLine(clash'), 'the page says it right under "Nothing found"');
+  ok(/mine\.length === 0 \? styleNotesFor\(clash, set\)\.map/.test(shown) && shown.indexOf('styleNotesFor(clash, set).map') > shown.indexOf('{nothingFoundLine(clash'), 'the page says it right under the empty line');
   ok(M.basisWords('structure against architect') === 'structure against architect' && M.basisWords(null) === '', 'a line stays a line');
 }
 

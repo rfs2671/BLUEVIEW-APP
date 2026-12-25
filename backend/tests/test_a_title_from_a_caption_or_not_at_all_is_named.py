@@ -118,7 +118,7 @@ def test_the_one_list_the_routes_read_holds_them(monkeypatch):
     monkeypatch.setattr(server, "db", DB())
     rows = [dict(p, _id=f"p{p['page_number']}", file_id="f") for p in PAGES]
 
-    async def inputs(_pid):
+    async def inputs(_pid, **_how):
         return rows, {"f": {"_id": "f", "name": "set.pdf"}}, {"f"}
 
     async def none(_pid):

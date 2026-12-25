@@ -115,7 +115,7 @@ class World:
 
     # ---- the server, as the routes see it
     def ctx(self):
-        async def pages(_pid):
+        async def pages(_pid, **_how):
             return [("filed", [dict(d) for d in self.db.document_page_index.docs])], {}
         from contextlib import ExitStack
         st = ExitStack()

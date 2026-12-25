@@ -247,7 +247,7 @@ class TwoSets(H.World):
         own = server._glyph_pages, server._glyph_page_ids
 
         async def inner():
-            async def pages(_p):
+            async def pages(_p, **_how):
                 ps = w.pages()
                 return [("filed", [p for (t, _s), p in ps.items() if t == "filed"]),
                         ("post_co", [p for (t, _s), p in ps.items() if t == "post_co"])], {}

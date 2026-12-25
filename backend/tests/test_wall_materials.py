@@ -45,7 +45,7 @@ def app(*walls):
 
 
 def order(h):
-    return sheet_rows(h.workbook(), "What to order")
+    return sheet_rows(h.workbook(), "Takeoff")
 
 
 def conflict(tag, legend_in, legend_kind, measured):
@@ -98,7 +98,7 @@ class Concrete(unittest.TestCase):
                 wall(40.0, 1, thick=2.0, kind="furring", wtype="furring"))
         rows = order(h)
         self.assertEqual(rows["Concrete walls, 12 in (length)"][1], 40)
-        self.assertIn("S1: Legend says 10 in, drawn 12 in. Ask the architect", str([c for r in h.workbook()["What to order"].values for c in r]))
+        self.assertIn("S1: Legend says 10 in, drawn 12 in. Ask the architect", str([c for r in h.workbook()["Takeoff"].values for c in r]))
         self.assertEqual(rows["Furring on concrete walls (length)"][1], 40)
         f = h.screen()[0]
         self.assertEqual([(c["type"], c["thickness_in"], c["lf"]) for c in f["concrete"]], [("S1", 12, 40.0)])
@@ -113,7 +113,7 @@ class Concrete(unittest.TestCase):
         self.assertEqual(rows["W1: the drawing and the legend disagree (length)"][1], 96)
         self.assertEqual(rows["P1E: the drawing and the legend disagree (length)"][1], 9)
         for k in (FRAMED, "Concrete walls, 8 in (length)", "W1: the drawing and the legend disagree (length)"):
-            self.assertTrue(str(rows[k][3]).startswith("No, at least "), (k, rows[k]))
+            self.assertTrue(str(rows[k][3]).startswith("Not finished. At least "), (k, rows[k]))
         self.assertEqual(h.screen()[0]["lf_conflict"], {"P1E": 9.0, "W1": 96.0})
 
 
@@ -144,7 +144,7 @@ class NoTag(unittest.TestCase):
         self.assertEqual(order(h)[NOT_SHOWN][1], 35.5)
         # no framed wall is found yet: no "at least 0 feet" line, one that says none is counted yet
         self.assertNotIn(FRAMED, order(h))
-        self.assertIn("Framed walls: none counted yet", [r[0] for r in h.workbook()["What to order"].values if r])
+        self.assertIn("Framed walls: none counted yet", [r[0] for r in h.workbook()["Takeoff"].values if r])
         self.assertEqual(len(h.blue(qs[4])), 2)
 
     def test_the_answer_types_the_pieces_it_showed_everywhere(self):

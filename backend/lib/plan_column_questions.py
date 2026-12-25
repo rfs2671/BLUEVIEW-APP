@@ -356,6 +356,7 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
             "floors": floors, "sheets": sheets, "geometry_hash": u["geometry_hash"], "buttons": dict(BUTTONS),
             "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers),
             "answer": ans, "stale": stale,
+            "answered_by": str((_the_answer(u, answers) or {}).get("answered_by_name") or "") if ans and not stale else "",
             "provenance": provenance(_the_answer(u, answers) or {}) if ans and not stale else ""}
 
 

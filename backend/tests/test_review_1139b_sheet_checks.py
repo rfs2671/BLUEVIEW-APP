@@ -44,7 +44,7 @@ class World:
         async def noop(*a, **k):
             return None
 
-        async def now_pages(_pid):
+        async def now_pages(_pid, **_how):
             return [("filed", [self.page])], {}
 
         with patch.object(server, "db", self.db), patch.object(server, "_glyph_page_ids", self.page_ids), \

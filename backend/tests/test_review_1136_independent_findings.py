@@ -222,7 +222,7 @@ def test_the_list_never_shows_a_group_made_from_another_version_of_the_page():
     gs = _groups()
     db, _ = _evidence(groups=gs, index_hash="NEW" + "0" * 29)
 
-    async def pages(_pid):
+    async def pages(_pid, **_how):
         return [("filed", [dict(d) for d in db.document_page_index.docs])], {}
     with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers), \
             patch.object(server, "_glyph_pages", pages):

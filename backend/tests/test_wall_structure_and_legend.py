@@ -44,7 +44,7 @@ def w1(k=0, lf=16.0, thick=10.0, page=15):
 
 
 def everything(h):
-    return str([c for r in h.workbook()["What to order"].values for c in r]) + " " + h.head()
+    return str([c for r in h.workbook()["Takeoff"].values for c in r]) + " " + h.head()
 
 
 TYPICAL = "PROPOSED 5TH-7TH FLOOR PLAN"
@@ -96,7 +96,7 @@ class Set(App):
                                               for r in (anchored(structure) if anchors else structure)]
 
     def order(self):
-        return sheet_rows(self.workbook(), "What to order")
+        return sheet_rows(self.workbook(), "Takeoff")
 
     def head(self):
         return self.get("wall-takeoff").json()["headline"]
@@ -111,7 +111,7 @@ class ShearWall(unittest.TestCase):
         self.assertEqual(rows["Concrete walls, 10 in (length)"][1], 16)
         self.assertNotIn(DIS, rows)
         self.assertNotIn("at least", str(rows[FRAMED][3]) + str(rows["Concrete walls, 10 in (length)"][3]))
-        self.assertIn(self.NOTE, str([c for r in h.workbook()["What to order"].values for c in r]))
+        self.assertIn(self.NOTE, str([c for r in h.workbook()["Takeoff"].values for c in r]))
         self.assertIn(self.NOTE, h.pdf().replace("&#x27;", "'"))
         self.assertIn(self.NOTE, h.summary()[0]["line"])
         self.assertNotIn("at least", h.head())
@@ -204,7 +204,7 @@ class ShearWall(unittest.TestCase):
         asked = [q for q in h.questions() if q["unit"] == "floors"]
         self.assertEqual(len(asked), 1)
         self.assertIn("the plan on A-18", str(rows[DIS]))
-        self.assertTrue(str(rows[DIS][3]).startswith("No, at least "))
+        self.assertTrue(str(rows[DIS][3]).startswith("Not finished. At least "))
 
     def test_the_structural_thickness_stands(self):
         s1 = wall(40.0, 0, thick=12.0, kind="concrete",
@@ -213,7 +213,7 @@ class ShearWall(unittest.TestCase):
         rows = h.order()
         self.assertEqual(rows["Concrete walls, 12 in (length)"][1], 40)
         self.assertIn("S1: Legend says 10 in, drawn 12 in. The structural plan draws it 12 in. Ask the architect",
-                      str([c for r in h.workbook()["What to order"].values for c in r]))
+                      str([c for r in h.workbook()["Takeoff"].values for c in r]))
         # a structural wall of another thickness is not this wall: it decides nothing
         rows = Set([s1], [shear(89, 89, 131, 95, thick=10.0)]).order()
         self.assertEqual(rows["Concrete walls, 12 in (length)"][1], 40)
@@ -486,7 +486,7 @@ class OneTagForThreeWalls(unittest.TestCase):
         self.assertEqual([c["text"] for c in q["choices"]],
                          ["P1D: 10 in chase wall", "P1D: 8 in concrete wall with furring", "P1D: 6 in concrete wall"])
         self.assertEqual(q["lf"], 12.0)
-        self.assertIn("at least", str(h.order()[FRAMED][3]))
+        self.assertIn("At least", str(h.order()[FRAMED][3]))
         body = {"answer": "yes", "choice": q["choices"][1]["value"], "geometry_hash": q["geometry_hash"], "rev": q["rev"],
                 "evidence_hash": q["evidence_hash"]}
         r = run(h.send("admin", "POST", f"wall-questions/{q['id']}/answer", json=body))

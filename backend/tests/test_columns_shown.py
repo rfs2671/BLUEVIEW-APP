@@ -579,7 +579,7 @@ def test_every_open_thing_is_on_the_page_and_in_the_workbook_whatever_was_settle
     assert max(map(len, paragraphs)) <= 6000
     cells = {ws.title: [str(v) for row in ws.iter_rows(values_only=True) for v in row if v is not None] for ws in book}
     assert max(len(v) for vs in cells.values() for v in vs) < 32767
-    for name in ("What to order", "Not checked"):
+    for name in ("Takeoff", "Not checked"):
         assert places(" ".join(cells[name])) == spots, name
         assert "reason 1" not in " ".join(cells[name])
     done = [v for vs in cells.values() for v in vs if "another sheet of this set" in v]

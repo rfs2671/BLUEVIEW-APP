@@ -199,7 +199,7 @@ def test_the_workbook_says_what_the_list_is_about_in_words_true_of_every_place()
 @pytest.mark.parametrize("comparisons, calm", [(None, False), ([], False), ([{"track": "t", "done": []}], False), ([{"track": "t", "done": ["pipes against columns"]}], True)])
 def test_an_empty_workbook_is_calm_only_about_what_was_compared(comparisons, calm):
     t = text(book(**({} if comparisons is None else {"comparisons": comparisons})))
-    assert ("No place to check was found in what was compared" in t) == calm
+    assert (C._W.LABELS["noProblems"] in t) == calm
     assert ("does not show that any drawings were compared" in t) != calm
 
 

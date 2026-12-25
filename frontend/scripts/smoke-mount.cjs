@@ -540,7 +540,7 @@ const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status 
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
-const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for the whole building', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
+const PLAN_TOOLS_MUST_SHOW = ['9 quick questions to answer', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
   'See the building floor by floor.', 'Problems to check', 'Places where the drawings do not fit together, to check before the work is built.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
@@ -583,7 +583,7 @@ const CHANGED_MUST_SHOW = {
 const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
   'Cannot be made from these drawings. The floor levels could not be read from them, so the floors cannot be stacked into a building.',
   'Cannot be made from these drawings. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
-  'Drawings read on Dec 3'];
+  'Drawings read on Dec 3', 'The app could not read 1 file: Owners set.pdf. If it is a drawing, upload the original PDF.'];
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
@@ -1336,6 +1336,7 @@ function apiHandler(req, res) {
       : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
     if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.deck.has(q.id)); body = left.some((q) => q.answer !== 'yes') ? { ...body, questions: left } : { ...body, state: 'none', questions: [] }; body = { ...body, no_slab: [] }; }  // (the floors with no slab question end the run on their own list: checked on ?pt=noslab)
   }
+  else if (/\/plan-scan-check(\?|$)/.test(url)) body = { unread_files: current.pt === 'baily' ? ['Owners set.pdf'] : [], partial: [], ocr: 0, where_ocr: [] };
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
