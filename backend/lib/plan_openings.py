@@ -388,6 +388,8 @@ def read_tags(page) -> List[Dict[str, Any]]:
     LEGEND_REACH_PT to the right, with a word TAG ("W1  WINDOW TAG")."""
     words = getattr(page, "words", None) or []
     out = []
+    from lib import plan_tag_symbols as pts
+    whole = (pts.word_frame(page)[0] or []) if _has_word_boxes(page) else []
     for c in outline_boxes([d for d in page.drawings if IDEN_LAYER.search(d.get("layer") or "")]):
         inside = sorted((w for w in words
                          if c[0] - 0.5 <= w[1] <= c[2] + 0.5 and c[1] - 0.5 <= w[2] <= c[3] + 0.5),
@@ -397,8 +399,10 @@ def read_tags(page) -> List[Dict[str, Any]]:
         right = [w for w in words if abs(w[2] - cy) <= 4 and c[2] < w[1] <= c[2] + LEGEND_REACH_PT]
         legend = any(re.sub(r"[^A-Z]", "", w[0].upper()) == "TAG" for w in right)
         many = tags_in(c, inside)
-        out += [dict(t, legend=legend) for t in many] if many else [
-            {"text": text, "x": (c[0] + c[2]) / 2, "y": cy, "box": tuple(c), "legend": legend}]
+        lines = pts.two_lines([w for w in whole if c[0] <= (w[1] + w[3]) / 2 <= c[2] and c[1] <= (w[2] + w[4]) / 2 <= c[3]]) \
+            if len(inside) > 1 and len(many or ()) < 2 else None
+        out += [dict(t, legend=legend, lines=lines) for t in many] if many else [
+            {"text": text, "x": (c[0] + c[2]) / 2, "y": cy, "box": tuple(c), "legend": legend, "lines": lines}]
     return out
 
 
@@ -683,6 +687,17 @@ def _outline_at_doors(by_page: Sequence[Tuple[Any, Sequence[Dict[str, Any]]]], m
     return (share[0][2] if len(share) == 1 or share[0][0] - share[1][0] >= OUTLINE_LEAD else None), away
 
 
+def included_pages(refused: Sequence[Tuple[Dict[str, Any], str]], track: str, answers: Optional[Dict[str, str]]
+                   ) -> List[Dict[str, Any]]:
+    """The plans in no drawing set that a person said to count (`run_openings` reads them): a mark is proven on them as on
+    any other plan of the set."""
+    from lib import plan_set_questions as psq
+    project_id = next((p.get("project_id") for p, _w in refused if p.get("project_id")), None)
+    ids = {str(pg.get("page_id")) for q in psq.detect(project_id, track, refused)
+           if (answers or {}).get(q["id"]) == psq.INCLUDE for pg in q["pages"]}
+    return [p for p, _why in refused if str(p.get("page_id")) in ids]
+
+
 def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[Dict[str, Any]]:
     """Prove each family's marks against the tag symbols the PLANS draw, and
     settle each mark's symbol shape. Changes `fams` (tags removed, `shapes`
@@ -718,6 +733,7 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
     from lib import plan_mark_outlines as pmo
     pmo.extend(layerless, fams)     # a mark in its family's own outline is a tag, however the outline was drawn
     allsyms: List[Dict[str, Any]] = []
+    listed = {str(t) for f in fams.values() for t in [*(f.get("tags") or []), *(f.get("numeric") or [])]}
     by_page: List[Tuple[Any, List[Dict[str, Any]]]] = []
     why: List[str] = []
     empty = 0
@@ -727,8 +743,9 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
         got = tag_symbols_of(pg)
         if got["why"]:
             why.append(got["why"])
-        allsyms += got["symbols"]
-        by_page.append((pg, got["symbols"]))
+        syms = [pts.as_marked(s, listed) for s in got["symbols"]]
+        allsyms += syms
+        by_page.append((pg, syms))
         empty += got.get("empty") or 0
         if not got["why"]:
             try:
@@ -742,13 +759,20 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             ocr_ran = ocr_ran or bool(o["symbols"] or o["unread"] or o["other"])
     # a mark printed on a LAYERED plan's opening-tag layer is a tag already (one roof plan drawn without
     # layers must not unprove every mark of a set whose floors have them)
-    layered = {t["text"] for pg in plans if pg not in layerless for t in read_tags(pg) if not t["legend"]}
+    layered = {pts.as_marked(t, listed)["text"] for pg in plans if pg not in layerless for t in read_tags(pg) if not t["legend"]}
     for name, f in sorted(fams.items()):
         if not f["tags"] and not f.get("numeric"):
             continue
         votes = pts.shape_votes(allsyms, list(f["tags"]) + list(f.get("numeric") or []))
         have = dict(f.get("shapes") or {})
         keep, unproven, shapes = [], [], {}
+        # (a mark of letters and digits that a plan does print, as text in no tag: it is not said to be on no plan)
+        bare = [t for t in f["tags"] if not votes.get(t) and re.search(r"[A-Z]", t) and re.search(r"\d", t)]
+        printed: set = set()
+        for pg in layerless if bare else ():
+            regions = pts.proven_schedule_regions(pg)
+            printed |= {t for t, ps in pts.printed_places(pg, bare).items() if any(
+                not pts.in_proven_region((t, x - 1, y - 1, x + 1, y + 1, "ltr"), regions) for x, y in ps)}
         # THE FAMILY'S OWN OUTLINE: a schedule's marks are drawn in one. Where a wall type or a note prints one of them in
         # another, the outline that stands at the drawn doors is the doors' mark
         main, away = _outline_at_doors(by_page, set(votes), f.get("widths") or {}) if schedule_kind(name) == "door" \
@@ -786,6 +810,8 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             elif len(v) > 1:
                 unproven.append((t, "drawn in " + " and ".join(f"{n} {sh}" for sh, n in sorted(v.items()))
                                  + " symbols, and the schedule shows none of them"))
+            elif t in printed:
+                unproven.append((t, "it is printed on a plan as text, in no tag that could be read"))
             else:
                 unproven.append((t, "no plan prints it in a tag symbol" + (
                     f" (OCR read {ocr_read} tag labels on the plans and left {ocr_unread} unread; "
@@ -871,6 +897,19 @@ def with_covered_tags(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]]
         return got
 
 
+def _listed(fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str]) -> set:
+    """Every mark the schedules list, those that are bare numbers and those not proven on a plan too."""
+    return {*family_of, *(str(t) for f in fams.values() for t in [
+        *(f.get("listed") or []), *(f.get("numeric") or []), *(u[0] for u in f.get("unproven") or [])])}
+
+
+def with_listed(run: Dict[str, Dict[str, Any]], fams: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The families that are read off a plan, each knowing ("listed") the marks of the schedules that are not: a mark over a
+    hardware set is known by its schedule, whichever that is."""
+    every = sorted(_listed(fams, {str(t): n for n, f in fams.items() for t in f.get("tags") or []}))
+    return {n: dict(f, listed=every) for n, f in run.items()}
+
+
 def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], units,
                       unplaced_reason: Optional[str]) -> Dict[str, Any]:
     """floor_records for a plan with no door/window layers: one RESOLVED row
@@ -882,7 +921,9 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
 
     WHAT THIS DOES NOT PROVE: an opening that has no tag. The row says it
     counts a tag, and the pass records the limit as set health."""
+    from lib import plan_tag_symbols as pts
     got = tag_symbols_of(page)
+    got = dict(got, symbols=[pts.as_marked(s, _listed(fams, family_of)) for s in got["symbols"]])
     got = with_covered_tags(page, got, fams, family_of)
     recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
     orphans: List[Dict[str, Any]] = []
@@ -1102,7 +1143,8 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
         return layerless_records(page, fams, family_of, units, unplaced_reason)
     tags = read_tags(page)
     legend = [t for t in tags if t["legend"]]
-    tags = [t for t in tags if not t["legend"]]
+    from lib import plan_tag_symbols as pts
+    tags = [pts.as_marked(t, _listed(fams, family_of)) for t in tags if not t["legend"]]
     tags = split_stacked_tags(page, tags, family_of)
     unreadable = [t for t in tags if not t["text"]]
     orphans = [t for t in tags if t["text"] and t["text"] not in family_of]
@@ -1226,7 +1268,8 @@ def _doors_of(page, marks: Sequence[str]) -> Dict[str, Any]:
     """The doors drawn on a page with tag layers, each with its tags (lib.plan_plan_tags.read_doors)."""
     from lib import plan_plan_tags as ppt
 
-    here = [dict(t, shape=None) for t in ppt.page_tags(page)[0]
+    from lib import plan_tag_symbols as pts
+    here = [dict(t, shape=None) for t in (pts.as_marked(t, marks) for t in ppt.page_tags(page)[0])
             if t["layer_kind"] == "door" or t["text"] in marks]
     return ppt.read_doors(page, here, marks)
 
@@ -1241,7 +1284,7 @@ def _at_leaders_end(page, named: Sequence[Dict[str, Any]], marks: Sequence[str])
         return
     from lib import plan_tag_symbols as pts
     ppi = dl.sheet_scale(pts.word_frame(page)[0] or [])
-    if not ppi or not dl.has_leader(page, [u for u in ppt.page_tags(page)[0] if u["text"] in marks], ppi):
+    if not ppi or not dl.has_leader(page, [u for u in (pts.as_marked(u, marks) for u in ppt.page_tags(page)[0]) if u["text"] in marks], ppi):
         return
     for o in _doors_of(page, marks)["found"] or []:
         for u in o["tags"]:
@@ -1959,7 +2002,9 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             if left or orphan_recs:
                 refused.append({"tag": t, "printed_unseated": len(left) + orphan_recs})
                 numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
-                if not rs and left and (said := _stand_elsewhere(page, left, looks_of.get(family_of[t]) or set())):
+                if not rs and left and (said := _stand_elsewhere(page, left, looks_of.get(family_of[t]) or _read_looks(
+                        page, [r for n, rl in recs.items() for r in rl if r.get("tag")
+                               and (fams.get(n) or {}).get("kind") == fams[family_of[t]]["kind"]]))):
                     numbers[t]["elsewhere"] = said
         # A TAG THAT WAS READ IS ALWAYS COUNTED AND STORED, whatever else prints the same letters: while a place is open
         # its count is "at least N" wherever it is said (mark_open).
@@ -1977,21 +2022,41 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
         return {"refused": [{"tag": t, "printed_unseated": -1} for t in bad], "numbers": {}, "table": {}}
 
 
+#: a layer that identifies things of another kind than doors and windows (areas, rooms, equipment ...)
+OTHER_IDEN_LAYER = re.compile(r"(?i)-IDEN$")
+
+
+def _read_looks(page, records: Sequence[Dict[str, Any]]) -> set:
+    """The outlines of the tags of one kind (doors, windows) that are read on this sheet."""
+    return {look for r in records[:12] if r.get("label_at") and (look := outline_look(page, *map(float, r["label_at"][:2]))[0])}
+
+
 def _stand_elsewhere(page, places: Sequence[Tuple[float, float]], looks: set) -> str:
-    """Where the letters of a mark stand when NONE of them stands in a tag of its schedule: in a table, or in an outline
-    that none of that schedule's tags has. "" when one of them may be a tag. The words change, the refusal stays."""
+    """Where the letters of a mark stand when NONE of them stands in a tag of its schedule: in a table, in an outline
+    that none of that schedule's tags has or that is drawn on the tag layer of another kind of thing, or as plain text with
+    no door and no window drawn near it. "" when one of them may be a tag. The words change, the refusal stays."""
     from lib import plan_tag_symbols as pts
-    regions, table, other = pts.proven_schedule_regions(page), 0, 0
+    from lib.plan_sheet import _pts
+    regions, table, other, plain = pts.proven_schedule_regions(page), 0, 0, 0
+    drawn = [d["rect"] for d in page.drawings if d.get("rect") and _symbol_kind(d.get("layer") or "")]
+
+    def others(x, y, look, layer) -> bool:
+        return bool(looks and look and look not in looks or _on_another_kind_of_tag_layer(page, x, y)
+                    or look and OTHER_IDEN_LAYER.search(layer) and not IDEN_LAYER.search(layer))
     for x, y in places:
         here = [w for w in _words_of(page) if w[1] <= x <= w[3] and w[2] <= y <= w[4]]
         if here and pts.table_place(here[0], regions):
             table += 1
-        elif looks and (look := outline_look(page, x, y)[0]) and look not in looks:
+        elif others(x, y, *(at := outline_look(page, x, y))):
             other += 1
+        elif not at[0] and drawn and not any(math.hypot(max(b[0] - x, 0, x - b[2]), max(b[1] - y, 0, y - b[3])) <= _pts(LABEL_SEARCH_IN)
+                                             for b in drawn):
+            plain += 1
         else:
             return ""
     return " and ".join(s for s in (f"{table} in a table" if table else "",
-                                    f"{other} in an outline that no tag of its schedule has" if other else "") if s)
+                                    f"{other} in an outline that no tag of its schedule has" if other else "",
+                                    f"{plain} as text away from every door and window" if plain else "") if s)
 
 
 def removal_layer_tags(page, fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -2356,7 +2421,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
     from lib.plan_pass_progress import tell
     from lib.plan_takeoff import Units
 
-    run = {n: f for n, f in fams.items() if f["tags"]}
+    run = with_listed({n: f for n, f in fams.items() if f["tags"]}, fams)
     rows: List[Dict[str, Any]] = []
     summary: Dict[str, Any] = {"track": track, "families": {n: f["tags"] for n, f in run.items()},
                                "floors": [], "refused": [], "set_questions": []}
@@ -2386,6 +2451,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
         summary["refused"].append([sheet, why])
     if questions:
         tell(progress, "stage", stage="set_questions")
+    also_read: List[Dict[str, Any]] = []
     for q in questions:
         ans = answers.get(q["id"])
         # A REPLACEMENT is applied to the track's pages before this runs
@@ -2426,6 +2492,9 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                     role=KIND)]
             elif got is not None:
                 sheets.append((sheet, str(page.get("sheet_title") or ""), pg, got))
+                # its doors are held to the drawing as every counted plan's are (lib.plan_plan_tags.census)
+                pg._openings_read = got
+                also_read.append({"arch_p": page, "sheet": sheet, "ledger_only": bool(mark)})
                 # DRAWN ON A REMOVAL LAYER, on a plan under a set question
                 # too (ruling 39): flags, marked with the question when open
                 try:
@@ -2616,7 +2685,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             if (str(r.get("sheet_number")) == sheet and r.get("label") not in short
                     and r["payload"].get("count_confirmed") is False):
                 r["payload"]["count_confirmed"] = True
-    return {"rows": rows, "summary": summary, "health": health, "questions": questions}
+    return {"rows": rows, "summary": summary, "health": health, "questions": questions, "also_read": also_read}
 
 
 # ── EVERY OUTLINE OF A TAG'S SHAPE HOLDS A TAG ─────────────────────────────

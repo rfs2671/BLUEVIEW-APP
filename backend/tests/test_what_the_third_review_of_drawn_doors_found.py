@@ -477,7 +477,8 @@ def test_two_tags_read_as_one_text_lower_the_rows_they_may_belong_to():
     got = pdl.of_sheet([_door(100.0, one), run], [_entry(row, one)], read=True, ppi=PPI, sizes={"1": 36.0})["rows"]
     assert [(r["proven"], r["why"]) for r in got] == [(1, ["1 more tag holds this number with another figure"])]
     other = pdl.of_sheet([_door(100.0, one), run], [_entry(row, one)], read=True, ppi=PPI, sizes={"1": 24.0})["rows"]
-    assert not other                                          # (a door of another size is not that mark's)
+    # (a door of another size is not that mark's; the mark's own door is drawn far from its size, and the gate says so)
+    assert [r["why"] for r in other] == [["1 of them stands at a door drawn another width than the schedule gives"]]
 
     wide, tag = ("width", 1, 36.0), _tag('36"', 120.0)
     both = _door(400.0, _tag('36"36"', 420.0))

@@ -84,7 +84,7 @@ ALL_TAGS = "(all)"
 AT_LEAST_WHY = "At least this many - some tags on the drawing could not be read"
 AT_LEAST_NAME = " (at least)"
 TO_CHECK_TITLE = "Counted, but check"
-_SHORT = re.compile(r"at least this many: (\d+ (?:more|of them) [^;]+)")
+_SHORT = re.compile(r"at least this many: ((?:\d+ (?:more|of them)|the doors on) [^;]+)")
 _MORE = re.compile(r"(\d+) more doors? on (.+?) may be this wide and (?:is|are) not counted")
 
 
@@ -201,8 +201,8 @@ def _named_levels(reason: str) -> List[int]:
 #: a door named with its number, the reason, and the sheet it is on (lib.plan_plan_tags)
 _DOOR_LINE = re.compile(
     r"(?s)(?:\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|no door could be read at|the doors? drawn at|a door is drawn at"
-    r"|the tag says|this door is drawn|these doors are drawn|a leaf of another width is drawn|a mark stands between|the width printed at|(?:this door is|these doors are) drawn the same|this door has no swing|these doors have no swing|(?:this mark|these marks) (?:is|are) (?:the second|drawn in another)|nothing is drawn like a door"
-    r"|the door at (?:this tag|each of these tags) is|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?) .*"
+    r"|the tag says|this door is drawn|these doors are drawn|a leaf of another width is drawn|a mark stands between|(?:this door stands|these doors stand) in one doorway|the width printed at|(?:this door is|these doors are) drawn the same|this door has no swing|these doors have no swing|(?:this mark|these marks) (?:is|are) (?:the second|drawn in another)|nothing is drawn like a door"
+    r"|the door at (?:this tag|each of these tags) is|this one stands in the plan|these stand in the plan|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?) .*"
     r"|\d+ doors? (?:is|are) drawn on a layer named .*"
     r"|\d+ door swings? (?:is|are) drawn at no wall opening and .*|\d+ drawn openings? may be .*"
     r"|\d+ drawings? in a legend .*"
@@ -320,6 +320,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"not located|no pipe circle", "pipe riser tags were found but none could be matched to a pipe, so no riser is placed"),
         (r"printed room areas|printed .* sq ft|no area is printed", "the printed room area and the drawn room do not agree"),
         (r"could each hold the marks", "two columns of the schedule could be the door or window numbers, so which one has to be asked"),
+        (r"printed on a plan as text, in no tag", "this mark is printed on the floor plans as plain text, and not in a tag that could be read, so its "
+                                                  "doors are not counted by it: count them by hand"),
         (r"drawn as outlines cannot be read", "the schedule's lettering is drawn as lines and cannot be read"),
         (r"are doors or windows", "the schedule does not say which of its numbers are doors and which are windows"),
         (r"which floor the sheet", "which floor this plan is for is not read, so its tags are not added up"),
@@ -407,7 +409,12 @@ def floor_keys(level: str) -> List[str]:
     """Every floor a level title names: "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN" -> ["5", "6", "7"]; a title that
     names none is Mezz, Roof or Other. The floors are read from the title, not from a fixed list."""
     l = str(level or "").lower()
-    nums = sorted({int(m.group(1)) if m.group(1) else _ORDINAL_WORDS[m.group(2)] for m in _ORDINAL_RX.finditer(l)})
+    said = [(m.start(), m.end(), int(m.group(1)) if m.group(1) else _ORDINAL_WORDS[m.group(2)]) for m in _ORDINAL_RX.finditer(l)]
+    found = {n for _s, _e, n in said}
+    for (_s, end, a), (start, _e, b) in zip(said, said[1:]):           # "4TH-6TH", "SECOND THRU FIFTH": every floor of the run
+        if a < b and re.fullmatch(r"\s*(?:floors?\s*)?(?:-|\u2013|\u2014|to|thru|through)\s*", l[end:start]):
+            found |= set(range(a, b))
+    nums = sorted(found)
     if nums:
         return [str(n) for n in nums]
     if re.search(r"\bmezz", l):
@@ -469,7 +476,15 @@ def _at_least_why(lns) -> str:
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY
     parts = [m for c in checks for m in _SHORT.findall(c)]
-    more = list(dict.fromkeys(m.groups() for p in parts if (m := _MORE.fullmatch(p.strip()))))
+    # (a sheet drawn for several floors leaves its doors out on each: a line of the building has them all, else the floors'
+    # own lines are added up)
+    of_sheet: Dict[str, List[int]] = {}
+    whole = any(getattr(ln, "scope", "") == "Building" for ln in lns if getattr(ln, "minimum", False))
+    for ln in lns:
+        if getattr(ln, "minimum", False) and (not whole or getattr(ln, "scope", "") == "Building"):
+            for m in {m.groups() for p in _SHORT.findall(str(ln.check or "")) if (m := _MORE.fullmatch(p.strip()))}:
+                of_sheet.setdefault(m[1], []).append(int(m[0]))
+    more = [(sum(ks), s) for s, ks in of_sheet.items()]
     if more:                                                # one reason for all the sheets, each with its number
         n = sum(int(k) for k, _s in more)
         parts = [p for p in parts if not _MORE.fullmatch(p.strip())]

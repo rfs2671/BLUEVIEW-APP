@@ -352,12 +352,17 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
     seen: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
     wide: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
     floors: Dict[Tuple[str, str], int] = {}
+    # (a door whose tag could not be read has a line of its own: lib.plan_plan_tags._marks_as_text)
+    theirs = {(str(r.get("track") or S._FILED), str(r.get("sheet")), *at) for r in records
+              if r.get("record_type") == "set_health" for at in r.get("symbols") or []}
     for r in records:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         m = _NO_TAG.match(str(p.get("reason") or "")) if r.get("record_type") == "glyph" else None
         if m:
             at = p.get("symbol_at") or p.get("symbol_bbox") or [r.get("ordinal") or 0]
             sheet, at = (str(p.get("track") or S._FILED), str(r.get("sheet_number"))), tuple(round(float(v), 1) for v in at)
+            if (*sheet, *at) in theirs:
+                continue
             seen.setdefault(sheet, {})[at] = m.group(1) or ""
             floors[sheet] = len(S.typical_levels(r) or [])
             if m.group(2):
@@ -572,6 +577,8 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
         whole = scope == BUILDING
         mc = (OPEN_CHECK if _is_open(rows, "open_any" if whole else "open")
               else MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK))
+        from lib import plan_door_ledger as _pdl
+        mc = _pdl.held_words(rows, "held_any" if whole else "held") or mc      # (the sheet's own ledger says why)
         check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
@@ -1072,6 +1079,7 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
     """A NUMBER IS SURE ONLY WHEN NO DOOR LEFT OUT MAY BELONG TO IT. A counted width is a minimum while a door drawn
     about as wide is named and not counted on the same sheet ("sizes"); a number that may hold one door twice, or doors
     to be removed, is a minimum of what is left without them ("less"). Lib.plan_plan_tags says which."""
+    from lib import plan_door_ledger as pdl
     from lib import plan_plan_tags as ppt
     wide: Dict[Tuple[int, str, bool], int] = {}             # the doors left out that may be as wide, a line and a sheet
     # (a door marked with a schedule's number is as wide as the schedule says)
@@ -1082,14 +1090,14 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
             continue
         sheet, label, floors = str(h.get("sheet") or ""), label_of(h), max(1, len(h.get("levels") or []))
         for i, ln in enumerate(ctx.out):
-            if ln is None or ln.trade != DOORS_WINDOWS or ln.set_label != label or sheet not in str(ln.sheets).split(", "):
+            if ln is None or ln.trade != DOORS_WINDOWS or ln.set_label != label or sheet not in pdl.sheets_of(ln):
                 continue
             size, take, why = _size_of(ln), 0, ""
             of_mark = numbered.get((label, sheet, ln.item, ln.tag))
             if size and (k := ppt.as_wide(h.get("sizes") or [], *size)) or of_mark and (
                     k := max(ppt.as_wide(h.get("sizes") or [], 1, of_mark), ppt.as_wide(h.get("sizes") or [], 2, of_mark / 2))):
                 key = (i, sheet, bool(h.get("in_the_count")))       # (or counted by the tag of another width)
-                wide[key] = wide.get(key, 0) + k
+                wide[key] = wide.get(key, 0) + k * (floors if ln.scope == BUILDING else 1)
             for one in h.get("less") or []:
                 if (size == (one.get("leaves"), one.get("width")) if "width" in one
                         else ln.tag == S._type_name(str(one["mark"])) and not size):
@@ -1098,14 +1106,13 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
             if not why:
                 continue
             left = (ln.qty or 0) - take
-            ctx.out[i] = None if left <= 0 else ln._replace(
-                qty=left, minimum=True, check=_join_check(ln.check, SHORT + why.replace(";", ",")))
+            ctx.out[i] = None if left <= 0 else pdl.as_minimum(ln, left, _join_check(ln.check, SHORT + why.replace(";", ",")))
     for (i, sheet, by_tag), k in wide.items():
         if ctx.out[i] is not None:
             why = f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and {'are' if k > 1 else 'is'} not counted"
             if by_tag:
                 why = f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and carr{'y' if k > 1 else 'ies'} another width"
-            ctx.out[i] = ctx.out[i]._replace(minimum=True, check=_join_check(ctx.out[i].check, SHORT + why))
+            ctx.out[i] = pdl.as_minimum(ctx.out[i], ctx.out[i].qty, _join_check(ctx.out[i].check, SHORT + why))
     ctx.out[:] = [ln for ln in ctx.out if ln is not None]
 
 
@@ -1197,9 +1204,7 @@ def _door_gate(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -
     ctx.refused[:] = [ln for ln in ctx.refused if not (
         ln.trade == DOORS_WINDOWS and ln.tag == "(all)" and str(ln.reason) == _UNRECONCILED
         and any(item == ln.item and ln.set_label in ("", label) for label, item in each))]
-    ledgers = [dict(led, track=led.get("track") or h.get("track")) for h in records if h.get("record_type") == "set_health"
-               for led in h.get("ledger") or []]
-    pdl.gate(ctx.out, ctx.refused, ledgers, trade=DOORS_WINDOWS, floor=FLOOR, building=BUILDING, type_name=S._type_name,
+    pdl.gate(ctx.out, ctx.refused, pdl.ledgers_of(records), trade=DOORS_WINDOWS, floor=FLOOR, building=BUILDING, type_name=S._type_name,
              label_of=lambda t: ob.labels.get(str(t or S._FILED)) or S._FILED_LABEL,
              kind_of=lambda item: popen.schedule_kind(item) or (
                  "door" if re.match(r"Doors? ", item) and not re.match(r"Door and window ", item) else

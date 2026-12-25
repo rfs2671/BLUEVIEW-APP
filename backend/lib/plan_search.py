@@ -2483,6 +2483,8 @@ def _qty_check(fam: GlyphFamily, tags: Sequence[str], n: int) -> Tuple[str, Opti
             return "unreadable", None
         vals.append(int(v))
     total = sum(vals)
+    if n < total and any((r.get("payload") or {}).get("held_any") for r in _resolved(fam, tags)):
+        return "short", total           # the doors proven are fewer, and the count is said as "at least"
     return ("agrees" if total == n else "disagrees"), total
 
 
@@ -3381,7 +3383,12 @@ def opening_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
                 qs.setdefault(q, str((r.get("payload") or {}).get(_SQ_LABEL) or "some plans"))
         per[t] = b._replace(opening=True, questions=qs,
                             invariant={k: w for (tt, k), w in inv.items() if tt == t})
-    return GlyphBooks(None, per, {t: _track_label(t, rows) for t in tracks})
+    books = GlyphBooks(None, per, {t: _track_label(t, rows) for t in tracks})
+    if any(r.get("ledger") for r in records or [] if r.get("record_type") == "set_health"):
+        # WHAT A SHEET'S DRAWN DOORS DO NOT PROVE is in no figure of any answer (lib.plan_door_ledger)
+        from lib import plan_door_ledger, plan_openings
+        books = plan_door_ledger.hold(books, records, lambda name: plan_openings.schedule_kind(name) or "")
+    return books
 
 
 # ── THE SET IS NOT DECIDED: count every reading (ruling 21) ───────────────

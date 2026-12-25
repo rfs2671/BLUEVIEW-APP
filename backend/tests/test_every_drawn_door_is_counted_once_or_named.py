@@ -419,7 +419,9 @@ def test_a_row_of_a_table_is_no_door_tag(tmp_path):
     s.cell(500, 900).door(36)
     s.text(18, 24, "D1")                                    # printed text on a plan whose tags have a layer
     got = _read(s, tmp_path, schedule(D1))
-    assert got.at_least == 3 and got.named == 1, (got.order, got.left)
+    # (the row keeps its three tags, and the door is named by the text at it: one line each, no total in the list)
+    assert got.at_least_widths == {"D1 door": 3} and not got.order, (got.order, got.at_least_widths, got.left)
+    assert sum(x.startswith("D1 (1): the door at this tag is drawn, and the tag could not be read") for x in got.left) == 1, got.left
 
 
 # ── 7. only a drawn door is in the number, and one opening is one ─────────

@@ -605,6 +605,8 @@ def dedupe(items: Iterable[dict]) -> List[dict]:
     out, seen = [], set()
     for it in items:
         k = (it.get("kind"), str(it.get("sheet")), str(it.get("subject")), it.get("track"))
+        if it.get("class") is not None:         # (a mark can have several lines on one sheet, each of another thing)
+            k += (it["class"], it.get("page_id"), str(it.get("detail")), str(it.get("ledger") or ""))
         if k not in seen:
             seen.add(k)
             out.append(it)

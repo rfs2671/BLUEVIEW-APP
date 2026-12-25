@@ -349,18 +349,19 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     summary["voids"] = assign_voids(floors_in)
     # THE MARKS ARE PROVEN ON THE PLANS' OWN TAG SYMBOLS before any is counted
     # (plans with door/window layers are read by their layers: nothing here)
+    unpaired_arch = [(p, why) for p, why, role in paired["refused"] if role == derive.ROLE_ARCHITECTURAL]
     proof_health = popen.prove_marks(
-        ofams, [open_page(f["arch_p"]) for f in floors_in] if open_run else [])
+        ofams, [open_page(p) for p in [f["arch_p"] for f in floors_in]
+                + popen.included_pages(unpaired_arch, track, set_answers)] if open_run else [])
     opening = popen.run_openings(
         floors_in, open_page, ofams, track=track, widest_door=door,
-        refused=[(p, why) for p, why, role in paired["refused"]
-                 if role == derive.ROLE_ARCHITECTURAL],
-        answers=set_answers, progress=progress)
+        refused=unpaired_arch, answers=set_answers, progress=progress)
     summary["openings"] = opening["summary"]
     from lib import plan_plan_tags
     opening["health"] = (list(opening["health"]) + proof_health + area_health
                          + typical_health(arch_only, track)
-                         + plan_plan_tags.census(floors_in, open_page, opening_schedules, ofams, track=track))
+                         + plan_plan_tags.census(floors_in + list(opening.get("also_read") or []), open_page,
+                                                 opening_schedules, ofams, track=track))
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):

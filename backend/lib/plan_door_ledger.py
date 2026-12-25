@@ -17,6 +17,11 @@ entries within one doorway are never confirmed.
 
 Then the finished lines are read against each other (`agree`): no mark is both counted and said not to be.
 
+    hold(books, records)           -> the counts of the marks that every answer is read from, held to the ledgers
+
+The takeoff's lines and an answer in the chat are made from the same held counts, so neither can state a number the
+other has taken back. A door sheet with counted tags and no ledger is not a sure one: it was not checked.
+
 Pure: openings and tags in, numbers and words out."""
 from __future__ import annotations
 
@@ -26,6 +31,8 @@ from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_door_leaves as dl
+from lib import plan_schedule_marks as psm
+from lib import plan_sources as psrc
 
 #: a tag of a door and the entry read from it are one place within this (points)
 SAME_TAG_PT = 12.0
@@ -129,11 +136,18 @@ def _s(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
 
 
+def door_of_mark(o: Dict[str, Any], mark: str, sizes: Optional[Dict[str, float]], ppi: Optional[float]) -> bool:
+    """The door may be of the mark printed at it: it is not drawn another size than the schedule gives that mark."""
+    w = (sizes or {}).get(mark)
+    return not w or o.get("unread") or not o["gaps"] or not ppi or bool(dl.drawn_as(o, w))
+
+
 def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[str, Any]], *, read: bool,
              ppi: Optional[float], not_doors: Sequence[str] = (), hold: Sequence[Sequence[float]] = (),
-             sizes: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
-    """{"read", "rows": [{"row", "tags", "proven", "why": [...]}], "items": [...]}: the rows that are not sure, how many
-    of their entries are proven, and the doubtful places no other line of the sheet names. `not_doors`: the outlines the
+             sizes: Optional[Dict[str, float]] = None, less: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    """{"read", "rows": [{"row", "tags", "proven", "drop", "why": [...]}], "items": [...]}: the rows that are not sure, how
+    many of their entries are proven (`drop`: where the others stand), and the doubtful places no other line of the sheet
+    names. `less`: what the sheet's own lines take from a row ({"row", "places", "count", "why"}). `not_doors`: the outlines the
     drawn doors say are another thing's (`doors_outlines`); `hold`: the door symbols with more ink than their doors have;
     `sizes`: {mark: the width its schedule gives it}."""
     found = list(found or [])
@@ -151,6 +165,20 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             if i >= 0:
                 taken[i].append(k)
     doubt: Dict[int, str] = {}                              # entry -> why it is not proven
+    # ── one printed text is one tag: a second outline round it (a fixture's, a cabinet's) is no second tag ──
+    in_ = lambda p, b: b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]       # noqa: E731
+    for k, e in enumerate(entries):
+        for m, f in enumerate(entries[:k]):
+            if e["row"] == f["row"] and e["row"][0] == "mark" and e["box"] and f["box"] and m not in doubt \
+                    and in_(e["at"], f["box"]) and in_(f["at"], e["box"]):
+                # (the outline that is as large as the text needs is the tag's)
+                last = max((k, m), key=lambda j: (entries[j]["box"][2] - entries[j]["box"][0]) * (entries[j]["box"][3] - entries[j]["box"][1]))
+                doubt[last] = "twice"
+                if door[last] is not None and door[last] >= 0:
+                    taken[door[last]] = [j for j in taken[door[last]] if j != last]
+                    if not taken[door[last]]:
+                        del taken[door[last]]               # (its door is a door with no tag again)
+                break
     held: Dict[Tuple[Any, ...], List[str]] = defaultdict(list)      # row -> why it is a minimum all the same
     items: List[Dict[str, Any]] = []
 
@@ -158,6 +186,33 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         items.append({"subject": subject, "class": "two_entries", "kind_of": "door", "count": len(places), "counted": False,
                       "mark": None, "places": [[round(v, 1) for v in p] for p in places], "detail": detail})
 
+    # ── what a line of the sheet has said already: the second mark of one door, a mark at a door to be removed ──
+    told: Dict[Tuple[Any, ...], List[str]] = defaultdict(list)
+    also: Dict[Tuple[Any, ...], int] = defaultdict(int)     # of a row, with no place of its own among the entries
+    for x in less:
+        row = next((r for r in x["rows"] if any(e["row"] == r for e in entries)), None)
+        if row is None:
+            continue
+        ks = [k for k, e in enumerate(entries) if e["row"] == row and k not in doubt and x["count"] and any(
+            math.dist(e["at"], p[:2]) <= 1.0 or len(p) == 4 and (door[k] or 0) >= 0 and door[k] is not None
+            and math.dist(found[door[k]]["box"][:2], p[:2]) <= 1.0 for p in x["places"])][:x["count"]]
+        doubt.update(dict.fromkeys(ks, "said"))
+        for k in ks:                                        # (it holds no door against another tag)
+            if door[k] is not None and door[k] >= 0 and len(taken[door[k]]) > 1:
+                taken[door[k]].remove(k)
+        also[row] += x["count"] - len(ks)
+        told[row].append(x["why"])
+    # ── a door of the floor drawn a second time, in an enlarged plan or a part plan on the same sheet ──
+    views: Dict[Tuple[str, str], List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        if e.get("view") and k not in doubt:
+            doubt[k] = "view"
+            views[(e["words"], e["view"])].append(k)
+    for (words, title), ks in sorted(views.items()):
+        n = len(ks)
+        name([entries[k]["at"] for k in ks], words,
+             f"{words} ({n}): {_s(n, 'this one stands', 'these stand')} in the plan titled {title}, which draws a part of the floor "
+             f"again, so {_s(n, 'it is', 'they are')} not counted a second time. Check that the floor plan shows {_s(n, 'it', 'them')} too")
     # ── two entries at one drawn door ──
     twice: Dict[Tuple[Any, ...], List[int]] = defaultdict(list)
     mixed: Dict[Tuple[str, ...], List[int]] = defaultdict(list)
@@ -196,6 +251,17 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([entries[k]["at"] for k in ks], words,
              f'{words} ({n}): the door at {_s(n, "this tag", "each of these tags")} is a folding door, a pocket door or a pair '
              f'of two widths, and the schedule gives {words} as {sizes[words]:g}" wide, so {_s(n, "it is", "they are")} in no sure number')
+    # ── a mark whose door is drawn far from the size its schedule gives, and whose other doors are not drawn so ──
+    # (the mark was read and counts; the door beside it may be another door, with the mark's own not read)
+    for row in {e["row"] for e in entries if e["row"][0] == "mark" and (sizes or {}).get(e["row"][1])} if read and ppi else ():
+        w = sizes[row[1]]
+        at = [door[k] for k, e in enumerate(entries) if e["row"] == row and k not in doubt and door[k] is not None and door[k] >= 0
+              and found[door[k]].get("kind") is None and not found[door[k]].get("unread") and not found[door[k]]["sliding"]]
+        far = [i for i in at if found[i]["gaps"] and min(abs(v - w) for g in (found[i]["drawn_in"], *found[i]["gaps"])
+                                                       for v in (g, found[i]["n"] * g)) > dl.OTHER_SIZE_IN]
+        same = max((sum(abs(found[i]["drawn_in"] - found[j]["drawn_in"]) <= dl.AGREE_IN for j in far) for i in far), default=0)
+        if far and same < 2:                                # (two drawn alike are doors of the mark in another width: named)
+            held[row] += ["far"] * len(far)
     # ── a mark of single doors at a pair of that leaf, and what is left of a mark that mostly stands at no door ──
     away: Dict[str, List[int]] = defaultdict(list)
     for row in {e["row"] for e in entries if e["row"][0] == "mark" and (sizes or {}).get(e["row"][1])} if read else ():
@@ -245,9 +311,17 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         if e["row"][0] != "untagged" or k in doubt or door[k] is None or door[k] < 0:
             continue
         for m, t in enumerate(entries):
-            if t["row"][0] != "mark" or door[m] is None or door[m] < 0 or door[m] == door[k]:
+            if t["row"][0] != "mark" or door[m] == door[k]:
                 continue
-            mine, own = found[door[k]], found[door[m]]
+            mine = found[door[k]]
+            # (a width printed inside a mark's own outline is that mark's size, and the mark is counted already)
+            if t["box"] and mine.get("prints_at") and all(in_(p, t["box"]) for p in mine["prints_at"]):
+                doubt[k] = "swap"
+                swap[e["words"]].append(k)
+                break
+            if door[m] is None or door[m] < 0:
+                continue
+            own = found[door[m]]
             # (the mark's own symbol is drawn round this door)
             if t["symbol"] and _covers(t["symbol"], mine["box"], 3.0) and not _covers(t["symbol"], own["box"], 3.0) or (own["kind"], own["n"]) != (mine["kind"], mine["n"]) \
                     and dl._reach(mine, t["at"], ppi) <= min(dl.TAG_REACH_IN * ppi, dl._reach(own, t["at"], ppi) + 6.0 * ppi):
@@ -259,6 +333,21 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([found[door[k]]["box"] for k in ks], words,
              f"{words} ({n}): a mark stands between {_s(n, 'this door', 'each of these doors')} and another door, and "
              f"which of the two it names is not shown, so {_s(n, 'it is', 'they are')} in no sure number")
+    # ── two leaves of one doorway read as two doors, with nothing but a line between them ──
+    split: Dict[str, List[int]] = defaultdict(list)
+    halves = [i for i, o in enumerate(found) if o.get("half")]
+    for k, e in enumerate(entries):
+        if e["row"][:2] in (("untagged", 1), ("width", 1)) and k not in doubt and door[k] in halves:
+            doubt[k] = "half"
+            split[e["words"]].append(k)
+    for row in {e["row"] for e in entries if e["row"][:2] in (("untagged", 2), ("width", 2))}:
+        n = sum(abs(o["drawn_in"] - row[2]) <= dl.AGREE_IN for i, o in enumerate(found) if i in halves or o.get("facing"))
+        held[row] += ["half"] * (n // 2)
+    for words, ks in sorted(split.items()):
+        n = len(ks)
+        name([found[door[k]]["box"] for k in ks], words,
+             f"{words} ({n}): {_s(n, 'this door stands', 'these doors stand')} in one doorway with another as wide, so the two may "
+             f"be a pair and {_s(n, 'it is', 'they are')} in no sure number")
     # ── doors drawn alike with two widths printed at them: one of the widths is another door's ──
     alike: Dict[Tuple[float, float], List[int]] = defaultdict(list)
     for k, e in enumerate(entries):
@@ -316,8 +405,21 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         _outlines(entries, [k for k, e in enumerate(entries) if door[k] is None and e["look"] in set(not_doors)], doubt, name,
                   "a wall's or a note's")
         for k, e in enumerate(entries):
-            if door[k] is None and k not in doubt:
+            if door[k] is None and k not in doubt and e.get("also"):
+                held[e["row"]].append("also")               # (a read tag counts: it is the width's number that gives way)
+            elif door[k] is None and k not in doubt:
                 doubt[k] = "no door"
+        def another(o: Dict[str, Any], row: Row) -> bool:
+            """The door is drawn as none of the mark's own doors are (three or more of them): another number of leaves, or a
+            leaf of quite another length. Or its doorway is far from the size the schedule gives the mark."""
+            if o.get("unread") or o.get("kind") or o["sliding"]:
+                return False
+            own = [found[door[k]] for k, e in enumerate(entries) if e["row"] == row and k not in doubt and door[k] is not None
+                   and door[k] >= 0 and found[door[k]]["gaps"] and not found[door[k]].get("unread")]
+            w = (sizes or {}).get(row[1])
+            return len(own) >= 3 and all((p["n"] != o["n"] and bool(o["gaps"]) or abs(p["drawn_in"] - o["drawn_in"]) > dl.OTHER_SIZE_IN)
+                                         and not p.get("kind") and not p["sliding"] for p in own) \
+                or bool(w and o["gaps"]) and min(abs(v - w) for g in (o["drawn_in"], *o["gaps"]) for v in (g, o["n"] * g)) > dl.OTHER_SIZE_IN
         # ── a drawn door beside a tag, that nothing explains ──
         for i, o in enumerate(found):
             if i in taken or not _open(o):
@@ -325,6 +427,10 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             near = [(dl._reach(o, e["at"], ppi), k) for k, e in enumerate(entries) if e["row"][0] in ("mark", "width")]
             near = [x for x in near if x[0] <= dl.TAG_REACH_IN * ppi]
             for row in {entries[k]["row"] for _d, k in near if entries[k]["row"][0] == "mark"}:
+                if not another(o, row):
+                    held[row].append("beside")
+        for o in found:                                     # (named with "may be the door the tag X names")
+            if not o["tags"] and (row := ("mark", o.get("may_be"))) in {e["row"] for e in entries} and "beside" not in held[row]:
                 held[row].append("beside")
         # ── a door left out that may be one of a width that is counted ──
         wide = {e["row"] for e in entries if e["row"][0] in ("untagged", "width")}
@@ -333,8 +439,10 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             o, w = found[i], next((sizes[entries[k]["row"][1]] for k in ks if entries[k]["row"][0] == "mark"
                                    and (sizes or {}).get(entries[k]["row"][1])), None)
             row = ("untagged", o["n"], o["width_in"])
+            # (a mark that is settled and in the count holds no other row: the door is in that mark's number)
             if w and row in wide and row[2] is not None and o.get("kind") is None and (
-                    any(doubt.get(k) == "kind" for k in ks) or min(abs(w - row[2]), abs(w - row[1] * row[2])) > dl.WIDTH_TOL_IN):
+                    any(doubt.get(k) == "kind" for k in ks) or any(psm.is_numeric(str(entries[k]["row"][1])) for k in ks)
+                    and min(abs(w - row[2]), abs(w - row[1] * row[2])) > dl.WIDTH_TOL_IN):
                 held[row].append("marked")
         for i, o in enumerate(found):
             if i in taken or o.get("removal") or o["sliding"] or o.get("window") or o.get("elevator"):
@@ -368,6 +476,20 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             if e["row"][0] == "width" and k not in doubt and door[k] is not None and door[k] >= 0 \
                     and found[door[k]].get("unread") and not _swings(found[door[k]]):       # (a swing of that width is a single door's)
                 held[e["row"]].append("form")
+    # ── a door that has the mark printed at it and is in no number: its text was not read as a tag ──
+    # (the tags that were read of it are then no more than some of its doors; where none of them stands at a door, they are
+    # the same letters of another thing, a wall type's or a wheelchair circle's)
+    marks_ = {e["row"][1]: e["row"] for e in entries if e["row"][0] == "mark"}
+    own = {entries[k]["row"] for i, ks in taken.items() for k in ks if k not in doubt}
+    for i, o in enumerate(found):
+        row = marks_.get(o["tags"][0]["text"] if o["tags"] else o.get("text_mark")) if i not in taken and not o.get("removal") else None
+        if row is not None and door_of_mark(o, row[1], sizes, ppi):
+            held[row].append("unread tag")
+            loose += [i]
+    for row, why in list(held.items()):
+        ks = [k for k, e in enumerate(entries) if e["row"] == row and door[k] is None and k not in doubt]
+        if "unread tag" in why and row not in own and ks:
+            _outlines(entries, ks, doubt, name, "another thing's")
     # ── a listed number run together with another ──
     rows_ = {e["row"][1]: e["row"] for e in entries if e["row"][0] == "mark" and str(e["row"][1]).isdigit()}
     for i, o in enumerate(found if read else ()):
@@ -398,21 +520,28 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
     counted = Counter(e["row"] for e in entries)
     for row in sorted(counted, key=str):
         bad = Counter(doubt[k] for k, e in enumerate(entries) if e["row"] == row and k in doubt)
-        if not bad and not held.get(row):
+        if not bad and not held.get(row) and not told.get(row):
             continue
-        why = [_why(kind, n) for kind, n in sorted(bad.items())] + [
+        why = list(dict.fromkeys(told.get(row) or [])) + [_why(kind, n) for kind, n in sorted(bad.items()) if kind != "said"] + [
             _why(kind, n) for kind, n in sorted(Counter(held.get(row) or []).items())]
-        rows.append({"row": list(row), "tags": counted[row], "proven": counted[row] - sum(bad.values()), "why": why})
+        rows.append({"row": list(row), "tags": counted[row], "proven": max(0, counted[row] - sum(bad.values()) - also[row]),
+                     "drop": [[round(v, 1) for v in e["at"]] for k, e in enumerate(entries) if e["row"] == row and k in doubt],
+                     "why": why})
     return {"read": bool(read), "rows": rows, "items": items, "doors": sorted(taken), "loose": loose}
 
 
 def _why(kind: str, n: int) -> str:
     """The reason, to be followed by the sheet's number."""
     return {"no door": f"{n} more tag{_s(n, ' stands', 's stand')} where no door could be read",
+            "view": f"{n} more {_s(n, 'is', 'are')} in a plan that draws a part of the floor again",
             "twice": f"{n} more of the marks may be the second at one door",
             "shared": f"{n} more {_s(n, 'is', 'are')} at a door with another mark too",
+            "unread tag": f"{n} more {_s(n, 'door has', 'doors have')} this mark printed in a way that is not read as a tag",
+            "also": f"{n} of them may be counted by the width printed at the door too",
             "beside": f"{n} more door{_s(n, ' is', 's are')} drawn beside these tags with no tag",
             "kind": f"{n} more {_s(n, 'is', 'are')} at a door drawn another way",
+            "far": f"{n} of them {_s(n, 'stands', 'stand')} at a door drawn another width than the schedule gives",
+            "half": f"{n} more may be {_s(n, 'a leaf or a pair', 'leaves or pairs')} in a doorway of two leaves",
             "bare": f"{n} more {_s(n, 'has', 'have')} no swing and no doorway of this width",
             "mate": f"{n} more may be {_s(n, 'a pair', 'pairs')} of two widths",
             "form": f"{n} of them {_s(n, 'is at a door', 'are at doors')} that could not be read",
@@ -484,10 +613,12 @@ def _unread_doubts(found, entries, door, doubt: Dict[int, str], ppi: Optional[fl
     # ── nothing drawn like a door anywhere near ──
     if ppi and found:
         by = defaultdict(list)
-        for k in marks:
-            if k not in doubt and door[k] is None and min(dl._reach(o, entries[k]["at"], ppi) for o in found) > NOWHERE_IN * ppi:
-                doubt[k] = "nowhere"
-                by[entries[k]["words"]].append(k)
+        bare = [k for k in marks if k not in doubt and door[k] is None
+                and min(dl._reach(o, entries[k]["at"], ppi) for o in found) > NOWHERE_IN * ppi]
+        # (a sheet where most marks have nothing at them draws its doors in a way we do not read: that says nothing of a mark)
+        for k in bare if 2 * len(bare) <= len(marks) else ():
+            doubt[k] = "nowhere"
+            by[entries[k]["words"]].append(k)
         for words, ks in sorted(by.items()):
             n = len(ks)
             name([entries[k]["at"] for k in ks], words,
@@ -508,6 +639,95 @@ def _unread_doubts(found, entries, door, doubt: Dict[int, str], ppi: Optional[fl
                 name([[(e["at"][0] + f["at"][0]) / 2, (e["at"][1] + f["at"][1]) / 2]], " and ".join(both),
                      f"{' and '.join(both) if len(both) > 1 else f'two tags {both[0]}'} stand in one doorway: whether they are one "
                      f"door or two is not shown, so {'they are' if len(both) > 1 else 'the second is'} in no sure number")
+
+
+# ── the counts every answer is read from ──────────────────────────────────
+
+#: a door drawn with no tag, as lib.plan_openings stores it: an unread row of every door schedule
+_UNTAGGED = "a door symbol no tag names"
+#: what is said of a door sheet that has counted tags and no ledger
+NOT_CHECKED = "the doors on {} were not checked against the drawing"
+
+
+def ledgers_of(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The ledgers of the set, as lib.plan_plan_tags.census writes them."""
+    return [dict(led, track=led.get("track") or h.get("track")) for h in records or ()
+            if h.get("record_type") == "set_health" for led in h.get("ledger") or []]
+
+
+def _is_of(led: Dict[str, Any], r: Dict[str, Any]) -> bool:
+    """The ledger is that of the page this stored tag was read on."""
+    page = led.get("page_id")
+    return str(page) == str(r.get("page_id")) if page is not None else str(led.get("sheet") or "") == str(r.get("sheet_number") or "")
+
+
+def hold(books: Any, records: Sequence[Dict[str, Any]], kind_of: Callable[[str], str]) -> Any:
+    """The books of door marks (lib.plan_search.opening_books) held to the ledgers of their sheets: a tag its sheet does
+    not prove is no longer in the book, and the tags that are left say why they are a minimum (payload `open`,
+    `open_any`, as every "at least" is said; `held` and `held_any`: the reasons). On a sheet whose doors are read, a door
+    drawn with no tag is named on a line of its own and takes no mark's number away. A set with no ledger is as it was."""
+    ledgers = ledgers_of(records)
+    if not ledgers:
+        return books
+    tracks = {}
+    for t, book in books.tracks.items():
+        mine = [led for led in ledgers if str(led.get("track") or "filed") == str(t or "filed")]
+        tracks[t] = book if not mine else book._replace(families={
+            name: _held_family(fam, mine) if kind_of(name) == "door" else fam for name, fam in book.families.items()})
+    return books._replace(tracks=tracks)
+
+
+def _held_family(fam: Any, ledgers: Sequence[Dict[str, Any]]) -> Any:
+    here: Dict[Tuple[str, str], List[str]] = defaultdict(list)      # (page, mark) -> why it is a minimum there
+    gone: set = set()
+    counted = [r for r in fam.rows if r.get("glyph_status") == "resolved" and not (r.get("payload") or {}).get("person_group")]
+    pages: Dict[str, Optional[Dict[str, Any]]] = {}
+    for r in fam.rows:
+        page = str(r.get("page_id"))
+        if page not in pages:
+            pages[page] = next((led for led in ledgers if _is_of(led, r)), None)
+    for r in fam.rows:
+        led = pages[str(r.get("page_id"))]
+        why = str((r.get("payload") or {}).get("reason") or (r.get("payload") or {}).get("how") or "")
+        if led is not None and led.get("read") and r.get("glyph_status") != "resolved" and why.startswith(_UNTAGGED):
+            gone.add(id(r))
+    for page, led in pages.items():
+        on = [r for r in counted if str(r.get("page_id")) == page]
+        if on and (led is None or led.get("failed")):
+            for mark in {str(r.get("label")) for r in on}:
+                here[(page, mark)].append(SHORT + NOT_CHECKED.format(on[0].get("sheet_number") or "this sheet"))
+        for row in (led or {}).get("rows") or []:
+            its = [r for r in on if row["row"][0] == "mark" and str(r.get("label")) == str(row["row"][1])]
+            if not its:
+                continue
+            for p in row.get("drop") or []:
+                near = [(math.dist(at, p), i) for i, r in enumerate(its)
+                        if (at := (r.get("payload") or {}).get("label_at")) and id(r) not in gone]
+                if near and min(near)[0] <= 2.0:
+                    gone.add(id(its[min(near)[1]]))
+            here[(page, str(row["row"][1]))] += [SHORT + _no_check(f"{w} on {led.get('sheet')}") for w in row["why"]]
+    if not here and not gone:
+        return fam
+    every: Dict[str, List[str]] = defaultdict(list)
+    for (_page, mark), said in here.items():
+        every[mark] += said
+    rows = []
+    for r in fam.rows:
+        if id(r) in gone:
+            continue
+        mark = str(r.get("label"))
+        if mark in every and r.get("glyph_status") == "resolved":
+            px, said = dict(r.get("payload") or {}), here.get((str(r.get("page_id")), mark))
+            if said and not px.get("person_group"):
+                px.update(open=True, held=list(dict.fromkeys(said)))
+            r = dict(r, payload=dict(px, open_any=True, held_any=list(dict.fromkeys(every[mark]))))
+        rows.append(r)
+    return fam._replace(rows=rows)
+
+
+def held_words(rows: Sequence[Dict[str, Any]], key: str) -> str:
+    """Why a held count is a minimum: `key` "held" (a floor's) or "held_any" (the building's). "" when no ledger holds it."""
+    return "; ".join(dict.fromkeys(w for r in rows for w in (r.get("payload") or {}).get(key) or []))
 
 
 # ── the gate ───────────────────────────────────────────────────────────────
@@ -537,6 +757,29 @@ def _no_check(text: str) -> str:
     return text.replace(";", ",")
 
 
+def _join(check: str, said: Sequence[str]) -> str:
+    """The line's check with the reasons it does not give yet."""
+    return "; ".join([x for x in (check,) if x] + [s for s in dict.fromkeys(said) if s not in (check or "")])
+
+
+def sheets_of(ln: Any) -> List[str]:
+    """The sheet numbers of a line. (A number the office gave a page is followed by words that hold a comma.)"""
+    return [x.strip() for x in psrc.without_tags(getattr(ln, "sheets", "")).split(",") if x.strip()]
+
+
+def as_minimum(ln: Any, qty: float, check: str) -> Any:
+    """The line with a number that is a minimum: its quantity, its reasons and its own sentence all say the same."""
+    n, was = int(qty) if float(qty).is_integer() else qty, float(ln.qty or 0)
+    text = str(ln.sentence or "")
+    if text and not re.search(r"\bat least \d", text):
+        old = re.escape(f"{was:g}")
+        m = re.search(rf"\b(?:has|is|are) ({old})\b", text) or re.search(rf"(?<![\w.])({old})(?![\w.])", text)
+        text = f"{text[:m.start(1)]}at least {n}{text[m.end(1):]}" if m else text
+    elif text:
+        text = re.sub(r"\bat least \d+(?:\.\d+)?", f"at least {n}", text, count=1)
+    return ln._replace(qty=n, minimum=True, check=check, sentence=text)
+
+
 def gate(out: List[Any], refused: List[Any], ledgers: Sequence[Dict[str, Any]], *, label_of: Callable[[Any], str],
          type_name: Callable[[str], str], kind_of: Callable[[str], str], trade: str, floor: str, building: str) -> None:
     """Hold every door line of the takeoff to the ledger, in place. `ledgers`: [{"track", "sheet", "levels", "read",
@@ -555,17 +798,29 @@ def gate(out: List[Any], refused: List[Any], ledgers: Sequence[Dict[str, Any]], 
     for led in ledgers:
         label, sheet = label_of(led.get("track")), str(led.get("sheet") or "")
         for r in led.get("rows") or []:
-            for i, ln in enumerate(out):
-                if ln is None or ln.trade != trade or ln.scope != floor or ln.set_label != label or _PERSON in str(ln.check) \
-                        or sheet not in str(ln.sheets).split(", ") or not _is_row(ln, r["row"], type_name, is_door):
+            said, met = [SHORT + _no_check(f"{w} on {sheet}") for w in r["why"]], False
+            its = [i for i, ln in enumerate(out) if ln is not None and ln.trade == trade and ln.set_label == label
+                   and _is_row(ln, r["row"], type_name, is_door)]
+            for i in its:
+                ln = out[i]
+                if ln.scope != floor or sheet not in sheets_of(ln):
+                    continue
+                met = True
+                if _PERSON in str(ln.check):
                     continue
                 # (what an earlier rule took from the line is not taken a second time)
                 n = min(float(ln.qty or 0), float(r["proven"]))
-                said = [SHORT + _no_check(f"{w} on {sheet}") for w in r["why"]]
                 held[key(ln)] += said
-                out[i] = None if n <= 0 else ln._replace(
-                    qty=int(n) if n.is_integer() else n, minimum=True,
-                    check="; ".join(dict.fromkeys(x for x in [ln.check, *said] if x)))
+                out[i] = None if n <= 0 else as_minimum(ln, n, _join(ln.check, said))
+            # A SHEET'S DOUBT THAT FINDS NO LINE OF ITS SHEET is not passed over: the numbers of that mark that may hold the
+            # sheet's doors (a line that names it, or that names no sheet) are a minimum without them
+            for i in its if not met else ():
+                ln = out[i]
+                if ln is None or _PERSON in str(ln.check) or said and all(s in str(ln.check) for s in said) \
+                        or sheets_of(ln) and sheet not in sheets_of(ln):
+                    continue
+                n = float(ln.qty or 0) - (r["tags"] - r["proven"]) * max(1, len(led.get("levels") or []) if ln.scope == building else 1)
+                out[i] = None if n <= 0 else as_minimum(ln, n, _join(ln.check, said))
             # a line with no number says how many of its doors are sure all the same ("D1: at least 4. ...")
             said_ = [(i, m) for i, ln in enumerate(refused) if ln.trade == trade and ln.set_label == label
                      and (m := _AT_LEAST.match(str(ln.reason or ""))) and _is_row(ln, r["row"], type_name, is_door)]
@@ -573,7 +828,7 @@ def gate(out: List[Any], refused: List[Any], ledgers: Sequence[Dict[str, Any]], 
             for i, m in sorted(said_, key=lambda im: refused[im[0]].scope == building):
                 n = int(m.group(2))
                 if refused[i].scope != building:
-                    if sheet not in str(refused[i].sheets).split(", "):
+                    if sheet not in sheets_of(refused[i]):
                         continue
                     off += max(0, n - r["proven"])
                     n = min(n, r["proven"])
@@ -588,9 +843,7 @@ def gate(out: List[Any], refused: List[Any], ledgers: Sequence[Dict[str, Any]], 
         if ln is None or ln.scope != building or key(ln) not in held:
             continue
         n = min(float(ln.qty or 0), float(ln.qty or 0) - before[key(ln)] + left[key(ln)])
-        out[i] = None if n <= 0 else ln._replace(
-            qty=int(n) if n.is_integer() else n, minimum=True,
-            check="; ".join(dict.fromkeys(x for x in [ln.check, *held[key(ln)]] if x)))
+        out[i] = None if n <= 0 else as_minimum(ln, n, _join(ln.check, held[key(ln)]))
     out[:] = [ln for ln in out if ln is not None]
     agree(out, refused, trade=trade, kind_of=kind_of)
 
@@ -599,6 +852,9 @@ _AT_LEAST = re.compile(r"(\S+: at least )(\d+)\. ")
 #: a sentence that says a mark is not counted at all
 _NOT = re.compile(r"so (?:it is|they are) not (?:counted|in the count)\b|in the schedule, but not counted|is not in the (?:door|window|door or "
                   r"window) schedule|no \S+ (?:door|window) tag was (?:found|read)")
+#: a sentence that says a mark is on no plan, and the lines that name the doors it is printed at
+_UNSEEN = re.compile(r"in the schedule, but not counted - (?:no plan prints it|it is printed on a plan as text)|is in the (?:door|door or window) schedule, but no \S.* door tag was found")
+_AT_DOORS = re.compile(r"^Door tags (?:at another kind of door|whose door could not be read|with no door drawn|with a number)")
 _PLAN_LINES = re.compile(r"^(?:Door tags|Door symbols|Doors that|Doors with|Doors on|Samples|Openings|Elevator|Sliding)")
 
 
@@ -612,6 +868,11 @@ def agree(out: List[Any], refused: List[Any], *, trade: str, kind_of: Callable[[
     or not to be listed: the number is a minimum and the other sentence goes; what it knew (the sheets) is said on the
     line. (A refusal of the same item and mark is a part of that line's own total, and stays. A door's mark says nothing of
     the window that has the same one.) `kind_of`: "door", "window" or "" of a line's item."""
+    # (a mark whose doors are named one by one on a plan is not also "drawn on no plan")
+    seen = {(ln.set_label, _mark(ln.tag)) for ln in refused if ln.trade == trade and _AT_DOORS.match(str(ln.item)) and not ln.qty}
+    refused[:] = [ln for ln in refused if not (
+        ln.trade == trade and kind_of(ln.item) != "window" and not _PLAN_LINES.match(str(ln.item)) and _UNSEEN.search(str(ln.reason))
+        and (ln.set_label, _mark(ln.tag)) in seen)]
     have: Dict[Tuple[str, str], List[int]] = defaultdict(list)
     for i, ln in enumerate(out):
         if ln.trade == trade and ln.qty:
@@ -624,10 +885,10 @@ def agree(out: List[Any], refused: List[Any], *, trade: str, kind_of: Callable[[
                 or any(out[i].item == ln.item and out[i].tag == ln.tag for i in mine):
             keep.append(ln)
             continue
-        there = {s for i in mine for s in str(out[i].sheets).split(", ")}
-        more = [s for s in str(ln.sheets or "").split(", ") if s and s not in there]
+        there = {s for i in mine for s in sheets_of(out[i])}
+        more = [s for s in sheets_of(ln) if s not in there]
         said = SHORT + ("1 more or several may be on " + ", ".join(more or sorted(there)) + " and not counted")
         for i in mine:
             if not out[i].minimum:
-                out[i] = out[i]._replace(minimum=True, check=_and(out[i].check, said))
+                out[i] = as_minimum(out[i], out[i].qty, _and(out[i].check, said))
     refused[:] = keep

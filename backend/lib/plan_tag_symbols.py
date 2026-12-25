@@ -250,6 +250,39 @@ def _join(ws: Sequence[WordBox]) -> str:
     return "".join(w[0] for w in order).strip().upper()
 
 
+def two_lines(ws: Sequence[WordBox]) -> Optional[Tuple[str, str]]:
+    """The two lines of a tag, the first line first, when what is written in it is two lines: a mark over its size or over
+    its hardware set. None for one line, for more, and for words not all written the same way."""
+    if len(ws) < 2 or len({w[5] for w in ws}) != 1:
+        return None
+    up = ws[0][5] in ("ttb", "btt")
+    across = (lambda w: (w[1] + w[3]) / 2) if up else (lambda w: (w[2] + w[4]) / 2)
+    tall = min((w[3] - w[1] if up else w[4] - w[2]) for w in ws)
+    lines: List[List[WordBox]] = []
+    for w in sorted(ws, key=across):
+        if lines and across(w) - across(lines[-1][-1]) <= 0.35 * tall:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    if len(lines) != 2 or across(lines[1][0]) - across(lines[0][-1]) < 0.7 * tall:
+        return None
+    if ws[0][5] in ("ttb", "rtl"):              # (text turned down: its first line is the right one)
+        lines.reverse()
+    return _join(lines[0]), _join(lines[1])
+
+
+def as_marked(t: Dict[str, Any], marks) -> Dict[str, Any]:
+    """A TAG OF TWO LINES IS ITS MARK'S: the first line is a mark of the schedules and the second is none (a size, a
+    hardware set). It is one tag of that mark, with what is under it kept ("under"). When the two lines run together also
+    spell a listed mark, or both are listed, which it is is not known from the text, and it is read as neither."""
+    a, b = t.get("lines") or ("", "")
+    if not a or a not in marks or t["text"] == b and b in marks:
+        return t
+    if b in marks or t["text"] in marks and t["text"] != a:
+        return dict(t, text=f"{a}/{b}") if t["text"] in marks else t
+    return dict(t, text=a, under=b)
+
+
 def _holds(r, inside: Sequence[WordBox], cells) -> bool:
     """AN OUTLINE HOLDS ITS LABEL: it is as wide as a letter is tall (a leaf's outline is a strip a label crosses), and a
     length in it is the whole of what is written there (a basin a dimension runs over holds half of one)."""
@@ -329,7 +362,9 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
         if not text or len(text) > MAX_TEXT or not _holds(r, inside, cells):
             continue
         out.append({"text": text, "x": (r[0] + r[2]) / 2, "y": (r[1] + r[3]) / 2,
-                    "box": tuple(r), "shape": shape, "table": False})
+                    "box": tuple(r), "shape": shape, "table": False, "lines": two_lines(inside),
+                    "_words": tuple(sorted(id(wb) for wb in inside))})
+    out = _one_outline_each(out, boxes)
     # an outline drawn as several separate dark pieces (Baily's rounded door
     # tags: two flat sides and two end caps) is a symbol when the pieces join
     # into a ring around a word
@@ -367,6 +402,24 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
     for g in grid_bubbles(dedup, page.drawings):
         g["grid"] = True                  # circles of one size in a line: never counted as a tag, and ASKED about
     return {"symbols": dedup, "why": None, "empty": int(empty)}
+
+
+def _one_outline_each(out: List[Dict[str, Any]], boxes: Sequence[WordBox]) -> List[Dict[str, Any]]:
+    """ONE PRINTED WORD IS ONE TAG, whatever else is drawn round it: a tag printed over a fixture or in a corner of a
+    cabinet stands inside that outline too. Its own outline is the one it stands in the middle of, and of two such the
+    smaller."""
+    at = {id(wb): wb for wb in boxes}
+    by: Dict[Tuple[int, ...], List[Dict[str, Any]]] = {}
+    for s in out:
+        by.setdefault(s.pop("_words"), []).append(s)
+    keep: set = set()
+    for ids, its in by.items():
+        ws = [at[i] for i in ids]
+        mid = ((min(w[1] for w in ws) + max(w[3] for w in ws)) / 2, (min(w[2] for w in ws) + max(w[4] for w in ws)) / 2)
+        off = [math.dist((s["x"], s["y"]), mid) for s in its]
+        close = [s for s, d in zip(its, off) if d <= min(off) + 1.0]
+        keep.add(id(min(close, key=lambda s: (s["box"][2] - s["box"][0]) * (s["box"][3] - s["box"][1]))))
+    return [s for s in out if id(s) in keep]
 
 
 def _hull(pts):

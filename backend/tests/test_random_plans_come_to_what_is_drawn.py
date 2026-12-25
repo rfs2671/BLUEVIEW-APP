@@ -29,7 +29,7 @@ class Truth:
     def __init__(self):
         self.counted, self.tagged, self.no_door, self.unread = Counter(), Counter(), Counter(), Counter()
         self.apart = Counter()                              # of `tagged`, those with nothing drawn near them at all
-        self.named = self.no_type = 0
+        self.named = 0
         self.left_out = []                                  # (leaves, one leaf's inches) of the named doors of one width
 
 
@@ -65,7 +65,6 @@ def _single(s, t, r):
     else:
         s.door(w, hand=hand)
         _open(t, size=(1, w))
-        t.no_type += 1
 
 
 def _two_in_a_wall(s, t, r):
@@ -88,13 +87,11 @@ def _pair(s, t, r):
 def _odd_pair(s, t, r):
     s.pair(32, other=r.choice((None, 18)), egress=True) if r.random() < 0.5 else s.pair(36, other=18)
     _open(t)
-    t.no_type += 1
 
 
 def _folding(s, t, r):
     s.folding(r.choice((36, 48)))
     _open(t)
-    t.no_type += 1
 
 
 def _sliding(s, t, r):
@@ -105,7 +102,6 @@ def _sliding(s, t, r):
         return
     s.sliding(w, r.choice((1.0, 4.0)), text=f'{w}"' if r.random() < 0.5 else None)
     _open(t)
-    t.no_type += 1
 
 
 def _threshold(s, t, r):
@@ -125,7 +121,6 @@ def _line_door(s, t, r):
         w = r.choice(WIDTHS)
         s.line_door(w)
         _open(t, size=(1, w))
-        t.no_type += 1
 
 
 def _gate(s, t, r):
@@ -185,11 +180,12 @@ def test_the_page_and_the_export_say_what_is_drawn(mode, seed, tmp_path):
     got = Read(s.read(tmp_path), [schedule(TYPES)])
     about = (mode, seed, got.order, got.left)
 
-    # the marks: confirmed, or "At least" when a door with no tag, or a tag with no door, is open in their schedule
+    # the marks: confirmed, or "At least" when a tag of their schedule stands apart from every door (a door with no tag is
+    # named on a line of its own, and takes no mark's number away)
     least = {m.group(1): int(m.group(2)) for ln in got.takeoff.refused if ln.scope == "Floor"
              and (m := re.match(r"(\S+): at least (\d+)\. ", ln.reason))}
     want, lowered = dict(t.counted), {}
-    if mode == "ncs" and (t.no_type or t.apart):
+    if mode == "ncs" and t.apart:
         assert least == dict(t.tagged - t.no_door), about      # (a tag that stands at no door proves none)
     else:
         assert not least, about
