@@ -895,9 +895,10 @@ class ClosedGrammar(unittest.TestCase):
             a = rng.randint(1, 5)
             b = rng.randint(a + 1, 9)
             c = rng.randint(b + 1, 12)
+            own = lv if fw == "LEVEL" else fl       # 5TH LEVEL is LEVEL 5 (ruled 2026-12-24): it may be floor 4, as LEVEL 5 may
             if kind == "one":
                 if rng.random() < .6:
-                    return f"{ordw(a, st)} {fw}", fl(a)
+                    return f"{ordw(a, st)} {fw}", own(a)
                 return f"{fw} {a}", (lv if fw == "LEVEL" else fl)(a)
             if kind == "ordlist":
                 s = rng.choice(listsep)
@@ -912,7 +913,7 @@ class ClosedGrammar(unittest.TestCase):
                 return f"{fw} {a}{s}{b}", fl(*range(a, b + 1))
             if kind == "roof":
                 return "ROOF", ["ROOF"]
-            return f"{ordw(a, st)} {fw}{rng.choice(listsep)}ROOF", fl(a) + ["ROOF"]
+            return f"{ordw(a, st)} {fw}{rng.choice(listsep)}ROOF", own(a) + ["ROOF"]
 
         def broken(expr):
             a = rng.randint(1, 9)
