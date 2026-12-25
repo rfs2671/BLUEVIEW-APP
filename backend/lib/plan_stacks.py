@@ -1904,11 +1904,13 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
         s = _series(p.get("sheet_number"))
         if s and not below_slab_title(p.get("sheet_title")):
             on_series[f"{s[0]}-{s[1]}"].append(p)
-    given_up = {k: v for ps in on_series.values() for k, v in K.one_sheet_a_floor(ps).items()}
     refused: List[Tuple[dict, str]] = []
     floors_refused: List[Tuple[dict, str, str]] = []
     below: List[Tuple[dict, dict]] = []
     cand: Dict[str, List[Tuple[dict, dict, List[str]]]] = defaultdict(list)
+    wrong = {**K.number_contradicts(whole, others + whole), **K.number_contradicts(others, others + whole), **K.existing_beside(others)}
+    whole = K.without_copies(whole, wrong)
+    given_up = {k: v for ps in on_series.values() for k, v in K.one_sheet_a_floor(K.without_copies(ps, wrong)).items()}
     named = lambda lv: [a for a in whole if lv in K.floors_of(a.get("sheet_title"))]
     for p in others:
         num = p.get("sheet_number")
@@ -1927,6 +1929,8 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
                                    f"{len(first)} architectural plans are titled at {where}"
                                    + (f" ({', '.join(a['sheet_number'] for a in first)})"
                                       if first else "")))
+            elif id(first[0]) in wrong:
+                refused.append((p, f"{num}: a below-slab plan ('{word}') of the floor {first[0]['sheet_number']} draws, but {wrong[id(first[0])]}"))
             else:
                 below.append((p, first[0]))
             continue
@@ -1940,17 +1944,17 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
         whys = list(lost.items())
         for lv, rivals in left:
             off = None if rivals else _K_off(lv, [x for a in whole for x in K.floors_of(a.get("sheet_title"))])
-            whys.append((lv, f"the level {lv} is compared with plans named by the other numbering: {off}" if off
+            copied = K.copy_why(lv, rivals, wrong)
+            whys.append((lv, copied if copied else f"the level {lv} is compared with plans named by the other numbering: {off}" if off
                          else K.two_plans_why(lv, rivals) if any(K.is_typical(a.get("sheet_title")) for a in rivals)
                          else f"{len(rivals)} architectural plans titled at level {lv}"
                               + (f" ({', '.join(a['sheet_number'] for a in rivals)})" if rivals else _no_partner(lv, arch_excluded))))
         if not got:
-            refused.append((p, f"{num}: " + "; ".join(dict.fromkeys(w for _lv, w in whys))))
+            refused.append((p, f"{num}: " + (wrong.get(id(p)) or "; ".join(dict.fromkeys(w for _lv, w in whys)))))
             continue
         floors_refused += [(p, lv, f"{num}, {K.level_words((lv,))}: {w}") for lv, w in whys]
         cand[f"{s[0]}-{s[1]}"] += [(p, a, lvs) for a, lvs in got]
     saved, own = K.saved_sheets(whole), K.saved_sheets(others, "P") or K.saved_sheets(others, "S")
-    wrong = {**K.number_contradicts(whole), **K.number_contradicts(others, K.floors_named(whole)), **K.existing_beside(others)}
     pairs: List[Tuple[dict, dict, int]] = []
     floors: Dict[Tuple[int, int], List[str]] = {}
     series: Dict[str, Dict[str, Any]] = {}

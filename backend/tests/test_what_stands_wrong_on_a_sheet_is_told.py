@@ -237,12 +237,13 @@ def test_a_title_copied_from_the_next_floor_pairs_with_no_floor(top, ends):
 
 def test_two_sheets_of_one_floor_say_which_floor_has_none():
     sheets = plans("P", 201, [2, 2], "SANITARY ")                            # which of the two titles is the copy the numbers do not say
-    why = K.number_contradicts(sheets, {1, 2})
+    why = K.number_contradicts(sheets, plans("A", 101, [1, 2], ""))
     assert {id(p) for p in sheets} == set(why)
-    assert all("P-201.00 and P-202.00 both print" in w and "prints floor 1" in w for w in why.values())
-    assert K.number_contradicts(sheets, {2}) == {}                          # two sheets of one floor, and no floor without one
+    assert all("Sheets P-201.00 and P-202.00 both say 2ND FLOOR; one title may be wrong" in w for w in why.values())
+    assert set(K.number_contradicts(sheets, plans("A", 101, [2], ""))) == {id(p) for p in sheets}      # nor where no floor waits for a sheet
     known = plans("P", 201, [1, 2, 2], "SANITARY ")
-    assert set(K.number_contradicts(known, {1, 2, 3})) == {id(known[2])}    # the others do say it here
+    why = K.number_contradicts(known, plans("A", 101, [1, 2, 3], ""))
+    assert set(why) == {id(known[2])} and "P-203.00 is 3RD FLOOR, which no other sheet prints" in why[id(known[2])]    # the others do say it here
 
 
 def test_the_plans_of_what_is_there_today_do_not_climb_with_the_new_ones():

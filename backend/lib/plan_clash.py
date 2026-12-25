@@ -1455,8 +1455,8 @@ def _contradicts(idx: Dict[str, dict]) -> Callable[..., List[Optional[str]]]:
             mine = mine or [p for p in idx.values() if _K.is_discipline(p, code)]
             if code == "A":
                 mine = _K.whole_plans(mine, "A")
-            others = () if code == "A" else _K.floors_named(_K.whole_plans([p for p in idx.values() if p.get("track") in (None, track)], "A"))
-            bad = {**_K.number_contradicts(mine, others), **({} if code == "A" else _K.existing_beside(mine))}
+            building = [p for p in idx.values() if p.get("track") in (None, track)]
+            bad = {**_K.number_contradicts(mine, building), **({} if code == "A" else _K.existing_beside(mine))}
             got[(track, code)] = {str(p.get("page_id")): bad[id(p)] for p in mine if id(p) in bad}
         return got[(track, code)]
 
@@ -1476,7 +1476,9 @@ def _plans_of(idx: Dict[str, dict]) -> Callable[[Any, dict], List[dict]]:
         at = _K.plan_number((a or {}).get("sheet_number"))
         k = (track, at[0] if at else None)
         if k not in got:
-            got[k] = _K.whole_plans([p for p in idx.values() if p.get("track") in (None, track)], "A", k[1])
+            mine = [p for p in idx.values() if p.get("track") in (None, track)]
+            plans = _K.whole_plans(mine, "A", k[1])
+            got[k] = _K.without_copies(plans, _K.number_contradicts(plans, mine))
         return got[k]
     return of
 

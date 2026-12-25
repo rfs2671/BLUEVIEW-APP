@@ -29,8 +29,9 @@ FOUNDATION PLAN". So:
 """
 from __future__ import annotations
 
-import re
 import functools
+import itertools
+import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -657,12 +658,17 @@ def majority(sheets: Sequence[Any], offsets: Sequence[Optional[int]]) -> Tuple[O
     return (off if 2 * votes[off] > len(per) and off is not None else None), votes[off], len(per)
 
 
-# ── when a sheet's number contradicts its title ─────────────────────────────────────────────────────────────────────────────
-# THE PRINTED TITLE NAMES THE FLOOR. A set skips numbers, saves sheets with typical plans of any floors, slips in a mezzanine or an
-# alternate: none of that says a title is wrong. What does is ORDER. The sheets of one subject climb the building as their numbers climb,
-# and two trades climb it past the same floors; a sheet that stands out of that order, alone, is titled for a floor its number denies.
+# ── when two sheets claim one floor, and when a sheet's number contradicts its title ────────────────────────────────────────
+# THE PRINTED TITLE NAMES THE FLOOR, AND A FLOOR CLAIMED TWICE IS CONTESTED. Within one trade and one number series no two plans of the whole
+# floor print one level (a numbered floor, a cellar, a roof, a bulkhead, a mezzanine: all alike), so where two do, one title was copied from
+# the other and not changed, and neither names its sheet's floor by itself. What settles it is the running order of the numbers: the claim
+# that is right leaves the other sheet a level of the building that no sheet of the series prints, in its own place between its neighbours.
+# One claim that does: it is used and the other is named. None, or both: nothing says which, and both are refused. A set skips numbers, saves
+# sheets with typical plans of any floors, slips in a mezzanine or an alternate: none of that says a title is wrong.
 
 _LEVEL_NOUNS_RX = re.compile(r"\b(?:ROOF|BULKHEADS?|BULKEAD|MEZZ(?:ANINE)?|CELLAR|BASEMENT|SUB|SITE|MAIN|PROPOSED|NEW|EXISTING|MECHANICAL|ELEVATOR|STAIR)\b")
+#: a level of its own beside the one the parser reads: the elevator's bulkhead is not the bulkhead
+_OF_ITS_OWN = frozenset({"ELEVATOR", "STAIR", "MECHANICAL"})
 
 
 def _run_key(num: Any, title: Any) -> Tuple[str, str, str]:
@@ -671,13 +677,17 @@ def _run_key(num: Any, title: Any) -> Tuple[str, str, str]:
     return _letters(num), at[0] if at else "", " ".join(sorted(re.findall(r"[A-Z]+", _LEVEL_NOUNS_RX.sub(" ", subject(title)))))
 
 
+#: where the levels without a number stand in the climb
+_STANDS_AT = {"SUBCELLAR": -2, "CELLAR": -1, "BASEMENT": 0, "ROOF": 1000, "BULKHEAD": 1001}
+
+
 def _height(levels: Sequence[str]) -> Optional[int]:
     """Where a sheet stands in the climb: its lowest numbered floor; the roof and the bulkhead above every floor, a cellar below them. None
     where the building decides it (a mezzanine)."""
     n = [int(l[6:]) for l in _numbered(levels) if l[6:].isdigit()]
     if n:
         return min(n)
-    at = [{"CELLAR": 0, "BASEMENT": 0, "SUBCELLAR": -1, "ROOF": 1000, "BULKHEAD": 1001}.get(l) for l in levels]
+    at = [_STANDS_AT.get(l) for l in levels]
     return min(at) if at and None not in at else None
 
 
@@ -692,18 +702,18 @@ EQUAL_COSTS = 1 / 1024
 
 
 def _out_of_order(run: Sequence[Tuple[int, int, Any]]) -> List[Any]:
-    """The keys of the entries of [(number, value, key)] that stand alone against the order the others hold: values that climb with the numbers
-    (or fall with them, whichever more do). An entry is named when no longest climb needs it, more than half hold the climb, and it is not one
-    of a second climb of its own (two or more next to each other in order: the same floors drawn over again)."""
+    """The keys of the entries of [(number, value, key)] that stand against the order of the others: values that climb with the numbers (or fall
+    with them, where more do). An entry is named when a longest climb does without it, and it is not one of a second climb of its own (two or
+    more next to each other in order: the cellars drawn after the roof)."""
     run = sorted(run, key=lambda t: (t[0], t[1]))
     n = len(run)
     if n < 3:
         return []
-    best: Optional[Tuple[int, List[int], int]] = None
+    best: Optional[Tuple[float, List[int], int]] = None
     for sign in (1, -1):
         v = [sign * r[1] for r in run]
-        up = [1] * n                                      # the longest climb that ends here, and the longest that starts here
-        down = [1] * n
+        up = [1.0] * n                                    # the longest climb that ends here, and the longest that starts here
+        down = [1.0] * n
         for i in range(n):
             up[i] += max((up[j] - EQUAL_COSTS * (v[j] == v[i]) for j in range(i) if v[j] <= v[i]), default=0)
         for i in range(n - 1, -1, -1):
@@ -716,66 +726,259 @@ def _out_of_order(run: Sequence[Tuple[int, int, Any]]) -> List[Any]:
         off = [i for i in range(n) if i not in on or per[round(up[i])] > 1]       # in no longest climb, or only in some of them
         if best is None or top > best[0]:
             best = (top, off, sign)
-    top, off, sign = best
-    if 2 * top <= n:
-        return []
+    _top, off, sign = best
     alone = []
-    for i in off:
-        beside = [j for j in (i - 1, i + 1) if j in off and sign * run[min(i, j)][1] < sign * run[max(i, j)][1]]
+    at = {x: k for k, x in enumerate(sorted({sign * r[1] for r in run}))}
+    for i in off:                                         # (a climb of its own takes one level after the other: 1ST, 4TH among 2ND and 3RD is none)
+        beside = [j for j in (i - 1, i + 1) if j in off and at[sign * run[max(i, j)][1]] - at[sign * run[min(i, j)][1]] == 1]
         if not beside:
             alone.append(run[i][2])
     return alone
 
 
-def floors_named(sheets: Iterable[dict]) -> set:
-    """The numbered floors that whole plans among `sheets` name."""
-    return {int(l[6:]) for p in sheets if not not_whole_why(p.get("sheet_number"), p.get("sheet_title"))
-            for l in _numbered(floors_of(p.get("sheet_title"))) if l[6:].isdigit()}
+def said_words(levels: Sequence[str]) -> str:
+    """The levels as a title prints them: "4TH FLOOR", "4TH-6TH FLOOR", "ROOF & BULKHEAD"."""
+    n = sorted(int(l[6:]) for l in _numbered(levels) if l[6:].isdigit())
+    if not n:
+        return " & ".join(levels)
+    if levels[0].startswith("LEVEL_"):
+        return "LEVEL " + (f"{n[0]}-{n[-1]}" if len(n) > 1 else str(n[0]))
+    return (_ordinal(n[0]) if len(n) == 1 else f"{_ordinal(n[0])}-{_ordinal(n[-1])}" if not _skips(levels) else ", ".join(map(_ordinal, n))) + " FLOOR"
 
 
-def number_contradicts(sheets: Iterable[dict], floors: Iterable[int] = ()) -> Dict[int, str]:
-    """{id(sheet): why} for the plan sheets of one track whose number says another floor than their title: one that stands out of the climb its
-    run holds, or one that repeats another sheet's floor at a number that fits a floor no sheet draws. A floor drawn on two sheets while a
-    numbered floor of the building (`floors`: those the other plans name) has none is a title copied and not changed: where the numbers do
-    not say which of the two, both are named. The numbers are held against the numbered floors alone, the roof and the cellar have none;
-    what is there today (EXISTING) climbs by itself."""
-    runs: Dict[Any, List[Tuple[int, int, dict]]] = defaultdict(list)
+class _Claim:
+    """One plan of a run: its place in the numbers, the levels it prints, where those stand in the climb (None: only the building says)."""
+
+    def __init__(self, page: dict):
+        self.pages, self.name = [page], str(page.get("sheet_number"))
+        self.title = page.get("sheet_title")
+        at = plan_number(self.name)
+        self.digit, self.num = at[0], int(at[0]) * 100 + at[1]
+        self.levels = floors_of(self.title)
+        self.key = (tuple(sorted(self.levels)), frozenset(_words(self.title) & _OF_ITS_OWN))
+        self.span: Optional[Tuple[float, float]] = None
+
+
+def _span_of(levels: Sequence[str], mezzanine: Optional[float]) -> Optional[Tuple[float, float]]:
+    if _skips(levels):
+        return None
+    at = [float(int(l[6:])) if l.startswith(("FLOOR_", "LEVEL_")) and l[6:].isdigit() else mezzanine if l == "MEZZANINE" else _STANDS_AT.get(l) for l in levels]
+    return (min(at), max(at)) if at and None not in at else None
+
+
+def _runs_of(sheets: Iterable[dict]) -> List[List[_Claim]]:
+    """The whole-floor plans of one trade by what they draw and their number series, each number once. Series that share no more than one level
+    are one run, S-101, S-201, S-301 or a cellar at S-001 under S-101: two that share more draw the building twice."""
+    by: Dict[Any, Dict[str, Dict[int, _Claim]]] = defaultdict(lambda: defaultdict(dict))
     for p in sheets:
         num, title = p.get("sheet_number"), p.get("sheet_title")
-        at, h = plan_number(num), _height(floors_of(title))
-        if at and h is not None and not _skips(floors_of(title)) and not not_whole_why(num, title) and not other_purpose_why(num, title):
-            runs[(*_run_key(num, title), _standing(title) == 2)].append((at[1], h, p))
-    out: Dict[int, str] = {}
-    for run in runs.values():
-        run = sorted({(n, h, str(p.get("sheet_title"))): (n, h, p) for n, h, p in run}.values(), key=lambda t: (t[0], t[1]))
-        for p in _out_of_order(run):
-            i = next(k for k, r in enumerate(run) if r[2] is p)
-            near = [r[2] for r in (run[i - 1] if i else None, run[i + 1] if i + 1 < len(run) else None) if r]
-            out[id(p)] = (f"{p.get('sheet_number')} prints {level_words(floors_of(p.get('sheet_title')))}, but in the series it stands "
-                          + ("between " if len(near) == 2 else "beside ")
-                          + " and ".join(f"{q.get('sheet_number')} ({level_words(floors_of(q.get('sheet_title')))})" for q in near)
-                          + ": its number contradicts its title")
-        steps: Dict[int, int] = defaultdict(int)
-        for n, h, _p in run:
-            steps[n - h] += 0 < h < 1000
-        step = max(steps, key=lambda k: steps[k], default=None)
-        mine = floors_named(p for _n, _h, p in run)
-        one = [(n, h, p) for n, h, p in run if 0 < h < 1000 and len(floors_of(p.get("sheet_title"))) == 1]
-        proven = step is not None and 2 * steps[step] > sum(steps.values())
-        drawn = {h: p for n, h, p in run if proven and n - h == step}
-        for n, h, p in one:
-            twin = drawn.get(h)
-            if n - h != step and twin is not None and 0 < n - step and n - step not in mine and id(p) not in out:
-                out[id(p)] = (f"{p.get('sheet_number')} and {twin.get('sheet_number')} both print {level_words(floors_of(p.get('sheet_title')))}, and in the series "
-                              f"the number of {p.get('sheet_number')} is that of floor {n - step}, which no sheet draws: its number contradicts its title")
-        without = sorted((set(floors) | set(range(min(mine, default=0), max(mine, default=0)))) - mine - {0})
-        for h in {h for _n, h, _p in one} if without else ():
-            two = [p for _n, g, p in one if g == h and id(p) not in out]
-            if len(two) > 1 and len({p.get("sheet_number") for p in two}) == len(two) and not any(id(p) in out for _n, g, p in one if g == h):
-                for p in two:
-                    out[id(p)] = (f"{' and '.join(str(q.get('sheet_number')) for q in two)} both print {level_words(floors_of(p.get('sheet_title')))}, and no sheet of the "
-                                  f"series prints floor {', '.join(map(str, without))}: one of the titles may be copied from the other, and nothing says which")
+        if not plan_number(num) or not floors_of(title) or not_whole_why(num, title) or other_purpose_why(num, title):
+            continue
+        c, k = _Claim(p), _run_key(num, title)
+        at = by[(k[0], k[2], _standing(title) == 2)][c.digit]
+        if (c.num, c.key) in at:
+            at[(c.num, c.key)].pages.append(p)
+        else:
+            at[(c.num, c.key)] = c
+    out = []
+    for digits in by.values():
+        runs: List[List[_Claim]] = []
+        for _d, got in sorted(digits.items()):
+            mine = list(got.values())
+            levels = {l for c in mine for l in c.levels}
+            home = next((r for r in runs if len(levels & {l for c in r for l in c.levels}) <= 1), None)
+            if home is None:
+                runs.append(mine)
+            else:
+                home += mine
+        out += [sorted(r, key=lambda c: c.num) for r in runs]
     return out
+
+
+def _contested(run: Sequence[_Claim]) -> List[List[_Claim]]:
+    """The sheets of a run that print the same level, at different numbers (P-203.00 and P-203.01 are one sheet and its revision)."""
+    by: Dict[Any, List[_Claim]] = defaultdict(list)
+    for c in run:
+        by[c.key].append(c)
+    return [g for g in by.values() if len({c.num for c in g}) > 1]
+
+
+def _mezzanine(runs: Iterable[Sequence[_Claim]]) -> Optional[float]:
+    """Where the mezzanine stands: over the same floor in every run that prints it once, else nowhere that is known."""
+    got = set()
+    for run in runs:
+        twice = {id(c) for g in _contested(run) for c in g}
+        for k, c in enumerate(run):
+            if c.levels != ("MEZZANINE",) or id(c) in twice:
+                continue
+            under = [_span_of(q.levels, None) for q in run[:k] if id(q) not in twice]
+            over = [_span_of(q.levels, None) for q in run[k + 1:] if id(q) not in twice]
+            under, over = [s for s in under if s], [s for s in over if s]
+            if under or over:
+                got.add(max(s[1] for s in under) + 0.5 if under else min(s[0] for s in over) - 0.5)
+    return got.pop() if len(got) == 1 else None
+
+
+def _in_order(items: Sequence[Tuple[int, Tuple[float, float]]], sign: int) -> bool:
+    """Whether the spans climb with the numbers (sign 1) or fall; one that lies within the next one (a 5th floor beside 4TH-6TH) may."""
+    items = sorted(items)
+    for (n, a), (m, b) in zip(items, items[1:]):
+        within = (a[0] <= b[0] and b[1] <= a[1]) or (b[0] <= a[0] and a[1] <= b[1])
+        if n == m or a == b or not (within or (a[1] < b[0] if sign > 0 else b[1] < a[0])):
+            return False
+    return True
+
+
+def _rightful(group: Sequence[_Claim], run: Sequence[_Claim], missing: Dict[str, Optional[float]]) -> Tuple[Optional[_Claim], Dict[int, str]]:
+    """(the one sheet of `group` whose claim can be right, {id(other): the level its number says}) or (None, {}): a claim can be right when
+    every other sheet of the group then has a level of `missing` to itself, in its own place in the order of the numbers."""
+    twice = {id(c) for g in _contested(run) for c in g}
+    known = [(c.num, c.span) for c in run if id(c) not in twice and c.span]
+    can: Dict[int, List[Dict[int, str]]] = {}
+
+    def fits(fixed, left, free, sign, said):
+        if not left:
+            yield said
+            return
+        c = left[0]
+        for lv in free:
+            at = missing[lv]
+            if at is None or _in_order([*fixed, (c.num, (at, at))], sign):
+                yield from fits([*fixed, (c.num, (at, at))] if at is not None else fixed, left[1:], [f for f in free if f != lv], sign, {**said, id(c): lv})
+    for right in group:
+        for sign in (1, -1):
+            fixed = [*known, *([(right.num, right.span)] if right.span else [])]
+            if right.span is None or not _in_order(fixed, sign):
+                continue
+            can.setdefault(id(right), []).extend(itertools.islice(fits(fixed, [c for c in group if c is not right], list(missing), sign, {}), 8))
+    can = {k: v for k, v in can.items() if v}
+    if len(can) != 1:
+        return None, {}
+    k, ways = next(iter(can.items()))
+    return next(c for c in group if id(c) == k), {q: lv for q, lv in ways[0].items() if all(w.get(q) == lv for w in ways)}
+
+
+def number_contradicts(sheets: Iterable[dict], building: Iterable[dict] = ()) -> Dict[int, str]:
+    """{id(sheet): why} for the plan sheets of one trade whose title is not its floor's, or cannot be shown to be: one of two that claim a level
+    (see above), and one that stands out of the order of the numbers. `building`: the plans of every trade of the set, which say what levels the
+    building has and where its mezzanine stands. What is there today (EXISTING) is a run by itself. The sheet whose claim the numbers bear
+    out is not in it; of two that nothing tells apart both are, and with them every sheet the same slip may have moved: those between
+    the two and a level no sheet prints."""
+    runs = _runs_of(sheets)
+    trades: Dict[str, List[dict]] = defaultdict(list)
+    for p in building:
+        trades[(disciplines_of(p) or ("",))[0]].append(p)
+    others = [r for ps in trades.values() for r in _runs_of(ps)]
+    mezzanine = _mezzanine([*runs, *others])
+    names = {l for r in others for c in r for l in c.levels}
+    out: Dict[int, str] = {}
+
+    def say(c: _Claim, why: str) -> None:
+        for p in c.pages:
+            out.setdefault(id(p), why)
+    for run in runs:
+        for c in run:
+            c.span = _span_of(c.levels, mezzanine)
+        mine = {l for c in run for l in c.levels}
+        family = "LEVEL_" if any(l.startswith("LEVEL_") for l in mine) else "FLOOR_"
+        n = [int(l[6:]) for l in names | mine if l.startswith(family) and l[6:].isdigit()]
+        levels = {l for l in names if not l.startswith(("FLOOR_", "LEVEL_"))} | ({f"{family}{k}" for k in range(min(n), max(n) + 1)} if n else set())
+        missing = {l: (_span_of((l,), mezzanine) or (None,))[0] for l in sorted(levels - mine, key=lambda l: (_height((l,)) or 0, l))}
+        groups = _contested(run)
+        for group in groups:
+            others_at = [(q.num, q.span) for q in run if q.span and q not in group]
+            right, at = _rightful(group, run, missing)
+            if right is None and len({c.digit for c in group}) > 1 and not any(
+                    _in_order([*others_at, (c.num, (m, m))], 1) for c in group for m in missing.values() if m is not None):
+                continue                                                 # two series that share one floor, and no level waits for a sheet
+            both = f"Sheets {' and '.join(dict.fromkeys(c.name for c in group))} {'both' if len(group) == 2 else 'all'} say {said_words(group[0].levels)}"
+            for c in group:
+                if right is None:
+                    say(c, f"{both}; one title may be wrong")
+                elif c is not right:
+                    say(c, f"{both}; by the order of the numbers {c.name} is " + (f"{said_words((at[id(c)],))}, which no other sheet prints" if id(c) in at else "another level")
+                        + ": its number contradicts its title")
+            here = group[0].span
+            for l, m in missing.items() if right is None and here else ():
+                for c in run:
+                    if m is not None and c.span and c not in group and (
+                            here[1] < c.span[0] and c.span[1] < m and c.num > group[0].num or m < c.span[0] and c.span[1] < here[0] and c.num < group[-1].num):
+                        say(c, f"{both} and no sheet says {said_words((l,))}: the title of {c.name}, between them, may be wrong too")
+        for c in run:                                                    # a floor's own sheet beside a typical one may be a copy, where a level waits for it
+            wide = next((t for t in run if len(c.levels) == 1 and is_typical_levels(t.levels) and c.levels[0] in t.levels and t.num != c.num), None)
+            if wide is None or not c.span or any(c in g for g in groups):
+                continue
+            rest = [(q.num, q.span) for q in run if q is not c and q.span]
+            top = max((n for n, _s in rest), default=c.num)                # (a trade that draws no roof plan is no sign: a floor is, or a place between two sheets)
+            fit = [l for l, m in missing.items() if m is not None and (l.startswith(("FLOOR_", "LEVEL_")) or c.num < top) and _in_order([*rest, (c.num, (m, m))], 1)]
+            if fit:
+                say(c, f"Sheets {wide.name} and {c.name} both say {said_words(c.levels)}, and by the order of the numbers {c.name} may be "
+                       f"{said_words((fit[0],))}, which no sheet prints; one title may be wrong")
+        for digit in sorted({c.digit for c in run}):
+            order = [c for c in run if c.digit == digit and c.span and id(c.pages[0]) not in out]
+            for c in _out_of_order([(q.num, q.span[0], q) for q in order]):
+                i = order.index(c)
+                near = order[max(i - 1, 0):i] + order[i + 1:i + 2]
+                say(c, f"{c.name} prints {level_words(c.levels)}, but in the series it stands {'between ' if len(near) == 2 else 'beside '}"
+                       + " and ".join(f"{q.name} ({level_words(q.levels)})" for q in near) + ": its number contradicts its title")
+    return out
+
+
+def without_copies(plans: Sequence[dict], wrong: Dict[int, str]) -> List[dict]:
+    """`plans` less those whose title is another one's (number_contradicts), where that other one stands: it is its floor's plan alone. Where
+    neither is borne out both stay, and the floor has two."""
+    return [p for p in plans if id(p) not in wrong or not any(
+        q is not p and id(q) not in wrong and sorted(floors_of(q.get("sheet_title"))) == sorted(floors_of(p.get("sheet_title"))) for q in plans)]
+
+
+def copy_why(level: str, rivals: Sequence[dict], wrong: Dict[int, str]) -> Optional[str]:
+    """What the contested titles say of a floor that finds no plan: that its two plans claim it, or that the plan whose number is this
+    floor's prints another; None where they say nothing of it."""
+    if rivals:
+        return next((wrong[id(p)] for p in rivals if id(p) in wrong), None) if len(rivals) > 1 else None
+    return next((w for w in wrong.values() if f" is {said_words((level,))}, which no other" in w), None)
+
+
+#: the engineer's plan of the bars in a slab: the framing plan of the floor stands before it
+_BARS = frozenset({"REINFORCING", "REINFORCEMENT", "REBAR"})
+
+
+def one_plan_a_floor(pages: Iterable[dict], code: str, series: str) -> Tuple[List[dict], Dict[int, str]]:
+    """([the sheets of discipline `code` that are paired], {id(plan of a floor): why it is not}): the whole of number series `series`, and of
+    the others every plan of a floor that series has none of - a roof at S-201 over S-101 to S-105, S-101, S-201, S-301 for floors 1, 2 and 3. A
+    plan of a floor that has one already is named with the one that stands for it; one whose floor is not read is named with that."""
+    from lib import plan_title_floors as TF
+    mine = [p for p in pages if is_discipline(p, code) and plan_number(p.get("sheet_number"))]
+    used = [p for p in mine if plan_number(p.get("sheet_number"))[0] == series]
+    whole = lambda p: bool(floors_of(p.get("sheet_title"))) and not not_whole_why(p.get("sheet_number"), p.get("sheet_title")) \
+        and not other_purpose_why(p.get("sheet_number"), p.get("sheet_title"))
+    aside: Dict[int, str] = {}
+    rest: Dict[str, List[dict]] = defaultdict(list)
+    for p in mine:
+        num, title = p.get("sheet_number"), p.get("sheet_title")
+        if plan_number(num)[0] == series:
+            continue
+        if whole(p):
+            rest[plan_number(num)[0]].append(p)
+        elif TF.sheet_role(str(title or "")) == "plan" and _LEVEL_WORD.search(str(title)):
+            aside[id(p)] = (not_whole_why(num, title) or other_purpose_why(num, title)) if floors_of(title) else not_plain_floor(num, title)
+    bars = lambda p: bool(_words(p.get("sheet_title")) & _BARS)
+    for _digit, ps in sorted(rest.items(), key=lambda kv: (all(map(bars, kv[1])), kv[0])):
+        at: Dict[str, dict] = {}
+        for q in used:
+            if whole(q):
+                at.update({l: at.get(l, q) for l in floors_of(q.get("sheet_title"))})
+        twice = {l for p in ps for l in floors_of(p.get("sheet_title")) if l in at}
+        for p in ps:
+            num, lv = p.get("sheet_number"), floors_of(p.get("sheet_title"))
+            has = [l for l in lv if l in at]
+            # a series that goes on where the other ends shares no floor with it: one floor that both name may be a copied title (number_contradicts)
+            if not has or len(twice) == 1 and len(ps) > 1 and bars(p) == bars(at[has[0]]):
+                used.append(p)
+            else:
+                by = list(dict.fromkeys(str(at[l].get("sheet_number")) for l in has))
+                aside[id(p)] = f"{num} ({p.get('sheet_title')!r}) is not compared: {' and '.join(by)} {'is' if len(by) == 1 else 'are'} the plan of {level_words(has)} that is"
+    return used, aside
 
 
 def existing_beside(sheets: Sequence[dict]) -> Dict[int, str]:
@@ -796,7 +999,7 @@ def existing_beside(sheets: Sequence[dict]) -> Dict[int, str]:
 
 def crossed_pairs(rows: Sequence[Tuple[Any, Any, Any, Any, Sequence[str]]]) -> List[Optional[str]]:
     """For [(number, title, A number, A title, the levels they meet on)] of one track, per pair: why it contradicts the others, or None. The two
-    series climb the building past the same floors, so the pairs never cross; one that does, alone, is mistitled on one side. A sheet that meets
+    series climb the building past the same floors, so the pairs never cross; one that does is mistitled on one side. A sheet that meets
     a typical plan above its first floor says nothing here."""
     out: List[Optional[str]] = [None] * len(rows)
     runs: Dict[Any, List[Tuple[int, int, int]]] = defaultdict(list)
@@ -813,7 +1016,7 @@ def crossed_pairs(rows: Sequence[Tuple[Any, Any, Any, Any, Sequence[str]]]) -> L
         bad = set(_out_of_order(list(first.values())))
         for n, _a, k in run:
             if k in bad:
-                other = min((r for r in first.values() if r[2] not in bad), key=lambda r: abs(r[0] - n))
+                other = min((r for r in first.values() if r[2] != k), key=lambda r: (r[2] in bad, abs(r[0] - n)))
                 out[k] = (f"{rows[k][0]} pairs with {rows[k][2]} by title, but {rows[other[2]][0]} pairs with {rows[other[2]][2]}: the two numbers cross "
                           "in the series, so one of the titles contradicts its number")
     return out

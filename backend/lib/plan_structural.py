@@ -123,12 +123,14 @@ def plan_series(pages: Sequence[dict], disc: str) -> str:
     set's framing plans are S-1xx, a concrete set's are S-2xx (Baily S-200..S-206; S-4xx are its
     schedules and name no floor). 588's S-1xx stay series 1."""
     count: Dict[str, int] = defaultdict(int)
+    bars: Dict[str, int] = defaultdict(int)
     for p in pages:
         pn = _K.plan_number(p.get("sheet_number"))
         if (pn and _K.is_discipline(p, disc) and title_levels(p.get("sheet_title"))
                 and not _K.not_whole_why(p.get("sheet_number"), p.get("sheet_title"))
                 and not _K.other_purpose_why(p.get("sheet_number"), p.get("sheet_title"))):
-            count[pn[0]] += 1                # a demolition, partial or fire-separation plan does not make a series
+            (bars if _K._words(p.get("sheet_title")) & _K._BARS else count)[pn[0]] += 1      # a demolition, partial or fire-separation plan does not make a series
+    count = count or bars                    # nor do the plans of a slab's bars beside the framing plans
     return min(count, key=lambda d: (-count[d], d)) if count else "1"
 
 
@@ -157,15 +159,15 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
     one floor pairs with the typical plan that names its floor when no plan is titled for that floor alone, and its rows are
     that floor's. A floor of a typical sheet that finds no plan is refused by name, the others stand."""
     plans = defaultdict(list)
-    for p in pages:
-        pn = _K.plan_number(p.get("sheet_number"))
-        if not pn:
-            continue
-        if _K.is_discipline(p, disc) and pn[0] == series:
-            plans[disc].append((pn[1], p))
-        if disc != arch and _K.is_discipline(p, arch) and pn[0] == arch_series:
-            plans[arch].append((pn[1], p))
     refused: List[dict] = []
+    at = lambda p: (lambda pn: int(pn[0]) * 100 + pn[1])(_K.plan_number(p.get("sheet_number")))                          # noqa: E731
+    for code, one in ((disc, series), (arch, arch_series)) if disc != arch else ((disc, series),):
+        if code in ("S", "A"):              # the floors another number series goes on with are this set's as well; plumbing draws each floor in two
+            used, aside = _K.one_plan_a_floor(pages, code, one)
+            refused += [{"page": p, "reason": aside[id(p)]} for p in pages if id(p) in aside and code == disc]
+        else:
+            used = [p for p in pages if _K.is_discipline(p, code) and (_K.plan_number(p.get("sheet_number")) or ("",))[0] == one]
+        plans[code] = [(at(p), p) for p in used]
     for p in pages:                       # a plan of this discipline whose number the series rule cannot read is refused BY NAME
         if ((_K.is_discipline(p, disc) or _K.is_discipline(p, arch)) and _K.floor_plan_info(p)
                 and not PLAN_SERIES.match(str(p.get("sheet_number") or "").strip().upper())):
@@ -182,7 +184,10 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
     numbers = defaultdict(int)
     for i, p in plans.get(disc, []):
         numbers[i] += 1
-    given_up = _K.one_sheet_a_floor([p for i, p in plans.get(disc, []) if numbers[i] == 1], by_subject=False)
+    all_sheets = [p for _i, p in plans.get(disc, [])]
+    wrong = {**_K.number_contradicts(whole_a, pages), **_K.number_contradicts(all_sheets, pages)}
+    whole_a = _K.without_copies(whole_a, wrong)
+    given_up = _K.one_sheet_a_floor(_K.without_copies([p for i, p in plans.get(disc, []) if numbers[i] == 1], wrong), by_subject=False)
     matched: List[Tuple[dict, dict, Tuple[str, ...]]] = []        # (sheet, architectural plan, the levels it is read on there)
     for i, p in sorted(plans.get(disc, []), key=lambda t: t[0]):
         sn, title = p.get("sheet_number"), p.get("sheet_title")
@@ -199,9 +204,10 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             got, left = _K.partners([lv for lv in lvs if lv not in lost], whole_a)
             matched += [(p, a, tuple(on)) for a, on in got]
             whys = [(lv, f"{sn} ({title!r}) is not read for {_K.level_words((lv,))}: {w}") for lv, w in lost.items()]
-            whys += [(lv, _no_plan_why(p, (lv,), a_by_level) if not rivals else _two_plans_why(lv, rivals)) for lv, rivals in left]
-            refused += [{"page": p, "reason": w, "levels": [lv]} if got else {"page": p, "reason": w}
-                        for lv, w in {w: (lv, w) for lv, w in whys}.values()]
+            whys += [(lv, wrong.get(id(p)) or _K.copy_why(lv, rivals, wrong) or (_no_plan_why(p, (lv,), a_by_level) if not rivals else _two_plans_why(lv, rivals)))
+                     for lv, rivals in left]
+            refused += [{"page": p, "reason": w, "levels": [lv for lv, v in whys if v == w]} if got else {"page": p, "reason": w}
+                        for w in dict.fromkeys(w for _lv, w in whys)]
             continue
         cands = a_by_level.get(lvs, [])
         if not cands and allow_compound:  # a compound plan ("ROOF & MECHANICAL BULKHEAD PLAN") covers the single level it names
@@ -217,14 +223,12 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         if not plain:
             refused.append({"page": p, "reason": _no_plan_why(p, lvs, a_by_level)})
         elif len(plain) > 1:
-            refused.append({"page": p, "reason": _two_plans_why(level_text(lvs), plain)})
+            refused.append({"page": p, "reason": _K.copy_why("", plain, wrong) or _two_plans_why(level_text(lvs), plain)})
         else:
             matched.append((p, plain[0], lvs))
-    all_sheets = [p for _i, p in plans.get(disc, [])]
     offs, _in_floors = _K.series_offsets([(s.get("sheet_number"), s.get("sheet_title"), a.get("sheet_number"), a.get("sheet_title"), lvs[0])
                                           for s, a, lvs in matched], _K.saved_sheets(whole_a, arch), _K.saved_sheets(all_sheets, disc))
     offset, _n, _of = _K.majority([id(s) for s, _a, _l in matched], offs)
-    wrong = {**_K.number_contradicts(whole_a), **_K.number_contradicts(all_sheets, _K.floors_named(whole_a))}
     crossed = _K.crossed_pairs([(s.get("sheet_number"), s.get("sheet_title"), a.get("sheet_number"), a.get("sheet_title"), lvs) for s, a, lvs in matched])
     was = _K.existing_beside(all_sheets)
     pairs = []
