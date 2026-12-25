@@ -261,6 +261,17 @@ def an_opening_with_its_cross(s):
     sh.path([[(300, 300), (340, 300), (340, 340), (300, 340)]])
     sh.line((300, 300), (340, 340), 0.3)
     sh.line((340, 300), (300, 340), 0.3)
+    return {"exact": False, "count": 20}                                     # a cross alone may be a column of another floor: it is named
+
+
+@case
+def an_opening_with_its_cross_and_its_word(s):
+    s.style = "dark"
+    sh, pts = C.one_plan(s)
+    sh.path([[(300, 300), (340, 300), (340, 340), (300, 340)]])
+    sh.line((300, 300), (340, 340), 0.3)
+    sh.line((340, 300), (300, 340), 0.3)
+    sh.text(320, 311, "OPNG", 5)
     return {"exact": True, "count": 20}
 
 
@@ -419,7 +430,9 @@ def test_a_plain_outline_of_an_odd_size_is_one_weak_fact():
     assert not CERT.excluded(["unfilled", "size"]) and not CERT.excluded(["unfilled", "shape"]) and not CERT.excluded(["size", "shape"])
     # a cross and a place say it may be no column; none says what else it is
     assert not CERT.excluded(["unfilled", "crossed"]) and not CERT.excluded(["size", "outside"])
-    assert CERT.excluded(["unfilled", "opening"]) and CERT.excluded(["size", "title_block"])
+    # nor is a sign or a place proven by a difference: it takes a second fact that says the same
+    assert not CERT.excluded(["unfilled", "opening"]) and not CERT.excluded(["size", "title_block"])
+    assert CERT.excluded(["opening", "opening_words"]) and CERT.excluded(["elsewhere", "title_block"])
     assert "rising_only" not in CERT.FACTS
 
 

@@ -514,9 +514,11 @@ def test_what_is_not_shown_is_not_said(tmp_path, name, seed):
 # ── the parts, each alone ─────────────────────────────────────────────────
 
 def test_facts_that_only_differ_never_settle_anything():
-    weak = [k for k in CERT.FACTS if k not in CERT.IS_ELSE]
+    weak = [k for k in CERT.FACTS if k not in CERT.IS_ELSE and k not in CERT.PAIRS]
+    assert {k for k in CERT.PAIRS if k not in CERT.IS_ELSE} == {"overlaps", "bar_words"}      # the two on the list: on a counted column, and as long as a wall
     assert not CERT.excluded(weak) and CERT.is_open({"kind": "plain_outline", "facts": weak})
-    assert CERT.excluded(["size", "opening_words"]) and not CERT.excluded(["opening_words"])
+    assert CERT.excluded(["size", "runs_on"]) and not CERT.excluded(["runs_on"])
+    assert not CERT.excluded(["size", "opening_words"])                       # OPEN is written in a column drawn empty too
 
 
 @pytest.mark.parametrize("title, levels, more", [

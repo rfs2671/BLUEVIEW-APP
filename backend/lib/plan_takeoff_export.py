@@ -1645,6 +1645,11 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 ws.append([f"{_pl.CHECK_TITLE}: {n.what}"])
                 for col in range(1, 5):
                     ws.cell(row=ws.max_row, column=col).fill = amber_fill
+            for line in _pl.more_lines(p, k, tname):
+                ws.append([line])
+                ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="5C3900")
+                for col in range(1, 5):
+                    ws.cell(row=ws.max_row, column=col).fill = amber_fill
     ws.append([])
     ws.append([_pl.FOOTNOTE])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
@@ -1722,6 +1727,15 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
             wn.cell(row=wn.max_row, column=1).font = Font(bold=True)
             continue
         wn.append([n.sets_said(), n.trade, n.count if n.kind == "gap" else None, n.what])
+    more = [n for n in p.may_be_more() if n.in_set(only)]
+    if more:
+        wn.append([])
+        wn.append([f"{_pl.MORE_TITLE} ({len(more)})"])
+        wn.cell(row=wn.max_row, column=1).font = Font(bold=True, size=16)
+        wn.append([_pl.MORE_INTRO])
+        head(wn, ["Drawings", "Trade", "", "What"])
+        for n in more:
+            wn.append([n.sets_said(), n.trade, None, n.what])
     for col, w in zip("ABCD", (24, 26, 10, 80)):
         wn.column_dimensions[col].width = w
 

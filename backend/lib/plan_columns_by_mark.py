@@ -974,6 +974,7 @@ def plan_word_marks(page, marks: Sequence[str], refs: frozenset = frozenset(), l
 
 
 _PART_OF = "part of an outline already accounted for"
+_TAG_OF = "the tag of a column that is counted beside it"
 SHAPE_TOL = 1.15             # how far one width-to-depth ratio may stand from another and be the same shape
 SCALE_TOL = 0.06             # how far a drawn size may stand from the scheduled one and still show the sheet's scale
 
@@ -983,6 +984,7 @@ def _implied_scales(shapes: Sequence[dict], words: Sequence[dict], schedule: dic
     are of one shape. Only an outline that can be the mark's column is a witness: whole, with this one mark in it and nothing else filled
     or outlined like a column; and where something filled stands right beside the mark, that is what is measured."""
     out = []
+    of: Dict[int, Tuple[dict, tuple]] = {}
     solid = [s for s in shapes if INK.inked(s) and s["shape"] != "odd"]
     spots = [_centre(w["box"]) for w in words]
     for w in words:
@@ -996,6 +998,8 @@ def _implied_scales(shapes: Sequence[dict], words: Sequence[dict], schedule: dic
         if not inner:
             continue
         s = min(inner, key=lambda s: s["sides"][0] * s["sides"][1])
+        if not INK.inked(s) and s["shape"] == "rect":
+            of[id(s)] = (s, tuple(sorted({z for z in schedule["cells"].get(w["mark"], {}).values() if z}, key=str)))
         for z in {z for z in schedule["cells"].get(w["mark"], {}).values() if z}:
             got = None
             if z[0] == "round" and s["shape"] == "round":
@@ -1007,6 +1011,12 @@ def _implied_scales(shapes: Sequence[dict], words: Sequence[dict], schedule: dic
                 if PLAN_PPI[0] <= got <= PLAN_PPI[1] * 2.1:            # a drawing at a detail's scale is said as that; nothing is drawn larger
                     out.append((got, s))
                 break
+    # plain boxes all of one size on the paper round marks of different scheduled sizes are tags, and tell of no scale
+    boxes = [s for s, _z in of.values()]
+    if len(boxes) >= 4 and len({z for _s, z in of.values()}) >= 2:
+        a, b = (median([s["sides"][i] for s in boxes]) for i in (0, 1))
+        if all(abs(s["sides"][0] - a) <= 0.03 * a and abs(s["sides"][1] - b) <= 0.03 * b for s in boxes):
+            out = [(g, s) for g, s in out if id(s) not in of]
     return out
 
 
@@ -1063,14 +1073,18 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     words_here = phrases(page)
     ink = INK.Ink(page)
     raw = INK.raw_shapes(ink)
-    _mark_dashed(raw, _dashed_rects(page) if dashed is None else dashed)
+    dashed = _dashed_rects(page) if dashed is None else dashed
+    _mark_dashed(raw, dashed)
     word_spots = [(str(b[0]), _centre(b[1:5])) for b in page.directed_word_boxes]
     for s in raw:
         s["veiled"] = not s["dashed"] and any(_same_box(s["box"], v, 1.0) for v in page.veiled)
     diag = [(it[1], it[2]) for d in page.drawings if SC._lum(d.get("colour")) < SC.UNDERLAY_MIN and d.get("width") is not None for it in d["items"] if it[0] == "l"]
     lines = np.array([(*a, *b) for a, b in diag], dtype=float).reshape(-1, 4)
     rounds = [(*_centre(s["box"]), s["sides"][0] / 2.0) for s in raw if s["shape"] == "round" and 4.0 <= s["sides"][0] / 2.0 <= 24.0]
-    strip = _title_strip(page, lines, number)
+    strip = _title_strip(page, lines, number, title, rounds, dashed)
+    note_list = {m.group(1) for b in page.directed_word_boxes for m in (re.fullmatch(r"(\d{1,2})[.)]", str(b[0])),) if m} \
+        | {m.group(1) for w in words_here for m in (re.match(r"(\d{1,2})[.)]? +[A-Z]{2,}.* [A-Z]", w["text"].upper()),) if m}
+    letter_h = median([b[4] - b[2] if b[5] in ("ltr", "rtl") else b[3] - b[1] for b in page.directed_word_boxes if len(str(b[0])) > 1] or [7.0])
     norths = [b[1:5] for b in page.directed_word_boxes if str(b[0]).upper().strip(".") == "N"]
     bar_lines, layers = bar_strokes(page, words_here), _Layers(page)
     labels = _grid_words([s for s in raw if s["shape"] == "round" and not INK.inked(s)], word_spots, diag, schedule)
@@ -1115,7 +1129,7 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
         if s.get("shaded") and not (ppi and scheduled_size(s)):
             s["texture"] = 0
     drawn = [s for s in raw if INK.fits(s, ppi, scheduled_size)]
-    patches, walls = INK.patches(ink, drawn, ppi)
+    patches, walls = INK.patches(ink, drawn, ppi, max(z[-1] for z in sizes) * ppi if ppi and sizes else 0.0)
     # concrete drawn by strokes alone: a run of them of a column's size, with its four sides or without
     least, most = (INK.SIDE_MIN_IN * ppi, INK.LONG_MAX_IN * ppi) if ppi else (INK.PLAIN_MIN_PT, INK.INKED_MAX_PT)
     for h in ink.hatchings(least, most, [s["box"] for s in raw] + [s["box"] for s in patches]):
@@ -1127,6 +1141,10 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
         else:
             got["patch"] = "hatch"
         patches.append(got)
+    # and what the picture shows that no path explains
+    for b in SHOWN.unread(page, least, most):
+        if not any(INK._in_box(b, s["box"], 2.0) and INK.inked(s) for s in drawn + patches):
+            patches.append(dict(INK._patch(b, "rect", filled=True), unread=True))
 
     drawn_boxes = [s["box"] for s in raw if s["shape"] != "odd" and not s["dashed"] and (INK.inked(s) or scheduled_size(s))]
 
@@ -1211,6 +1229,13 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     def evidence(sh):
         return INK.inked(sh) or sh["hint"]
 
+    dots: Dict[int, List[str]] = {}
+
+    def on_line(sh) -> List[str]:
+        if id(sh) not in dots:
+            dots[id(sh)] = _on_a_line(sh, lines, words_here, shapes, schedule["marks"], ppi)
+        return dots[id(sh)]
+
     def shape_facts(sh) -> List[str]:
         """The facts that speak against an outline with no mark. The odd size of something filled is one only where its place speaks
         against it too."""
@@ -1220,19 +1245,26 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
         said = [_word_fact(t, c, sh, refs, schedule["marks"], sh["shape"] == "round" and _cut_across(sh, diag)) for t, c in texts]
         if INK.inked(sh):                                              # filled like concrete and called open: the two do not agree
             said = ["other_text" if f == "opening_words" else f for f in said]
-        facts += list(dict.fromkeys(f for f in said if f in CERT.IS_ELSE))[:1] or (["other_text"] if "other_text" in said else [])
+        facts += list(dict.fromkeys(f for f in said if f in CERT.IS_ELSE))[:1] or [f for f in ("bar_words", "other_text") if f in said][:1]
         if any(_in_shape(sh, *p) for p in labels) and sh["shape"] == "round":
             facts.append("grid_label")
         elif sh["shape"] == "round" and not INK.inked(sh) and len(texts) == 1 and re.fullmatch(r"\d{1,2}", texts[0][0]):
             facts.append("note_number")
+            # the same circle elsewhere on the sheet with other numbers, and a list of notes that begin with them
+            lone = {t for t, c in word_spots if re.fullmatch(r"\d{1,2}", t) and any(math.dist(c, (x, y)) <= 0.6 * r and abs(2 * r - sh["sides"][0]) <= 0.1 * sh["sides"][0]
+                                                                                     for x, y, r in rounds)}
+            if len(lone) >= 3 and len(lone & note_list) >= 3 and texts[0][0] in note_list:
+                facts.append("circles_alike")
+            if _title_sign(sh, plan_heads, [b for _v, b in found]):
+                facts.append("title_sign")
         if sh.get("triangle") and _at_line_end(sh, lines):
-            facts.append("arrow")
+            facts += ["arrow"] + (["sign_size"] if INK.is_arrow(sh["sides"]) else [])
         (x0, y0, x1, y1) = sh["box"]
         if strip and strip[0] - 1 <= x0 and strip[1] - 1 <= y0 and x1 <= strip[2] + 1 and y1 <= strip[3] + 1:
             facts.append("title_block")
         if sh["shape"] == "round" and not INK.inked(sh) and any(_box_gap(sh["box"], q) <= 0.5 * sh["sides"][0] and q[3] - q[1] >= 0.2 * sh["sides"][0] for q in norths) \
                 and not scheduled_size(sh):
-            facts.append("north")
+            facts += ["north"] + (["needle"] if _needle(sh, lines, ink.triangles) else [])
         if INK.inked(sh) and any(len(str(b[0]).strip()) == 1 and str(b[0]).strip().isalpha() and INK._in_box(sh["box"], b[1:5], 1.0)
                                  and 0.5 * (b[4] - b[2]) <= y1 - y0 for b in page.directed_word_boxes):
             facts.append("letter")
@@ -1248,11 +1280,13 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                 facts.append("broken")
             if sh["shape"] == "round" and _leader_out(diag, sh):
                 facts.append("line_out")
+            if sh["shape"] == "round" and len(texts) == 2 and _halved(sh, texts, lines):
+                facts.append("halved")
             if ink.crossed(sh["polygon"], sh["box"]):
                 larger = ppi and sizes and sh["sides"][0] > (max(z[1] for z in sizes) + SIZE_TOL_IN) * ppi \
                     and sh["sides"][0] * sh["sides"][1] > 1.2 * ppi * ppi * max(z[1] * z[-1] for z in sizes)
                 facts.append("opening" if larger else "crossed")
-            if sh.get("row", 1) >= 3:
+            if sh.get("row", 1) >= 3 or sh.get("cell") and _in_a_run(sh["box"], lines):
                 facts.append("treads")
             if any(st[0] == "counted" and _goes_under(sh["box"], shapes[j]["box"], lines) for j, st in shape_state.items()):
                 facts.append("goes_under")
@@ -1270,13 +1304,23 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                     INK._in_box(q, sh["box"], 1.0) and area(q) < 0.8 * area(sh["box"]) for q in over):
                 facts.append("panel")
             if sh["shape"] == "round" and _solid_form(sh, ppi, sizes) == ["small"]:
-                facts += [f for f in _on_a_line(sh, lines, words_here, shapes, schedule["marks"], ppi) if f == "bar"]
+                facts += [f for f in _dots(sh, shapes, on_line, letter_h) if f in ("bar", "dots_alike")] if "bar" in on_line(sh) else []
+        stands = [q for q in (shapes[j]["box"] for j, st in shape_state.items() if st[0] == "counted") if _box_gap(q, sh["box"]) <= 0]
+        if any(INK._in_box(q, sh["box"], 1.0) and not _same_box(q, sh["box"]) for q in stands):
+            facts.append("holds")
+        elif any(INK._in_box(sh["box"], q, 1.0) for q in stands):
+            facts.append("within")
+        if INK.inked(sh) and ppi and not scheduled_size(sh) and set(facts) & {"holds", "within"} and "size" not in facts:
+            facts.append("size")
         if sh.get("cell") and _leader_side(sh["box"], ink.triangles, lines):
             facts.append("leader_side")
         if sh.get("cell") and _bar_side(sh["box"], bar_lines):
             facts.append("bar_side")
         if ppi and INK.inked(sh) and _wall_run(sh, shapes, walls) > INK.LONG_MAX_IN * ppi:
-            facts.append("wall_run")
+            facts.append("wall_run")                                   # a piece of a wall, or a column as thick as its wall: it settles nothing alone
+            if sh.get("cell") and _no_end(sh["box"], list(walls) + [q["box"] for q in shapes if q is not sh and q["shape"] == "rect" and INK.inked(q)
+                                                                    and INK.fill_class(q) == INK.fill_class(sh)], lines):
+                facts.append("no_end")
         over = [shapes[j]["box"] for j, st in shape_state.items() if st[0] == "counted"]
         if sh.get("cell") and not sh.get("cut") and (sh.get("runs_on") or all(any(_on_edge(p, q, c) for c in over) for p, q in sh["ends"])):
             facts.append("runs_on")
@@ -1393,6 +1437,22 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
             free = [q for q in free if q is not w]
     held = {k: v for k, v in held.items() if v}
     # ── 2. the mark beside one ──
+    # boxed tags that a pattern over the whole sheet ties one to one to its columns
+    tag_pairs = _tag_boxes(shapes, held, ours, lines, ppi, schedule, scheduled_size)
+    # boxes that all have the size the schedule gives the marks in them may be columns drawn empty beside filled ones
+    own_size = all(any(z and _size_agrees(z, *(v / ppi for v in shapes[t]["sides"]), "rect") for z in schedule["cells"].get(held[t][0]["mark"], {}).values())
+                   for t, _k in tag_pairs)
+    for t, k in tag_pairs:
+        w = held.pop(t)[0]
+        name("plain_outline", f"the box round {w['printed']} is the tag of the column beside it", _centre(shapes[t]["box"]), None, t, (),
+             ["tag_of"] + ([] if own_size else ["tags_alike"]))
+        # the same mark printed at the column as well: one column, said twice
+        own = [q for q in free if q["marks"] == w["marks"] and _box_gap(q["box"], shapes[k]["box"]) <= BESIDE_H * q["h"]]
+        if k in held:
+            word_state[id(w)] = ("part", _TAG_OF)
+        else:
+            held[k] = [w] + own
+            free = [q for q in free if not any(q is o for o in own)]
     # where the columns are filled or speckled, a plain box round a mark is the mark's tag: its column is the outline at its side
     plain_marked = [k for k, ws in held.items() if not evidence(shapes[k]) and not shapes[k]["dashed"] and shapes[k]["shape"] != "round"
                     and any(w in ours for w in ws)]
@@ -1418,12 +1478,12 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     for wid, k in frames.items():
         if wid in used_w:
             del held[k]
-            part(k, why="the tag of a column that is counted beside it")
+            part(k, why=_TAG_OF)
     families = {_family(m) for m in schedule["marks"]} | ({""} if alias else set())
     columns = []
     for k, s in enumerate(shapes):
         if k in held:
-            ws, by = held[k], "inside"
+            ws, by = held[k], "inside" if k not in {c for _t, c in tag_pairs} else "beside"
         elif k in beside:
             ws, by = [beside[k]], "beside"
         else:
@@ -1440,9 +1500,11 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                 name("bubble" if s["shape"] == "round" else "plain_outline", f"{w['printed']!r} is the number of a sheet in a section or detail sign",
                      (cx, cy), None, k, ws, facts)
             elif lettered(w) or evidence(s) or _family(w["mark"]) in families or scheduled_size(s) and "note_number" not in facts:
+                # letters with a number in an outline of its own are how a column is tagged, whatever else is at it
+                tag = lettered(w) and re.search(r"\d", w["mark"]) and not s.get("cell")
                 name("mark_not_in_schedule", f"{w['printed']!r} stands in a column-shaped outline and is not in the column "
                                              "schedule", (cx, cy), w["mark"], k, ws,
-                     sure if lettered(w) or evidence(s) or _family(w["mark"]) in families else facts)
+                     [] if tag else sure if lettered(w) or evidence(s) or _family(w["mark"]) in families else facts)
             else:
                 name("plain_outline", f"a plain outline with {w['printed']!r} in it, not a mark of the schedule", (cx, cy), None, k, ws,
                      facts + ["other_text"])
@@ -1481,8 +1543,9 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
             continue
         if s["shape"] == "round" and not evidence(s) and not s["dashed"]:
             leader = ["line_out"] if _leader_out(diag, s) else []
-            sign = [f for f in shape_facts(s) if f in ("sheet_ref", "note_number", "elsewhere", "bar_words")]
+            sign = [f for f in shape_facts(s) if f in ("sheet_ref", "note_number", "elsewhere", "bar_words", "title_sign", "halved")]
             sign += ["cut_across"] if _cut_across(s, diag, ends=True) else []
+            sign += ["grid_label"] if _in_grid_row(s, w["printed"], V.grid_labels(rounds, word_spots, lines)) else []
             if not _has_round(schedule, w["mark"]) and not _shape_unknown(schedule, w["mark"]):
                 name("bubble", "a mark in a plain circle and the schedule gives this column no round size: a grid, detail or view "
                                "bubble, not counted", (cx, cy), w["mark"], k, ws, ["shape"] + leader + sign)
@@ -1629,21 +1692,35 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     corners = _pointers(shapes, page)
     order = sorted((k for k in range(len(shapes)) if k not in shape_state),
                    key=lambda k: (bool(shapes[k].get("cell")), not INK.inked(shapes[k]), "patch" in shapes[k], area(shapes[k]["box"])))
+    open_at = {n["k"] for n in named if n.get("k") is not None and not CERT.excluded(n["facts"])}
     for k in order:
         s = shapes[k]
+        if INK.inked(s) and not s.get("cell") and "patch" not in s:
+            under = [shapes[j] for j, st in shape_state.items() if st[0] == "counted" and _box_gap(s["box"], shapes[j]["box"]) <= 0]
+            if under and ink.borrowed(s, under):                       # all the ink in it stands in the counted column it lies under
+                shapes[k] = s = dict(s, texture=0, dark=False, filled=False, hatched=False, shaded=False)
         cx, cy = _centre(s["box"])
         b = s["box"]
         solid = INK.inked(s)
         # what stands in an outline that has its entry is part of it: another line of it, or something in it too small for a column.
         # A column's outline inside a much larger one (a bay between two beams) is not
         own_size = scheduled_size(s) if ppi else min(s["sides"]) >= PLAN_MIN_PT
-        inside_of = any(_box_gap(b, shapes[j]["box"]) <= 0 and (_in_shape(shapes[j], cx, cy) or _same_box(shapes[j]["box"], b))
-                        and (shape_state[j][0] == "counted" and (area(shapes[j]["box"]) <= 4 * area(b) or not own_size)
-                             or area(shapes[j]["box"]) <= 1.35 * area(b) or not solid and not own_size
-                             or not solid and area(shapes[j]["box"]) <= 4 * area(b) and INK.inked(shapes[j]))
-                        for j in taken)
-        if inside_of or any(_box_gap(b, shapes[j]["box"]) <= 0 and _in_shape(s, *_centre(shapes[j]["box"])) and
-                            (shape_state[j][0] == "counted" or not solid and area(b) <= 4 * area(shapes[j]["box"])) for j in taken):
+        tiny = max(s["sides"]) < (min(10.0, 0.8 * min(z[1] for z in sizes)) * ppi if ppi and sizes else PLAN_MIN_PT)
+
+        def absorbs(j) -> bool:
+            q, st = shapes[j], shape_state[j][0]
+            if _box_gap(b, q["box"]) > 0:
+                return False
+            if _drawn_again(s, q):
+                return True
+            into = _in_shape(q, cx, cy) or _same_box(q["box"], b)
+            if into and (tiny or st == "counted" and INK._in_box(b, q["box"], 1.0) and solid and "patch" in s):
+                return True                                            # too small for a column, or the counted column's own ink
+            if st == "counted" or j not in open_at:                    # a second outline over a counted one, or at a settled one, has its own entry
+                return False
+            return into and (area(q["box"]) <= 1.35 * area(b) or not solid and not own_size or not solid and area(q["box"]) <= 4 * area(b) and INK.inked(q)) \
+                or _in_shape(s, *_centre(q["box"])) and not solid and area(b) <= 4 * area(q["box"])
+        if any(absorbs(j) for j in taken):
             part(k)
             continue
         inside = [w for w in loose if id(w) not in word_state and _in_shape(s, *_centre(w["box"]))]
@@ -1657,7 +1734,7 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
             facts = [f for f in facts if f == "elsewhere"]
         if solid:
             if "small" in facts or "thin" in facts:
-                facts += _on_a_line(s, lines, words_here, shapes, schedule["marks"], ppi)
+                facts += _dots(s, shapes, on_line, letter_h)
                 if "leads_to_column" in facts:
                     facts = []
             if s.get("patch") == "speckle" and not any(o["drawn"] and INK._in_box(b, o["box"], 2.0) and area(o["box"]) <= 3.0 * area(b) for o in ink.outlines):
@@ -1674,9 +1751,10 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                and "sheet_ref" not in facts and _in_shape(s, *_centre(w["box"]))]
         run_in = _mark_run_into(page, s, schedule["marks"])
         if odd or run_in:
+            tag = odd and re.search(r"\d", odd[0]["mark"]) and not s.get("cell")
             name("mark_not_in_schedule", f"{odd[0]['printed'] if odd else run_in!r} stands in a column-shaped outline and is not in the column "
                                          "schedule (it may be a mark run into a note)", (cx, cy), odd[0]["mark"] if odd else None, k, odd + inside,
-                 [f for f in facts if f in CERT.IS_ELSE])
+                 [] if tag else [f for f in facts if f in CERT.IS_ELSE])
         elif looks:
             name("outline_without_mark" if sized or not ppi else "outline_other_size",
                  "drawn like a column of a schedule size and carries no mark" if sized else
@@ -1690,6 +1768,8 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
         else:
             name("plain_outline", "a plain outline of a column's size carries no mark", (cx, cy), None, k, inside, facts)
         taken.append(k)
+        if not CERT.excluded(named[-1]["facts"]):
+            open_at.add(k)
     # ── what stands in the schedule's own table ──
     head_at = [_centre(b) for b in heads]
     for s in drawn:
@@ -1715,19 +1795,23 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     like += [n for n in named if n.get("k") is not None and n not in like and not shapes[n["k"]].get("cell") and not CERT.excluded(n["facts"])
              and scheduled_size(shapes[n["k"]])]
     views = V.read(page, columns, [dict(n, outline=not shapes[n["k"]].get("cell") and not CERT.excluded(n.get("facts"))) for n in like], plan_heads, levels, the_floor, ink.strokes(),
-                   V.grid_labels(rounds, word_spots, lines), title)
+                   V.grid_labels(rounds, word_spots, lines), title, strip, words_here)
     goes_on = V.continues(words_here)
     if goes_on:
         views.why.append(f"the sheet says its plan goes on elsewhere: {goes_on!r}")
+    if views.drawings and views.views.get(None) in views.drawings.box and columns:
+        cut = _cut_by(page, dashed, rounds, words_here, views.drawings.box[views.views[None]])
+        if cut:
+            views.why.append(cut)
     plan = {"columns": columns, "named": named, "ppi": ppi, "scale_why": scale_why, "alias": alias, "stray": stray,
             "implied": [r for r, _s in implied], "title_levels": sorted({lv for h in plan_heads if h["strong"] for lv in h["levels"]}, key=_level_rank),
             "walls": [(round((b[0] + b[2]) / 2, 1), round((b[1] + b[3]) / 2, 1), b[2] - b[0], b[3] - b[1], ink.ways.get(tuple(b), "area"),
                        bool(views.at) and any(views.drawings.of(b) == q for q in views.at if q > 0) if views.drawings else None) for b in walls], "scales": sorted({round(v, 4) for v, _b in found}),
             "nts": any(re.search(r"\bN\.?T\.?S\b|NOT TO SCALE", p["text"].upper()) for p in words_here),
-            "drawn_things": len(page.drawings), "no_count": views.no_count, "views": None, "one": list(dict.fromkeys(views.why)),
+            "hidden": [b for b in page.hidden if not any(_same_box(b, s["box"], 1.5) for s in shapes)], "drawn_things": len(page.drawings), "no_count": views.no_count, "views": None, "one": list(dict.fromkeys(views.why)),
             "page": size,
             "inked_sides": [(*s["sides"], s["shape"]) for s in raw if INK.inked(s) and s["shape"] != "odd" and not in_table(s["box"])],
-            "things": [(*_centre(s["box"]), *s["sides"]) for s in shapes], "words": word_spots}
+            "things": [(*_centre(s["box"]), *s["sides"]) for s in (shapes if ppi else _all_closed(ink, shapes, raw))], "words": word_spots}
     main = views.views.get(None)
     # what is drawn in a ruled table or the title block, and not in the plan
     if views.drawings and isinstance(views.drawings, V.Slabs):
@@ -1755,6 +1839,10 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     elif not plan["no_count"] and main and not columns and views.drawings:
         x0, y0, x1, y1 = views.drawings.box[main]
         for n in named:
+            if n.get("k") is not None and not shapes[n["k"]].get("cell"):   # judged once every outline has its answer (floor_result)
+                cx, cy = _centre(n["box"])
+                n["second"] = not (x0 <= cx <= x1 and y0 <= cy <= y1) and any(
+                    q[0] <= cx <= q[2] and q[1] <= cy <= q[3] for j, q in views.drawings.box.items() if j != main and views.drawings.is_drawing(j))
             if n.get("k") is not None and views.drawings.of(n["box"]) != main:
                 cx, cy = _centre(n["box"])
                 if not (n["mark"] and n["kind"] != "bubble") and not (x0 - 6 <= cx <= x1 + 6 and y0 - 6 <= cy <= y1 + 6):
@@ -1796,6 +1884,15 @@ _OPENS = re.compile(r"^(OPEN|OPENING|OPNG\.?|OPN'?G|SHAFT|STAIRS?|ELEV\.?|ELEVAT
 _MEASURES = re.compile(r"^[XY]:?\s?[+\-]?\d+'?(-?\d+(\s?\d/\d)?)?\"?$|^(\(?\d+\)?-?)?#\d+.*$|^.*@\d+.*$|^(EL\.?|ELEV\.?)?[+\-]?\d+(\.\d+)?'(-?\d*.*)?$|^\d+(\s*\d/\d)?\"$")
 
 
+def _halved(sh: dict, texts: Sequence[tuple], lines) -> bool:
+    """A circle with one level line from side to side through its middle, one word over the line and one under it."""
+    (cx, cy), r = _centre(sh["box"]), sh["sides"][0] / 2.0
+    if not len(lines) or not min(c[1] for _t, c in texts) < cy - 0.15 * r or not max(c[1] for _t, c in texts) > cy + 0.15 * r:
+        return False
+    lo, hi = np.minimum(lines[:, 0], lines[:, 2]), np.maximum(lines[:, 0], lines[:, 2])
+    return bool(((np.abs(lines[:, 1] - lines[:, 3]) <= 0.5) & (np.abs(lines[:, 1] - cy) <= 0.12 * r) & (lo <= cx - 0.85 * r) & (hi >= cx + 0.85 * r)).any())
+
+
 def _word_fact(t: str, c, sh: dict, refs: frozenset, marks: Sequence[str], cut: bool) -> Optional[str]:
     """What one word standing in an outline proves of it: a sheet's number only when the set has that sheet, or in the lower half of a circle
     cut across; an opening, a bar, a level or a dimension only by its closed words. A short tag of letters and a number proves nothing."""
@@ -1811,23 +1908,119 @@ def _word_fact(t: str, c, sh: dict, refs: frozenset, marks: Sequence[str], cut: 
     return None if _MARK.match(t.strip(".")) else "other_text"
 
 
-def _title_strip(page, lines, number: Any) -> Optional[tuple]:
-    """The title block: the strip along one edge of the sheet that holds the sheet's own number, parted from the drawing by a line that runs
-    the whole frame. None when no such line is drawn."""
+def _all_closed(ink, shapes: Sequence[dict], raw: Sequence[dict]) -> List[dict]:
+    """Every closed thing of a sheet with no scale of its own, of any size a column can have at some scale: what its printed form is told by."""
+    have = list(shapes) + [s for s in raw if not any(s is q for q in shapes)]
+    return have + ink.cells(INK.PLAIN_MIN_PT + 2.0, INK.INKED_MAX_PT, [s["box"] for s in have])
+
+
+def _title_strip(page, lines, number: Any, title: Any = "", rounds: Sequence[tuple] = (), dashed: Sequence[tuple] = ()) -> Optional[tuple]:
+    """The title block: the strip along one edge of the sheet that holds the sheet's own number and its title, closed off by one solid line that
+    runs the whole frame. None when it is not shown to be one: no such line, a broken one, one with a grid label at its end, or one that lines
+    of the drawing cross."""
     ref = sheet_ref(number) if number else None
     spots = [b for b in page.directed_word_boxes if ref and sheet_ref(b[0]) == ref]
     if not spots or not len(lines):
         return None
     b = max(spots, key=lambda b: min(b[4] - b[2], b[3] - b[1]))
     at = ((b[1] + b[3]) / 2, (b[2] + b[4]) / 2)
+    own = set(re.sub(r"[^A-Z0-9 ]", " ", str(title or "").upper()).split())
     for i, size in ((0, (page.width, page.height)), (1, (page.height, page.width))):
         j = 1 - i
         run = lines[(np.abs(lines[:, i] - lines[:, i + 2]) <= 0.5) & (np.abs(lines[:, j] - lines[:, j + 2]) >= 0.85 * size[1])]
-        near = [float(v) for v in run[:, i] if at[i] - 0.25 * size[0] <= v < at[i]]
-        if near and at[i] >= 0.7 * size[0]:
-            x = max(near)
-            return (x, 0.0, page.width, page.height) if i == 0 else (0.0, x, page.width, page.height)
+        near = [q for q in run if at[i] - 0.25 * size[0] <= q[i] < at[i]]
+        if not near or at[i] < 0.7 * size[0]:
+            continue
+        q = max(near, key=lambda q: q[i])
+        x, lo, hi = float(q[i]), min(q[j], q[j + 2]), max(q[j], q[j + 2])
+        if any(abs(r[i] - x) <= 1.5 and abs(r[i + 2] - x) <= 1.5 and r[j + 2] - r[j] >= 0.5 * (hi - lo) for r in dashed):
+            return None
+        if any(abs(c[i] - x) <= 2.0 and min(abs(c[j] - lo), abs(c[j] - hi)) <= c[2] + 6.0 for c in rounds):
+            return None
+        past = (np.minimum(lines[:, i], lines[:, i + 2]) < x - 6.0) & (np.maximum(lines[:, i], lines[:, i + 2]) > x + 6.0)
+        short = np.abs(lines[:, i] - lines[:, i + 2]) < 0.85 * size[0]
+        mid = (lines[:, j] + lines[:, j + 2]) / 2
+        if (past & short & (mid > lo + 3.0) & (mid < hi - 3.0)).any():
+            return None
+        box = (x, 0.0, page.width, page.height) if i == 0 else (0.0, x, page.width, page.height)
+        there = {w for t, *c in page.directed_word_boxes if box[0] <= (c[0] + c[2]) / 2 and box[1] <= (c[1] + c[3]) / 2
+                 for w in re.sub(r"[^A-Z0-9 ]", " ", str(t).upper()).split()}
+        return box if own and len(own & there) >= 0.6 * len(own) else None
     return None
+
+
+def _in_a_run(b, lines) -> bool:
+    """Two opposite sides of this space are neighbours in a run of five lines and more, one behind the other at one and the same distance and
+    none longer than the space: a flight of treads, also where a break line or an arrow parts some of the spaces."""
+    if not len(lines):
+        return False
+    for i in (0, 1):
+        j = 1 - i
+        lo, hi = np.minimum(lines[:, j], lines[:, j + 2]), np.maximum(lines[:, j], lines[:, j + 2])
+        long_ = b[j + 2] - b[j]
+        on = (np.abs(lines[:, i] - lines[:, i + 2]) <= 0.5) & (lo >= b[j] - 3.0) & (hi <= b[j + 2] + 3.0) & (hi - lo >= 0.3 * long_)
+        at = sorted(lines[on, i].tolist())
+        has = lambda v: next((q for q in at if abs(q - v) <= 0.75), None)                         # noqa: E731
+        p, q = has(b[i]), has(b[i + 2])
+        if p is None or q is None or q - p < 2.0:
+            continue
+        step, n = q - p, 2
+        for v, way in ((p, -step), (q, step)):
+            while (v := has(v + way)) is not None:
+                n += 1
+        if n >= 5:
+            return True
+    return False
+
+
+def _in_grid_row(sh: dict, label: str, grids: Dict[tuple, List[float]]) -> bool:
+    """The label of a circle is one of three and more in a row that count up or down from grid line to grid line."""
+    cx, cy = _centre(sh["box"])
+    label = label.upper().strip(".:,() ")
+    for way in {k[0] for k, at in grids.items() if k[1] == label}:
+        th = math.radians(way * 10.0)
+        if not any(abs(v - (cy * math.cos(th) - cx * math.sin(th))) <= 6.0 for v in grids[(way, label)]):
+            continue
+        row = sorted((at[0], t) for (w, t), at in grids.items() if w == way and t.isdigit() == label.isdigit() and len(at) == 1)
+        said = [int(t) if t.isdigit() else t for _v, t in row]
+        if len(row) >= 3 and label in {t for _v, t in row} and said in (sorted(said), sorted(said, reverse=True)):
+            return True
+    return False
+
+
+def _title_sign(sh: dict, heads: Sequence[dict], scales: Sequence[tuple]) -> bool:
+    """A circle that stands right before the title of a drawing and the scale under it, as tall as the two: the number of the drawing."""
+    x0, y0, x1, y1 = sh["box"]
+    near = lambda q: 0.0 <= q[0] - x1 <= 0.75 * (x1 - x0) and y0 - 2.0 <= (q[1] + q[3]) / 2 <= y1 + 2.0       # noqa: E731
+    titles = [h["box"] for h in heads if near(h["box"])]
+    return any(near(b) and any(q[3] <= b[1] + 3.0 for q in titles) for b in scales)
+
+
+def _needle(sh: dict, lines, triangles: Sequence[tuple]) -> bool:
+    """A line through the middle of a circle that is about as long as it, or an arrow head on it: the needle of a north arrow. A grid line is far
+    longer."""
+    (cx, cy), r = _centre(sh["box"]), sh["sides"][0] / 2.0
+    if any(_box_gap(t, sh["box"]) <= 1.5 and abs((t[0] + t[2]) / 2 - cx) <= 1.2 * r and abs((t[1] + t[3]) / 2 - cy) <= 1.8 * r for t in triangles):
+        return True
+    if not len(lines):
+        return False
+    d = lines[:, 2:] - lines[:, :2]
+    n = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)
+    off = np.abs(d[:, 0] * (cy - lines[:, 1]) - d[:, 1] * (cx - lines[:, 0])) / n
+    far = np.maximum(np.hypot(lines[:, 0] - cx, lines[:, 1] - cy), np.hypot(lines[:, 2] - cx, lines[:, 3] - cy))
+    if ((n >= 1.2 * r) & (off <= 0.25 * r) & (far <= 3.0 * r)).any():
+        return True
+    # or an arrow head as large as the circle: two strokes that leave one point of it, to the left and to the right of its middle alike
+    at = [[tuple(q[:2]), tuple(q[2:])] for q in lines[(n >= r) & (far <= 1.15 * r)].tolist()]
+    arms = [(p, q) for ends in at for p, q in (ends, ends[::-1]) if 0.85 * r <= math.dist(p, (cx, cy)) <= 1.15 * r]
+    for i, (p, q) in enumerate(arms):
+        for t, u in arms[:i]:
+            if math.dist(p, t) <= 1.5 and abs(math.dist(p, q) - math.dist(t, u)) <= 0.1 * r:
+                in_ = math.atan2(cy - p[1], cx - p[0])
+                a, b = ((math.degrees(math.atan2(v[1] - p[1], v[0] - p[0]) - in_) + 180.0) % 360.0 - 180.0 for v in (q, u))
+                if abs(a + b) <= 10.0 and 10.0 <= abs(a) <= 60.0:
+                    return True
+    return False
 
 
 def _at_line_end(sh: dict, lines) -> bool:
@@ -1873,7 +2066,60 @@ def _points_at(words_here: Sequence[dict], page, circles: Sequence[dict], number
             x, y = _centre(p["box"])
             if not any(_in_shape(s, x, y) for s in circles):
                 out.setdefault(_whole_ref(m.group(0)), p["text"][:60])
+        # a sheet named by its number alone: "SEE DWG. 103". "SHEET 3 OF 20" counts pages
+        for m in re.finditer(r"\b(?:SHEET|SHT|DWG|DRAWING)S?\b\.?\s*(?:NO\.?\s*|#\s*)?(\d{1,4}(?:\.\d+)?)\b(?!\s*(?:OF|/)\s*\d)", p["text"].upper()):
+            out.setdefault("#" + m.group(1), p["text"][:60])
     return sorted(out.items())
+
+
+_BOUNDARY = re.compile(r"\bPROPERTY\b|\bLOT\b|\bSETBACK\b|\bP\.?L\.?$|\bSTREET\b|\bEASEMENT\b|\bRIGHT OF WAY\b|\bCURB\b")
+
+
+def _cut_by(page, dashed: Sequence[tuple], rounds: Sequence[tuple], words_here: Sequence[dict], plan: tuple) -> Optional[str]:
+    """A heavy broken line as long as the plan, beside it or across it, that nothing on the sheet explains: it may be a match line, and the plan a
+    part of the floor. Explained: a grid label at an end of it, words of a boundary along it, or such lines on all four sides."""
+    seen: List[Tuple[int, float, float, float]] = []
+    parts: Dict[Tuple[int, int], List[tuple]] = defaultdict(list)
+    broken = {tuple(round(v) for v in r) for r in dashed}
+    for d in page.drawings:
+        if float(d.get("width") or 0.0) < 1.2 or SC._lum(d.get("colour")) >= SC.UNDERLAY_MIN:
+            continue
+        whole = tuple(round(v) for v in d["rect"]) in broken
+        for it in d["items"]:
+            for i in (0, 1):
+                j = 1 - i
+                if it[0] == "l" and abs(it[1][i] - it[2][i]) <= 0.5:
+                    lo, hi = sorted((it[1][j], it[2][j]))
+                    if whole:
+                        seen.append((i, it[1][i], lo, hi))
+                    elif 1.0 <= hi - lo <= 60.0:
+                        parts[i, round(it[1][i])].append((lo, hi, it[1][i]))
+    for (i, _v), ps in parts.items():                                  # drawn dash by dash
+        ps.sort()
+        run = [ps[0]]
+        for p in ps[1:] + [(1e9, 1e9, 0.0)]:
+            if 1.0 < p[0] - run[-1][1] <= 24.0:
+                run.append(p)
+                continue
+            if len(run) >= 6:
+                seen.append((i, run[0][2], run[0][0], run[-1][1]))
+            run = [p]
+    out, sides = [], set()
+    for i, at, lo, hi in seen:
+        j = 1 - i
+        a, b, across = plan[j], plan[j + 2], plan[i + 2] - plan[i]
+        if lo > a + 0.05 * (b - a) or hi < b - 0.05 * (b - a) or not plan[i] - 0.25 * across <= at <= plan[i + 2] + 0.25 * across:
+            continue
+        sides |= {(i, 0)} if at <= plan[i] + 0.1 * across else {(i, 1)} if at >= plan[i + 2] - 0.1 * across else set()
+        if any(abs(c[i] - at) <= 3.0 and min(abs(c[j] - lo), abs(c[j] - hi)) <= c[2] + 12.0 for c in rounds):
+            continue
+        near = lambda q: q[i] - 20 <= at <= q[i + 2] + 20 and q[j + 2] >= lo and q[j] <= hi                 # noqa: E731
+        if any(_BOUNDARY.search(p["text"].upper()) and near(p["box"]) for p in words_here):
+            continue
+        out.append((i, at))
+    if out and len(sides) < 4:
+        return f"a heavy broken line runs the {'height' if out[0][0] == 0 else 'width'} of the plan and nothing says what it is: it may be a match line"
+    return None
 
 
 def _pasted_on(things: Sequence[dict], views, columns: Sequence[dict]) -> List[str]:
@@ -1898,6 +2144,15 @@ _ELSEWHERE = re.compile(r"\b(ABOVE|BELOW|UNDER|OVER|BEYOND|UP ONLY|DN ONLY|STOPS
 #: words that explain a sample of a column
 _EXPLAINS = re.compile(r"^[=:\- ]*((INDICATES|DENOTES|DESIGNATES|REPRESENTS|TYPICAL|TYP\.?|CONC\.?|CONCRETE|REINF\.?|REINFORCED|R\.?C\.?|NEW|EXISTING|EXIST\.?) )*"
                        r"(COLS?\.?|COLUMNS?)( (MARK|TAG|NUMBER|NO\.?|SIZE|ABOVE|BELOW|AND|&|SEE|PER|IN|SCHEDULES?|SCHED\.?|,))*[.,]?( SEE.*)?$")
+
+
+def _drawn_again(s: dict, q: dict) -> bool:
+    """The same outline drawn a second time: the same middle, the same sides, turned the same way."""
+    a, b = s["sides"], q["sides"]
+    if math.dist(_centre(s["box"]), _centre(q["box"])) > max(2.0, 0.08 * min(b)) or any(abs(x - y) > max(2.5, 0.1 * y) for x, y in zip(a, b)):
+        return False
+    m, n = ((v["box"][2] - v["box"][0], v["box"][3] - v["box"][1]) for v in (s, q))
+    return all(abs(x - y) <= max(3.0, 0.12 * max(b)) for x, y in zip(m, n))
 
 
 def _a_cell(s: dict, ppi: float, sized: bool) -> bool:
@@ -1964,6 +2219,57 @@ def _led(free, used_w, word_state, shapes, held, beside, shape_state, lines, sch
     return [(w, k) for w, k in ties if n[k] == 1]
 
 
+def _tag_boxes(shapes, held, ours, lines, ppi, schedule, scheduled_size) -> List[Tuple[int, int]]:
+    """[(box, column)] when the plain boxes round marks are the tags of the filled columns: boxes of one size, one mark in each, tied one to one
+    to the filled outlines of a scheduled size by one same offset or by a leader each, none left over on either side, and every column of
+    a size the schedule gives the mark in its box. Anything less, and nothing is tied."""
+    if not ppi:
+        return []
+    boxes = [k for k, ws in held.items() if not INK.inked(shapes[k]) and not shapes[k]["hint"] and shapes[k]["shape"] == "rect" and any(w in ours for w in ws)]
+    if len(boxes) < 4 or any(len(held[k]) != 1 or shapes[k]["dashed"] or shapes[k].get("gap") for k in boxes):
+        return []
+    a, b = (median([shapes[k]["sides"][i] for k in boxes]) for i in (0, 1))
+    if any(abs(shapes[k]["sides"][0] - a) > 0.12 * a or abs(shapes[k]["sides"][1] - b) > 0.12 * b for k in boxes):
+        return []
+    cols = [k for k, s in enumerate(shapes) if INK.inked(s) and "patch" not in s and not s["dashed"] and scheduled_size(s)]
+    if len(cols) != len(boxes) or set(cols) & set(boxes):
+        return []
+    mid = {k: _centre(shapes[k]["box"]) for k in boxes + cols}
+
+    def fits(got: Dict[int, int]) -> bool:
+        if len(got) != len(boxes) or len(set(got.values())) != len(cols):
+            return False
+        for t, k in got.items():
+            mark, s = held[t][0]["mark"], shapes[k]
+            if k in held and any(w["mark"] != mark for w in held[k]):
+                return False
+            if not any(z and _size_agrees(z, s["sides"][0] / ppi, s["sides"][1] / ppi, s["shape"]) for z in schedule["cells"].get(mark, {}).values()):
+                return False
+        return True
+    # by one offset
+    steps = Counter((round((mid[k][0] - mid[t][0]) / 6.0), round((mid[k][1] - mid[t][1]) / 6.0)) for t in boxes for k in cols
+                    if math.dist(mid[k], mid[t]) <= 4.0 * b + max(shapes[k]["sides"]))
+    for (i, j), _n in steps.most_common(6):
+        got = {}
+        for t in boxes:
+            near = [k for k in cols if math.dist(mid[k], (mid[t][0] + 6.0 * i, mid[t][1] + 6.0 * j)) <= 8.0]
+            if len(near) == 1:
+                got[t] = near[0]
+        if fits(got):
+            return sorted(got.items())
+    # by a leader each
+    got = {}
+    for t in boxes:
+        q, ties = shapes[t]["box"], set()
+        for x0, y0, x1, y1 in lines:
+            for p, e in (((x0, y0), (x1, y1)), ((x1, y1), (x0, y0))):
+                if _box_gap((*p, *p), q) <= 1.5 and _box_gap((*e, *e), q) > 1.5:
+                    ties |= {k for k in cols if _box_gap((*e, *e), shapes[k]["box"]) <= 2.0}
+        if len(ties) == 1:
+            got[t] = ties.pop()
+    return sorted(got.items()) if fits(got) else []
+
+
 def _signs_in(s: dict, raw: Sequence[dict], triangles: Sequence[tuple]) -> bool:
     """A plain outline with an arrow head, or a filled dot far smaller than itself, standing in it."""
     b, a = s["box"], s["sides"][0] * s["sides"][1]
@@ -2015,10 +2321,43 @@ def _bar_sizes(page) -> List[tuple]:
     return [(t, x0, (top + bot) / 2, bot - top) for t, x0, top, _x1, bot, _d in page.directed_word_boxes if t.startswith("#")]
 
 
+#: the words a leader's dot may be explained by, and the words that may stand with them. Closed: a tag, a size or any other word leaves the dot open
+_THINGS = frozenset(("SLAB SLABS BEAM BEAMS WALL WALLS EDGE OPENING OPENINGS REBAR REBARS BARS BAR REINF REINFORCING REINFORCEMENT STEP STEPS DEPRESSION DEPRESSED DROP "
+                     "RECESS CURB CURBS PAD PADS STIRRUP STIRRUPS DOWEL DOWELS JOINT JOINTS WATERSTOP EMBED EMBEDS PLATE PLATES ANCHOR ANCHORS SLEEVE SLEEVES PIPE DRAIN "
+                     "RAILING STAIR STAIRS SHAFT PIT DECK FILL TOPPING INSULATION MEMBRANE TENDON TENDONS SLOPE FINISH MESH BLOCK MASONRY CMU LINTEL LEDGE HAUNCH").split())
+_WITH = frozenset(("SEE TYP TYPICAL OF AT THE AND TO FOR IN ON WITH W/ PER ALL ALONG UP DN DOWN TOP BOT BOTTOM T&B EACH WAY EW E.W EF E.F ADDED ADDITIONAL ADD'L CONT "
+                   "CONTINUOUS UON U.O.N UNO U.N.O NOTE NOTES DWG DWGS DRAWING DRAWINGS ARCH ARCHITECTURAL ARCH'L DETAIL DETAILS SECTION LINE FACE & T B").split())
+_BAR_CALL = re.compile(r"(\(?\d+\)?-?)?#\d+(@\d+(\"|''|O\.?C\.?)*)?(T|B|T&B|EW)?")
+
+
+def _names_a_thing(note: str) -> bool:
+    """Every word of a leader's note is on the closed list, and one of them names a thing that is no column."""
+    words = [w for w in (w.strip(".,:;()") for w in note.split()) if w]
+    return any(w in _THINGS or _BAR_CALL.fullmatch(w) for w in words) and all(w in _THINGS or w in _WITH or w.isdigit() or _BAR_CALL.fullmatch(w) for w in words)
+
+
+def _dots(s: dict, shapes: Sequence[dict], on: Callable[[dict], List[str]], tall: float) -> List[str]:
+    """What a small filled dot is by the lines at it (`on`), and whether the sheet has a row of its like: a drafting dot is no larger than the
+    sheet's lettering (`tall`), and the same dot ends other leaders or bars. One dot alone, or a larger one, may be a post."""
+    got = on(s)
+    if "leads_to_column" in got:
+        return got
+    if not got or max(s["sides"]) > tall:
+        return []
+    a = max(s["sides"])
+    alike = 0
+    for q in shapes:
+        if q is not s and INK.inked(q) and abs(max(q["sides"]) - a) <= 0.12 * a and abs(min(q["sides"]) - min(s["sides"])) <= 0.12 * a and set(on(q)) & {"bar", "leader"}:
+            alike += 1
+            if alike >= 2:
+                return got + ["dots_alike"]
+    return got
+
+
 def _on_a_line(s: dict, lines, words_here: Sequence[dict], shapes: Sequence[dict], marks: Sequence[str],
                ppi: Optional[float] = None) -> List[str]:
     """What a small filled dot is joined to: "bar" when a line runs through it that has a bar size ("#5@12") written along it, "leader"
-    when one line and no other points at its middle, ends at it, and starts at some words that are no column mark and at no other
+    when one line and no other points at its middle, ends at it, and starts at words that name some other thing and nothing else, and at no other
     outline."""
     if not len(lines):
         return []
@@ -2051,7 +2390,7 @@ def _on_a_line(s: dict, lines, words_here: Sequence[dict], shapes: Sequence[dict
             if _SAYS_COLUMN.search(note) or _SAYS_IN.search(note) and not _SAYS_OTHER.search(note) \
                     or ppi and any(_sizes_agree(z, [v / ppi for v in size]) for z in drawn if z):
                 return ["leads_to_column"]
-            return [] if any(q is not s and INK.inked(q) and _box_gap((*at, *at), q["box"]) <= 3.0 for q in shapes) else ["leader"]
+            return [] if not _names_a_thing(note) or any(q is not s and INK.inked(q) and _box_gap((*at, *at), q["box"]) <= 3.0 for q in shapes) else ["leader"]
         go = [(int(j), 1 - q) for q in (0, 1) for j in np.nonzero(np.hypot(*(lines[:, 2 * q:2 * q + 2] - at).T) <= 1.0)[0] if int(j) not in seen]
         if bends >= 3 or len(go) > 4:
             continue
@@ -2097,7 +2436,7 @@ class _Layers:
     the thing is drawn on such layers, and the columns have a layer of their own: a set drawn on one layer, or with other names, says nothing
     here."""
 
-    _ELSE = frozenset(("DIM DIMS DIMENSION DIMENSIONS ANNO LABEL LABELS TEXT TTLB GRID GRIDS COORDINATES PROPERTY REBAR REBARS STAIR STAIRS SYMBOL SYMBOLS "
+    _ELSE = frozenset(("DIM DIMS DIMENSION DIMENSIONS ANNO LABEL LABELS TEXT TTLB GRID GRIDS COORDINATES PROPERTY REBAR REBARS SYMBOL SYMBOLS "
                        "STRESS TENDON TENDONS FOOTING FOOTINGS FTG BELOW").split())
     _COLUMN = frozenset(("COL", "COLS", "COLUMN", "COLUMNS"))
 
@@ -2229,6 +2568,8 @@ def _wall_run(sh: dict, shapes: Sequence[dict], walls: Sequence[tuple]) -> float
     i = 0 if b[2] - b[0] >= b[3] - b[1] else 1                         # the way it runs; a wall's crossed piece may be short, so both are tried
     best = 0.0
     alike = [q["box"] for q in shapes if q is not sh and q["shape"] == "rect" and INK.inked(q) == INK.inked(sh) and INK.fill_class(q) == INK.fill_class(sh)]
+    # a thing is no evidence about itself: a piece of ink that it is a part of says nothing of how thick the strip beside it is
+    walls = [q for q in walls if not _over(q, b)]
     for i in (i, 1 - i):
         j = 1 - i
         run = [q for q in alike + list(walls) if abs(q[j] - b[j]) <= 1.5 and abs(q[j + 2] - b[j + 2]) <= 1.5]
@@ -2243,6 +2584,25 @@ def _wall_run(sh: dict, shapes: Sequence[dict], walls: Sequence[tuple]) -> float
         if hi - lo > (b[i + 2] - b[i]) + 1.0:
             best = max(best, hi - lo)
     return best
+
+
+def _no_end(b, walls: Sequence[tuple], lines) -> bool:
+    """A length of a wall that only a line of something else cuts off: the wall's own ink goes on past this end at the same thickness, and every
+    stroke along the end runs on past both sides of the wall. An outline's own end stops at its corners."""
+    if not len(lines):
+        return False
+    for i in (0, 1):
+        j, thick = 1 - i, b[3 - i] - b[1 - i]
+        for end, way in ((b[i], -1), (b[i + 2], 1)):
+            past = end + way * 0.5 * thick
+            if not any(abs(q[j] - b[j]) <= 1.5 and abs(q[j + 2] - b[j + 2]) <= 1.5 and q[i] <= min(past, end + 1.5) and q[i + 2] >= max(past, end - 1.5)
+                       for q in walls):
+                continue
+            lo, hi = np.minimum(lines[:, j], lines[:, j + 2]), np.maximum(lines[:, j], lines[:, j + 2])
+            on = (np.abs(lines[:, i] - end) <= 1.5) & (np.abs(lines[:, i + 2] - end) <= 1.5) & (np.minimum(hi, b[j + 2]) - np.maximum(lo, b[j]) >= 0.25 * thick)
+            if on.any() and (lo[on] <= b[j] - 0.5 * thick).all() and (hi[on] >= b[j + 2] + 0.5 * thick).all():
+                return True
+    return False
 
 
 def _goes_under(b, c, lines) -> bool:
@@ -2553,6 +2913,7 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False, s
                 "named": [{"kind": "unsplit_sheet", "mark": None, "at": None, "open": True, "why": why}] + left}
     scale = scale_proof(plan, sisters)
     named, left = [], []
+    second = False
     for n in plan["named"]:
         facts = [f for f in n["facts"] if scale["held"] or f not in SCALED_FACTS]
         if n.get("empty") and plan.get("set_solid") and not n.get("speaks"):
@@ -2563,6 +2924,7 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False, s
             facts.append("schedule_ends")
         if n.get("speaks"):
             facts = []
+        second = second or bool(n.get("second")) and not CERT.excluded(facts)
         n = {k: v for k, v in n.items() if k in ("kind", "mark", "at", "why", "size", "solid")}
         n["facts"] = facts
         if CERT.excluded(facts) and n["kind"] not in ("dashed", "bubble") or CERT.excluded(facts) and not n["mark"]:
@@ -2596,8 +2958,9 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False, s
         elif r.get("ends_here") and c.get("box") and any(q is not c and q["mark"] != c["mark"] and q.get("box") and INK._in_box(q["box"], c["box"], 1.0)
                                                          and q.get("drawn_in") and c.get("drawn_in") and q["drawn_in"][1] < 0.8 * c["drawn_in"][1]
                                                          for q in plan["columns"]):
+            z = schedule["cells"].get(c["mark"], {}).get(stories_at(schedule, level)[0])       # the outline is another column's too: its size is not this one's
             named.append({"kind": "ends_here", "mark": c["mark"], "at": c["at"], "facts": ["schedule_ends", "holds"],
-                          "size": "{:g}x{:g} in".format(*c["drawn_in"]),
+                          "size": size_text(z) + " by the schedule" if z else "size not read",
                           "why": f"the schedule ends {c['mark']} below the {the_floor(level)}, and the outline its mark stands in holds another column"})
         else:
             named.append({"kind": "ends_here" if r.get("ends_here") else "contradiction", "mark": c["mark"], "at": c["at"], "why": r["why"],
@@ -2617,28 +2980,22 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False, s
             if any(n.get("mark") == m and n["kind"] not in ("mark_in_words", "number_not_taken_as_mark", "mark_without_outline") for n in named) \
                     or not must and any(n.get("mark") == m for n in left):
                 continue
-            if ends_at(schedule, m, level):
-                facts = ["schedule_ends"] + (["drawn_broken_here"] if m in seen_below else [])
+            if ends_at(schedule, m, level):                            # the schedule stops it below and the plan shows no such mark: they agree
+                ended.append(m)
+                continue
             it = _at_its_place(plan, under, schedule, level, m)
             if it:
-                broken = "broken" in it["facts"] or it.get("empty") and plan.get("set_solid")
-                facts += ["drawn_broken_here" if "broken" in it["facts"] else "drawn_empty_here"] if broken and facts and len(facts) < 2 else []
                 named.append({"kind": "scheduled_not_found" if must else "scheduled_one_side_not_found", "mark": m, "at": it["at"], "facts": facts,
-                              "size": it.get("size"), "why": f"no mark could be read at the outline that stands where the floor below has {m}: it may be {m}"
-                              + (f", which the schedule ends below the {the_floor(level)}" if "schedule_ends" in facts else "")})
-                continue
-            if facts == ["schedule_ends"]:
-                ended.append(m)
+                              "size": it.get("size"), "why": f"no mark could be read at the outline that stands where the floor below has {m}: it may be {m}"})
                 continue
             named.append({"kind": "scheduled_not_found" if must else "scheduled_one_side_not_found", "mark": m, "at": None, "facts": facts,
                           "why": f"the schedule has {m} {'under and over' if must else 'under or over'} "
                                  f"the {the_floor(level)} and no confirmed outline carries it on the plan"})
-    # a mark the schedule ends under this floor and that is not here: it stops below, unless something drawn like a column has no answer yet
-    answered = not any(CERT.is_open(n) and (n.get("size") or n.get("solid")) for n in named)
+    # an outline with no answer may still be one of these: it keeps the floor open by itself, under its own proof
     for m in ended:
-        named.append({"kind": "scheduled_one_side_not_found", "mark": m, "at": None, "facts": ["schedule_ends"] + (["nothing_open"] if answered else []),
-                      "why": f"the schedule ends {m} below the {the_floor(level)} and the plan does not show it"
-                             + ("" if answered else ", but shows outlines with no answer: one of them may be it")})
+        named.append({"kind": "scheduled_one_side_not_found", "mark": m, "at": None, "ends": True, "facts": ["schedule_ends", "not_shown"] +
+                      (["drawn_broken_here"] if m in seen_below else []),
+                      "why": f"the schedule ends {m} below the {the_floor(level)} and the plan does not show it"})
     if not plan["ppi"] and confirmed:
         named.append({"kind": "sizes_not_checked", "mark": None, "at": None, "why": scale["said"] + ", sizes not checked"
                       if "sizes" not in scale["said"] else "no scale on this sheet, sizes not checked"})
@@ -2648,15 +3005,19 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False, s
     open_ = [n for n in named if n["open"]]
     off = [n for n in open_ if n["kind"] in SCHEDULE_KINDS]
     odd = [n for n in open_ if n["kind"] not in SCHEDULE_KINDS + ("sizes_not_checked",)]
+    lost = [q for q in plan.get("ledger") or [] if q["what"] == "outline" and (q["state"] not in ("counted", "named", "part") or
+                                                                               q["state"] == "part" and q["why"] not in (_PART_OF, _TAG_OF))]
     at_floor = sorted({m for m in schedule["marks"] if above is not None and above in schedule["cells"].get(m, {})}, key=_natural)
     found = {c["mark"] for c in confirmed}
     if found != set(at_floor) and not off:
         off = [{"mark": m} for m in sorted(found ^ set(at_floor), key=_natural)]
+    one = list(plan["one"]) + (["outlines of a column's size stand in more than one drawing on this sheet"] if second else [])
     cert = [
-        CERT.proof(CERT.ONE_DRAWING, not plan["one"], "; ".join(plan["one"]) or
+        CERT.proof(CERT.ONE_DRAWING, not one, "; ".join(one) or
                    (f"all {len(confirmed)} stand in the one plan drawn on the sheet" if confirmed else "the sheet draws one plan")),
-        CERT.proof(CERT.NOTHING_LEFT_OUT, not odd and not plan.get("pasted"), "; ".join(([_count_words(odd)] if odd else []) + list(plan.get("pasted") or [])[:3])
-                   if odd or plan.get("pasted") else
+        CERT.proof(CERT.NOTHING_LEFT_OUT, not odd and not lost and not plan.get("pasted"),
+                   "; ".join(([_count_words(odd)] if odd else []) + ([f"{len(lost)} outlines with no answer"] if lost else []) + list(plan.get("pasted") or [])[:3])
+                   if odd or lost or plan.get("pasted") else
                    f"{len(left)} other outlines of a column's size are each left out for two reasons"),
         CERT.proof(CERT.SCHEDULE_AGREES, not off and not gaps and above is not None,
                    "the schedule and the plan do not show the same marks here: " + ", ".join(dict.fromkeys(str(n["mark"]) for n in off)) if off else
@@ -2668,7 +3029,7 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False, s
     return {"level": level, "count": len(confirmed), "by_mark": dict(Counter(c["mark"] for c in confirmed)),
             "by_size": dict(Counter(c["size"] or (f"{SIZE_TO_SETTLE}, {c['to_settle']}" if c["to_settle"] else SIZE_OPEN)
                                     for c in confirmed)),
-            "columns": confirmed, "named": named, "left_out": _grouped(left) + _long_walls(plan), "certificate": cert}
+            "columns": confirmed, "named": named, "left_out": _grouped(left) + _long_walls(plan) + _unseen(plan), "certificate": cert}
 
 
 def _long_walls(plan: dict) -> List[dict]:
@@ -2684,6 +3045,18 @@ def _long_walls(plan: dict) -> List[dict]:
         by[why, size, way == "body" and bool(inside)].append([x, y])
     return [{"why": why, "size": z, "n": len(at), "at": at[:PLACES_KEPT], "solid": True, "walls": wall, **({} if wall else {"ink": True})}
             for (why, z, wall), at in sorted(by.items(), key=lambda t: str(t[0]))]
+
+
+def _unseen(plan: dict) -> List[dict]:
+    """What the file holds at a column's size and the print does not show: under a white patch, white on white, or cut off."""
+    ppi, by = plan.get("ppi"), defaultdict(dict)
+    for b in plan.get("hidden") or ():
+        w, h = sorted((b[2] - b[0], b[3] - b[1]))
+        if ppi and (w < INK.SIDE_MIN_IN * ppi or h > INK.LONG_MAX_IN * ppi) or not ppi and (w < PLAN_MIN_PT or h > INK.INKED_MAX_PT):
+            continue
+        by[f"about {round(w / ppi)}x{round(h / ppi)} in" if ppi else None][round((b[0] + b[2]) / 2), round((b[1] + b[3]) / 2)] = True
+    return [{"why": "it cannot be seen on the print", "size": z, "n": len(at), "at": [list(p) for p in at][:PLACES_KEPT], "solid": False, "unseen": True}
+            for z, at in sorted(by.items(), key=lambda t: str(t[0]))]
 
 
 def _count_words(items: Sequence[dict]) -> str:
@@ -3014,6 +3387,7 @@ def _goes_on(plan: dict, page_row: dict, level: str, struct: Sequence[dict], pla
     letters = own.split("-")[0]
     by = {_whole_ref(q.get("sheet_number")) or str(q.get("sheet_number")): q for q in struct}
     for ref, text in plan.get("points") or []:
+        ref = f"{letters}-{ref[1:]}" if ref.startswith("#") else ref
         if ref == own or ref.split("-")[0] != letters:
             continue
         q = by.get(ref)

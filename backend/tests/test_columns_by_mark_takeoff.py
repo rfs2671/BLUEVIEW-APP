@@ -123,7 +123,7 @@ def test_what_unfinishes_a_floor_is_said_with_its_mark_size_and_place(kind):
     p, _rows, _page = read(track({"FLOOR_2": floor(3, named=[
         {"kind": kind, "mark": "C7", "at": [720, 360], "size": "16x36 in", "open": True, "why": "it may be a column"}])}))
     assert the_number(p).minimum
-    assert any(all(w in n.what for w in ("C7", "16x36 in", "10.0 in from the left, 5.0 in from the top")) for n in p.left_out())
+    assert any(all(w in n.what for w in ("C7", "16x36 in", "10.0 in from the left, 5.0 in from the top")) for n in p.may_be_more())
 
 
 def test_the_sentences_hold_no_codes_and_the_cell_beside_the_number_is_short():

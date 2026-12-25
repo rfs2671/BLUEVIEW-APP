@@ -130,7 +130,8 @@ class NotChecked(NamedTuple):
     what: str               # a short plain reason
     count: int
     kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line; "named": a sheet that leaves no total short;
-                           # "check": counted, worth a look; "settled": shown to be something else, in no number and no question
+                           # "check": counted, worth a look; "more": about a floor whose number is in the total, and may be larger;
+                           # "settled": shown to be something else, in no number and no question
     noun: Tuple[str, str] = ()   # what one counted entry IS when it is not a "line" (a sheet, a riser tag)
     places: Tuple[Tuple[str, str], ...] = ()   # every (set, trade) it is left out of, when more than its own: one entry, said once
 
@@ -180,6 +181,7 @@ class Plain(NamedTuple):
     type_gaps: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()   # (set, trade, marks): types with no row of their own
     to_check: Tuple[NotChecked, ...] = ()   # what IS in the numbers and a person should look at
     passed_over: Tuple[NotChecked, ...] = ()   # looked at and shown to be something else: in no number and no question
+    more: Tuple[NotChecked, ...] = ()       # what IS in the numbers as "at least", and may be larger
     typical: Tuple[Tuple[str, str], ...] = ()      # (floor, sheet): floors one typical plan is counted for, e.g. ("5", "A-105")
 
     def floor_heading(self, f: str) -> str:
@@ -190,6 +192,10 @@ class Plain(NamedTuple):
     def left_out(self) -> List[NotChecked]:
         """What is NOT in the numbers."""
         return list(self.not_checked)
+
+    def may_be_more(self) -> List[NotChecked]:
+        """What IS in the numbers as "at least", and what may be added to it."""
+        return list(self.more)
 
     def please_check(self) -> List[NotChecked]:
         """What IS in the numbers and worth a person's look."""
@@ -256,7 +262,7 @@ _DOOR_LINE = re.compile(
     r"|An opening with no tag, no door leaf and no swing drawn .*)")
 
 
-from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, NO_NUMBER, NOT_IN_FIGURE, SETTLED  # noqa: E402
+from lib.plan_takeoff_trades import ALL_COLUMNS, CHECK, COLUMN_ITEM, MAY_BE_MORE, NO_NUMBER, NOT_IN_FIGURE, SETTLED  # noqa: E402
 
 
 def _said_once(notes: Sequence[str]) -> str:
@@ -1058,7 +1064,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             look[key] = look.get(key, 0) + 1
     if tr is not None:
         refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused
-                    if l.status not in (CHECK, SETTLED)]
+                    if l.status not in (CHECK, SETTLED) and l.note != MAY_BE_MORE]
     marks: Dict[Tuple[str, str, str], List[str]] = defaultdict(list)
     sf_types: Dict[str, set] = defaultdict(set)
     sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
@@ -1114,12 +1120,15 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                                     for l in (tr.refused if tr is not None else []) if l.status == s)) for s in (CHECK, SETTLED)}
     for key in apart[CHECK]:
         look[key] = look.get(key, 0) + 1
+    more = dict.fromkeys((which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason)) for l in (tr.refused if tr is not None else [])
+                         if l.status not in (CHECK, SETTLED) and l.note == MAY_BE_MORE)
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
     return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
                  tuple(NotChecked(sk, t, w, n, "check") for (sk, t, w), n in look.items()),
-                 tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]), typical_floors_of(takeoff))
+                 tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]),
+                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more), typical_floors_of(takeoff))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
@@ -1193,10 +1202,14 @@ def area_table(p: "Plain", k: str) -> Tuple[List[str], List[List[Any]], List[Any
 def printed_who(q: "PrintedRoom") -> str:
     return f"Apartment {q.unit}" if q.unit else "Floor level"
 
-def _counted_words(n: int, least: int = 0) -> str:
-    if n == 0 and least:
-        return f"No count is final yet: {least} {'is' if least == 1 else 'are'} \"at least\""
-    return "No items are counted" if n == 0 else f"{n} item{'s are' if n != 1 else ' is'} counted"
+def _counted_words(rows: Sequence[Item]) -> str:
+    """How many rows of these show a number, those that are sure and those that are "at least" apart."""
+    rows = [r for r in rows if not is_sum_row(r)]
+    sure, least = sum(1 for r in rows if r.checked), sum(1 for r in rows if not r.checked and r.minimum and r.qty is not None)
+    be = "is" if least == 1 else "are"
+    if not sure:
+        return f"No count is final yet: {least} {be} \"at least\"" if least else "No items are counted"
+    return f"{sure} item{'s are' if sure != 1 else ' is'} counted" + (f", and {least} more {be} counted as \"at least\"" if least else "")
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -1344,7 +1357,7 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
             # one entry per Not-checked entry, in the page's own plain words (those that leave something out add up to `not_checked`)
             "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked],
             # in the numbers, and worth a look: never among what was left out
-            "to_check": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.to_check],
+            "to_check": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.please_check() + p.may_be_more()],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
                          for t in tallies(p, heights)],
             "room_areas": areas}
@@ -1389,7 +1402,12 @@ def not_in_totals(p: Plain, k: str, trade: str):
 
 def to_check(p: Plain, k: str, trade: str) -> List[NotChecked]:
     """What one trade's numbers hold and a person should look at."""
-    return [n for n in p.to_check if n.set_key == k and n.trade == trade]
+    return _of(p.to_check, k, trade)
+
+
+def _of(entries: Iterable[NotChecked], k: str, trade: str) -> List[NotChecked]:
+    """The entries of one trade in one set."""
+    return [n for n in entries if n.set_key == k and n.trade == trade]
 
 
 #: a longer list is no paragraph: each of its entries stands on a line of its own
@@ -1408,6 +1426,12 @@ def not_in_totals_lines(p: Plain, k: str, trade: str) -> List[str]:
         f"{left_out_words(trade, n.count, n.noun)} \u2013 {n.what}" for n in ns]
 
 
+def more_lines(p: Plain, k: str, trade: str) -> List[str]:
+    """The entries of one trade in one set that are in its numbers as "at least": a heading and a line for each."""
+    ns = _of(p.may_be_more(), k, trade)
+    return [f"{MORE_TITLE}: {_plural(len(ns), 'entry', 'entries')}, one on each line."] + [n.what for n in ns] if ns else []
+
+
 def _fmt(q) -> str:
     if q is None:
         return ""
@@ -1420,6 +1444,9 @@ def _sets(p: Plain, only: Optional[str]) -> List[str]:
 
 CHECK_TITLE = "Counted, but check"
 CHECK_INTRO = "These are in the numbers above. Look at the drawings named here before you order."
+MORE_TITLE = "In the numbers, but there may be more"
+MORE_INTRO = ("The floors below ARE in the numbers above, as \"at least\". Each line says what was seen and not counted, or what could not be "
+              "proven, on that floor. Please look at it on the drawings.")
 SETTLED_TITLE = "Appendix: looked at and left out"
 SETTLED_INTRO = ("Each of these was read as something else, for the reasons given. They are in no number above and nothing here is waiting "
                  "for an answer; the list is for whoever wants to see what was passed over.")
@@ -1499,6 +1526,10 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             if look:
                 out.append(f"<h4>{e(CHECK_TITLE)} ({len(look)})</h4><p class='small'>{e(CHECK_INTRO)}</p><ul>"
                            + "".join(f"<li>{e(n.what)}</li>" for n in look) + "</ul>")
+            more = _of(p.may_be_more(), k, tname)
+            if more:
+                out.append(f"<h4>{e(MORE_TITLE)} ({len(more)})</h4><p class='small'>{e(MORE_INTRO)}</p><ul>"
+                           + "".join(f"<li>{e(n.what)}</li>" for n in more) + "</ul>")
     out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
     if walls:
         out.append(_walls_html(walls))
@@ -1543,7 +1574,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     nc = [n for n in p.not_checked if n.in_set(only)]
     below = ("The entries below (a count of rooms, riser tags or sheets, then why) are NOT in the numbers above. Please check them by hand on the drawings."
              if left_out_count(nc) or not nc else "Nothing below is missing from them.")
-    out.append(f"<h2>Not checked ({left_out_count(nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked and not is_sum_row(r)), sum(1 for r in p.rows if r.minimum and not is_sum_row(r)))} above. {below}</p><ul>")
+    out.append(f"<h2>Not checked ({left_out_count(nc)})</h2><p class='intro'>{_counted_words([r for r in p.rows if only in (None, r.set_key)])} above. {below}</p><ul>")
     left, named = [n for n in nc if n.kind != "named"], [n for n in nc if n.kind == "named"]
     for n in left + [None] * bool(named) + named:
         if n is None:

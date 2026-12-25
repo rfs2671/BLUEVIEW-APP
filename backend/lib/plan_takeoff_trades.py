@@ -1138,6 +1138,8 @@ COLUMN_ITEM = "Concrete column"
 ALL_COLUMNS = "All concrete columns"
 #: the note of a refused line that stands for a floor with no number at all (the By floor page then says "not counted")
 NO_NUMBER = "no number for this floor"
+#: the note of a refused line about a floor whose number IS in the total: what it says of can only make that number larger
+MAY_BE_MORE = "in the number, and there may be more"
 #: in the note of a size's line on a floor where some counted column has no settled size
 NOT_IN_FIGURE = "are not in this figure"
 #: columns the outline reader placed where no count by mark exists: always "at least"
@@ -1307,6 +1309,7 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
         by_size["size not settled"] = by_size.get("size not settled", 0) + short
 
     def left(what: str, why: str, where: str = both, status: str = REFUSED, note: str = ""):
+        note = note or (MAY_BE_MORE if status == REFUSED and f.get("count") is not None else "")
         refused.append(TLine(STRUCTURE, COLUMN_ITEM, what, "Count", words, where, label, None, "ea", _COLUMN_METHOD, where or sched,
                              "", status, note, why))
     def settled(why: str):
@@ -1344,15 +1347,20 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
             if p.get("held") is not True and p.get("proof") in (CERT.ONE_DRAWING, CERT.SCALE):
                 left("", f"Columns, {words}: at least {f.get('count')}, not proven whole - {p.get('said')} ({sheet}).")
     # outlines with no mark are many and alike: one line a kind and size, with the number and every place
+    ended = sorted({str(n.get("mark")) for n in named if kind(n) == "scheduled_one_side_not_found" and not n.get("open") and n.get("ends")}, key=_mark_order)
     alike: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for n in open_:
         if kind(n) in _ALIKE and not n.get("mark"):
             alike[(kind(n), str(n.get("size") or ""))].append(n)
     for k, size, ns in [(k, size, part) for (k, size), all_ in alike.items() for part in parts(all_)]:
         said = _ALIKE[k][0 if len(ns) == 1 else 1].format(sheet=sheet, size=size or "size not read")
-        left("", f"Columns, {words}: {len(ns)} {said}{_spots(ns)}.")
+        left("", f"Columns, {words}: {len(ns)} {said}{_spots(ns)}." + (
+            f" The schedule ends {_and(ended)} below this floor: {'it' if len(ns) == 1 else 'one of them'} may be {'that column' if len(ended) == 1 else 'one of those'}."
+            if ended else ""))
     # marks the schedule runs through this floor and the plan does not show: one line, with every mark
-    absent = sorted({str(n.get("mark")) for n in open_ if kind(n).startswith("scheduled_") and n.get("mark")}, key=_mark_order)
+    # (the schedule has it at this floor only where it starts there or runs through; any other reason is said as it was found)
+    runs = lambda n: kind(n).startswith("scheduled_") and n.get("mark") and not n.get("ends") and not n.get("at")      # noqa: E731
+    absent = sorted({str(n.get("mark")) for n in open_ if runs(n)}, key=_mark_order)
     if absent:
         left(absent[0] if len(absent) == 1 else "",
              f"Column {_and(absent)}, {words}: the column schedule has {'it' if len(absent) == 1 else 'them'} at this floor and no "
@@ -1369,7 +1377,7 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
                  f"{why}{_spots(ns)}.")
     same: Dict[tuple, List[dict]] = {}
     for n in open_:
-        if not (kind(n).startswith("scheduled_") and n.get("mark")) and not (kind(n) in _ALIKE and not n.get("mark")) \
+        if not runs(n) and not (kind(n) in _ALIKE and not n.get("mark")) \
                 and kind(n) not in ("apart", "not_placed", "unsplit_sheet"):
             same.setdefault((kind(n), n.get("mark"), n.get("why"), n.get("size")), []).append(n)
     for k, ns in [(k, part) for (k, *_), all_ in same.items() for part in parts(all_)]:
@@ -1396,11 +1404,20 @@ def _floor_lines(lv: str, f: dict, sched: str, label: str):
             many = Counter(str(n.get("mark") or "an outline with no mark") for n in ns)
             marks = _and([m + (f" ({c} times)" if c > 1 else "") for m, c in many.items()])
             settled(f"Columns, {words}: {marks} - {said.format(sheet=sheet)}{_some_spots(ns, len(ns)) if placed else ''}.")
+    # any other kind that is named and settled: its own reason, with its mark, size and place. Nothing named goes unsaid
+    rest: Dict[tuple, List[dict]] = defaultdict(list)
+    for n in named:
+        if not n.get("open") and kind(n) not in _SAID and kind(n) not in ("size_contradiction", "size_gap"):
+            rest[(n.get("mark"), str(n.get("why") or kind(n).replace("_", " ")), n.get("size"))].append(n)
+    for (mark, why, size), ns in rest.items():
+        settled(f"{f'Column {mark}' if mark else 'Columns'}, {words}: {f'{len(ns)} times: ' if len(ns) > 1 else ''}{why}"
+                f"{f', {size}' if size and str(size) not in why else ''} ({sheet}): not counted on this floor{_some_spots(ns, len(ns))}.")
     # everything else drawn at a column's size and left out for two reasons: one short line for each reason and size, with its places
     for g in sorted((g for g in f.get("left_out") or [] if isinstance(g, dict)), key=lambda g: (bool(g.get("space")), not g.get("solid"))):
         n = int(g.get("n") or 0)
         one, many_, are = (("piece of concrete", "pieces of concrete", "too long for a column and not counted") if g.get("walls") else
                            ("patch of ink", "patches of ink", "larger than any column and not counted") if g.get("ink") else
+                           ("outline of a column's size", "outlines of a column's size", "in the file and not counted") if g.get("unseen") else
                            ("space of a column's size between other lines", "spaces of a column's size between other lines", "no outline of a column")
                            if g.get("space") else ("outline of a column's size", "outlines of a column's size", "no column of this floor"))
         settled(f"Columns, {words}: {n} {many_ if n != 1 else one} on {sheet}, {g.get('size') or 'size not read'}: {are} - {g.get('why')}"
