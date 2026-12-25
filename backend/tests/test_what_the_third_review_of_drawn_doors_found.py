@@ -371,6 +371,108 @@ def test_the_gate_lowers_a_row_beside_a_door_nothing_explains():
     assert row["proven"] == 1 and any("beside" in w for w in row["why"])
 
 
+def _still(o):
+    """The same door with no swing drawn."""
+    return dict(o, leaves=[dict(lf, hinge=None, sweep=None, open=None) for lf in o["leaves"]])
+
+
+def _untagged(o, n=1):
+    from lib import plan_door_ledger as pdl
+    return pdl.entry(("untagged", n, 36.0), o["box"][:2], o["box"], words='36"')
+
+
+def test_the_gate_wants_a_swing_or_a_doorway_of_a_door_with_no_tag():
+    """The wide leaf of a pair of two widths, drawn with no swing, is no single door of its width."""
+    whole = [_door(100.0, width=36.0), _still(_door(400.0, width=36.0)), dict(_door(700.0, width=36.0), gaps=[])]
+    assert not _held(whole, [_untagged(o) for o in whole])
+    bare = dict(_still(_door(1000.0, width=36.0)), gaps=[])
+    row = _held([*whole, bare], [_untagged(o) for o in [*whole, bare]])[("untagged", 1, 36.0)]
+    assert (row["tags"], row["proven"]) == (4, 3) and row["why"]
+
+
+def test_the_gate_lowers_a_width_when_a_door_of_it_was_left_out():
+    """A door of the same printed width under a mark that is counted nowhere; and, where no swings are drawn, a leaf of this
+    width that reads as a pocket door."""
+    one = _door(100.0, width=36.0)
+    row = _held([one, _door(400.0, _tag("B", 430.0), width=36.0)], [_untagged(one)])[("untagged", 1, 36.0)]
+    assert row["proven"] == 1 and row["why"]
+    pocket = _still(_door(400.0, kind="pocket"))
+    assert _held([_still(one), pocket], [_untagged(one)])[("untagged", 1, 36.0)]["proven"] == 1
+    assert not _held([one, pocket], [_untagged(one)])
+
+
+def test_the_wide_leaf_of_a_pair_is_no_sure_single_door():
+    """A leaf of another width at the other end of one doorway as wide as both: with the scale at 1 point an inch, a 36"
+    leaf and an 18" leaf in a 54" doorway. A leaf that swings shut in a doorway of its own is a single door."""
+    from lib import plan_door_leaves as dl
+
+    def leaf(x, length, ways):
+        return {"a": (x, 0.0), "b": (x, length), "len": length, "hinge": None, "ways": ways}
+
+    def mate(ways, narrow=18.0, swing=False):
+        wide, other = leaf(0.0, 36.0, ways), leaf(54.0, narrow, [((54.0, 0.0), (0.0, 0.0))])
+        if swing:
+            wide.update(hinge=(0.0, 0.0), sweep=(1.0, 0.0))
+        out = [{"n": 1, "kind": None, "sliding": False, "leaves": [wide]}]
+        dl._mates(out, [wide, other], None, 0.0, 1.0)
+        return bool(out[0].get("mate"))
+    assert mate([((0.0, 0.0), (54.0, 0.0))])
+    assert mate([((0.0, 0.0), (36.0, 0.0))])
+    assert not mate([((0.0, 0.0), (36.0, 0.0))], swing=True)
+    assert not mate([((0.0, 0.0), (54.0, 0.0))], narrow=36.0)
+
+    whole = _door(100.0, width=36.0)
+    half = dict(_door(400.0, width=36.0), mate=True)
+    row = _held([whole, half], [_untagged(whole), _untagged(half)])[("untagged", 1, 36.0)]
+    assert (row["tags"], row["proven"]) == (2, 1) and row["why"]
+
+
+def test_a_width_is_no_sure_number_where_the_sheet_ties_it_to_another_door():
+    """A mark whose own symbol is drawn round the door counted by its width; a mark between that door and a pair; two
+    widths printed at doors that are drawn the same; a door of the width that is named and not counted."""
+    from lib import plan_door_ledger as pdl
+    one, two = _door(100.0, width=36.0), _door(400.0, width=36.0)
+    row = ("untagged", 1, 36.0)
+    assert not _held([one, two], [_untagged(one), _untagged(two)])
+
+    away = _tag("D1", 700.0)
+    other = _door(660.0, away, width=36.0)
+    mark = pdl.entry(("mark", "D1"), (700.0, 127.0), away["box"], symbol=two["box"])
+    assert _held([one, two, other], [_untagged(one), _untagged(two), mark])[row]["proven"] == 1
+
+    near = _tag("D1", 462.0)
+    pair = _door(490.0, near, kind="uneven", n=2)
+    assert _held([one, two, pair], [_untagged(one), _untagged(two), _entry(("mark", "D1"), near)])[row]["proven"] == 1
+
+    odd = _door(700.0, width=32.0)
+    narrow = pdl.entry(("untagged", 1, 32.0), odd["box"][:2], odd["box"], words='32"')
+    held = _held([one, two, odd], [_untagged(one), _untagged(two), narrow])
+    assert held[row]["proven"] == 2 and held[row]["why"] and held[("untagged", 1, 32.0)]["proven"] == 0
+
+    left = _held([one, two], [_untagged(one)])[row]
+    assert left["proven"] == 1 and left["why"]
+
+
+def test_a_tag_beside_a_door_that_could_not_be_read_is_not_said_to_have_no_door():
+    from lib import plan_plan_tags as ppt
+    said = [it["detail"] for it in ppt.tags_with_no_door([dict(_tag("D1", 100.0), near_unread=True), _tag("D1", 900.0),
+                                                          dict(_tag('36"', 100.0), near_unread=True)])]
+    assert [("could be read" in d, "is drawn at" in d) for d in said] == [(False, True), (True, False), (True, False)]
+
+
+def test_tags_on_a_sheet_where_no_hinged_door_is_read_are_not_called_tags_with_no_door():
+    from lib import plan_plan_tags as ppt
+    tag = _tag("A", 100.0)
+    swing = dict(_door(100.0, tag), unread=True)
+    panels = dict(_door(400.0), sliding=True)
+    assert not ppt.doors_read([swing, panels], [])
+    assert not ppt.doors_read([], [tag])
+    tagged = dict(_door(400.0, _tag("B", 420.0)), sliding=True)
+    assert ppt.doors_read([tagged], []) and not ppt.doors_read([tagged], [tag])
+    assert ppt._TWO_WIDTHS.match('36"36"') and not ppt._TWO_WIDTHS.match('36"') and not ppt._TWO_WIDTHS.match("D36")
+    assert ppt.doors_read([], []) and ppt.doors_read([dict(_door(100.0, tag), width_in=36.0), swing], [tag])
+
+
 def test_the_gate_never_lets_one_door_carry_two_numbers():
     """A door counted by its mark, and again by the width printed at it."""
     t = _tag("D1", 130.0)

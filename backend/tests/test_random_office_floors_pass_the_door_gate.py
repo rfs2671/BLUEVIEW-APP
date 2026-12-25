@@ -19,7 +19,7 @@ from door_sheet import Read  # noqa: E402
 from office_plan import MODES, plan  # noqa: E402
 
 #: the seeds a run draws; more are drawn by hand (see the docstring of `wrongs`)
-SEEDS = (*range(12), 23)
+SEEDS = (*range(12), 23, 84)
 
 
 def _line_of(d):

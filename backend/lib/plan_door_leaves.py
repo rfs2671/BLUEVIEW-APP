@@ -1130,8 +1130,29 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
             o["doorways"] = [w for lf in o["leaves"] for w in _doorways({k: lf[k] for k in ("a", "b", "len")}, walls, weight)]
         o["on_layer"] = bool(layers)
         o["strips"] = [leaves[i] for i in strips] + frames + walls.pockets + walls.panes
+    _mates(out, rest, walls, weight, ppi)
     _shaft_doors(out, draws, boxes, ppi, page.drawings)
     return sorted(out, key=lambda o: (o["centre"][1], o["centre"][0]))
+
+
+def _mates(out: Sequence[Dict[str, Any]], alone: Sequence[Dict[str, Any]], walls: _Walls, weight: float, ppi: float) -> None:
+    """ONE LEAF READ AS A DOOR OF ITS OWN, and a doorway as wide as it and a leaf of another width together, that leaf
+    standing at the doorway's other end: the two may be one door of two widths (`mate`)."""
+    for o in out:
+        if o["n"] != 1 or o["kind"] is not None or o["sliding"]:
+            continue
+        a = o["leaves"][0]
+        if a.get("hinge") and a.get("sweep") and any(_fits(a, w, ppi) for w in _doorways(a, walls, weight)):
+            continue                                        # it swings shut in a doorway of its own
+        for b in alone:
+            both = a["len"] + b["len"]
+            if b is a or abs(a["len"] - b["len"]) <= UNEVEN_IN * ppi or math.dist(a["a"], b["a"]) > 2 * both:
+                continue
+            for p, q in [*_doorways(a, walls, weight), *_doorways(b, walls, weight)]:
+                if abs(math.dist(p, q) - both) <= 7.0 * ppi and any(
+                        min(math.dist(s, e) for e in (a["a"], a["b"])) <= SAME_PLACE_IN * ppi
+                        and min(math.dist(t, e) for e in (b["a"], b["b"])) <= SAME_PLACE_IN * ppi for s, t in ((p, q), (q, p))):
+                    o["mate"] = True
 
 
 def openings(page, boxes: Sequence[Any], ppi: float, tags: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:

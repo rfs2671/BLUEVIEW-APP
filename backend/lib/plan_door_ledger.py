@@ -86,6 +86,16 @@ def _by_symbol(e: Dict[str, Any], found: Sequence[Dict[str, Any]], taken: Dict[i
     return min(free, key=lambda i: math.dist(found[i]["centre"], mid)) if free else None
 
 
+def _covers(a: Sequence[float], b: Sequence[float], by: float) -> bool:
+    """Box `a` holds box `b`, but for `by` points."""
+    return a[0] - by <= b[0] and a[1] - by <= b[1] and a[2] + by >= b[2] and a[3] + by >= b[3]
+
+
+def _swings(o: Dict[str, Any]) -> bool:
+    """A swing is drawn at the door."""
+    return bool(o.get("arcs")) or any(lf.get("hinge") for lf in o["leaves"])
+
+
 def _open(o: Dict[str, Any]) -> bool:
     """A drawn door that has no line of its own and could be one of a mark: it closes a doorway, and nothing says what
     it is."""
@@ -182,6 +192,73 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([entries[k]["at"] for k in ks], words,
              f'{words} ({n}): the door at {_s(n, "this tag", "each of these tags")} is a folding door, a pocket door or a pair '
              f'of two widths, and the schedule gives {words} as {sizes[words]:g}" wide, so {_s(n, "it is", "they are")} in no sure number')
+    # ── a leaf with no swing, and no doorway of its size at it: it may be the wide leaf of a pair ──
+    bare: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        o = found[door[k]] if door[k] is not None and door[k] >= 0 else None
+        if e["row"][:2] == ("untagged", 1) and k not in doubt and o and not o["gaps"] and not _swings(o):
+            doubt[k] = "bare"
+            bare[e["words"]].append(k)
+    for words, ks in sorted(bare.items()):
+        n = len(ks)
+        name([found[door[k]]["box"] for k in ks], words,
+             f"{words} ({n}): {_s(n, 'this door has', 'these doors have')} no swing drawn, and no doorway of this width was found "
+             f"at {_s(n, 'it', 'them')}, so {_s(n, 'it is', 'they are')} in no sure number")
+    # ── a leaf with another of another width at the other end of one doorway ──
+    mates: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        if e["row"][0] in ("untagged", "width") and e["row"][1] == 1 and k not in doubt and door[k] is not None \
+                and door[k] >= 0 and found[door[k]].get("mate"):
+            doubt[k] = "mate"
+            mates[e["words"]].append(k)
+    for words, ks in sorted(mates.items()):
+        n = len(ks)
+        name([found[door[k]]["box"] for k in ks], words,
+             f"{words} ({n}): a leaf of another width is drawn in the same doorway, so {_s(n, 'this door', 'each of these doors')} "
+             f"may be a pair of two widths and {_s(n, 'it is', 'they are')} in no sure number")
+    # ── a mark between a plain door counted by its width and a door of another kind: which of them it names is not shown ──
+    swap: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries if ppi else ()):
+        if e["row"][0] != "untagged" or k in doubt or door[k] is None or door[k] < 0:
+            continue
+        for m, t in enumerate(entries):
+            if t["row"][0] != "mark" or door[m] is None or door[m] < 0 or door[m] == door[k]:
+                continue
+            mine, own = found[door[k]], found[door[m]]
+            # (the mark's own symbol is drawn round this door)
+            if t["symbol"] and _covers(t["symbol"], mine["box"], 3.0) and not _covers(t["symbol"], own["box"], 3.0) or (own["kind"], own["n"]) != (mine["kind"], mine["n"]) \
+                    and dl._reach(mine, t["at"], ppi) <= min(dl.TAG_REACH_IN * ppi, dl._reach(own, t["at"], ppi) + 6.0 * ppi):
+                doubt[k] = "swap"
+                swap[e["words"]].append(k)
+                break
+    for words, ks in sorted(swap.items()):
+        n = len(ks)
+        name([found[door[k]]["box"] for k in ks], words,
+             f"{words} ({n}): a mark stands between {_s(n, 'this door', 'each of these doors')} and another door, and "
+             f"which of the two it names is not shown, so {_s(n, 'it is', 'they are')} in no sure number")
+    # ── doors drawn alike with two widths printed at them: one of the widths is another door's ──
+    alike: Dict[Tuple[float, float], List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        o = found[door[k]] if door[k] is not None and door[k] >= 0 else None
+        if e["row"][:2] == ("untagged", 1) and k not in doubt and o and o["gaps"]:
+            alike[(round(4 * o["drawn_in"]) / 4, round(4 * max(o["gaps"])) / 4)].append(k)
+    for ks in alike.values():
+        by = Counter(entries[k]["row"] for k in ks)
+        if len(by) < 2:
+            continue
+        most = max(by.values())
+        lead = [r for r in by if by[r] == most]
+        few = [k for k in ks if len(lead) > 1 or entries[k]["row"] != lead[0]]
+        for row in lead[:1] if len(lead) == 1 else ():
+            held[row] += ["alike"] * len(few)
+        for words in sorted({entries[k]["words"] for k in few}):
+            its = [k for k in few if entries[k]["words"] == words]
+            doubt.update(dict.fromkeys(its, "alike"))
+            n = len(its)
+            name([found[door[k]]["box"] for k in its], words,
+                 f"{words} ({n}): {_s(n, 'this door is', 'these doors are')} drawn the same as doors of another printed width, so "
+                 f"the width may be another door's and {_s(n, 'it is', 'they are')} in no sure number")
+    loose: List[int] = []
     if read:
         _outlines(entries, [k for k, e in enumerate(entries) if door[k] is None and e["look"] in set(not_doors)], doubt, name,
                   "a wall's or a note's")
@@ -196,6 +273,25 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
             near = [x for x in near if x[0] <= dl.TAG_REACH_IN * ppi]
             for row in {entries[k]["row"] for _d, k in near if entries[k]["row"][0] == "mark"}:
                 held[row].append("beside")
+        # ── a door left out that may be one of a width that is counted ──
+        wide = {e["row"] for e in entries if e["row"][0] in ("untagged", "width")}
+        swung = any(_swings(o) for o in found)
+        for i, ks in taken.items():                         # a mark's door with a width printed that is not the mark's own
+            o, w = found[i], next((sizes[entries[k]["row"][1]] for k in ks if entries[k]["row"][0] == "mark"
+                                   and (sizes or {}).get(entries[k]["row"][1])), None)
+            row = ("untagged", o["n"], o["width_in"])
+            if w and row in wide and row[2] is not None and o.get("kind") is None and min(abs(w - row[2]), abs(w - row[1] * row[2])) > dl.WIDTH_TOL_IN:
+                held[row].append("marked")
+        for i, o in enumerate(found):
+            if i in taken or o.get("removal") or o["sliding"] or o.get("window") or o.get("elevator"):
+                continue
+            if o["width_in"] is not None and o.get("kind") is None and ("untagged", o["n"], o["width_in"]) in wide:
+                held[("untagged", o["n"], o["width_in"])].append("marked" if o["tags"] else "named")
+                loose += [i] if o["tags"] else []
+            elif o.get("kind") == "pocket" and not swung and not o.get("by_text"):
+                for row in wide:
+                    if row[1] == 1 and abs(row[2] - o["drawn_in"]) <= dl.WIDTH_TOL_IN:
+                        held[row].append("pocket")
     else:
         _unread_doubts(found, entries, door, doubt, ppi, name)
     # ── a listed number run together with another ──
@@ -214,7 +310,7 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         why = [_why(kind, n) for kind, n in sorted(bad.items())] + [
             _why(kind, n) for kind, n in sorted(Counter(held.get(row) or []).items())]
         rows.append({"row": list(row), "tags": counted[row], "proven": counted[row] - sum(bad.values()), "why": why})
-    return {"read": bool(read), "rows": rows, "items": items, "doors": sorted(taken)}
+    return {"read": bool(read), "rows": rows, "items": items, "doors": sorted(taken), "loose": loose}
 
 
 def _why(kind: str, n: int) -> str:
@@ -224,6 +320,13 @@ def _why(kind: str, n: int) -> str:
             "shared": f"{n} more {_s(n, 'is', 'are')} at a door with another mark too",
             "beside": f"{n} more door{_s(n, ' is', 's are')} drawn beside these tags with no tag",
             "kind": f"{n} more {_s(n, 'is', 'are')} at a door drawn another way",
+            "bare": f"{n} more {_s(n, 'has', 'have')} no swing and no doorway of this width",
+            "mate": f"{n} more may be {_s(n, 'a pair', 'pairs')} of two widths",
+            "swap": f"{n} more {_s(n, 'stands', 'stand')} beside a mark that may be {_s(n, 'its own', 'their own')}",
+            "alike": f"{n} more {_s(n, 'door is', 'doors are')} drawn like these with another width printed",
+            "named": f"{n} more {_s(n, 'door', 'doors')} of this width {_s(n, 'is', 'are')} not counted",
+            "marked": f"{n} more door{_s(n, '', 's')} of this width {_s(n, 'has', 'have')} a mark that is not settled",
+            "pocket": f"{n} more door{_s(n, '', 's')} of this width may be {_s(n, 'a pocket door', 'pocket doors')}",
             "joined": f"{n} more tag{_s(n, ' holds', 's hold')} this number with another figure",
             "outline": f"{n} more {_s(n, 'is', 'are')} in an outline that may not be a door's",
             "nowhere": f"{n} more tag{_s(n, ' stands', 's stand')} where nothing is drawn like a door",
@@ -249,8 +352,7 @@ def _other_kinds(found, entries, door, doubt: Dict[int, str], ppi: Optional[floa
     there are. Swings of another number or width, or none where the sheet's doors have them, are another kind of door's."""
     at = [k for k, e in enumerate(entries) if e["row"][0] == "width" and k not in doubt and (door[k] or 0) >= 0
           and door[k] is not None]
-    swung = any(o.get("arcs") or any(lf.get("hinge") for lf in o["leaves"]) for o in found)
-    if not (ppi and swung):
+    if not (ppi and any(map(_swings, found))):
         return
     by = defaultdict(list)
     for k in at:
