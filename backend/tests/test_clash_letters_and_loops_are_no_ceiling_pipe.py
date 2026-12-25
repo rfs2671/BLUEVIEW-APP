@@ -14,7 +14,7 @@ from lib import plan_clash as C                      # noqa: E402
 
 A = {"page_id": "a3", "sheet_number": "A-103", "sheet_title": "THIRD FLOOR PLAN"}
 PAGES = [dict(A), {"page_id": "s3", "sheet_number": "S-203", "sheet_title": "3RD FLOOR FRAMING PLAN"}, {"page_id": "p3", "sheet_number": "P-103", "sheet_title": "THIRD FLOOR PLUMBING PLAN"}]
-REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100, "corners_arch": 1000, "corners_other": 1000, "anchor_fraction": 0.9,
+REG = {"usable": True, "wall_check": True, "independently_confirmed": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100, "corners_arch": 1000, "corners_other": 1000, "anchor_fraction": 0.9,
        "max_in": 1.0, "rms_in": 0.5, "wall_share_best": 0.5, "wall_share_second": 0.1, "dx": 0.0, "dy": 0.0}
 S, V, T = "sanitary", 1.4, 3.0
 
