@@ -899,7 +899,8 @@ def legend_for(idx: Dict[str, Any], tag: str, floor_words: str = "") -> Tuple[Op
     if not es:
         return None, "only a legend limited to other floors defines this tag"
     known = [e for e in es if e["thick_in"] is not None]
-    if any(c["tag"] == str(tag).upper() for c in idx.get("contradictions") or []) and not lim:
+    # (one sheet whose note and drawing of it differ defines it all the same: only its thickness is open, 2026-12-24)
+    if any(c["tag"] == str(tag).upper() and c["kind"] == "legend_conflict" for c in idx.get("contradictions") or []) and not lim:
         return None, "two sheets define this tag differently"
     return (known[0] if known else es[0]), ""
 
@@ -1024,6 +1025,8 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
     brief = lambda e: {k: e.get(k) for k in LEGEND_KEYS}                                            # noqa: E731
     idx = index([e for e, _p in found])
     page_of = {(e.sheet, e.page): p for e, p in found}
+    from lib.plan_wall_gate import give_crossed
+    give_crossed(idx, wall_rows)
     for r in wall_rows:
         p = r.get("payload") or {}
         if p.get("source") != "unlayered" and (p.get("kind") == "unattached_tag" or r.get("status") == "ambiguous"):

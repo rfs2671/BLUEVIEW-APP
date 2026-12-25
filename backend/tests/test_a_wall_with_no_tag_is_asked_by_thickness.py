@@ -10,7 +10,7 @@ The same rules as the layerless walls' type question (lib.plan_wall_confirm.type
   3. ONE TYPE OF THAT THICKNESS: offered and pre-filled. TWO TYPES SHARE THE THICKNESS: both offered, neither pre-filled.
      No type within 3/4": the types the set's own tags put on walls of that thickness, and a corner tag's suggestion,
      are offered; with none, no question - the walls stay "type not shown".
-  4. A NO ("they are different types") TYPES NOTHING. Two people's different answers are a DISPUTE: nothing is typed until
+  4. A NO ("none of these, or not all one type") TYPES NOTHING. Two people's different answers are a DISPUTE: nothing is typed until
      somebody answers from the screen that shows both.
   5. AN ANSWERED WALL IS COUNTED AS THE TYPE, said to be a person's answer, never as a tag; the "type not shown" line
      loses exactly those feet. A wall read later is not covered: it is asked again.
@@ -112,7 +112,7 @@ class TheQuestion(unittest.TestCase):
         self.assertIn("20 ft on 2 floor plans", q["question"])
         self.assertIn("20 ft", q["finishes"])
         self.assertEqual(q["prefill"], "9")
-        self.assertEqual(q["buttons"]["no"], "They are different types")
+        self.assertEqual(q["buttons"]["no"], "None of these, or not all one type")
 
     def test_two_types_of_one_thickness_are_both_offered_and_neither_is_prefilled(self):
         u = next(u for u in thick_units(two_floors()) if u["thickness_in"] == 11.25)

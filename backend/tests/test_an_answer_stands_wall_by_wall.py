@@ -282,7 +282,7 @@ class ASentenceThatWaitsMatchesAQuestion(unittest.TestCase):
     def test_a_layer_not_asked(self):
         leg, more = many(9)
         lay = {**{k: v for k, v in wall(1).items() if k != "payload"}, "_id": "l", "status": "open",
-               "payload": {"kind": "unlisted_layer", "layer": "X-THING", "paired_lf": 3.0, "track": "filed",
+               "payload": {"kind": "unlisted_layer", "layer": "X-THING", "paired_lf": 4.5, "track": "filed",
                            "rect": [0, 0, 100, 100], "pieces": [], "n_pieces": 3}}
         self.assertTrue(self.waiting(rows_of([wall(1), lay])))
         self.assertEqual(self.waiting(rows_of([wall(1), lay] + more, leg)), [])

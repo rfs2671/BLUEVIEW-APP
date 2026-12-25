@@ -327,7 +327,7 @@ def floor_hold(track: str, unlisted: Sequence[Dict[str, Any]], answers_by_key: D
     why = []
     if left:
         why.append("the drawing draws paired faces on a layer that is not a wall layer by name: " + ", ".join(left)
-                   + f" - not asked (the set's {MAX_PER_SET} questions with the most feet are asked), so whether they "
+                   + f" - not asked ({ASKED_RULE}), so whether they "
                      "are walls is not known")
     if open_:
         why.append("the drawing draws paired faces on a layer that is not a wall layer by name, and nobody has said "
@@ -574,6 +574,8 @@ def render_crop(tiles: Sequence[Tuple[Any, Dict[str, Any]]], *, width_px: int = 
 # disagree about, is on the screen to be changed, however many bigger ones a later reading raises; it takes no other's place.
 
 MAX_PER_SET = 8
+#: a question that decides less wall than this (feet) is not asked (2026-12-24): it is named with its feet, as those past the limit are
+MIN_FT = 4.0
 
 
 def feet(u: Dict[str, Any], wall_rows: Sequence[Dict[str, Any]]) -> float:
@@ -584,6 +586,11 @@ def feet(u: Dict[str, Any], wall_rows: Sequence[Dict[str, Any]]) -> float:
                          if (r.get("payload") or {}).get("kind") == "wall" and _track(r) == u.get("track")
                          and str((r.get("payload") or {}).get("wall_type") or "") == str(u.get("tag"))), 2)
     return round(float(u.get("lf") or u.get("paired_lf") or 0), 2)
+
+
+def not_asked_why(ft: Optional[float] = None) -> str:
+    """Why a question that was raised is not on the screen, from the feet it decides."""
+    return NOT_ASKED_WHY if ft is None or ft >= MIN_FT else f"not asked: it is about less than {MIN_FT:g} ft of wall"
 
 
 def unit_words(u: Dict[str, Any]) -> str:
@@ -600,7 +607,7 @@ def unit_words(u: Dict[str, Any]) -> str:
     if k == "legend_conflict":
         return f"walls tagged {u.get('tag')}, which two sheets define differently: type not known"
     if k == BETWEEN_Q:
-        return (f"{'a wall' if int(u.get('walls') or 1) == 1 else str(u['walls']) + ' walls'} on {', '.join(dict.fromkeys(str(pg.get('sheet')) for pg in u['pages']))} between walls tagged {' and '.join(u['options'])}: type not "
+        return (f"{'a wall' if int(u.get('walls') or 1) == 1 else str(u['walls']) + ' walls'} on {', '.join(dict.fromkeys(str(pg.get('sheet')) for pg in u['pages']))} between walls tagged {' and '.join(u['between'])}: type not "
                 f"known")
     if k == TAG_Q:
         return (f"tag {u.get('tag')} on {u['pages'][0].get('sheet')}, whose leader ends where walls meet: which wall it "
@@ -625,10 +632,12 @@ def _ranked(wall_rows, answers, evidence):
     for u in us:
         by[str(u.get("track"))].append((feet(u, wall_rows), u))
     keep, left = [], []
+    # (before any plan's walls are read, no question has feet: what the legend alone raises is asked)
+    least = MIN_FT if any((r.get("payload") or {}).get("kind") in ("wall", "unlisted_layer") for r in wall_rows) else 0.0
     for tr in sorted(by):
         ranked = sorted(by[tr], key=lambda fu: (-fu[0], str(fu[1]["id"])))
         for n, (f_, u) in enumerate(ranked):
-            if n < MAX_PER_SET or (answers and answer_of(u, answers) and is_answered(u, answers)):
+            if n < MAX_PER_SET and f_ >= least or (answers and answer_of(u, answers) and is_answered(u, answers)):
                 keep.append(u)
             else:
                 left.append((f_, u))
@@ -643,9 +652,13 @@ class Asked:
         keep, left = _ranked(wall_rows, answers, False)
         self.ids = {u["id"] for u in keep}
         self.left_out = {u["id"] for _f, u in left}
+        self._feet = {u["id"]: f_ for f_, u in left}
         self.waits = {u["id"] for u in keep if state(u, answers or {}) not in (YES, NO)}
         self._walls: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+        self._tags: Dict[Tuple[str, str, str, Tuple[int, int]], str] = {}
         for u in keep + [u for _f, u in left]:
+            for page, at in u.get("tags_at") or ():
+                self._tags[(str(u.get("track")), str(u.get("tag")), page, at)] = u["id"]
             for sig in u.get("covers") or ():
                 self._walls[(str(u.get("track")), str(sig))].append(u["id"])
 
@@ -658,9 +671,45 @@ class Asked:
         got = {self.of(q) for q in self._walls.get((track, sig), ())}
         return next((x for x in ("open", "answered", "not asked") if x in got), "")
 
+    def why_not(self, qid: str) -> str:
+        """Why a question that was raised is not asked."""
+        return not_asked_why(self._feet.get(qid))
+
+    def why_not_wall(self, track: str, sig: str) -> str:
+        return not_asked_why(max((self._feet.get(q, 0.0) for q in self._walls.get((track, sig), ())), default=None))
+
+    def of_tag(self, r: Dict[str, Any]) -> Tuple[str, str]:
+        """(as `of`, why it is not asked) for the question of a tag that names no wall."""
+        p = r.get("payload") or {}
+        q = self._tags.get((_track(r), str(p.get("tag")), str(r.get("page_id")), _at(p)))
+        st = self.of(q) if q else ""
+        return st, self.why_not(q) if st == "not asked" else ""
+
+
+def _at(p: Dict[str, Any]) -> Tuple[int, int]:
+    x, y = (p.get("at") or [0, 0])[:2]
+    return round(float(x)), round(float(y))
+
+
+#: how a reader's sentence says that a question is raised; whether it is asked is known only from the list on the screen
+_ASKED_END = re.compile(r"(?:: which it names is asked|: asked in that tag's question|: asked, never typed|: asked)$")
+
+
+def as_asked(why: Any, state: str, why_not: str = "") -> str:
+    """A reader's reason with its last words made true (2026-12-24): what is asked says so, what is not says why not."""
+    s = str(why or "")
+    m = _ASKED_END.search(s)
+    if not m or state == "open":
+        return s
+    names = "which it names" in m.group(0)
+    return s[:m.start()] + (": the drawing does not say which it names" if names else "") + (
+        "; a person answered its question" if state == "answered" else f" ({why_not or NOT_ASKED_WHY})" if state == "not asked" else "")
+
 
 #: why a question that was raised is not on the screen
 NOT_ASKED_WHY = f"not asked: the set's {MAX_PER_SET} questions with the most feet are asked"
+#: the same where the feet of the question itself are not at hand
+ASKED_RULE = f"the set's {MAX_PER_SET} questions with the most feet are asked, none about less than {MIN_FT:g} ft of wall"
 
 
 def not_asked_ids(wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None) -> set:
@@ -678,7 +727,7 @@ def not_asked_ids(wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[st
 # until somebody answers from the screen that shows both (`settles`).
 
 THICK = "wall_thickness"
-THICK_BUTTONS = {YES: "", NO: "They are different types", NOT_SURE: "Not sure"}
+THICK_BUTTONS = {YES: "", NO: "None of these, or not all one type", NOT_SURE: "Not sure"}
 
 
 def thickness_key(p: Dict[str, Any]) -> str:
@@ -1068,7 +1117,7 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
                      + "; ".join(f"{k}: {v}" for k, v in opts.items())
                      + ("; the picture shows those entries of the legend" if u.get("places") else "")
                      + ". There is a picture of every plan they are on: look at each. Your answer is for all of them. "
-                       "If they are not all one type, press They are different types."),
+                       "If none of these types is right, some are no walls, or they are not all one type, press None of these, or not all one type."),
             "finishes": (f"Your pick counts these {u['lf']:,.0f} ft on {plans} as the type you pick. "
                          "It is counted as your answer, never as a tag."),
             "plans": [{"sheet": pg.get("sheet"), "title": pg.get("title"), "lf": pg.get("paired_lf")} for pg in u["pages"]],
@@ -1165,8 +1214,9 @@ def tag_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         pages = [pg for g in group for pg in g[0]["pages"]]
         key = u["key"] + "".join(f"+{g[0]['pages'][0]['page_number']}" for g in group[1:])
         lf = round(sum(g[0]["lf"] for g in group), 2)
+        tags_at = [x for g in group for x in g[0]["tags_at"]]
         covers = sorted({x for v_ in cc.values() for x in v_})
-        out.append(dict(u, id=question_id(u["track"], key), key=key, pages=pages, lf=lf, covers=covers, choice_covers=cc,
+        out.append(dict(u, id=question_id(u["track"], key), key=key, pages=pages, lf=lf, covers=covers, choice_covers=cc, tags_at=tags_at,
                         floors_same=len(group),
                         geometry_hash=hashlib.sha1(repr([key, covers]).encode()).hexdigest()[:16]))
     out.sort(key=lambda u: (-u["lf"], u["key"]))
@@ -1198,7 +1248,7 @@ def _tag_units_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
             cc[TAG_ALL] = sorted(c["sig"] for c in cands)
         out.append({"id": question_id(tr, key), "kind": TAG_Q, "track": tr, "key": key, "tag": tag, "layer": "",
                     "options": opts, "choice_covers": cc,
-                    "candidates": cands, "tiles": tiles, "at": at,
+                    "candidates": cands, "tiles": tiles, "at": at, "tags_at": [(str(r.get("page_id")), _at(p))],
                     "pages": [{"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
                                "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                                "page_number": r.get("page_number"), "paired_lf": max(float(c["lf"]) for c in cands)}],
@@ -1272,7 +1322,7 @@ def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     groups: List[List[Dict[str, Any]]] = []
     for u in sorted(_between_each(wall_rows), key=lambda u: (u["thickness_in"] or 0, u["key"])):
         g = next((g for g in groups if g[0]["track"] == u["track"] and g[0]["fill"] == u["fill"]
-                  and sorted(g[0]["options"]) == sorted(u["options"])
+                  and g[0]["options"] == u["options"] and g[0]["between"] == u["between"]
                   and abs(float(g[0]["thickness_in"] or 0) - float(u["thickness_in"] or 0)) <= ALIKE_IN), None)
         g.append(u) if g else groups.append([u])
     out = []
@@ -1282,7 +1332,7 @@ def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         g.sort(key=lambda u: (-u["lf"], u["key"]))
         a, covers = g[0], sorted(x for u in g for x in u["covers"])
-        key = f"BETWEEN:{'/'.join(sorted(a['options']))}:{min(float(u['thickness_in'] or 0) for u in g):g}" + (f":{a['fill']}" if a["fill"] else "")
+        key = f"BETWEEN:{'/'.join(sorted(a['between']))}:{min(float(u['thickness_in'] or 0) for u in g):g}" + (f":{a['fill']}" if a["fill"] else "")
         pages: Dict[str, Dict[str, Any]] = {}
         for pg in (pg for u in g for pg in u["pages"]):
             old = pages.setdefault(str(pg.get("page_id") or (pg.get("file_id"), pg.get("page_number"))), dict(pg, paired_lf=0.0))
@@ -1295,6 +1345,22 @@ def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def _between_options(p: Dict[str, Any]) -> Tuple[Dict[str, str], List[str]]:
+    """({type: what the legend says it is}, [the types not offered, in words]) for a wall between two tags. A type the legend
+    draws in another thickness than this wall (AGREE_IN) is not offered (2026-12-24): a 10 inch wall is no 6 1/8 inch type."""
+    from lib.plan_wall_legend import AGREE_IN
+    said, off, t = {}, [], p.get("thick_in")
+    for x in map(str, p.get("between_types") or []):
+        e = (p.get("type_legends") or {}).get(x) or {}
+        th = e.get("thick_in")
+        if th is not None and t is not None and abs(float(th) - float(t)) > AGREE_IN:
+            off.append(f"type {x} is not offered: the legend gives it as {_inches(th)}")
+            continue
+        said[x] = f"type {x}" + (": " + ", ".join(z for z in (str(e.get("title") or "").strip(), _inches(th) if th is not None else
+                                                              "thickness not given") if z) if e else "")
+    return said, off
+
+
 def _between_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     for r in wall_rows:
@@ -1304,10 +1370,13 @@ def _between_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         tr, sig = _track(r), wall_sig(r)
         key = f"BETWEEN:{sig}"
+        opts, off = _between_options(p)
+        if not opts:
+            continue
         tiles = [{"file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "page_number": r.get("page_number"),
                   "rect": p["rect"], "pieces": p.get("pieces") or [p["rect"]], "label": str(r.get("sheet_number") or "")}]
         out.append({"id": question_id(tr, key), "kind": BETWEEN_Q, "track": tr, "key": key, "tag": "", "layer": "",
-                    "options": {str(t): f"type {t}" for t in p["between_types"]}, "tiles": tiles,
+                    "options": opts, "off": off, "between": [str(t) for t in p["between_types"]], "tiles": tiles,
                     "openings": bool(p.get("between_openings")),
                     "pages": [{"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
                                "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
@@ -1328,7 +1397,9 @@ def between_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tu
 def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     st = thickness_state(u, answers)
     sheets = list(dict.fromkeys(str(pg.get("sheet") or "") for pg in u["pages"]))
-    sheet, tags, n = ", ".join(sheets), list(u["options"]), int(u.get("walls") or 1)
+    sheet, tags, n = ", ".join(sheets), list(u["between"]), int(u.get("walls") or 1)
+    drawn = f" {'It is' if n == 1 else 'They are'} drawn {_inches(u['thickness_in'])} thick." if u.get("thickness_in") else ""
+    drawn += "".join(f" {x[:1].upper()}{x[1:]}." for x in u.get("off") or ())
     callout = []
     if st["disputed"]:
         callout.append("; ".join(st["sides"]) + ". These disagree, so the wall is counted as no type until it is "
@@ -1346,10 +1417,10 @@ def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], num
                       "Pick its type, or press Neither of these.") if n == 1 else
                      f"Each picture shows one of these walls in red. It is one line with the walls on either side of it, and those "
                      f"are tagged {' and '.join(tags)}. The drawing does not say which type the red part is. Look at every picture. "
-                     "Your answer is for all of them. If they are not all one type, press Neither, or not all one type."),
+                     "Your answer is for all of them. If they are not all one type, press Neither, or not all one type.") + drawn,
             "finishes": f"Your pick counts these {u['lf']:,.0f} ft as the type you pick, as your answer, never as a tag.",
             "plans": [{"sheet": pg.get("sheet"), "lf": pg.get("paired_lf")} for pg in u["pages"]], "floors": sheets, "sheets": sheets, "lf": u["lf"],
-            "choices": [{"value": t, "text": f"Type {t}" if n == 1 else f"All of them are type {t}"} for t in tags], "evidence": [], "prefill": None,
+            "choices": [{"value": t, "text": x[:1].upper() + x[1:] if n == 1 else f"All of them are {x}"} for t, x in u["options"].items()], "evidence": [], "prefill": None,
             "buttons": dict(BETWEEN_BUTTONS, **({NO: "Neither, or not all one type"} if n > 1 else {})), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
             "answer": None if (st["disputed"] or not by) else st["answer"],

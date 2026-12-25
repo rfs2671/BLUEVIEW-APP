@@ -182,7 +182,7 @@ export const COLUMN_ANSWER_NOTES = {
 // and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag
 // differently, a stud with no width, walls drawn off their legend's thickness
 // and the walls no tag reaches, asked one question per thickness per set: a type is PICKED from the legend's types of that
-// thickness (q.choices, pre-filled when there is one: q.prefill), or "They are different types" (no), or "Not sure"
+// thickness (q.choices, pre-filled when there is one: q.prefill), or "None of these, or not all one type" (no), or "Not sure"
 // and a tag whose leader ends where walls meet: the wall it names is PICKED from the walls it reaches (kind 'tag_wall')
 // and a wall between two walls tagged differently past doors or windows: its type is PICKED (kind 'wall_between_types')
 export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch', 'wall_thickness', 'tag_wall',

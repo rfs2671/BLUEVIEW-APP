@@ -32,7 +32,7 @@ import copy
 import math
 import re
 from collections import Counter, defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -62,6 +62,11 @@ WALL_TAG = re.compile(r"^(?:[WPSC]|CMU|FW)-?\d{1,2}[A-Z]?$")
 
 def is_wall_tag(text: str) -> bool:
     return bool(WALL_TAG.match(re.sub(r"\s+", "", text.upper())))
+
+
+#: what a set may name a wall type (E1, A3, 2, 12A): taken for a tag only where the legend prints it in the wall-type
+#: diamond on a row of its own with a thickness (legend_types)
+MARK_WORD = re.compile(r"^(?:[A-Z]{1,3}-?)?\d{1,2}[A-Z]?$")
 
 
 def norm_tag(text: str) -> str:
@@ -1063,7 +1068,7 @@ LEGEND_REACH_PT = 170.0
 _RATING = re.compile(r"^(?:\d(?:\.\d)?HRS?\.?|UNRATED|STUD|STUDS|CONCRETE|CMU|MASONRY|BRICK|BLOCK|METAL|MTL)$", re.I)
 
 
-def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] = ()) -> Dict[str, Any]:
+def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] = (), in_diamond=None) -> Dict[str, Any]:
     """{"by_tag": {tag: [inches]}, "thicknesses": [inches], "words": [(x, y)]}
     from the sheet's legend: a thickness word (NN") that a rating or a
     material follows on its row (`10" 3HRS`, `PROPOSED 4" UNRATED`, `6" STUD` -
@@ -1072,7 +1077,9 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
     row. A tag listed more than once with different thicknesses (Baily's
     P1D: 10", 8" and 6", three assemblies) has all of them: its thickness is
     then not one number. `words` are the legend's own tag words, which are no
-    wall on the plan."""
+    wall on the plan.
+    A SET NAMES ITS WALL TYPES AS IT LIKES (2026-12-24): a word of any name (MARK_WORD) on such a row is a type when it is
+    printed in the wall-type diamond. `in_diamond(words) -> the word boxes that are`; None: only the usual names."""
     ltr = [b for b in boxes if b[5] == "ltr"]
     thick = []
     for b in ltr:
@@ -1087,12 +1094,21 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
     by_tag: Dict[str, List[float]] = defaultdict(list)
     words = []
     rows = []
+
+    def beside(b):
+        y = (b[2] + b[4]) / 2
+        return sorted((abs(ty - y), t) for t, ty, tl in thick
+                      if abs(ty - y) <= LEGEND_ROW_DY and 0 < tl - b[3] <= LEGEND_REACH_PT)
+    odd = [b for b in ltr if in_diamond is not None and not is_wall_tag(b[0]) and MARK_WORD.match(norm_tag(b[0])) and beside(b)]
+    odd = list(in_diamond(odd)) if odd else []
+
+    def is_tag(b):
+        return is_wall_tag(b[0]) or b in odd
     for b in ltr:
-        if not is_wall_tag(b[0]):
+        if not is_tag(b):
             continue
         x, y = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
-        cand = sorted((abs(ty - y), t) for t, ty, tl in thick
-                      if abs(ty - y) <= LEGEND_ROW_DY and 0 < tl - b[3] <= LEGEND_REACH_PT)
+        cand = beside(b)
         if cand:
             by_tag[norm_tag(b[0])].append(cand[0][1])
             words.append((round(x, 1), round(y, 1)))
@@ -1101,7 +1117,7 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
                          key=lambda c: c[1])
             # (the legend's own description of the type: the words of its column from the tag down to the next tag word, which say
             # "EXT. WALL", "STUCCO" for an outside wall and "INTERIOR WALL" for an inside one)
-            nxt_y = min([(c[2] + c[4]) / 2 for c in ltr if is_wall_tag(c[0]) and abs((c[1] + c[3]) / 2 - x) <= 12 and (c[2] + c[4]) / 2 > y + 6] or [y + 40.0])
+            nxt_y = min([(c[2] + c[4]) / 2 for c in ltr if is_tag(c) and abs((c[1] + c[3]) / 2 - x) <= 12 and (c[2] + c[4]) / 2 > y + 6] or [y + 40.0])
             desc = " ".join(c[0] for c in sorted((c for c in ltr if y - 6 <= (c[2] + c[4]) / 2 < nxt_y - 4 and x + 10 <= c[1] <= x + 170),
                                                   key=lambda c: ((c[2] + c[4]) // 6, c[1])))
             up = desc.upper()
@@ -1463,14 +1479,22 @@ def is_swing(ld: Sequence[float], more: Sequence[Sequence[float]]) -> bool:
     return all(1.0 < abs(t) < 45.0 for t in turn) and len({t > 0 for t in turn}) == 1
 
 
-def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
+def in_diamonds(page, words: Sequence[tuple]) -> List[tuple]:
+    """The words of `words` that stand in the wall-type diamond."""
+    at = read_tags(page, words, {norm_tag(b[0]) for b in words})
+    return [b for b in words if any(t["box"][0] <= (b[1] + b[3]) / 2 <= t["box"][2] and t["box"][1] <= (b[2] + b[4]) / 2 <= t["box"][3]
+                                    for t in at)]
+
+
+def read_tags(page, boxes: Sequence[tuple], known: Iterable[str] = ()) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] as plan_walls.read_tags
     gives them, from geometry alone: a wall-type word with four black
     diagonal strokes round it (the diamond), and the leader - the longest
     black straight stroke, at any angle, that starts at one of the diamond's corners and
     ends outside it. A word with no diamond (the oval window tag W1) is no
-    wall tag."""
-    words = [b for b in boxes if b[5] == "ltr" and is_wall_tag(b[0])]
+    wall tag. `known`: the names the sheet's own legend gives its wall types, whatever they are."""
+    known = set(known)
+    words = [b for b in boxes if b[5] == "ltr" and (is_wall_tag(b[0]) or norm_tag(b[0]) in known)]
     if not words:
         return []
     from scipy.spatial import cKDTree
@@ -1901,7 +1925,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out["shaft_marks"] = [{"name": b[0], "x": round((b[1] + b[3]) / 2, 1), "y": round((b[2] + b[4]) / 2, 1)}
                           for b in boxes if b[5] == "ltr" and SHAFT_WORD.match(str(b[0]))]
     plan_boxes = [v.drawing_bbox for v in sheet.viewports]
-    legend = legend_types(boxes, plan_boxes)
+    legend = legend_types(boxes, plan_boxes, lambda words: in_diamonds(page, words))
     if legend["thicknesses"]:
         legend["source"] = "legend"
         legend_in = legend["thicknesses"]
@@ -1917,7 +1941,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         legend_in = [x / 2 for x in range(int(DRAWN_RANGE_IN[0] * 2), int(DRAWN_RANGE_IN[1] * 2) + 1)]
     out["legend"] = legend
     legend_at = legend["words"]
-    tags = [t for t in read_tags(page, boxes)
+    tags = [t for t in read_tags(page, boxes, legend["by_tag"])
             if not any(abs(t["x"] - lx) < 6 and abs(t["y"] - ly) < 6 for lx, ly in legend_at)]
     out["tags"] = [{"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1)} for t in tags]
     claimed = set()
@@ -1980,7 +2004,14 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["viewports"].append({"title": v.title, "scale": v.scale_text, "verified": bool(v.verified),
                                  "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1),
                                  "bbox": [round(float(z), 1) for z in bbox]})
-        if not pieces:
+        ink = None
+        if INK:
+            # WALLS PAINTED IN ANY COLOUR (2026-12-24): read by their paint whether or not the bands above found one
+            from lib import plan_walls_ink as pink
+            ink = pink.read_viewport(page, bbox, ppi, legend, boxes,
+                                     [t for ti, t in enumerate(tags) if ti not in claimed and in_drawing(t) == k],
+                                     v.title, legend_in)
+        if not pieces and ink is None:
             # nothing read here: its tags are listed, and name_what_is_left refuses the drawing by name below
             for ti, t in enumerate(tags):
                 if ti not in claimed and in_drawing(t) == k:
@@ -2044,12 +2075,6 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["short_pieces"] += [{"axis": q.axis, "rect": [round(z, 1) for z in q.rect()],
                                  "length_in": round(q.length / ppi, 1)} for q in short]
         tags_on: Dict[int, List[str]] = defaultdict(list)
-        ink = None
-        if INK:
-            from lib import plan_walls_ink as pink
-            ink = pink.read_viewport(page, bbox, ppi, legend, boxes,
-                                     [t for ti, t in enumerate(tags) if ti not in claimed and in_drawing(t) == k],
-                                     v.title, legend_in)
         for ti, t in enumerate(tags):
             if ink is not None:
                 if in_drawing(t) == k:
@@ -2230,7 +2255,9 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             from lib import plan_walls_ink as pink
             pink.finalize(walls, ink["leftovers"], ppi)
             out.setdefault("not_measured", []).extend(ink["not_measured"])
-            pink.infer_same_line(walls, ppi, near_tags=[(norm_tag(t_["text"]), t_["x"], t_["y"]) for t_ in out["tags"] if is_wall_tag(t_["text"])])
+            pink.infer_same_line(walls, ppi, near_tags=[(norm_tag(t_["text"]), t_["x"], t_["y"]) for t_ in out["tags"]
+                                                        if is_wall_tag(t_["text"]) or norm_tag(t_["text"]) in legend["by_tag"]],
+                                 legend_in=legend["by_tag"])
             out.setdefault("types_taken_back", []).extend(pink.guess_among_the_tagged([walls]))
             out["types_taken_back"].extend(pink.enforce_inference_rules(walls, legend))
             acc = pink.accounting(ink, walls, ppi)

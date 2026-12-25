@@ -928,7 +928,7 @@ def _classify(d: Dict[str, Any], us: Sequence[Dict[str, Any]]) -> Tuple[List[Dic
                  "at": [round(float(v)) for v in pc["rect"]], "sheet": d["sheet_number"]}
             if window:
                 out.append({**e, "why": EXCLUDED_WINDOW})
-            elif pc.get("proof") and pc["thick_in"] < MIN_WALL_IN and pc["type"] != "furring":      # (furring is thin, and its own line)
+            elif pc.get("proof") and pc["thick_in"] < MIN_WALL_IN and pc.get("wall_kind") != "furring" and pc["type"] != "furring":      # (furring is thin, and its own line)
                 out.append({**e, "why": f"painted thinner than {MIN_WALL_IN:g} inches: thinner than any wall"})
             elif not pt_per_inch(pc.get("scale")):
                 out.append({**e, "why": "no verified scale is recorded for this wall, so it has no length"})
@@ -1010,6 +1010,7 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
             reasons = ["every traced piece on this drawing was left out (see the list)"]
         done = bool(counted) and not left and not left_open
         by_type: Dict[str, float] = defaultdict(float)
+        fur_lf = 0.0
         how: Dict[str, float] = defaultdict(float)
         not_shown: Dict[Tuple[str, float], Dict[str, Any]] = {}
         if done:
@@ -1018,6 +1019,7 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
             for e in counted:
                 by_type[e["type"]] += e["lf"]
                 p = typed_by.get(e["row"], {})
+                fur_lf += e["lf"] if "furring" in (e["type"], p.get("wall_kind")) else 0.0
                 if p.get("type_by") and e["type"] != "type not shown":
                     how[p["type_by"]] += e["lf"]
                 if e["type"] == "type not shown" and all_pcs[e["id"]].get("type_options") is not None:
@@ -1033,8 +1035,8 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
                   "lf_by_type": ({k: round(v, 2) for k, v in sorted(by_type.items())} if done else None),
                   # FURRING IS PAINTED ON A CONCRETE WALL: the same stretch of the same wall, its own work. It is never added to
                   # the length of wall (the concrete under it is already in it).
-                  "lf_total": round(sum(v for k, v in by_type.items() if k != "furring"), 2) if done else None,
-                  "lf_furring": round(by_type.get("furring", 0.0), 2) if done else None,
+                  "lf_total": round(sum(by_type.values()) - fur_lf, 2) if done else None,
+                  "lf_furring": round(fur_lf, 2) if done else None,
                   "lf_how_typed": {k: round(v, 2) for k, v in sorted(how.items())},
                   "lf_not_shown": [{"kind": k[0], "thickness_in": k[1], "lf": round(v["lf"], 2), "legend": dict(sorted(v["opts"].items())),
                                     "text": not_shown_words(k[0], k[1], v["opts"])} for k, v in sorted(not_shown.items())],

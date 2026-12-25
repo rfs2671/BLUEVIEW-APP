@@ -125,8 +125,9 @@ class Read:
         if a[0] == "no":
             return Said("untyped", None, "", None, f"tagged {tm['tag']}, which a person said it is not (drawn {float(tm['drawn_in']):g} "
                         f"inches thick, the legend gives {float(tm['legend']['thick_in']):g})")
-        not_asked = lq.question_id(track, key) in self.left_out
-        return Said("untyped", None, said + (f" (not asked: the set's {lq.MAX_PER_SET} questions with the most feet are asked)" if not_asked
+        qid = lq.question_id(track, key)
+        not_asked = qid in self.left_out
+        return Said("untyped", None, said + (f" ({self.asked.why_not(qid)})" if not_asked
                                              else ", not counted until a person answers"),
                     {"key": "mismatch", "say": "drawn thickness differs from the legend", "open": not not_asked, "tag": str(tm["tag"])})
 
@@ -185,7 +186,7 @@ class Read:
                 else:
                     two = self.two.get(k) or ""
                     why = f"two sheets of the set define wall type {wt} differently: " + (
-                        f"type not known (not asked: the set's {lq.MAX_PER_SET} questions with the most feet are asked)"
+                        f"type not known ({self.asked.why_not(lq.question_id(track, f'CONFLICT:{wt}'))})"
                         if not_asked else "not counted as any type until a person answers which one is right")
                     held = {"key": "conflict", "say": "two sheets define this type differently", "open": not not_asked}
             stud = lq.legend_state(f"STUD:{wt}", self.legend_answers.get((track, f"STUD:{wt}")), self.places.get((track, wt, "STUD")) or [])
@@ -195,6 +196,9 @@ class Read:
                     f"the legend gives wall type {wt}'s stud no width ("
                     + ("asked" if q_ == "open" else "a person said it is not the one its entry prints elsewhere: ask the architect"
                        if q_ == "answered" else "not asked" if q_ else "ask the architect") + ")")
+            if "note_vs_section" in issues:
+                note = (note + "; " if note else "") + (f"the legend's note and its drawing of wall type {wt} differ, so its thickness "
+                                                        "is not known: ask the architect")
             if (legend or {}).get("variant_why"):
                 note = (note + "; " if note else "") + str(legend["variant_why"])
             if p.get("built_up") and not why:
@@ -215,8 +219,7 @@ class Read:
                     not_asked = lq.question_id(track, key) in self.left_out
                     why = (f"tagged {wt}, drawn {_fi(float(p.get('thick_in') or 0))} thick between its two face lines; the legend on {lg.get('sheet')} "
                            f"gives {wt} as {_fi(float(lg.get('thick_in') or 0))}: "
-                           + (f"type not known (not asked: the set's {lq.MAX_PER_SET} questions with the most feet "
-                              f"are asked)" if not_asked else f"not counted as {wt} until a person answers"))
+                           + (f"type not known ({self.asked.why_not(lq.question_id(track, key))})" if not_asked else f"not counted as {wt} until a person answers"))
                     held = {"key": "mismatch", "say": "drawn thickness differs from the legend", "open": not not_asked}
         return Said(status, wt, why, held, by, note, two, legend)
 

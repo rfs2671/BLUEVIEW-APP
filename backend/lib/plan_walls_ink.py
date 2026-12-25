@@ -38,6 +38,8 @@ SAMPLE_ROW_PT = 22.0
 STIPPLE_MARKS = 12
 #: vertices closer than this snap together (points); also the gap two touching faces may have
 SNAP_PT = 0.2
+#: a run goes on past another where it stands out of it by this share of that one's thickness (a reveal is no wall)
+PAST_SHARE = 0.25
 #: edges within this many degrees of the frame's two directions are "square"
 SQUARE_DEG = 1.5
 #: a body shape under this many square points is a speck of paint (no wall, no leftover)
@@ -510,10 +512,47 @@ def _sections(own: np.ndarray, xs: Sequence[float], ys: Sequence[float]) -> List
     return out
 
 
+def _band_through(ins: np.ndarray, lo: Sequence[float], j0: int, j1: int, i: int, own: Optional[Tuple[float, float]] = None) -> Optional[Tuple[float, float]]:
+    """The thickness (as two coordinates) of the run that goes through column `i` of the grid from row j0 to j1: across it,
+    row by row, the narrowest stretch of paint that lasts at least as long as it is thick. `own`: the crossing run's band,
+    whose rows are left out; then what is left may be short (a pier between two windows)."""
+    al, ac = lo
+    got: Dict[Tuple[float, float], float] = defaultdict(float)
+    for j in range(j0, j1 + 1):
+        if own is not None and own[0] - SNAP_PT <= al[j] and al[j + 1] <= own[1] + SNAP_PT:
+            continue
+        a = b = i
+        while a > 0 and ins[j, a - 1]:
+            a -= 1
+        while b < ins.shape[1] - 1 and ins[j, b + 1]:
+            b += 1
+        got[(ac[a], ac[b + 1])] += al[j + 1] - al[j]
+    fit = [k for k, ln in got.items() if own is not None or ln >= k[1] - k[0]]
+    return min(fit, key=lambda k: (k[1] - k[0], k)) if fit else None
+
+
+def _passes(ins: np.ndarray, xs, ys, j: int, i: int, h: Tuple[int, int], v: Tuple[int, int]) -> int:
+    """A WALL THAT ONLY ABUTS ANOTHER STOPS AT ITS FACE, HOWEVER SHORT ITS WINDOWS CUT THAT ONE (2026-12-24): at the cell
+    (j, i) where a run along x (columns h) meets one along y (rows v), 1 when the first goes on past the second on both
+    sides and the second does not go on past the first, 2 the other way round, 0 when both do or neither (a cross, a corner)."""
+    bv = _band_through(ins, (ys, xs), v[0], v[1], i)
+    bh = _band_through(ins.T, (xs, ys), h[0], h[1], j)
+    bv = bv or (_band_through(ins, (ys, xs), v[0], v[1], i, bh) if bh else None)
+    bh = bh or (_band_through(ins.T, (xs, ys), h[0], h[1], j, bv) if bv else None)
+    if not bv or not bh:
+        return 0
+
+    def past(lo, hi, band):
+        far = max(PAST_SHARE * (band[1] - band[0]), 2 * SNAP_PT)
+        return band[0] - lo >= far and hi - band[1] >= far
+    ph, pv = past(xs[h[0]], xs[h[1] + 1], bv), past(ys[v[0]], ys[v[1] + 1], bh)
+    return 1 if ph and not pv else 2 if pv and not ph else 0
+
+
 def cut_rectangles(poly) -> Optional[Tuple[float, List[Tuple[str, float, float, float, float]]]]:
     """(turn, [(axis, u0, n0, u1, n1)]) in the frame turned by `turn` degrees: the rectangles `poly` is made of, or None
-    when the shape is not square. A cell grid on every vertex coordinate; each cell goes to the wall whose run through it
-    is a THROUGH run (cells on both sides of it), else to the longer run: so a crossing wall owns the corner it crosses.
+    when the shape is not square. A cell grid on every vertex coordinate; each cell goes to the wall that goes on past the
+    other on both sides of it (_passes), else to the longer run: so a wall owns the square another wall ends against.
     Cells of one owner merge into rectangles; `axis` is the owner's direction (the run is along x for "h")."""
     th = _frame_angle(poly)
     if th is None:
@@ -557,6 +596,10 @@ def cut_rectangles(poly) -> Optional[Tuple[float, List[Tuple[str, float, float, 
             while j1 < ny - 1 and ins[j1 + 1, i]:
                 j1 += 1
             Lh, Lv = wx[i0:i1 + 1].sum(), wy[j0:j1 + 1].sum()
+            goes_on = _passes(ins, xs, ys, j, i, (i0, i1), (j0, j1))
+            if goes_on:
+                own[j, i] = goes_on
+                continue
             # the LONGER run through the cell owns it (a crossing wall owns the corner it crosses; in an L the longer arm
             # does); equal runs: the one with cells on both sides (through), then the horizontal
             if abs(Lh - Lv) > 1e-6:
@@ -1851,6 +1894,9 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             want = (legend.get("by_tag") or {}).get(t["text"])
             got = rows[i]["thick_in"]
             if rows[i]["kind"] == "furring":
+                # A GUESS NEVER BEATS A TAG: furring the legend lists as a type of its own, as thick as this, is that type
+                if want and any(abs(got - w_) <= THICK_SNAP_IN for w_ in want):
+                    tagged[i].append(t["text"])
                 continue
             tol_ = CHASE_OUTER_IN if rows[i]["kind"] == "chase" else THICK_SNAP_IN + 0.25
             if want and not any(abs(got - w_) <= tol_ for w_ in want):
@@ -1981,6 +2027,12 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                              if abs(q_["thickness_in"] - w["thick_in"]) <= THICK_MATCH_IN
                              and (not kinds_of.get(q_["tag"]) or (kind if kind != "partition" else "framed") in kinds_of[q_["tag"]])]
         ts = sorted(set(tagged.get(i, [])))
+        if kind == "furring" and ts:
+            w["status"], w["type"], w["why"], w["tags"] = ((TYPED, ts[0], "") if len(ts) == 1 else
+                                                          (AMBIGUOUS, None, "tags of different types: " + ", ".join(ts))) + (ts,)
+            w["type_by"] = "tag" if len(ts) == 1 else None
+            w["type_note"] = "furring painted on a concrete wall"
+            continue
         if kind == "furring":
             w["status"], w["type"], w["why"], w["type_by"] = TYPED, "furring", "", "paint"
             w["type_note"] = "furring painted on a concrete wall: its own kind, not a partition"
@@ -2765,9 +2817,10 @@ FLOOR_LEN_FT = 0.3
 FLOOR_THICK_IN = 0.3
 
 
-def _eligible(w: Dict[str, Any]) -> bool:
+def _eligible(w: Dict[str, Any], stubs: bool = False) -> bool:
+    """`stubs`: a short piece too (its thickness may be a jamb detail's: only where the rule asks it of the wall's own line)."""
     return (w.get("proof_by") == PROOF_BY and w.get("kind") in ("partition", "concrete", "chase") and not w.get("quads")
-            and w.get("status") in ("typed", "untyped") and not w.get("stub") and not w.get("tag_conflict") and not w.get("no_guess")
+            and w.get("status") in ("typed", "untyped") and (stubs or not w.get("stub")) and not w.get("tag_conflict") and not w.get("no_guess")
             and not (w.get("unattached_near") and w.get("type_by") != "tag"))
 
 
@@ -2849,7 +2902,7 @@ def is_wall_type_symbol(u: Dict[str, Any], legend: Dict[str, Any]) -> bool:
     """Only a tag drawn in the legend's WALL TYPE symbol (the square-ish diamond, of a type the legend lists) is a wall tag. A
     window or door mark (an elongated hexagon, a mark with no diamond), a room number, a grid bubble or a callout is not."""
     # (the plan may tag a type the legend does not print - P1G, W3 - so the test is the word and the SHAPE, not the legend's list)
-    if not _WALL_TAG_WORD.match(norm_tag_text(u.get("text"))):
+    if not _WALL_TAG_WORD.match(norm_tag_text(u.get("text"))) and norm_tag_text(u.get("text")) not in ((legend or {}).get("by_tag") or {}):
         return False
     b = u.get("box") or ()
     if len(b) == 4:
@@ -3012,12 +3065,51 @@ def hold_back_guesses(walls: Sequence[Dict[str, Any]], ppi: float) -> int:
     return n
 
 
-def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float, near_tags: Optional[Sequence[Tuple[str, float, float]]] = None) -> int:
+def _furring_runs(walls: Sequence[Dict[str, Any]], ppi: float) -> None:
+    """ONE FURRING, ONE TAG (2026-12-24): furring that goes on with the same two faces past the walls that meet it is one piece of
+    work: a stretch with no tag, beside one tagged across nothing but such a wall, is of its type. Two tags: neither."""
+    fur = [w for w in walls if w.get("kind") == "furring" and not w.get("quads") and w.get("axis") in ("h", "v") and w.get("pieces")]
+    band = lambda w: (w["center_pt"] - w["thick_in"] * ppi / 2, w["center_pt"] + w["thick_in"] * ppi / 2)          # noqa: E731
+
+    def met(a, b) -> bool:
+        lo, hi = (a, b) if a["from_pt"] <= b["from_pt"] else (b, a)
+        g0, g1 = lo["to_pt"], hi["from_pt"]
+        if abs(a["center_pt"] - b["center_pt"]) > 0.3 or abs(a["thick_in"] - b["thick_in"]) > 0.25 or a["axis"] != b["axis"]:
+            return False
+        s0, s1 = band(a)
+        return g1 - g0 <= 1.0 or any(
+            w["axis"] != a["axis"] and band(w)[0] <= g0 + 1.0 and band(w)[1] >= g1 - 1.0 and w["from_pt"] <= s1 + 1.0 and w["to_pt"] >= s0 - 1.0
+            for w in walls if w.get("axis") in ("h", "v") and not w.get("quads") and w.get("from_pt") is not None)
+    left = list(fur)
+    while left:
+        run = [left.pop()]
+        while True:
+            more = [w for w in left if any(met(w, r) for r in run)]
+            if not more:
+                break
+            run += more
+            left = [w for w in left if not any(w is m for m in more)]
+        tags = {str(t) for w in run for t in w.get("tags") or []}
+        if len(tags) != 1:
+            continue
+        t = next(iter(tags))
+        for w in run:
+            if not w.get("tags"):
+                w.update(type=t, type_by="same line", type_note=f"type read from the same furring, tagged {t} past the wall that meets it")
+
+
+def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float, near_tags: Optional[Sequence[Tuple[str, float, float]]] = None,
+                    legend_in: Optional[Dict[str, Sequence[float]]] = None) -> int:
     """A wall with no tag of its own that runs on through the SAME LINE as a tagged wall - same direction, same centre line,
     same thickness, same kind, pieces apart by no more than a door or window (LINE_GAP_IN), nothing else between them on the
-    line - is that wall: it takes its type. Two different tags on one such chain: nothing is taken. -> how many typed."""
+    line - is that wall: it takes its type. Two different tags on one such chain: nothing is taken. A pier shorter than
+    STUB_MAX_IN between two openings of that line is of it as well, and its tag is the line's (2026-12-24). A wall drawn
+    exactly as thick as another type of the legend (`legend_in`) is that wall's line, not this one's. -> how many typed."""
+    from lib.plan_walls import another_type
+    one_in = {t: th[0] for t, th in (legend_in or {}).items() if len(th) == 1}
+    _furring_runs(walls, ppi)
     hold_back_guesses(walls, ppi)
-    items = [w for w in walls if _eligible(w) and w["axis"] in ("h", "v")]
+    items = [w for w in walls if _eligible(w, stubs=True) and w["axis"] in ("h", "v")]
     done = 0
     used = set()
     for a in items:
@@ -3044,7 +3136,10 @@ def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float, near_tags: Opti
             continue
         t = next(iter(tags))
         n = sum(1 for c in chain if c.get("type_by") == "tag")
+        own = [float(c["thick_in"]) for c in chain if c.get("type_by") == "tag"]
         for c in chain:
+            if c.get("type_by") != "tag" and all(another_type(float(c["thick_in"]), x, one_in, 1.0) for x in own):
+                continue
             # (a tag on this very line, across a door, ranks above what the legend would give by its look)
             if c.get("type") == t or (c.get("type") and c.get("type_by") not in GUESSED_BY) or c["status"] not in ("untyped", "typed"):
                 continue

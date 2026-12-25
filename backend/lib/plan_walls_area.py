@@ -102,7 +102,8 @@ def box_gap_ft(payload: Dict[str, Any], ppi: float) -> float:
     d = gross - box
     if d < 0:
         # a corner trim explains a row SHORTER than its box, up to its feet
-        return min(0.0, d + float(payload.get("corner_trim_lf") or 0))
+        # (and what stands between two stretches of it and is no opening of its own: `gap_lf`, lib.plan_wall_gate)
+        return min(0.0, d + float(payload.get("corner_trim_lf") or 0) + float(payload.get("gap_lf") or 0))
     # a corner square explains a row LONGER than its box, up to its feet; a square that is one of the row's own drawn
     # pieces lies inside the box and explains nothing - it is no offence either (the row is its box)
     return max(0.0, d - float(payload.get("corner_lf") or 0))

@@ -7,6 +7,8 @@ wall row alike:
     `rivals`      the tags whose leaders reach this very stretch and that are not its type: [{"tag", "state", "ends"}]
                   (state: named / unattached / unknown, `ends`: a leader's end lies in the wall's body)
     no square foot of plan twice: what two rows both cover is counted in one of them, the one its tag proves
+    an opening is the drawn windows and doors on the wall's line, each in one wall (`_openings`), never the space between
+    two stretches of it
     no tag lost: a tag that was read and stands on no wall row, in no question and on no named line gets its line
 
   the verdict (check, called after the set's legend is joined to the rows)
@@ -28,6 +30,10 @@ END_PT = 1.0
 OTHER_TAGS_MIN = 2
 #: two rows may share this many feet of one wall's length before it is a wall counted twice (a drawn line's width)
 SHARE_LF = 0.05
+#: a gap between two stretches of one wall is its opening whole when drawn windows and doors cover this share of it, or when
+#: it is no wider than this (feet; a doorway's own symbol may be drawn narrower than its frame) - and no other wall is in it
+OPEN_SHARE = 0.7
+OPEN_FT = 6.0
 
 
 # -- geometry ---------------------------------------------------------------
@@ -92,6 +98,163 @@ def _once(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], ppi_o
             p["shared_lf"] = round(float(p.get("shared_lf") or 0) + ft, 2)
 
 
+#: a thinner wall whose face stands this near (inches) a thicker one's, all along, is that wall's lining
+LINING_GAP_IN = 3.0
+
+
+def _is_lining(f: Dict[str, Any], walls: Sequence[Dict[str, Any]], ppi: float) -> bool:
+    """Furring by its paint, or by its place: a thinner wall along a thicker one, a few inches off it at most."""
+    if f.get("kind") == "furring":
+        return True
+    a = 0 if f["axis"] == "h" else 1
+    side, near, got = 1 - a, LINING_GAP_IN * ppi, []
+    long_ = sum(q[a + 2] - q[a] for q in f["pieces"])
+    for w in walls:
+        if w is f or w.get("quads") or w.get("axis") != f["axis"] or w.get("viewport") != f.get("viewport") \
+                or float(w.get("thick_in") or 0) <= float(f.get("thick_in") or 0):
+            continue
+        for q in f["pieces"]:
+            for z in w.get("pieces") or ():
+                if -1.0 <= z[side] - q[side + 2] <= near or -1.0 <= q[side] - z[side + 2] <= near:
+                    got.append((max(q[a], z[a]), min(q[a + 2], z[a + 2])))
+    return sum(y - x for x, y in _join(got)) >= 0.8 * long_ > 0
+
+
+def _furring_ends(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], ppi_of) -> None:
+    """FURRING ENDS AT THE FACE OF THE WALL ACROSS ITS END (2026-12-24). Painted in one colour with that wall it runs on to its
+    outer face; the square there is the wall's: the furring is as much shorter, the wall as much longer."""
+    def ok(w):
+        return w.get("axis") in ("h", "v") and not w.get("quads") and len(w.get("pieces") or ()) >= 1
+    for f, rf in zip(walls, rows):
+        ppi = ppi_of(rf)
+        if not ok(f) or not ppi or not _is_lining(f, walls, ppi):
+            continue
+        a = 0 if f["axis"] == "h" else 1
+        for w, rw in zip(walls, rows):
+            if w is f or w.get("kind") == "furring" or not ok(w) or w["axis"] == f["axis"] or w.get("viewport") != f.get("viewport") \
+                    or float(w.get("thick_in") or 0) <= float(f.get("thick_in") or 0):
+                continue
+            for at_end in (False, True):
+                k = max(range(len(f["pieces"])), key=lambda i: f["pieces"][i][a + 2] if at_end else -f["pieces"][i][a])
+                q = list(f["pieces"][k])
+                for m, z in enumerate(w["pieces"]):
+                    side = 1 - a
+                    left, right = abs(z[side + 2] - q[side]) <= 1.0, abs(z[side] - q[side + 2]) <= 1.0
+                    depth = z[a + 2] - z[a]
+                    if not (left or right) or abs((z[a + 2] - q[a + 2]) if at_end else (z[a] - q[a])) > 1.0 or q[a + 2] - q[a] <= 2 * depth \
+                            or z[side + 2] - z[side] <= q[side + 2] - q[side]:
+                        continue
+                    z = list(z)
+                    q[a + 2 if at_end else a] = z[a] if at_end else z[a + 2]
+                    z[side + 2 if left else side] = q[side + 2] if left else q[side]
+                    for row, wall, i, new, ft in ((rf, f, k, q, -depth / ppi / 12.0), (rw, w, m, z, (q[side + 2] - q[side]) / ppi / 12.0)):
+                        p = row["payload"]
+                        ps = [list(x) for x in wall["pieces"]]
+                        ps[i] = [round(float(v), 1) for v in new]
+                        wall["pieces"] = p["pieces"] = ps
+                        p["rect"] = [min(x[0] for x in ps), min(x[1] for x in ps), max(x[2] for x in ps), max(x[3] for x in ps)]
+                        p["lf"] = round(max(0.0, float(p.get("lf") or 0) + ft), 2)
+                        p["drawn_lf"] = round(max(0.0, float(p.get("drawn_lf") or 0) + ft), 2)
+                    break
+
+
+def _join(spans):
+    out: List[List[float]] = []
+    for a, b in sorted(s for s in spans if s[1] > s[0]):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _less(spans, cut):
+    for c, d in cut:
+        spans = [z for a, b in spans for z in ((a, min(b, c)), (max(a, d), b)) if z[1] - z[0] > 1e-6]
+    return spans
+
+
+def _openings(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], drawn: Sequence[Tuple[Sequence[float], str]],
+              ppi_of) -> None:
+    """AN OPENING IS A DRAWN WINDOW OR DOOR, IN ONE WALL (2026-12-24). The reader joins the stretches of a wall past the windows
+    between them; on a long outside wall another wall's stretches stand in the same gap. There the gap is not this wall's: only
+    the windows and doors drawn in it are, and each belongs to the wall it is nearest to. `drawn`: [(box, "window" / "door")].
+    A row's `opening_lf`, `window_lf` are set to that; `gap_lf` is what was only space, `open_spans` where its openings are."""
+    runs = {}
+    for i, w in enumerate(walls):
+        if w.get("quads") or w.get("status") == "not_counted" or w.get("axis") not in ("h", "v") or not w.get("pieces"):
+            continue
+        a = 0 if w["axis"] == "h" else 1
+        body = _join((r[a], r[a + 2]) for r in list(w["pieces"]) + list(w.get("cover") or []))
+        band = (min(r[1 - a] for r in w["pieces"]), max(r[3 - a] for r in w["pieces"]))
+        runs[i] = (w["axis"], w.get("viewport"), band, body, [(x[1], y[0]) for x, y in zip(body, body[1:])])
+
+    def on_line(b, c):
+        return min(b[1], c[1]) - max(b[0], c[0]) >= 0.5 * min(b[1] - b[0], c[1] - c[0]) > 0
+    for i, (ax, vp, band, body, gaps) in sorted(runs.items()):
+        p, ppi = rows[i]["payload"], ppi_of(rows[i])
+        was = float(p.get("opening_lf") or 0)
+        if not gaps or was <= SHARE_LF or not ppi:
+            continue
+        ft = 12.0 * ppi
+        a = 0 if ax == "h" else 1
+        t = band[1] - band[0]
+        mine = [((r[a], r[a + 2]), k) for r, k in drawn if min(band[1], r[3 - a]) - max(band[0], r[1 - a]) > -t]
+        # (the walls beside it on its line, near enough to matter)
+        beside = [(j, z) for j, z in runs.items() if j != i and z[0] == ax and z[1] == vp and on_line(band, z[2])]
+        kept, changed = [], False
+        for g0, g1 in gaps:
+            clip = lambda ss: _join((max(x, g0), min(y, g1)) for x, y in ss)                         # noqa: E731
+            solid = clip(s for _j, z in beside for s in z[3])
+            rivals = [z for z in beside if clip(z[1][4])]
+            seen = clip(s for s, _k in mine if s[1] - s[0] <= (g1 - g0) + 2 * t)
+            if not solid and not rivals and (g1 - g0 <= OPEN_FT * ft or sum(y - x for x, y in seen) >= OPEN_SHARE * (g1 - g0)):
+                kept.append((g0, g1))
+                continue
+            far = lambda bd, x, y: min(min(abs(s[1] - x), abs(s[0] - y)) for s in bd)                # noqa: E731
+            for x, y in _less(seen, solid):
+                holds = [(j, z) for j, z in rivals if any(h0 < (x + y) / 2 < h1 for h0, h1 in z[4])]
+                me = (far(body, x, y), -_sure(walls[i]), -float(p.get("lf") or 0), i)
+                if y - x >= ft and all(me < (far(z[3], x, y), -_sure(walls[j]), -float(rows[j]["payload"].get("lf") or 0), j) for j, z in holds):
+                    kept.append((x, y))
+            changed = True
+        if not changed:
+            continue
+        # (a window at the wall's end, past its last stretch, is its own already)
+        past = max(0.0, was - sum(y - x for x, y in gaps) / ft)
+        glass = _join(s for s, k in mine if k == "window")
+        now = round(past + sum(y - x for x, y in kept) / ft, 2)
+        if now >= was:
+            continue
+        lit = sum(max(0.0, min(y, d) - max(x, c)) for x, y in kept for c, d in glass) / ft
+        p["opening_lf"], p["gap_lf"] = now, round(was - now, 2)
+        p["open_spans"] = [[round(x, 1), round(y, 1)] for x, y in kept]
+        if p.get("window_lf"):
+            p["window_lf"] = round(min(now, past + lit), 2)
+
+
+#: a wall this little (inches) outside a structural column's outline is that outline (its finish line, a line's width)
+COLUMN_SKIN_IN = 2.25
+#: ... and the row fills this share of the outline: a shear wall bent round a shaft has walls inside its box, which are walls
+COLUMN_FILL = 0.6
+
+
+def _columns(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], outlines: Sequence[Sequence[float]], ppi_of) -> None:
+    """A STRUCTURAL COLUMN IS NO WALL (2026-12-24): a row no tag names, whose every piece lies in the outline of one column of the
+    structural layers and fills it, is that column drawn again on a wall layer: named, in no figure and in no question."""
+    for w, r in zip(walls, rows):
+        p, ppi = r["payload"], ppi_of(r)
+        if r["status"] != "untyped" or w.get("quads") or not w.get("pieces") or w.get("tags") or w.get("unknown_tags") \
+                or w.get("struct_mark") or not ppi:
+            continue
+        s = COLUMN_SKIN_IN * ppi
+        area = sum((q[2] - q[0]) * (q[3] - q[1]) for q in w["pieces"])
+        if any(all(c[0] - s <= q[0] and c[1] - s <= q[1] and q[2] <= c[2] + s and q[3] <= c[3] + s for q in w["pieces"])
+               and area >= COLUMN_FILL * (c[2] - c[0]) * (c[3] - c[1]) for c in outlines):
+            r["status"] = "not_counted"
+            p.update(kind="not_counted", why="the outline of a structural column, drawn on a wall layer too: a column, not a wall")
+
+
 def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) -> None:
     """In place on the rows of one plan (lib.plan_walls.wall_rows: result["walls"][i] is the i-th wall row).
     `lost_row(tag, x, y, why)` -> the row of a tag that names no wall."""
@@ -99,7 +262,12 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
     mine = [r for r in rows if (r.get("payload") or {}).get("kind") == "wall"]
     if len(mine) != len(walls):
         return
+    _furring_ends(walls, mine, ppi_of)
     _once(walls, mine, ppi_of)
+    if result.get("columns_drawn"):
+        _columns(walls, mine, result["columns_drawn"], ppi_of)
+    if result.get("openings") is not None:
+        _openings(walls, mine, result["openings"], ppi_of)
     for r in mine:
         p = r["payload"]
         if p.get("shared_lf") and float(p.get("lf") or 0) < SHARE_LF:
@@ -142,6 +310,12 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
                 continue
             state = "unattached" if key in undone and g.get("state") != "named" else str(g.get("state") or "named")
             r = {"tag": key[0], "state": state, "ends": bool(ends)}
+            if state == "named" and not ends and end is not None:
+                # ... and the wall it ends in, on the far side of this one (give_crossed)
+                into = [k for k, b in enumerate(whole) if k != i and b.distance(end) <= END_PT and norm_tag_text(key[0]) in
+                        [norm_tag_text(str(t)) for t in walls[k].get("tags") or []]]
+                if len(into) == 1:
+                    r["into"] = [round(float(z), 1) for z in mine[into[0]]["payload"].get("rect") or ()]
             if key[0] and r not in p.setdefault("rivals", []):
                 p["rivals"].append(r)
         on_rows.setdefault(key, False)
@@ -173,6 +347,100 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
 
 
 # -- the verdict ------------------------------------------------------------
+
+#: walls of the set that carry a tag at one thickness, before that thickness is evidence of what the tag is drawn as
+SET_WALLS_MIN = 2
+
+
+def give_crossed(idx: Dict[str, Any], wall_rows: Sequence[Dict[str, Any]]) -> None:
+    """A LEADER THAT CROSSES X AND ENDS IN Y NAMES THE ONE DRAWN AS ITS TYPE (2026-12-24), before the legend is joined to the rows.
+    The reader gives the tag to Y, where the leader ends. When Y is drawn in another thickness than the tag's type and X, which
+    has no tag, is drawn in that type's - the legend's, or the one the tag's other walls of the set are drawn in - the tag is
+    X's and Y (the end of a tub, a pier) has none."""
+    from lib.plan_wall_legend import AGREE_IN, legend_for
+    ws = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall" and r["payload"].get("source") != "unlayered"
+          and r["payload"].get("thick_in") is not None and r["payload"].get("rect")]
+    at = {(str(r.get("page_id")), tuple(round(float(z), 1) for z in r["payload"]["rect"])): r for r in ws}
+    pairs = []
+    for x in ws:
+        if x.get("status") != "untyped" or x["payload"].get("tags") or x["payload"].get("struct_mark"):
+            continue
+        got = [(v["tag"], at.get((str(x.get("page_id")), tuple(v["into"])))) for v in x["payload"].get("rivals") or [] if v.get("into")]
+        got = [(t, y) for t, y in got if y is not None and y.get("status") == "typed" and y["payload"].get("wall_type") == t
+               and list(y["payload"].get("tags") or []) == [t]]
+        if len(got) == 1 and len({v["tag"] for v in x["payload"]["rivals"]}) == 1:
+            pairs.append((x, *got[0]))
+    ends_in = {id(y) for _x, _t, y in pairs}
+    for x, t, y in pairs:
+        tx, ty = float(x["payload"]["thick_in"]), float(y["payload"]["thick_in"])
+        ent = legend_for(idx, t, str(x.get("sheet_title") or ""))[0]
+        want = [float(ent["thick_in"])] if ent and ent.get("thick_in") is not None else []
+        if any(abs(ty - z) <= AGREE_IN for z in want):
+            continue
+        others = [float(r["payload"]["thick_in"]) for r in ws if id(r) not in ends_in and r.get("status") == "typed"
+                  and r["payload"].get("wall_type") == t and t in (r["payload"].get("tags") or [])]
+        near = lambda a: sum(abs(o - a) <= AGREE_IN for o in others)                                 # noqa: E731
+        by_legend = any(abs(tx - z) <= AGREE_IN for z in want)
+        if not by_legend and not (near(tx) >= SET_WALLS_MIN and not near(ty)):
+            continue
+        x["status"], y["status"] = "typed", "untyped"
+        x["payload"].update(wall_type=t, tags=[t], why="", tag_crosses=True)
+        x["payload"]["rivals"] = [v for v in x["payload"]["rivals"] if v["tag"] != t]
+        if not x["payload"]["rivals"]:
+            del x["payload"]["rivals"]
+        y["payload"].update(wall_type=None, tags=[], why=f"tag {t}'s leader ends in it, across a wall drawn as thick as type {t}: that "
+                            "wall is the one the tag names, and no other tag reaches this one")
+        for k in ("legend", "legend_mismatch", "suggested_type", "tag_reach"):
+            x["payload"].pop(k, None)
+
+
+def _set_types(wall_rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """{type: {"thick": the inches the legends printed on the set's plans give it, "kind": what the plans draw it as, "at": the
+    first sheet that prints it}} of a set read without layers. Two sheets that differ leave the thing open (None)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        for tag, th in (p.get("legend_types") or {}).items():
+            e = out.setdefault(str(tag), {"thick": list(th), "kinds": set(), "says": set(), "at": r})
+            if list(th) != e["thick"]:
+                e["thick"] = None
+        for tag, k in (p.get("legend_kinds") or {}).items():
+            out.setdefault(str(tag), {"thick": None, "kinds": set(), "says": set(), "at": r})["says"].add(k)
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") == "wall" and r.get("status") == "typed" and p.get("wall_kind") and str(p.get("wall_type")) in out:
+            out[str(p["wall_type"])]["kinds"].add("concrete" if p["wall_kind"] == "concrete" else "partition")
+    for e in out.values():
+        ks = e.pop("kinds") or e["says"]
+        e["kind"] = next(iter(ks)) if len(ks) == 1 else None
+    return out
+
+
+def _same_everywhere(wall_rows: Sequence[Dict[str, Any]]) -> None:
+    """ONE TYPE, ONE ANSWER ON EVERY PLAN (2026-12-24). A plan that prints no legend of its own is read against the legend the set's
+    other plans print: a tagged wall drawn in another thickness than its type is asked there as it is on them, and what the
+    type is built of (`body`) is what they draw it as."""
+    from lib.plan_walls import tag_mismatch
+    from lib.plan_walls_ink import THICK_SNAP_IN, conflict_words
+    types = _set_types(wall_rows)
+    for r in wall_rows if types else ():
+        p = r.get("payload") or {}
+        if p.get("kind") != "wall" or p.get("source") != "unlayered" or p.get("wall_kind") or not p.get("wall_type"):
+            continue
+        t = types.get(str(p["wall_type"]))
+        if t is None:
+            continue
+        if t["kind"]:
+            p["body"] = t["kind"]
+        want = t["thick"]
+        if r.get("status") != "typed" or not want or str(p["wall_type"]) not in [str(z) for z in p.get("tags") or []] \
+                or p.get("thick_in") is None or any(abs(float(p["thick_in"]) - w) <= THICK_SNAP_IN + 0.25 for w in want):
+            continue
+        kd = t["kind"] or "partition"
+        c = {"tag": str(p["wall_type"]), "legend_in": sorted(want), "legend_kind": "concrete" if kd == "concrete" else "framed",
+             "measured_in": round(float(p["thick_in"]), 1), "wall_kind": kd}
+        r["status"] = "untyped"
+        p.update(wall_type=None, tag_conflict=c, type_note=conflict_words(c), **tag_mismatch(c, t["at"]))
 
 def _thick(idx: Dict[str, Any], tag: str, title: str) -> Optional[float]:
     from lib.plan_wall_legend import legend_for
@@ -206,8 +474,9 @@ def check(found: Sequence[Tuple[Any, Dict[str, Any]]], wall_rows: List[Dict[str,
     """Every wall row's stated type against its evidence; in place on the rows, which are returned. `found`: the set's
     legend as lib.plan_wall_legend.read_set gives it, [] when the set prints none. `pages`, `open_page`: the set's pages,
     looked at only for a tag a plan's own printed legend does not define (printed_among)."""
-    from lib.plan_wall_legend import AGREE_IN, _fi, index, legend_for
+    from lib.plan_wall_legend import AGREE_IN, index, legend_for
     idx = index([e for e, _p in found]) if found else {}
+    _same_everywhere(wall_rows)
     drawings: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for r in wall_rows:
         p = r.get("payload") or {}
@@ -275,4 +544,4 @@ def _elsewhere(r: Dict[str, Any], tag: str, want: float, drawings) -> bool:
     return False
 
 
-__all__ = ["check", "facts", "printed_among", "END_PT", "SHARE_LF"]
+__all__ = ["check", "facts", "give_crossed", "printed_among", "END_PT", "SHARE_LF"]

@@ -121,7 +121,7 @@ def layers_said(track: str, unlisted: Sequence[dict], layer_says: Dict[Tuple[str
     return ", ".join(x for x in (
         f"{', '.join(got['open'])} not counted until a person answers \"Are these walls?\" - that answer decides only the rest"
         if got["open"] else "",
-        f"{', '.join(got['left'])} not counted, not known whether they are walls ({_lq.NOT_ASKED_WHY})" if got["left"] else "",
+        f"{', '.join(got['left'])} not counted, not known whether they are walls (not asked: {_lq.ASKED_RULE})" if got["left"] else "",
         f"{', '.join(got['yes'])} not counted yet: a person said they are walls, read the drawings again" if got["yes"] else "") if x)
 
 
@@ -345,6 +345,8 @@ def _gaps(payload: dict) -> List[Tuple[float, float, float, float]]:
     a0, a1, p0, p1 = (0, 2, 1, 3) if ax == "h" else (1, 3, 0, 2)
     ps = sorted(ps, key=lambda q: q[a0])
     lo, hi = min(q[p0] for q in ps), max(q[p1] for q in ps)
+    if payload.get("open_spans") is not None:          # its own drawn windows and doors (lib.plan_wall_gate)
+        return [(float(a), float(b), lo, hi) for a, b in payload["open_spans"] if b - a > SMALL_PT]
     out, end = [], ps[0][a1]
     for q in ps[1:]:
         if q[a0] - end > SMALL_PT:
@@ -670,7 +672,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             if kind == "unattached_tag":
                 # a tag that names another wall for certain is not a tag that names none (2026-12-24)
                 refuse("Wall-type tag", str(p.get("tag") or ""),
-                       (str(p.get("why") or "") if p.get("names_others") else "tag names no wall: " + str(p.get("why") or "")),
+                       (str(p.get("why") or "") if p.get("names_others") else "tag names no wall: "
+                        + _lq.as_asked(p.get("why"), *typed_by.asked.of_tag(r))),
                        basis="tag")
                 continue
             if kind == "parapet_note":
@@ -761,7 +764,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     (label, track, sheet, level) + (() if said.by_answer else (q_,) if reached else (", ".join(unk),) if unk else ()), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
                                                    "page": first.get("page_number"), "scale": p.get("scale_text"),
                                                    "open": 0.0, "door": 0.0, "nd": 0, "whys": []})
-                w_ = said.by_answer or p.get("why")
+                no_q = typed_by.asked.why_not_wall(track, _lq.wall_sig(r)) if q_ == "not asked" else ""
+                ut["why_not"] = no_q or ut.get("why_not", "")
+                w_ = said.by_answer or _lq.as_asked(p.get("why"), q_, no_q)
                 if (reached or said.by_answer) and w_ and w_ not in ut["whys"]:
                     ut["whys"].append(str(w_))
                 ut["lf"] += lf
@@ -775,7 +780,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             if why:
                 pass
             elif status != "typed" or not wt:
-                why = (p.get("why") or "no wall type") + (" (ambiguous between two types)"
+                q_ = typed_by.asked.of_wall(track, _lq.wall_sig(r))
+                why = (_lq.as_asked(p.get("why"), q_, typed_by.asked.why_not_wall(track, _lq.wall_sig(r)) if q_ == "not asked" else "")
+                       or "no wall type") + (" (ambiguous between two types)"
                                                           if r.get("status") == "ambiguous" else "")
             elif lf is None or lf <= 0:
                 why = "no length on the row"
@@ -898,7 +905,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         lines.append(TLine(WALLS, "Walls, type asked" if wait else "Walls, type not settled",
                            "walls a tag's leader reaches without saying which wall it names, or "
                            "that a guess would have typed against a tag: "
-                           + ("never typed until a person answers" if wait else f"type not known ({_lq.NOT_ASKED_WHY})"
+                           + ("never typed until a person answers" if wait else f"type not known ({ut['why_not']})"
                               if q_ == "not asked" else "a person answered that tag's question and did not give it to these walls"
                               if q_ == "answered" else "type not known"),
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",
@@ -1114,7 +1121,11 @@ def _materials(p: Dict[str, Any], legend: Optional[Dict[str, Any]]) -> Tuple[Lis
     """(the materials of a wall's type, the legend's own words for its boards, why none is known): from the type's legend
     entry (lib.plan_wall_legend.materials_of); a painted wall's from the paint the legend gives its kind."""
     if p.get("source") == "unlayered":
-        k = str(p.get("wall_kind") or "partition")
+        k = str(p.get("wall_kind") or p.get("body") or "")
+        if not k:
+            # NEVER STUDS FOR WANT OF A WORD (2026-12-24): elevator walls of concrete were ordered as framing and sheetrock
+            return [], [], ("no trade is given: neither the drawing nor a legend says what this type is built of, so it is in no "
+                            "framing, sheetrock or concrete figure")
         return {"concrete": (["concrete"], [], ""), "furring": (["furring", "gypsum"], [], "")}.get(k, (["studs", "gypsum"], [], ""))
     if not legend:
         return [], [], ("no trade is given: " + (str(p.get("legend_why")) if p.get("legend_why") else

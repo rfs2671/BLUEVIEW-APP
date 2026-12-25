@@ -90189,8 +90189,7 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     inp = await _layer_inputs(pid)
     u = next((x for x in inp["units"] if x["id"] == question_id), None)
     if u is None and any(x["id"] == question_id for x in inp["not_asked"]):
-        raise HTTPException(status_code=404, detail=f"that question is not asked: the set's {lq.MAX_PER_SET} questions "
-                                                    "with the most feet are asked, and its walls are named type not known")
+        raise HTTPException(status_code=404, detail=f"that question is not asked: {lq.ASKED_RULE}. Its walls are named type not known")
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or the drawing changed since the picture was made")
     cur_rev = lq.rev_of(u, inp["answers"])
