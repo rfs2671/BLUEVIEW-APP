@@ -69899,6 +69899,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                    "sheet_title": p.get("sheet_title"),
                    # the floor the file list holds: a sheet whose title names none is placed by the one it prints when the two agree (plan_sleeves)
                    "floor": p.get("floor"),
+                   # the notes it prints: the engineer's own rules on openings are read from them (plan_clash.opening_facts)
+                   "notes": p.get("notes"),
                    "discipline": p.get("discipline")}
             # THE FILE'S TRACK, ON EVERY PAGE (DRAWING_TRACKS): the rows placed
             # against this page carry it, and the render names a post-CO set

@@ -46,6 +46,36 @@ class TheFloorOfThePage(G._Route):
         mine = {str(p["_id"]) for p in G.FILED} - {str(p["_id"]) for p in G.OWNER}      # (one page is in both sets)
         self.assertTrue(mine and {seen.get(i) for i in mine} == {"5th"}, seen)
 
+    def test_the_pass_hands_over_the_notes_a_sheet_prints(self):
+        """The engineer's size limit for openings left off the structural plan stands in the sheet's stored notes: without them every opening over the
+        limit went from the engineer's part of the list to "check on site", and the list said that no limit was found."""
+        seen = {}
+        note = "1. SEE PLANS.\n5. OPENINGS 1'-4\" AND LESS ARE GENERALLY NOT SHOWN ON THE STRUCTURAL DRAWINGS."
+
+        def facts(by_track, open_page):
+            seen["notes"] = {str(p["page_id"]): p.get("notes") for _t, ps in by_track for p in ps}
+            return {"by_track": {}}
+        held = [("filed", [dict(p, notes=note) for p in G.FILED]), ("post_co", [dict(p) for p in G.OWNER])]
+
+        async def pages(pid):
+            return held, {f: {"r2_key": f"k/{f}"} for f in ("mech", "ar", "own", "plumb")}
+
+        async def go():
+            await server.run_plan_glyph_pass(G.PID, current_user=G.ADMIN)
+            for _ in range(1000):
+                if G.PID not in server._GLYPH_PASS_RUNNING:
+                    break
+                await asyncio.sleep(0.01)
+        with ExitStack() as st:
+            self._server_pass(st)
+            st.enter_context(patch.object(server, "_glyph_pages", pages))
+            st.enter_context(patch.object(C, "opening_facts", facts))
+            st.enter_context(patch.object(SL, "read_sleeve_sheets", lambda *a, **k: {"sleeves": [], "sheets": [], "redraw": [], "scales": {}}))
+            st.enter_context(patch.object(C, "structure_pass", lambda *a, **k: {"rows": [], "by_track": {}, "clash_input": [{"element": "column"}]}))
+            asyncio.run(go())
+        mine = {str(p["_id"]) for p in G.FILED} - {str(p["_id"]) for p in G.OWNER}
+        self.assertTrue(mine and {(seen.get("notes") or {}).get(i) for i in mine} == {note}, seen)
+
     def test_the_file_list_is_asked_for_the_floor(self):
         asked = {}
 
