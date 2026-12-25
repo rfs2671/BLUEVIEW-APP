@@ -338,48 +338,55 @@ ONE_WALL, TWO_WALLS = "one", "two"
 RUNS_PAST_IN = 2.0
 #: two stretches of the same lines this near each other are parted by a wall that crosses them, not by an opening
 JOINT_IN = 16.0
+#: a wall goes on past a doorway up to this wide (a pair of doors in its frame): the same lines on the other side of it
+PAST_DOOR_IN = 80.0
 
 
 class OneOrTwo:
     """ONE WALL DRAWN WITH ITS LAYERS, OR TWO WALLS SIDE BY SIDE (2026-12-25). Two pairs of lines less than STRIP_IN apart that
     run together, the whole as thick as a wall of the legend, are either: brick, a cavity and the wall behind is drawn just as
-    two walls against each other are. ONLY A TAG TELLS: one where a tag on it is of a type as thick as the whole, two where its
-    type is as thick as a part. What a tag proves holds for the same four lines wherever they run on (past a door, a window) and
+    two walls against each other are. ONLY A TAG TELLS: one where a tag on it is of a type as thick as the whole, two where the
+    legend's thickness of its type is nearer a part than the whole; a type the legend gives no thickness for says nothing. What a tag proves holds for the same four lines wherever they run on (past a door, a window) and
     for the wall that goes on from it round a corner, layer for layer; never for another wall that merely looks the same. Where
     nothing tells it is `unsure`: the caller holds its feet, with that reason.
-    `tags`: {axis: [(along, across, inches)]}, where each tag's leader ends and how thick the legend makes its type."""
+    `tags`: {axis: [(along, across, inches | None)]}, where each tag's leader ends and how thick the legend makes its type;
+    `thick`: {tag: that thickness}."""
 
-    def __init__(self, tags: Dict[str, Sequence[Tuple[float, float, float]]], ppi: float):
-        self.tags, self.ppi = tags, ppi
+    def __init__(self, tags: Dict[str, Sequence[Tuple[float, float, Optional[float]]]], ppi: float,
+                 thick: Optional[Dict[str, Optional[float]]] = None):
+        self.tags, self.ppi, self.thick = tags, ppi, dict(thick or {})
         self.seen: List[Dict[str, Any]] = []            # the stretches: {"axis", "f" (its four lines), "a", "b", "out", "one"}
         self.unsure: List[Tuple[str, Tuple[float, ...], float, float]] = []
         self.settled = False
 
-    def tagged(self, axis, f, a, b) -> List[str]:
-        """What the tags ending in the stretch say: [ONE_WALL | TWO_WALLS]."""
-        tol, near = LEGEND_FIT_IN * self.ppi, min(1.0, 0.4 * self.ppi)
-        got = []
-        for x, y, th in self.tags.get(axis, ()):
-            if a - 1.0 <= x <= b + 1.0 and f[0] - near <= y <= f[3] + near:
-                if abs(f[3] - f[0] - th * self.ppi) <= tol:
-                    got.append(ONE_WALL)
-                elif any(abs(q - p - th * self.ppi) <= tol for p, q in (f[:2], f[2:])):
-                    got.append(TWO_WALLS)
-        return got
+    def says(self, f, th: Optional[float]) -> Optional[str]:
+        """What a type `th` inches thick says of the four lines `f`: the walls side by side are one only where the type's own
+        thickness fits the whole, and better than either wall by itself (2026-12-25)."""
+        if th is None:
+            return None
+        whole, part = abs(f[3] - f[0] - th * self.ppi), min(abs(q - p - th * self.ppi) for p, q in (f[:2], f[2:]))
+        return TWO_WALLS if part <= whole else ONE_WALL if whole <= LEGEND_FIT_IN * self.ppi else None
+
+    def tagged(self, axis, f, a, b) -> List[Optional[str]]:
+        """What the tags ending in the stretch say: [ONE_WALL | TWO_WALLS | None, a tag that does not tell]."""
+        near = min(1.0, 0.4 * self.ppi)
+        return [self.says(f, th) for x, y, th in self.tags.get(axis, ()) if a - 1.0 <= x <= b + 1.0 and f[0] - near <= y <= f[3] + near]
 
     @staticmethod
     def _same(f, g, tol: float = 0.3) -> bool:
         return all(abs(p - q) <= tol for p, q in zip(f, g))
 
-    def see(self, axis, f, u, v, out) -> Optional[str]:
-        """What the stretch u..v of the four lines `f` is; before settle() it is noted. `out`: how far each of them runs."""
+    def see(self, axis, f, u, v, out, past=None) -> Optional[str]:
+        """What the stretch u..v of the four lines `f` is; before settle() it is noted. `out`: how far each of them runs;
+        `past`: how far with what goes on of it past a doorway."""
         if not self.settled:
             z = next((z for z in reversed(self.seen) if z["axis"] == axis and abs(z["b"] - u) <= 2 * EPS_PT and self._same(z["f"], f)), None)
             if z is None:
-                self.seen.append({"axis": axis, "f": tuple(f), "a": u, "b": v, "out": out, "one": None})
+                self.seen.append({"axis": axis, "f": tuple(f), "a": u, "b": v, "out": out, "past": past or out, "one": None})
             else:
                 z["b"] = v
-                z["out"] = tuple((min(p[0], q[0]), max(p[1], q[1])) for p, q in zip(z["out"], out))
+                for k, new in (("out", out), ("past", past or out)):
+                    z[k] = tuple((min(p[0], q[0]), max(p[1], q[1])) for p, q in zip(z[k], new))
             return TWO_WALLS                             # (nothing is joined before all is seen)
         return next((z["one"] for z in self.seen if z["axis"] == axis and z["a"] - 1.0 <= (u + v) / 2 <= z["b"] + 1.0 and self._same(z["f"], f)), None)
 
@@ -428,7 +435,7 @@ class OneOrTwo:
             a = min([z["a"]] + [o["b"] for o in line if 0 < z["a"] - o["b"] <= near])
             b = max([z["b"]] + [o["a"] for o in line if 0 < o["a"] - z["b"] <= near])
             got = self.tagged(z["axis"], z["f"], a, b)
-            z["one"] = TWO_WALLS if TWO_WALLS in got else ONE_WALL if got else None
+            z["one"] = TWO_WALLS if TWO_WALLS in got else ONE_WALL if ONE_WALL in got else None
         # two readings share a pair and one tag ends in it (a lining stands inside a layered shell): the wall is the one whose
         # own outer face runs on past the other's
         for p in self.seen:
@@ -457,23 +464,30 @@ class OneOrTwo:
 
     @staticmethod
     def _runs_alone(z) -> bool:
-        """One of the two pairs stops and the other, both its lines, runs on by more than the whole is thick: it is a wall by itself."""
+        """One of the two pairs stops and the other, both its lines, runs on by more than the whole is thick, past a doorway in
+        it too: it is a wall by itself."""
         t = z["f"][3] - z["f"][0]
-        (p, q, r, s) = z["out"]
         return any(min(c[1], d[1]) - max(a[1], b[1]) > t or min(a[0], b[0]) - max(c[0], d[0]) > t
-                   for a, b, c, d in ((p, q, r, s), (r, s, p, q)))
+                   for p, q, r, s in (z["out"], z["past"]) for a, b, c, d in ((p, q, r, s), (r, s, p, q)))
 
     def doubted(self, w: Dict[str, Any]) -> Optional[str]:
         """Why the wall `w` is in no figure: most of it is a stretch nothing settles; None when it is settled."""
-        if w.get("status") != UNTYPED or w.get("tags") or w.get("unknown_tags") or not w.get("_spans"):
+        if not w.get("_spans"):
             return None
         s, e = w["_band"]
         on = [(f, u, v) for ax, f, u, v in self.unsure if ax == w["axis"] and abs(f[0] - s) <= 0.6 and abs(f[3] - e) <= 0.6]
         if not on or _common(w["_spans"], _union((u, v) for _f, u, v in on)) <= 0.5 * _span_len(w["_spans"]):
             return None
+        # (a tag on it, where its type's own thickness tells, has told: one wall)
+        tags = sorted(set(w.get("tags") or ()) | set(w.get("unknown_tags") or ()))
+        if any(self.says(on[0][0], self.thick.get(x)) == ONE_WALL for x in tags):
+            return None
+        mute = "No wall-type tag on it says which" if not tags else "Tagged " + ", ".join(
+            x + (f", which the legend gives as {feet_inches(float(self.thick[x]))}: as thick as neither" if self.thick.get(x) else
+                 ", and the legend gives no thickness of that type to say which") for x in tags)
         a, g, b, t = (feet_inches(z / self.ppi) for f in (on[0][0],) for z in (f[1] - f[0], f[2] - f[1], f[3] - f[2], f[3] - f[0]))
         return (f"two pairs of lines side by side, {a} and {b} thick with {g} between them: one wall {t} thick drawn with its "
-                "layers, or two walls against each other. No wall-type tag on it says which, so its feet are in no figure")
+                f"layers, or two walls against each other. {mute}, so its feet are in no figure")
 
 
 def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
@@ -534,6 +548,15 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
             if a - EPS_PT <= m <= b + EPS_PT:
                 return a, b
         return m, m
+
+    def past(c, m):
+        """... and with what goes on of the line past a doorway."""
+        a, b = span(c, m)
+        for x, y in spans.get(c, ()):
+            b = y if 0 < x - b <= PAST_DOOR_IN * ppi else b
+        for x, y in reversed(spans.get(c, ())):
+            a = x if 0 < a - y <= PAST_DOOR_IN * ppi else a
+        return a, b
 
     def together(ci, cj, m) -> Tuple[float, float]:
         """The longest stretch round `m` over which a line of each cluster runs."""
@@ -637,7 +660,7 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
                 if (i, q) in ok and p > j and cl[p][0] - cl[j][-1] < STRIP_IN * ppi and fit(cl[q][-1] - cl[i][0]) \
                         and abs(a0 - a1) <= hi_t and abs(b0 - b1) <= hi_t:
                     f4 = (cl[i][0], cl[j][-1], cl[p][0], cl[q][-1])
-                    both.append((side.see(axis, f4, u, v, [span(c, m) for c in f4]), (i, j), (p, q), f4))
+                    both.append((side.see(axis, f4, u, v, [span(c, m) for c in f4], [past(c, m) for c in f4]), (i, j), (p, q), f4))
             far = lambda f4: max(b - a for a, b in (span(f4[0], m), span(f4[3], m)))                    # noqa: E731
             for one, ij, pq, f4 in sorted((z for z in both if z[0] != TWO_WALLS), key=lambda z: (z[0] != ONE_WALL, -far(z[3]))):
                 if ij in prim and pq in prim:
@@ -653,7 +676,7 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
                         f4 = (cl[i][0], c1, c2, cl[j][-1])
                         if c2 - c1 < STRIP_IN * ppi and min(f4[1] - f4[0], f4[3] - f4[2]) >= lo_t and fit(f4[3] - f4[0]) and (
                                 fit(f4[1] - f4[0]) and fit(f4[3] - f4[2]) or side.tagged(axis, f4, *ok[(i, j)])) \
-                                and side.see(axis, f4, u, v, [span(c, m) for c in f4]) is None:
+                                and side.see(axis, f4, u, v, [span(c, m) for c in f4], [past(c, m) for c in f4]) is None:
                             side.unsure.append((axis, f4, u, v))
         used = {k for i, j in prim for k in (i, j)}
         inner = {k for i, j in prim for k in range(i + 1, j)}
@@ -745,7 +768,7 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
         f4s = [f4 for u, v, cl, prim, _sec in cells if u >= a - EPS_PT and v <= b + EPS_PT for pi, pj in prim
                for f4 in ((cl[pi][0], cl[pj][0], s, e) if abs(cl[pj][-1] - s) <= EPS_PT else (s, e, cl[pi][-1], cl[pj][-1])
                           if abs(cl[pi][0] - e) <= EPS_PT else None,) if f4 and f4[2] - f4[1] > EPS_PT] if side is not None and fit(t) else []
-        says = {side.see(axis, f4, a, b, [span(c, mid) for c in f4]) for f4 in f4s
+        says = {side.see(axis, f4, a, b, [span(c, mid) for c in f4], [past(c, mid) for c in f4]) for f4 in f4s
                 if fit(f4[1] - f4[0]) and fit(f4[3] - f4[2]) and fit(f4[3] - f4[0])}
         both = [max(cl[pj][-1], e) - min(cl[pi][0], s) for u, v, cl, prim, _sec in cells if u >= a - EPS_PT and v <= b + EPS_PT
                 for pi, pj in prim if abs(cl[pj][0] - s) <= gap or abs(cl[pi][-1] - e) <= gap]
@@ -792,12 +815,17 @@ def bands(lines: Sequence[Tuple[float, float, float]], ppi: float,
 
 def one_or_two(doubt: Sequence[Tuple[Dict[str, Any], str]], title: Optional[str]) -> List[Dict[str, Any]]:
     """The rows of the walls OneOrTwo could not settle: named with their feet, one row for each make-up."""
-    return [{"what": "one wall or two", "lf": round(sum(w["lf"] for w, y in doubt if y == why), 2),
-             "n": sum(1 for _w, y in doubt if y == why), "why": why, "viewport": title,
-             # (its joints with the walls that meet it are in its feet: they are in its places too)
-             "places": [[round(z, 1) for z in q] for w, y in doubt if y == why
-                        for q in (_wall_boxes(dict(w, _open=())) if w.get("_spans") and w.get("axis") in ("h", "v") else w["pieces"])]}
-            for why in sorted({y for _w, y in doubt})]
+    out = []
+    for why in sorted({y for _w, y in doubt}):
+        mine = [w for w, y in doubt if y == why]
+        lf, tags = round(sum(w["lf"] for w in mine), 2), sorted({t for w in mine for t in list(w.get("tags") or ()) + list(w.get("unknown_tags") or ())})
+        out.append({"what": "one wall or two", "lf": lf, "n": len(mine), "viewport": title, **({"tags": tags} if tags else {}),
+                    "why": f"{why}: {lf:,.1f} ft as one wall, {2 * lf:,.1f} ft as two",
+                    # (its joints with the walls that meet it are in its feet: they are in its places too; a wall drawn at an angle
+                    # is where its pieces are on the sheet, never where its own turned lines would put it)
+                    "places": [[round(z, 1) for z in q] for w in mine for q in (
+                        _wall_boxes(dict(w, _open=())) if w.get("_spans") and w.get("axis") in ("h", "v") and not w.get("quads") else w["pieces"])]})
+    return out
 
 
 def jamb_stubs(lines: Dict[str, Sequence[Tuple[float, float, float]]], doors: Sequence[tuple],
@@ -853,6 +881,10 @@ def opening_boxes(page, roles: Sequence[str] = ("door", "glaz"), plain: bool = F
 SYMBOL_LAYER_WORDS = frozenset({"SYMBOL", "SYMBOLS", "SYMB", "TAG", "TAGS", "IDEN"})
 
 
+#: the wall tags of one plan are drawn in diamonds of one size, to this share of it
+TAG_SIZE_SHARE = 0.15
+
+
 def _is_symbol_layer(layer) -> bool:
     from lib.plan_space_layers import _WORDS
     return any(w.upper() in SYMBOL_LAYER_WORDS for w in _WORDS.findall(own_layer_name(layer)))
@@ -873,13 +905,19 @@ def read_tags(page, legend_tags: Optional[Iterable[str]] = None) -> List[Dict[st
     if tags or not legend_tags:
         return tags
     known = {str(t).upper() for t in legend_tags}
-    got = []
-    for t in read_tags_on(page, _is_symbol_layer, known=known):
+    got, read = [], read_tags_on(page, _is_symbol_layer, known=known)
+    size = [(t["box"][2] - t["box"][0]) / 2 for t in read if t["text"] in known]
+    for t in read:
+        one = [w for w in t.get("words") or () if w in known]
         if t["text"] in known:
             got.append(t)
         elif not_in_legend(t["text"], known):
             # A TAG THE LEGEND DOES NOT DEFINE (14A where the legend has 14): read to be named, never typed
             t["not_in_legend"] = t["text"][:-1]
+            got.append(t)
+        elif len(one) == 1 and any(abs((t["box"][2] - t["box"][0]) / 2 - h) <= TAG_SIZE_SHARE * h for h in size):
+            # ... and a type of the legend with a word that is not understood, in a diamond as large as the plan's tags
+            t["not_in_legend"] = one[0]
             got.append(t)
     for t in got:
         t["on_symbol_layer"] = True
@@ -1080,28 +1118,70 @@ def _leaders(cx: float, cy: float, half: float, strokes: Sequence[Tuple[float, f
     return out
 
 
-#: a tag's word stands at its diamond's centre, within this share of half its width
-OWN_WORD_OFF = 0.2
-#: what a type's name may carry on a second line (P4 over A, P4 over 1A) is shorter than this: such a word is never taken for
-#: another note's
-OTHER_WORD_CHARS = 3
+#: what a printed dimension is written with
+DIM_WORD = re.compile(r"^[\d'\"\u2019\u201d\u2032\u2033\u00bc-\u00be\u215b-\u215e/.\-\u2013]+$")
+DIM_LAYER_WORDS = frozenset({"DIM", "DIMS", "DIMENSION", "DIMENSIONS"})
+#: the words of one dimension stand on one line, within this share of its letters' height, and this near each other
+DIM_LINE_OFF, DIM_WORD_GAP = 0.35, 0.8
 
 
-def tag_text(inside: Sequence[tuple], boxes: Sequence[tuple], cx: float, cy: float, half: float, known: Iterable[str] = ()) -> str:
-    """The word of a tag, from the words inside its outline: all of them joined, line by line down and left to right on a line
-    (P4 over A is P4A). ANOTHER NOTE'S WORD PRINTED OVER IT (2026-12-25) is left out where one word stands at the centre and
-    every other is a longer word (OTHER_WORD_CHARS) on another line whose box leaves the diamond (`half` its half width; 0: no
-    diamond) - never where the words joined are a tag the legend defines (`known`)."""
-    clean = lambda ws: re.sub(r"\s+", "", "".join(w[0] for w in ws)).upper()                       # noqa: E731
+def dimension_lines(page) -> Dict[str, List[Tuple[float, float, float]]]:
+    """{"h": [(y, x0, x1)], "v": [(x, y0, y1)]}: the straight strokes drawn on layers named for dimensions."""
+    from lib.plan_space_layers import _WORDS
+    out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
+    for d in getattr(page, "drawings", None) or ():
+        if DIM_LAYER_WORDS & {w.upper() for w in _WORDS.findall(own_layer_name(d.get("layer")))}:
+            for it in d.get("items") or ():
+                if it and it[0] == "l":
+                    (x0, y0), (x1, y1) = it[1], it[2]
+                    if abs(y0 - y1) <= 0.2 < abs(x1 - x0):
+                        out["h"].append(((y0 + y1) / 2, min(x0, x1), max(x0, x1)))
+                    elif abs(x0 - x1) <= 0.2 < abs(y1 - y0):
+                        out["v"].append(((x0 + x1) / 2, min(y0, y1), max(y0, y1)))
+    return out
+
+
+def _box_of(w: Sequence[Any], boxes: Sequence[tuple]) -> Optional[tuple]:
+    return next((b for b in boxes if b[0] == w[0] and abs((b[1] + b[3]) / 2 - w[1]) < 0.01 and abs((b[2] + b[4]) / 2 - w[2]) < 0.01), None)
+
+
+def of_a_dimension(b: tuple, boxes: Sequence[tuple], dims: Dict[str, Sequence[Tuple[float, float, float]]]) -> bool:
+    """Is the printed word `b` (text, box, direction) a piece of a dimension: the words on its line beside it spell feet or
+    inches (2'-6, a small 1/2, an inch mark), and a dimension's line is drawn along them."""
+    if not DIM_WORD.match(b[0]):
+        return False
+    way = b[5] if len(b) > 5 else "ltr"
+    along = lambda z: (z[1], z[3], z[2], z[4]) if way in ("ltr", "rtl") else (z[2], z[4], z[1], z[3])            # noqa: E731
+    line, tall = [b], along(b)[3] - along(b)[2]
+    while True:
+        a0, a1 = min(along(z)[0] for z in line), max(along(z)[1] for z in line)
+        tall = max(tall, max(along(z)[3] - along(z)[2] for z in line))
+        more = [z for z in boxes if not any(z is o for o in line) and (z[5] if len(z) > 5 else "ltr") == way and DIM_WORD.match(z[0])
+                and any(abs(sum(along(z)[2:]) - sum(along(o)[2:])) / 2 <= DIM_LINE_OFF * tall for o in line)
+                and along(z)[0] <= a1 + DIM_WORD_GAP * tall and along(z)[1] >= a0 - DIM_WORD_GAP * tall]
+        if not more:
+            break
+        line += more
+    if not re.search("['\"\u2019\u201d\u2032\u2033]", "".join(z[0] for z in line)):
+        return False
+    lo, hi = min(along(z)[2] for z in line), max(along(z)[3] for z in line)
+    return any(lo - tall <= c <= hi + tall and min(q, a1 + tall) > max(p, a0 - tall) and q - p >= tall
+               for c, p, q in dims.get("h" if way in ("ltr", "rtl") else "v", ()))
+
+
+def _bare_word(t: Any) -> str:
+    return re.sub(r"\s+", "", str(t)).upper()
+
+
+def tag_words(inside: Sequence[tuple], boxes: Sequence[tuple], dims: Any = None) -> List[List[str]]:
+    """The words of a tag, line by line down and left to right on a line. EVERY WORD INSIDE THE SYMBOL IS THE TAG'S
+    (2026-12-25); only a dimension's own pieces printed over it are not (of_a_dimension; `dims`: () -> dimension_lines)."""
     by_x = sorted(inside, key=lambda w: w[1])
-    if len(by_x) < 2:
-        return clean(by_x)
-
-    def of(w):
-        return next((b for b in boxes if b[0] == w[0] and abs((b[1] + b[3]) / 2 - w[1]) < 0.01 and abs((b[2] + b[4]) / 2 - w[2]) < 0.01), None)
-    at = [(w, of(w)) for w in by_x]
-    if any(b is None for _w, b in at):
-        return clean(by_x)
+    at = [(w, _box_of(w, boxes)) for w in by_x] if len(by_x) > 1 else []
+    if not at or any(b is None for _w, b in at):
+        return [[_bare_word(w[0]) for w in by_x]] if by_x else []
+    if dims is not None and any(DIM_WORD.match(w[0]) for w in by_x):
+        at = [(w, b) for w, b in at if not of_a_dimension(b, boxes, dims())]
     one_line = lambda p, q: min(p[4], q[4]) - max(p[2], q[2]) > 0.5 * min(p[4] - p[2], q[4] - q[2])     # noqa: E731
     lines: List[List[tuple]] = []
     for w, b in sorted(at, key=lambda z: (z[0][2], z[0][1])):
@@ -1109,21 +1189,28 @@ def tag_text(inside: Sequence[tuple], boxes: Sequence[tuple], cx: float, cy: flo
             lines[-1].append((w, b))
         else:
             lines.append([(w, b)])
-    read = clean([w for ln in lines for w, _b in sorted(ln, key=lambda z: z[0][1])])
-    names = {str(t).upper() for t in known or ()}
-    got = {t for t in (read, clean(by_x)) if t in names}
-    if got:
-        return got.pop() if len(got) == 1 else ""
-    mid = [(w, b) for w, b in at if half and max(abs(w[1] - cx), abs(w[2] - cy)) <= OWN_WORD_OFF * half]
-    if len(mid) == 1 and all(w is mid[0][0] or len(clean([w])) >= OTHER_WORD_CHARS and not one_line(b, mid[0][1]) and any(
-            abs(x - cx) + abs(y - cy) > half for x in (b[1], b[3]) for y in (b[2], b[4])) for w, b in at):
-        return clean([mid[0][0]])
-    return read
+    return [[_bare_word(w[0]) for w, _b in sorted(ln, key=lambda z: z[0][1])] for ln in lines]
+
+
+def tag_text(words: Sequence[Sequence[str]], known: Iterable[str] = ()) -> str:
+    """The name a tag's words (tag_words) spell: the type of the legend (`known`) written with exactly those words (P4 over 1HR
+    is its P4-1HR), else all of them joined (P4 over A is P4A) - never one of them alone."""
+    flat = [w for ln in words for w in ln if w]
+    names = {str(t).upper(): str(t).upper() for t in known or ()}
+    if len(flat) > 1:
+        parts = lambda t: [z for z in re.split(r"[\s_.\-\u2013]+", t) if z]        # noqa: E731
+        spelt = {t for t in names if parts(t) == [y for w in flat for y in parts(w)]}
+        bare = lambda t: "".join(parts(t))                                         # noqa: E731
+        for got in (spelt, {t for t in names if bare(t) == bare("".join(flat))}):
+            if got:
+                return got.pop() if len(got) == 1 else ""
+    return "".join(flat)
 
 
 def read_tags_on(page, layer_ok, any_shape: bool = False, known: Iterable[str] = ()) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] - every diamond drawn on
-    a WALL TAGS layer (_symbols), the words inside it (tag_text; `known`: the legend's tags; none: "", a tag that could not be read) and its
+    a WALL TAGS layer (_symbols), the words inside it (tag_words, tag_text; `known`: the legend's tags; none: "", a tag that could not be read; "words": when they are
+    several) and its
     leader: the longest line, or chain of lines, on that layer that starts on
     the diamond's outline and ends away from it, at any angle. `leader` is its last stroke, `end` its far end;
     both None when the diamond has no leader. "others": its other leaders (the
@@ -1167,11 +1254,18 @@ def read_tags_on(page, layer_ok, any_shape: bool = False, known: Iterable[str] =
         if not _boxes:
             _boxes.append(list(getattr(page, "directed_word_boxes", None) or ()))
         return _boxes[0]
+    _dims: List[Dict[str, Any]] = []
+
+    def dims():
+        if not _dims:
+            _dims.append(dimension_lines(page))
+        return _dims[0]
     tags = []
     for (cx, cy, hw), shape in [(z, None) for z in symbols] + [(o["at"], o) for o in shapes]:
         box = (cx - hw, cy - hw, cx + hw, cy + hw) if shape is None else shape["box"]
         inside = [w for w in words if abs(w[1] - cx) + abs(w[2] - cy) <= hw * 1.02] if shape is None else shape["words"]
-        text = tag_text(inside, boxes() if len(inside) > 1 else (), cx, cy, hw if shape is None else 0.0, known)
+        said = tag_words(inside, boxes() if len(inside) > 1 else (), dims)
+        text, own = tag_text(said, known), [w for ln in said for w in ln if w]
         # EVERY LEADER (2026-12-23): the longest line leaving each place in each direction (a shorter one along it is
         # covered by it). A tag with several leaders names every wall a leader reaches (floor_walls); the order is by
         # length, then place, never by the order they are drawn in
@@ -1189,6 +1283,7 @@ def read_tags_on(page, layer_ok, any_shape: bool = False, known: Iterable[str] =
         paths = {tuple(p[-1]): p[:-1] for p in ranked if len(p) > 1}
         tags.append({"text": text, "x": cx, "y": cy, "box": box, "leader": leader, "end": end,
                      "others": [p[-1] for p in ranked[1:]], **({"paths": paths} if paths else {}),
+                     **({"words": own} if len(own) > 1 else {}),
                      **({"shape": "long" if shape["long"] else "outline"} if shape else {})})
     tags.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
     return tags
@@ -1946,6 +2041,8 @@ def glazing_stretches(axis: str, s: float, e: float, lo: float, hi: float,
 
 #: a window's frame is no deeper than this (inches): a closed box deeper than it inside a wall is a column
 FRAME_DEEP_IN = 6.0
+#: ... and one unit is no longer than this (inches): a longer frame that nothing else calls a window is a wall or a window
+WINDOW_LONG_IN = 96.0
 
 
 def framed_stretches(p: "Piece", along: Sequence[Tuple[float, float, float]], across: Sequence[Tuple[float, float, float]],
@@ -1954,7 +2051,8 @@ def framed_stretches(p: "Piece", along: Sequence[Tuple[float, float, float]], ac
     """A FRAME DRAWN INSIDE A WALL, WHATEVER ITS LAYER (2026-12-25: glass drawn on the wall's own layer, the faces and the fill
     running on over it, was counted solid): the stretches [a, b] where lines along the wall, strictly inside its faces, start and
     stop together well inside the wall and are closed at both ends - one line or more by a jamb from face to face, two or more by
-    the frame's own ends. A line that goes on at the same depth past what stands beside it is a layer of the wall."""
+    the frame's own ends. A line that goes on at the same depth past what stands beside it is a layer of the wall. Which of them
+    are windows is the caller's to say (window_or_wall)."""
     tol, own = 0.75, defaultdict(list)
     for c, a, b in along:
         if p.s + 0.8 < c < p.e - 0.8 and b > p.a and a < p.b:
@@ -1984,6 +2082,22 @@ def framed_stretches(p: "Piece", along: Sequence[Tuple[float, float, float]], ac
             continue                                     # (filled solid by itself, or the outline of a column: no window)
         out.append((a, b))
     return out
+
+
+def tag_ends_in(p: "Piece", a: float, b: float, tips: Sequence[Tuple[float, float]]) -> bool:
+    """Does a wall-type tag's leader (`tips`: where they end) end in the stretch a..b of the wall."""
+    return any(p.s - 1.0 <= (y if p.axis == "h" else x) <= p.e + 1.0 and a < (x if p.axis == "h" else y) < b for x, y in tips)
+
+
+def window_or_wall(p: "Piece", a: float, b: float, tips: Sequence[Tuple[float, float]], windows: Sequence[tuple], ppi: float) -> str:
+    """"wall", "window" or "either": A TAG BEATS A SHAPE (2026-12-25). A stretch drawn as a closed frame in which a wall-type
+    tag's leader ends is wall: a rated stretch is drawn with a line in it and a line across at each end, as a window is. With no
+    tag it is a window where something says so - `windows`, the boxes drawn on layers named for windows, or a length one window
+    can have; else nobody knows, and its feet are held."""
+    if tag_ends_in(p, a, b, tips):
+        return "wall"
+    r = (a, p.s, b, p.e) if p.axis == "h" else (p.s, a, p.e, b)
+    return "window" if b - a <= WINDOW_LONG_IN * ppi or any(_overlaps(z, r, 1.0) for z in windows) else "either"
 
 
 def door_stretches(p: "Piece", doors: Sequence[tuple], across: Sequence[Tuple[float, float, float]], ppi: float
@@ -4653,6 +4767,33 @@ def add_answered(base: Dict[str, Any], more: Dict[str, Any], sheet, layers: str)
     base["figures"] = figures(base["by_type"], base["untyped_lf"], base["ambiguous_lf"])
 
 
+def off_the_plan(out: Dict[str, Any]) -> List[Tuple[str, Optional[str], List[float]]]:
+    """A PLACE IS WHERE THE INK IS (2026-12-25): [(what the row is, its drawing, the place)] of every place of any row - a wall's
+    pieces, what is named with its feet, what is not counted - that touches no part of the drawing it was read from."""
+    at: Dict[Any, List[Sequence[float]]] = defaultdict(list)
+    for v in out.get("viewports") or ():
+        if v.get("bbox"):
+            at[v.get("title")].append(v["bbox"])
+    got = []
+    for what, title, places in [("wall", w.get("viewport"), w.get("pieces")) for w in out.get("walls") or ()] + [
+            (str(m.get("what")), m.get("viewport"), m.get("places")) for m in out.get("not_measured") or ()] + [
+            ("not counted", n.get("viewport"), [n["rect"]] if n.get("rect") else ()) for n in out.get("not_counted") or ()]:
+        got += [(what, title, list(q)) for q in places or () if at.get(title) and not any(
+            min(q[2], b[2]) >= max(q[0], b[0]) - 1.0 and min(q[3], b[3]) >= max(q[1], b[1]) - 1.0 for b in at[title])]
+    return got
+
+
+def only_on_the_plan(out: Dict[str, Any]) -> None:
+    """Nobody is sent to a place off the plan: such a place leaves its row, which keeps its feet and says so."""
+    off = off_the_plan(out)
+    for m in out.get("not_measured") or () if off else ():
+        bad = [q for w, t, q in off if (w, t) == (str(m.get("what")), m.get("viewport"))]
+        keep = [q for q in m.get("places") or () if list(q) not in bad]
+        if len(keep) < len(m.get("places") or ()):
+            m["why"] = f"{m.get('why')} ({len(m['places']) - len(keep)} of its places could not be shown)"
+            m["places"] = keep
+
+
 def leave_a_row(out: Dict[str, Any], sheet) -> None:
     """EVERY DRAWING READ LEAVES A ROW (2026-12-24, in place): one whose scale verified and that holds no wall, no line
     named and no question is refused by name with why, so an empty floor is never a quiet zero."""
@@ -4823,6 +4964,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     openings = opening_boxes(page)
     doors = opening_boxes(page, ("door",))
     kin_openings = opening_boxes(page, plain=True)
+    drawn_windows = opening_boxes(page, ("glaz",), plain=True)
     along = along_segments(page)
     glass = glazing_lines(page)
     rails = rail_notes(page)
@@ -4861,10 +5003,12 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         marks_at = hatch_pts + [((a + b) / 2, c) if ax == "h" else (c, (a + b) / 2)
                                 for ax in ("h", "v") for i_, (c, a, b) in enumerate(by_vp[k][ax]) if i_ in drop[ax]]
         tips = [(ld[2], ld[3]) for t in tags for ld in ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])]
-        said_ = [(ld[2], ld[3], float((legend_tags or {})[t["text"]])) for t in tags if (legend_tags or {}).get(t["text"])
+        thick_ = {t["text"]: float(th) if th else None for t in tags if t["text"] for th in ((legend_tags or {}).get(t["text"]),)}
+        said_ = [(ld[2], ld[3], thick_[t["text"]]) for t in tags if t["text"]
                  for ld in ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or []) or [(0, 0, t["x"], t["y"])]]
         turn = lambda ax, q: q if ax == "h" else [(y, x) for x, y in q]           # noqa: E731 - (along, across)
-        side_ = OneOrTwo({"h": said_, "v": [(y, x, th) for x, y, th in said_]}, ppi)
+        tag_at_ = tips + [(t["x"], t["y"]) for t in tags if not t.get("leader")]       # (one with no leader stands on its wall)
+        side_ = OneOrTwo({"h": said_, "v": [(y, x, th) for x, y, th in said_]}, ppi, thick_)
         for _again in range(2):                          # (what is seen over the whole plan first, then read)
             aside["h"], aside["v"] = [], []
             pieces = [Piece(ax, s, e, a, b, vp=k) for ax in ("h", "v")
@@ -4884,6 +5028,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         vp_doors: List[Tuple[float, float, float, float]] = []
 
         gap_windows: List[Tuple[float, float, float, float]] = []
+        either: List[Tuple[float, float, float, float]] = []             # a wall or a window: held (window_or_wall)
 
         def window_here(axis, s, e, g0, g1, why, into):
             rect = (g0, s, g1, e) if axis == "h" else (s, g0, e, g1)
@@ -4893,7 +5038,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             out["not_counted"].append({"why": why, "lf": round((g1 - g0) / ppi / 12, 2), "axis": axis,
                                        "thick_in": round((e - s) / ppi, 2), "rect": [round(z, 1) for z in rect],
                                        "viewport": v.title})
-        cut = []
+        cut, breaks = [], []
         for p in pieces:
             other = "v" if p.axis == "h" else "h"
             by_glass = glazing_stretches(p.axis, p.s, p.e, p.a, p.b, glass, ppi, solids)
@@ -4903,7 +5048,14 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             ws_ = _union([z for z in by_glass if not any(min(z[1], w[1]) > max(z[0], w[0]) for w in by_fill)] + by_fill)
             fr_ = [z for z in framed_stretches(p, along[p.axis], along[other], ppi, max_t_in, solids, col_boxes)
                    if not any(min(z[1], w[1]) > max(z[0], w[0]) for w in ws_)]
-            ws_ = sorted(ws_ + fr_)
+            # (what glass on its own layer says is no shape; what only the lines or the fill say, a tag's leader unsays)
+            is_ = {z: window_or_wall(p, *z, tag_at_, drawn_windows, ppi) for z in fr_}
+            is_.update({z: window_or_wall(p, *z, tag_at_, drawn_windows, ppi) for z in ws_ if z in by_fill
+                        and not glazing_stretches(p.axis, p.s, p.e, z[0], z[1], glass, ppi)})
+            held_fr = [z for z in fr_ + ws_ if is_.get(z) == "either"]
+            either += [(g0, p.s, g1, p.e) if p.axis == "h" else (p.s, g0, p.e, g1) for g0, g1 in held_fr]
+            breaks += [(p.axis, p.s, p.e, (g0 + g1) / 2) for g0, g1 in held_fr]            # (never joined across: not known)
+            ws_ = sorted(z for z in ws_ + fr_ if is_.get(z, "window") == "window")
             for g0, g1 in ws_:
                 window_here(p.axis, p.s, p.e, g0, g1, (
                     "window: a closed frame is drawn inside the wall's faces (a window, or a recess in the wall), so it is not "
@@ -4912,19 +5064,19 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                     "solid wall ends there" if any(abs(g0 - w[0]) < 0.01 for w in by_fill) else
                     "window: glass, a frame or a sill is drawn inside the wall's faces, so the solid wall ends there"), vp_windows)
             ds_ = [z for z in door_stretches(p, doors, along[other], ppi)
-                   if not any(min(z[1], w[1]) > max(z[0], w[0]) for w in ws_)]
+                   if not any(min(z[1], w[1]) > max(z[0], w[0]) for w in ws_ + held_fr)]
             vp_doors += [(g0, p.s, g1, p.e) if p.axis == "h" else (p.s, g0, p.e, g1) for g0, g1 in ds_]
             a = p.a
-            for g0, g1 in sorted(list(ws_) + ds_):
+            for g0, g1 in sorted(list(ws_) + ds_ + held_fr):
                 if g0 - a > EPS_PT:
                     cut.append(Piece(p.axis, p.s, p.e, a, g0, vp=k))
                 a = g1
-            if ws_ or ds_:
+            if ws_ or ds_ or held_fr:
                 if p.b - a > EPS_PT:
                     cut.append(Piece(p.axis, p.s, p.e, a, p.b, vp=k))
             else:
                 cut.append(p)
-        pieces, breaks = [], []
+        pieces = []
         for p in cut:
             other = "v" if p.axis == "h" else "h"
             # (a stroke of the fill itself is such a line only where a wall that meets this one has its face)
@@ -5182,9 +5334,16 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         doubt = [(w, why_) for w in vp_walls for why_ in (side_.doubted(w),) if why_]
         vp_walls = [w for w in vp_walls if not any(w is d for d, _why in doubt)]
         out["not_measured"] += one_or_two(doubt, v.title)
+        if either:
+            out["not_measured"].append({
+                "what": "wall or window", "lf": round(sum(max(r[2] - r[0], r[3] - r[1]) for r in either) / ppi / 12, 2), "n": len(either),
+                "why": "a stretch of the wall longer than one window is drawn differently (a closed frame inside its faces, or lines where "
+                       "its fill stops), with no wall-type tag and no window layer to say what it is: a stretch of wall built "
+                       "otherwise, or a window", "viewport": v.title,
+                "places": [[round(z, 1) for z in r] for r in either]})
         held_ = [d for d, _why in doubt]                     # (named with their feet already: their lines are not named again)
         bodies_ = [b for w in vp_walls + held_ for b in _wall_boxes(w)]
-        out["not_measured"] += _not_measured(vp_walls + held_, short, aside, ink, col_rects, vp_windows + kin_openings, flights() if vp_walls else [],
+        out["not_measured"] += _not_measured(vp_walls + held_, short, aside, ink, col_rects, vp_windows + either + kin_openings, flights() if vp_walls else [],
                                              ppi, v, dashed,
                                              over_gaps, set_aside, rails,
                                              glazed_partitions(glass, bodies_ + [tuple(b) for b in vp_windows + gap_windows]
@@ -5286,6 +5445,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["walls"].append({**{x: y for x, y in w.items() if not x.startswith("_")}, "id": len(out["walls"]) + 1})
     if not only_answered:
         leave_a_row(out, sheet)
+    only_on_the_plan(out)
     return out
 
 

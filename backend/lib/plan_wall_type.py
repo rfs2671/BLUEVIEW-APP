@@ -79,6 +79,7 @@ class Read:
         self.thick_was = {(tr, sig): v for (tr, _k, sig), v in self.thick_says.items()}
         self.mismatch_says = lq.mismatch_says(a)
         self.tag_picks = lq.tag_says(a)
+        self.tag_disputes = lq.tag_disputes(a)
         self.between_picks = lq.between_says(a)
         self.between_disputes = lq.between_disputes(a)
         # EIGHT QUESTIONS AT MOST PER SET (2026-12-23): what is not asked is named "type not known", never waited on
@@ -161,6 +162,11 @@ class Read:
             why = (f"two answers disagree: {bp[1] or 'a person'} said this wall is type {bp[0]}, {pick[1] or 'a person'} "
                    f"said tag {pick[0]} names it - not counted as any type until it is settled")
             held = {"key": "answers", "say": f"two answers disagree (type {bp[0]} or type {pick[0]})", "open": True}
+        elif status in ("untyped", "ambiguous") and (track, sig) in self.tag_disputes:
+            # tags of two types, each said to name this wall: two types on the same feet type nothing
+            sides = "; ".join(self.tag_disputes[(track, sig)])
+            why = f"two answers disagree ({sides}): not counted as any type until it is settled"
+            held = {"key": "answers", "say": f"two answers disagree ({sides})", "open": True}
         elif bp:
             wt, status = bp[0], "typed"
             by = (f"typed {bp[0]} by {bp[1] or 'a person'}'s answer: a wall between walls tagged "

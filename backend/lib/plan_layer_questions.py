@@ -278,20 +278,28 @@ def _same_mismatch(u: Dict[str, Any], a: Dict[str, Any]) -> bool:
     return t is not None and u.get("drawn_in") is not None and abs(float(t) - float(u["drawn_in"])) <= ALIKE_IN
 
 
-#: a tag read this near where it was is the same tag (points)
-SAME_TAG_PT = 18.0
+#: a tag read this near where it was is the same tag (points): two tags beside each other stand farther apart than one is wide
+SAME_TAG_PT = 7.0
+
+
+def _tag_places(u: Dict[str, Any]) -> List[Tuple[str, Optional[Tuple[float, float]]]]:
+    """[(page, where on it)] of the tag a question or a stored answer is about, one for each floor. A stored answer from before
+    its places were kept has the first one in its key, and of the other floors only the page (None)."""
+    if u.get("tag_places"):
+        return [(str(pg), (float(x), float(y))) for pg, x, y in u["tag_places"]]
+    m = re.match(r"^TAG:.*:(\d+):(-?\d+),(-?\d+)((?:\+\d+)*)$", str(u.get("key") or ""))
+    return [(m.group(1), (float(m.group(2)), float(m.group(3))))] + [(pg, None) for pg in m.group(4).split("+") if pg] if m else []
 
 
 def _same_tag(u: Dict[str, Any], a: Dict[str, Any]) -> bool:
-    """Is a stored answer about the walls this tag reaches, or about this tag, read a little beside where it was?"""
+    """AN ANSWER BELONGS TO ITS TAG (2026-12-25): is a stored answer about this very tag, read a little beside where it was, or
+    asked with other floors? Another tag of the same type that reaches one of the same walls is another tag: what it was said
+    to name says nothing of this one."""
     if a.get("kind") != TAG_Q or (str(a.get("track")), str(a.get("tag"))) != (str(u.get("track")), str(u.get("tag"))):
         return False
-    if set(map(str, a.get("covers") or ())) & set(map(str, u.get("covers") or ())):
-        return True
-    m = re.match(r"^TAG:.*:(\d+):(-?\d+),(-?\d+)(?:\+|$)", str(a.get("key") or ""))
-    here = {str(pg.get("page_number")) for pg in u.get("pages") or ()}
-    return bool(m) and m.group(1) in here and any(
-        abs(float(m.group(2)) - x) <= SAME_TAG_PT and abs(float(m.group(3)) - y) <= SAME_TAG_PT for _pg, (x, y) in u.get("tags_at") or ())
+    on = lambda d, pg: {str(s) for s in d.get("covers") or () if str(s).split("|")[1:2] == [pg]}               # noqa: E731
+    return any(p == q and (max(abs(x[0] - y[0]), abs(x[1] - y[1])) <= SAME_TAG_PT if x and y else bool(on(u, p)) and on(u, p) == on(a, p))
+               for p, x in _tag_places(u) for q, y in _tag_places(a))
 
 
 def _named(e: Dict[str, Any]) -> frozenset:
@@ -649,6 +657,7 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
                 # (a No about a wall and the tagged piece in its line says nothing of the piece's own tag)
                 "covers": [x for x in u["covers"] if answer != NO or x not in (u.get("own") or ())], "options": dict(u["options"]),
                 **({"choice_covers": {k: list(v) for k, v in u["choice_covers"].items()}} if u.get("choice_covers") else {}),
+                **({"tag_places": [list(x) for x in u["tag_places"]]} if u.get("tag_places") else {}),
                 "settles": settles, "history": hist,
                 "evidence": [{"sheet": pg.get("sheet"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
                               "lf": pg.get("paired_lf")} for pg in u["pages"]],
@@ -1225,14 +1234,32 @@ def thickness_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str, s
             for a, sig, st in wall_says(answers, THICK) if not st["disputed"] and st["answer"] == YES and st["choice"]}
 
 
-def tag_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tuple[str, str]]:
-    """{(track, wall place): (the tag, who)} for every standing pick of "which wall does this tag name?"."""
-    out: Dict[Tuple[str, str], Tuple[str, str]] = {}
-    for a, sig, st in wall_says(_one_list(answers, TAG_Q, lambda a: (str(a.get("track")), str(a.get("tag")))), TAG_Q):
-        # the walls the pick names: that wall on every floor of the question, or every wall offered (TAG_ALL)
-        if not st["disputed"] and st["answer"] == YES and st["choice"] and sig in _named(st["event"]):
-            out[(str(a.get("track")), sig)] = (str(st["event"].get("tag") or a.get("tag")), st["who"])
+def _tag_names(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Dict[str, str]]:
+    """{(track, wall place): {a tag's type: who said that such a tag names the wall}}: every standing pick of "which wall does
+    this tag name?", EACH TAG'S OWN ANSWERS BY THEMSELVES (2026-12-25; _same_tag): two tags of one type may name two walls."""
+    docs = [a for a in (answers or {}).values() if a.get("kind") == TAG_Q]
+    of: List[List[Dict[str, Any]]] = []                          # the stored answers of one tag each
+    for a in docs:
+        mine = [g for g in of if any(_same_tag(b, a) for b in g)]
+        of = [g for g in of if not any(g is m for m in mine)] + [[b for g in mine for b in g] + [a]]
+    out: Dict[Tuple[str, str], Dict[str, str]] = defaultdict(dict)
+    for g in of:
+        for a, sig, st in wall_says(_one_list(dict(enumerate(g)), TAG_Q, lambda _a: 0), TAG_Q):
+            # the walls the pick names: that wall on every floor of the question, or every wall offered (TAG_ALL)
+            if not st["disputed"] and st["answer"] == YES and st["choice"] and sig in _named(st["event"]):
+                out[(str(a.get("track")), sig)].setdefault(str(st["event"].get("tag") or a.get("tag")), st["who"])
     return out
+
+
+def tag_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tuple[str, str]]:
+    """{(track, wall place): (the tag, who)}: the walls the picks of "which wall does this tag name?" give one type."""
+    return {k: next(iter(v.items())) for k, v in _tag_names(answers).items() if len(v) == 1}
+
+
+def tag_disputes(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], List[str]]:
+    """{(track, wall place): the answers, in words} where the answers about tags of two types name the same wall."""
+    return {k: [f"{who or 'a person'} said tag {t} names it" for t, who in sorted(v.items())]
+            for k, v in _tag_names(answers).items() if len(v) > 1}
 
 
 def _plural(n: int, word: str) -> str:
@@ -1405,8 +1432,9 @@ def tag_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         key = u["key"] + "".join(f"+{g[0]['pages'][0]['page_number']}" for g in group[1:])
         lf = round(sum(g[0]["lf"] for g in group), 2)
         tags_at = [x for g in group for x in g[0]["tags_at"]]
+        spots = [x for g in group for x in g[0]["tag_places"]]
         covers = sorted({x for v_ in cc.values() for x in v_})
-        out.append(dict(u, id=question_id(u["track"], key), key=key, pages=pages, lf=lf, covers=covers, choice_covers=cc, tags_at=tags_at,
+        out.append(dict(u, id=question_id(u["track"], key), key=key, pages=pages, lf=lf, covers=covers, choice_covers=cc, tags_at=tags_at, tag_places=spots,
                         floors_same=len(group),
                         geometry_hash=hashlib.sha1(repr([key, covers]).encode()).hexdigest()[:16]))
     out.sort(key=lambda u: (-u["lf"], u["key"]))
@@ -1439,6 +1467,7 @@ def _tag_units_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
         out.append({"id": question_id(tr, key), "kind": TAG_Q, "track": tr, "key": key, "tag": tag, "layer": "",
                     "options": opts, "choice_covers": cc,
                     "candidates": cands, "tiles": tiles, "at": at, "tags_at": [(str(r.get("page_id")), _at(p))],
+                    "tag_places": [[str(r.get("page_number")), round(float(at[0]), 1), round(float(at[1]), 1)]],
                     "pages": [{"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
                                "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                                "page_number": r.get("page_number"), "paired_lf": max(float(c["lf"]) for c in cands)}],
@@ -1458,6 +1487,11 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
                        "names no wall until it is settled: look at every picture, then answer.")
     elif st["stale"] and st["said"]:
         callout.append(_stale_words(st))
+    elif st["answer"] == YES and st["event"]:
+        two = tag_disputes(answers)
+        callout += [f"{'; '.join(x)[:1].upper()}{'; '.join(x)[1:]}. Tags of two types on one wall disagree, so that wall is counted as "
+                    "no type until one of the answers is changed." for x in dict.fromkeys(
+                        tuple(two[k]) for k in ((u["track"], x) for x in sorted(_named(st["event"]))) if k in two)]
     by = st["event"] if not st["stale"] else None
     cs = u["candidates"]
     one = len(cs) == 1
@@ -1681,7 +1715,7 @@ def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], num
             **({"callout": " ".join(callout)} if callout else {})}
 
 
-__all__ = ["MISMATCH_Q", "mismatch_says", "standing", "events_of", "state_of", "legend_state", "is_answered", "BETWEEN_Q", "between_units", "between_says", "TAG_Q", "TAG_ALL", "tag_units", "tag_says", "MAX_PER_SET", "asked", "Asked", "NOT_ASKED_WHY", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
+__all__ = ["MISMATCH_Q", "mismatch_says", "standing", "events_of", "state_of", "legend_state", "is_answered", "BETWEEN_Q", "between_units", "between_says", "TAG_Q", "TAG_ALL", "tag_units", "tag_says", "tag_disputes", "MAX_PER_SET", "asked", "Asked", "NOT_ASKED_WHY", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
            "COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
            "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
            "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "mismatch_key"]

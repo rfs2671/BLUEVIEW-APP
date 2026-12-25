@@ -69,8 +69,8 @@ class PlansWithLayers(unittest.TestCase):
         for size in (3.5, 6.0):
             words = [("P4", 400.0, 437.0), ("A", 400.0, 443.0)]
             boxes = [("P4", 394.0, 434.0, 406.0, 440.0), ("A", 400 - size / 2, 443 - size / 2, 400 + size / 2, 443 + size / 2)]
-            self.assertEqual(pw.tag_text(words, boxes, 400.0, 440.0, 9.0, ("P4", "P4A")), "P4A", size)
-            self.assertEqual(pw.tag_text(words, boxes, 400.0, 440.0, 9.0, ("P4",)), "P4A", size)
+            self.assertEqual(pw.tag_text(pw.tag_words(words, boxes), ("P4", "P4A")), "P4A", size)
+            self.assertEqual(pw.tag_text(pw.tag_words(words, boxes), ("P4",)), "P4A", size)
 
     def test_a_tagged_wall_is_not_taken_into_the_wall_beside_it(self):
         self.assertEqual(self.said(self.pair(("2", 600, 513.5)))[0][:2], ("2", 8.0))

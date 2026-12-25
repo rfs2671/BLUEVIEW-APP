@@ -247,8 +247,9 @@ def walls(segs: Sequence[Tuple[Pt, Pt]], curves: Sequence[Tuple[Pt, ...]], cover
                 lines["v"].append(((x0 + x1) / 2, min(y0, y1), max(y0, y1)))
         fill = W.fill_strokes(lines, ppi)
         lines = {ax: [ln for i, ln in enumerate(lines[ax]) if i not in fill[ax]] for ax in ("h", "v")}
-        said = [(*turn(p), float(thick[t])) for t, p in tags if (thick or {}).get(t)]
-        side = W.OneOrTwo({"h": said, "v": [(y, x, th) for x, y, th in said]}, ppi)
+        th_ = {t: float(x) if x else None for t, _p in tags for x in ((thick or {}).get(t),)}
+        said = [(*turn(p), th_[t]) for t, p in tags]
+        side = W.OneOrTwo({"h": said, "v": [(y, x, th) for x, y, th in said]}, ppi, th_)
         for _again in range(2):
             aside: List[Dict[str, Any]] = []
             pieces = [W.Piece(ax, s_, e_, a_, b_) for ax in ("h", "v") for s_, e_, a_, b_ in
@@ -279,8 +280,9 @@ def walls(segs: Sequence[Tuple[Pt, Pt]], curves: Sequence[Tuple[Pt, ...]], cover
                 x0, y0, x1, y1 = q.rect()
                 quads.append([back(x0, y0), back(x1, y0), back(x1, y1), back(x0, y1)])
             found += quads
+            ax = w["axis"]                                    # (its axis in this turned frame: give() names the page's)
             give(w, quads, "at an angle", round(math.degrees(ang), 2))
-            why = side.doubted(w)
+            why = side.doubted(dict(w, axis=ax))
             if why:
                 w["_doubt"] = why
         for ax, c_, a_, b_ in W.unread_lines(lines, boxes, ppi):

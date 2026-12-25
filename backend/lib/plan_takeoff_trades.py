@@ -611,7 +611,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             elif gi < n_row_gaps:
                 left_gaps[rid].append(g)
         # A WINDOW IS TAKEN OFF ONCE (2026-12-25): the part of its symbol over a gap already left out of the solid wall is that gap,
-        # the rest is wall drawn through the window - and the part of a gap a matched symbol already took is not taken again
+        # the rest is wall drawn through the window - and the part of a gap a matched symbol already took is not taken again.
+        # A symbol most of which lies in the gap is that gap's window drawn wider than it (its frame, its trim): the wall
+        # beside the gap is wall
         win_at: Dict[str, List[Tuple[float, float]]] = defaultdict(list)
         win_row: Dict[str, dict] = {}
         for oi, (r, _w) in win_match.items():
@@ -624,12 +626,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         for rid, at in win_at.items():
             p = win_row[rid]["payload"]
             ppi = pt_per_inch(p.get("scale_text"))
+            gaps_ = _pw._union((g[0], g[1]) for g in _gaps(p))
+            thru = _pw._union(z for z in at if _pw._common([z], gaps_) < 0.5 * (z[1] - z[0]))       # drawn over the wall itself
             at = _pw._union(at)
             on = lambda gs: sum(_overlap(g[0], g[1], a, b) for g in gs for a, b in at) / ppi / 12.0      # noqa: E731
             took = on([g for g in _gaps(p) if not any(abs(g[0] - z[0]) < 0.01 for z in by_gap[rid])])
             matched_w[rid] += took
             win_gap[rid] += took
-            win_w[rid] = max(0.0, sum(b - a for a, b in at) / ppi / 12.0 - on(_gaps(p)))
+            win_w[rid] = _pw._span_len(_pw._minus(thru, gaps_)) / ppi / 12.0
             left_gaps[rid] = [g for g in left_gaps[rid] if (g[1] - g[0]) / ppi / 12.0 - on([g]) >= DOORWAY_MIN_FT]
         for rid, gs in left_gaps.items():
             unmatched_gaps[rid] += [w for r, g, _a, w in gap_list[:n_row_gaps] if str(r.get("_id") or id(r)) == rid and g in gs]
@@ -1162,6 +1166,7 @@ INK_WORDS = {"concrete, not measured": "concrete drawn as one shape that is not 
              "box in line with a wall": "a short box in line with a wall: a pier or a column",
              "one face over a gap": "one face runs over a gap in the wall: an opening or wall", "short pieces": "pieces shorter than a wall is thick",
              "one wall or two": "two walls side by side or the layers of one wall: the drawing does not say",
+             "wall or window": "a stretch of a wall drawn differently and longer than one window is: wall or window, the drawing does not say",
              "short pieces on another layer": "short wall ends on another layer",
              "drawn curved or at an angle": "curved or angled lines with no second face",
              "lines beside a wall": "a line beside a wall, too close to be a wall of its own",
