@@ -728,6 +728,36 @@ def _lettering_segs(sheet, t) -> set:
     return got
 
 
+def _rim_starts(sheet, tag, tags, skip, taken) -> List[tuple]:
+    """[(segment, end on the rim, other end, layer)]: the lines that leave the tag's circle at any place of its rim. One end is on the circle to the
+    joining tolerance, the other outside it and outside every other tag. A line that starts where two tags touch is of the tag it points away from."""
+    import numpy as np
+    cx, cy, r = tag["x"], tag["y"], tag["r"]
+    seg = sheet.seg_arrays()
+    if not len(seg):
+        return []
+    out = []
+    J = JOIN_PT + PREFILTER_SLOP_PT
+    near = (np.abs(np.hypot(seg[:, 0] - cx, seg[:, 1] - cy) - r) <= J) | (np.abs(np.hypot(seg[:, 2] - cx, seg[:, 3] - cy) - r) <= J)
+    away = lambda t, a, b: ((b[0] - a[0]) * (a[0] - t["x"]) + (b[1] - a[1]) * (a[1] - t["y"])) / (math.dist(a, b) * math.dist(a, (t["x"], t["y"])) or 1.0)
+    others = [t for t in tags if t is not tag and math.dist((t["x"], t["y"]), (cx, cy)) > JOIN_PT]
+    for i in np.nonzero(near)[0].tolist():
+        if i in skip or i in taken:
+            continue
+        p, q, layer = sheet.segs[i]
+        for a, b in ((p, q), (q, p)):
+            if abs(math.dist(a, (cx, cy)) - r) > JOIN_PT or math.dist(b, (cx, cy)) <= r + JOIN_PT:
+                continue
+            if away(tag, a, b) < 0.25:                      # along the rim: a line that only touches the circle as it goes by
+                continue
+            if any(math.dist(b, (t["x"], t["y"])) <= t["r"] + JOIN_PT for t in others):
+                continue
+            if any(abs(math.dist(a, (t["x"], t["y"])) - t["r"]) <= JOIN_PT and away(t, a, b) >= away(tag, a, b) - 0.1 for t in others):
+                continue
+            out.append((i, a, b, layer))
+    return out
+
+
 def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                   ) -> List[Dict[str, Any]]:
     """[{"path": [points], "end", "tip", "dir", "arrow_len", "layer"}]: every
@@ -762,7 +792,13 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                 starts.append((i, a, b, layer))
     out, dead, spent = [], 0, 0
     grid = _seg_grid(sheet)
-    for i0, a0, b0, layer in starts:
+    # a line may leave the circle at any place of its rim. The walk from there has its own allowance, and counts only when it ends on an
+    # arrowhead that points at one drawn pipe: whatever else touches the circle (a wall, a cloud, a neighbour's line) is no leader of it
+    rim = _rim_starts(sheet, tag, tags, skip, {i for i, *_ in starts})
+    side = len(starts)
+    for n0, (i0, a0, b0, layer) in enumerate(starts + rim):
+        if n0 == side:
+            spent_side, spent, found_side = spent, 0, len(out)
         stack = [([a0, b0], {i0})]
         while stack:
             spent += 1
@@ -787,12 +823,19 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                 continue
             arrow = arrowhead_at(sheet, e, layer)
             if arrow is None:
-                dead += 1
+                dead += n0 < side
                 continue
-            out.append({"path": path, "end": e, "tip": arrow["tip"], "dir": arrow["dir"],
-                        "arrow_len": arrow["length"], "layer": layer})
+            lead = {"path": path, "end": e, "tip": arrow["tip"], "dir": arrow["dir"],
+                    "arrow_len": arrow["length"], "layer": layer}
+            if n0 >= side and stack_at(lead, sheet.pipes)[0] is None:
+                continue
+            out.append(lead)
         if spent > LEADER_MAX_EXPANSIONS:
             break
+    if rim and n0 >= side:                                 # a walk from the rim cut short refuses nothing and gives nothing: what the side gave stands
+        if spent > LEADER_MAX_EXPANSIONS:
+            out = out[:found_side]
+        spent = spent_side
     tag["leader_expansions"] = min(spent, LEADER_MAX_EXPANSIONS)
     if spent > LEADER_MAX_EXPANSIONS:
         # refuse the tag whole: a search cut short has seen only the part of
