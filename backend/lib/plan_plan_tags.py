@@ -159,7 +159,7 @@ def drawn_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
     loose = dl.claim(found, named, ppi)
     _may_be(found, [t for t in loose if width_of(t["text"]) is None], ppi)
     for o in found:
-        if o["tags"] and width_of(o["tags"][0]["text"]) is None and dl.out_of_place(o, ppi):
+        if o["tags"] and width_of(o["tags"][0]["text"]) is None and dl.out_of_place(o, ppi, page.drawings):
             loose += o["tags"]
             o.update(may_be=o["tags"][0]["text"], tags=[], far=True)
     if missed is not None:

@@ -29,6 +29,8 @@ SWING_DEG = 40
 TEXT_REACH = 1.6
 #: how far a tag may stand from the opening it names (inches)
 TAG_REACH_IN = 60.0
+#: a tag's symbol is no bigger than this round its middle (points)
+TAG_SYMBOL_PT = 18.0
 #: how far the word ELEVATOR may stand from the sliding panels it names (inches)
 ELEVATOR_REACH_IN = 96.0
 _DOOR_LAYER = re.compile(r"(?i)(?:^|[^A-Z])DOORS?(?![A-Z])")
@@ -166,7 +168,8 @@ class _Ink:
 def swing_of(leaf: Dict[str, Any], ink: _Ink, ppi: float) -> Optional[Point]:
     """The hinge (one end of the leaf) a swing is drawn round, or None. The swing is a quarter circle whose radius is
     the leaf's length (or the opening's, a little more) running ON from the leaf's free end. The leaf is told where its free
-    end stands when the door is shut ("shut"), unless something is drawn round the hinge on both its sides."""
+    end stands when the door is shut ("shut"), unless something is drawn round the hinge on both its sides (a piece of the
+    swing of the next door, hung back to back with it, is no second side)."""
     best = None
     for hinge, tip in ((leaf["a"], leaf["b"]), (leaf["b"], leaf["a"])):
         base = math.atan2(tip[1] - hinge[1], tip[0] - hinge[0])
@@ -184,7 +187,7 @@ def swing_of(leaf: Dict[str, Any], ink: _Ink, ppi: float) -> Optional[Point]:
             for turn, side in hit.items():
                 if len(side) * 10 >= SWING_DEG and (best is None or len(side) > best[0]):
                     shut = base + turn * math.radians(min(90, 10 * (max(side) + 1)))
-                    best = (len(side), hinge, None if len(hit[-turn]) * 10 >= SWING_DEG else
+                    best = (len(side), hinge, None if len(hit[-turn]) * 10 >= SWING_DEG and 2 * len(hit[-turn]) > len(side) else
                             (hinge[0] + leaf["len"] * math.cos(shut), hinge[1] + leaf["len"] * math.sin(shut)))
     leaf["shut"] = best[2] if best else None
     return best[1] if best else None
@@ -251,19 +254,41 @@ def _face_each_other(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, 
                for h in (ha, hb))
 
 
+def _shut_together(a: Dict[str, Any], b: Dict[str, Any], hinges: Sequence[Point]) -> Optional[bool]:
+    """The two leaves of a pair shut toward each other: a leaf that leans to the other hinge does, and one that stands square does by its
+    swing. False: one of them shuts away from the other. None: their swings do not say it of both."""
+    d, says = math.dist(*hinges), []
+    for lf, h, to in ((a, hinges[0], hinges[1]), (b, hinges[1], hinges[0])):
+        def along(p: Point) -> float:
+            return ((p[0] - h[0]) * (to[0] - h[0]) + (p[1] - h[1]) * (to[1] - h[1])) / d
+        says.append(True if along(max((lf["a"], lf["b"]), key=lambda p: math.dist(p, h))) > 0.25 * lf["len"] else
+                    along(lf["shut"]) > 0 if lf.get("shut") and lf["hinge"] == h else None)
+    return False if False in says else None if None in says else True
+
+
+def one_opening(o: Dict[str, Any]) -> bool:
+    """The two leaves of a pair are proven to be one opening: they shut toward each other, and the wall is open from hinge to hinge."""
+    return bool(o.get("sliding")) or bool(o.get("gaps") and o.get("hinges") and _shut_together(*o["leaves"], o["hinges"]))
+
+
 def _two_doorways(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, Point], walls: "_Walls", weight: float) -> bool:
-    """Each leaf stands in a doorway of its own, and the two together stand in none, or both doorways run across the line
-    between the hinges: two single doors that face each other over a corridor, or that are hung on the two sides of one short
-    pier. (Told only of two leaves with a swing drawn round each: folding panels and lights beside a door have none.)"""
+    """Each leaf stands in a doorway of its own, and the two do not shut toward each other, or together they stand in none, or both
+    doorways run across the line between the hinges: two single doors that face each other over a corridor, or that are hung on
+    the two sides of one short pier; or each doorway ends at a jamb of its own on the way to the other one: a pier stands between
+    their free ends. (Told only of two leaves with a swing drawn round each: folding panels and lights beside a door have none.)"""
     if not (a["hinge"] and b["hinge"]):
         return False
     own = [{"leaves": [lf], "sliding": False} for lf in (a, b)]
     if not all([gaps_of(o, walls, weight) for o in own]):
         return False
+    if _shut_together(a, b, hinges) is False:
+        return True
     if not gaps_of({"leaves": [a, b], "sliding": False, "hinges": hinges}, walls, weight):
         return True
     d = math.dist(*hinges)
     ux, uy = (hinges[1][0] - hinges[0][0]) / d, (hinges[1][1] - hinges[0][1]) / d
+    if all(_gap_from(walls, h, u, 0.85 * lf["len"], lf["len"] + 7.0 * walls.ppi, weight) for lf, h, u in ((a, hinges[0], (ux, uy)), (b, hinges[1], (-ux, -uy)))):
+        return True                                 # each has a jamb of its own before the other's leaf: a true pair's doorway is open there
     return all(o["way"] and abs((o["way"][1][0] - o["way"][0][0]) * ux + (o["way"][1][1] - o["way"][0][1]) * uy) <= 0.3 * math.dist(*o["way"])
                for o in own)
 
@@ -716,16 +741,31 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float) -
             o["width_in"] = width
 
 
-def out_of_place(o: Dict[str, Any], ppi: float) -> bool:
+def out_of_place(o: Dict[str, Any], ppi: float, drawings: Sequence[Dict[str, Any]] = ()) -> bool:
     """The one tag in reach of the door stands a door's width (36" at least) and a quarter more from its doorway, and past
-    the end of it: neither before the doorway nor where the door swings. It may name another door, one that could not be read."""
+    the end of it: neither before the doorway nor where the door swings. It may name another door, one that could not be read.
+    A tag beside the open leaf itself, or tied to it by a leader, names that door."""
     way = _doorway(o) if len(o["tags"]) == 1 else None
     if not way:
         return False
     (x, y), (x1, y1), t = way[0], way[1], o["tags"][0]
     n = math.dist(*way)
     along = ((t["x"] - x) * (x1 - x) + (t["y"] - y) * (y1 - y)) / n
-    return _doorway_dist(o, t) > 1.25 * max(36.0 * ppi, o["leaves"][0]["len"]) and not -12.0 * ppi <= along <= n + 12.0 * ppi
+    if _doorway_dist(o, t) <= 1.25 * max(36.0 * ppi, o["leaves"][0]["len"]) or -12.0 * ppi <= along <= n + 12.0 * ppi:
+        return False
+    lf = o["leaves"][0]
+    tip = max((lf["a"], lf["b"]), key=lambda p: math.dist(p, way[0]))
+    up = ((t["x"] - x) * (tip[0] - x) + (t["y"] - y) * (tip[1] - y)) / max(math.dist(tip, way[0]), 1e-6)
+    return up > lf["len"] + 6.0 * ppi and not _led((t["x"], t["y"]), lf, ppi, drawings)
+
+
+def _led(p: Point, lf: Dict[str, Any], ppi: float, drawings: Sequence[Dict[str, Any]]) -> bool:
+    """A leader, in one piece or with an elbow, runs from a tag's symbol to the leaf: never along it, as a wall beside it does."""
+    ux, uy = (lf["b"][0] - lf["a"][0]) / lf["len"], (lf["b"][1] - lf["a"][1]) / lf["len"]
+    runs = [(a, b) for c, d in _segments(drawings) for a, b in ((c, d), (d, c)) if math.dist(a, b) > 2.0]
+    first = [(a, b) for a, b in runs if math.dist(a, p) <= TAG_SYMBOL_PT < math.dist(b, p)]
+    return any(_seg_dist(b, lf["a"], lf["b"]) <= 4.0 * ppi and abs((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) > 0.25 * math.dist(a, b)
+               for a, b in first + [(c, d) for c, d in runs if any(math.dist(c, e) <= 0.5 for _a, e in first)])
 
 
 def _doorway(o: Dict[str, Any]) -> Optional[Tuple[Point, Point]]:
