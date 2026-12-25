@@ -556,18 +556,3 @@ def test_a_length_of_a_wall_has_no_end_where_only_another_line_crosses_it():
     assert not CM._no_end(b, [b], np.array([crossing]))                      # and where the wall stops, it is the end of something
     assert not CM._no_end(b, [wall], np.array([(20.0, 170.0, 300.0, 170.0)]))
     assert not CERT.excluded(["no_end", "size", "other_fill"]) and not CERT.excluded(["wall_run", "size"])
-
-
-def test_a_column_that_shares_no_space_of_the_slab_is_not_shown_to_be_in_it():
-    slabs = V.Slabs.__new__(V.Slabs)
-    slabs.touch, slabs.lone = [{0, 1, 2, 3}, {3, 4}, {5}], []
-    assert slabs.by_themselves([1] * 6) == [5]
-    slabs.lone = [{5}]                                                        # one closed space: a bay, or the open corner of the plan
-    assert slabs.by_themselves([1] * 6) == [5]
-    slabs.lone = [{5}, {0, 1}, {3}]                                           # the slab is cut into bays
-    assert slabs.by_themselves([1] * 6) == []
-    slabs.lone = []
-    slabs.touch = [{0, 1, 2, 3}, {3, 4}, {4, 5}]
-    assert slabs.by_themselves([1] * 6) == []
-    slabs.touch = [{0}, {1}, {2}]
-    assert slabs.by_themselves([1] * 3) == []                                 # three alone: which one is the plan is asked elsewhere

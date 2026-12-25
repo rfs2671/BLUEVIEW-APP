@@ -44,6 +44,20 @@ class Shown:
         return getattr(self._page, name)
 
 
+def around(a: np.ndarray, n: int, what) -> np.ndarray:
+    """The least (np.minimum) or the most (np.maximum) of a picture of bytes within a square of n by n, n odd, round every place."""
+    for _axis in (0, 1):
+        got = np.full((a.shape[0] + n - 1, a.shape[1]), 255 if what is np.minimum else 0, dtype=np.uint8)
+        got[n // 2:n // 2 + a.shape[0]] = a
+        have = 1
+        while have < n:                                                # each step looks twice as far
+            step = min(have, n - have)
+            got = what(got[:-step], got[step:])
+            have += step
+        a = got.T
+    return np.ascontiguousarray(a)
+
+
 def only(page) -> Any:
     """The page with only what shows on its picture."""
     if isinstance(page, Shown):
@@ -51,10 +65,10 @@ def only(page) -> Any:
     if not hasattr(page, "_pg"):
         return Shown(page, page.drawings, page.directed_word_boxes, [], [])
     img = page.render((0.0, 0.0, page.width, page.height), int(72 * PX)).convert("L")
-    grey = np.asarray(img, dtype=np.uint8).astype(np.float32) / 255.0
-    from scipy import ndimage
-    low = ndimage.minimum_filter(grey, 3)
-    spread = ndimage.maximum_filter(grey, 7) - ndimage.minimum_filter(grey, 3)
+    raw = np.asarray(img, dtype=np.uint8)
+    grey = raw.astype(np.float32) / 255.0
+    low = around(raw, 3, np.minimum).astype(np.float32) / 255.0
+    spread = around(raw, 7, np.maximum).astype(np.float32) / 255.0 - low
     size = grey.shape
 
     def at(pts):
@@ -190,10 +204,10 @@ def unread(shown, least: float, most: float) -> List[tuple]:
         x0, y0, x1, y1 = (int(v * PX) for v in o["box"])
         rest[max(y0 - 2, 0):y1 + 3, max(x0 - 2, 0):x1 + 3] = False
     n = max(int(0.7 * least * PX), 5) | 1
-    kept = ndimage.minimum_filter(rest.astype(np.uint8), n) if rest.any() else np.zeros_like(rest)
+    kept = around(rest.astype(np.uint8), n, np.minimum) if rest.any() else np.zeros_like(rest)
     if not kept.any():
         return []
-    lab, _n = ndimage.label(ndimage.maximum_filter(kept, n) > 0, np.ones((3, 3)))
+    lab, _n = ndimage.label(around(kept, n, np.maximum) > 0, np.ones((3, 3)))
     words = np.array([q[1:5] for q in shown.directed_word_boxes], dtype=float).reshape(-1, 4)
     long_ = np.array([len(str(q[0]).strip()) > 1 for q in shown.directed_word_boxes], dtype=bool)
     out = []

@@ -95,6 +95,7 @@ class Ink:
         from PIL import Image, ImageDraw
         self.page = page
         self.outlines: List[dict] = []
+        self.rooms: List[tuple] = []                                    # the spaces left out of what is filled as one path
         self.triangles: List[tuple] = []
         bits: List[tuple] = []
         faint: List[tuple] = []
@@ -132,7 +133,7 @@ class Ink:
                     self._pale_lines(d, faint, hatch, pieces, hint)
                 continue
             runs = _strokes(d["items"])
-            fills = []
+            fills, had = [], len(self.outlines)
             for run in runs:
                 b = _box_of(run)
                 w, h = _size(b)
@@ -180,6 +181,12 @@ class Ink:
                                       "body": body, "dark": body and tone <= SC.DARK_MAX, "drawn": 1 if closed else 0,
                                       "tone": tone if body else None, "hint": hint, "layer": str(d.get("layer") or "")})
             self._paint(pen, fills)
+            if body and len(fills) > 1:                                # a room of a wall drawn in one piece round it is no filled outline
+                for o in self.outlines[had:]:
+                    if o["body"] and any(o["area"] < 0.95 * a and c[0] <= o["box"][0] and c[1] <= o["box"][1] and c[2] >= o["box"][2] and c[3] >= o["box"][3]
+                                         for a, _pts, c in fills) and self._shows_empty(o, tone):
+                        o.update(body=False, dark=False, tone=None)
+                        self.rooms.append(o["box"])
         self.bits = np.array(bits, dtype=float).reshape(-1, 4)
         self.bits = self.bits[np.argsort(self.bits[:, 0])] if len(self.bits) else self.bits
         self.faint = np.array(faint, dtype=float).reshape(-1, 4)
@@ -209,6 +216,20 @@ class Ink:
         short = [p for own in lines.values() for p in own if CORNER_MIN_PT <= math.dist(*p[0]) and
                  max(abs(p[0][0][0] - p[0][1][0]), abs(p[0][0][1] - p[0][1][1])) <= SPECKLE_PT]
         self._corners([p for p in pieces if len(p[0]) == 2 and not p[2]] + short)
+
+    def _shows_empty(self, o: dict, tone: float) -> bool:
+        """On the picture of the page most of the inside of this outline is lighter than the tone its path is filled with."""
+        grey = getattr(self.page, "grey", None)
+        if grey is None:
+            return False
+        b, n = o["box"], 15
+        gx, gy = np.meshgrid(b[0] + (np.arange(n) + 0.5) * (b[2] - b[0]) / n, b[1] + (np.arange(n) + 0.5) * (b[3] - b[1]) / n)
+        at = np.stack([gx.ravel(), gy.ravel()], 1)
+        at = at[SC.inside(o["samples"] if o["curved"] else o["vertices"], at)]
+        px = grey.shape[1] / max(self.page.width, 1.0)
+        i, j = (at[:, 1] * px).astype(int), (at[:, 0] * px).astype(int)
+        ok = (i >= 0) & (j >= 0) & (i < grey.shape[0]) & (j < grey.shape[1])
+        return bool(ok.sum() >= 9 and (grey[i[ok], j[ok]] > tone / 255.0 + 0.25).mean() >= 0.6)
 
     def _pale_lines(self, d: dict, faint: list, hatch: list, pieces: list, hint: bool) -> None:
         """One path stroked in a light tone: its closed runs are outlines like any other, and are marked as pale."""
@@ -431,6 +452,7 @@ class Ink:
         lab, _n = ndimage.label(~ink)
         found, small = [], {}
         taken = {tuple(round(v / 2.0) for v in b) for b in known}
+        known = np.array([tuple(b[:4]) for b in known], dtype=float).reshape(-1, 4)
         areas = np.bincount(lab.ravel())
         objs = ndimage.find_objects(lab)
         held: Dict[int, int] = {}
@@ -535,7 +557,7 @@ class Ink:
         by: Dict[tuple, List[int]] = {}
         for k, b in enumerate(boxes):
             for ax in (0, 1):
-                by.setdefault((ax, round(b[ax] / 2.0)), []).append(k)
+                by.setdefault((ax, round(b[ax] / 2.0), round(b[1 - ax] / 2.0)), []).append(k)
         seen = {tuple(round(v) for v in b) for b in boxes}
         i = 0
         while i < len(boxes) and len(boxes) < 40000:
@@ -544,7 +566,7 @@ class Ink:
             for ax in (0, 1):                                          # the next piece to the right, and under it, of the same height or width
                 o = 1 - ax
                 for step in (-1, 0, 1, 2):
-                    for k in list(by.get((ax, round(b[ax + 2] / 2.0) + step), ())):
+                    for k in sorted(k for m in (-1, 0, 1) for k in by.get((ax, round(b[ax + 2] / 2.0) + step, round(b[o] / 2.0) + m), ())):
                         c = boxes[k]
                         if not (-0.6 <= c[ax] - b[ax + 2] <= gap and abs(c[o] - b[o]) <= 1.0 and abs(c[o + 2] - b[o + 2]) <= 1.0):
                             continue
@@ -559,7 +581,7 @@ class Ink:
                         seen.add(key)
                         boxes.append(u)
                         for a2 in (0, 1):
-                            by.setdefault((a2, round(u[a2] / 2.0)), []).append(len(boxes) - 1)
+                            by.setdefault((a2, round(u[a2] / 2.0), round(u[1 - a2] / 2.0)), []).append(len(boxes) - 1)
                         keep(u)
         # a slanted line: two pieces that together are a rectangle
         def slanted(k) -> bool:
@@ -816,6 +838,12 @@ class Ink:
         i = np.clip((pts[:, 1] * RASTER).astype(int), 0, self.filled.shape[0] - 1)
         j = np.clip((pts[:, 0] * RASTER).astype(int), 0, self.filled.shape[1] - 1)
         return float(self.filled[i, j].mean())
+
+    def share(self, box) -> float:
+        """How much of a box is filled, by every point of the raster in it."""
+        x0, y0, x1, y1 = (max(int(round(v * RASTER)), 0) for v in box)
+        part = self.filled[y0:max(y1, y0 + 1), x0:max(x1, x0 + 1)]
+        return float(part.mean()) if part.size else 0.0
 
     def _across(self, poly, box) -> np.ndarray:
         """The straight strokes that run inside the outline from its edge to its edge: (direction in degrees, x and y of the middle)."""

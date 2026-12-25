@@ -2171,7 +2171,8 @@ def _set_material(pairs: Sequence[dict], open_page: Callable[[dict], Any]) -> Op
 
 
 def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
-              track: Optional[str] = None, borrowed_from: Optional[str] = None) -> Dict[str, Any]:
+              track: Optional[str] = None, borrowed_from: Optional[str] = None,
+              tick: Optional[Callable[[int, int], None]] = None) -> Dict[str, Any]:
     """Every structural element of one drawing track, as rows. `pages` are
     the track's index rows (sheet_number, sheet_title, page_id, ...) and
     `open_page(row)` a PlanPage - plan_glyph_pass.run_pass's contract.
@@ -2222,8 +2223,16 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     # concrete columns by their schedule mark (None when no sheet prints a column schedule): counted per floor in the summary
     # whether or not the sheet pairs, and put among a paired sheet's elements below
     from lib import plan_columns_by_mark as CM
+    # a plan read for its columns and a pair of plans laid on one another take about as long as each other, and are told as one run
+    pairs_n, read_n = len(pairing["pairs"]), [0]
+
+    def reading(done: int, total: int) -> None:
+        read_n[0] = total
+        tick(done, total + pairs_n)
+    if tick:
+        tick(0, len(_structural_pages(pages)) + pairs_n)
     try:
-        columns = CM.read_set(pages, open_page)
+        columns = CM.read_set(pages, open_page, reading if tick else None)
         if columns:
             summary["columns_by_mark"] = CM.report(columns)
     except FATAL:                                                         # no file, no memory: not this reader's fault
@@ -2248,7 +2257,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             _legend.append(WL.read_settled(pages, open_page))       # as the walls step reads it, or its walls are not these
         return _legend[0]
 
-    for pr in pairing["pairs"]:
+    for n, pr in enumerate(pairing["pairs"], 1):
         try:
             s, a, lv = pr["s"], pr["a"], pr["level"]
             levels = pr.get("levels") or [lv]
@@ -2298,6 +2307,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         except Exception as e:                      # one framing plan never sinks the step
             summary["refused"].append({"sheet": pr["s"].get("sheet_number"),
                                        "reason": sheet_failed(summary["sheet_failures"], pr["s"], "framing", e)})
+        if tick:
+            tick(read_n[0] + n, read_n[0] + pairs_n)
     _corroborate_below(staged)
     checks = []
     for st in staged:
@@ -2466,16 +2477,27 @@ def pairing_of(pages: Sequence[dict], drawings_of: Optional[Callable] = None) ->
 
 
 def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],
-               *, source: str = "filed") -> Dict[str, Dict[str, Any]]:
+               *, source: str = "filed", tick: Optional[Callable[[int, int], None]] = None) -> Dict[str, Dict[str, Any]]:
     """run_track per drawing track (server._glyph_pages' (track, pages)).
 
     A TRACK WITH NO STRUCTURAL SHEETS USES `source`'S (operator 2026-10-28):
     the owner's post-CO set prints no S sheet, so its plans are read against
     the filed set's S-1xx - and every row says "structure per filed set
-    S-1xx; the owner's set has no structural sheets"."""
+    S-1xx; the owner's set has no structural sheets". `tick(sheets read, sheets in all)` runs over every track."""
     out = {}
-    for t, ps, borrowed in pages_per_track(tracks, source):
-        out[t] = run_track(ps, open_page, track=t, **({"borrowed_from": borrowed} if borrowed else {}))
+    todo = pages_per_track(tracks, source)
+    sheets = [len(_structural_pages(ps)) for _t, ps, _b in todo]
+    before = [0]
+
+    def told(i: int) -> Callable[[int, int], None]:
+        start = before[0]
+
+        def one(done: int, total: int) -> None:
+            before[0] = start + done
+            tick(start + done, start + total + sum(sheets[i + 1:]))
+        return one
+    for i, (t, ps, borrowed) in enumerate(todo):
+        out[t] = run_track(ps, open_page, track=t, **({"borrowed_from": borrowed} if borrowed else {}), **({"tick": told(i)} if tick else {}))
     return out
 
 

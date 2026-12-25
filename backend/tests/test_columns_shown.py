@@ -490,7 +490,11 @@ def an_outline_that_a_slanted_line_cuts_in_two(s):
 @pytest.mark.parametrize("name", list(CASES))
 def test_what_is_not_shown_is_not_said(tmp_path, name, seed):
     s = A.Set(A.name_number(name) * 100 + seed)
-    want = CASES[name](s)
+    holds(s, CASES[name](s), tmp_path)
+
+
+def holds(s, want, tmp_path):
+    """What a case says of its 2nd floor."""
     res, got, (shown, drawn, _exact, fails, said) = C.run(s, tmp_path)
     if want.get("judge", True):
         assert not fails, (shown, drawn, said)

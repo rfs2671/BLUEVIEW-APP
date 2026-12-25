@@ -70154,7 +70154,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             cid = next((p.get("company_id") for _t, ps in by_track for p in ps
                         if p.get("company_id")), None)
             got_s = await asyncio.to_thread(_clash.structure_pass, by_track, open_page,
-                                            project_id=pid, company_id=cid)
+                                            project_id=pid, company_id=cid,
+                                            **({"tick": progress.substep("structure")}
+                                               if progress is not None else {}))
             structure = got_s["rows"]
             clash_input = got_s["clash_input"]
             clash_skips = got_s.get("skips") or []

@@ -67,10 +67,11 @@ def _run(stage_seconds, units=LAST_UNITS):
     return {"stage_seconds": stage_seconds, "stage_units": dict(units)}
 
 
-#: this project's last finished run: 1230 s, set_health and stacks the long ones
+#: this project's last finished run: 1244 s, set_health and stacks the long ones (its structure step looked for columns: a run from before that
+#: says nothing of the step, tests/test_columns_sheets.py)
 LAST = _run({"door": 3.0, "sheet_scope": 30.0, "floors": 60.0, "openings": 20.0, "takeoff": 25.0,
              "plan_only": 4.0, "seeding": 1.0, "areas": 6.0, "walls": 2.0, "stairs": 1.0, "voids": 1.0,
-             "set_health": 588.0, "stacks": 391.0, "structure": 0.0, "model3d": 98.0, "writing": 1.0})
+             "set_health": 588.0, "stacks": 391.0, "structure": 14.0, "model3d": 98.0, "writing": 1.0})
 
 
 def _state(**kw):

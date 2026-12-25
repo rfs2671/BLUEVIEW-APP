@@ -78,6 +78,7 @@ MIN_REMAINING_S = 30.0
 TAIL_SHARE = 0.1                   # of a stage's expected high: what follows its counted loop
 MIN_SUB_S = 20.0                   # sub-progress older than this is trusted for a rate
 KEEP_RUNS = 5
+COLUMNS_MIN_S = 0.5                # a sheet of structure takes longer than this wherever its columns were looked for
 
 #: The measured run the first run anywhere is estimated from: PRODUCTION, Baily (3846 Bailey: 110
 #: current pages, of them 20 A, 12 M, 16 P, 27 S), 2026-12-17 22:16-22:40 UTC, 1466 s in all, after
@@ -90,12 +91,14 @@ BASELINE: List[Dict[str, Any]] = [{
     "builtin": True,
     "source": "Baily production pass 2026-12-17 22:16-22:40 UTC (1466 s)",
     "stage_seconds": {"door": 3.0, "seeding": 0.0, "areas": 35.0, "walls": 30.0, "stairs": 46.0,
-                      "voids": 125.0, "set_health": 657.0, "stacks": 240.0, "structure": 0.0,
+                      "voids": 125.0, "set_health": 657.0, "stacks": 240.0,
                       "model3d": 107.0, "writing": 2.0, "floors": 221.0},
     "stage_units": {"door": 1, "seeding": 20, "areas": 20, "walls": 20, "stairs": 20, "voids": 20,
-                    "set_health": 110, "stacks": 16, "structure": 27, "model3d": 20, "writing": 110,
+                    "set_health": 110, "stacks": 16, "model3d": 20, "writing": 110,
                     "floors": 5},
-}]
+}] + [{                             # the structure step since it counts columns, each a set of its own
+    "builtin": True, "source": "structure step alone, 2026-12-25", "stage_seconds": {"structure": sec}, "stage_units": {"structure": n},
+} for sec, n in ((602.0, 26), (210.0, 14), (489.0, 17), (53.0, 14))]
 
 
 def units_from_pages(by_track: Sequence[Tuple[str, Sequence[dict]]]) -> Dict[str, int]:
@@ -118,6 +121,18 @@ def stage_units(planned: Dict[str, int], units: Dict[str, int]) -> Dict[str, int
     out = {s: int(planned.get(s, 0)) for s in SHEET_STAGES}
     for s, u in STAGE_UNIT.items():
         out[s] = int((units or {}).get(u, 0))
+    return out
+
+
+def _told(runs: Sequence[dict]) -> List[dict]:
+    """The runs, each without the time of a stage that did other work then: a structure step of well under a second a sheet was made before the
+    columns of a framing plan were counted, and says nothing of how long that takes."""
+    out = []
+    for r in runs:
+        sec, n = (r.get("stage_seconds") or {}).get("structure"), (r.get("stage_units") or {}).get("structure") or 0
+        if sec is not None and n > 0 and float(sec) < COLUMNS_MIN_S * n:
+            r = {**r, "stage_seconds": {k: v for k, v in r["stage_seconds"].items() if k != "structure"}}
+        out.append(r)
     return out
 
 
@@ -170,8 +185,8 @@ def estimate(state: Dict[str, Any], own_runs: Sequence[dict] = (), other_runs: S
 
     Returns {low_s, high_s, basis, fraction, overrun, overrun_stage, partial}.
     low_s / high_s are None only when nothing can be said (basis 'none')."""
-    own = list(own_runs)
-    others = list(other_runs) + list(BASELINE)
+    own = _told(own_runs)
+    others = _told(other_runs) + list(BASELINE)
     planned = state.get("planned") or {}
     done = state.get("done") or {}
     spent = state.get("stage_seconds") or {}

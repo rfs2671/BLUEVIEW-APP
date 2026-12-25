@@ -5,6 +5,7 @@ held to three invariants: never exact and wrong, never higher than drawn, nothin
 from __future__ import annotations
 
 import math
+import pickle
 import random
 
 import pytest
@@ -272,11 +273,37 @@ def a_column_at_the_corner_of_a_small_bay(s):
 
 # ══════════════════════════════════════════════════════════════════════════
 
-def run(s, tmp_path):
-    path = str(tmp_path / "s.pdf")
+_READ = {}                                                                     # (what a sheet draws, all it is read with): its reading
+
+
+def read_set(s, path):
+    """The whole set read. A schedule sheet drawn as in an earlier case, to the byte, and read with the same things is read once."""
+    drawn = [(s.doc[i].read_contents(), tuple(s.doc[i].rect), s.doc[i].rotation, repr(sorted(f[3] for f in s.doc[i].get_fonts()))) for i in range(len(s.doc))]
     s.doc.save(path)
     s.doc.close()
-    res = CM.read_set(s.pages, lambda p: open_page(path, p["page_number"]))
+    whole = CM.read_plan
+
+    def opened(p):
+        page = open_page(path, p["page_number"])
+        page.drawn_as = drawn[p["page_number"] - 1]
+        return page
+
+    def read_plan(page, schedule, **kw):
+        if "SCHEDULE" not in str(kw.get("title")):
+            return whole(page, schedule, **kw)
+        key = (page.drawn_as, repr(schedule), repr([(k, sorted(v) if isinstance(v, frozenset) else v) for k, v in sorted(kw.items())]))
+        if key not in _READ:
+            _READ[key] = pickle.dumps(whole(page, schedule, **kw))
+        return pickle.loads(_READ[key])
+    CM.read_plan = read_plan
+    try:
+        return CM.read_set(s.pages, opened)
+    finally:
+        CM.read_plan = whole
+
+
+def run(s, tmp_path):
+    res = read_set(s, str(tmp_path / "s.pdf"))
     assert res, "the column schedule was not read"
     got = T.column_lines([{"record_type": "structure_track", "track": "filed", "columns_by_mark": CM.report(res)}])
     return res, got, A.judge(s, res, got)
