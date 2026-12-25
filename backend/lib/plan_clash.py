@@ -2548,6 +2548,7 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
     # the same thing at one spot of the building on several floors is one line, whichever check found it
     from lib import plan_clash_one_line as L1
     frame = L1.Frame(ctx.structure, ctx.scales)
+    L1.lay_floors([i for i in list(result.get("flags") or []) + list(result.get("within_tolerance") or []) if i.get("concrete")], frame)
     ours = [r for r in rows if r.get("record_type") == "clash_more_item"]
     rows = [r for r in rows if r.get("record_type") != "clash_more_item"] + L1.join_over_floors(ours, frame, floors_words)
     pd_ = result.get("plan_differences") or []

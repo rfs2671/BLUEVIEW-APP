@@ -2285,6 +2285,9 @@ RUN_END_IN = 12.5              # a run starts at its riser group: its end is thi
 def _real_dist(f: dict, g: dict, a, b) -> float:
     """Distance between two points of two items in REAL inches when either item's scale is known (display pt otherwise, in pt units kept
     comparable by the *_PT limits): the same two walls are the same distance apart at every drawing scale."""
+    u, w = f.get("laid"), g.get("laid")
+    if u and w and u[2] == w[2] and f.get("ppi") and g.get("ppi"):     # two sheets laid over each other: the distance in the building, not on the paper
+        return math.hypot(*(a[k] / f["ppi"] + u[k] - b[k] / g["ppi"] - w[k] for k in (0, 1)))
     d = math.hypot(a[0] - b[0], a[1] - b[1])
     ppi = f.get("ppi") or g.get("ppi")
     return d / ppi if ppi else d * (PLACE_MERGE_IN / PLACE_MERGE_PT)
@@ -2316,7 +2319,7 @@ def _geo_of(it: dict) -> dict:
             "kinds": kinds, "run_pts": [p_ for e in ents for p_ in (e.get("points") or [])[:1] + (e.get("points") or [])[-1:]],
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
-            "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"),
+            "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"), "laid": it.get("laid"),
             "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in")}
                          for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}

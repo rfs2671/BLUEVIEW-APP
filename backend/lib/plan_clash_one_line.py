@@ -74,6 +74,34 @@ class Frame:
         return self._shift[k]
 
 
+def lay_floors(items: Iterable[dict], frame: Frame) -> None:
+    """Marks each item of the concrete check with where its architect's plan lies in the building: item["laid"] = [dx, dy, plan it is laid on] (in).
+    The sheets of a set may put the same plan in different places; without this one wall would be a line of its own on every floor."""
+    by: Dict[Any, Dict[str, List[dict]]] = defaultdict(lambda: defaultdict(list))
+    for i in items:
+        pid = str((i.get("a_sheet") or {}).get("page_id") or "")
+        if pid and i.get("scale_pt_per_in"):
+            by[i.get("track")][pid].append(i)
+    for track, pages in by.items():
+        every = set(pages) | {p for t, p in frame.solids if t == track}
+        left = sorted(every, key=lambda p: (-len(frame.solids.get((track, p)) or []), p))
+        while left:
+            base = left.pop(0)
+            at, todo = {base: (0.0, 0.0)}, [base]
+            while todo:
+                a = todo.pop(0)
+                for b in list(left):
+                    s = frame.shift(track, b, a)                   # a = b + s
+                    if s is not None:
+                        at[b] = (s[0] + at[a][0], s[1] + at[a][1])
+                        left.remove(b)
+                        todo.append(b)
+            if len(at) > 1:
+                for p, (dx, dy) in at.items():
+                    for i in pages.get(p) or []:
+                        i["laid"] = [round(dx, 2), round(dy, 2), base]
+
+
 def _spots(i: dict, frame: Frame) -> Optional[Tuple[str, List[Tuple[float, float]]]]:
     """(architect's page, the middles of the outlines this place shows, in inches on it). None when it shows none on an architect's plan."""
     if i.get("_spot"):

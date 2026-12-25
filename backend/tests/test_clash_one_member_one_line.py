@@ -142,3 +142,44 @@ def test_a_wall_of_a_two_wall_building_is_one_line_over_its_floors(monkeypatch):
     pages = [i["crop"]["page_id"] for i in items]
     out = through_the_other_checks(monkeypatch, items, walls(pages[0], 0.0) + walls(pages[1], 60.0), {p: 1.0 for p in pages})
     assert sorted(tuple(i["floors"]) for i in out) == [("1", "2"), ("1", "2")]
+
+
+# ---- the concrete checks: sheets that put the same plan in different places on the paper
+
+@pytest.mark.parametrize("dx, dy", [(0.0, 0.0), (58.0, 26.0), (-700.0, 90.0)])
+@pytest.mark.parametrize("ppi2", [1.0, 1.5])
+def test_a_pipe_in_one_wall_is_one_line_wherever_each_sheet_puts_the_plan(dx, dy, ppi2):
+    from lib import plan_clash_one_line as L
+
+    def shown(page, floor, sx, sy, ppi):
+        i = {"track": "filed", "concrete": True, "a_sheet": {"page_id": page}, "scale_pt_per_in": ppi}
+        o = one(floor, "riser", 5.0, at=((206.0 + sx) * ppi, (15.0 + sy) * ppi), element="shear_wall", member=((208.0 + sx) * ppi, (15.0 + sy) * ppi))
+        o["_geo"]["ppi"] = ppi
+        return i, o
+
+    def moved(page, sx, sy, ppi):
+        return [dict(s, a_sheet={"page_id": page}, scale_pt_per_in=ppi, polygon_a=[[(x + sx) * ppi, (y + sy) * ppi] for x, y in s["polygon_a"]]) for s in solids(page, 0.0)]
+    pairs = [shown("a1", "1", 0.0, 0.0, 1.0), shown("a2", "2", dx, dy, ppi2)]
+    L.lay_floors([p[0] for p in pairs], L.Frame(moved("a1", 0, 0, 1.0) + moved("a2", dx, dy, ppi2), {"a1": 1.0, "a2": ppi2}))
+    for raw, o in pairs:
+        assert raw["laid"][2] == pairs[0][0]["laid"][2]
+        o["_geo"]["laid"] = raw["laid"]
+    assert len(merged(*[o for _raw, o in pairs])) == 1
+
+
+def test_two_walls_at_one_place_of_the_paper_are_two_lines_when_the_sheets_are_shifted():
+    """The second sheet puts the plan 80 in to the right: what stands at the same place of the paper is another wall."""
+    from lib import plan_clash_one_line as L
+    a, b = one("1", "riser", 5.0, element="shear_wall"), one("2", "riser", 5.0, element="shear_wall")
+    raw = [{"track": "filed", "a_sheet": {"page_id": p}, "scale_pt_per_in": 1.0} for p in ("a1", "a2")]
+    L.lay_floors(raw, L.Frame(solids("a1", 0.0) + solids("a2", 80.0), {"a1": 1.0, "a2": 1.0}))
+    for o, r in zip((a, b), raw):
+        o["_geo"].update(ppi=1.0, laid=r["laid"])
+    assert len(merged(a, b)) == 2
+
+
+def test_the_stored_items_carry_where_their_floor_lies(monkeypatch):
+    monkeypatch.setattr(M, "gather", lambda ctx: [])
+    flags = [{"track": "filed", "concrete": True, "a_sheet": {"page_id": p}, "scale_pt_per_in": 1.0, "floor": p[1:]} for p in ("a1", "a2")]
+    C.more_checks({"flags": flags}, structure=solids("a1", 0.0) + solids("a2", 60.0), scales={"a1": 1.0, "a2": 1.0}, page_tracks={"a1": "filed", "a2": "filed"})
+    assert abs(flags[0]["laid"][0] - flags[1]["laid"][0]) == 60.0 and flags[0]["laid"][2] == flags[1]["laid"][2]
