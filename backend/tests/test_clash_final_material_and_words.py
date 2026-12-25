@@ -135,7 +135,7 @@ def test_an_outline_is_a_wall_only_where_it_encloses_one(layer, shape, limbs):
     pg = Page(GRID + [path(outline(shape, 700, 400, 400, 300, 9), layer)], STUDS + [("SW", 690, 500), ("3", 702, 500)])
     got = T.read_elements(pg)
     walls = [e for e in got["elements"] if e["element"] not in ("post", "beam", "header", "joist_bay", "joist_span")]
-    assert len(walls) == limbs
+    assert len(walls) == (0 if "A-WALL" in layer else limbs)      # the architect's plan seen through is no structure
     assert all(min(e["attrs"]["length_in"], e["attrs"]["thickness_in"]) <= 8 for e in walls)
     tagged = [e for e in walls if e["tag"]]
     if "A-WALL" in layer or shape == "room":

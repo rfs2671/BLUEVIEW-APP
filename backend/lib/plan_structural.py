@@ -656,6 +656,70 @@ def _hatch_kind(rect, hatch_segs):
     return None, 0
 
 
+#: a layer whose own name says it is the engineer's
+_ENGINEER_LAYER = re.compile(r"^S[-_ ]|STRUC|CONCRETE|SHEAR|BEARING|BRACE|FRAM|BELOW")
+#: a wall outline whose hatch stops this short of an end (in, and share of the length) is not filled end to end
+HATCH_SHORT_IN, HATCH_SHORT_SHARE = 12.0, 0.1
+
+
+def _architects_layer(layer: Any) -> bool:
+    """Whether a layer is of the architect's plan seen through under the structure: its own name says so, or the drawing it was laid in from does."""
+    b, whole = _bare(layer), str(layer or "").upper()
+    if _ARCH_LAYER.search(b):
+        return True
+    return "|" in whole and bool(_ARCH_LAYER.search(whole.split("|")[0]) or re.search(r"(?:^|[-_ $])ARCH", whole.split("|")[0])) and not _ENGINEER_LAYER.search(b)
+
+
+def _own_hatch(rects: Sequence[tuple], hatch: Sequence[tuple], ppi: float) -> List[dict]:
+    """[{"rect", "layer", "strokes", "from_hatch"}]: each hatch stroke belongs to the SMALLEST outline that holds it, never to a longer or wider one
+    round it. The architect's outline is not a member: where only it holds the strokes, the member is as long as its hatch, one for each run of
+    strokes, and so is a member of the engineer's own whose hatch stops short of its outline."""
+    size = [(x1 - x0) * (y1 - y0) * (1.1 if _architects_layer(L) else 1.0) for x0, y0, x1, y1, L in rects]
+    mine: Dict[int, List[tuple]] = defaultdict(list)
+    for s in hatch:
+        mx, my = (s[0] + s[2]) / 2, (s[1] + s[3]) / 2
+        held = [k for k, r in enumerate(rects) if _inside(r[:4], mx, my, 0.3)]
+        if held:
+            mine[min(held, key=lambda k: (size[k], k))].append(s)
+    out = []
+    for k, (x0, y0, x1, y1, L) in enumerate(rects):
+        bg, strokes = _architects_layer(L), mine.get(k) or []
+        if bg and not strokes:
+            continue
+        i = 0 if x1 - x0 >= y1 - y0 else 1
+        lo, hi = ((x0, x1), (y0, y1))[i]
+        runs: List[list] = []
+        for s in sorted(strokes, key=lambda s: min(s[i], s[i + 2])):
+            a, b = max(lo, min(s[i], s[i + 2])), min(hi, max(s[i], s[i + 2]))
+            if runs and a <= runs[-1][1] + 24.0 * ppi:
+                runs[-1][1] = max(runs[-1][1], b)
+                runs[-1][2].append(s)
+            else:
+                runs.append([a, b, [s]])
+        short = max(HATCH_SHORT_IN * ppi, HATCH_SHORT_SHARE * (hi - lo))
+        ends = bool(runs) and runs[0][0] - lo <= short and hi - max(r[1] for r in runs) <= short
+        if not runs or (ends and (not bg or len(runs) == 1)):
+            out.append({"rect": (x0, y0, x1, y1), "layer": L, "strokes": strokes, "from_hatch": False})
+            continue
+        cut = lambda a, b: (a, y0, b, y1) if i == 0 else (x0, a, x1, b)          # noqa: E731
+        at = lo
+        for a, b, ss in runs:
+            r = cut(a, b)
+            braced = _hatch_kind(r, ss)[0] == "braced_frame"
+            if not braced and not bg:                      # ticks here and there along the engineer's own bearing wall: the outline is the wall
+                out.append({"rect": (x0, y0, x1, y1), "layer": L, "strokes": strokes, "from_hatch": False})
+                at = hi
+                break
+            if braced:
+                out.append({"rect": r, "layer": L, "strokes": ss, "from_hatch": True})
+            if not bg and a - at > short:
+                out.append({"rect": cut(at, a), "layer": L, "strokes": [], "from_hatch": False})
+            at = max(at, b)
+        if not bg and hi - at > short:
+            out.append({"rect": cut(at, hi), "layer": L, "strokes": [], "from_hatch": False})
+    return out
+
+
 def _words_near_line(words, rect, orient, reach):
     """Words beside a band, parallel to it: projected inside its length and
     within `reach` of it."""
@@ -1082,14 +1146,17 @@ def read_elements(page) -> Dict[str, Any]:
     words = list(page.directed_words)
     els: List[dict] = []
     hatch = [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in page.drawings
-             if _is_hatch_layer(d["layer"]) for it in d["items"] if it[0] == "l"]
+             if _is_hatch_layer(d["layer"]) and not _architects_layer(d["layer"]) for it in d["items"] if it[0] == "l"]
     # ── walls: closed outlines; else dashed (drawn below) bands ─────────
     walls = []
     from lib import plan_structural_concrete as SC
-    for x0, y0, x1, y1, L in _closed_rects(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext, SC.sheet_pt_per_in(page) or 1.5):
-        kind, n = _hatch_kind((x0, y0, x1, y1), hatch)
-        walls.append({"rect": (x0, y0, x1, y1), "layer": L, "kind": kind, "hatch": n,
-                      "drawn_as": "below" if "BELOW" in _bare(L) else "at_level"})
+    ppi_ = SC.sheet_pt_per_in(page) or 1.5
+    for w in _own_hatch(_closed_rects(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext, ppi_), hatch, ppi_):
+        kind, n = _hatch_kind(w["rect"], w["strokes"])
+        if kind is None and _architects_layer(w["layer"]):
+            continue
+        walls.append({"rect": w["rect"], "layer": w["layer"], "kind": kind, "hatch": n, "from_hatch": w["from_hatch"],
+                      "drawn_as": "below" if "BELOW" in _bare(w["layer"]) else "at_level"})
     dashed = [s for s in _axis_segments(page.drawings, lambda d: _is_wall_layer(d["layer"])
                                         and "BELOW" in _bare(d["layer"]))
               if not ext or _inside(ext, (s[2] + s[3]) / 2 if s[0] == "h" else s[1],
@@ -1104,14 +1171,16 @@ def read_elements(page) -> Dict[str, Any]:
     # roof plan draws the A-line walls below as one dashed run, and SW 4 and
     # SW 6 both sit beside it - where one ends is not drawn)
     tags = sw_tags(words, ext)
+    theirs = {w["layer"] for w in walls if w["kind"]}      # a layer that holds a braced or a bearing wall is the engineer's, whatever its name
     unassigned = []
     claims: Dict[int, list] = defaultdict(list)
     for t, x, y in tags:
         cands = sorted(((_dist_to_rect(w["rect"], x, y), k) for k, w in enumerate(walls)))
         cands = [(d, k) for d, k in cands if d <= TAG_REACH_PT
                  and (walls[k]["kind"] in ("braced_frame", None))]
-        # the architect's plan seen through under the structure is not the structure: a mark goes to it never
-        cands = [(d, k) for d, k in cands if walls[k]["kind"] == "braced_frame" or not _ARCH_LAYER.search(_bare(walls[k]["layer"]))]
+        # the architect's plan seen through under the structure is not the structure: a mark goes to it never. A plain outline takes one only
+        # on a layer shown to be the engineer's
+        cands = [(d, k) for d, k in cands if walls[k]["kind"] == "braced_frame" or walls[k]["layer"] in theirs or _ENGINEER_LAYER.search(_bare(walls[k]["layer"]))]
         # the wall drawn braced is the one a mark beside it means
         cands.sort(key=lambda c: (walls[c[1]]["kind"] != "braced_frame", c[0]))
         if not cands:
@@ -1140,7 +1209,7 @@ def read_elements(page) -> Dict[str, Any]:
             element = "wall"
         els.append({"element": element, "polygon": _rect_poly(*r), "tag": w.get("tag"),
                     "attrs": {"system": "cfs_braced_frame" if w["kind"] == "braced_frame" else w["kind"],
-                              "drawn_as": w["drawn_as"],
+                              "drawn_as": w["drawn_as"], **({"ends": "its hatch"} if w.get("from_hatch") else {}),
                               "length_in": round(PS.inches(max(r[2] - r[0], r[3] - r[1])), 1),
                               "thickness_in": round(PS.inches(min(r[2] - r[0], r[3] - r[1])), 1)},
                     "evidence": {"layer": w["layer"], "hatch_strokes": w["hatch"],
