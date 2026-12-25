@@ -106,6 +106,16 @@ def _far(a: np.ndarray, b: np.ndarray) -> float:
     return float((d.min(1).mean() + d.min(0).mean()) / 2)
 
 
+def _far_all(p: np.ndarray, near: Sequence[Tuple[str, np.ndarray]]) -> Dict[str, float]:
+    """_far of one character to each of these letters, in one go."""
+    q = np.concatenate([x for _ch, x in near])
+    n = np.array([len(x) for _ch, x in near])
+    at = np.concatenate([[0], np.cumsum(n)[:-1]])
+    d = np.hypot(p[:, None, 0] - q[None, :, 0], p[:, None, 1] - q[None, :, 1])
+    there, back = np.minimum.reduceat(d, at, axis=1).mean(0), np.add.reduceat(d.min(0), at) / n
+    return {ch: float((a + b) / 2) for (ch, _x), a, b in zip(near, there, back)}
+
+
 def letter(polys: Sequence[Poly], only: Optional[str] = None) -> Tuple[Optional[str], Dict[str, float]]:
     """(the letter, {letter: how far}) for one full-height character; None when none fits, or two fit alike."""
     x0, y0, x1, y1 = box(polys)
@@ -115,13 +125,10 @@ def letter(polys: Sequence[Poly], only: Optional[str] = None) -> Tuple[Optional[
     if w <= 0.12 * h:                                   # one upright: a 1 or an I, which the word around it settles
         return "1", {"1": 0.0}
     p, ratio = _unit(polys)
-    far = {}
-    for ch, (q, r) in _letters().items():
-        if only and ch not in only or not 0.5 <= ratio / r <= 1.75:
-            continue
-        far[ch] = _far(p, q)
-    if not far:
+    near = [(ch, q) for ch, (q, r) in _letters().items() if not (only and ch not in only or not 0.5 <= ratio / r <= 1.75)]
+    if not near:
         return None, {}
+    far = _far_all(p, near)
     best = min(far, key=far.get)
     if far[best] > NEAR:
         return None, far
@@ -252,8 +259,12 @@ def read_line(pieces: Sequence[Sequence[Poly]]) -> str:
             got = "." if wide <= 0.2 * h else "?"
         elif len(parts) == 1 and _slash(ch) and tall >= 0.75 * h:
             got = "/"
+        elif tall >= 0.5 * h and _crossed_o(ch):
+            got = "Ø"
         elif tall >= 0.7 * h:
             got = _stacked(parts, h) or letter(ch)[0] or "?"
+        elif 0.4 * h <= tall and y1 >= bot - 0.12 * h and letter(ch)[0] == "X":
+            got = "x"                                       # the small x between two figures: 16"x8"
         else:
             got = "?"
         out.append(got)
@@ -268,6 +279,19 @@ def _slash(p: Sequence[Poly]) -> bool:
         return False
     (ax, ay), (bx, by) = p[0][0], p[0][-1]
     return (bx - ax) * (by - ay) < 0 and abs(by - ay) > 0.8 * abs(bx - ax) > 0.15 * abs(by - ay)
+
+
+def _crossed_o(p: Sequence[Poly]) -> bool:
+    """The diameter sign: a ring with one slanted stroke through its middle, at least as long as the ring is high."""
+    for k, pl in enumerate(p):
+        rest = [q for i, q in enumerate(p) if i != k]
+        if not rest or not _slash([pl]):
+            continue
+        a, b = box(rest), box([pl])
+        w, h = a[2] - a[0], a[3] - a[1]
+        if h > 0 and w >= 0.5 * h and b[3] - b[1] >= 0.95 * h and abs(a[0] + a[2] - b[0] - b[2]) <= 0.3 * w and abs(a[1] + a[3] - b[1] - b[3]) <= 0.3 * h and letter(rest)[0] in ("O", "0", "Q", "D"):
+            return letter(rest, "OD0")[0] != "D"
+    return False
 
 
 def _band(pieces: Sequence[Sequence[Poly]]) -> Tuple[float, float]:

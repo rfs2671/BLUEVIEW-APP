@@ -56,6 +56,14 @@ ok(S.filePath('2', 'sheet.pdf', 'filed') === 'sleeve-drawings/2/sheet.pdf?set=fi
 ok(S.fileNameOf('sleeve-drawings/2/drawing.dxf?set=filed', '2026-12-24') === 'Levelog_sleeves_DRAFT_floor_2_2026-12-24.dxf' && S.fileNameOf('sleeve-drawings/all/sheets.pdf', 'd') === 'Levelog_sleeves_DRAFT_all_floors_d.pdf', 'DRAFT is in every file name');
 ok(S.saveErrorText({ response: { status: 409, data: { detail: 'Somebody else just changed this.' } } }) === 'Somebody else just changed this.' && S.saveErrorText({ response: { status: 500 } }) === 'It was not saved. Try again.', 'a refused save says why');
 
+// the holes of ducts and sprinkler risers: a list and a count of their own
+const D = { placed: 24, not_placed: 1 };
+ok(S.ductNote([{ placed: 5 }]) === 'Plumbing only: no ducts, no sprinkler.' && S.ductNote([]) === S.ductNote(null), 'a reading without them still says plumbing only');
+ok(S.ductNote([{ ducts: D }, { ducts: { placed: 1 } }, {}]) === 'Pipes, and 25 holes for ducts and sprinkler risers.' && /No hole for a duct/.test(S.ductNote([{ ducts: { placed: 0 } }])), 'the card names them apart, and says when none could be placed');
+ok(S.ductLine(D) === '24 duct and riser holes, 1 duct or riser not placed' && S.ductLine({ placed: 0, not_placed: 0 }) === '' && S.ductLine(null) === '', 'their count in words');
+ok(S.floorLine({ drawn: true, placed: 7, ducts: D }) === '7 sleeves, 24 duct and riser holes, 1 duct or riser not placed.' && S.floorLine({ drawn: true, placed: 7 }) === '7 sleeves.' && /^No sleeve, 24 duct/.test(S.floorLine({ drawn: true, placed: 0, ducts: D })), 'the floor counts the sleeves as before, and the ducts beside them');
+ok(/doc\.ducts \? <Ducts/.test(read('src/components/SleeveDrawing.jsx')), 'the screen shows their list');
+
 const own = [S.DRAFT_LINE, S.RULE_TITLE, S.ruleWhy({}), card(FIX.ready.list).badge, S.ruleLine(FIX.ready.list.rule), read('src/components/SleeveDrawing.jsx').replace(/\/\/.*$/gm, '')].join(' ');
 ok(!/\bapproved\b|\bfinal\b|for construction/i.test(own), 'never "approved", "final" or "for construction"');
 const screen = read('app/projects/[id]/plan-tools.jsx');

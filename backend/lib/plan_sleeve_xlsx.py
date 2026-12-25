@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, List, Optional, Sequence, Tuple
 
+from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_sheet as H
 
 DRAFT = H.DRAFT
@@ -65,8 +66,16 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
     sheet("Sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26),
                       ("Pipe, inches", 10), ("Hole, inches", 10), ("Across, inches", 13), ("Up, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16), ("To confirm", 70)],
           rows, lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[14]), (15, r[14])) if v])
+    if any(d.get("duct_info") for d in docs):
+        sheet("Ducts and risers", [("Floor", 14), ("No.", 7), ("What", 22), ("Riser", 12), ("Its size", 14), ("Hole", 16), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26), ("Across, inches", 13), ("Up, inches", 13),
+                                   ("Read to within, inches", 13), ("Known from", 13), ("How its place is known", 60), ("Engineer must decide, line", 16), ("To confirm", 90)],
+              [[d["floor"]["label"], r["no"], r["service"], r.get("tag") or "", DS.size_words(r), DS.hole_words(r), H.dim_words((r.get("dims") or {}).get("x"), r["tolerance_in"], d["grids"].get("datum")) or "no dimension",
+                H.dim_words((r.get("dims") or {}).get("y"), r["tolerance_in"], d["grids"].get("datum")) or "no dimension", _in((r.get("dims") or {}).get("x"), r), _in((r.get("dims") or {}).get("y"), r), round(r["tolerance_in"], 2), DS.KNOWN[r["basis"]],
+                r["place_basis"], ", ".join(map(str, r["trouble"])), "; ".join(list(r["doubt"]) + list(r["confirm"]))] for d in docs for r in d.get("ducts") or ()], lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[13]), (14, r[13])) if v])
+        sheet("Ducts, risers not placed", [("Floor", 14), ("How many", 10), ("Which", 30), ("Sheet", 14), ("Goes through this slab?", 20), ("Why it has no hole here", 100)],
+              [[d["floor"]["label"], g["count"], ", ".join(g["names"]), g["sheet"], "no" if no else "not known", g["reason"]] for d in docs for no in (False, True) for g in DS.unread(d, no)])
     sheet("Engineer must decide", [("Floor", 14), ("Line", 7), ("Sleeves", 26), ("What stands in the way", 90)],
-          [[d["floor"]["label"], t["no"], ", ".join(map(str, t["sleeve_nos"])), t["text"]] for d in docs for t in d["trouble"]], lambda r: (2,))
+          [[d["floor"]["label"], t["no"], ", ".join(map(str, t.get("sleeve_nos") or [n for n in (t.get("row"), t.get("with")) if n])), t["text"]] for d in docs for t in list(d["trouble"]) + list((d.get("duct_info") or {}).get("trouble") or ())], lambda r: (2,))
     sheet("Not placed", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why it has no sleeve here", 90)],
           [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d)])
     if any(H.not_placed_groups(d, True) for d in docs):
@@ -78,6 +87,8 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
             + [[d["floor"]["label"], f"{x['sheet']} on openings", x["text"]] for x in d.get("opening_notes") or ()] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
         notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"
                    + (f": {s['lineup']['why_not']}" if s["lineup"].get("why_not") else "")] for s in d["sheets_used"]]
+        notes += [[d["floor"]["label"], "Checked against", DS.checked(d)]] if DS.checked(d) else []
+        notes += [[d["floor"]["label"], "Sheet used" if ok else "Sheet not used", t] for t, ok in DS.sources(d)]
         notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]]
     sheet("Notes", [("Floor", 14), ("What", 26), ("Text", 110)], notes)
     return wb

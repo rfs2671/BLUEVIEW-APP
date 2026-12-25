@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, LIST_COMING, RULE_TITLE, answeredLine, cap, comparisonLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
+  DRAFT_LINE, LIST_COMING, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -354,6 +354,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               ))}
             </Fold>
           ) : null}
+          {doc.ducts ? <Ducts d={doc.ducts} /> : null}
           {doc.comparison ? (
             <Fold title="Next to the job's own sleeve sheet">
               <Text style={[styles.body, text]}>{comparisonLine(doc.comparison)}</Text>
@@ -364,6 +365,36 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
         </>
       ) : null}
     </View>
+  );
+}
+
+/** The holes of ducts, sprinkler and standpipe risers: their own list and count, and what is not placed with its reason. */
+function Ducts({ d }) {
+  const { colors } = useTheme();
+  const text = { color: colors.text.primary };
+  const quiet = { color: colors.text.secondary };
+  return (
+    <Fold title={`Ducts and sprinkler risers (${ductLine(d.counts) || 'none'})`}>
+      <Text style={[styles.small, quiet]}>They are numbered D-1, D-2 and are not counted with the sleeves.</Text>
+      {d.sheets.map((s) => <Text key={s.text} selectable style={[styles.small, s.used ? text : { color: colors.status.error }]}>{`${s.text}.`}</Text>)}
+      {d.checked ? <Text selectable style={[styles.small, text]}>{d.checked}</Text> : null}
+      {d.rows.map((r) => (
+        <Text key={r.no} selectable style={[styles.small, text]}>
+          <Text style={styles.strong}>{`${r.no}. ${r.riser ? `${r.riser}, ` : ''}${r.service}. `}</Text>
+          {[`Size ${r.size}`, `hole ${r.hole}`, r.x, r.y].filter(Boolean).join(', ')}{`. ${cap(r.how)}.`}
+        </Text>
+      ))}
+      {d.confirm.length ? <Text style={[styles.label, text]}>To confirm</Text> : null}
+      {d.confirm.map((c) => <Text key={c.rows + c.text} selectable style={[styles.small, text]}><Text style={styles.strong}>{`${c.rows}: `}</Text>{`${cap(c.text)}.`}</Text>)}
+      {d.not_placed.length ? <Text style={[styles.label, text]}>Not placed, and why</Text> : null}
+      {d.not_placed.map((g, i) => (
+        <Text key={`${g.sheet}-${i}`} selectable style={[styles.small, text]}><Text style={styles.strong}>{`${g.count > 1 ? `${g.count} of them, ` : ''}${g.names.join(', ')}: `}</Text>{`${cap(g.reason)}.`}</Text>
+      ))}
+      {d.settled.length ? <Text style={[styles.label, text]}>Not through this slab</Text> : null}
+      {d.settled.map((g, i) => (
+        <Text key={`${g.sheet}-s${i}`} selectable style={[styles.small, quiet]}>{`${g.names.join(', ')}: ${g.reason}.`}</Text>
+      ))}
+    </Fold>
   );
 }
 
