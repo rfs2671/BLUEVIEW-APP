@@ -605,17 +605,16 @@ def _riser_readings(plumbing: Iterable[dict], tol: float) -> Dict[Tuple, List[di
             continue
         got = []
         for sh, rs in by_sheet.items():
-            if len(rs) != 1 and not (len({_a_page_id(r) for r in rs}) == len(rs) and all(r.get("floors") for r in rs)):
+            if len(rs) != 1 and not (len({_a_page_id(r) for r in rs}) == len(rs) and all(_K.row_levels(r) for r in rs)):
                 continue
-            fl = sorted({l for r in rs for l in r.get("floors") or ()} or set(_K.floors_of((rs[0].get("a_sheet") or {}).get("sheet_title"))),
-                        key=_climb)
+            fl = sorted({l for r in rs for l in _K.row_levels(r)} or set(_K.floors_of((rs[0].get("a_sheet") or {}).get("sheet_title"))), key=_climb)
             got.append({"sheet": sh, "at": rs[0]["footprint_arch"], "floors": fl})
         out[key] = sorted(got, key=lambda g: (
             _climb(g["floors"][0]) if all(x["floors"] for x in got) else (0.0, ""), _K.plan_number(g["sheet"]) or ("", 0), g["sheet"]))
     return out
 
 
-def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN) -> Tuple[Dict[Tuple, dict], Dict[Tuple, dict]]:
+def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN, ruled: bool = True) -> Tuple[Dict[Tuple, dict], Dict[Tuple, dict]]:
     """(outvoted, asked), both {(track, plumbing sheet, tag): info}, for the risers whose floors hold them at more than one place.
 
     RULING 116: ONE floor against the others is a drafting error. It is `outvoted` (an inconsistency in place of a clash) when the others that
@@ -623,7 +622,8 @@ def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN) -> Tup
     next to it, up or down the riser, stands where it does.
     Everything else is `asked`: two neighbouring floors at the second place, or no clear majority, may be a riser that steps. NOTHING is taken off
     the list for it; info["says"] is the sentence that goes with the flags of every floor of that riser. Floors are counted, not sheets: a typical
-    sheet speaks for each floor it names."""
+    sheet speaks for each floor it names.
+    ruled=False where the ruling takes no clash off the list (concrete): no floor is outvoted there, every difference is asked."""
     tol = pts(agree_in)
     outvoted: Dict[Tuple, dict] = {}
     asked: Dict[Tuple, dict] = {}
@@ -644,8 +644,8 @@ def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN) -> Tup
             idx = [got.index(g) for g in h]
             beside = any(b - a == 1 for a, b in itertools.combinations(sorted(idx), 2)) or any(len(g["floors"]) > 1 for g in h)
             off = round(inches(math.dist((h[0]["at"]["x"], h[0]["at"]["y"]), (cx, cy))), 1)
-            ruled = any(tag == t and tuple(sorted(g["sheet"] for g in h)) == sh and abs(off - o) <= 0.5 for t, sh, o in RULED_DRAFTING)
-            if clear and off > agree_in and (ruled or not beside):
+            named = any(tag == t and tuple(sorted(g["sheet"] for g in h)) == sh and abs(off - o) <= 0.5 for t, sh, o in RULED_DRAFTING)
+            if ruled and clear and off > agree_in and (named or not beside):
                 for g in h:
                     outvoted[(track, g["sheet"], tag)] = {
                         "tag_id": tag, "plumbing_sheet": g["sheet"], "track": track,
@@ -678,9 +678,9 @@ def stack_inconsistencies(plumbing: Iterable[dict], *, agree_in: float = AGREE_I
     return riser_places(plumbing, agree_in=agree_in)[0]
 
 
-def say_two_places(items: Iterable[dict], plumbing: Iterable[dict]) -> None:
+def say_two_places(items: Iterable[dict], plumbing: Iterable[dict], *, ruled: bool = True) -> None:
     """Every flag and tolerance item with a riser in it that the floors hold at different places says so ("riser_says")."""
-    asked = riser_places(plumbing)[1]
+    asked = riser_places(plumbing, ruled=ruled)[1]
     for it in items if asked else ():
         ents = [(s.get("plumbing_sheet"), s.get("tag_id")) for s in it.get("stacks") or ()]
         ents += [(sh, e.get("tag")) for e in it.get("entries") or () if e.get("what") == "riser" and e.get("tag")
@@ -1455,7 +1455,8 @@ def _contradicts(idx: Dict[str, dict]) -> Callable[..., List[Optional[str]]]:
             mine = mine or [p for p in idx.values() if _K.is_discipline(p, code)]
             if code == "A":
                 mine = _K.whole_plans(mine, "A")
-            bad = {**_K.number_contradicts(mine), **({} if code == "A" else _K.existing_beside(mine))}
+            others = () if code == "A" else _K.floors_named(_K.whole_plans([p for p in idx.values() if p.get("track") in (None, track)], "A"))
+            bad = {**_K.number_contradicts(mine, others), **({} if code == "A" else _K.existing_beside(mine))}
             got[(track, code)] = {str(p.get("page_id")): bad[id(p)] for p in mine if id(p) in bad}
         return got[(track, code)]
 
@@ -1812,13 +1813,18 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
     # a pipe on a plan that ALSO has steel structure is checked against both: the plumbing inputs are not either/or, or adding a sleeve sheet
     # (or one concrete member) would silently drop the steel clashes that plan used to report
     steel_keys = {X._a_key(r) for r in steel}
-    plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
+
+    def for_steel(taken):
+        """... and what lies in the ground under the lowest slab goes there whatever stands on its plan: that check names it as skipped."""
+        mine = {id(r) for r in taken}
+        return [r for r in plumbing if id(r) not in mine or (r.get("track"), _a_page_id(r)) in steel_keys or _below_slab_text(row=r)]
+    plumb_steel = for_steel(plumb_conc)
     res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
     if skips:
         conc_keys |= {(p_.get("track"), str((p_.get("a_sheet") or {}).get("page_id"))) for p_ in skips}
         plumb_conc = [r for r in plumbing if r.get("record_type") in ("pipe_segments", "stack")
                       and (r.get("track"), _a_page_id(r)) in conc_keys]
-        plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
+        plumb_steel = for_steel(plumb_conc)
         res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
     cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=facts, skips=skips)
     nc = list(res["not_checked"]) + list(cx["not_checked"])
@@ -1853,7 +1859,7 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
         "sleeve_sheets_refused": sum(1 for r in sleeve_sheets if r.get("status") != "read")}
     if cx.get("unread_sheets"):
         res["summary"]["unread_sheets"] = cx["unread_sheets"]
-    say_two_places([f for f in res["flags"] + res["within_tolerance"] if f.get("concrete")], plumb_conc)
+    say_two_places([f for f in res["flags"] + res["within_tolerance"] if f.get("concrete")], plumb_conc, ruled=False)
     lim = list(res.get("limits") or STANDING_LIMITS) if steel else []
     seen = {l["what"] for l in lim}
     res["limits"] = lim + [l for l in X.CONCRETE_LIMITS if l["what"] not in seen]

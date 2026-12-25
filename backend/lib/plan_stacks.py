@@ -1950,7 +1950,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
         floors_refused += [(p, lv, f"{num}, {K.level_words((lv,))}: {w}") for lv, w in whys]
         cand[f"{s[0]}-{s[1]}"] += [(p, a, lvs) for a, lvs in got]
     saved, own = K.saved_sheets(whole), K.saved_sheets(others, "P") or K.saved_sheets(others, "S")
-    wrong = {**K.number_contradicts(whole), **K.number_contradicts(others), **K.existing_beside(others)}
+    wrong = {**K.number_contradicts(whole), **K.number_contradicts(others, K.floors_named(whole)), **K.existing_beside(others)}
     pairs: List[Tuple[dict, dict, int]] = []
     floors: Dict[Tuple[int, int], List[str]] = {}
     series: Dict[str, Dict[str, Any]] = {}

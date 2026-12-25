@@ -1955,6 +1955,8 @@ def _said_beside(a: Features, o: Features, p: dict, lot: Optional[dict], support
     share, inches = traced(o, p["lines"])
     parts = None if floors else PARTS.held(a, o, p["t"], turned=not walls_follow)
     moved = None if floors or (parts and parts["elsewhere"]) else moved_part(a, o, p)
+    if parts and not traces and not (walls_follow and parts["agree"] >= PARTS.OF_THE_PLAN):
+        parts = PARTS.of_another_floor(parts)
     against, says = _lot_apart(lot, p["rotation"], support)
     why = [w for w in (_traced_why(share, inches, parts) if traces else None, None if walls_follow or traces else _moved_why(moved), against) if w]
     said = [says] if says else []

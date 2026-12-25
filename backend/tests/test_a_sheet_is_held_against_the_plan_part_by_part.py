@@ -149,7 +149,7 @@ def test_a_part_without_walls_is_said_beside_its_pipes():
     held = next(at for x in range(20, 900, 40) for y in range(20, 500, 40)
                 for at in [at_plan(c, float(x), float(y))] if PARTS.part_at(rg, *at)[0] not in (PARTS.NOTHING_THERE, PARTS.NOT_THE_PLANS))
     out = CP.not_held([row(rg, at_plan(c, -400.0, -400.0), "V-9"), row(rg, held, "V-2")])
-    assert len(out) == 1 and "P-201 on A-101: of its 2 risers, pieces of pipe and holes, 1 where it draws no walls" in out[0]["why"]
+    assert len(out) == 1 and "P-201 on A-101, 1 of 2" in out[0]["why"] and "too few straight inside walls" in out[0]["why"]
 
 
 # -- a framing sheet, wall by wall --------------------------------------------

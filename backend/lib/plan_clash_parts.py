@@ -204,8 +204,12 @@ def walls_apart(structure: Iterable[dict]) -> List[dict]:
         floors = sorted(g["floors"], key=lambda f: (not f.isdigit(), int(f) if f.isdigit() else 0, f))
         ft = floors_words([f if f.isdigit() else f.lower() for f in floors]) if floors else ""
         one = len(walls) == 1
-        story = [f"The framing plan {s_no} draws {'a wall' if one else f'{len(walls)} walls'} of the core or the frame away from where the architect has "
-                 f"{'it' if one else 'them'}.", "One of the two may be drawn on an older plan. Ask which is right."]
+        # a wall that stands in no wall of the plan has no other place there that is known to be its own: nothing says how far off it is
+        away, bare = [w for w in walls if w.get("by_in") is not None], [w for w in walls if w.get("by_in") is None]
+        count = lambda ws: "a wall" if len(ws) == 1 else f"{len(ws)} walls"                                             # noqa: E731
+        story = ([f"The framing plan {s_no} draws {count(away)} of the core or the frame away from where the architect has {'it' if len(away) == 1 else 'them'}."]
+                 if away else []) + ([f"The framing plan {s_no} {'also ' if away else ''}draws {count(bare)} of the core or the frame, whole or in part, where the "
+                                      f"architect's plan has no wall."] if bare else []) + ["One of the two may be drawn on an older plan. Ask which is right."]
         detail = [{"label": f"Wall {k + 1}" if not one else "The wall", "value": f"{w['name'][:1].upper() + w['name'][1:]}: {P.wall_words(w)}."} for k, w in enumerate(walls)]
         detail.append({"label": "Compared all the same", "value": f"pipes are held against {'this wall' if one else 'these walls'} where {s_no} has "
                        f"{'it' if one else 'them'}. If the architect is right, that comparison is of the wrong place."})
@@ -213,14 +217,15 @@ def walls_apart(structure: Iterable[dict]) -> List[dict]:
         (x0, y0), (x1, y1) = ([f(q[i] for q in pts) for i in (0, 1)] for f in (min, max))
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         w2, h2 = max(x1 - x0 + 2 * AROUND_PT, LEAST_BOX[0]) / 2, max(y1 - y0 + 2 * AROUND_PT, LEAST_BOX[1]) / 2
-        title = "A wall of the structure that the architect has elsewhere" if one else "Walls of the structure that the architect has elsewhere"
+        where = "does not have there" if bare else "has elsewhere"
+        title = f"A wall of the structure that the architect {where}" if one else f"Walls of the structure that the architect {where}"
         place = f"Marked on {a_no}" + (f", {ft}" if ft else "") + "."
         out.append({"id": f"partdiff-{_flag_id(g['track'], g['a'].get('page_id'), g['s'], WALLS_KIND, *(round(v / 12) for v in (x0, y0, x1, y1)))}",
                     "level": None, "track": g["track"], "a": title, "b": place, "where": place, "status": "plan_difference", "kind": WALLS_KIND,
                     "note": " ".join(story + [d["value"] for d in detail]), "title": title, "place": place, "story": story, "detail": detail,
                     "per_floor": [], "less_certain_floors": [], "floors": floors, "floors_text": ft,
                     "crop": {"page_id": str(g["a"].get("page_id")), "sheet": a_no, "box": [round(cx - w2, 1), round(cy - h2, 1), round(cx + w2, 1), round(cy + h2, 1)],
-                             "members": [w["drawn"] for w in walls], "tint": [w["plan"] for w in walls], "hits": [], "marks": [], "runs": []},
+                             "members": [w["drawn"] for w in walls], "tint": [w["plan"] for w in walls if w["plan"]], "hits": [], "marks": [], "runs": []},
                     "sheets": [g["s"], g["a"].get("sheet_number")], "label": None, "overlap_in": None, "residual_in": None,
                     "counts": {"walls": len(walls)}, "pair_basis": "the structure's walls against the architect's, wall by wall"})
     return out
@@ -265,7 +270,8 @@ def say_beside(items: Iterable[dict], rows: Iterable[dict], structure: Iterable[
 
 
 def not_held(rows: Iterable[dict]) -> List[dict]:
-    """For every sheet and plan, once: how many of its pipes and holes stand where the plan has nothing to hold the sheet against."""
+    """One line for each set of drawings: on which sheets, and how many of the pipes and holes of each, stand where that part of the sheet
+    cannot be checked by itself."""
     n: Dict[Tuple, Counter] = defaultdict(Counter)
     for r in rows:
         reg = r.get("registration") or {}
@@ -278,14 +284,16 @@ def not_held(rows: Iterable[dict]) -> List[dict]:
             state = P.part_at(reg, x, y)[0]
             n[key]["all"] += 1
             n[key][state] += 1
-    out = []
+    by: Dict[Any, List[Tuple[str, str, Counter]]] = defaultdict(list)
     for (track, sheet, arch), c in sorted(n.items(), key=lambda kv: tuple(map(str, kv[0]))):
-        words = [f"{c[k]} where {w}" for k, w in ((P.NOT_THE_PLANS, "it draws walls the architect's plan does not have"), (P.NOTHING_THERE, "it draws no walls")) if c[k]]
-        if words:
-            out.append({"what": "parts of a sheet with nothing to compare with", "track": track, "sheets": [sheet, arch],
-                        "why": f"{_number(sheet)} on {_number(arch)}: of its {c['all']} risers, pieces of pipe and holes, {' and '.join(words)}. They are compared where the sheet "
-                               "as a whole puts them; nothing of the architect's proves that part by itself"})
-    return out
+        if c[P.NOT_THE_PLANS] or c[P.NOTHING_THERE]:
+            by[track].append((sheet, arch, c))
+    return [{"what": "parts of a sheet with nothing to compare with", "track": track, "sheets": list(dict.fromkeys(s for sheet, arch, _c in got for s in (sheet, arch))),
+             "why": "Some risers, pieces of pipe and holes stand in a part of their sheet that cannot be checked by itself: it shows too few straight inside "
+                    "walls there, or lines (walls, or its own pipes and labels) with none of the architect's walls under them. They are compared where the "
+                    "sheet as a whole puts them: " + "; ".join(f"{_number(sheet)} on {_number(arch)}, {c[P.NOTHING_THERE] + c[P.NOT_THE_PLANS]} of {c['all']}"
+                                                               for sheet, arch, c in got)}
+            for track, got in by.items()]
 
 
 __all__ = ["hold_apart", "walls_apart", "say_beside", "not_held", "KIND"]
