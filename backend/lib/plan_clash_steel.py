@@ -535,7 +535,7 @@ def _cover(spans: Sequence[Tuple[float, float]]) -> float:
 
 def _doors_on(plan: np.ndarray, poly, ppi: float) -> List[Dict[str, Any]]:
     """The doors whose shut leaf lies in this piece of wall."""
-    from lib.plan_clash_rooms import door_swings
+    from lib.plan_clash_rooms import clash_doors
     b = _box(poly)
     n = max(1, int(max(b[2] - b[0], b[3] - b[1]) / (36.0 * ppi)))
     out: List[Dict[str, Any]] = []
@@ -546,7 +546,7 @@ def _doors_on(plan: np.ndarray, poly, ppi: float) -> List[Dict[str, Any]]:
             y = (b[1] + b[3]) / 2
         else:
             x = (b[0] + b[2]) / 2
-        for d in door_swings(plan, plan, x, y, ppi):
+        for d in clash_doors(plan, plan, x, y, ppi):
             if all(math.dist(d["hinge"], q["hinge"]) > 8.0 * ppi for q in out):
                 out.append(d)
     return out

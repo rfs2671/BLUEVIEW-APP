@@ -295,3 +295,35 @@ def test_a_column_just_behind_the_wall_is_not_said_to_stand_in_its_door(wall, pa
     it, = items
     assert it["status"] == M.SITE and "behind a door opening" in it["title"] and "in this door opening" not in it["note"], it["title"]
     assert "Check on site." in it["story"][1] and "has to move" not in it["note"]
+
+
+# ── a door drawn open with a sill in its opening shuts in the wall, not where its leaf stands ──────────
+
+def sill_door(turn, leaf, wall, mirror, gap=0.0):
+    """A door in a long wall, drawn open at a quarter turn: a line at both ends of its swing, the leaf (two lines) and the sill (three)."""
+    ppi, c, s = 1.125, math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    at = lambda u, v: (500 + ppi * (u * c - mirror * v * s), 500 + ppi * (u * s + mirror * v * c))
+    line = lambda a, b: [*at(*a), *at(*b)]
+    S = [line((0, v), (leaf, v)) for v in (0.0, wall / 2, wall)]                                            # the sill, over the wall's thickness
+    S += [line((u, 0), (u, -leaf)) for u in (0.0, 1.5)] + [line((0, -leaf), (1.5, -leaf))]                  # the leaf, standing open
+    for v in (0.0, wall):
+        S += [line((-90, v), (-gap, v)), line((leaf + gap, v), (leaf + 90, v))]
+    S += [line((0, 0), (0, wall)), line((leaf, 0), (leaf, wall))]
+    S += [line((-16, -7), (-16, -62))]                                                                    # a rail beside the leaf is not the wall it shuts in
+    arc = [line((leaf * math.cos(math.radians(d)), -leaf * math.sin(math.radians(d))), (leaf * math.cos(math.radians(d + 4)), -leaf * math.sin(math.radians(d + 4)))) for d in range(0, 88, 4)]
+    return ppi, at, np.array(S), np.array(S + arc)
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0, 180.0, 33.0])
+@pytest.mark.parametrize("leaf, wall", [(28.0, 5.0), (34.0, 8.0), (42.0, 12.0)])
+@pytest.mark.parametrize("mirror", [1, -1])
+def test_a_door_with_a_sill_shuts_in_its_wall(turn, leaf, wall, mirror):
+    ppi, at, S, ink = sill_door(turn, leaf, wall, mirror)
+    box = lambda u0, u1, v0, v1: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)]
+    doors = R.clash_doors(S, ink, *at(leaf / 2, 0), ppi)
+    assert len(doors) == 1 and math.dist(doors[0]["shut"], at(leaf, 0)) < 3 * ppi and math.dist(doors[0]["open"], at(0, -leaf)) < 3 * ppi
+    # a column in the wall beside the hinge, and one before the wall there, take nothing from the opening; one in the opening does
+    for b in (box(-27, -3.6, 0, 12), box(-14, -3.6, -3, 21)):
+        assert R.in_door(R.clash_doors(S, ink, *np.array(b).mean(0), ppi), b, ppi) is None
+    b = box(-10, 8, -1, wall + 1)
+    assert R.in_door(R.clash_doors(S, ink, *np.array(b).mean(0), ppi), b, ppi)["takes_in"] == pytest.approx(8.0, abs=0.6)

@@ -100,6 +100,7 @@ CABINET_IN = (12.0, 30.0)
 OBJECT_IN, CROSSING_IN = 150.0, 11.0
 #: the lines across a door opening, off its leaf's hinge (in), on which an outline's reach into it is measured; a reach no more than this, and no
 #: more than the sheets can be off, is the frame's own play
+DOOR_WALL_IN = 12.5                                                # a face of the wall a door stands in is this near its hinge; a rail or a wall farther off is another thing
 DOOR_CUTS_IN, DOOR_STOP_IN = (-6.0, -3.0, 0.0, 3.0, 6.0), 3.0
 #: two leaves hinged at the two jambs are one opening when they meet within this (in) and shut towards each other within this (degrees); the wall of
 #: an opening is read so far beside its jambs, and lies no further from the hinges than this (in)
@@ -1278,6 +1279,40 @@ def _leaf_and_opening(q: Dict[str, Any], near: np.ndarray, leaf: np.ndarray, ppi
     return q
 
 
+def clash_doors(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: float) -> List[Dict[str, Any]]:
+    """door_swings, each door shut in the wall it stands in (_shut_in_its_wall)."""
+    doors = door_swings(plan, ink, x, y, ppi)
+    if not doors:
+        return doors
+    near = _near(plan, x, y, (2.0 * DOOR_IN[1] + 60.0) * ppi)
+    return [_shut_in_its_wall(d, near, ppi) for d in doors]
+
+
+def _shut_in_its_wall(d: Dict[str, Any], near: np.ndarray, ppi: float) -> Dict[str, Any]:
+    """A door drawn wide open over a sill has a line of its own length at each end of its swing, and either could be the leaf. It shuts where the wall
+    goes on: past the hinge and past the free end. Only when the wall goes on both ways along the one and not past the free end of the other do the two
+    change places; anything else stays as it was read."""
+    hx, hy = d["hinge"]
+    R = d["leaf_in"] * ppi
+    A, B = near[:, :2] - (hx, hy), near[:, 2:] - (hx, hy)
+
+    def wall(end: Sequence[float]) -> Tuple[bool, bool, bool]:
+        """Along the line from the hinge to `end`: is it drawn, does the wall go on behind the hinge, does it go on past the end."""
+        ux, uy = (end[0] - hx) / R, (end[1] - hy) / R
+        U = np.stack([A[:, 0] * ux + A[:, 1] * uy, B[:, 0] * ux + B[:, 1] * uy], 1) / ppi
+        V = np.stack([-A[:, 0] * uy + A[:, 1] * ux, -B[:, 0] * uy + B[:, 1] * ux], 1) / ppi
+        lo, hi = U.min(1), U.max(1)
+        flat = np.abs(V[:, 1] - V[:, 0]) <= 0.05 * np.maximum(hi - lo, 1e-9)
+        drawn = flat & (np.abs(V).max(1) <= JAMB_IN) & (np.abs(lo) <= JAMB_IN) & (np.abs(hi - d["leaf_in"]) <= 0.15 * d["leaf_in"])
+        face = flat & (np.abs(V).max(1) <= DOOR_WALL_IN)
+        return (bool(drawn.any()), bool((face & (lo <= -2.0 * JAMB_IN) & (hi >= -JAMB_IN)).any()),
+                bool((face & (hi >= d["leaf_in"] + 2.0 * JAMB_IN) & (lo <= d["leaf_in"] + JAMB_IN)).any()))
+    shut, opened = wall(d["shut"]), wall(d["open"])
+    if shut[0] and not shut[2] and all(opened):
+        return dict(d, open=(float(d["shut"][0]), float(d["shut"][1])), shut=(float(d["open"][0]), float(d["open"][1])))
+    return d
+
+
 def without_doors(S: np.ndarray, doors: Sequence[dict], ppi: float) -> np.ndarray:
     """The lines without the door leaves and the swings: a door stands there only now and then, and its swing is floor."""
     keep = np.ones(len(S), dtype=bool)
@@ -1663,7 +1698,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
     for r in rows:                                                 # the leaf of an open door beside a wall is no face of a wall
         w = walls[id(r)]
         if w and w["long_in"] <= DOOR_IN[1]:
-            near_doors = door_swings(S, ink() if callable(ink) else ink, *r["_xy"], ppi)
+            near_doors = clash_doors(S, ink() if callable(ink) else ink, *r["_xy"], ppi)
             if near_doors:
                 walls[id(r)] = in_wall(without_doors(S, near_doors, ppi), *r["_xy"], ppi) or False
     alone = {id(r) for r in rows if walls[id(r)] and walls[id(r)]["long_in"] <= ALONE_IN and stands_alone(whole, *r["_xy"], ppi)}
@@ -1685,7 +1720,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
         return out
     loose = [r for r in rows if not proof[id(r)]]
     # most pipes stand in a wall: doors and tubs are looked for only round the others
-    doors = door_swings(S, ink() if callable(ink) else ink, *loose[0]["_xy"], ppi)
+    doors = clash_doors(S, ink() if callable(ink) else ink, *loose[0]["_xy"], ppi)
     S = without_doors(S, doors, ppi) if doors else S
     shafts = [(l["x"], l["y"]) for l in labels if re.fullmatch(r"(?:\w+ )?(?:SHAFT|CHASE)", clean_name(l.get("text")))]
     lifts = [(l["x"], l["y"]) for l in labels if re.fullmatch(r"(?:\w+ )?(?:ELEVATORS?|ELEV|LIFT|HOISTWAY)(?: (?:SHAFT|HOISTWAY|PIT|CAR|[A-Z]))?", clean_name(l.get("text")))
@@ -2218,7 +2253,7 @@ def whole_opening(hit: Dict[str, Any], S: np.ndarray, ink: np.ndarray, poly: Seq
     d = hit["door"]
     (hx, hy), (tx, ty) = d["hinge"], d["shut"]
     way = math.degrees(math.atan2(ty - hy, tx - hx))
-    for q in door_swings(S, ink, float(tx), float(ty), ppi):
+    for q in clash_doors(S, ink, float(tx), float(ty), ppi):
         (ax, ay), (bx, by) = q["hinge"], q["shut"]
         turned = (math.degrees(math.atan2(by - ay, bx - ax)) - way) % 360.0
         off = math.degrees(math.atan2(ay - hy, ax - hx)) - way
@@ -2672,7 +2707,7 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
             L, doors = same_place[key[:1] + key[2:]]
         else:
             L = without_floor(sh["lines"], poly, sh["ppi"])        # a line of tile or a stripe is no side of a corridor
-            doors = door_swings(sh["lines"], ink if ink is not None else sh["lines"], *poly.mean(0).tolist(), sh["ppi"]) if np.ptp(poly, axis=0).max() <= 120.0 * sh["ppi"] else _doors_along(sh, poly)
+            doors = clash_doors(sh["lines"], ink if ink is not None else sh["lines"], *poly.mean(0).tolist(), sh["ppi"]) if np.ptp(poly, axis=0).max() <= 120.0 * sh["ppi"] else _doors_along(sh, poly)
             same_place[key[:1] + key[2:]] = (L, doors)
         hit = in_door(doors, poly.tolist(), sh["ppi"])
         if hit and _told_already(ctx, track, str(ref.get("page_id")), poly - np.array(sh["offset"]), hit, sh["ppi"]):
@@ -2808,7 +2843,7 @@ def _doors_along(sh: Dict[str, Any], poly: np.ndarray) -> List[Dict[str, Any]]:
         n = max(1, int(math.dist(a, b) / (60.0 * ppi)))
         for k in range(n + 1):
             x, y = (a + (b - a) * k / n).tolist()
-            for d in door_swings(S, ink, x, y, ppi):
+            for d in clash_doors(S, ink, x, y, ppi):
                 if all(math.dist(d["hinge"], q["hinge"]) > 8.0 * ppi for q in out):
                     out.append(d)
     return out
