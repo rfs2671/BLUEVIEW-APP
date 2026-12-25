@@ -207,7 +207,7 @@ class OneSheetRoleModule(unittest.TestCase):
         self.assertTrue(K.same_floor(K.floors_of("ROOF FRAMING PLAN"), K.floors_of("ROOF & MECHANICAL BULKHEAD PLAN")))
         self.assertFalse(K.same_floor(K.floors_of("FIRST FLOOR PLAN"), K.floors_of("ROOF & MECHANICAL BULKHEAD PLAN")))
         self.assertFalse(K.same_floor(K.floors_of("5TH FLOOR PLAN"), K.floors_of("5TH-7TH FLOOR PLAN")))       # a typical set is not one floor
-        self.assertTrue(X._same_floors(["roof"], ["roof", "bulkhead"]))
+        self.assertEqual(K.shared_levels(("ROOF",), ("BULKHEAD", "ROOF")), ("ROOF",))
 
     def test_every_word_of_the_full_not_a_plan_list_keeps_a_sheet_out(self):
         from lib import plan_sheet_kind as K, plan_sheet_roles as R, plan_sleeves as SL

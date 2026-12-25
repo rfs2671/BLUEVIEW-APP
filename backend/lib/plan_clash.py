@@ -118,6 +118,7 @@ scripts/clash_report.py from these flags.
 """
 from __future__ import annotations
 
+import itertools
 import hashlib
 import math
 import re
@@ -389,7 +390,7 @@ def frames_by_page(structure: Iterable[dict]) -> Dict[str, Any]:
     for r in rows:
         if r.get("element") == "hold_down":
             key = (r.get("track"), _a_page_id(r), str((r.get("s_sheet") or {}).get("page_id")),
-                   r.get("tag"))
+                   r.get("tag"), r.get("level"))
             zones[key].append(r)
     for r in rows:
         if r.get("element") not in FRAME_ELEMENTS:
@@ -409,7 +410,7 @@ def frames_by_page(structure: Iterable[dict]) -> Dict[str, Any]:
                 structure_note=r.get("structure_note")))
             continue
         hz = []
-        for z in zones.get((track, apid, spid, r.get("tag")), []) if r.get("tag") else []:
+        for z in zones.get((track, apid, spid, r.get("tag"), r.get("level")), []) if r.get("tag") else []:
             if not z.get("polygon_a"):
                 not_checked.append(_not_checked(
                     "hold_down", z.get("label"), track, z.get("level"), _sheet(z.get("a_sheet")),
@@ -432,6 +433,18 @@ def frames_by_page(structure: Iterable[dict]) -> Dict[str, Any]:
                 "no hold-down zone: an untagged braced frame has no schedule end members"
                 if not r.get("tag") else "no hold-down zone placed for this wall")})
     return {"frames": dict(frames), "not_checked": not_checked, "skipped": skipped}
+
+
+def on_floor(row: dict, level: Any) -> bool:
+    """Is this stack or pipe row one of `level`'s? A row of a pair with a typical plan carries its `floors` (pair_gate, plan_stacks): the
+    pipes of floor 5 lie on the plan of floors 4 to 6 and meet floor 5's frames only. A row of a one-floor plan carries none."""
+    floors = row.get("floors")
+    return not floors or level is None or _norm_level(level) in {_norm_level(f) for f in floors}
+
+
+def _level_of_row(row: dict) -> Optional[str]:
+    f = row.get("floors") or ()
+    return f[0] if len(f) == 1 else None
 
 
 def _not_checked(what: str, label: Any, track: Any, level: Any, a_sheet: Optional[dict],
@@ -578,7 +591,10 @@ def stack_inconsistencies(plumbing: Iterable[dict], *, agree_in: float = AGREE_I
     one other floor is not "the floors agree"). This sheet's own position may
     be repeated on other sheets (P-205 repeats P-204's V-4) and is still
     outvoted. A tie, or floors that do not agree with each other, reclassify
-    nothing. A sheet that draws the tag twice is ambiguous and is not compared."""
+    nothing. A sheet that draws the tag twice is ambiguous and is not compared;
+    where it draws it at two places on one plan the riser is shown to step
+    from one to the other, so floors that hold it at different places are no
+    drafting error and none of its sheets is outvoted."""
     tol = pts(agree_in)
     readings: Dict[Tuple, Dict[str, List[dict]]] = defaultdict(lambda: defaultdict(list))
     for r in plumbing:
@@ -588,7 +604,12 @@ def stack_inconsistencies(plumbing: Iterable[dict], *, agree_in: float = AGREE_I
                 str(r.get("plumbing_sheet"))].append(r)
     out: Dict[Tuple, dict] = {}
     for (track, _ser, tag), by_sheet in readings.items():
-        single = {sh: rs[0]["footprint_arch"] for sh, rs in by_sheet.items() if len(rs) == 1}
+        # a typical sheet placed on several plans is one drawing: one reading, from its first plan, and one voice
+        single = {sh: rs[0]["footprint_arch"] for sh, rs in by_sheet.items()
+                  if len(rs) == 1 or (len({_a_page_id(r) for r in rs}) == len(rs) and all(r.get("floors") for r in rs))}
+        if any(_a_page_id(a) == _a_page_id(b) and math.dist(*((r["footprint_arch"]["x"], r["footprint_arch"]["y"]) for r in (a, b))) > tol
+               for rs in by_sheet.values() for a, b in itertools.combinations(rs, 2)):
+            continue
         for sheet, fp in single.items():
             others = sorted((sh, f) for sh, f in single.items() if sh != sheet)
             groups: List[List[Tuple[str, dict]]] = []
@@ -749,7 +770,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     below_slab(r, "pipes")
                     continue
                 not_checked.append(_not_checked(
-                    "pipes", f"{r.get('plumbing_sheet')} pipes", r.get("track"), None,
+                    "pipes", f"{r.get('plumbing_sheet')} pipes", r.get("track"), _level_of_row(r),
                     _sheet(r.get("a_sheet")), "the plumbing sheet's pipes are not placed on an "
                     "architectural plan: " + str(r.get("placement_refused") or "no placement"),
                     plumbing_sheet=r.get("plumbing_sheet")))
@@ -763,7 +784,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     continue
                 not_checked.append(_not_checked(
                     "stack", f"{r.get('plumbing_sheet')} {r.get('tag_id') or 'tag unread'}",
-                    r.get("track"), None, _sheet(r.get("a_sheet")),
+                    r.get("track"), _level_of_row(r), _sheet(r.get("a_sheet")),
                     "the stack has no footprint on an architectural plan: "
                     + str(r.get("placement_refused") or r.get("reason") or r.get("status")),
                     plumbing_sheet=r.get("plumbing_sheet"), stack_status=r.get("status")))
@@ -777,6 +798,12 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                 "plumbing sheet", r.get("plumbing_sheet"), r.get("track"), None, None,
                 "the stack pass failed on this sheet: " + str(r.get("reason")),
                 plumbing_sheet=r.get("plumbing_sheet")))
+        elif rt == "stack_sheet" and r.get("status") == "floor_not_placed":
+            # a sheet of several floors that found no plan for one of them: its other floors are compared
+            not_checked.append(_not_checked(
+                "plumbing sheet", r.get("plumbing_sheet"), r.get("track"), _level_of_row(r), None,
+                "this floor of the plumbing sheet is not placed on an architectural plan: " + str(r.get("reason")),
+                plumbing_sheet=r.get("plumbing_sheet")))
     for (track, sheet), d in sorted(slab.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
         skipped.append({"what": f"{sheet} " + " and ".join(
             k for k in ("pipes", "stacks") if d[k]), "track": track, "level": "below slab",
@@ -784,7 +811,15 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
             "why": BELOW_SLAB_NOTE})
     # every frame on a plan no plumbing sheet reached: not checked, by name
     for key, fs in frames.items():
-        if key not in prow_pages and key not in stacks_pages:
+        rows_here = prow_pages.get(key, []) + stacks_pages.get(key, [])
+        if rows_here:
+            for f in fs:
+                if not any(on_floor(r, f["level"]) for r in rows_here):
+                    not_checked.append(_not_checked(
+                        "frame", f["label"], f["track"], f["level"], f["a_sheet"],
+                        f"no plumbing sheet is placed for {_K.level_words((f['level'],))} on this architectural plan",
+                        structure_note=f.get("structure_note")))
+        else:
             for f in fs:
                 not_checked.append(_not_checked(
                     "frame", f["label"], f["track"], f["level"], f["a_sheet"],
@@ -804,6 +839,20 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                 not_checked.append(_not_checked(
                     "stack", f"{s.get('plumbing_sheet')} {s.get('tag_id') or 'tag unread'}", key[0], None,
                     _sheet(s.get("a_sheet")), no_frame, plumbing_sheet=s.get("plumbing_sheet"), stack_status=s.get("status")))
+    # on a plan of several floors: a floor whose pipes are placed and whose frames are not, once per sheet and floor
+    for key in sorted((set(prow_pages) | set(stacks_pages)) & set(frames), key=str):
+        framed = {_norm_level(f["level"]) for f in frames[key]}
+        lone: Dict[Tuple, dict] = {}
+        for r in prow_pages.get(key, []) + stacks_pages.get(key, []):
+            for lv in r.get("floors") or ():
+                if _norm_level(lv) not in framed:
+                    d = lone.setdefault((str(r.get("plumbing_sheet")), lv), {"pipes": 0, "stacks": 0, "a": r.get("a_sheet")})
+                    d["pipes" if r.get("record_type") == "pipe_segments" else "stacks"] += 1
+        for (sheet, lv), d in sorted(lone.items()):
+            what = " and ".join((f"{d['stacks']} stacks" if k == "stacks" else k) for k in ("pipes", "stacks") if d[k])
+            not_checked.append(_not_checked(
+                "pipes", f"{sheet} {what}", key[0], lv, _sheet(d["a"]),
+                f"no shear wall or braced frame is placed for {_K.level_words((lv,))} on this architectural plan", plumbing_sheet=sheet))
     touch = pts(TOUCH_IN)
     floors: Dict[Tuple, List[Tuple[Any, list]]] = defaultdict(list)
     if off_stacks:
@@ -815,9 +864,13 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
     for key, fs in frames.items():
         for f in fs:
             poly = f["polygon_a"]
+            # a plan of several floors holds one frame per floor: the floor is part of what a flag is
+            at = (f["level"],) if any(r.get("floors") for r in prow_pages.get(key, []) + stacks_pages.get(key, [])) else ()
             # stacks near this frame; ruling 116 sets aside those their sheet draws off the agreed line
             near, off_here = [], []
             for s in stacks_pages.get(key, []):
+                if not on_floor(s, f["level"]):
+                    continue
                 fp = s["footprint_arch"]
                 rel, gap = circle_relation(fp["x"], fp["y"], fp["r"], poly)
                 if rel == "outside" and gap > tol:
@@ -846,6 +899,8 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     near.append(entry)
             seen_off = set()
             for prow in prow_pages.get(key, []):
+                if not on_floor(prow, f["level"]):
+                    continue
                 groups: Dict[Any, List[dict]] = defaultdict(list)
                 reclass: List[Tuple[dict, dict]] = []
                 for kind, i, ptsl, system in _pieces(prow):
@@ -876,7 +931,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     groups[system or "unknown"].append(piece)
                 resid = residual_for(_margin_view(prow.get("registration")), f.get("registration"))
                 for system, pieces in sorted(groups.items()):
-                    gid = (f["track"], key[1], f["label"], prow.get("plumbing_sheet"), system)
+                    gid = (f["track"], key[1], f["label"], prow.get("plumbing_sheet"), system, *at)
                     # the frame: each piece against the frame polygon; the hold-down
                     # zone: each piece in it against the END POST (0: only within the 2 in)
                     by_kind = ((KIND_PIPE, list(pieces)),
@@ -900,14 +955,14 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     if e["plumbing_sheet"] == prow.get("plumbing_sheet") and id(info) not in seen_off:
                         seen_off.add(id(info))
                         incons.append(_inconsistency(
-                            f, prow, e, info, [p for p, owner in reclass if owner is info], tol_in))
+                            f, prow, e, info, [p for p, owner in reclass if owner is info], tol_in, at))
             # an off-line stack whose sheet drew no pipes here: still an inconsistency item
             for e, info in off_here:
                 if id(info) not in seen_off:
                     seen_off.add(id(info))
                     incons.append(_inconsistency(
                         f, {"plumbing_sheet": e["plumbing_sheet"],
-                            "plumbing_page_id": e["plumbing_page_id"]}, e, info, [], tol_in))
+                            "plumbing_page_id": e["plumbing_page_id"]}, e, info, [], tol_in, at))
             near.sort(key=lambda s: (str(s["plumbing_sheet"]), str(s["tag_id"]), s["y"], s["x"]))
             keep = [s for s in near if not within_tolerance(s["overlap_in"], s["residual"])]
             tolr = [s for s in near if within_tolerance(s["overlap_in"], s["residual"])]
@@ -930,7 +985,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                             "p_to_a": {s["plumbing_sheet"]: (s["p_to_a"] or {}).get("margin")
                                        for s in sorted(part, key=lambda s: str(s["plumbing_sheet"]))}},
                         "structure_note": f.get("structure_note"), "tolerance_in": tol_in}
-                fid = _flag_id(KIND_STACK, f["track"], key[1], f["label"])
+                fid = _flag_id(KIND_STACK, f["track"], key[1], f["label"], *at)
                 out_list.append(_numbered(
                     dict(base, flag_id=_flag_id(KIND_TOLERANCE, fid) if tolerance else fid,
                          stacks=part, counts={"stacks": len(part), "runs": 0, "risers": len(part)}), part, None))
@@ -943,7 +998,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
 
 
 def _inconsistency(f: dict, prow: dict, e: dict, info: dict, mine: Sequence[dict],
-                   tol_in: float) -> dict:
+                   tol_in: float, at: Sequence[Any] = ()) -> dict:
     """Ruling 116's item: a drawing inconsistency, in place of a clash flag."""
     base = _base(KIND_INCONSISTENCY, f, prow, tol_in)
     base["record_type"] = "clash_inconsistency"
@@ -957,7 +1012,7 @@ def _inconsistency(f: dict, prow: dict, e: dict, info: dict, mine: Sequence[dict
     ag_resid = residual_for(_margin_view(e.get("p_to_a")), f.get("registration"))
     return dict(
         base, flag_id=_flag_id(KIND_INCONSISTENCY, f["track"], (f["a_sheet"] or {}).get("page_id"),
-                               f["label"], e["plumbing_sheet"], e["tag_id"]),
+                               f["label"], e["plumbing_sheet"], e["tag_id"], *at),
         message=inconsistency_message(info),
         detail=(f"{info['tag_id']} sits {info['offset_in']:g} in from the position "
                 f"{', '.join(info['agree_sheets'])} agree on"
@@ -1129,6 +1184,9 @@ def describe(flag: dict) -> Dict[str, Any]:
     fr = flag["frame"]
     a = fr["label"] + (" hold-down zone (end posts)" if flag["kind"] == KIND_HOLD_DOWN else "")
     where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} {flag.get('level')} ({flag.get('track')})"
+    if flag.get("typical_plan"):
+        where = (f"{(flag.get('a_sheet') or {}).get('sheet_number')} {_K.level_words((str(flag.get('level')),))}, {flag['typical_plan']} "
+                 f"({flag.get('track')})")
     c = flag.get("counts") or {}
     if flag["kind"] == KIND_STACK:
         ids = ", ".join(f"{s['tag_id'] or 'unread'} ({s['relation']}, {s['distance_in']} in)"
@@ -1283,14 +1341,6 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 # a plan sheet number: discipline letters, an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
 from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
 _PLAN_SHEET = _K.PLAN_NUMBER
-def _majority(values: Sequence[Any]) -> Any:
-    n = len(values)
-    counts: Dict[Any, int] = defaultdict(int)
-    for v in values:
-        counts[v] += 1
-    return next((k for k, c in counts.items() if 2 * c > n), None)
-
-
 def _floors_problem(rg: Optional[dict]) -> Optional[str]:
     """Why a stored registration view does not meet the shared confidence floors; None when it does.
     Re-reads plan_registration_confidence.confidence on the row's own numbers (never a copy of its
@@ -1332,18 +1382,50 @@ def _wall_problem(rg: Optional[dict]) -> Optional[str]:
 
 
 def _index_by_page(pages: Iterable[dict]) -> Dict[str, dict]:
-    return {str(p.get("page_id")): p for p in pages or [] if p.get("page_id")}
+    """{page id: page}; a page two tracks hold belongs to both (its track is None)."""
+    out: Dict[str, dict] = {}
+    for p in pages or []:
+        k = str(p.get("page_id") or "")
+        if k:
+            out[k] = dict(p, track=None) if k in out and out[k].get("track") != p.get("track") else p
+    return out
 
 
-def _saved(idx: Dict[str, dict]) -> Callable[[Any], dict]:
-    """track -> the sheets its architect saved (plan_sheet_kind.saved_sheets); pages that name no track are every track's."""
+def _saved(idx: Dict[str, dict]) -> Callable[..., dict]:
+    """The plans of each track that draw several numbered floors on one sheet (plan_sheet_kind.saved_sheets), read once a track: the
+    architect's of the track, and a trade's of the track or, where it has none (a borrowed set), of them all."""
     got: Dict[Any, dict] = {}
 
-    def of(track):
-        if track not in got:
-            got[track] = _K.saved_sheets(p for p in idx.values() if p.get("track") in (None, track))
-        return got[track]
+    def of(track, code="A"):
+        if (track, code) not in got:
+            mine = [p for p in idx.values() if p.get("track") in (None, track)]
+            if code != "A" and not any(_K.is_discipline(p, code) for p in mine):
+                mine = list(idx.values())
+            got[(track, code)] = _K.saved_sheets(mine, code)
+        return got[(track, code)]
     return of
+
+
+def _plans_of(idx: Dict[str, dict]) -> Callable[[Any, dict], List[dict]]:
+    """The architect's plans that may stand for a floor in one track and series, beside the plan `a`."""
+    got: Dict[Any, List[dict]] = {}
+
+    def of(track, a):
+        at = _K.plan_number((a or {}).get("sheet_number"))
+        k = (track, at[0] if at else None)
+        if k not in got:
+            got[k] = _K.whole_plans([p for p in idx.values() if p.get("track") in (None, track)], "A", k[1])
+        return got[k]
+    return of
+
+
+def meeting_levels(levels: Sequence[str], a_levels: Sequence[str], a: dict, plans: Callable[[], Sequence[dict]]) -> Tuple[Tuple[str, ...], Optional[str]]:
+    """(the levels a trade's sheet and the plan `a` may be compared on, why none or not all of them): the floors both titles name, less
+    those the plan does not stand for (levels_kept, asked only of a typical plan). One answer for steel and concrete."""
+    on = _K.shared_levels(levels, a_levels)
+    if on and _K.is_typical_levels(a_levels):
+        return _K.levels_kept(on, a, plans())
+    return on, None
 
 
 def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict]) -> Dict[str, Any]:
@@ -1351,13 +1433,11 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     level and title, the not_checked entries for the pairs that are not, and for each kept (track,
     A page id) the evidence. See the section comment."""
     idx = _index_by_page(pages)
-    saved = _saved(idx)
+    saved, plans_of = _saved(idx), _plans_of(idx)
 
     def gate_level(title):
-        """The levels of one printed title for a PAIR: one level, or a compound plan's named levels; a typical set of numbered
-        floors is not one level and refuses here as before."""
-        lv = _K.floors_of(title)
-        return None if (not lv or _K.is_typical_levels(lv)) else lv
+        """The levels of one printed title for a PAIR: one level, a compound plan's named levels, or a typical plan's floors."""
+        return _K.floors_of(title) or None
 
     def _why(title):
         w = _K.floors_why(title)
@@ -1392,25 +1472,29 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     for k, d in spairs.items():
         s, a = d["s"], d["a"]
         sl, al = gate_level(title_of(s)), gate_level(title_of(a))
-        why = None
+        why, on, less, several = None, (), None, False
         if sl is None:
             why = _K.not_plain_floor(s.get('sheet_number'), title_of(s))
         elif al is None:
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
         elif _gw(a, title_of(a)) or _gw(s, title_of(s)):
             why = _gw(a, title_of(a)) or _gw(s, title_of(s))
-        elif not _K.same_floor(sl, al):
+        else:
+            on, less = meeting_levels(sl, al, a, lambda: plans_of(k[0], a))
+            several = _K.is_typical_levels(sl) or _K.is_typical_levels(al)
+            why = less if less and not on else None
+        if why is None and sl and al and not on and not less:
             why = (f"{s.get('sheet_number')} prints {lvtext(sl)} ({title_of(s)!r}) and {a.get('sheet_number')} "
                    f"prints {lvtext(al)} ({title_of(a)!r}): not the same floor, whatever the registration says")
-        elif d["row_level"] not in (None, lvtext(sl), *sl):
+        elif why is None and not several and d["row_level"] not in (None, lvtext(sl), *sl):
             why = f"the row says {d['row_level']} but both titles print {lvtext(sl)}"
-        d.update(level=lvtext(sl) if sl else None, why=why, sl=sl, al=al)
+        d.update(level=lvtext(on or sl) if sl else None, why=why, sl=sl, al=al, on=on, less=less, several=several)
     for track in {k[0] for k in spairs}:
         ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
-        got, _floors = _K.series_offsets([(d["s"].get("sheet_number"), title_of(d["s"]), d["a"].get("sheet_number"), title_of(d["a"]))
-                                          for _k, d in ok], saved(track))
+        got, _floors = _K.series_offsets([(d["s"].get("sheet_number"), title_of(d["s"]), d["a"].get("sheet_number"), title_of(d["a"]), d["on"][0])
+                                          for _k, d in ok], saved(track), saved(track, "S"))
         offs = {k: v for (k, _d), v in zip(ok, got)}
-        majority = _majority([v for v in offs.values()])
+        majority = _K.majority([k[1] for k, _d in ok], got)[0]
         for k, d in ok:
             if offs[k] is None:
                 d["why"] = (f"{d['s'].get('sheet_number')} or {d['a'].get('sheet_number')} is not a "
@@ -1455,7 +1539,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         pp = idx.get(k[1]) or {}
         ptitle = pp.get("sheet_title")
         pl, al = gate_level(ptitle), gate_level(title_of(a))
-        why = None
+        why, on, less, several = None, (), None, False
         if not pp:
             why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
         elif pl is None:
@@ -1464,19 +1548,24 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
         elif _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle):
             why = _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle)
-        elif not _K.same_floor(pl, al):
+        else:
+            on, less = meeting_levels(pl, al, a, lambda: plans_of(k[0], a))
+            several = _K.is_typical_levels(pl) or _K.is_typical_levels(al)
+            why = less if less and not on else None
+        if why is None and pl and al and not on and not less:
             why = (f"{d['p_sheet']} prints {lvtext(pl)} ({ptitle!r}) and {a.get('sheet_number')} prints {lvtext(al)} "
                    f"({title_of(a)!r}): not the same floor, whatever the registration says")
-        d.update(level=lvtext(pl) if pl else None, why=why, p_title=ptitle, pl=pl, al=al)
+        d.update(level=lvtext(on or pl) if pl else None, why=why, p_title=ptitle, pl=pl, al=al, on=on, less=less, several=several)
     def p_series(d):
         pn = _K.plan_number(d["p_sheet"])
         return pn[0] if pn else None
     for track, digit in {(k[0], p_series(d)) for k, d in ppairs.items()}:
         ok = [(k, d) for k, d in ppairs.items()
               if k[0] == track and d["why"] is None and p_series(d) == digit]
-        got, _floors = _K.series_offsets([(d["p_sheet"], d["p_title"], d["a"].get("sheet_number"), title_of(d["a"])) for _k, d in ok], saved(track))
+        got, _floors = _K.series_offsets([(d["p_sheet"], d["p_title"], d["a"].get("sheet_number"), title_of(d["a"]), d["on"][0]) for _k, d in ok],
+                                         saved(track), saved(track, "P"))
         offs = {k: v for (k, _d), v in zip(ok, got)}
-        majority = _majority(list(offs.values()))
+        majority = _K.majority([k[1] for k, _d in ok], got)[0]
         for k, d in ok:
             if offs[k] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
@@ -1503,27 +1592,56 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         a = r.get("a_sheet") or {}
         k = (r.get("track"), str(r.get("plumbing_page_id")), str(a.get("page_id") or r.get("arch_page_id")))
         if k not in bad_p and id(r) not in off_level_p:
-            keep_p.append(r)
+            keep_p.append(with_floors(r, ppairs.get(k)))
     basis: Dict[Tuple, dict] = {}
+    typical: Dict[Tuple, str] = {}
     for k, d in spairs.items():
         if not d["why"]:
-            b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
-                                 f"{title_of(d['a'])!r}", "p": []})
-            b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
-            b["s_basis"] = position_basis(d["reg"])
-            cw = _K.compared_with(d["s"].get("sheet_number"), d["sl"], d["a"].get("sheet_number"), d["al"])
-            if cw:
-                b["compared_with"] = cw
+            for key in basis_keys(k, d["on"], d["al"]):
+                b = basis.setdefault(key, {"level": d["level"] if len(key) == 2 else key[2], "a": f"{d['a'].get('sheet_number')} "
+                                     f"{title_of(d['a'])!r}", "p": []})
+                b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
+                b["s_basis"] = position_basis(d["reg"])
+                cw = _K.compared_with(d["s"].get("sheet_number"), d["sl"], d["a"].get("sheet_number"), d["al"])
+                if cw:
+                    b["compared_with"] = cw
+            if _K.is_typical_levels(d["al"]):
+                typical[(k[0], k[2])] = _K.typical_words(d["al"])
     for k, d in ppairs.items():
         if not d["why"]:
-            b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
-                                 f"{title_of(d['a'])!r}", "p": []})
-            b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
-            b["p_basis"] = position_basis(d["reg"])
-            cw = _K.compared_with(d["p_sheet"], d["pl"], d["a"].get("sheet_number"), d["al"])
-            if cw:
-                b["compared_with"] = cw
-    return {"structure": keep_s, "plumbing": keep_p, "refused": refused, "basis": basis}
+            for key in basis_keys(k, d["on"], d["al"]):
+                b = basis.setdefault(key, {"level": d["level"] if len(key) == 2 else key[2], "a": f"{d['a'].get('sheet_number')} "
+                                     f"{title_of(d['a'])!r}", "p": []})
+                b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
+                b["p_basis"] = position_basis(d["reg"])
+                cw = _K.compared_with(d["p_sheet"], d["pl"], d["a"].get("sheet_number"), d["al"])
+                if cw:
+                    b["compared_with"] = cw
+    return {"structure": keep_s, "plumbing": keep_p, "refused": refused, "basis": basis, "typical": typical}
+
+
+def basis_keys(pair: Tuple, on: Sequence[str], a_levels: Sequence[str]) -> List[Tuple]:
+    """Where a pair's evidence is kept: under (track, plan), or under (track, plan, level) for each floor when the pair is for some of the
+    plan's floors only: S-105 on the plan of floors 4 to 6 is floor 5's evidence, not floor 4's."""
+    if _K.is_typical_levels(a_levels) and set(on) != set(a_levels):
+        return [(pair[0], pair[2], lv) for lv in on]
+    return [(pair[0], pair[2])]
+
+
+def basis_of(basis: Dict[Tuple, dict], track: Any, page_id: Any, level: Any) -> Optional[dict]:
+    """The evidence of one floor on one plan: what is kept for the plan and what is kept for the floor."""
+    whole, own = basis.get((track, page_id)), basis.get((track, page_id, level))
+    if not whole or not own:
+        return own or whole
+    return {**whole, **own, "p": list(whole.get("p") or []) + list(own.get("p") or [])}
+
+
+def with_floors(row: dict, pair: Optional[dict]) -> dict:
+    """The row with the floors it is compared on, when one of its two sheets draws several; else the row itself."""
+    if not pair or not pair.get("several") or not pair.get("on"):
+        return row
+    own = {_norm_level(f) for f in row.get("floors") or pair["on"]}
+    return dict(row, floors=[lv for lv in pair["on"] if _norm_level(lv) in own])
 
 
 def _norm_level(x: Any) -> str:
@@ -1538,12 +1656,14 @@ def _rows_off_the_plan(pairs: Dict[Tuple, dict], bad: set, refused: List[dict], 
     for k, d in pairs.items():
         if k in bad or d.get("why"):
             continue
-        shown = {_norm_level(x) for x in (d.get("al") or ())}
+        shown = {_norm_level(x) for x in ((d.get("on") if d.get("several") else d.get("al")) or ())}
         if not shown:
             continue
         by_level: Dict[str, List[dict]] = defaultdict(list)
         for r in d["rows"]:
             lv = r.get("level")
+            if d.get("several") and r.get("floors") and lv in (None, "") and not shown & {_norm_level(f) for f in r["floors"]}:
+                lv = str(r["floors"][0])
             if lv in (None, "", BELOW_SLAB_LEVEL) or _norm_level(lv) in shown:
                 continue
             by_level[_norm_level(lv)].append(r)
@@ -1552,8 +1672,9 @@ def _rows_off_the_plan(pairs: Dict[Tuple, dict], bad: set, refused: List[dict], 
             a = d["a"]
             refused.append(_not_checked(
                 f"{what} pair", label(d), k[0], lv, _sheet(a),
-                f"the pair is not shown to be one floor: its rows are labelled {lv.lower()}, which {a.get('sheet_number')} "
-                f"({a.get('sheet_title')!r}) does not show: not compared",
+                f"the pair is not shown to be one floor: its rows are labelled {lv.lower()}, which "
+                + (f"{label(d)} is not compared on" + (f" ({d['less']})" if d.get("less") else "") if d.get("several") and lv in map(_norm_level, d.get("al") or ())
+                   else f"{a.get('sheet_number')} ({a.get('sheet_title')!r}) does not show") + ": not compared",
                 rows_held_back=len(rows_), basis="refused", **({"plumbing_sheet": d.get("p_sheet")} if what == "plumbing" else {})))
     return off
 
@@ -1688,7 +1809,10 @@ def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], page
     res["not_checked"] = g["refused"] + res["not_checked"]
     for lst in ("flags", "within_tolerance", "inconsistencies"):
         for it in res[lst]:
-            it["pair_basis"] = g["basis"].get((it.get("track"), (it.get("a_sheet") or {}).get("page_id")))
+            at = (it.get("track"), (it.get("a_sheet") or {}).get("page_id"))
+            it["pair_basis"] = basis_of(g["basis"], *at, it.get("level"))
+            if g["typical"].get(at):
+                it["typical_plan"] = g["typical"][at]
     res["summary"] = summarize(res["flags"], res["not_checked"], res["skipped"], res["inconsistencies"],
                                res["within_tolerance"])
     res["summary"]["pairs_refused"] = len(g["refused"])
@@ -1820,7 +1944,7 @@ def _coverage_parts(cov: Sequence[dict]) -> Dict[str, Any]:
     common = {t: _common_not_checked([r for r in cov if str(r.get("track")) == t]) for t in tracks}
     out: Dict[str, Any] = {"coverage": [
         {"track": r.get("track"), "level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
-         "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
+         "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})" + (f", {r['typical_plan']}" if r.get("typical_plan") else ""),
          **({"area": _K.plan_area((r.get("a_sheet") or {}).get("sheet_title"))} if _K.plan_area((r.get("a_sheet") or {}).get("sheet_title")) else {}),
          "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or []) if x not in common[str(r.get("track"))]],
          "counts": r.get("counts") or {}}
@@ -1883,7 +2007,7 @@ def group_same_place(items: List[dict]) -> List[dict]:
         first["floors_text"] = floors_words(fl)
         wh = []
         for x in lst:
-            w_ = re.sub(r",\s*typical floor: drawn once.*$", "", re.sub(r"\s*(?:FLOOR_\d+|ROOF)", "", x["where"])).strip()
+            w_ = re.sub(r",\s*typical (?:floor: drawn once|plan of floors).*$", "", re.sub(r"\s*(?:FLOOR_\d+|ROOF)", "", x["where"])).strip()
             if w_ not in wh:
                 wh.append(w_)
         first["where"] = "; ".join(wh)

@@ -612,6 +612,8 @@ def _level_of(row: dict) -> Optional[str]:
     if rt == "stack":
         if row.get("level"):
             return row.get("level")
+        if row.get("floors"):
+            return row["floors"][0]
         return plan_walls.floor_of((row.get("a_sheet") or {}).get("sheet_title"))
     if rt == "wall":
         return (row.get("payload") or {}).get("floor") or plan_walls.floor_of(row.get("sheet_title"))
@@ -625,7 +627,10 @@ def _levels_of(row: dict) -> List[Optional[str]]:
     """The model levels a row stands on. A row read off a typical-floor sheet (payload.typical_levels, one plan
     titled for several floors) stands on EVERY floor the title names - one tag per floor, in the file's own
     level words; every other row stands on the one level its sheet names. A typical list that is not all plain
-    floor numbers is not expanded (the title's own level is kept)."""
+    floor numbers is not expanded (the title's own level is kept). A stack read against a typical plan carries the
+    floors of ITS OWN sheet (plan_stacks.floor_marks): the 5th floor's stacks stand on floor 5 alone."""
+    if row.get("record_type") == "stack" and row.get("floors") and not row.get("level"):
+        return list(row["floors"])
     tl = (row.get("payload") or {}).get("typical_levels")
     if tl and all(str(n).strip().isdigit() for n in tl):
         return [f"FLOOR_{int(str(n).strip())}" for n in tl]
@@ -636,6 +641,8 @@ def _typical_note(row: dict) -> Optional[str]:
     tl = (row.get("payload") or {}).get("typical_levels")
     if tl and all(str(n).strip().isdigit() for n in tl):
         return TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+    if row.get("record_type") == "stack" and len(row.get("floors") or ()) > 1:
+        return TYPICAL_NOTE.format(names=", ".join(f[6:] for f in row["floors"]))
     return None
 
 
@@ -1000,18 +1007,21 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             refused.add("stack", _rid(s), _sheet_of(s), _level_of(s),
                         "not placed on the architectural plan: " + str(s.get("placement_refused") or "no footprint"), "stack")
             continue
-        got = place(s, "stack")
-        if not got:
-            continue
-        pp = pair_problem(s)
-        if pp:
-            refused.add("stack", _rid(s), _sheet_of(s), got[4], pp, "stack")
-            continue
-        dx, dy, ppf, li, level = got
-        elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
-                         "z0": li["bottom"], "z1": li["top"], "level": level, "sheet": _sheet_of(s),
-                         "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
-                         "label": f"stack {s.get('tag_id')}", "ppf": ppf})
+        for lvl in _levels_of(s):
+            got = place(s, "stack", level=lvl)
+            if not got:
+                continue
+            pp = pair_problem(s)
+            if pp:
+                refused.add("stack", _rid(s), _sheet_of(s), got[4], pp, "stack")
+                break
+            dx, dy, ppf, li, level = got
+            note = _typical_note(s)
+            elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
+                             "z0": li["bottom"], "z1": li["top"], "level": level, "sheet": _sheet_of(s),
+                             "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
+                             "label": f"stack {s.get('tag_id')}", "ppf": ppf,
+                             **({"rid": f"{_rid(s)}@{level}", "extra": {"typical_note": note}} if note else {})})
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")
@@ -1318,7 +1328,9 @@ def typical_sentences(drawn: Sequence[dict]) -> List[str]:
     for e in drawn:
         note = (e.get("extra") or {}).get("typical_note") or (e.get("extras") or {}).get("typical_note")
         if note and e.get("sheet") and e["sheet"] not in seen:
-            seen[e["sheet"]] = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
+            named = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
+            if named:                    # a stack's note names its pipe sheet's floors, which may be fewer than the plan's
+                seen[e["sheet"]] = named
     return [f"Floors {', '.join(lv)} share one plan, {sh}: it is one drawing, shown on each of them." for sh, lv in seen.items() if lv]
 
 
@@ -1736,6 +1748,7 @@ def _level_key(level: Optional[str]) -> Tuple[int, int]:
 def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
     """{(track, page_id): page dict} - the architectural plan pages the
     stored rows stand on, with the level their title names."""
+    from lib import plan_sheet_kind as K
     out: Dict[Tuple[str, str], dict] = {}
     for r in rows:
         rt = r.get("record_type")
@@ -1753,7 +1766,9 @@ def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
             continue
         if not (track and pg.get("page_id") and pg.get("file_id") and pg.get("page_number")):
             continue
-        pg["level"] = _levels_of(r)[0]
+        # a typical plan is ONE page, whichever of its floors the first row read on it is for: its lowest floor
+        shared = [f for f in K.floors_of(pg.get("sheet_title")) if f.startswith("FLOOR_")] if rt in ("structure", "stack") else []
+        pg["level"] = min(shared, key=_level_key) if len(shared) > 1 else _levels_of(r)[0]
         pg["track"] = track
         out.setdefault((track, str(pg["page_id"])), pg)
     return out

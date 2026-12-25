@@ -222,10 +222,13 @@ def _fw(title) -> str:
     return f": {w}" if w else ""
 
 
-def _same_floors(a: Sequence[str], b: Sequence[str]) -> bool:
-    """plan_sheet_kind.same_floor on floor keys: equal sets, or one single floor that a compound plan names too."""
-    from lib import plan_sheet_kind as K
-    return K.same_floor([level_name(f) for f in a], [level_name(f) for f in b])
+def _tokens(floors: Sequence[str]) -> Tuple[str, ...]:
+    return tuple(level_name(f) for f in floors)
+
+
+def _sleeve_key(r: dict) -> Tuple:
+    """One sleeve sheet read for one floor: a sheet drawn for several floors is judged on each floor's plan."""
+    return (r.get("track"), str((r.get("sheet") or {}).get("page_id")), str(r.get("floor")))
 
 
 def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
@@ -233,12 +236,12 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     """{"structure", "plumbing", "sleeves", "refused", "basis"}: the concrete rows whose pair is shown by the
     printed floors of its titles and its series offset, plus a not_checked entry for every pair that is not.
 
-    THE RULE is plan_clash.pair_gate's, with two changes for a concrete set: the floors a title names are a SET
-    (a typical plan names 5, 6 and 7), and the series digit is the sheet's own (S-2xx plans). The registration must
+    THE RULE is plan_clash.pair_gate's, floors and all (meeting_levels: two sheets meet on the floors both titles name, a plan of one
+    floor before a typical one), with one change for a concrete set: the series digit is the sheet's own (S-2xx plans). The registration must
     meet the shared confidence floors (re-read from the row); an S pair must also pass its wall check. A sleeve
     sheet's pair is decided in plan_sleeves (title floor, one plan); here its registration is re-read."""
     idx = C._index_by_page(pages)
-    saved = C._saved(idx)
+    saved, plans_of = C._saved(idx), C._plans_of(idx)
     refused: List[dict] = []
     basis: Dict[Tuple, dict] = {}
 
@@ -248,8 +251,11 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     for r in structure:
         lv = r.get("level")
         if lv is not None and (r.get("attrs") or {}).get("source") != REDRAW_SOURCE:
-            fl_ = floors_of(_title(r.get("a_sheet"), idx))
-            if fl_ and str(lv) not in [level_name(f) for f in fl_]:
+            fl_ = _tokens(floors_of(_title(r.get("a_sheet"), idx)))
+            sl_ = _tokens(floors_of(_title(r.get("s_sheet"), idx)))
+            if C._K.is_typical_levels(fl_) and sl_ and str(lv) in fl_ and str(lv) not in sl_:
+                fl_ = sl_                      # floor 5's framing sheet on the plan of floors 4 to 6 has no member of floor 4
+            if fl_ and str(lv) not in fl_:
                 wrong_level.append(r)          # a row labelled for a floor its plan's title does not name
     for r in structure:
         if any(r is w for w in wrong_level):
@@ -263,28 +269,31 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     for k, d in spairs.items():
         s, a = d["s"], d["a"]
         sf, af = floors_of(_title(s, idx)), floors_of(_title(a, idx))
-        why = None
+        why, on, less = None, (), None
         if not sf:
             why = _nf(s.get('sheet_number'), _title(s, idx))
         elif not af:
             why = _nf(a.get('sheet_number'), _title(a, idx))
         elif _pw(a.get("sheet_number"), _title(a, idx)) or _pw(s.get("sheet_number"), _title(s, idx)):
             why = _pw(a.get("sheet_number"), _title(a, idx)) or _pw(s.get("sheet_number"), _title(s, idx))
-        elif not _same_floors(sf, af):
+        else:
+            on, less = C.meeting_levels(_tokens(sf), _tokens(af), a, lambda: plans_of(k[0], a))
+            why = less if less and not on else None
+        if why is None and not on:
             why = (f"{s.get('sheet_number')} prints floor(s) {', '.join(sf)} ({_title(s, idx)!r}) and "
                    f"{a.get('sheet_number')} prints {', '.join(af)} ({_title(a, idx)!r}): not the same floor(s), "
                    "whatever the registration says")
-        d.update(floors=sf, why=why)
+        d.update(floors=sf, why=why, on=on, less=less, al=_tokens(af))
     by_track_series: Dict[Tuple, List] = defaultdict(list)
     for k, d in spairs.items():
         if d["why"] is None:
             si = _seq(d["s"].get("sheet_number"))
             by_track_series[(k[0], si[1] if si else None)].append((k, d))
     for (track, ser), ok in by_track_series.items():
-        for (_k, d), v in zip(ok, C._K.series_offsets([(d["s"].get("sheet_number"), _title(d["s"], idx), d["a"].get("sheet_number"), _title(d["a"], idx))
-                                                       for _k, d in ok], saved(track))[0]):
+        for (_k, d), v in zip(ok, C._K.series_offsets([(d["s"].get("sheet_number"), _title(d["s"], idx), d["a"].get("sheet_number"), _title(d["a"], idx), d["on"][0])
+                                                       for _k, d in ok], saved(track), saved(track, "S"))[0]):
             d["off"] = v
-        maj = C._majority([d["off"] for _k, d in ok])
+        maj = C._K.majority([k[1] for k, _d in ok], [d["off"] for _k, d in ok])[0]
         for k, d in ok:
             if d["off"] is None:
                 d["why"] = (f"{d['s'].get('sheet_number')} or {d['a'].get('sheet_number')} is not a numbered plan "
@@ -302,11 +311,20 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
                 "structure pair", f"{d['s'].get('sheet_number')} on {d['a'].get('sheet_number')}", k[0],
                 None, C._sheet(d["a"]), "the pair is not shown to be one floor: " + d["why"],
                 rows_held_back=len(d["rows"]), basis="refused", material=CONCRETE))
-    if wrong_level:
+    # a floor of a good pair the plan does not stand for (it has a plan of its own): its rows are held back by name
+    for k, d in spairs.items():
+        off = [r for r in d["rows"] if not d["why"] and d["less"] and r.get("level") is not None and str(r["level"]) not in d["on"]]
+        if off:
+            wrong_level += off
+            refused.append(C._not_checked(
+                "structure pair", f"{d['s'].get('sheet_number')} on {d['a'].get('sheet_number')}", k[0], None, C._sheet(d["a"]),
+                "the pair is not shown to be one floor: " + d["less"], rows_held_back=len(off), basis="refused", material=CONCRETE))
+    unnamed = [r for r in wrong_level if not any(r is x for d in spairs.values() for x in d["rows"])]
+    if unnamed:
         refused.append(C._not_checked(
-            "structure rows", f"{len(wrong_level)} rows", wrong_level[0].get("track"), None, C._sheet(wrong_level[0].get("a_sheet")),
+            "structure rows", f"{len(unnamed)} rows", unnamed[0].get("track"), None, C._sheet(unnamed[0].get("a_sheet")),
             "the pair is not shown to be one floor: these rows are labelled for a floor the plan's printed title does not name",
-            rows_held_back=len(wrong_level), basis="refused", material=CONCRETE))
+            rows_held_back=len(unnamed), basis="refused", material=CONCRETE))
     bad_s = {k for k, d in spairs.items() if d["why"]}
     # a row labelled for a floor its plan does not name is NEVER kept; of the rest, a redraw row stays, and so does a row whose pair is good
     keep_s = [r for r in structure
@@ -316,9 +334,10 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
                        str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s)]
     for k, d in spairs.items():
         if not d["why"]:
-            b = basis.setdefault((k[0], k[2]), {"floors": d["floors"], "p": []})
-            b["s"] = f"{d['s'].get('sheet_number')} {_title(d['s'], idx)!r}"
-            b["s_basis"] = position_basis(d["reg"])
+            for key in C.basis_keys(k, d["on"], d["al"]):
+                b = basis.setdefault(key, {"floors": d["floors"], "p": []})
+                b["s"] = f"{d['s'].get('sheet_number')} {_title(d['s'], idx)!r}"
+                b["s_basis"] = position_basis(d["reg"])
 
     # ── P pairs ───────────────────────────────────────────────────────────
     ppairs: Dict[Tuple, dict] = {}
@@ -337,7 +356,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         a = d["a"]
         pp = idx.get(k[1]) or {}
         pf, af = floors_of(pp.get("sheet_title")), floors_of(_title(a, idx))
-        why = None
+        why, on, less = None, (), None
         if not pp:
             why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
         elif not pf:
@@ -346,20 +365,24 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
             why = _nf(a.get('sheet_number'), _title(a, idx))
         elif _pw(a.get("sheet_number"), _title(a, idx)) or _pw(d["p_sheet"], pp.get("sheet_title")):
             why = _pw(a.get("sheet_number"), _title(a, idx)) or _pw(d["p_sheet"], pp.get("sheet_title"))
-        elif not _same_floors(pf, af):
+        else:
+            on, less = C.meeting_levels(_tokens(pf), _tokens(af), a, lambda: plans_of(k[0], a))
+            why = less if less and not on else None
+        if why is None and not on:
             why = (f"{d['p_sheet']} prints floor(s) {', '.join(pf)} and {a.get('sheet_number')} prints "
                    f"{', '.join(af)}: not the same floor(s), whatever the registration says")
-        d.update(floors=pf, why=why, p_title=pp.get("sheet_title"))
+        several = C._K.is_typical_levels(_tokens(pf)) or C._K.is_typical_levels(_tokens(af))
+        d.update(floors=pf, why=why, p_title=pp.get("sheet_title"), on=on, less=less, al=_tokens(af), several=several)
     by_track_series = defaultdict(list)
     for k, d in ppairs.items():
         if d["why"] is None:
             pi = _seq(d["p_sheet"])
             by_track_series[(k[0], pi[1] if pi else None)].append((k, d))
     for (track, ser), ok in by_track_series.items():
-        for (_k, d), v in zip(ok, C._K.series_offsets([(d["p_sheet"], d["p_title"], d["a"].get("sheet_number"), _title(d["a"], idx)) for _k, d in ok],
-                                                      saved(track))[0]):
+        for (_k, d), v in zip(ok, C._K.series_offsets([(d["p_sheet"], d["p_title"], d["a"].get("sheet_number"), _title(d["a"], idx), d["on"][0]) for _k, d in ok],
+                                                      saved(track), saved(track, "P"))[0]):
             d["off"] = v
-        maj = C._majority([d["off"] for _k, d in ok])
+        maj = C._K.majority([k[1] for k, _d in ok], [d["off"] for _k, d in ok])[0]
         for k, d in ok:
             if d["off"] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
@@ -382,11 +405,22 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     for r in plumbing:
         a = r.get("a_sheet") or {}
         k = (r.get("track"), str(r.get("plumbing_page_id")), str(a.get("page_id") or r.get("arch_page_id")))
-        if k not in bad_p:
+        if k in bad_p:
+            continue
+        r = C.with_floors(r, ppairs.get(k))
+        if r.get("floors") != []:
             keep_p.append(r)
     for k, d in ppairs.items():
-        if not d["why"]:
-            b = basis.setdefault((k[0], k[2]), {"floors": d["floors"], "p": []})
+        if d["why"]:
+            continue
+        off = sum(1 for r in d["rows"] if C.with_floors(r, d).get("floors") == [])
+        if off or (d["several"] and d["less"]):
+            refused.append(C._not_checked(
+                "plumbing pair", f"{d['p_sheet']} on {d['a'].get('sheet_number')}", k[0], None, C._sheet(d["a"]),
+                "the pair is not shown to be one floor: " + (d["less"] or "its rows are for a floor the two titles do not share"),
+                rows_held_back=off, plumbing_sheet=d["p_sheet"], basis="refused", material=CONCRETE))
+        for key in C.basis_keys(k, d["on"], d["al"]):
+            b = basis.setdefault(key, {"floors": d["floors"], "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
             b["p_basis"] = position_basis(d["reg"])
 
@@ -394,7 +428,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     keep_sl: List[dict] = []
     bad_sheet: Dict[Tuple, str] = {}
     for r in sleeves:
-        sk = (r.get("track"), str((r.get("sheet") or {}).get("page_id")))
+        sk = _sleeve_key(r)
         if sk in bad_sheet:
             continue
         why = None
@@ -412,11 +446,11 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
             keep_sl.append(r)
     held: Dict[Tuple, int] = defaultdict(int)
     for r in sleeves:
-        sk = (r.get("track"), str((r.get("sheet") or {}).get("page_id")))
+        sk = _sleeve_key(r)
         if sk in bad_sheet:
             held[sk] += 1
     for sk, why in bad_sheet.items():
-        ex = next(r for r in sleeves if (r.get("track"), str((r.get("sheet") or {}).get("page_id"))) == sk)
+        ex = next(r for r in sleeves if _sleeve_key(r) == sk)
         refused.append(C._not_checked(
             "sleeve sheet", f"{ex.get('floor')} floor sleeves", sk[0], level_name(ex.get("floor")),
             C._sheet(ex.get("a_sheet")), "the sleeves are not placed on the plan: " + why,
@@ -961,6 +995,19 @@ def _attach_surroundings(item: dict, elements: Sequence[dict], labels: Sequence[
     item["centre_pt"] = [round(cx, 1), round(cy, 1)]
 
 
+def _drawn_once(plan_floors: Sequence[str], prows: Sequence[dict], elements: Sequence[dict]) -> bool:
+    """Is everything on this typical plan drawn once for all its floors? Not when a plumbing or framing sheet on it is for some of them
+    only: then each floor is said by itself."""
+    want = set(_tokens(plan_floors))
+    if any(r.get("floors") and set(r["floors"]) != want for r in prows):
+        return False
+    by: Dict[Any, set] = defaultdict(set)
+    for e in elements:
+        if e.get("level") is not None and (e.get("attrs") or {}).get("drawn_as") != "below":
+            by[str((e.get("s_sheet") or {}).get("page_id"))].add(str(e["level"]))
+    return bool(want) and all(v >= want for v in by.values())
+
+
 def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
                    pages: Iterable[dict], *, scales: Optional[Dict[str, float]] = None,
                    redraw: Sequence[dict] = (), facts: Optional[Dict[str, Any]] = None,
@@ -999,14 +1046,14 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
         if rt == "stack" and not r.get("footprint_arch") and r.get("level") != C.BELOW_SLAB_LEVEL \
                 and not C._below_slab_text(r.get("placement_refused"), r.get("reason")):
             not_checked.append(C._not_checked(
-                "stack", f"{r.get('plumbing_sheet')} {r.get('tag_id') or 'tag unread'}", r.get("track"), None,
+                "stack", f"{r.get('plumbing_sheet')} {r.get('tag_id') or 'tag unread'}", r.get("track"), C._level_of_row(r),
                 C._sheet(r.get("a_sheet")), "the stack has no footprint on an architectural plan: "
                 + str(r.get("placement_refused") or r.get("reason") or r.get("status")),
                 plumbing_sheet=r.get("plumbing_sheet"), stack_status=r.get("status"), material=CONCRETE))
         elif rt == "pipe_segments" and r.get("segments") is None and r.get("curves") is None \
                 and r.get("level") != C.BELOW_SLAB_LEVEL and not C._below_slab_text(r.get("placement_refused")):
             not_checked.append(C._not_checked(
-                "pipes", f"{r.get('plumbing_sheet')} pipes", r.get("track"), None, C._sheet(r.get("a_sheet")),
+                "pipes", f"{r.get('plumbing_sheet')} pipes", r.get("track"), C._level_of_row(r), C._sheet(r.get("a_sheet")),
                 "the plumbing sheet's pipes are not placed on an architectural plan: "
                 + str(r.get("placement_refused") or "no placement"), plumbing_sheet=r.get("plumbing_sheet"),
                 material=CONCRETE))
@@ -1037,15 +1084,20 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 "the plan's scale could not be read, so no distance in inches can be stated: not checked",
                 material=CONCRETE))
             continue
-        typical = floors if (len(floors) > 1 and all(f.isdigit() for f in floors)) else []
-        risers = _risers(prow_by.get(key, []))
-        pipe_rows = [r for r in prow_by.get(key, []) if r.get("record_type") == "pipe_segments"]
+        plan_floors = floors if (len(floors) > 1 and all(f.isdigit() for f in floors)) else []
+        all_risers = _risers(prow_by.get(key, []))
+        all_pipes = [r for r in prow_by.get(key, []) if r.get("record_type") == "pipe_segments"]
+        plan_words = C._K.typical_words(_tokens(floors))
         for fl in floors:
+            # what is drawn for THIS floor: a typical plan may carry one plumbing or framing sheet per floor
+            risers = [t for t in all_risers if C.on_floor(t["row"], level_name(fl))]
+            pipe_rows = [r for r in all_pipes if C.on_floor(r, level_name(fl))]
+            typical = plan_floors if _drawn_once(plan_floors, prow_by.get(key, []), real_els) else []
             # a floor reads the structural sheets when one is placed on its plan; only otherwise the redraw ON THAT
             # FLOOR'S OWN sleeve sheet (a typical plan has one redraw per floor, each from its own sheet)
             floor_real = [e for e in real_els if e.get("level") is None or str(e.get("level")) == level_name(fl)]
-            elements = floor_real if real_els else [e for e in redraw_els if str(e.get("level")) == fl]
-            using_redraw = bool(elements) and not real_els
+            elements = floor_real or [e for e in redraw_els if str(e.get("level")) == fl]
+            using_redraw = bool(elements) and not floor_real
             in_struct: List[dict] = []
             listed: set = set()
             n0f, n0t = len(flags), len(tol_items)
@@ -1080,11 +1132,14 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     nc.append(f"{cnt['beams_below_not_used']} beams drawn below are not used: they belong to the slab beneath")
                 if typical:
                     ck.append("typical plan: drawn once and counted for floors " + ", ".join(typical))
+                elif plan_floors:
+                    ck.append(f"{plan_words}, with the sheets of {C._K.level_words((level_name(fl),))}")
             if risers:
                 ck.append(f"{len(risers)} design risers against the columns and walls at and below this level "
                           "and the beams at this level")
             else:
-                nc.append("no design riser is placed on this plan: risers are not checked")
+                nc.append("no design riser is placed on this plan" + (f" for {C._K.level_words((level_name(fl),))}" if all_risers else "")
+                          + ": risers are not checked")
             if my_sleeves:
                 ck.append(f"{len(my_sleeves)} sleeves and openings from the sleeve sheet ({', '.join(sheet_in) or 'this floor'}) "
                           "against the same")
@@ -1093,7 +1148,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             if pipe_rows:
                 ck.append("horizontal pipe runs against the columns and shear walls drawn at this level")
             else:
-                nc.append("no horizontal pipe is placed on this plan: runs are not checked")
+                nc.append("no horizontal pipe is placed on this plan" + (f" for {C._K.level_words((level_name(fl),))}" if all_pipes else "")
+                          + ": runs are not checked")
             nc.append("beam depth and pipe height are not drawn: a run across a beam is flagged by its plan position only"
                       if pipe_rows and cnt["beams"] else "pipe heights are not drawn: every flag is a plan-view flag")
             if any(r_.get("runs") for r_ in pipe_rows):
@@ -1142,7 +1198,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                             sheet_label = ", ".join(sorted({str(p_["plumbing_sheet"]) for p_ in part if p_.get("plumbing_sheet")}))
                             out_list.append(_flag_item(kind, e, part, fl, typical, a_ref, track, source, res0, ppi,
                                                        sheet_label, note, drawn_as, tl,
-                                                       g["basis"].get((track, a_pid))))
+                                                       C.basis_of(g["basis"], track, a_pid, level_name(fl))))
                             if source == "riser":
                                 out_list[-1]["evidence"] = _riser_evidence(things_hit, my_sleeves, fl, ppi, facts)
                     # horizontal runs: only columns and shear walls at this level, and beams at this level
@@ -1183,7 +1239,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                              plumbing_sheet=prow.get("plumbing_sheet")) for p_ in part]
                                 it = _flag_item(KIND_H, e, ents, fl, typical, a_ref, track, "pipe",
                                                 res, ppi, str(prow.get("plumbing_sheet")), note, drawn_as, tl,
-                                                g["basis"].get((track, a_pid)))
+                                                C.basis_of(g["basis"], track, a_pid, level_name(fl)))
                                 it["system"] = system
                                 it["flag_id"] = C._flag_id(*(["tolerance"] if tl else []), "H", track, a_pid, fl, e.get("tag"),
                                                            round(_centre(e["polygon_a"])[0], 1), round(_centre(e["polygon_a"])[1], 1),
@@ -1218,7 +1274,11 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             labels_here = (facts.get("labels") or {}).get(str(a_pid)) or []
             for it_ in flags[n0f:] + tol_items[n0t:]:
                 _attach_surroundings(it_, elements, labels_here, ppi)
+                if plan_floors and not typical:
+                    it_["typical_plan"] = plan_words
             coverage.append(_coverage_row(track, a_ref, fl, typical, ck, nc, cnt))
+            if plan_floors and not typical:
+                coverage[-1]["typical_plan"] = plan_words
     # a plan with nothing near any structure is simply absent from the flags
     for it in flags + tol_items:
         it["approval"] = opening_for(facts, it.get("track")).get("approval_note")
@@ -1351,7 +1411,10 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
         if not d["real"] or not d["redraw"]:
             continue
         for lv in sorted({str(r.get("level")) for r in d["redraw"]}):
-            jobs.append((key, {"real": d["real"], "redraw": [r for r in d["redraw"] if str(r.get("level")) == lv]}, lv))
+            named = [r for r in d["real"] if r.get("level") is None or str(r["level"]) == level_name(lv)]
+            if not named and len({str(r.get("level")) for r in d["redraw"]}) > 1:
+                continue                      # no structural sheet of this floor stands on the typical plan: nothing to set against
+            jobs.append((key, {"real": named or d["real"], "redraw": [r for r in d["redraw"] if str(r.get("level")) == lv]}, lv))
 
     def poly(r):
         try:
@@ -1605,6 +1668,8 @@ def describe_concrete(flag: dict) -> Dict[str, Any]:
     where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} ({flag.get('track')})"   # the floor is its own field
     if flag.get("typical_floors"):
         where += ", typical floor: drawn once, counted for floors " + ", ".join(flag["typical_floors"])
+    elif flag.get("typical_plan"):
+        where += ", " + flag["typical_plan"]
     if kind == KIND_H:
         sysn = flag.get("system")
         parts = [f"{C.FLAG_LABEL}: " + (f"a {sysn} pipe" if sysn and sysn != "unknown" else "a pipe (the drawing does not say which kind)")

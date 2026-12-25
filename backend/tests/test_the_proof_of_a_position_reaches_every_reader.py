@@ -248,12 +248,15 @@ def _plan(num, title):
     return {"sheet_number": num, "sheet_title": title, "page_id": num}
 
 
-def test_a_floor_the_architect_draws_with_others_is_said_to_be_there():
+def test_a_floor_the_architect_draws_with_others_is_read_on_their_plan_for_itself():
     arch = [_plan("A-104.00", "PROPOSED 3RD FLOOR PLAN"), _plan("A-105.00", "PROPOSED 4TH, 5TH, 6TH FLOOR PLAN"),
             _plan("A-120.00", "PARTIAL 9TH FLOOR PLAN")]
     got = SK.pair_by_title_level([_plan("P-104.00", "4TH FLOOR PLUMBING PLAN"), _plan("P-103.00", "3RD FLOOR PLUMBING PLAN")], arch)
+    assert [(p["sheet_number"], a["sheet_number"], got["floors"][(id(p), id(a))]) for p, a, _o in got["pairs"]] == [
+        ("P-104.00", "A-105.00", ["FLOOR_4"]), ("P-103.00", "A-104.00", ["FLOOR_3"])]
+    got = SK.pair_by_title_level([_plan("P-104.00", "7TH FLOOR PLUMBING PLAN")], arch)
     why = {p["sheet_number"]: w for p, w in got["refused"]}["P-104.00"]
-    assert "A-105.00 shows it together with other floors (4, 5, 6)" in why
+    assert "0 architectural plans titled at level FLOOR_7" in why
     assert "9TH" not in why and "A-120" not in why          # a sheet of another floor is no part of this reason
 
 

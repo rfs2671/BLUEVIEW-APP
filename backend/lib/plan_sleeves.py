@@ -762,6 +762,7 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
     scale / printed note; the first that registers usably is used and named on the row."""
     from lib import plan_align as AL
     from lib import plan_sheet as PS
+    from lib import plan_sheet_kind as _K1
 
     def reg_fn(a_sheet, o_sheet):
         return register(a_sheet, o_sheet) if register else AL.proven_shift(a_sheet, o_sheet, census=PS.register_offset)
@@ -771,6 +772,7 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
     scales: Dict[str, float] = {}
     for track, pages in tracks:
         by_floor, picks = _K_floor_plans(pages)
+        named: List[dict] = []
         for p in candidate_pages(pages):
             ref = _page_ref(p)
             try:
@@ -795,73 +797,56 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                                             "not compared (no hole drawn on it says nothing about the part it does not show)"))
                     continue
                 floors = floors_of_title(title)
-                if len(floors) != 1:
+                if not floors or (len(floors) != 1 and not all(f.isdigit() for f in floors)):
                     sheets.append(sheet_row(ref, None, track, None, "refused",
                                             f"the title {title!r} does not name exactly one floor"))
                     continue
-                floor = floors[0]
-                cands = by_floor.get(floor, [])
-                from lib import plan_sheet_kind as _KK
-                bad = {id(c): _KK.not_whole_why(c.get("sheet_number"), c.get("sheet_title"))
-                       or _KK.other_purpose_why(c.get("sheet_number"), c.get("sheet_title")) for c in cands}
-                if any(bad.values()):
-                    whole = [c for c in cands if not bad[id(c)]]
-                    if len(whole) != 1:
-                        sheets.append(sheet_row(ref, None, track, floor, "refused",
-                                                "; ".join(w for w in bad.values() if w)
-                                                + f"; the sleeves for floor {floor} are not placed"))
+                named.append({**ref, "sheet_title": title})
+                read = None
+                for a, on in _plans_for(ref, track, floors, by_floor, sheets):
+                    a_ref = _page_ref(a)
+                    read = read or read_sheet(pg)
+                    if read.get("refused"):
+                        sheets += [sheet_row(ref, a_ref, track, floor, "refused", read["refused"], read) for floor in on]
                         continue
-                    cands = whole
-                if len(cands) != 1:
-                    sheets.append(sheet_row(ref, None, track, floor, "refused",
-                                            f"{len(cands)} architectural plans are titled for floor {floor}: "
-                                            + (", ".join(str(c.get('sheet_number')) for c in cands) or "none")
-                                            + "; the sleeves are not placed"))
-                    continue
-                a = cands[0]
-                a_ref = _page_ref(a)
-                read = read_sheet(pg)
-                if read.get("refused"):
-                    sheets.append(sheet_row(ref, a_ref, track, floor, "refused", read["refused"], read))
-                    continue
-                s_note, how_s = page_scale(pg)
-                sym = symbol_scale(read)
-                apg = open_page(a)
-                try:
-                    a_scale_pt, how_a = page_scale(apg)
-                    if not a_scale_pt:
-                        sheets.append(sheet_row(ref, a_ref, track, floor, "refused",
-                                                "the scale of the plan could not be read (" + how_a
-                                                + "): the sleeves are not placed", read, None, None, s_note))
-                        continue
-                    ks: List[Tuple[float, str]] = []
-                    if sym.get("pt_per_in"):
-                        ks.append((a_scale_pt / sym["pt_per_in"], "the scale the sheet's own rings are drawn at"))
-                    ks.append((1.0, "the sheet drawn at the plan's scale"))
-                    if s_note:
-                        ks.append((a_scale_pt / s_note, "the sheet's printed scale note"))
-                    arch = PS.load_sheet(apg)
-                    AL.describe(arch, apg, a)
-                    k, reg = _try_registrations(arch, pg, ks, reg_fn)
-                finally:
-                    apg.close()
-                scales[str(a.get("page_id"))] = a_scale_pt
-                rows = sleeve_rows(ref, a_ref, track, floor, read, reg, k, a_scale_pt, _revision_dates(pg.words))
-                sleeves += rows
-                red = read_redraw(pg)
-                redraw += redraw_rows(ref, a_ref, track, floor, red, reg, k)
-                srow = sheet_row(ref, a_ref, track, floor, "read" if reg.get("usable") else "refused",
-                                 None if reg.get("usable") else "the sleeve sheet does not register to the plan: "
-                                 + str(reg.get("refused")), read, reg, a_scale_pt, s_note,
-                                 floors_of_title(a.get("sheet_title")))
-                pick = next((x for x in picks if x["floor"] == floor), None)
-                srow["plan_pick"] = pick["why"] if pick else None            # the choice between two plans of one floor, never silent
-                srow["scale_note_matches_drawing"] = bool(s_note and sym.get("pt_per_in")
-                                                          and abs(s_note - sym["pt_per_in"]) < 0.06 * s_note)
-                srow["revision_dates"] = _revision_dates(pg.words)
-                srow["redraw_columns"] = len(red["columns"])
-                srow["redraw_walls"] = len(red["walls"])
-                sheets.append(srow)
+                    s_note, how_s = page_scale(pg)
+                    sym = symbol_scale(read)
+                    apg = open_page(a)
+                    try:
+                        a_scale_pt, how_a = page_scale(apg)
+                        if not a_scale_pt:
+                            sheets += [sheet_row(ref, a_ref, track, floor, "refused",
+                                                 "the scale of the plan could not be read (" + how_a
+                                                 + "): the sleeves are not placed", read, None, None, s_note) for floor in on]
+                            continue
+                        ks: List[Tuple[float, str]] = []
+                        if sym.get("pt_per_in"):
+                            ks.append((a_scale_pt / sym["pt_per_in"], "the scale the sheet's own rings are drawn at"))
+                        ks.append((1.0, "the sheet drawn at the plan's scale"))
+                        if s_note:
+                            ks.append((a_scale_pt / s_note, "the sheet's printed scale note"))
+                        arch = PS.load_sheet(apg)
+                        AL.describe(arch, apg, a)
+                        k, reg = _try_registrations(arch, pg, ks, reg_fn)
+                    finally:
+                        apg.close()
+                    scales[str(a.get("page_id"))] = a_scale_pt
+                    red = read_redraw(pg)
+                    for floor in on:
+                        sleeves += sleeve_rows(ref, a_ref, track, floor, read, reg, k, a_scale_pt, _revision_dates(pg.words))
+                        redraw += redraw_rows(ref, a_ref, track, floor, red, reg, k)
+                        srow = sheet_row(ref, a_ref, track, floor, "read" if reg.get("usable") else "refused",
+                                         None if reg.get("usable") else "the sleeve sheet does not register to the plan: "
+                                         + str(reg.get("refused")), read, reg, a_scale_pt, s_note,
+                                         floors_of_title(a.get("sheet_title")))
+                        pick = next((x for x in picks if x["floor"] == floor), None)
+                        srow["plan_pick"] = pick["why"] if pick else None            # the choice between two plans of one floor, never silent
+                        srow["scale_note_matches_drawing"] = bool(s_note and sym.get("pt_per_in")
+                                                                  and abs(s_note - sym["pt_per_in"]) < 0.06 * s_note)
+                        srow["revision_dates"] = _revision_dates(pg.words)
+                        srow["redraw_columns"] = len(red["columns"])
+                        srow["redraw_walls"] = len(red["walls"])
+                        sheets.append(srow)
             except Exception as e:
                 sheets.append(sheet_row(ref, None, track, None, "refused",
                                         f"the sheet could not be read ({type(e).__name__}: {str(e)[:100]})"))
@@ -870,7 +855,48 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                     pg.close()
                 except Exception:
                     pass
+        # a sheet drawn for several floors gives up a floor that has a sleeve sheet of its own, and a floor two such sheets name is
+        # taken from neither: no hole is counted twice
+        lost = _K1.one_sheet_a_floor(named, by_subject=False)
+        for ref in named:
+            for lv, why in (lost.get(id(ref)) or {}).items():
+                mine = lambda r: r.get("track") == track and r.get("sheet", r.get("s_sheet"))["page_id"] == ref["page_id"] \
+                    and str(r.get("floor", r.get("level"))) == lv[6:]
+                sleeves = [r for r in sleeves if not mine(r)]
+                redraw = [r for r in redraw if not mine(r)]
+                sheets = [sheet_row(r["sheet"], r.get("a_sheet"), track, r["floor"], "refused", why) if mine(r) else r for r in sheets]
     return {"sleeves": sleeves, "sheets": sheets, "redraw": redraw, "scales": scales}
+
+
+def _plans_for(ref: dict, track: Any, floors: Sequence[str], by_floor: Dict[str, List[dict]], sheets: List[dict]) -> List[Tuple[dict, List[str]]]:
+    """[(architect's plan, the floors of this sleeve sheet it stands for)]; a floor without exactly one plan becomes a refused row in
+    `sheets`. A sheet drawn for floors 4 to 6 meets their typical plan once, or a plan a floor."""
+    from lib import plan_sheet_kind as _KK
+    got: List[Tuple[dict, List[str]]] = []
+    for floor in floors:
+        cands = by_floor.get(floor, [])
+        bad = {id(c): _KK.not_whole_why(c.get("sheet_number"), c.get("sheet_title"))
+               or _KK.other_purpose_why(c.get("sheet_number"), c.get("sheet_title")) for c in cands}
+        if any(bad.values()):
+            whole = [c for c in cands if not bad[id(c)]]
+            if len(whole) != 1:
+                sheets.append(sheet_row(ref, None, track, floor, "refused",
+                                        "; ".join(w for w in bad.values() if w)
+                                        + f"; the sleeves for floor {floor} are not placed"))
+                continue
+            cands = whole
+        if len(cands) != 1:
+            sheets.append(sheet_row(ref, None, track, floor, "refused",
+                                    f"{len(cands)} architectural plans are titled for floor {floor}: "
+                                    + (", ".join(str(c.get('sheet_number')) for c in cands) or "none")
+                                    + "; the sleeves are not placed"))
+            continue
+        mine = next((g for g in got if g[0] is cands[0]), None)
+        if mine:
+            mine[1].append(floor)
+        else:
+            got.append((cands[0], [floor]))
+    return got
 
 
 _DATE = re.compile(r"^\d{1,2}/\d{1,2}/\d{4}$")

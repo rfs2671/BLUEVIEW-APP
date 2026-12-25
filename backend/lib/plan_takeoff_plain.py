@@ -493,6 +493,8 @@ def typical_floors_of(takeoff) -> Tuple[Tuple[str, str], ...]:
     tr = takeoff.trades
     if tr is not None:
         for l in list(tr.lines) + list(tr.refused):
+            if l.trade == "Plumbing stacks":        # a typical PIPE sheet does not make the floor's own plan a typical one
+                continue
             for sh in _SHEET_RX.findall(str(l.sheet or ""))[:1]:
                 for f in getattr(l, "typical", ()):
                     out.setdefault(str(f), sh.split(".")[0])

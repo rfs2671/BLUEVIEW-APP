@@ -154,6 +154,20 @@ def _merge_skips(es: List[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+#: two outlines read off two framing sheets are one column when they share this much of what they cover together: two registrations put a
+#: 12 in column up to about an inch apart; a column of another size on another floor stays its own
+SAME_OUTLINE_SHARE = 0.8
+
+
+def _same_outline(a: Sequence[Sequence[float]], b: Sequence[Sequence[float]]) -> bool:
+    from shapely.geometry import Polygon
+    p, q = Polygon(a), Polygon(b)
+    if not (p.is_valid and q.is_valid and p.intersects(q)):
+        return False
+    both = p.intersection(q).area
+    return both >= SAME_OUTLINE_SHARE * (p.area + q.area - both)
+
+
 def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, Dict[str, Any]]:
     """The structural plan registered to each architectural page (any of its rows placed there) and its columns placed on
     it: {page name: {"columns": [{"poly", "centre", "label", "sheet", "shape"}], "residual_pt", "reg_ok", "reg_why",
@@ -204,6 +218,8 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
         if sig in pg["seen"]:
             continue
         pg["seen"].add(sig)
+        if any(c["sheet"] != s and _same_outline(poly, c["poly"]) for c in pg["columns"]):
+            continue          # floors 4, 5 and 6 on one typical plan, a framing sheet each: the same column drawn three times
         at_ = r.get("attrs") or {}
         rnd = at_.get("shape") == SHAPE_ROUND and _f(at_.get("diameter_in")) and _f(at_.get("perimeter_in"))
         pg["columns"].append({"poly": poly, "centre": _centre(poly), "label": r.get("label") or "", "sheet": s,

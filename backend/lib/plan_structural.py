@@ -145,11 +145,12 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
     `series` is the `disc` sheets' type digit (T4 pairs plumbing's P-2xx sanitary plans with
     series="2"; a concrete set's S-2xx framing plans likewise) and `arch_series` the A side's.
 
-    A TYPICAL PLAN (operator 2026-12-14: "counts once per floor its title names"): a sheet
-    whose title names several floors ("5TH-7TH FLOOR FRAMING PLAN", `title_levels`) pairs with
-    THE architectural plan whose title names the SAME SET of floors, and with no other: the
-    pair carries `levels` (every floor) and `typical` True. A title that names one floor
-    pairs exactly as before."""
+    A TYPICAL PLAN (operator 2026-12-14: "counts once per floor its title names", and only those): which architectural plan
+    stands for a floor is plan_sheet_kind.partners' answer, the one every step of the reading uses. A sheet whose title names
+    several floors ("5TH-7TH FLOOR FRAMING PLAN") pairs, floor by floor, with the plan of each: one pair with the plan of the same
+    floors (`levels` every floor, `typical` True), or one pair per plan it meets, each with its own `levels`. A framing sheet of
+    one floor pairs with the typical plan that names its floor when no plan is titled for that floor alone, and its rows are
+    that floor's. A floor of a typical sheet that finds no plan is refused by name, the others stand."""
     plans = defaultdict(list)
     for p in pages:
         pn = _K.plan_number(p.get("sheet_number"))
@@ -166,14 +167,18 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": f"{p.get('sheet_number') or 'an unnumbered sheet'} ({p.get('sheet_title')}) is a plan of a level "
                                                  "but its number is not letters, a type digit and a two-digit sequence: it cannot be paired by series"})
     a_by_level: Dict[Tuple[str, ...], List[Tuple[int, dict]]] = defaultdict(list)
+    whole_a: List[dict] = []              # the plans that may stand for a floor: of the whole floor, made for no other purpose
     for i, p in plans.get(arch, []):
         lv = title_levels(p.get("sheet_title"))
         if lv:
             a_by_level[lv].append((i, p))
+            if not (_K.not_whole_why(p.get("sheet_number"), p.get("sheet_title")) or _K.other_purpose_why(p.get("sheet_number"), p.get("sheet_title"))):
+                whole_a.append(p)
     numbers = defaultdict(int)
     for i, p in plans.get(disc, []):
         numbers[i] += 1
-    matched = []
+    given_up = _K.one_sheet_a_floor([p for i, p in plans.get(disc, []) if numbers[i] == 1], by_subject=False)
+    matched: List[Tuple[dict, dict, Tuple[str, ...]]] = []        # (sheet, architectural plan, the levels it is read on there)
     for i, p in sorted(plans.get(disc, []), key=lambda t: t[0]):
         sn, title = p.get("sheet_number"), p.get("sheet_title")
         if numbers[i] > 1:
@@ -184,7 +189,15 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         if lvs is None:
             refused.append({"page": p, "reason": _K.not_plain_floor(sn, title)})
             continue
-        lv = level_text(lvs)
+        if _K.is_typical_levels(lvs) or (len(lvs) == 1 and allow_compound):
+            lost = given_up.get(id(p)) or {}
+            got, left = _K.partners([lv for lv in lvs if lv not in lost], whole_a)
+            matched += [(p, a, tuple(on)) for a, on in got]
+            whys = [(lv, f"{sn} ({title!r}) is not read for {_K.level_words((lv,))}: {w}") for lv, w in lost.items()]
+            whys += [(lv, _no_plan_why(p, (lv,), a_by_level) if not rivals else _two_plans_why(lv, rivals)) for lv, rivals in left]
+            refused += [{"page": p, "reason": w, "levels": [lv]} if got else {"page": p, "reason": w}
+                        for lv, w in {w: (lv, w) for lv, w in whys}.values()]
+            continue
         cands = a_by_level.get(lvs, [])
         if not cands and allow_compound:  # a compound plan ("ROOF & MECHANICAL BULKHEAD PLAN") covers the single level it names
             cands = [c for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
@@ -195,45 +208,61 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                                 f"{comp[0].get('sheet_number')} ({comp[0].get('sheet_title')!r}) names it together with other levels, and a plan of "
                                 "several levels is not paired by the one-level rule (the operator's 2026-10-26 rule); no partner is picked"})
                 continue
-            off = _K.offset_why(lvs, a_by_level)
-            refused.append({"page": p, "reason": (f"{sn} ({title!r}) names {lv} and the architect's plans are named by the other numbering: {off}; "
-                                                  "no partner is picked" if off else
-                                                  f"no architectural plan in this track is titled {lv} ({sn} {title!r})")})
-            continue
-        whole = [c for c in cands if not _K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
-        if cands and not whole:
-            refused.append({"page": p, "reason": "; ".join(_K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in cands)
-                            + f"; {sn} ({lv}) is not paired"})
-            continue
-        plain = [c for c in whole if not _K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
-        if whole and not plain:
-            refused.append({"page": p, "reason": "; ".join(_K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
-                            + f"; no plain plan of {lv} exists, so {sn} is not paired"})
-            continue
-        cands = plain
-        if len(cands) > 1:
-            refused.append({"page": p, "reason": f"{len(cands)} architectural plans are titled {lv}: "
-                                                 + ", ".join(str(c[1].get('sheet_number')) for c in cands)})
-            continue
-        matched.append((i - cands[0][0], p, cands[0][1], lvs))
+        plain = [c[1] for c in cands if any(c[1] is a for a in whole_a)]
+        if not plain:
+            refused.append({"page": p, "reason": _no_plan_why(p, lvs, a_by_level)})
+        elif len(plain) > 1:
+            refused.append({"page": p, "reason": _two_plans_why(level_text(lvs), plain)})
+        else:
+            matched.append((p, plain[0], lvs))
+    all_sheets = [p for _i, p in plans.get(disc, [])]
+    offs, _in_floors = _K.series_offsets([(s.get("sheet_number"), s.get("sheet_title"), a.get("sheet_number"), a.get("sheet_title"), lvs[0])
+                                          for s, a, lvs in matched], _K.saved_sheets(whole_a, arch), _K.saved_sheets(all_sheets, disc))
+    offset, _n, _of = _K.majority([id(s) for s, _a, _l in matched], offs)
     votes = defaultdict(int)
-    for k, *_ in matched:
+    for k in offs:
         votes[k] += 1
-    offset = next((k for k, v in votes.items() if 2 * v > len(matched)), None)
     pairs = []
-    for k, s, a, lvs in matched:
+    said = set()
+    for k, (s, a, lvs) in zip(offs, matched):
         lv = level_text(lvs)
         if offset is None:
-            refused.append({"page": s, "reason": "the set states no series offset: "
-                                                 + ", ".join(f"{v} sheet(s) at {k:+d}" for k, v in sorted(votes.items()))})
+            if id(s) not in said:
+                refused.append({"page": s, "reason": "the set states no series offset: "
+                                                     + ", ".join(f"{v} sheet(s) at {k:+d}" for k, v in sorted(votes.items()))})
+            said.add(id(s))
         elif k != offset:
             refused.append({"page": s, "reason": f"{s.get('sheet_number')} ({lv}) would pair with "
                                                  f"{a.get('sheet_number')}, {k:+d} in the series; the set's "
-                                                 f"offset is {offset:+d}"})
+                                                 f"offset is {offset:+d}",
+                            **({"levels": list(lvs)} if sum(1 for q, _a, _l in matched if q is s) > 1 else {})})
         else:
             pairs.append({"s": s, "a": a, "level": lv, "levels": list(lvs), "typical": _K.is_typical_levels(lvs),
                           "compared_with": _K.compared_with(s.get("sheet_number"), lvs, a.get("sheet_number"), title_levels(a.get("sheet_title")) or lvs)})
     return {"offset": offset, "pairs": pairs, "refused": refused}
+
+
+def _two_plans_why(level: str, plans: Sequence[dict]) -> str:
+    if any(_K.is_typical(p.get("sheet_title")) for p in plans) and "," not in level:
+        return _K.two_plans_why(level, plans)
+    return f"{len(plans)} architectural plans are titled {level}: " + ", ".join(str(p.get("sheet_number")) for p in plans)
+
+
+def _no_plan_why(sheet: dict, levels: Tuple[str, ...], a_by_level: Dict[Tuple[str, ...], List[Tuple[int, dict]]]) -> str:
+    """Why no architectural plan stands for `levels` of this sheet: the plans of that level that are not of the whole floor, or are made
+    for another purpose, each by name; else that none is titled for it."""
+    sn, title, lv = sheet.get("sheet_number"), sheet.get("sheet_title"), level_text(levels)
+    named = [c[1] for alv, cs in a_by_level.items() if alv == levels or _K.same_floor(levels, alv) or (len(levels) == 1 and levels[0] in alv) for c in cs]
+    part = [w for w in (_K.not_whole_why(a.get("sheet_number"), a.get("sheet_title")) for a in named) if w]
+    if part and len(part) == len(named):
+        return "; ".join(part) + f"; {sn} ({lv}) is not paired"
+    other = [w for w in (_K.other_purpose_why(a.get("sheet_number"), a.get("sheet_title")) for a in named) if w]
+    if named:
+        return "; ".join(part + other) + f"; no plain plan of {lv} exists, so {sn} is not paired"
+    off = _K.offset_why(levels, a_by_level)
+    if off:
+        return f"{sn} ({title!r}) names {lv} and the architect's plans are named by the other numbering: {off}; no partner is picked"
+    return f"no architectural plan in this track is titled {lv} ({sn} {title!r})"
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1825,12 +1854,13 @@ def _iou(pa, pb, step: float = 0.5) -> float:
     return float((ia & ib).sum()) / u if u else 0.0
 
 
-def _corroborate_below(staged: List[tuple]) -> None:
+def _corroborate_below(staged: List[tuple], drawn_for: Optional[Sequence[Sequence[str]]] = None) -> None:
     """(Only the concrete reader's rows: the layered reader's `below` walls are its own business.)
     A concrete member drawn DASHED (it stops under this slab) is real only when the floor
     beneath draws the same member solid. Without a floor beneath (the first floor's slab on
     grade) or without a match it is dropped and counted in the pair's `skipped`, never stored:
-    a hatched dashed body along a property line is not proof of a wall."""
+    a hatched dashed body along a property line is not proof of a wall.
+    `drawn_for`: for each pair, every floor its structural sheet is read for (a typical sheet stands on several plans)."""
     by_rank: Dict[int, tuple] = {}
     for item in staged:
         for lv in item[4]:
@@ -1838,14 +1868,14 @@ def _corroborate_below(staged: List[tuple]) -> None:
             if r is not None:
                 by_rank[r] = item
     ranks = sorted(by_rank)
-    for item in staged:
+    for n, item in enumerate(staged):
         got = item[7]
         below = {id(e) for e in got["elements"]
                  if (e.get("attrs") or {}).get("material") == "concrete"
                  and (e.get("attrs") or {}).get("drawn_as") == "below"}
         if not below:
             continue
-        mine = min((r for r in (_level_rank(lv) for lv in item[4]) if r is not None), default=None)
+        mine = min((r for r in (_level_rank(lv) for lv in (drawn_for[n] if drawn_for else item[4])) if r is not None), default=None)
         beneath = None
         if mine is not None:
             lower = [r for r in ranks if r < mine]
@@ -1929,6 +1959,11 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
     staged: List[tuple] = []
+    # the floors each structural sheet is read for, over every plan it stands on: a member it draws as stopping under its slab is
+    # the lowest of THOSE floors', once, and is looked for on the floor beneath them
+    drawn_for: Dict[int, List[str]] = defaultdict(list)
+    for pr in pairing["pairs"]:
+        drawn_for[id(pr["s"])] += pr.get("levels") or [pr["level"]]
     _legend: List[Any] = []
 
     def set_legend():
@@ -1966,7 +2001,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             spg.close()
             apg.close()
         staged.append((pr, s, a, lv, levels, typical, rg, got, asheet))
-    _corroborate_below(staged)
+    _corroborate_below(staged, [drawn_for[id(st[1])] for st in staged])
     checks = [wall_check(st[7]["elements"], st[8], st[6]) for st in staged]
 
     def load(row):
@@ -2012,7 +2047,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         summary["pairs"].append(pair_summary)
         for floor in levels:
             for e in els:
-                if not _floor_gets(e, floor, levels, typical):
+                if not _floor_gets(e, floor, drawn_for[id(s)], typical):
                     continue
                 attrs = e["attrs"]
                 if typical:

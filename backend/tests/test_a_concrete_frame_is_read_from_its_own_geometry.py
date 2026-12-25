@@ -407,14 +407,14 @@ class Typical(unittest.TestCase):
         pages = self._pages(self.BAILEY_S, self.BAILEY_A)
         self.assertEqual(ST.pair_by_level(pages)["pairs"], [])
 
-    def test_a_typical_plan_pairs_only_when_both_titles_name_the_same_floors(self):
+    def test_a_typical_framing_plan_pairs_for_the_floors_the_architects_plan_names_and_the_rest_are_refused_by_name(self):
         a = list(self.BAILEY_A)
         a[4] = "PROPOSED 5TH, 6TH FLOOR PLAN"            # the architect's typical plan stops at 6
         pages = self._pages(self.BAILEY_S, a)
         got = ST.pair_by_level(pages, series="2")
-        self.assertNotIn("FLOOR_5,FLOOR_6,FLOOR_7", [p["level"] for p in got["pairs"]])
-        self.assertTrue(any("S-204" in r["page"]["sheet_number"] and "FLOOR_5,FLOOR_6,FLOOR_7" in r["reason"]
-                            for r in got["refused"]))
+        self.assertEqual([p["levels"] for p in got["pairs"] if p["s"]["sheet_number"] == "S-204.00"], [["FLOOR_5", "FLOOR_6"]])
+        self.assertEqual([r["levels"] for r in got["refused"] if r["page"]["sheet_number"] == "S-204.00"], [["FLOOR_7"]])
+        self.assertIn("titled FLOOR_7", got["refused"][0]["reason"])
 
     def test_registration_does_not_choose_the_floor_for_a_typical_plan(self):
         pages = self._pages(self.BAILEY_S, self.BAILEY_A)

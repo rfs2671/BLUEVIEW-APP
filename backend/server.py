@@ -70253,7 +70253,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 except Exception as e:
                     logger.exception("plan clash opening notes %s failed: %r", pid, e)
                 clash_res = await asyncio.to_thread(
-                    _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
+                    _clash.check_gated, clash_input, stacks, [dict(p, track=p.get("track") or t) for t, ps in by_track for p in ps],
                     sleeves=sleeve_read["sleeves"], scales=clash_scales,
                     sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts,
                     skips=clash_skips,
