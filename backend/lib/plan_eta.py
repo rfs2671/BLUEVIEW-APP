@@ -131,7 +131,11 @@ UPLOAD_BPS, UPLOAD_SPREAD = 1 / WEIGHTS["upload"].seconds, WEIGHTS["upload"].spr
 
 PAGES_AT_ONCE = 3
 #: how much of the likely ends the range covers, in standard deviations, and its least half width
-RANGE_Z = 1.65
+RANGE_Z = 1.8
+#: what goes wrong makes a set late, seldom early: the range reaches this much further to the late side, and EARLY more
+#: while all the work is still to come. Measured on 120 made-up sets (2026-12-25): with neither (and RANGE_Z 1.65) the
+#: end was past the range in up to 15 of 100, before it in 3
+LATE, EARLY = 1.4, 0.4
 MIN_SPREAD = 0.06
 MIN_REMAINING_S = 30.0
 #: a step this many deviations past its usual time, and at least this long, is "taking longer than usual"
@@ -445,7 +449,7 @@ def index_pieces(facts: dict) -> Tuple[Rest, List[Piece], Dict[str, Any]]:
         var += sum((u * calls.value * PAGE_SCATTER / side) ** 2 for u in us)
         works = [open_work(p.get("mb")) for p in f.get("to_open") or []]
         open_left += sum(works)
-        open_done += float(f.get("opened_work") or 0)
+        open_done += float(f.get("opened_once", f.get("opened_work")) or 0)
         read_u += float(f.get("read_units") or 0)
         if f.get("guessed") and us:
             guessed += (0.5 * (sum(us) * calls.value / side + sum(works) * opens.value)) ** 2
@@ -578,29 +582,41 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
 
 # ── the whole way ───────────────────────────────────────────────────────────
 
-def span(rest: Rest) -> Tuple[float, float]:
-    """The range said for a rest: its middle is the average rest, its low end what a fast run would leave."""
+def span(rest: Rest, to_come: float = 0.0) -> Tuple[float, float]:
+    """The range said for a rest: its low end is what a fast run would leave, and the late end lies LATE times as far
+    from the average rest. `to_come`: the share of the work that is not done."""
     m = max(rest.mean, 1.0)
     s = math.sqrt(math.log(1 + max(rest.var, 0.0) / (m * m)))
     s = max(s, MIN_SPREAD)
     mu = math.log(m) - s * s / 2
     lo = max(math.exp(mu - RANGE_Z * s), MIN_REMAINING_S)
-    return lo, max(2 * m - lo, lo + MIN_REMAINING_S)
+    return lo, max(m + (LATE + EARLY * to_come) * (m - lo), lo + MIN_REMAINING_S)
+
+
+def outage(facts: dict) -> Tuple[Rest, bool]:
+    """How long the reading service that turns us away may still be away, and whether its end is known. THE ONE RULE:
+    never less than the whole time it named itself (`back_s`), and with no such word never less than it has lasted
+    already (`away_s`): then nobody can say when it ends."""
+    lasted, named = float(facts.get("away_s") or 0), float(facts.get("back_s") or 0)
+    if named > 0:
+        return Rest(named, (0.15 * named) ** 2), True
+    return Rest(lasted, lasted ** 2), lasted <= 0
 
 
 def estimate(facts: dict) -> Dict[str, Any]:
     """Everything there is to say about the time left.
 
-    facts: files [{bytes, bytes_left, guessed, to_open [{mb}], opened_work, opened_pages, open_cpu_s,
+    facts: files [{bytes, bytes_left, guessed, to_open [{mb}], opened_work, opened_once, opened_pages, open_cpu_s,
     to_read [{calls}], going [{calls, spent_s}], timed [{calls, wait_s, draw_s, at}], read_units, over}],
     upload {sent, seconds}, workers, pages_at_once, ahead_calls, ahead_mb, wait_s (a known wait: the
-    company's page limit until midnight), away_s (how long the service has turned us away), back_s (in how long it said
-    it is back), reading {state, pass, units, ahead_s, ahead_var},
+    company's page limit until midnight), away_s (how long the service has turned us away), back_s (in how long it is
+    back by its own word, when that is known: page_clock.Away.named), reading {state, pass, units, ahead_s, ahead_var},
     questions {state, pages, done, spent_s}, paces {call_s, open_s, draw_s, question_s, own_runs, other_runs},
     again: a second reading after the one that runs, for drawings that came in meanwhile ({state, units}).
 
     {low_s, high_s, read_low_s, read_high_s, pieces, parts, basis, slow, paces}. `read_*` is when the
-    lists, the 3D building and the problems are there; the other pair is the last result."""
+    lists, the 3D building and the problems are there; the other pair is the last result. `no_end`: the service is away
+    and nobody can say how long: the range is what is likely at the least, and is not to be shown as the end."""
     index, pieces, seen = index_pieces(facts)
     opens: Pace = seen["open"]
     cpu = (opens.value / opens.prior, max(opens.spread, 0.15)) if opens.value != opens.prior else (1.0, 0.0)
@@ -608,13 +624,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
     rd = facts.get("reading") or {}
     reading, r_pieces, basis, ratio = reading_pieces(facts, cpu)
     ahead = Rest(float(rd.get("ahead_s") or 0.0), float(rd.get("ahead_var") or (float(rd.get("ahead_s") or 0.0) * 0.35) ** 2))
-    # the reading service turns us away. It said when it is back: we do not ask before. It did not: it has lasted
-    # this long, and may last as long again
-    away = Rest(0.0, 0.0)
-    if index.mean > 0 and facts.get("back_s"):
-        away = Rest(float(facts["back_s"]), (0.25 * float(facts["back_s"])) ** 2)
-    elif index.mean > 0 and facts.get("away_s"):
-        away = Rest(float(facts["away_s"]), float(facts["away_s"]) ** 2)
+    away, end_known = outage(facts) if index.mean > 0 else (Rest(0.0, 0.0), True)
     until = Rest(index.mean + wait + away.mean, index.var + away.var)
     # another project's reading runs while our pages are read: only what outlasts them is waited for
     if ahead.mean > until.mean:
@@ -641,13 +651,24 @@ def estimate(facts: dict) -> Dict[str, Any]:
     pieces = pieces[:-1] + r_pieces + pieces[-1:] if qr.mean else pieces + r_pieces
     until_read = Rest(until.mean + reading.mean, until.var + reading.var)
     whole = Rest(until_read.mean + qr.mean, until_read.var + qr.var)
-    r_lo, r_hi = span(until_read)
-    lo, hi = span(whole)
-    i_lo, i_hi = span(until)
+    # nothing is read before a wait we know of is over: the range is of what comes after it, and the wait itself can
+    # only last longer
+    fixed = wait + away.mean
+    did = sum(p.done * p.unit_s for p in pieces)
+    more = sum(max(p.total - p.done, 0.0) * p.unit_s for p in pieces)
+    to_come = more / (did + more) if did + more > 0 else 0.0
+
+    def ends(rest: Rest) -> Tuple[float, float]:
+        work = Rest(max(rest.mean - fixed, 0.0), max(rest.var - away.var, 0.0))
+        low, high = span(work, to_come)
+        return fixed + low, fixed + work.mean + math.hypot(high - work.mean, RANGE_Z * math.sqrt(away.var))
+    r_lo, r_hi = ends(until_read)
+    lo, hi = ends(whole)
+    i_lo, i_hi = ends(until)
     needs: Dict[str, float] = {}
     for p in pieces:
         needs[p.key] = needs.get(p.key, 0.0) + p.rest.mean
-    return {"low_s": lo, "high_s": hi, "mean_s": whole.mean,
+    return {"low_s": lo, "high_s": hi, "mean_s": whole.mean, "no_end": not end_known,
             "read_low_s": r_lo, "read_high_s": r_hi, "index_low_s": i_lo, "index_high_s": i_hi,
             "pieces": pieces, "basis": basis if basis != "none" else "built_in",
             "slow": next((p.key for p in pieces if p.slow), None),

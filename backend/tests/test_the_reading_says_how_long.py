@@ -250,7 +250,7 @@ class ALongStageSaysHowFarItIs(unittest.TestCase):
         without = eta.reading_only(self._state_in_stacks(0, 0, 0.0) | {"sub": None}, [LAST], [])
         # model3d 98, the clash 300 and writing 1 still to come, and the 300 s of loop (+ a tail): well over 400, nowhere near the 1590 s of the whole
         self.assertGreater(with_sub["low_s"], 300)
-        self.assertLess(with_sub["high_s"], 1000)
+        self.assertLess(with_sub["high_s"], 1100)
         self.assertNotEqual((with_sub["low_s"], with_sub["high_s"]), (without["low_s"], without["high_s"]))
 
     def test_a_loop_that_is_slow_makes_the_estimate_longer_than_history_said(self):

@@ -20,7 +20,7 @@ import { readSiteReadiness, readinessForFilesScreen } from '../../../src/utils/s
 import { uploadEach, errorDetail, batchSummary } from '../../../src/utils/multiUpload';
 import { createSending } from '../../../src/utils/setSending';
 import { sameIdFor } from '../../../src/utils/uploadIdentity';
-import { justEnded } from '../../../src/utils/readingProgress';
+import { justEnded, readAfterChoice } from '../../../src/utils/readingProgress';
 import useSetRun from '../../../src/hooks/useSetRun';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import SiteReadinessNotice from '../../../src/components/SiteReadinessNotice';
@@ -338,6 +338,7 @@ export default function ProjectFilesScreen() {
   // files added to a run that reads its drawings are read with them: nothing to choose until it ends
   const readsAlready = setRun.live && !!setRun.run.reads_after;
   const readAfter = mayRead && (readsAlready || (readChoice ?? setRun.readBefore === false));
+  const readWords = readAfterChoice({ on: readAfter, choice: readChoice, readBefore: setRun.readBefore, asked: setRun.asked });
 
   // the list did not load (the phone was locked, or without a signal) and the server answers again: it is asked for
   // once more. And a file that came or went on another phone is seen here too.
@@ -1135,23 +1136,20 @@ export default function ProjectFilesScreen() {
               ) : null}
               {mayRead && isAdmin ? (
                 <View style={s.readAfterRow}>
-                  <Switch
-                    value={readAfter}
-                    onValueChange={setReadChoice}
-                    disabled={uploading || readsAlready}
-                    trackColor={{ false: colors.glass.border, true: colors.switchOn }}
-                    thumbColor={colors.switchThumb}
-                    activeThumbColor={colors.switchThumb}
-                    accessibilityLabel="Read the drawings when all files are uploaded"
-                  />
+                  {readWords.known ? (
+                    <Switch
+                      value={readAfter}
+                      onValueChange={setReadChoice}
+                      disabled={uploading || readsAlready}
+                      trackColor={{ false: colors.glass.border, true: colors.switchOn }}
+                      thumbColor={colors.switchThumb}
+                      activeThumbColor={colors.switchThumb}
+                      accessibilityLabel="Read the drawings when all files are uploaded"
+                    />
+                  ) : <ActivityIndicator color={colors.primary} />}
                   <View style={s.readAfterText}>
                     <Text style={s.readAfterTitle}>Read the drawings when all files are uploaded</Text>
-                    <Text style={s.readAfterHint}>
-                      {readAfter ? 'The lists, the 3D building, the problems to check and the picture questions are made by themselves.'
-                        : readChoice === null && setRun.readBefore
-                          ? 'Off, because the drawings of this job were read already. Turn it on, and they are read again together with the files you send.'
-                          : 'Off: every sheet is kept and can be searched. You start the reading in Takeoff & Model.'}
-                    </Text>
+                    <Text style={s.readAfterHint}>{readWords.hint}</Text>
                   </View>
                 </View>
               ) : null}

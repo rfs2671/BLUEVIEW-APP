@@ -81,6 +81,20 @@ export function justEnded(run) {
   return now - new Date(run.ended_at) < 86400000;
 }
 
+/**
+ * What stands beside "Read the drawings when all files are uploaded". `known`: the position of the switch means something:
+ * somebody chose, or the server said whether the drawings of this job were read before. Until then no switch is drawn.
+ */
+export function readAfterChoice({ on, choice, readBefore, asked }) {
+  if (on) return { known: true, hint: 'The lists, the 3D building, the problems to check and the picture questions are made by themselves.' };
+  if (choice === null && readBefore == null) {
+    return asked ? { known: true, hint: 'We could not check if the drawings of this job were read before. Turn this on to have them read when all files are in.' }
+      : { known: false, hint: 'Checking if the drawings of this job were read before.' };
+  }
+  if (choice === null && readBefore) return { known: true, hint: 'Off, because the drawings of this job were read already. Turn it on, and they are read again together with the files you send.' };
+  return { known: true, hint: 'Off: every sheet is kept and can be searched. You start the reading in Takeoff & Model.' };
+}
+
 /** "Ready between 3:40 and 4:05 PM" for one result of the run ('sheets' | 'results' | 'questions'), '' when it is there or not known. */
 export function partWhen(run, key) {
   const p = isLive(run) && Array.isArray(run.parts) ? run.parts.find((x) => x.key === key) : null;
@@ -92,6 +106,7 @@ export function partWhen(run, key) {
  * Everything the block draws, from the server's `run`:
  *   { title, words, detail, pct, needsLine, timeLine, clockLine, roughLine, asleepLine, notes, steps, parts, leaveLine, state, live, gaps }
  * `sendingHere`: THIS screen is sending files. Nobody is told they can leave while files are still being sent.
+ * `no_end`: the reading service is away and nobody can say how long. The server's `detail` says it, and no time is made up.
  * `gaps`: ready, but something that was sent is not in it. The server's words name it and are the title.
  */
 export function progressView(run, job, sendingHere) {
@@ -116,7 +131,7 @@ export function progressView(run, job, sendingHere) {
     detail: r.detail || '',
     pct: live || r.state === 'done' ? pct : null,
     needsLine: needs,
-    timeLine: r.asleep || needs ? '' : range ? `${cap(range)} left` : r.state === 'working' ? 'We will say how long it takes in a moment.' : '',
+    timeLine: r.asleep || needs || r.no_end ? '' : range ? `${cap(range)} left` : r.state === 'working' ? 'We will say how long it takes in a moment.' : '',
     clockLine: r.asleep || !when ? '' : `Everything should be ready ${when}.`,
     roughLine: !r.asleep && range && r.rough ? 'This is a first estimate. It gets closer as more is done.' : '',
     asleepLine: r.asleep ? r.asleep_words || '' : '',

@@ -143,7 +143,7 @@ async def save_weight(db, project_id: str, file_id: str, data: bytes) -> None:
         await db[COLLECTION].update_one(
             {"_id": str(file_id)},
             {"$set": {"project_id": str(project_id), "weight": pages, "size": len(data),
-                      "hash": hashlib.md5(data).hexdigest(), "begun_at": None, "opened": {}, "going": {},
+                      "hash": hashlib.md5(data).hexdigest(), "begun_at": None, "opened": {}, "ever": {}, "going": {},
                       "times": {}, "at": datetime.now(timezone.utc)}}, upsert=True)
     except Exception as e:
         log.warning("a file's weight was not kept: %r", e)
@@ -203,7 +203,10 @@ class Away:
 
     It ends. Each call is asked for GIVE_UP_S from ITS OWN first refusal, however late in an outage it was sent. An
     error of its own (500, 502) that one page alone meets may be about the page: given up after ERROR_S, and after
-    OWN_MOST while others are answered. A page refused so alone for ALONE_S is given up too."""
+    OWN_MOST while others are answered. A page refused so alone for ALONE_S is given up too.
+
+    WHEN IT IS BACK is known only while the service names a time at least as long as it has been away already
+    (`named`, never cut). A short pause named again and again is no promise."""
 
     FIRST_S, MOST_S, GAP_S, LOOK_S = 5.0, 60.0, 2.0, 5.0
     GIVE_UP_S, ERROR_S, ALONE_S, OWN_MOST, STALE_S = 12 * 3600.0, 1200.0, 7200.0, 5, 900.0
@@ -215,14 +218,34 @@ class Away:
         self.since: Optional[float] = None          # the first refusal since the last answer
         self.until, self.last, self.times, self.answers, self.waiting = 0.0, 0.0, 0, 0, 0
         self.told = False                           # `until` is the service's own word
+        self.named: Optional[float] = None          # when it said it is back, whole, while that can be believed
         self._met: set = set()                      # the pages refused since the last answer
+        self._out: Dict[int, float] = {}            # the calls on their way now, and since when
 
     def _long_ago(self) -> bool:
         """Nobody has asked for a while: what was then says nothing about now."""
         return self.since is not None and self.clock() > max(self.last, self.until) + self.STALE_S
 
     def _over(self) -> None:
-        self.since, self.until, self.times, self.told, self._met = None, 0.0, 0, False, set()
+        self.since, self.until, self.times, self.told, self.named, self._met = None, 0.0, 0, False, None, set()
+
+    def sent(self, call: Refused) -> None:
+        self._out[id(call)] = self.clock()
+
+    def back(self, call: Refused) -> None:
+        self._out.pop(id(call), None)
+
+    def _names(self, now: float, retry_after: Optional[float]) -> None:
+        """The service's word on when it is back, before `until` is moved."""
+        known = self.named is not None and now < self.named
+        if retry_after is None:
+            self.named = self.named if known else None
+            return
+        end = now + retry_after
+        if known and end <= self.named + self.MOST_S:       # it keeps to its word, or is back sooner
+            self.named = end if now >= self.until else max(self.named, end)
+        else:
+            self.named = end if retry_after >= now - self.since else None
 
     def answered(self) -> None:
         self._over()
@@ -248,6 +271,7 @@ class Away:
         call.later = not error and left > 0 and not alone
         if left <= 0 or alone or call.own >= self.OWN_MOST:
             return False
+        self._names(now, retry_after)
         told = None if retry_after is None else min(max(retry_after, self.GAP_S), self.TOLD_MOST_S)
         if now >= self.until:                       # pages refused in one moment are one refusal
             self.times += 1
@@ -278,12 +302,15 @@ class Away:
         return self.clock() - began
 
     def said(self) -> Optional[Dict[str, Any]]:
-        """{since, until, told} on the wall clock while the service turns us away, else None. `told`: `until` is what
-        the service itself said."""
+        """{since, until, told, named, others} on the wall clock while the service turns us away, else None. `until`: we ask
+        again then; `told`: because it said so. `named`: when it said it is back, whole, or None when that is not known.
+        `others`: calls sent before the first refusal are still being answered, so it is one page that is refused."""
         if self.since is None or self._long_ago():
             return None
         now, wall = self.clock(), time.time()
-        return {"since": round(wall - (now - self.since), 1), "until": round(wall + self.until - now, 1), "told": self.told}
+        return {"since": round(wall - (now - self.since), 1), "until": round(wall + self.until - now, 1), "told": self.told,
+                "named": None if self.named is None else round(wall + self.named - now, 1),
+                "others": any(at <= self.since for at in self._out.values())}
 
 
 #: one service, one process: what one page learns every page knows
@@ -327,7 +354,7 @@ class FileClock:
 
     def opened(self, page: int, seconds: float) -> None:
         self._opened[str(int(page))] = round(float(seconds), 2)
-        self._set(opened=dict(self._opened), opened_at=self.now())
+        self._set(opened=dict(self._opened), opened_at=self.now(), **{f"ever__{int(page)}": True})
 
     def known(self, hints: Dict[int, float]) -> None:
         """The file is open: how many calls each page is expected to make."""
@@ -412,6 +439,9 @@ def file_facts(row: Optional[dict], *, state: str, size: float, now: float) -> D
     opened = {int(p): float(s) for p, s in (row.get("opened") or {}).items()} if row.get("begun_at") else {}
     out["pages"], out["mb"] = n, sum(w[0] for w in weight)
     out["opened_work"] = sum(plan_eta.open_work(weight[p - 1][0]) for p in opened if 0 < p <= n)
+    # A FILE OPENED AGAIN (it gave way, or the server restarted) IS NO PROGRESS: each page counts once in the bar
+    once = {int(p) for p in row.get("ever") or {}} | set(opened)
+    out["opened_once"] = sum(plan_eta.open_work(weight[p - 1][0]) for p in once if 0 < p <= n)
     out["opened_pages"], out["open_cpu_s"] = len(opened), sum(opened.values())
     out["pages_read"] = len(times)
     if opened:

@@ -43,7 +43,8 @@ class _Run(_Case):
     def drive(self, db, go, env=None):
         async def said(value):
             return value
-        with patch.object(server, "_spot_prepare", self._prepare), \
+        made = {"made": ["lists", "3D building", "problems to check"], "lacking": [], "counted": True}     # its reading stores no rows
+        with patch.object(server, "_spot_prepare", self._prepare), patch.object(server, "_set_run_made", lambda pid: said(made)), \
                 patch.object(server, "_spot_blockers", lambda pid: said({})), \
                 patch.object(server, "_no_usable_pages", lambda pid: said(self.usable)), \
                 patch.object(server, "_unkept_copy_refusal", lambda pid: said(self.kept)):

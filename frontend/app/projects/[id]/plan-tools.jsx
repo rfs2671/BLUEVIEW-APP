@@ -25,7 +25,7 @@ import ReadingProgress from '../../../src/components/ReadingProgress';
 import useSetRun from '../../../src/hooks/useSetRun';
 import { partWhen } from '../../../src/utils/readingProgress';
 import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
-import { failedLine, missingLine, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
+import { notInNumbers, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -689,8 +689,7 @@ export default function ProjectPlanToolsScreen() {
   const downloadsWhy = downloadsWhyWords({ online: isOnline, load: readingPart.loadState, running: reading.running });
   const readyLine = hero.kind === 'ready' ? hero.title : null;
   // Said while the numbers are on the screen: files that are not in them, and a set that changed since.
-  const someFailed = failedLine(filesPart.data);
-  const missing = missingLine(filesPart.data);
+  const missing = notInNumbers(filesPart.data);
   // not while one is running or in line: there is nothing to press
   const changed = running || reading.queued ? '' : changedSentence(filesPart.data);
   // The files did not answer while numbers are on the page, the last reading's or older ones: whether the drawings
@@ -743,10 +742,10 @@ export default function ProjectPlanToolsScreen() {
                       : <Text style={[styles.jobName, text]}>This job</Text>}
                   <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
                 </View>
-                {readyLine ? <StatusPill tone={someFailed || missing || changed || unchecked ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
+                {readyLine ? <StatusPill tone={missing.gaps || changed || unchecked ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
               </View>
-              {someFailed ? <Text style={[styles.body2, text]}>{someFailed}</Text> : null}
-              {missing ? <StatusPill tone="warn">{missing}</StatusPill> : null}
+              {!missing.words ? null : missing.gaps ? <StatusPill tone="warn">{missing.words}</StatusPill>
+                : <Text style={[styles.body2, text]}>{missing.words}</Text>}
             </GlassCard>
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>

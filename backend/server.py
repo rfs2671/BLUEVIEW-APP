@@ -71879,6 +71879,7 @@ async def _index_single_page(
             asked_at = _time.monotonic()
             went_out += 1
             resp, call_exc = None, None
+            page_clock.SERVICE.sent(refusals)
             try:
                 async with ServerHttpClient(timeout=call_timeout) as client_http:
                     resp = await client_http.post(
@@ -71903,6 +71904,8 @@ async def _index_single_page(
                     )
             except Exception as e:
                 call_exc = e
+            finally:
+                page_clock.SERVICE.back(refusals)
             never_left = type(call_exc).__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout")
             status = resp.status_code if resp is not None else 0
             if not never_left and status != 429 and status < 500:
@@ -72677,11 +72680,18 @@ def _plan_index_due(now: datetime) -> dict:
 async def _claim_plan_index_job(worker: str) -> Optional[dict]:
     """The next runnable job, atomically. COMPANIES TAKE TURNS: the company
     served longest ago first, its oldest file (lib.run_queue.service_order),
-    so one company's big upload does not hold every other company's."""
+    so one company's big upload does not hold every other company's. A FILE THAT
+    WAITED FOR THE READING SERVICE COMES AFTER THOSE NOT BEGUN, of its company,
+    and of all of them while the service is away: one of them may need nothing of
+    it (a copy of a file already read)."""
     now = datetime.now(timezone.utc)
     due = _plan_index_due(now)
     rows = await db[PLAN_INDEX_JOBS].find(due).to_list(5000)
-    for row in run_queue.service_order(rows, await run_queue.turns_for(db, "index")):
+    waited = lambda j: j.get("wait_reason") == SERVICE_WAIT
+    order = run_queue.service_order(rows, await run_queue.turns_for(db, "index"), last=waited)
+    if page_clock.SERVICE.said():
+        order.sort(key=waited)
+    for row in order:
         job = await db[PLAN_INDEX_JOBS].find_one_and_update(
             {"_id": row["_id"], **due},
             {"$set": {"status": "running", "worker": worker, "started_at": now, "updated_at": now,
@@ -90760,39 +90770,108 @@ async def _set_run_read(pid: str, run: dict) -> Tuple[bool, Optional[str]]:
     return True, refused
 
 
-async def _set_run_gaps(pid: str, sit: dict) -> Tuple[str, str]:
-    """What was sent and is not in the results, by its name: (for the headline, whole sentences); ("", "") when
-    everything is there. Never raises."""
-    unread, before, partly, pages = list(sit["unread"]), [], [], None
+async def _not_in_the_numbers(pid: str, *, missing: Tuple[str, ...] = (), unread: Tuple[str, ...] = (),
+                              states: Optional[List[Tuple[dict, dict]]] = None, left_out: Optional[dict] = None) -> Tuple[str, str]:
+    """THE ONE LIST OF WHAT IS NOT IN THE RESULTS: every drawing and sheet of the JOB, whichever upload brought it, by
+    its name: (for the headline, whole sentences); ("", "") when everything is there. The last word of the bar, the
+    notice and Takeoff & Model say it. `missing`: files that did not arrive; `unread`: files known to be unread, for
+    when the rest cannot be looked up; `left_out` {file id: why}: whole files another one replaces. Never raises."""
+    names = plan_set_run._names
+    unread, before, partly, never, skipped, aside, replaced, pages = list(unread), [], [], [], [], [], [], None
+    if left_out is None:
+        try:
+            left_out = (await db[PLAN_FILE_SUMMARIES].find_one({"_id": str(pid)}) or {}).get("left_out")
+        except Exception as e:
+            logger.warning(f"plan set run {pid}: replaced drawings not looked up: {e!r}")
+    left_out = left_out or {}
     try:
-        states = [(f, s) for f, s in await _drawing_states(pid)
-                  if str(f["_id"]) in set(sit["file_ids"]) or f.get("name") in unread]
+        if states is None:
+            states = await _drawing_states(pid)
+        named = [(str(f.get("name") or "a file"), f, s) for f, s in states]
+        failed = [(n, s) for n, _f, s in named if s["state"] == "failed"]
         # a newer version that could not be read: the pages of the one before are still in the numbers
-        before = [str(f.get("name")) for f, s in states if s["state"] == "failed" and s.get("earlier")]
-        partly = [str(f.get("name")) for f, s in states if s["state"] == "failed" and s.get("in_numbers") and not s.get("earlier")]
-        unread = [n for n in unread if n not in before and n not in partly] + [
-            str(f.get("name") or "a file") for f, s in states if s["state"] == "failed" and not s.get("in_numbers")]
-        pages = _missing_pages(states)
+        before = [n for n, s in failed if s.get("earlier")]
+        partly = [n for n, s in failed if s.get("in_numbers") and not s.get("earlier")]
+        unread = [n for n in unread if n not in before and n not in partly] + [n for n, s in failed if not s.get("in_numbers")]
+        never = [n for n, _f, s in named if s["state"] == "waiting" and not s.get("pages")]
+        unused = [(n, s) for n, _f, s in named if s["state"] == "not_used" and not s.get("own_report")]
+        skipped = [n for n, s in unused if s["label"].startswith("Not read")]
+        aside = [n for n, s in unused if n not in skipped]
+        replaced = [n for n, f, s in named if drawing_files.wholly_left_out(left_out.get(str(f["_id"])))]
+        # the second copy of a file: its unread pages are those of the first, said once
+        pages = _missing_pages([(f, s) for _n, f, s in named if not drawing_files.is_a_copy(left_out.get(str(f["_id"])))])
     except Exception as e:
         logger.warning(f"plan set run {pid}: unread pages not counted: {e!r}")
-    unread, missing = list(dict.fromkeys(unread)), sit["upload"]["missing"]
-    short = [f"{plan_set_run._names(unread, 2)} could not be read"] if unread else []
+    unread, missing = list(dict.fromkeys(unread)), list(missing)
+    never += skipped
+    was = lambda n: "is" if len(set(n)) == 1 else "are"
+    short = [f"{names(unread, 2)} could not be read"] if unread else []
     if before:
-        short.append(f"the new {plan_set_run._names(before, 2)} could not be read")
+        short.append(f"the new {names(before, 2)} could not be read")
     if missing:
-        short.append(f"{plan_set_run._names(missing, 2)} did not arrive")
+        short.append(f"{names(missing, 2)} did not arrive")
+    if never:
+        short.append(f"{names(never, 2)} {was(never)} not read")
     if pages and not short:
         short.append("some sheets could not be read")
     if partly and not pages:
-        short.append(f"{plan_set_run._names(partly, 2)} could not be read in full")
+        short.append(f"{names(partly, 2)} could not be read in full")
     said = [drawing_files.unread_files_sentence(unread), pages]
     if partly and not pages:
-        said.append(f"{plan_set_run._names(partly)} could not be read in full.")
+        said.append(f"{names(partly, 99)} could not be read in full.")
     if before:
-        said.append(f"The new version of {plan_set_run._names(before)} could not be read, so the one before is used.")
+        said.append(f"The new version of {names(before, 99)} could not be read, so the one before is used.")
     if missing:
-        said.append(f"{plan_set_run._names(missing)} did not arrive. Send {'it' if len(missing) == 1 else 'them'} again.")
+        said.append(f"{names(missing, 99)} did not arrive. Send {'it' if len(missing) == 1 else 'them'} again.")
+    if never:
+        said.append(f"{names(never, 99)} {was(never)} not read, so {'it is' if len(set(never)) == 1 else 'they are'} not in these numbers.")
+    # meant so, and nothing is wrong: said, but no reason to look twice
+    if replaced:
+        said.append(f"{names(replaced, 99)} {was(replaced)} not used: another drawing has the same sheet numbers and is used instead.")
+    if aside:
+        said.append(f"{names(aside, 99)} {was(aside)} set aside and not used.")
     return " and ".join(short), " ".join(s for s in said if s)
+
+
+async def _set_run_gaps(pid: str, sit: dict) -> Tuple[str, str]:
+    return await _not_in_the_numbers(pid, missing=sit["upload"]["missing"], unread=sit["unread"])
+
+
+async def _set_run_made(pid: str) -> dict:
+    """What the finished reading made, looked up as Takeoff & Model does: {made, lacking: names of results, counted:
+    whether anything was}. A result that cannot be looked up is in neither. Never raises."""
+    made, lacking, counted = ["lists"], [], None
+    try:
+        d = await _takeoff_summary_for(pid)
+        rows = d.get("by_trade") or []
+        counted = any(int(t.get("counted") or 0) > 0 for t in rows) if rows else int(d.get("checked") or 0) > 0
+    except Exception as e:
+        logger.warning(f"plan set run {pid}: the lists were not looked up: {e!r}")
+
+    async def model():
+        from lib import plan_model3d as _m3
+        return _m3.summary(await _model3d_build(pid), pid)
+    for name, look in (("3D building", model), ("problems to check", lambda: _clash_payload(pid))):
+        try:
+            (made if (await look())["status"] == "ready" else lacking).append(name)
+        except Exception as e:
+            logger.warning(f"plan set run {pid}: {name} not looked up: {e!r}")
+    return {"made": made, "lacking": lacking, "counted": counted}
+
+
+async def _questions_to_answer(pid: str) -> Optional[int]:
+    """How many picture questions wait for an answer, from the three lists the questions screen reads; None when one
+    of them cannot be read, or says that some are still to be made."""
+    n, more = 0, False
+    try:
+        for ask in (list_spot_questions, list_deck_height_questions, list_wall_questions):
+            got = await ask(pid, current_user=None)
+            n += sum(1 for q in got["questions"] if not q.get("answer"))
+            more = more or got.get("state") == "needs_prepare"
+    except Exception as e:
+        logger.warning(f"plan set run {pid}: questions not counted: {e!r}")
+        return None
+    return None if more and not n else n
 
 
 async def _set_run_over(pid: str, run: dict, state: str, words: str, detail: str = "", gaps: bool = False,
@@ -90876,18 +90955,27 @@ async def _set_run_step(pid: str, run: dict) -> None:
         short, gaps = await _set_run_gaps(pid, sit)
         if set(sit["there"]) - set(sit["unread"]):
             await plan_set_run.keep_paces(db, run, sit["facts"])
-            await _set_run_over(pid, run, "done", f"Read, but {short}" if gaps else "Every sheet is read", gaps, bool(gaps))
+            await _set_run_over(pid, run, "done", f"Read, but {short}" if short else "Every sheet is read", gaps, bool(short))
         elif sit["unread"]:
             await _set_run_over(pid, run, "stopped", "The drawings could not be read", gaps, True)
         else:
             await _set_run_over(pid, run, "stopped", "Nothing to read", "None of the files sent is a drawing we can read.")
         return
-    elif rd["state"] == "done":
+    if rd["state"] != "done" and run.get("made"):
+        fields["made"] = None           # the plans are read once more: what the reading before made says nothing now
+    if rd["state"] == "done":
         if sit["outcome"] != "done":
             await plan_set_run.keep(db, pid, run, fields)
+            gaps = (await _set_run_gaps(pid, sit))[1]
             await _set_run_over(pid, run, "stopped", "The reading stopped",
-                                "The app could not finish reading the drawings. Open Takeoff & Model to see why and start it again.")
+                                "The app could not finish reading the drawings. Open Takeoff & Model to see why and start it again."
+                                + (f" {gaps}" if gaps else ""))
             return
+        if not run.get("made"):
+            fields["made"] = run["made"] = await _set_run_made(pid)
+        for p in view["parts"]:
+            if p["key"] == "results":
+                p["words"] = plan_set_run.results_words(run["made"])
         if q["state"] == "later":           # asked at every look until they are in the queue
             if await _spot_run(pid, by=run.get("by")):
                 fields["questions_asked"] = now
@@ -90895,15 +90983,16 @@ async def _set_run_step(pid: str, run: dict) -> None:
             await plan_set_run.keep(db, pid, run, fields)
             await plan_set_run.keep_paces(db, run, sit["facts"])
             short, gaps = await _set_run_gaps(pid, sit)
-            ready = ("The lists, the 3D building, the problems to check and the picture questions are ready."
-                     if q["state"] == "done" else "The lists, the 3D building and the problems to check are ready.")
             asked_for = q.get("outcome") in (None, "done")
+            open_n = await _questions_to_answer(pid) if q["state"] == "done" and asked_for else None
             if not asked_for:
                 short = " and ".join(x for x in (short, "the picture questions are not") if x)
                 gaps = " ".join(x for x in (gaps, "The picture questions could not be made. Open them and tap the button to try again.") if x)
-                ready = "The lists, the 3D building and the problems to check are ready."
-            await _set_run_over(pid, run, "done", f"Ready, but {short}" if gaps else "Your drawings are ready",
-                                f"{gaps} {ready}" if gaps else ready, bool(gaps), () if asked_for else ("questions",))
+            empty, ready = plan_set_run.end_words(run["made"], open_n)
+            if empty:
+                short = " and ".join(x for x in (empty, short) if x)
+            await _set_run_over(pid, run, "done", f"Ready, but {short}" if short else "Your drawings are ready",
+                                f"{gaps} {ready}" if gaps else ready, bool(short), () if asked_for else ("questions",))
             return
     await plan_set_run.keep(db, pid, run, fields)
 
@@ -93263,7 +93352,7 @@ async def _drawing_rows(pid: str) -> List[dict]:
 
 #: One document a project, its _id the project id: {pages: {file_id: complete
 #: pages}, unfinished: {file_id: n}, unrendered: {file_id: n}, tried_out:
-#: {file_id: n}, left_out: {file_id: sentence}}, worked out when a file finishes indexing, so the status
+#: {file_id: n}, left_out, in_use: {file_id: sentence}}, worked out when a file finishes indexing, so the status
 #: route reads it instead of the index rows.
 PLAN_FILE_SUMMARIES = "plan_file_summaries"
 
@@ -93275,7 +93364,7 @@ async def _store_drawing_summary(pid: str) -> None:
         files = await _drawing_rows(pid)
         pages = await db.document_page_index.find(
             {"project_id": pid},
-            {"file_id": 1, "sheet_number": 1, "superseded_by": 1,
+            {"file_id": 1, "sheet_number": 1, "superseded_by": 1, "file_hash": 1,
              "page_complete": 1, "kept_reading": 1, "render_failed": 1,
              "read_tries": 1}).to_list(50000)
         count: Dict[str, int] = {}
@@ -93297,7 +93386,8 @@ async def _store_drawing_summary(pid: str) -> None:
             {"_id": pid},
             {"$set": {"project_id": pid, "pages": count, "unfinished": unfinished,
                       "unrendered": unrendered, "tried_out": tried_out,
-                      "left_out": drawing_files.files_left_out(files, pages)}},
+                      "left_out": drawing_files.files_left_out(files, pages),
+                      "in_use": drawing_files.files_in_use(files, pages)}},
             upsert=True)
     except Exception as e:
         logger.warning("drawing summary of %s not stored: %r", pid, e)
@@ -93600,8 +93690,13 @@ async def get_drawing_files_status(project_id: str, current_user=Depends(get_pro
     states = await _drawing_states(pid, admin=_admin_like(current_user), summary=summary or {})
     left_out = (summary or {}).get("left_out") or {}
     out = [{"file_id": str(f["_id"]), "name": f.get("name"), **s,
-            "not_used": left_out.get(str(f["_id"]))} for f, s in states]
+            "not_used": left_out.get(str(f["_id"])), "in_use": ((summary or {}).get("in_use") or {}).get(str(f["_id"]))}
+           for f, s in states]
+    run = await db[plan_set_run.RUNS].find_one({"_id": pid}, {"state": 1, "view.missing": 1}) or {}
+    never_came = [] if run.get("state") == plan_set_run.OPEN else (run.get("view") or {}).get("missing") or []
+    gaps = await _not_in_the_numbers(pid, missing=tuple(never_came), states=states, left_out=left_out)
     return {"files": out,
+            "not_in_numbers": {"gaps": bool(gaps[0]), "words": gaps[1]},
             "missing_pages": _missing_pages(states),
             "failed_count": sum(1 for f in out if f["state"] == "failed" and not f.get("in_numbers")),
             "held_reason": await _held_for_pages(pid, await _reindex_in_flight(pid), queued=True),

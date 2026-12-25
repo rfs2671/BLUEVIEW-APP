@@ -103,6 +103,8 @@ class Day:
         self.db, self.r2, self.pages = H.YieldingDB(), H.FakeR2(), {}
         self.posts, self.asked, self.paid = [], collections.Counter(), collections.Counter()
         self.readings, self.tasks = [], []
+        #: what the stand-in reading is said to have made (it stores no rows); None: the server looks for itself
+        self.made = {"made": ["lists", "3D building", "problems to check"], "lacking": [], "counted": True}
 
     @property
     def now(self) -> float:
@@ -158,6 +160,7 @@ class Day:
     def patched(self):
         async def said(v):
             return v
+        look = server._set_run_made
         now = _datetime(self.clock)
         with contextlib.ExitStack() as st:
             st.enter_context(patch.object(time, "monotonic", lambda: 1000.0 + self.clock.t))
@@ -172,6 +175,7 @@ class Day:
                     (page_clock, "SERVICE", self.away()), (server, "db", self.db),
                     (server, "_render_pdf_page", lambda path, n, dpi: open(path, "rb").read() + b"|%d" % n),
                     (plan_extract, "extract_page", _extract), (server, "_plan_glyph_pass", self._reading),
+                    (server, "_set_run_made", lambda p: said(self.made) if self.made else look(p)),
                     (server, "_spot_prepare", self._questions), (server, "_spot_blockers", lambda p: said({})),
                     (server, "_no_usable_pages", lambda p, **k: said(None)), (server, "_unkept_copy_refusal", lambda p: said(None)),
                     (drawing_files, "refused_at_the_door", lambda b: None), (server, "_enqueue_sheet_tiles", lambda *a, **k: said("off")),

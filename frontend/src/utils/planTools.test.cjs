@@ -144,6 +144,12 @@ ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reas
   && M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings' }) }).badge
     === 'Not ready yet: The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'
   && !M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'x' }) }).canOpen, '3D card: not ready is one plain sentence and does not open');
+// after a finished reading nothing is "waiting": the card says what is true when nothing came of it
+const gone = { status: 'not_ready', reason: 'no plan rows are stored for this project' };
+const mGone = M.modelCard({ load: 'ok', model: M.normalizeModel(gone), finished: true });
+const pGone = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'no clash list is stored for this project' }), finished: true });
+ok(/^Cannot be made from these drawings\. No walls, structure, rooms or pipes could be read/.test(mGone.badge) && !mGone.canOpen
+  && /^The last reading made no list of problems\./.test(pGone.badge) && !/Waiting/.test(mGone.badge + pGone.badge), '3D and problems: read, and nothing came of it, is not "waiting"');
 const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', items: [
   { id: 'a', track: 'post_co', status: 'flag' }, { id: 'b', track: 'post_co', status: 'flag' }, { id: 'c', track: 'post_co', status: 'within_tolerance' }, { id: 'd', track: 'filed', status: 'flag' }] });
 const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });

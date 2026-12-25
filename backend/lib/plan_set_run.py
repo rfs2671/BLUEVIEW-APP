@@ -160,6 +160,7 @@ def _steady(kept: Optional[dict], lo: float, hi: float, now: datetime) -> Tuple[
 LATER_WHY = {
     "call": "The service that reads the sheets is answering more slowly than before.",
     "away": "The service that reads the sheets is busy. We ask again by ourselves until it answers. Nothing is lost.",
+    "was_away": "The service that reads the sheets was busy for a while, so this takes longer.",
     "open": "These drawings take longer to open than expected.",
     "ahead": "Other drawings are being read first.",
     "limit": "Your company has reached today's limit of drawing pages. Reading goes on by itself after midnight "
@@ -170,8 +171,33 @@ LATER_WHY = {
 }
 
 
+#: nobody can say when the reading service is back (plan_eta.outage): said instead of a time
+NO_END = "The reading service is busy. We keep trying. We cannot say yet when it will be ready."
+#: a refusal is a pause and no outage before nobody was answered for this long
+OUTAGE_S = 20
+
+
+def _in_about(seconds: float) -> str:
+    """"about 5 hours", never less than it is: to 5 minutes up to an hour, to the half hour after that."""
+    m = max(1, -(-int(seconds) // 60))
+    if m >= 60:
+        halves = -(-m // 30)
+        return f"about {_n(halves // 2, 'hour', 'hours')}{' 30 minutes' if halves % 2 else ''}"
+    return f"about {_n(m if m <= 10 else min(60, -(-m // 5) * 5), 'minute', 'minutes')}"
+
+
+def _busy_words(est: dict) -> str:
+    """The reading service is away: until when, by its own word, or that nobody can say."""
+    if est.get("no_end"):
+        return NO_END
+    return (f"The reading service is busy and asked us to come back in {_in_about(est['needs']['away'])}. "
+            "We try again by ourselves. Nothing is lost.")
+
+
 def _why_later(was: dict, est: dict, facts: dict) -> str:
     """What moved the end: the need that grew the most, and whether its pace or its amount did."""
+    if was.get("away") and not est["needs"].get("away"):
+        return "was_away"
     if est.get("slow"):
         return "slow"
     needs, before = est["needs"], was.get("needs") or {}
@@ -220,8 +246,8 @@ def _now_words(sit: dict, est: dict) -> Tuple[Optional[str], str, str]:
     if q.get("state") == "running":
         n = int(q.get("pages") or 0)
         return "questions", WORDS["questions"], f"{min(int(q.get('done') or 0), n)} of {_n(n, 'page', 'pages')} looked at" if n else ""
-    if idx["open"] and idx.get("away") and idx.get("step") != "open":
-        return "sheets", WORDS["sheets"], f"{idx['read']} of {_n(idx['all_pages'], 'sheet', 'sheets')} read. {LATER_WHY['away']}"
+    if idx["open"] and idx.get("away"):     # whatever file is opened meanwhile, its sheets wait for the service
+        return "sheets", "Waiting for the reading service", f"{idx['read']} of {_n(idx['all_pages'], 'sheet', 'sheets')} read. {_busy_words(est)}"
     if idx["open"]:
         where = f"{idx['name']}: " if idx.get("name") else ""
         if idx.get("step") == "open":
@@ -263,9 +289,10 @@ def _parts(est: dict, sit: dict, now: datetime) -> List[dict]:
 
     def part(key, words, ready, lo, hi):
         waits = bool(sit.get("held")) and key != "sheets" and not ready         # for a person: no time is known
+        none = ready or waits or est["no_end"]
         out.append({"key": key, "words": words, "ready": bool(ready), "waits": waits,
-                    "ready_from": None if ready or waits else _iso(now + timedelta(seconds=lo)),
-                    "ready_to": None if ready or waits else _iso(now + timedelta(seconds=hi))})
+                    "ready_from": None if none else _iso(now + timedelta(seconds=lo)),
+                    "ready_to": None if none else _iso(now + timedelta(seconds=hi))})
     part("sheets", "Every sheet that could be read, to look at and search" if sit.get("unread") else
          "Every sheet, to look at and search", not (sit["index"]["open"] or sit["upload"]["sending"]),
          est["index_low_s"], est["index_high_s"])
@@ -275,6 +302,38 @@ def _parts(est: dict, sit: dict, now: datetime) -> List[dict]:
     if q.get("state") != "off":
         part("questions", "The picture questions", q.get("state") == "done" and q.get("outcome") in (None, "done"), est["low_s"], est["high_s"])
     return out
+
+
+def _all_of(names: List[str]) -> str:
+    """"the lists, the 3D building and the problems to check"."""
+    the = [f"the {n}" for n in names]
+    return " and ".join(x for x in (", ".join(the[:-1]), the[-1]) if x)
+
+
+def results_words(made: dict) -> str:
+    """The results that are there to open, as the list of results names them. `made`: server._set_run_made."""
+    words = _all_of(made["made"])
+    return words[0].upper() + words[1:]
+
+
+def end_words(made: dict, questions: Optional[int]) -> Tuple[str, str]:
+    """(for the headline when nothing could be made, whole sentences): what a finished reading left, and only that. No
+    result is called ready that is not there. `questions`: how many wait for an answer; None: not known, or none were
+    asked for."""
+    there, lacking = made["made"] + (["picture questions"] if questions else []), made["lacking"]
+    nothing = made["counted"] is False and len(lacking) == 2
+    said = []
+    if not nothing:
+        said.append(f"{_all_of(there)[0].upper()}{_all_of(there)[1:]} are ready.")
+        if made["counted"] is False:
+            said.append("Nothing could be counted for the lists.")
+    if lacking:
+        said.append(f"{_all_of(lacking)[0].upper()}{_all_of(lacking)[1:]} could not be made from these drawings. Takeoff & Model says why.")
+    if nothing and questions:
+        said.append("The picture questions are ready.")
+    if questions == 0:
+        said.append("There is nothing to ask you.")
+    return "nothing could be counted or built from these drawings" if nothing else "", " ".join(said)
 
 
 def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
@@ -315,22 +374,30 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
     base = promise.get("base") or {}
     told = _when(base.get("mid"))
     here = {"mid": _iso(mid), "at": _iso(now), "needs": est["needs"], "paces": est["paces"]}
-    if not told or mid < told or went_back:
+    no_end = est["no_end"]
+    if no_end:                              # no time is said; what was said before it is kept, to be spoken of after
+        base = {**(base or here), "away": True}
+    elif not told or mid < told or went_back:
         base = here
     elif not held and mid > told + timedelta(seconds=min(max(LATER_LEAST_S, LATER_SHARE * (mid - now).total_seconds()), LATER_MOST_S)):
         kind = _why_later({**base, "gone": (now - (_when(base.get("at")) or now)).total_seconds()}, est, facts)
-        if not first_look or kind in ("limit", "ahead"):
+        if not first_look or kind in ("limit", "ahead", "was_away"):
             later = {"key": f"later:{kind}:{_iso(now)}", "words": LATER_WHY[kind], "at": _iso(now)}
             if notes and notes[-1]["key"].startswith(f"later:{kind}:"):
                 notes[-1] = later
             else:
                 notes.append(later)
         base = here
+    base = base if no_end else {k: v for k, v in base.items() if k != "away"}
     if est["slow"]:
         say(f"slow:{est['slow']}", LATER_WHY["slow"])
+    timed = not (held or no_end)
+    start, end = (start, end) if timed else (None, None)
     promise = None if held else {"from": _iso(start), "to": _iso(end), "base": base}
 
     key, words, detail = _now_words(sit, est)
+    if no_end and NO_END not in detail:     # the floor plans are read while the sheets of a later drawing wait
+        detail = f"{detail}. {NO_END}" if detail else NO_END
     by_step: Dict[str, List[plan_eta.Piece]] = {}
     for p in est["pieces"]:
         by_step.setdefault(STEP_OF.get(p.key, "plans"), []).append(p)
@@ -350,14 +417,14 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
         steps.append({"key": s, "words": WORDS[s], "state": "done" if over else "now" if s == key or (s == "send" and sit["upload"]["sending"]) else "next"})
     view = {"run_id": run.get("run_id"), "state": "working", "computed_at": _iso(now), "opened_at": _iso(_when(run.get("opened_at"))),
             "bar": round(bar, 4), "step": key, "words": words, "detail": detail, "steps": steps,
-            "ready_from": None if held else _iso(start), "ready_to": None if held else _iso(end), "rough": first_look,
+            "ready_from": _iso(start), "ready_to": _iso(end), "no_end": no_end, "rough": first_look,
             "sending": sit["upload"]["sending"], "needs_you": needs_you(held), "files_here": sit.get("files_here"),
             "basis": est["basis"], "parts": _parts(est, sit, now),
             "notes": [{"words": n["words"], "at": n["at"]} for n in notes[-NOTES_KEPT:]],
             "missing": sit["upload"]["missing"], "unread": sit.get("unread") or [],
             "reads_after": facts["reading"].get("state") != "off"}
     shown = list(run.get("shown") or [])
-    if new and not held:
+    if new and timed:
         shown = (shown + [{"at": _iso(now), "from": _iso(start), "to": _iso(end), "bar": round(bar, 3)}])[-SAID_KEPT:]
     keep = {"view": view, "bar": kept_bar, "promise": promise, "notes": notes[-20:], "shown": shown,
             "known": keys, "sending_over": bool(run.get("sending_over") or not sit["upload"]["sending"]),
@@ -421,7 +488,7 @@ async def _joined(db, pid: str, company_id: str, by, source: str, read_after: bo
                  "source": source, "read_after": bool(read_after), "state": OPEN, "upload": None, "here": {}, "came": {},
                  "view": None, "bar": None, "promise": None, "notes": [], "shown": [], "known": None, "sending_over": False,
                  "seen": {}, "ended_at": None, "notified": False, "reading_asked": None, "questions_asked": None, "asks": 0, "settled": False,
-                 "waits_told": None}
+                 "waits_told": None, "made": None}
         try:
             await db[RUNS].update_one({"_id": pid, "state": {"$ne": OPEN}}, {"$set": fresh}, upsert=not run)
         except DuplicateKeyError:           # opened by another request in the same moment
@@ -768,7 +835,6 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
                 taken.append((_when(removed[fid]), name))
             deleted_names.append(name)
             names.append(name)
-            keys.append(name)
             continue
         f = page_clock.file_facts(clock, state=state, size=float(clock.get("size") or 4e6), now=now.timestamp())
         total = int(j.get("pages_total") or 0)
@@ -931,10 +997,12 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
         away = [c["away"] for c in clocks.values() if c.get("away")]
         service = away[0] if away else None
     away_s = back_s = 0.0
-    if service and left_pages:
+    at = now.timestamp()
+    if service and left_pages and not service.get("others") and not limit_until and at - float(service["since"]) >= OUTAGE_S:
         index["away"] = float(service["since"])
-        away_s = max(0.0, now.timestamp() - index["away"])
-        back_s = max(0.0, float(service.get("until") or 0) - now.timestamp()) if service.get("told") else 0.0
+        away_s = at - index["away"]
+        named = service.get("named")        # a moment past it, we are only just asking again
+        back_s = max(30.0, float(named) - at) if named and at < float(named) + 60 else 0.0
     # ...and the floor plans wait for a file that did not arrive, until a person does something
     asked_now = mine.get("status") in active
     held = missing if missing and run.get("read_after") and reading["state"] == "queued" and not asked_now else []

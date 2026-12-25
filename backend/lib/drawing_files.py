@@ -330,31 +330,87 @@ def nothing_to_read_words(rows: list) -> str:
 
 # ── a file left out because another has the same sheet numbers ───────────────
 
-def files_left_out(files: list, pages: list) -> dict:
-    """{file_id: a sentence naming both files} where most of one file's sheets
-    are replaced by another's. Read from the index's own `superseded_by` marks:
-    nothing is decided here."""
+#: the name the app gives a file sent when one of its name is there already (server upload_project_file)
+_SENT_AGAIN = re.compile(r"^(.*)-\d{8}-\d{6}(\.[^.]+)$")
+SAME_FILE = "This is the same file, sent twice. It is counted once."
+
+
+def _first_name(name: str) -> str:
+    m = _SENT_AGAIN.match(name)
+    return m.group(1) + m.group(2) if m else name
+
+
+def wholly_left_out(sentence: Optional[str]) -> bool:
+    """Whether files_left_out's sentence says that nothing of a drawing is used (a second copy loses nothing)."""
+    return bool(sentence) and " is not used: " in sentence
+
+
+def is_a_copy(sentence: Optional[str]) -> bool:
+    """Whether files_left_out's sentence says that a drawing is the second copy of the same file."""
+    return bool(sentence) and sentence.startswith(SAME_FILE)
+
+
+def _by_file(files: list, pages: list) -> tuple:
     names = {str(f["_id"]): str(f.get("name") or "a file") for f in files}
     by_file: dict = {}
     for p in pages:
         if str(p.get("file_id")) in names:
             by_file.setdefault(str(p.get("file_id")), []).append(p)
+    return names, by_file
+
+
+def _winner(fid: str, by_file: dict) -> tuple:
+    """(the file most of whose sheets replace this one's, how many it replaces, of how many)."""
+    sheets = [p for p in by_file[fid] if p.get("sheet_number")] or by_file[fid]
+    winners = Counter(str(p.get("superseded_by")) for p in sheets
+                      if str(p.get("superseded_by")) in by_file and str(p.get("superseded_by")) != fid)
+    winner, n = winners.most_common(1)[0] if winners else (None, 0)
+    return winner, n, len(sheets)
+
+
+def files_left_out(files: list, pages: list) -> dict:
+    """{file_id: a sentence naming both files} where most of one file's sheets
+    are replaced by another's, and for a file sent again under its name whatever
+    is replaced. Read from the index's own `superseded_by` marks: nothing is
+    decided here."""
+    names, by_file = _by_file(files, pages)
+    read = {str(f["_id"]) for f in files if f.get("read_at")}
+    bytes_of = {fid: {p.get("file_hash") for p in mine if p.get("file_hash")} for fid, mine in by_file.items()}
+    newest = {}
+    for fid in by_file:         # by their first name: the one sent last, for the ones sent before it
+        same = [x for x in by_file if _first_name(names[x]) == _first_name(names[fid])]
+        last = max(same, key=lambda x: (names[x] != _first_name(names[x]), names[x]))
+        newest[fid] = last if len(same) > 1 and last != fid else None
     out = {}
-    for fid, mine in by_file.items():
-        sheets = [p for p in mine if p.get("sheet_number")] or mine
-        winners = Counter(str(p.get("superseded_by")) for p in sheets
-                          if str(p.get("superseded_by")) in by_file and str(p.get("superseded_by")) != fid)
-        if not winners:
-            continue
-        winner, n = winners.most_common(1)[0]
-        if n * 2 < len(sheets):
-            continue
-        a, b = names[fid], names[winner]
-        how_much = "" if n == len(sheets) else f" for {n} of {len(sheets)} sheets"
-        out[fid] = (f'"{a}" is not used{how_much}: "{b}" has the same sheet numbers, '
-                    f'and "{b}" is used instead. If they are two different buildings, '
-                    "keep only this job's drawings here.")
+    for fid in by_file:
+        winner, n, of = _winner(fid, by_file)
+        a, again = names[fid], newest[fid]
+        if winner and n == of and bytes_of[fid] and bytes_of[fid] == bytes_of[winner]:
+            out[fid] = f'{SAME_FILE} The other one is "{names[winner]}".'
+        elif again and winner == again and n == of:
+            out[fid] = f'"{a}" is not used: "{names[again]}" was sent later under the same name, and it is used instead.'
+        elif again in read and winner in (None, again) and _winner(again, by_file)[0] != fid:
+            keeps = "All its sheets are" if not n else f"{of - n} of its {of} sheets {'is' if of - n == 1 else 'are'}"
+            out[fid] = (f'"{names[again]}" was sent later under the same name. {keeps} still used beside it, because '
+                        "the newer file has no sheet with the same number. If this drawing is out of date, delete it.")
+        elif winner and n * 2 >= of:
+            b = names[winner]
+            how_much = "" if n == of else f" for {n} of {of} sheets"
+            out[fid] = (f'"{a}" is not used{how_much}: "{b}" has the same sheet numbers, '
+                        f'and "{b}" is used instead. If they are two different buildings, '
+                        "keep only this job's drawings here.")
     return out
+
+
+def files_in_use(files: list, pages: list) -> dict:
+    """{file_id: "This one is used, not ..."} for a file that stands wholly in the place of others of its name."""
+    names, by_file = _by_file(files, pages)
+    out: dict = {}
+    for fid in (x for x, why in files_left_out(files, pages).items() if wholly_left_out(why)):
+        winner, n, of = _winner(fid, by_file)
+        if winner and n == of and _first_name(names[winner]) == _first_name(names[fid]):
+            out.setdefault(winner, []).append(f'"{names[fid]}"')
+    return {fid: f"This one is used, not {' or '.join(sorted(old))}." for fid, old in out.items()}
 
 
 # ── did the set change after the numbers were read ───────────────────────────

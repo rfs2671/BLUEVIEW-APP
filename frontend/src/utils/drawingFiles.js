@@ -1,8 +1,8 @@
 /**
  * The drawing files, as GET /api/projects/{id}/drawing-files-status reports them:
  *   { files: [{ file_id, name, state: 'reading'|'read'|'partial'|'waiting'|'not_used'|'failed',
- *               label, next_step, pages, not_used }],
- *     failed_count, drawings_changed: { sentence, on } | null }
+ *               label, next_step, pages, not_used, in_use }],
+ *     not_in_numbers: { words, gaps }, failed_count, drawings_changed: { sentence, on } | null }
  * The words for one file and the "drawings changed" sentence are the server's; nothing
  * is re-worded here. Anything missing reads as "nothing to say", never as "read".
  */
@@ -15,7 +15,18 @@ export function filesById(data) {
   return out;
 }
 
-/** The line beside the "Drawings read on ..." date, or '' when every file was read. */
+/**
+ * What is not in the numbers, for the head of Takeoff & Model: { words, gaps }. The server's one list of every drawing and
+ * sheet of the job, by name, the same as the last word of the bar. `gaps`: something is missing that should be there.
+ */
+export function notInNumbers(data) {
+  const n = data && data.not_in_numbers;
+  if (n && typeof n.words === 'string') return { words: n.words, gaps: !!n.gaps };
+  const words = [failedLine(data), missingLine(data)].filter(Boolean).join(' ');   // a server that does not send it
+  return { words, gaps: !!words };
+}
+
+/** Files that could not be read, or '' when every file was read. */
 export function failedLine(data) {
   const n = Math.max(0, Math.floor(Number(data && data.failed_count) || 0));
   if (!n) return '';
