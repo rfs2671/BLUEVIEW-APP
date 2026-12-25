@@ -334,6 +334,7 @@ def test_what_is_drawn_with_no_tag_is_named_with_its_sheet_and_listed_under_not_
     r = next(r for r in p.rows if "D3" in r.what)
     assert r.minimum and r.minimum_why == "At least this many - 2 are drawn in this set with no tag the app can read (sheet A-102.00)"
     n, = [n for n in p.not_checked if "no tag" in n.what]
-    assert (n.count, n.noun) == (1, ("sheet", "sheets")) and n.what.startswith("2 doors are drawn on sheet A-102.00 with no tag the app can read"), n
+    assert (n.count, n.noun) == (1, ("sheet", "sheets")) and n.what.startswith("2 doors have no tag and are not in this count") \
+        and n.what.endswith("(sheet A-102.00)"), n
     assert "there are none on that floor" not in plain.BY_FLOOR_INTRO
-    assert not [n for n in plain.plain(World([row(5)]).run(lambda: server._takeoff_for(PID))[0]).not_checked if "no tag the app" in n.what]
+    assert not [n for n in plain.plain(World([row(5)]).run(lambda: server._takeoff_for(PID))[0]).not_checked if "no tag the app" in n.what or "have no tag" in n.what or "has no tag" in n.what]

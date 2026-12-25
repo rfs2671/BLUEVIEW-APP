@@ -276,7 +276,34 @@ def read_table(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]],
     differently. Callers use `read_table` for the fallback.
 
     `numeric_ok` lets bare-number marks through (a door schedule by room
-    number); the caller must then prove each by its drawn tag symbol."""
+    number); the caller must then prove each by its drawn tag symbol. Only the
+    door and window reader passes it, and only it reads a mark column by what
+    it holds (lib.plan_schedule_any): two qualifying columns are both named
+    and neither is taken."""
+    from lib import plan_schedule_any as psa
+    opening = numeric_ok and bool(psa.kind_of(name))
+    if opening:
+        why = psa.refused_reason(columns)
+        if why:
+            return _refuse(why, "not counted")
+        cands = psa.mark_columns(columns, rows)
+        if len(cands) > 1:
+            got = _refuse(psa.ask_reason(cands), "neither is taken")
+            got["ask"] = [c["header"] for c in cands]
+            return got
+        if cands:                   # the one column that qualifies: never a neighbour of it
+            more = psa.read_entries(name, columns, rows)
+            if more["entries"]:
+                marks = [e["mark"] for e in more["entries"]]
+                heads = _headers(columns)
+                col = _qty_column(heads, [column_role(h) for h in heads])
+                return MarkRead(marks=marks, numeric=[m for m in marks if is_numeric(m)],
+                                qty=_qty([list(r or []) for r in rows],
+                                         dict(zip(cands[0]["marks"], cands[0]["rows"])), col),
+                                form=("header_variant" if _MARK_HEADER.match(cands[0]["header"]) and not any(cands[0]["notes"])
+                                      else "by_content"), column=cands[0]["column"], why_not=None,
+                                entries=more["entries"],
+                                found=f"{len(marks)} marks read {more['layout']} the table")
     headers = _headers(columns)
     rows = [list(r or []) for r in rows or []]
     roles = [(c.get("role") if isinstance(c, dict) and c.get("role") is not None
@@ -315,7 +342,8 @@ def read_table(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]],
     if headers and rows:
         head0 = headers[0]
         head_mark = bool(head0) and is_label(head0) and any(ch.isdigit() for ch in head0)
-        unheaded = (not head0 or head_mark or len(head0) > 20
+        never = opening and bool(psa._NEVER.search(head0))
+        unheaded = not never and (not head0 or head_mark or len(head0) > 20
                     or not (_MARK_HEADER.match(head0) or _NOT_MARK.search(head0)
                             or column_role(head0)))
         lead = [norm_label(r[0]) for r in rows if r and _clean(r[0])]
@@ -351,6 +379,17 @@ def read_table(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]],
             tried.append(tr)
         else:
             return tr
+    # 4. a door or window schedule, by what its columns hold: a note after the
+    #    code, a heading of another office, marks across a row under drawings
+    if opening:
+        more = psa.read_entries(name, columns, rows)
+        if more["entries"]:
+            marks = [e["mark"] for e in more["entries"]]
+            return MarkRead(marks=marks, numeric=[m for m in marks if is_numeric(m)],
+                            qty={}, form="by_content", column=None, why_not=None,
+                            entries=more["entries"],
+                            found=f"{len(marks)} marks read {more['layout']} the table")
+        tried.append(more["why_not"])
     found = "; ".join(tried) if tried else (
         f"{len(headers)} columns ({', '.join(repr(h) for h in headers[:5] if h) or 'none headed'}) "
         f"and {len(rows)} rows, no column of marks")
@@ -443,6 +482,14 @@ def read_panels(words: Sequence[Tuple[str, float, float, float, float, str]]) ->
     x1, bottom, direction)."""
     strips = [w for w in words if w[0].upper() == _STRIP and w[5] in ("btt", "ttb")]
     if not strips:
+        from lib import plan_schedule_any as psa
+        got = psa.read_captioned_panels(words)      # panels captioned "UNIT SIZE" instead of a TAG strip
+        if got is not None and got["marks"]:
+            return MarkRead(marks=got["marks"], numeric=[], qty={}, kinds=got["kinds"], entries=got["entries"],
+                            form="panels_text", column=None, why_not=None,
+                            found=f"{len(got['marks'])} panels, one mark each")
+        if got is not None:
+            return _refuse(got["why_not"], "one mark per panel is needed for a closed set")
         return _refuse("no panel strip (a vertical word TAG) on the sheet",
                        "an elevation-style schedule prints one on every panel")
     near: Dict[str, List[Tuple[float, float]]] = {}

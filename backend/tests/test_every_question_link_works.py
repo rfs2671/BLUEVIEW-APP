@@ -53,6 +53,7 @@ from lib import plan_set_questions as setq  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_spot_questions as psq  # noqa: E402
 from lib import plan_wall_confirm as wc  # noqa: E402
+from lib import plan_width_questions as wq  # noqa: E402
 from lib.plan_set_health import COLLECTION as HEALTH  # noqa: E402
 import wall_confirm_fixture as F  # noqa: E402
 from tests import test_deck_height as U  # noqa: E402
@@ -122,6 +123,11 @@ def seed_spot(db, pid, word):
                            [], {word: "DOOR"}, [], {}, ["DOOR"])
     db[HEALTH].docs.append({**check, "_id": ObjectId(), "project_id": pid})
     db[sc.COLLECTION].docs.append(sc.build(pid, check, other, None, now=NOW, company_id=CO))
+    # doors with no width printed: the width question of the set (its picture is on the sheet the check is on)
+    db[HEALTH].docs.append({"_id": ObjectId(), "project_id": pid, "record_type": "set_health", "kind": wq.ITEMS, "class": "untagged",
+                            "kind_of": "door", "sheet": other["sheet_number"], "track": "filed", "count": 2, "counted": False,
+                            "confirm_width_in": 36, "leaves": 1, "subject": 'about 36" doors, from the drawing', "detail": word,
+                            "places": [[10.0, 10.0, 50.0, 30.0], [110.0, 10.0, 150.0, 30.0]]})
 
 
 def sheet_page(word):
@@ -257,6 +263,7 @@ class World:
                     patch("lib.plan_page.open_page", lambda *a, **k: _Page()), \
                     patch.object(wc, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
                     patch.object(psq, "render_crop", lambda *a, **k: _png()), patch.object(psq, "render_floor", lambda *a, **k: _png()), \
+                    patch.object(wq, "render_place", lambda *a, **k: _png()), \
                     patch.object(pd, "render_place", lambda *a, **k: _png()), \
                     patch.object(pcc, "render_crop", lambda *a, **k: Image.new("RGB", (30, 20))), \
                     patch.object(dh, "render_crop_info", lambda *a, **k: (_png(), True)):
@@ -280,6 +287,9 @@ class EveryKindIsWalked(unittest.TestCase):
                 w = World(word)
                 qs = w.questions(kind)
                 self.assertTrue(qs, "the list is empty: this kind was not walked")
+                if name == "spot":          # a tag's place, a sheet check's place and a width: every maker of ids on this list
+                    self.assertEqual({sc.PREFIX, wq.PREFIX} - {q["group_id"][:3] for q in qs}, set(), qs)
+                    self.assertTrue([q for q in qs if q["group_id"][:3] not in (sc.PREFIX, wq.PREFIX)])
                 bad = []
                 pictured = [q for q in qs if kind.picture and q.get("pictures") != []]      # a slab question may cite no sheet
                 self.assertTrue(pictured or not kind.picture, "no question has a picture: the pictures were not walked")

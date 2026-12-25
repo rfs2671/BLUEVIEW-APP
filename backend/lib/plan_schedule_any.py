@@ -1,0 +1,689 @@
+"""A DOOR OR WINDOW SCHEDULE DRAWN ANY OFFICE'S WAY.
+
+    mark_columns(columns, rows)          the columns that QUALIFY as the mark column, by what they HOLD
+    read_entries(name, columns, rows)    one record -> entries (mark, kind, width, height, type, rating)
+    expand_schedules(schedules)          the records lib.plan_openings.families() takes, normalised
+
+A column qualifies when its cells are short codes, distinct, one on every row, near the left edge or under a
+heading that names marks. A code may carry a note from a closed list ("D-1 entr."). Two qualifying columns are
+both named and neither is chosen. A value a row does not give stays None. Nothing is read from a picture here.
+
+Pure: no database, no PDF, no model.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from lib import plan_schedule_marks as psm
+
+#: headings that name a mark column
+_STRONG = re.compile(
+    r"^(?:(?:door|window|opening|unit|item)\s+)?(?:tag|mark|mk|desig(?:nation)?|symbol|no|number|#)\.?"
+    r"(?:\s*(?:no|number|#)\.?)?$|^(?:door|window)$", re.I)
+#: headings that sometimes name marks and sometimes a kind of thing: their codes need a digit or one letter
+_WEAK = re.compile(r"^(?:(?:door|window)\s+)?(?:type|id|key|ref(?:erence)?)\.?(?:\s*(?:mark|no\.?|#))?$", re.I)
+#: a heading whose column is never the marks, whatever it holds
+_NEVER = re.compile(r"(?:^|\s|\.)(?:head|jamb|sill|saddle|detail|details|set|group|sheet|dwg|drawing|keynote|page|"
+                    r"qty|quantity|count|total)\b", re.I)
+_BARE_NO = re.compile(r"^(?:no|number|#)\.?$", re.I)
+#: the notes a mark cell may carry after its code. Closed: anything else leaves the column unread.
+_NOTE = r"(?:ENTR|ENTRY|ENTRANCE|ENT|TYP|FPSC|EXT|INT)\.?|\*{1,3}"
+_CELL = re.compile(rf"^(?P<code>.+?)(?:\s*\(?(?P<note>{_NOTE})\)?)?$")
+_BLANKS = {"", "-", "--", "—", "–", "N/A", "NA", "."}
+
+#: row labels of a table whose marks run ACROSS
+_MARK_ROW = re.compile(r"^(?:designation|mark|tag|symbol|(?:door|window)\s*(?:no\.?|number|#|mark|tag))$", re.I)
+
+_HEADING = re.compile(r"^(?:size.*|width|height|type|description|remarks?|notes?|location|qty|quantity|model|"
+                      r"material|finish|frame|rating|fire rating)$", re.I)
+
+_SCHEDULE_WORD = re.compile(r"\bschedule\b", re.I)
+
+
+def _clean(v: Any) -> str:
+    return re.sub(r"\s+", " ", str(v or "")).strip()
+
+
+def _head(v: Any) -> str:
+    h = _clean(v.get("header") if isinstance(v, dict) else v)
+    return re.sub(r"\s*[:*]+$", "", h)
+
+
+def code_of(cell: Any) -> Optional[Tuple[str, str]]:
+    """(mark, note) when the cell is one short code, alone or followed by a listed note; else None."""
+    s = _clean(cell).upper()
+    if not s:
+        return None
+    m = _CELL.match(s)
+    if not m:
+        return None
+    code = psm.norm_label(m.group("code"))
+    if not (psm.is_label(code) or psm.is_numeric(code)):
+        return None
+    return code, (m.group("note") or "").strip()
+
+
+def _is_note_row(cells: Sequence[str]) -> bool:
+    """A title or note line across the table: one non-blank cell that is plainly words. A lone short cell is
+    NOT skipped - it may be a row that gives only its mark, or a range of marks."""
+    live = [c for c in cells if c]
+    if len(live) != 1:
+        return False
+    s = live[0]
+    return bool(re.search(r"(?i)^\s*(?:general\s+)?notes?\b|\bschedule\b", s)) or \
+        (len(s.split()) >= 5 and code_of(s) is None)
+
+
+def _body(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> List[Tuple[int, List[str], Optional[str]]]:
+    """[(row index, cells, sub-title above it)] - blank lines, note lines and repeated heading lines left out.
+    The sub-title is the last line naming a schedule ("WINDOW SCHEDULE" inside a stacked table)."""
+    out: List[Tuple[int, List[str], Optional[str]]] = []
+    sub: Optional[str] = None
+    up = [h.upper() for h in headers]
+    for i, row in enumerate(rows or []):
+        cells = [_clean(c) for c in row or []]
+        if not any(cells):
+            continue
+        if _is_note_row(cells):
+            live = next(c for c in cells if c)
+            if _SCHEDULE_WORD.search(live):
+                sub = live
+            continue
+        same = sum(1 for c, h in zip(cells, up) if c and c.upper() == h)
+        heads = sum(1 for c in cells if c and (_STRONG.match(c) or re.match(r"(?i)^(size.*|width|height|type)$", c)))
+        if (same >= 2 or heads >= 2) and not (cells[0] and code_of(cells[0]) and not _STRONG.match(cells[0])):
+            continue
+        out.append((i, cells, sub))
+    return out
+
+
+def mark_columns(columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
+    """Every column that qualifies as the mark column: {"column", "header", "marks", "notes", "rows"}."""
+    headers = [_head(c) for c in columns or []]
+    body = _body(headers, rows)
+    if not body:
+        return []
+    out: List[Dict[str, Any]] = []
+    for i, h in enumerate(headers):
+        strong, weak = bool(h and _STRONG.match(h)), bool(h and _WEAK.match(h))
+        if h and not (strong or weak) and (psm._NOT_MARK.search(h) or psm._QTY_HEADER.match(h) or _NEVER.search(h)):
+            continue
+        left = i == 0 or (i == 1 and all(not (len(c) > 0 and c[0]) for _n, c, _s in body))
+        if not (strong or weak or left):
+            continue
+        marks: List[str] = []
+        notes: List[str] = []
+        at: List[int] = []
+        for n, cells, _sub in body:
+            got = code_of(cells[i]) if i < len(cells) else None
+            if got is None:
+                marks = []
+                break
+            marks.append(got[0])
+            notes.append(got[1])
+            at.append(n)
+        if not marks or len(set(marks)) != len(marks) or (len(marks) < 2 and not strong):
+            continue
+        if any(psm.is_numeric(m) for m in marks) and (not (strong or weak) or _BARE_NO.match(h)):
+            continue                      # bare numbers are counts, rooms and dimensions unless a heading says marks
+        if not strong and not all(any(ch.isdigit() for ch in m) or len(m) == 1 for m in marks):
+            continue                      # "HM", "WD" are kinds of door, not marks
+        out.append({"column": i, "header": h, "marks": marks, "notes": notes, "rows": at})
+    return out
+
+
+def ask_reason(cands: Sequence[Dict[str, Any]]) -> str:
+    names = " and ".join(repr(c["header"] or f"column {c['column'] + 1}") for c in cands)
+    return f"{names} could each hold the marks; which column is it has to be asked"
+
+
+# ── what a row gives ───────────────────────────────────────────────────────
+
+_FT_IN = r"(\d{1,2})\s*['\u2019\u2032]\s*(?:-?\s*(\d{1,2})(?:\s+(\d)/(\d))?\s*(?:\"|''|\u201d|\u2033|['\u2019])?)?"
+_IN = r"(\d{1,3})(?:\s+(\d)/(\d))?\s*(?:\"|''|\u201d|\u2033)"
+_DIM = rf"(?:{_FT_IN}|{_IN})"
+_LEN = re.compile(rf"^\s*{_DIM}\s*$")
+_WXH = re.compile(rf"^\s*(?P<w>{_DIM})\s*[xX\u00d7]\s*(?P<h>{_DIM})(?P<rest>\s*(?:@.*)?)$")
+
+
+def inches(text: Any) -> Optional[float]:
+    """A whole printed length in inches ("3'-2\"" is 38, "36\"" is 36); None for anything else."""
+    m = _LEN.match(_clean(text))
+    if not m:
+        return None
+    ft, inch, a, b, only, c, d = m.groups()
+    if only is not None:
+        v = float(only) + (int(c) / int(d) if c and int(d) else 0.0)
+    else:
+        if inch is not None and int(inch) >= 12:
+            return None
+        v = int(ft) * 12 + float(inch or 0) + (int(a) / int(b) if a and int(b) else 0.0)
+    return v or None
+
+
+#: the schedule's own words for a pair: "(2) 3'-0\"", "PR 3'-0\"", "PAIR OF 3'-0\"", "2 @ 3'-0\"", "3'-0\" PR"
+_PAIR_BEFORE = re.compile(r"(?i)^\s*(?:\(\s*2\s*\)|PAIR(?:\s+OF)?|PR\.?|2\s*@)\s*")
+_PAIR_AFTER = re.compile(r"(?i)\s*(?:\(\s*2\s*\)|\(?\s*(?:PAIR|PR)\.?\s*\)?)\s*$")
+
+
+def _one_leaf(cell: Any) -> Tuple[str, int]:
+    """(the cell without its pair words, 2) for a cell worded as a pair, else (the cell, 1)."""
+    s = str(cell or "")
+    for rx in (_PAIR_BEFORE, _PAIR_AFTER):
+        got, n = rx.subn("", s, count=1)
+        if n:
+            return got, 2
+    return s, 1
+
+
+def size_of(cell: Any, header: str = "") -> Tuple[Optional[float], Optional[float]]:
+    """(width, height) of a size cell. Width x height unless the heading says height first. A side the cell does
+    not print ("VARIES X 8'-0\"") stays None."""
+    s = _clean(cell)
+    m = _WXH.match(s)
+    if m:
+        w, h = inches(m.group("w")), inches(m.group("h"))
+    else:
+        parts = re.split(r"\s[xX\u00d7]\s", s)
+        if len(parts) != 2:
+            return None, None
+        w, h = inches(parts[0]), inches(re.sub(r"\s*@.*$", "", parts[1]))
+    if re.search(r"(?i)\bh\w*\s*[x\u00d7]\s*w", header or ""):
+        w, h = h, w
+    return w, h
+
+
+def _value(cell: Any) -> Optional[str]:
+    s = _clean(cell)
+    return None if s.upper() in _BLANKS else s
+
+
+def _roles(headers: Sequence[str]) -> Dict[str, Optional[int]]:
+    def first(pattern: str) -> Optional[int]:
+        return next((i for i, h in enumerate(headers) if re.match(pattern, h, re.I)), None)
+    return {"size": first(r"^(?:(?:overall|unit|door|window|opening|nominal)\s+)?size\b"),
+            "width": first(r"^(?:(?:door|window|opening)\s+)?(?:width|w)\.?$"),
+            "height": first(r"^(?:(?:door|window|opening)\s+)?(?:height|hgt|ht|h)\.?$"),
+            "type": first(r"^(?:(?:door|window)\s+)?(?:type|description|style|operation)$"),
+            "rating": first(r"^(?:(?:fire|f\.?)\s*)?(?:rating|rated|f\.?r\.?r?)\.?(?:\s*\(.*\))?$|^label$")}
+
+
+def kind_of(name: str) -> List[str]:
+    """The kinds a schedule's printed name says it lists: ["door"], ["window"] or both."""
+    return [k for k in ("door", "window") if re.search(rf"(?i)\b{k}s?\b", name or "")]
+
+
+def _kind_for(name: str, sub: Optional[str], header: str, mark: str, words: str) -> Optional[str]:
+    """Door or window, from the narrowest thing that says it; None when nothing says it."""
+    for text in (sub, header):
+        got = kind_of(text or "")
+        if len(got) == 1:
+            return got[0]
+    got = kind_of(name)
+    if len(got) == 1:
+        return got[0]
+    m = re.match(r"^(D|DR|W|WIN)-?\d", mark)
+    if m:
+        return "door" if m.group(1) in ("D", "DR") else "window"
+    got = kind_of(words)
+    return got[0] if len(got) == 1 else None
+
+
+def _entry(mark: str, note: str, name: str, sub: Optional[str], header: str, cells: Dict[str, Any],
+           words: str) -> Dict[str, Any]:
+    w, h = (None, None)
+    size_text = _value(cells.get("size"))
+    if size_text:
+        one, leaves = _one_leaf(size_text)
+        w, h = size_of(one, cells.get("size_head") or "")
+        w = w * leaves if w else w
+    if w is None:
+        one, leaves = _one_leaf(cells.get("width"))
+        w = inches(one)
+        w = w * leaves if w else w
+    if h is None:
+        h = inches(cells.get("height"))
+    return {"mark": mark, "note": note or None, "kind": _kind_for(name, sub, header, mark, words),
+            "width_in": w, "height_in": h, "size_text": size_text, "type": _value(cells.get("type")),
+            "rating": _value(cells.get("rating")), "words": words}
+
+
+def _read_down(name: str, headers: List[str], rows: Sequence[Sequence[Any]], cand: Dict[str, Any]
+               ) -> List[Dict[str, Any]]:
+    """One row per mark."""
+    at = _roles(headers)
+    out = []
+    subs = {n: s for n, _c, s in _body(headers, rows)}
+    for mark, note, n in zip(cand["marks"], cand["notes"], cand["rows"]):
+        row = [_clean(c) for c in rows[n]]
+        cells = {k: (row[i] if i is not None and i < len(row) and i != cand["column"] else None)
+                 for k, i in at.items()}
+        cells["size_head"] = headers[at["size"]] if at["size"] is not None else ""
+        words = " ".join(c for i, c in enumerate(row) if i != cand["column"])
+        out.append(_entry(mark, note, name, subs.get(n), cand["header"], cells, words))
+    return out
+
+
+def _read_across(name: str, rows: Sequence[Sequence[Any]]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Marks across a row headed DESIGNATION / MARK / TAG, attributes in the rows under it, one such group under
+    another. (entries, reason)."""
+    grid = [[_clean(c) for c in r or []] for r in rows or []]
+    starts = []
+    for i, r in enumerate(grid):
+        live = [(j, c) for j, c in enumerate(r) if c]
+        if len(live) >= 2 and _MARK_ROW.match(live[0][1].rstrip(":")):
+            codes = [(j, code_of(c)) for j, c in live[1:]]
+            if any(_HEADING.match(c) for _j, c in live[1:]):
+                continue                  # a line of headings ("MARK | SIZE | REMARKS"), not a row of marks
+            if not all(g for _j, g in codes):
+                return [], "the row of marks also holds " + ", ".join(
+                    repr(r[j][:30]) for j, g in codes if not g)
+            starts.append((i, live[0][0], codes))
+    out: List[Dict[str, Any]] = []
+    for k, (i, label_at, codes) in enumerate(starts):
+        end = starts[k + 1][0] if k + 1 < len(starts) else len(grid)
+        attrs: Dict[str, List[str]] = {}
+        heads: Dict[str, str] = {}
+        for r in grid[i + 1:end]:
+            label = next((c for c in r if c), "")
+            for key, at in _roles([label.rstrip(":")]).items():
+                if at == 0 and key not in attrs:
+                    attrs[key], heads[key] = r, label
+        for j, (mark, note) in codes:
+            cells = {key: (r[j] if j < len(r) else None) for key, r in attrs.items()}
+            cells["size_head"] = heads.get("size", "")
+            words = " ".join(r[j] for r in grid[i + 1:end] if j < len(r))
+            out.append(_entry(mark, note, name, None, "", cells, words))
+    if len({e["mark"] for e in out}) != len(out):
+        return [], "a mark is listed twice across the table"
+    return out, None
+
+
+def read_entries(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> Dict[str, Any]:
+    """{"entries": [...], "why_not": str | None, "ask": [headers] | None, "layout": "down" | "across" | None}."""
+    headers = [_head(c) for c in columns or []]
+
+    def no(why: str, ask: Optional[List[str]] = None) -> Dict[str, Any]:
+        return {"entries": [], "why_not": why, "ask": ask, "layout": None}
+    if not any(_clean(c) for r in rows or [] for c in r or []):
+        return no("its lines are drawn but no cell holds readable text (lettering drawn as outlines cannot be read)")
+    across, why = _read_across(name, rows)
+    if across:
+        return {"entries": across, "why_not": None, "ask": None, "layout": "across"}
+    if why:
+        return no(why)
+    cands = mark_columns(columns, rows)
+    if len(cands) > 1:
+        return no(ask_reason(cands), [c["header"] for c in cands])
+    if not cands:
+        return no("no column holds one distinct short code on every row, at the left or under a mark heading")
+    return {"entries": _read_down(name, headers, rows, cands[0]), "why_not": None, "ask": None, "layout": "down"}
+
+
+def sizes(name: str, s: Dict[str, Any]) -> Dict[str, Any]:
+    """{"widths": {mark: inches}, "no_size": {mark: what the cell says}} for one schedule. A mark is in `no_size`
+    when its width or height is not read and the same schedule does state sizes for others (a table with no size
+    column at all says nothing about any one mark)."""
+    entries = read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]
+    widths = {e["mark"]: e["width_in"] for e in entries if e.get("width_in")}
+    missing = {e["mark"]: e.get("size_text") or "" for e in entries
+               if not (e.get("width_in") and e.get("height_in"))}
+    out: Dict[str, Any] = {}
+    if widths:
+        out["widths"] = widths
+    if missing and len(missing) < len(entries):
+        out["no_size"] = missing
+    return out
+
+
+# ── the records families() takes ───────────────────────────────────────────
+
+#: the header of a record that stands for a schedule this module refuses, with why
+REFUSED_HEAD = "SCHEDULE NOT READ: "
+
+
+def refused_reason(columns: Sequence[Any]) -> Optional[str]:
+    h = _head(columns[0]) if columns else ""
+    raw = _clean(columns[0].get("header") if columns and isinstance(columns[0], dict) else h)
+    return raw[len(REFUSED_HEAD):] if raw.startswith(REFUSED_HEAD) else None
+
+
+def _refusal(s: Dict[str, Any], name: str, why: str) -> Dict[str, Any]:
+    return dict(s, name=name, columns=[{"header": REFUSED_HEAD + why, "role": "text"}], rows=[[""]])
+
+
+def _normal(s: Dict[str, Any], name: str, entries: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    cols = [{"header": h, "role": "text"} for h in ("TAG NO", "SIZE", "DESCRIPTION", "FIRE RATING")]
+    return dict(s, name=name, columns=cols,
+                rows=[[e["mark"], e["size_text"] or "", e["type"] or "", e["rating"] or ""] for e in entries])
+
+
+def _split(s: Dict[str, Any], name: str) -> List[Dict[str, Any]]:
+    """A door AND window schedule under one heading, as one record of each."""
+    got = read_entries(name, s.get("columns") or [], s.get("rows") or [])
+    if not got["entries"]:
+        return [_refusal(s, name, got["why_not"])]
+    out = []
+    for kind in ("door", "window"):
+        mine = [e for e in got["entries"] if e["kind"] == kind]
+        if mine:
+            out.append(_normal(s, f"{kind.upper()} SCHEDULE - {name}", mine))
+    lost = [e["mark"] for e in got["entries"] if e["kind"] is None]
+    if lost:
+        out.append(_refusal(s, name, f"it does not say whether {', '.join(lost)} are doors or windows"))
+    return out
+
+
+#: the plain codes the original reading keeps (lib.plan_openings.TAG_SHAPE)
+_PLAIN = re.compile(r"^[A-Z]{1,2}\d{0,2}$")
+
+
+def _partial_column_cleared(s: Dict[str, Any]) -> Dict[str, Any]:
+    """The original reading keeps only the cells of the identifier column that are a plain code and drops the
+    rest unsaid: "D1 entr." beside D2 and D3 would count two doors of three, and a TYPE column of kinds would
+    stand for the marks. Unless EVERY cell of that column is a plain code and it is the only column that could
+    hold the marks, it is left to the forms that read a column whole or refuse it."""
+    cols = s.get("columns") or []
+    rows = s.get("rows") or []
+    at = next((i for i, c in enumerate(cols) if isinstance(c, dict) and c.get("role") == "identifier"), None)
+    if at is None:
+        return s
+    headers = [_head(c) for c in cols]
+    cells = [cs[at] for _n, cs, _s in _body(headers, rows) if at < len(cs) and cs[at]]
+    plain = [c for c in cells if _PLAIN.match(c.upper())]
+    if not plain:
+        return s                          # it gives the original reading nothing
+    others = [c for c in mark_columns(cols, rows) if c["column"] != at]
+    if len(plain) == len(cells) and not others:
+        return s
+    return dict(s, columns=[dict(c, role="text") if i == at else c for i, c in enumerate(cols)])
+
+
+def expand_schedules(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The schedule records, normalised for lib.plan_openings.families(). A record that needs none of this comes
+    back as the SAME object.
+
+      * a heading naming doors AND windows becomes a door record and a window record;
+      * two tables under one identical heading (same reading tier) become one record, or a refusal when a mark
+        is in both with different rows - families() would otherwise keep the first and drop the second unsaid;
+      * an identifier column the original reading would keep only part of is not read by it.
+    """
+    out: List[Dict[str, Any]] = []
+    for s in schedules or []:
+        name = _clean(s.get("name")).upper()
+        if not name or not kind_of(name) or not _SCHEDULE_WORD.search(name) or s.get("form") \
+                or psm.may_infer(name, s.get("tier")):
+            out.append(s)
+        elif len(kind_of(name)) == 2:
+            out.extend(_split(s, name))
+        else:
+            out.append(_partial_column_cleared(s))
+    groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for s in out:
+        name = _clean(s.get("name")).upper()
+        if kind_of(name) and not s.get("form") and not psm.may_infer(name, s.get("tier")):
+            groups.setdefault((name, str(s.get("tier"))), []).append(s)
+    for (name, _tier), recs in groups.items():
+        if len(recs) < 2:
+            continue
+        reads = [read_entries(name, r.get("columns") or [], r.get("rows") or []) for r in recs]
+        if not all(g["entries"] for g in reads):
+            continue                      # one reading of the schedule cannot be read: families() decides as before
+        seen: Dict[str, Dict[str, Any]] = {}
+        clash: List[str] = []
+        for g in reads:
+            for e in g["entries"]:
+                if e["mark"] in seen and seen[e["mark"]] != e:
+                    clash.append(e["mark"])
+                seen.setdefault(e["mark"], e)
+        if len(seen) == len(reads[0]["entries"]):
+            continue                      # the same table read twice
+        if clash:
+            joined = _refusal(recs[0], name, f"two tables under this heading both list {', '.join(clash)} "
+                                             f"with different rows")
+        else:
+            joined = _normal(recs[0], name, list(seen.values()))
+        first = True
+        for i, s in enumerate(out):
+            if any(s is r for r in recs):
+                out[i] = joined if first else None
+                first = False
+        out = [s for s in out if s is not None]
+    return out
+
+
+# ── elevation panels captioned with their size ─────────────────────────────
+
+#: the two words printed under every panel, above its size
+_CAPTIONS = (("UNIT", "SIZE"), ("OVERALL", "SIZE"), ("NOMINAL", "SIZE"), ("ROUGH", "OPENING"))
+#: how far (points) a heading mark may stand from its panel's caption, sideways
+CAPTION_REACH_PT = 90.0
+#: fewer panels than this is a detail, not a schedule
+PANELS_MIN = 3
+
+
+def _cx(w) -> float:
+    return (w[1] + w[3]) / 2
+
+
+def _run_over(line, x: float) -> List[Any]:
+    """The words of one printed line that belong to the cell centred on x: the unbroken run nearest it (a
+    neighbouring cell's text is a gap away)."""
+    runs: List[List[Any]] = []
+    for w in sorted(line, key=lambda w: w[1]):
+        if runs and w[1] - runs[-1][-1][3] < 10:
+            runs[-1].append(w)
+        else:
+            runs.append([w])
+    return min(runs, key=lambda r: abs((r[0][1] + r[-1][3]) / 2 - x), default=[])
+
+
+def _captions(words) -> List[Tuple[float, float, float]]:
+    """(x centre, top, bottom) of every caption."""
+    ltr = [w for w in words if w[5] == "ltr"]
+    out = []
+    for a in ltr:
+        for first, second in _CAPTIONS:
+            if a[0].upper().rstrip(":") != first:
+                continue
+            b = next((b for b in ltr if b[0].upper().rstrip(":") == second and abs(b[2] - a[2]) < 3
+                      and 0 <= b[1] - a[3] < 12), None)
+            if b:
+                out.append(((a[1] + b[3]) / 2, a[2], a[4]))
+    return out
+
+
+# ── what a panel says of its unit ──────────────────────────────────────────
+
+#: a printed area agrees with the product of its sides within this (square feet; two decimals are printed)
+AREA_TOL_SF = 0.015
+_SIZE_TOKEN = re.compile(r"""\s*(\d+'(?:\s*-\s*\d+(?:\s+\d+/\d+)?")?|\d+(?:\s+\d+/\d+)?"|[X+()])""", re.I)
+
+
+def unit_size(text: str, across: Sequence[float], up: Sequence[float]) -> Optional[Dict[str, Any]]:
+    """{"text", "sf"} for a panel's "W x H = N SF" line, or for a unit made of parts ("(A + B) X C + (D X E)"),
+    ONLY when the drawing agrees: every width is drawn as a horizontal dimension (`across`, inches), every height as
+    a vertical one (`up`), and the parts make the printed area. Anything else is not read."""
+    m = re.match(r"^(.*?)=\s*(\d+(?:\.\d+)?)\s*SF\b", _clean(text), re.I)
+    if not m:
+        return None
+    lhs, said = m.group(1).strip(), float(m.group(2))
+    tokens, at = [], 0
+    while at < len(lhs):
+        t = _SIZE_TOKEN.match(lhs, at)
+        if not t:
+            return None
+        tokens.append(t.group(1).upper())
+        at = t.end()
+    tokens = [t for t in tokens if t not in "()"]
+    area, widths, i = 0.0, [], 0
+    while i + 1 < len(tokens):
+        w = inches(tokens[i])
+        if w is None or w not in across:
+            return None
+        widths.append(w)
+        if tokens[i + 1] == "+":
+            i += 2
+            continue
+        h = inches(tokens[i + 2]) if tokens[i + 1] == "X" and i + 2 < len(tokens) else None
+        if h is None or h not in up:
+            return None
+        area, widths, i = area + sum(widths) * h / 144.0, [], i + 3
+        if i < len(tokens):
+            if tokens[i] != "+":
+                return None
+            i += 1
+    if widths or i < len(tokens) or not area or abs(area - said) > AREA_TOL_SF:
+        return None
+    # the parentheses are kept as printed, a stray one dropped
+    shown, depth = [], 0
+    for ch in re.sub(r"\s+[Xx]\s+", " x ", lhs):
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            depth = 0
+            continue
+        shown.append(ch)
+    return {"text": f"{''.join(shown).strip()} ({m.group(2)} SF)", "sf": said}
+
+
+_GRILLE_NOUNS = {"GRILLE", "GRILLES", "LOUVER", "LOUVERS", "VENT", "VENTS"}
+_GRILLE_WORDS = _GRILLE_NOUNS | {"ARCHITECTURAL", "ALUMINUM", "METAL", "STEEL", "DECORATIVE", "EXHAUST", "INTAKE",
+                                 "FIXED", "WALL", "BRICK"}
+_WINDOW_WORDS = {"CASEMENT", "FIXED", "AWNING", "HOPPER", "DOUBLE", "SINGLE", "HUNG", "SLIDING", "SLIDER", "PICTURE",
+                 "TRANSOM", "TILT", "AND", "TURN", "WINDOW", "VENT"}
+#: a word that says the unit is a window whatever else it says ("CASEMENT vent" is a window with a vent)
+_OPERATION = _WINDOW_WORDS - {"FIXED", "VENT", "AND"}
+
+
+def type_class(said: str) -> str:
+    """"grille" | "window" | "unknown" for a panel's TYPE line. Closed vocabulary: every word must be understood."""
+    words = [w for w in re.split(r"[^A-Z]+", str(said or "").upper()) if w]
+    if words and set(words) & _GRILLE_NOUNS and set(words) <= _GRILLE_WORDS and not set(words) & _OPERATION:
+        return "grille"
+    return "window" if words and set(words) <= _WINDOW_WORDS else "unknown"
+
+
+def _panel_type(words, x: float, bottom: float, half: float) -> Optional[str]:
+    """What the panel's "TYPE:" line says, with the line under it when that continues it."""
+    ltr = [w for w in words if w[5] == "ltr"]
+    heads = [w for w in ltr if w[0].upper() == "TYPE:" and bottom < w[2] <= bottom + 130 and x - half - 40 <= w[1] < x]
+    if not heads:
+        return None
+    head = max(heads, key=lambda w: w[1])
+
+    def chain(start: float, y: float) -> List[Any]:
+        out: List[Any] = []
+        for w in sorted((w for w in ltr if abs(w[2] - y) < 4 and w[1] >= start - 2), key=lambda w: w[1]):
+            if w[1] - (out[-1][3] if out else start) > 30 or w[0].endswith(":"):
+                break
+            out.append(w)
+        return out
+    said = chain(head[3], head[2])
+    if not said:
+        return None
+    for start in (head[1], said[0][1]):
+        under = [w for w in ltr if 4 <= w[2] - head[2] < 20 and abs(w[1] - start) < 6 and not w[0].endswith(":")]
+        # a line that carries its own label ("GLASS: ...") is the next entry, not more of the type
+        if under and not any(w[0].endswith(":") and abs(w[2] - under[0][2]) < 4 and head[1] - 8 <= w[1] < under[0][1]
+                             for w in ltr):
+            said = said + chain(under[0][1], under[0][2])
+            break
+    return " ".join(w[0] for w in said)
+
+
+def _panel_unit(words, x: float, top: float, bottom: float, head_y: float, half: float) -> Tuple[Any, str]:
+    """(unit size or None, what the size lines say)."""
+    across, up = [], []
+    for w in words:
+        if abs(_cx(w) - x) <= half and head_y < w[2] < top - 4:
+            v = inches(w[0])
+            if v:
+                (across if w[5] == "ltr" else up).append(v)
+    lines: List[List[Any]] = []
+    for w in sorted((w for w in words if w[5] == "ltr" and bottom - 2 <= w[2] <= bottom + 50
+                     and abs(_cx(w) - x) <= half), key=lambda w: (w[2], w[1])):
+        if lines and w[2] - lines[-1][0][2] < 6:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    text = ""
+    for line in lines:
+        text = f"{text} {' '.join(w[0] for w in sorted(line, key=lambda w: w[1]))}".strip()
+        if re.search(r"\bSF\b", text):
+            break
+    return unit_size(text, across, up), text
+
+
+def read_captioned_panels(words) -> Optional[Dict[str, Any]]:
+    """{"marks", "kinds", "entries", "why_not"} for a sheet of elevation panels, each headed by its mark bubble and
+    captioned "UNIT SIZE"; None when the sheet has no such panels.
+
+    ONE MARK A PANEL: the heading line of a panel is the highest line of labels over its caption and under the
+    caption of the row above. A heading may name a second thing (the door beside a window): the marks are the
+    labels of the letters most headings carry, and every panel must give exactly one, no two the same. A size
+    that is not one plain width x height (a sum of parts) is not read."""
+    caps = _captions(words)
+    if len(caps) < PANELS_MIN:
+        return None
+    rows: List[float] = []
+    for _x, top, _b in sorted(caps, key=lambda c: c[1]):
+        if not rows or top - rows[-1] > 40:
+            rows.append(top)
+    labels = [w for w in words if w[5] == "ltr" and psm.is_label(w[0]) and any(ch.isdigit() for ch in w[0])]
+    heads: List[List[Any]] = [[] for _ in caps]
+    for i, (x, top, _bottom) in enumerate(caps):
+        row = next(k for k, y in enumerate(rows) if abs(top - y) <= 40)
+        above = rows[row - 1] if row else 0.0
+        mine = []
+        for w in labels:
+            if not above < w[2] < top:
+                continue
+            same_row = [c for c in caps if abs(c[1] - rows[row]) <= 40]
+            if abs(_cx(w) - x) > CAPTION_REACH_PT or min(same_row, key=lambda c: abs(c[0] - _cx(w)))[0] != x:
+                continue
+            mine.append(w)
+        if mine:
+            first = min(w[2] for w in mine)
+            heads[i] = sorted((w for w in mine if w[2] - first <= 6), key=lambda w: w[1])
+
+    def refuse(why: str) -> Dict[str, Any]:
+        return {"marks": [], "kinds": {}, "entries": [], "why_not": why}
+    letters = [re.match(r"[A-Z]+", psm.norm_label(w[0])).group(0) for h in heads for w in h]
+    if not letters:
+        return refuse(f"{len(caps)} panels but no mark heads any of them")
+    major = max(set(letters), key=letters.count)
+    marks: List[str] = []
+    for h in heads:
+        got = {psm.norm_label(w[0]) for w in h
+               if re.match(r"[A-Z]+", psm.norm_label(w[0])).group(0) == major}
+        if len(got) != 1:
+            return refuse(f"a panel is headed by {len(got)} {major} marks: one mark a panel is needed")
+        marks.append(got.pop())
+    if len(set(marks)) != len(marks):
+        return refuse("two panels are headed by the same mark")
+    # DOOR OR WINDOW: the sheet's own "... SCHEDULE" line above the first panels
+    first_head = min(w[2] for h in heads for w in h)
+    said = set()
+    for w in words:
+        if w[5] == "ltr" and w[0].upper().startswith("SCHEDULE") and w[2] < first_head:
+            line = " ".join(v[0] for v in words if v[5] == "ltr" and abs(v[2] - w[2]) < 6 and v[1] <= w[1])
+            said.update(kind_of(line))
+    entries, kinds = [], {}
+    for i, ((x, top, bottom), mark) in enumerate(zip(caps, marks)):
+        gaps = [abs(c[0] - x) for c in caps if abs(c[1] - top) <= 40 and c[0] != x]
+        half = min(150.0, min(gaps) / 2) if gaps else 150.0
+        unit, unit_said = _panel_unit(words, x, top, bottom, min(w[2] for w in heads[i]), half)
+        under = sorted((w for w in words if w[5] == "ltr" and bottom - 2 <= w[2] <= bottom + 30
+                        and abs(_cx(w) - x) <= 2 * CAPTION_REACH_PT), key=lambda w: (round(w[2] / 6), w[1]))
+        line = _run_over([w for w in under if abs(w[2] - under[0][2]) < 5], x)
+        text = " ".join(w[0] for w in line).split("=")[0]
+        w_in, h_in = size_of(text)
+        kind = next(iter(said)) if len(said) == 1 else _kind_for("", None, "", mark, "")
+        kinds[mark] = kind
+        entries.append({"mark": mark, "note": None, "kind": kind, "width_in": w_in, "height_in": h_in,
+                        "size_text": text.strip() if w_in else None, "type": _panel_type(words, x, bottom, half),
+                        "rating": None, "unit": unit, "unit_said": unit_said})
+    order = sorted(range(len(marks)), key=lambda i: int(re.sub(r"\D", "", marks[i]) or 0))
+    return {"marks": [marks[i] for i in order], "kinds": kinds, "entries": [entries[i] for i in order],
+            "why_not": None}

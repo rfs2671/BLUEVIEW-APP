@@ -66,6 +66,9 @@ class World:
             for lv, o in T.OIDS.items():
                 if str(d["_id"]) == o:
                     d.update(file_hash=self.hash[lv], file_id=self.file_id)
+        # the job's files as they are now: a page whose file is gone is a deleted drawing (server._pages_lost)
+        self.db.project_files.docs[:] = [{"_id": f, "project_id": T.PID, "company_id": T.CID, "name": "AR.pdf", "is_deleted": False}
+                                         for f in sorted({p["file_id"] for p in self.pages().values()})]
 
         async def glyph_pages(_p):
             return [("filed", list(w.pages().values()))], {}
@@ -235,13 +238,21 @@ def _pending(w, updated_at):
                        "read_symbols": [], "page_hash": Q.page_hash(p["file_hash"], p["page_number"])})
 
 
-@pytest.mark.parametrize("minutes,state", [(0, "preparing"), (30, "needs_prepare")])
-def test_a_server_that_stopped_while_preparing_is_not_preparing_for_ever(minutes, state):
+@pytest.mark.parametrize("minutes", [0, 30])
+@pytest.mark.parametrize("ends,state", [("done", "ready"), ("failed", "needs_prepare")])
+def test_a_server_that_stopped_while_preparing_is_not_preparing_for_ever(minutes, ends, state):
+    """what a stopped server left behind is started again by itself, once (lib.run_queue); if that run fails, a button is there"""
     w = World({(2, "D36"): (9, 11)})
     _pending(w, datetime.now(timezone.utc) - timedelta(minutes=minutes))
-    assert w.listed()["state"] == state
-    w.prepare()
-    assert w.listed()["state"] == "ready"
+    assert w.listed()["state"] == "preparing"
+    job, = [d for d in w.db[server.run_queue.QUEUE].docs if d["kind"] == "questions"]
+    assert job["auto"] and job["status"] in server.run_queue.ACTIVE
+    server._SPOT_RUNNING.discard(T.PID)
+    if ends == "done":
+        w.prepare()
+    job.update(status=ends)
+    out = w.listed()
+    assert out["state"] == state and bool(out["problem"]) == (ends == "failed")
 
 
 def test_a_screen_left_open_while_preparing_changes_nothing_about_what_is_asked():

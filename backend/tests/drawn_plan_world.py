@@ -143,6 +143,7 @@ class World:
         self.db.plan_records.docs[:] = [dict(r, project_id=PID, ordinal=i) for i, r in enumerate(self.rows)]
         self.db.plan_set_health.docs[:] = [dict(h, project_id=PID, record_type="set_health") for h in self.health]
         self.db.document_page_index.docs[:] = [dict(p) for p in ps]
+        self.db.project_files.docs[:] = [{"_id": "f", "project_id": PID, "company_id": CID, "name": "AR.pdf", "is_deleted": False}]
         self.db["plan_opening_schedules"].docs[:] = [dict(s, project_id=PID) for s in self.scheds]
         for p in opened.values():
             p.close()

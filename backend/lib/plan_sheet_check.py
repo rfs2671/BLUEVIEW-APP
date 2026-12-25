@@ -622,7 +622,7 @@ def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[
     most = MAX_QUESTIONS if most is None else most
     chosen = {t: [list(s) for s in slots] for t, slots in chosen.items()}
     order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"),
-                                                         -len(questions[i].get("members") or [1]), i))
+                                                         -int(questions[i].get("count") or len(questions[i].get("members") or [1])), i))
     keep, dropped = set(), []
     looks = set(floor_later) | {track_of(_first(q)) for q in questions if q.get("kind") in _FLOOR_KINDS and _unanswered(q)}
     for i in order:

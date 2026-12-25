@@ -69300,6 +69300,24 @@ GLYPH_PASS_RUNS = "plan_glyph_pass_runs"
 _DOOR_SCHEDULE_TEXT = re.compile(r"DOOR\s+SCHEDULE", re.I)
 
 
+async def _scanned_pages(pid: str, records: List[dict]) -> Dict[str, str]:
+    """{page_id: text_source} of the project's pages whose words are not the file's own text: a schedule read off
+    one by OCR or the vision model is not proven (lib.plan_records.schedule_proven). Asked only when one of
+    `records` (the schedule rows in hand) was read that way: any other reading is proven whatever the page."""
+    from lib.plan_records import PICTURE_TIERS, SCANNED_SOURCES
+    if not any(r.get("tier") in PICTURE_TIERS for r in records or []):
+        return {}
+    rows = await db.document_page_index.find(
+        {"project_id": str(pid), "text_source": {"$in": sorted(SCANNED_SOURCES)}},
+        {"text_source": 1}).to_list(5000)
+    return {str(r.get("_id")): r.get("text_source") for r in rows}
+
+
+def _page_source(scanned: Dict[str, str], page_id) -> Dict[str, str]:
+    """{"text_source": ...} for a scanned page, nothing for any other."""
+    return {"text_source": scanned[str(page_id)]} if str(page_id) in scanned else {}
+
+
 async def _opening_schedules(pid: str, page_ids: List[str],
                              pages: Optional[set] = None) -> List[dict]:
     """The door and window schedules on the given pages (lib.plan_openings):
@@ -69317,7 +69335,8 @@ async def _opening_schedules(pid: str, page_ids: List[str],
     ).to_list(500)
     if pages is not None:
         pages |= {str(r["page_id"]) for r in sched if r.get("page_id")}
-    return [{"name": (r.get("payload") or {}).get("name"),
+    scanned = await _scanned_pages(pid, sched)
+    return [{**_page_source(scanned, r.get("page_id")), "name": (r.get("payload") or {}).get("name"),
              "columns": (r.get("payload") or {}).get("columns"),
              "rows": (r.get("payload") or {}).get("rows"),
              "tier": r.get("tier"), "sheet_number": r.get("sheet_number")} for r in sched]
@@ -69857,6 +69876,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                    "sheet_number": p.get("sheet_number"),
                    "sheet_title": p.get("sheet_title"),
                    "discipline": p.get("discipline")}
+            if p.get("text_source") in ("none", "sparse", "ocr"):
+                row["text_source"] = p["text_source"]
             # THE FILE'S TRACK, ON EVERY PAGE (DRAWING_TRACKS): the rows placed
             # against this page carry it, and the render names a post-CO set
             frec = files.get(str(p.get("file_id"))) or {}
@@ -69878,7 +69899,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     if refused:
         return {"written": 0, "refused": refused}
     unfetched: set = set()
-    schedules = [{"name": (s.get("payload") or {}).get("name"),
+    scanned = await _scanned_pages(pid, sched)
+    schedules = [{**_page_source(scanned, s.get("page_id")), "name": (s.get("payload") or {}).get("name"),
                   "columns": (s.get("payload") or {}).get("columns"),
                   "rows": (s.get("payload") or {}).get("rows"),
                   "tier": s.get("tier"), "sheet_number": s.get("sheet_number"),
@@ -69907,6 +69929,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     import tempfile as _tf
     with _tf.TemporaryDirectory(prefix="glyphpass-") as tmp:
         paths: Dict[str, str] = {}
+        dense: set = set()
 
         def look_at(page):
             fid = str(page["file_id"])
@@ -69919,7 +69942,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 with open(path, "wb") as fh:
                     fh.write(obj["Body"].read())
                 paths[fid] = path
-            return PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
+            pg = PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
+            if getattr(pg, "too_dense", False):   # not parsed (lib.plan_page): the takeoff says so for this page
+                dense.add((fid, int(page["page_number"])))
+            return pg
 
         def open_page(page):
             """A page the reading takes something from. The warnings about the
@@ -69983,6 +70009,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             set_questions += out.get("set_questions") or []
             summary["tracks"][track] = out["summary"]
         rows += opening_rows
+        from lib import plan_page as _pp
+        opening_health += [_pp.too_dense_health(p, track) for track, pages in by_track for p in pages
+                           if (str(p.get("file_id")), int(p.get("page_number") or 0)) in dense]
         # SET HEALTH (PR 5), while the PDFs are still here - a callout bubble
         # is read from the page's geometry. A failure is logged, never sinks
         # the pass: its rows stand on their own.
@@ -69998,8 +70027,11 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                                              **({"tick": progress.substep("set_health")}
                                                 if progress is not None else {}))
             from lib import plan_openings as _openings
-            health = _health.dedupe(health + _health.unreconciled(
-                _openings.families(opening_schedules)) + opening_health)
+            from lib.plan_glyph_pass import families as _mech_families
+            all_openings = list(opening_schedules) + list(schedules_read)
+            health = _health.dedupe(_health.picture_check(
+                health + _health.unreconciled(_openings.families(opening_schedules)) + opening_health,
+                {**_mech_families(schedules), **_openings.families(all_openings)}))
             if not health:
                 health = [_health.clean(datetime.now(timezone.utc))]
         except Exception as e:
@@ -75731,10 +75763,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     sched = await db[PLAN_RECORDS].find(
         {"project_id": pid, "record_type": "schedule",
          "page_id": {"$in": page_ids}, "sheet_number": {"$regex": EQUIPMENT_SCHEDULE_SHEET}},
-        {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+        {"sheet_number": 1, "page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
          "payload.rows": 1, "payload.contested_cells": 1},
     ).to_list(2000)
-    fams = _families([{"name": (s.get("payload") or {}).get("name"),
+    scanned = await _scanned_pages(pid, sched)
+    fams = _families([{**_page_source(scanned, s.get("page_id")), "name": (s.get("payload") or {}).get("name"),
                        "columns": (s.get("payload") or {}).get("columns"),
                        "rows": (s.get("payload") or {}).get("rows"),
                        "tier": s.get("tier"), "sheet_number": s.get("sheet_number")}
@@ -75852,21 +75885,26 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     # THE SCHEDULE'S QTY, per tag, from the same best-tier reading the
     # families come from - so a building total can be checked against what
     # the schedule prints (plan_search._qty_check).
-    from lib.plan_records import tier_rank as _tier_rank
+    from lib.plan_records import schedule_rank as _schedule_rank
+
+    def _rank(r):
+        return _schedule_rank({"tier": r.get("tier"), **_page_source(scanned, r.get("page_id"))})
     best: Dict[str, dict] = {}
     for s in sched:
         nm = str((s.get("payload") or {}).get("name") or "").strip().upper()
-        if nm and (nm not in best or _tier_rank(s.get("tier")) < _tier_rank(best[nm].get("tier"))):
+        if nm and (nm not in best or _rank(s) < _rank(best[nm])):
             best[nm] = s
     obest: Dict[str, dict] = {}
     if owant:
-        for r in await db[PLAN_RECORDS].find(
-                {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids},
-                 "sheet_number": {"$regex": OPENING_SCHEDULE_SHEET}},
-                {"tier": 1, "payload.name": 1, "payload.columns": 1, "payload.rows": 1}).to_list(500):
+        orows = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids},
+             "sheet_number": {"$regex": OPENING_SCHEDULE_SHEET}},
+            {"page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+             "payload.rows": 1}).to_list(500)
+        scanned.update(await _scanned_pages(pid, orows))
+        for r in orows:
             nm = str((r.get("payload") or {}).get("name") or "").strip().upper()
-            if nm in owant and (nm not in obest
-                                or _tier_rank(r.get("tier")) < _tier_rank(obest[nm].get("tier"))):
+            if nm in owant and (nm not in obest or _rank(r) < _rank(obest[nm])):
                 obest[nm] = r
     rows: List[dict] = []
     census: List[dict] = []
@@ -75878,6 +75916,8 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         # it lends no figure to a door or window claim (opening_values never
         # reads it).
         src = best if scope is None else obest
+        if ((fams if scope is None else ofams_all).get(name) or {}).get("picture"):
+            src = {}                    # a list read off a picture states no QTY
         qty = (plan_search.schedule_quantities((src.get(name) or {}).get("payload"), tags)
                if kind == "family" else None)
         # what the two readings of a contested QTY cell said - for the
@@ -90655,7 +90695,7 @@ async def _spot_pages_now(pid: str, page_ids: List[str]) -> Dict[Tuple[Any, int]
     return out
 
 
-async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
+async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
     """The one place a person-confirmed count joins the evidence (see
     lib.plan_spot_questions.apply_to_records). No answered group: the records
     are returned as they came. A failure here is logged and leaves them as they
@@ -90681,6 +90721,26 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
         from lib import plan_sheet_check as sc
         return sc.mark_open(records)
+
+
+async def _width_answers(pid: str) -> Dict[str, dict]:
+    """{question id: the stored answer} for the "about W" door questions (lib.plan_width_questions)."""
+    from lib import plan_width_questions as wq
+    return {d["_id"]: d for d in await db[wq.COLLECTION].find({"project_id": str(pid)}).to_list(500)}
+
+
+async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
+    """Every person's answer joins the evidence here: the tag questions, then the door widths."""
+    out = await _apply_tag_answers(pid, page_ids, records)
+    from lib import plan_width_questions as wq
+    try:
+        if not wq.items_of(out):
+            return out
+        answers = await _width_answers(pid)
+        return wq.apply(str(pid), out, answers) if answers else out
+    except Exception as e:
+        logger.warning("door width answers unreadable for %s: %r", pid, e)
+        return out
 
 
 _SPOT_BLOCKERS: Dict[str, Tuple[str, Dict[Tuple[str, str], List[str]]]] = {}
@@ -91384,6 +91444,11 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                   if g.get("status") == psq.READY and psq.needs_completeness(g)
                   and (g.get("completeness") or {}).get("answer") != psq.YES}
     questions = sc.questions(checks) + questions + sc.floor_questions(checks, with_group)
+    # the doors whose width only the drawing gives, one question a width (lib.plan_width_questions). They are door questions like
+    # the others: at most three of ALL of them a drawing set (_spot_within_cap)
+    from lib import plan_width_questions as wq
+    widths = wq.questions(pid, wq.items_of(health_now), await _width_answers(pid))
+    questions = questions + widths
     # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
     # of its rows) is asked again too, with both readings: the only way the app can settle it
     by_id = {g["_id"]: g for g in any_reader}
@@ -91391,6 +91456,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                 for q_ in [psq.dispute_question(by_id[gid_], c_)] if q_ and by_id.get(gid_) is not None]
     questions = [dict(q_, dispute=True) for q_ in disputes] + questions
     track_by = {str(d["_id"]): str(d.get("track") or "filed") for d in list(by_id.values()) + list(checks)}
+    track_by.update({str(q_["group_id"]): str(q_.get("track") or "filed") for q_ in widths})
     track_of = lambda gid: track_by.get(str(gid), "filed")
     questions = sc.one_floor_question(questions, track_of)
     ledger_ids = {t: f"{pid}|{t}|" + hashlib.sha1("|".join(sorted(
@@ -91412,7 +91478,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     for q_ in left_over if whole else ():
         for m_ in (q_.get("members") or [q_]):
             row_ = {"sheet": m_.get("sheet") or q_.get("sheet"), "tag": q_.get("tag") or "", "track": track_of(m_["group_id"]),
-                    "why": sc.NOT_ASKED_WHY}
+                    "why": sc.NOT_ASKED_WHY, **({"no_tag": True} if q_ in widths else {})}
             if row_ not in not_asked:
                 not_asked.append(row_)
     for i, q in enumerate(questions, 1):
@@ -91439,13 +91505,14 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     # a count is finished only if nothing on its floors is left unasked: a set with more places than three questions can hold
     # is not promised what the answers will not give
     in_a_question = {str(m_["group_id"]) for q_ in questions for m_ in q_.get("members") or [q_]}
-    unasked_on = {(str(n_.get("track") or "filed"), str(n_["sheet"])) for n_ in not_asked if n_["why"] == sc.NOT_ASKED_WHY} | {
+    # (a door with no tag belongs to no tag's count: its width left unasked holds up none)
+    unasked_on = {(str(n_.get("track") or "filed"), str(n_["sheet"])) for n_ in not_asked if n_["why"] == sc.NOT_ASKED_WHY and not n_.get("no_tag")} | {
         (str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
         if g.get("status") == psq.READY and str(g["_id"]) not in in_a_question
         and any(s_.get("answer") not in psq.ANSWERS for s_ in g.get("spots") or [])}
     short = {str(g.get("tag")) for g in live if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) in unasked_on} if whole else set()
     finish = {**finish, "building": [t_ for t_ in finish["building"] if t_ not in short],
-              "floors_only": [x_ for x_ in finish["floors_only"] if x_["tag"] not in short], "some": bool(short)}
+              "floors_only": [x_ for x_ in finish["floors_only"] if x_["tag"] not in short], "some": bool(short) or any(q_ in widths for q_ in questions)}
     banner = psq.banner(open_n + (len((later & waits) - looks_on) if open_n else 0), finish)
     problem = None
     if not preparing and (pending or (st == "needs_prepare" and job
@@ -91500,6 +91567,9 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight
     in JSON so the phone app and the web page read it the same way."""
     from lib import plan_spot_questions as psq
     from lib.plan_page import open_page
+    from lib import plan_width_questions as wq
+    if group_id.startswith(wq.PREFIX):
+        return await _width_question_crop(str(project_id), group_id)
     from lib import plan_sheet_check as sc
     pid = str(project_id)
     if group_id.startswith(sc.PREFIX):
@@ -91541,6 +91611,36 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight
     w, h = _Image.open(_io.BytesIO(png)).size
     return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
             "width": w, "height": h}
+
+
+async def _width_question_crop(pid: str, group_id: str) -> dict:
+    """One of the doors an "about W" question is about, cut from its sheet."""
+    from lib import plan_width_questions as wq
+    from lib.plan_page import open_page
+    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid))) if x["group_id"] == group_id), None)
+    if q is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    _items, page_of, files = await _spot_current_items(pid)
+    place = q["places"][0]
+    page = page_of.get((q["track"], place["sheet"]))
+    if page is None:
+        raise HTTPException(status_code=409, detail="the drawing was replaced; this question is no longer open")
+    try:
+        path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        pg = open_page(path, int(page["page_number"]))
+        try:
+            return wq.render_place(pg, place["box"])
+        finally:
+            pg.close()
+    png = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h}
 
 
 # ── WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree) ─────────
@@ -92096,6 +92196,9 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
     pid = str(project_id)
     if body.verdict == psq.V_ONE_BY_ONE:         # "show me one at a time": nothing to store
         return {"group_id": group_id, "spot_id": spot_id, "answer": None, "opened": True}
+    from lib import plan_width_questions as wq
+    if group_id.startswith(wq.PREFIX):
+        return await _width_write_answer(pid, group_id, spot_id, body, current_user)
     from lib import plan_sheet_check as sc
     if group_id.startswith(sc.PREFIX):
         docs = await _sheet_write_answers(pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen,
@@ -92116,6 +92219,47 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
             # a spot's new answer takes the floor's "every tag is boxed" back
             "reset_completeness": bool(spot_id != psq.COMPLETE and (before[group_id].get("completeness") or {}).get("answer")),
             "provenance": psq.provenance(new) if psq.state(new) == "complete" else ""}
+
+
+async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "SpotAnswer", current_user: dict) -> dict:
+    """One "about W" answer: the question must still be the one shown, over the same doors, and unanswered by anyone
+    else since the screen was loaded. Kept with who, their role and the time; audit-logged."""
+    from lib import plan_width_questions as wq
+    from pymongo.errors import DuplicateKeyError
+    answers = await _width_answers(pid)
+    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid)), answers)
+              if x["group_id"] == group_id), None)
+    if q is None:
+        raise HTTPException(status_code=409, detail="that question is no longer open")
+    if not body.shown or not body.verdict:
+        raise HTTPException(status_code=409, detail=_SPOT_STALE_SCREEN)
+    if body.shown != q["shown"]:
+        raise HTTPException(status_code=409, detail=_SPOT_CHANGED)
+    if (body.seen or "") != q["seen"]:
+        raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+    answer = wq.answer_of(body.verdict)
+    if answer is None:
+        raise HTTPException(status_code=422, detail="that is not one of this question's buttons")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    doc = {"project_id": pid, "answer": answer, "verdict": body.verdict, "shown": body.shown, "answered_by": who,
+           "answered_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member",
+           "answered_by_role": str((current_user or {}).get("role") or ""),
+           "answered_at": datetime.now(timezone.utc).isoformat()}
+    before = answers.get(group_id)
+    if before is None:
+        try:
+            await db[wq.COLLECTION].insert_one(dict(doc, _id=group_id))
+        except DuplicateKeyError:
+            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+    else:
+        res = await db[wq.COLLECTION].update_one(
+            {"_id": group_id, "project_id": pid, "answered_at": before.get("answered_at")}, {"$set": doc})
+        if not getattr(res, "matched_count", 0):
+            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+    await audit_log("plan_spot_answered", who, "plan_width_answer", group_id,
+                    {"project_id": pid, "answer": answer, "doors": q["count"], "width": q["tag"], "track": q["track"]})
+    return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": answer,
+            "seen": wq.stamp({group_id: doc}, group_id), "reset_completeness": False}
 
 
 class SpotAnswerMany(BaseModel):
@@ -93077,6 +93221,8 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
              if with_answers else [])
     from lib import plan_sheet_check as _sc
     spots += (await db[_sc.COLLECTION].find(by_project).to_list(2000)) if with_answers else []
+    from lib import plan_width_questions as _wq
+    spots += (await db[_wq.COLLECTION].find(by_project).to_list(500)) if with_answers else []
     # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh
     # the WHOLE answer document: which answer wins is decided by answered_at, and resolve() reads the floor keys, the

@@ -603,6 +603,17 @@ async function zoomOnOneLine(page, errors, tag) {
   if (z && z.vw < 768 && !(z.words === 'Bigger' && z.h >= 44 && z.h <= 56)) errors.push(`${tag}: the zoom button is not one line "Bigger", 44 px or more (${JSON.stringify(z)})`);
 }
 // WORDS NO SLAB SCREEN SAYS: engineer's wording, and a bare height on a button
+// (in the page) the part of an element that is not scrolled away: what is under the foot of the screen is in nobody's way
+const SEEN_PART = () => {
+  window.seenPart = (e) => {
+    const r = e.getBoundingClientRect(); let [l, t, x, b] = [r.left, r.top, r.right, r.bottom];
+    for (let p = e.parentElement; p; p = p.parentElement) {
+      if (getComputedStyle(p).overflowY === 'visible') continue;
+      const c = p.getBoundingClientRect(); l = Math.max(l, c.left); t = Math.max(t, c.top); x = Math.min(x, c.right); b = Math.min(b, c.bottom);
+    }
+    return { left: l, top: t, right: x, bottom: b, width: x - l, height: b - t };
+  };
+};
 // The answers can be pressed a moment after a question came up, when its pictures are there: a second quick tap is not an answer to it.
 const answersReady = (page) => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].filter((e) => /^(Not sure|Yes\b|It is a tag)/.test((e.getAttribute('aria-label') || e.textContent || '').trim())); return !b.length || b.every((e) => e.getAttribute('aria-disabled') !== 'true'); }, null, { timeout: 8000 }).catch(() => null);
 // NOT COUNTED, AND WHY: one plain row under the question, closed. Opened: a card a place, the picture left of the words on a
@@ -1329,6 +1340,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
     for (const route of (process.env.SMOKE_ONLY_ROUTE ? [process.env.SMOKE_ONLY_ROUTE] : ROUTES)) {
       if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
       const page = await ctx.newPage();
+      await page.addInitScript(SEEN_PART);
       // a plan screen shows sheet numbers with a non-breaking hyphen (U+2011) so they never split across lines: the text
       // checks read it as a hyphen; sheetsOnOneLine() reads the raw text
       await page.addInitScript(() => {
@@ -1735,13 +1747,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
               const a = al.getBoundingClientRect();
               const hit = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
               // what is scrolled away under the foot of the screen is not in sight (the row "Not counted, and why" is below the question)
-              const seenPart = (e) => {
-                const r = e.getBoundingClientRect(); let [l, t, x, b] = [r.left, r.top, r.right, r.bottom];
-                for (let p = e.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== 'visible') { const c = p.getBoundingClientRect(); l = Math.max(l, c.left); t = Math.max(t, c.top); x = Math.min(x, c.right); b = Math.min(b, c.bottom); }
-                return { left: l, top: t, right: x, bottom: b, width: x - l, height: b - t };
-              };
               const imgs = [...document.querySelectorAll('img')].filter((i) => i.getBoundingClientRect().width > 150 && hit(i.getBoundingClientRect())).length;   // the drawing itself (not a sliver of the app shell)
-              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(seenPart(b))).length;
+              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(window.seenPart(b))).length;
               const R = (r) => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
               return { imgs, btns, alert: R(a), pics: [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).map((i) => R(i.getBoundingClientRect())) };
             });
@@ -1764,7 +1771,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             'S-001.00: "ALL SLABS 10" THK. U.O.N."', 'S-002.00: "SLAB: SEE SCHEDULE"', 'S-203.00: "10" FLAT PLATE"', 'See sheet S-203.00']) {
             if (!ns.includes(w)) errors.push(`floors with no slab question did not show: ${w}`);
           }
-          for (const w of ['Another thickness', 'Question 1 of', 'Yes, all walls are there', 'No, some are missing', 'Go back one question']) {
+          for (const w of ['Another thickness', 'questions left', 'Yes, all walls are there', 'No, some are missing', 'Go back one question']) {
             if (ns.includes(w)) errors.push(`the finished screen still shows: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
@@ -1811,7 +1818,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
               const a = al.getBoundingClientRect();
               const over = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom - 1 && a.bottom > r.top + 1;
               const btn = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Yes|No|Not sure|Skip this one)/.test(b.getAttribute('aria-label') || '')).map((b) => b.getBoundingClientRect());
-              return { text: al.textContent, seen: a.top >= 0 && a.bottom <= window.innerHeight, over: [...document.querySelectorAll('[role="button"]')].some((b) => over(b.getBoundingClientRect())),
+              return { text: al.textContent, seen: a.top >= 0 && a.bottom <= window.innerHeight, over: [...document.querySelectorAll('[role="button"]')].some((b) => over(window.seenPart(b))),
                        gap: Math.round(Math.min(...btn.map((r) => r.top)) - a.bottom) };
             });
             if (!g || !g.seen || g.over || g.gap < 0 || g.gap > 60) errors.push(`stuck, ${what}: the refusal is not beside the buttons (${JSON.stringify(g)})`);
@@ -1847,14 +1854,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await grab('stuck-6-wall-refused');
           await tap('Skip this one');
           // 4. the line is lost
-          await until('Question 2 of 3');
+          await until('2 questions left');
           s.lost = true;
           await tap('Not sure');
           await notTaken('line lost', 'The internet may be off.');
           await grab('stuck-7-line-lost');
           await tap('Skip this one');
           // 5. the answer never comes back: skipping does not wait for it
-          await until('Question 3 of 3');
+          await until('1 question left');
           s.lost = false; s.hang = true;
           await tap('Not sure');
           await page.waitForTimeout(400);
