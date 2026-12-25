@@ -228,8 +228,7 @@ class TheGate(unittest.TestCase):
 
     def printed(self, *walls):
         proof = {"record_type": "wall", "status": "proven", "page_id": "p", "file_id": "f", "file_hash": "h", "page_number": 1, "sheet_number": "A-1",
-                 "sheet_title": "PLAN", "payload": {"kind": "oracle_proof", "track": "filed", "legend_types": {"W1": [12.0], "S1": [10.0]},
-                                                    "legend_kinds": {"S1": "concrete"}}}
+                 "sheet_title": "PLAN", "payload": {"kind": "oracle_proof", "track": "filed", "legend_types": {"W1": [12.0], "S1": [10.0]}}}
         rows = [proof] + [dict(w, payload=dict(w["payload"], source="unlayered")) for w in walls]
         return gate.check([], rows, track="filed")
 
@@ -240,10 +239,12 @@ class TheGate(unittest.TestCase):
         self.assertEqual([u["tag"] for u in lq.units(rows) if u["kind"] == lq.MISMATCH_Q], ["W1"])
 
     def test_what_a_wall_is_built_of_is_said_by_the_set_or_by_nobody(self):
-        rows = self.printed(wall(100, "typed", "S1", 10.0, page="q"), wall(200, "typed", "W1", 12.0, page="q"),
-                            wall(300, "typed", "W1", 12.0, wall_kind="partition"))
-        mats = [TT._materials(r["payload"], None)[0] for r in rows[1:]]
-        self.assertEqual(mats, [["concrete"], ["studs", "gypsum"], ["studs", "gypsum"]])
+        # (X9 is in no legend, and drawn as concrete on the plan that is painted)
+        rows = self.printed(wall(100, "typed", "S1", 10.0, page="q"), wall(200, "typed", "W1", 12.0, page="q"), wall(300, "typed", "X9", 6.0, page="q"),
+                            wall(400, "typed", "S1", 10.0, wall_kind="concrete"), wall(500, "typed", "W1", 12.0, wall_kind="partition"),
+                            wall(600, "typed", "X9", 6.0, wall_kind="concrete"))
+        mats = [TT._materials(r["payload"], None)[0] for r in rows[1:4]]
+        self.assertEqual(mats, [["concrete"], ["studs", "gypsum"], ["concrete"]])
         rows = self.printed(wall(100, "typed", "W1", 12.0, page="q"))
         m, _b, why = TT._materials(rows[1]["payload"], None)
         self.assertEqual(m, [])

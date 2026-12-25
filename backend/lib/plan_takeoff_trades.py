@@ -1124,7 +1124,7 @@ def _materials(p: Dict[str, Any], legend: Optional[Dict[str, Any]]) -> Tuple[Lis
         k = str(p.get("wall_kind") or p.get("body") or "")
         if not k:
             # NEVER STUDS FOR WANT OF A WORD (2026-12-24): elevator walls of concrete were ordered as framing and sheetrock
-            return [], [], ("no trade is given: neither the drawing nor a legend says what this type is built of, so it is in no "
+            return [], [], ("no trade is given: no plan of the set shows what this type is built of, so it is in no "
                             "framing, sheetrock or concrete figure")
         return {"concrete": (["concrete"], [], ""), "furring": (["furring", "gypsum"], [], "")}.get(k, (["studs", "gypsum"], [], ""))
     if not legend:

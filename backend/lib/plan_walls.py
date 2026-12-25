@@ -5632,20 +5632,6 @@ def tag_mismatch(c: Dict[str, Any], page: Dict[str, Any]) -> Dict[str, Any]:
             "mismatch_key": f"MISMATCH:{c['tag']}:{t:g}" + (":concrete" if c["wall_kind"] == "concrete" else "")}
 
 
-def _legend_kinds(rows: Sequence[Dict[str, Any]]) -> Dict[str, str]:
-    """{type: "concrete" / "partition"} as the words of a sheet's own legend say what each is built of; one that says neither, or
-    both, is left out."""
-    from lib.plan_wall_legend import kind_of
-    got: Dict[str, set] = defaultdict(set)
-    for r in rows:
-        says = str(r.get("describes") or "") + " " + str(r.get("text") or "")
-        k = kind_of(says)
-        # (brick on studs is both: it says neither)
-        if k and not (k == "concrete" and re.search(r"\b(STUDS?|GYP|GYPSUM|DRYWALL)\b", says.upper())):
-            got[str(r["tag"])].add("concrete" if k == "concrete" else "partition")
-    return {t: next(iter(ks)) for t, ks in got.items() if len(ks) == 1}
-
-
 def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
               track: Optional[str] = None) -> List[Dict[str, Any]]:
     """The rows one plan writes (floor_walls' result, the page it cites):
@@ -5762,7 +5748,6 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                                                 for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
                               if w["status"] == "untyped" and w.get("proof_by") else {})} if w.get("kind") else {})))
     types_here = {str(t): [float(x) for x in th] for t, th in ((result.get("legend") or {}).get("by_tag") or {}).items()}
-    kinds_here = _legend_kinds(leg_rows)
     for o in result.get("oracle") or []:
         # layerless drawings only: what the room-area oracle found on this drawing
         rs = [x for x in o.get("rooms") or [] if x.get("oracle")]
@@ -5780,7 +5765,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # what the reader found and kept OUT of the walls (a picture shows it, a count never includes it)
                        unlayered_version=UNLAYERED_VERSION, pt_per_in=o.get("pt_per_in"),
                        # the wall types the legend on this very sheet defines: what a sheet without one is read against
-                       **({"legend_types": types_here} if types_here else {}), **({"legend_kinds": kinds_here} if kinds_here else {}),
+                       **({"legend_types": types_here} if types_here else {}),
                        columns=[c["rect"] for c in result.get("columns") or [] if c.get("viewport") == o.get("viewport")],
                        paint=next((p_ for p_ in result.get("paint") or [] if p_.get("viewport") == o.get("viewport")), None),
                        not_walls=[n for n in result.get("not_walls") or [] if n.get("viewport") == o.get("viewport")],

@@ -401,17 +401,16 @@ def _set_types(wall_rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]
     for r in wall_rows:
         p = r.get("payload") or {}
         for tag, th in (p.get("legend_types") or {}).items():
-            e = out.setdefault(str(tag), {"thick": list(th), "kinds": set(), "says": set(), "at": r})
+            e = out.setdefault(str(tag), {"thick": list(th), "kinds": set(), "at": r})
             if list(th) != e["thick"]:
                 e["thick"] = None
-        for tag, k in (p.get("legend_kinds") or {}).items():
-            out.setdefault(str(tag), {"thick": None, "kinds": set(), "says": set(), "at": r})["says"].add(k)
     for r in wall_rows:
         p = r.get("payload") or {}
-        if p.get("kind") == "wall" and r.get("status") == "typed" and p.get("wall_kind") and str(p.get("wall_type")) in out:
-            out[str(p["wall_type"])]["kinds"].add("concrete" if p["wall_kind"] == "concrete" else "partition")
+        if p.get("kind") == "wall" and r.get("status") == "typed" and p.get("wall_kind") and p.get("wall_type"):
+            # (a type no legend prints is still drawn as something)
+            out.setdefault(str(p["wall_type"]), {"thick": None, "kinds": set(), "at": r})["kinds"].add("concrete" if p["wall_kind"] == "concrete" else "partition")
     for e in out.values():
-        ks = e.pop("kinds") or e["says"]
+        ks = e.pop("kinds")
         e["kind"] = next(iter(ks)) if len(ks) == 1 else None
     return out
 
