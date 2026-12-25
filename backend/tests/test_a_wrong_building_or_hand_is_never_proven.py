@@ -163,10 +163,12 @@ def test_a_sheet_whose_two_ends_meet_the_plan_is_not_called_off_scale():
 def test_a_lot_both_sheets_draw_vouches_for_walls_that_gave_the_offset(lot, ok):
     """It runs along the walls on one side and clear of them on another; a frame at one distance all round is no lot."""
     reg = W.fit(("outline", "walls"), lot=lot and {"box": [float(v) for v in lot], "off_in": 0.1, "ppi": W.PPI})
-    for bodies in (W.bodies(W.WALLS), W.bodies([], why="no wall legend")):
-        got = W.check(W.elements(W.WALLS), {"bodies": bodies}, reg)
-        assert got["ok"] is ok, got
-        assert not ok or got["witness"] == AL.LOT
+    got = W.check(W.elements(W.WALLS), {"bodies": W.bodies(W.WALLS)}, reg)
+    assert got["ok"] is ok, got
+    assert not ok or got["witness"] == AL.LOT
+    # the lot says where the sheet lies, not whose structure is drawn on it: with the plan's walls unread nothing says that
+    unread = W.check(W.elements(W.WALLS), {"bodies": W.bodies([], why="no wall legend")}, reg)
+    assert not unread["ok"] and (not ok or "no wall legend" in unread["why"]), unread
     if ok:
         rg = ST.with_wall_check(dict(reg), got)
         assert AL.not_proven(rg) is None and C._wall_problem(rg) is None and "by the lot" in AL.position_basis(rg)
@@ -226,9 +228,9 @@ PIPES = pages("P", ["CELLAR FLOOR SANITARY PLAN"] + [f"{n} FLOOR SANITARY PLAN" 
 
 def test_a_series_that_runs_away_by_the_sheets_the_architect_saved_is_paired():
     pairs, _below, refused = paired(PIPES, ARCH)
-    assert pairs == {"P-201.00": "A-001.00", "P-202.00": "A-002.00", "P-203.00": "A-003.00", "P-207.00": "A-005.00", "P-208.00": "A-006.00",
-                     "P-209.00": "A-007.00", "P-210.00": "A-007.00"}
-    assert set(refused) == {"P-204.00", "P-205.00", "P-206.00"}
+    assert pairs == {"P-201.00": "A-001.00", "P-202.00": "A-002.00", "P-203.00": "A-003.00", "P-204.00": "A-004.00", "P-205.00": "A-004.00",
+                     "P-206.00": "A-004.00", "P-207.00": "A-005.00", "P-208.00": "A-006.00", "P-209.00": "A-007.00", "P-210.00": "A-007.00"}
+    assert not refused          # a typical plan stands for every floor its title names
 
 
 REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100, "corners_arch": 1000, "corners_other": 1000,

@@ -551,7 +551,7 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
         if "registration" not in shared:
             if "bubbles" not in mech:
                 PA.describe(mech, mech_page)
-            shared["registration"] = PA.proven_shift(arch, mech, census=register_offset)
+            shared["registration"] = PA.proven_shift(arch, mech, census=register_offset, traces=True)
         reg_ = shared["registration"]
     dx, dy = reg_["dx"], reg_["dy"]
     unit_labels = plan_unit_tags(arch["corners"], arch["words"], unit_tags) \

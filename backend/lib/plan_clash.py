@@ -1019,7 +1019,9 @@ def _inconsistency(f: dict, prow: dict, e: dict, info: dict, mine: Sequence[dict
                 + (f"; also drawn at this position on {', '.join(info['repeated_on'])}"
                    if info["repeated_on"] else "")
                 + ". Not reported as a clash: the drawn position is the drafting error (ruling 116). "
-                f"At the agreed position the stack is "
+                + (f"It is drawn there on {1 + len(info['repeated_on'])} floors: if the riser is meant to step, it runs through "
+                   f"{f['label']} there. " if info["repeated_on"] else "")
+                + f"At the agreed position the stack is "
                 + (f"{round(inches(gap), 2)} in outside" if rel == "outside" else rel)
                 + f" {f['label']}"),
         stack=e,
@@ -1349,7 +1351,9 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
     if not rg:
         return "no registration stored on the row"
     if rg.get("usable") is not True:
-        return ("the registration is not usable: " + str(rg.get("refused") or rg.get("why_not") or
+        said = rg.get("refused") or rg.get("why_not") or rg.get("verdict") or ""
+        said = "; ".join(map(str, said)) if isinstance(said, (list, tuple)) else str(said)
+        return ("the registration is not usable: " + (said if said not in ("", "usable", "not registered") else
                 "the shared offset rule (plan_sheet.register_offset) refused it: no single confident "
                 "best peak, or under the anchor-fraction / margin floors"))
     c = conf.confidence(rg, rg.get("corners_arch") or 0, rg.get("corners_other") or 0)
@@ -1799,6 +1803,53 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
     return res
 
 
+#: what the engineer draws standing on a floor that no pipe is compared with, and the words for it
+NOT_COMPARED = {"wall": "wall", "bearing_wall": "bearing wall", "column": "column", "post": "post"}
+
+
+def members_not_compared(structure: Iterable[dict], plumbing: Iterable[dict]) -> List[dict]:
+    """One not_checked entry per structural sheet on an architect's plan that pipes are placed on, for the walls and columns it draws
+    beside the shear walls and braced frames: how many, and which stacks stand in one. A stack in a column is found by nobody if this
+    list does not say that columns were not looked at."""
+    stacks: Dict[Tuple, List[dict]] = defaultdict(list)
+    piped = set()
+    for r in plumbing:
+        if r.get("level") != BELOW_SLAB_LEVEL and (r.get("footprint_arch") or r.get("segments") or r.get("curves")):
+            piped.add((r.get("track"), _a_page_id(r)))
+            if r.get("record_type") == "stack" and r.get("footprint_arch"):
+                stacks[(r.get("track"), _a_page_id(r))].append(r)
+    found: Dict[Tuple, dict] = {}
+    for r in structure:
+        key = (r.get("track"), _a_page_id(r))
+        if r.get("element") not in NOT_COMPARED or not r.get("polygon_a") or _is_below(r) or key not in piped:
+            continue
+        d = found.setdefault((*key, str((r.get("s_sheet") or {}).get("page_id"))), {
+            "row": r, "levels": [], "members": defaultdict(set), "inside": {}})
+        if r.get("level") not in d["levels"]:
+            d["levels"].append(r.get("level"))
+        poly = [tuple(p) for p in r["polygon_a"]]
+        d["members"][r["element"]].add(tuple(round(v, 1) for p in poly for v in p))
+        for s in stacks.get(key, ()):
+            c = s["footprint_arch"]
+            if on_floor(s, r.get("level")) and circle_relation(c["x"], c["y"], c["r"], poly)[0] != "outside":
+                d["inside"][(str(s.get("plumbing_sheet")), str(s.get("tag_id") or "an unread tag"), r["element"])] = True
+    out = []
+    for (track, _a, _s), d in sorted(found.items(), key=lambda kv: tuple(map(str, kv[0]))):
+        r = d["row"]
+        many = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"
+        what = " and ".join(many(len(v), NOT_COMPARED[k]) for k, v in sorted(d["members"].items()))
+        inside = sorted(d["inside"])
+        text = (f"{(r.get('s_sheet') or {}).get('sheet_number')} also draws {what} there, and no pipe is compared with them: "
+                "only shear walls and braced frames are")
+        if inside:
+            text += ("; standing in one of them: " + ", ".join(f"{t} of {p} in a {NOT_COMPARED[e]}" for p, t, e in inside[:12])
+                     + (f" and {len(inside) - 12} more" if len(inside) > 12 else ""))
+        out.append(_not_checked("structure not compared", f"{what} of {(r.get('s_sheet') or {}).get('sheet_number')}", track,
+                                d["levels"][0] if len(d["levels"]) == 1 else _K.level_words(d["levels"]), _sheet(r.get("a_sheet")), text,
+                                stacks_inside=len(inside)))
+    return out
+
+
 def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
                        tol_in: float = TOL_IN) -> Dict[str, Any]:
     """`pair_gate`, then `check` on what it kept: the steel path, unchanged. Every refused pair is a not_checked
@@ -1806,7 +1857,7 @@ def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], page
     does not look at titles."""
     g = pair_gate(structure, plumbing, pages)
     res = check(g["structure"], g["plumbing"], tol_in=tol_in)
-    res["not_checked"] = g["refused"] + res["not_checked"]
+    res["not_checked"] = g["refused"] + res["not_checked"] + members_not_compared(g["structure"], g["plumbing"])
     for lst in ("flags", "within_tolerance", "inconsistencies"):
         for it in res[lst]:
             at = (it.get("track"), (it.get("a_sheet") or {}).get("page_id"))
@@ -1832,11 +1883,11 @@ def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], page
 
 #: the limits clash v1 keeps, always listed, whatever the project (Roy, 2026-12-14)
 STANDING_LIMITS = [
-    {"what": "the roof", "why": "roof stacks and pipes (P-105, P-206) are placed on no plan where the "
+    {"what": "the roof", "why": "roof stacks and pipes are placed on no plan where the "
      "registration to the roof plan is refused, and a roof's walls are drawn below; nothing on the roof "
      "is checked, and no absence of a flag there means clear"},
-    {"what": "sleeves through concrete", "why": "only plumbing against cold-formed steel shear walls and "
-     "braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for"},
+    {"what": "sleeves through concrete", "why": "only plumbing against the shear walls and "
+     "braced frames of the structural plans is read; a pipe sleeve through a concrete wall or slab is not looked for"},
     {"what": "ducts through shear walls", "why": "mechanical duct runs are not read: only plumbing "
      "stacks and pipes are compared with the frames"},
     {"what": "anything with unproven height", "why": "this is a plan-view comparison: no pipe's or "

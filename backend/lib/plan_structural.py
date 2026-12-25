@@ -323,6 +323,16 @@ OUTSIDE_IN, STANDS_OUT, STANDS_OUT_SHARE = 36.0, 4, 0.10
 LOT_ALONG_IN, LOT_CLEAR_IN = 12.0, 36.0
 #: the architect draws a wall with its finish, the engineer the bare one: their middles stand this far apart, each wall its own way
 FINISH_IN = 4.0
+#: ... so where the lot says the place, this share of the structure must still stand there (right sheets 0.69 and up, other concrete on
+#: the same lot 0.52), and its walls must not stand off to one side: ONE_SIDED times as much as stands as drawn or to the other, within
+#: COMMON_IN (_common_shift). Finish is on one side of a wall or on the other; a core that stands elsewhere is off as a whole
+LOT_HELD, COMMON_IN, COMMON_REACH_IN, ONE_SIDED = 0.60, 1.5, 14.0, 3.0
+#: a part of the structure that stands in no wall here, and in walls of its own size when moved as one by MOVED_REACH_IN at most, is
+#: a core one of the two drawings has elsewhere (_moved_members); the walls of it agree within MOVED_LIKE_IN, a finish either way
+#: - two of them at least that stand in nothing, MOVED_MEMBERS with those that run along the move
+MOVED_REACH_IN, MOVED_LIKE_IN, MOVED_MEMBERS = 132.0, 2.5, 3
+#: where the structure is the same both ways, this many samples of the sheet's other lines say which (plan_align.seen_otherwise)
+TWIN_LEAST = 30
 
 
 def _oriented(poly) -> Optional[Tuple[np.ndarray, np.ndarray, float, float]]:
@@ -448,10 +458,11 @@ _OTHER_WAYS = (("turned half round", ((-1, 0), (0, -1))), ("drawn opposite hand"
 
 
 def _stands_better_otherwise(members: Sequence[tuple], S: Dict[str, np.ndarray], boxes: Sequence[tuple], mine: np.ndarray,
-                             weights: Sequence[np.ndarray], tol: float = BODY_TOL_IN) -> Optional[str]:
+                             weights: Sequence[np.ndarray], tol: float = BODY_TOL_IN, lines: Optional[Sequence[Any]] = None) -> Optional[str]:
     """Why the walls do not say which way round the sheet goes: turned, or in a mirror, as many of them stand in the
     architect's. A frame that is the same both ways lies on itself; the wall on one side only says which is right.
-    `members` [(centre, along, length, thickness)] and the samples `S` in inches on the plan, `mine` what stands here."""
+    `members` [(centre, along, length, thickness)] and the samples `S` in inches on the plan, `mine` what stands here. `lines`:
+    what the sheet's other linework says (plan_align.seen_otherwise), asked where the structure is the same both ways."""
     if not members or not boxes:
         return None
     C = np.array([m[0] for m in members])
@@ -469,12 +480,79 @@ def _stands_better_otherwise(members: Sequence[tuple], S: Dict[str, np.ndarray],
         for w in weights:
             for k in range(len(at)):
                 only_so, only_here = float(w @ (cov[:, k] & ~mine)), float(w @ (mine & ~cov[:, k]))
+                if (lines and way == lines[0] and only_here < MIN_WON_IN and lines[1] >= TWIN_LEAST and lines[1] >= AL.MIN_MARGIN * lines[2]
+                        and float(w @ cov[:, k]) >= MIN_WON_IN):
+                    return (f"the structure stands in the architect's walls as it is laid and {way}, and of the sheet's other lines "
+                            f"{lines[1] * AL.SAMPLE_IN / 12:.0f} ft stand on the plan only if it is {way}, {lines[2] * AL.SAMPLE_IN / 12:.0f} ft only as it is laid")
                 if only_so >= MIN_WON_IN and only_here < AL.MIN_MARGIN * only_so and (worst is None or only_so - only_here > worst[1] - worst[2]):
                     worst = (way, only_so, only_here)
     if worst is None:
         return None
     return (f"{worst[1] / 12:.0f} ft of the structure's walls and columns stand in the architect's only if the sheet is {worst[0]}, and "
             f"{worst[2] / 12:.0f} ft only as it is laid")
+
+
+def _common_shift(members: Sequence[tuple], boxes: Sequence[tuple]) -> float:
+    """How far the structure's walls stand from the architect's all one way, inches. A wall drawn bare beside one drawn with its
+    finish is a little off, to its own side; walls that are off alike are off because what they belong to is."""
+    out = []
+    for i in (0, 1):
+        # every wall across this direction, and how far off it the architect's walls of its thickness are that run along it
+        want, weight = [], []
+        for c, u, length, t in members:
+            if _is_post((c, u, length, t)) or abs(u[i]) > 0.1:
+                continue
+            off = [c[i] - b[i] for b, v, b_len, b_t in boxes
+                   if abs(v @ u) > 0.99 and abs(b_t - t) <= BODY_FIT_IN and abs(c[i] - b[i]) <= COMMON_REACH_IN
+                   and min(length, b_len) >= 0.5 * length and abs((c - b) @ u) <= (length + b_len) / 2 - 0.5 * length]
+            if off:
+                want.append(np.array(off))
+                weight.append(min(length, AL.WALL_SAYS_IN))
+        if not want:
+            out.append(0.0)
+            continue
+        w = np.array(weight)
+
+        def there(s):
+            return float(w @ np.array([np.abs(v - s).min() <= COMMON_IN for v in want]))
+        at = sorted({round(float(x), 2) for v in want for x in v}, key=lambda s: (-there(s), abs(s)))[0]
+        rival = max((there(float(x)) for v in want for x in v if abs(x - at) > 2 * COMMON_IN), default=0.0)
+        if there(at) < ONE_SIDED * max(there(0.0), rival) or there(at) < MIN_WON_IN:
+            out.append(0.0)
+        else:
+            out.append(float(np.median([v[np.abs(v - at).argmin()] for v in want if np.abs(v - at).min() <= COMMON_IN])))
+    return float(np.hypot(*out))
+
+
+def _moved_members(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[tuple]) -> Optional[Tuple[float, float]]:
+    """(how far, inches of it) of a part of the structure that stands in none of the architect's walls here and, moved as one, wall
+    for wall in walls of its own size that nothing stands in; None when there is none. `stands`: the share of each member that stands."""
+    loose = [m for m, s in zip(members, stands) if s < 0.5 and not _is_post(m)]
+    held = [m for m, s in zip(members, stands) if s >= 0.5]
+    bare = [b for b in boxes if not _is_post(b) and not any(
+        abs(b[1] @ m[1]) > 0.99 and abs((m[0] - b[0]) @ np.array([-b[1][1], b[1][0]])) <= (b[3] + m[3]) / 2
+        and abs((m[0] - b[0]) @ b[1]) <= (b[2] + m[2]) / 2 for m in held)]
+    votes = [(m[0] - b[0], m[2], k) for k, m in enumerate(loose) for b in bare
+             if abs(b[1] @ m[1]) > 0.99 and abs(b[2] - m[2]) <= 2 * FINISH_IN and abs(b[3] - m[3]) <= 2 * FINISH_IN
+             and 2 * BODY_TOL_IN < np.hypot(*(m[0] - b[0])) and np.abs(m[0] - b[0]).max() <= MOVED_REACH_IN]
+    if not votes:
+        return None
+    V, w, who = np.array([v[0] for v in votes]), np.array([v[1] for v in votes]), np.array([v[2] for v in votes])
+    tops = []
+    for at in V:
+        on = np.abs(V - at).max(1) <= MOVED_LIKE_IN
+        _u, first = np.unique(who[on], return_index=True)
+        tops.append((float(w[on][first].sum()), len(first), V[on].mean(0)))
+    tops.sort(key=lambda g: -g[0])
+    got, n, at = tops[0]
+    other = max((g[0] for g in tops if np.abs(g[2] - at).max() > 2 * MOVED_LIKE_IN), default=0.0)
+    # a wall that runs the way the part moved stands on the plan's own here too: it is counted where it lies end on end
+    alike = sum(any(abs(b[1] @ m[1]) > 0.99 and abs(b[2] - m[2]) <= 2 * FINISH_IN and abs(b[3] - m[3]) <= 2 * FINISH_IN
+                    and np.abs(m[0] - b[0] - at).max() <= MOVED_LIKE_IN for b in boxes if not _is_post(b))
+                for m in members if not _is_post(m))
+    if got < WALLS_ALONE_IN or n < 2 or alike < MOVED_MEMBERS or got < AL.MOVED_TIMES * other:
+        return None
+    return float(np.hypot(*at)), got
 
 
 def _lot_witness(registration: dict, members: Sequence[tuple]) -> Optional[str]:
@@ -540,6 +618,8 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
               wall_share_second=wc["wall_share_second"], wall_length_pt=wc["wall_length_pt"],
               wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"),
               **{k: wc[k] for k in WITNESS_KEYS if wc.get(k)})
+    if wc["ok"] and wc.get("remarks"):
+        rg["remarks"] = list(registration.get("remarks") or ()) + list(wc["remarks"])
     if wc["ok"] and wc.get("doubt_in"):
         doubt = wc["doubt_in"]
         rg.update(doubt_in=doubt, lined_up=f"lined up to within about {math.ceil(doubt - 0.05)} in")
@@ -564,7 +644,7 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     The bodies are asked first; where they do not settle it and both sheets draw one lot (_lot_witness), the lot is asked too.
     {"wall_share_best", "wall_share_second", "wall_length_pt", "wall_check_kind", "fit_kinds", "doubt_in", "ok", "why"}."""
     out = _wall_check(elements, arch_sheet, registration, False)
-    if not out["ok"] and registration.get("lot") and not registration.get("frame_only"):
+    if not out["ok"] and not out.get("apart") and registration.get("lot") and not registration.get("frame_only"):
         by_lot = _wall_check(elements, arch_sheet, registration, True)
         if by_lot["ok"]:
             return by_lot
@@ -610,7 +690,9 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         lot = _lot_witness(registration, [(c - d_in, u, length, t) for c, u, length, t in filter(None, on_plan)])
         if lot:
             if not read:
-                out.update(ok=True, witness=AL.LOT, witness_text=lot, wall_check_kind=" and ".join(n for n, _e, _u in have))
+                # the lot says where the sheet lies and nothing of what is drawn on it: another scheme's structure lies there as well
+                out["why"] = (f"the structure is compared with nothing: {(bodies or {}).get('why') or 'the wall bodies of the plan were not read'}; "
+                              "the lot both sheets draw says where the sheet lies, not that this structure is this plan's")
                 return out
             if "wall bodies" in [n for n, _e in free] and not ask_lot:
                 lot = None                          # the bodies can say it by themselves
@@ -631,7 +713,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
     d0 = np.array([registration["dx"], registration["dy"]], dtype=float) / ppi
     pts, thick, along, whole, weight, used_kinds, total = [], [], [], [], [], [], 0.0
     n_wall, wall_in = 0, 0.0             # the walls' samples come first (groups), and their length
-    placed = []                          # every member on the plan: (centre, along, length, thickness)
+    placed, owner, tags = [], [], []     # every member on the plan: (centre, along, length, thickness); each sample's; its tag
     for name, els in free:
         n0 = len(pts)
         for e in els:
@@ -640,12 +722,14 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
                 continue
             c, u, length, t = got
             placed.append((c - d0, u, length, t))
+            tags.append(e.get("tag"))
             n = 1 if name == "column bodies" else max(int(length / BODY_STEP_IN), 1)
             s = (np.arange(n) + 0.5) / n - 0.5
             pts.extend(c - d0 + np.outer(s * length, u))
             thick.extend([t] * n)
             along.extend([u] * n)
             whole.extend([length if name == "column bodies" else 0.0] * n)
+            owner.extend([len(placed) - 1] * n)
             weight.extend([length / n] * n)
             total += length
         if len(pts) > n0:
@@ -740,9 +824,41 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         out["why"] = f"almost none of the {out['wall_check_kind']} stands on the architect's at this offset"
     else:
         out["ok"] = True
-    if out["ok"]:           # it stands here: does it stand better the other way round?
+    # with the lot the bodies are read with room for a finish, and which walls really stand is read without it
+    close = _covered(np.asarray(pts), np.asarray(thick), np.asarray(along), np.asarray(whole), boxes, shifts[:1])[:, 0] if lot else mine
+    stands = np.bincount(owner, weights=close, minlength=len(placed)) / np.maximum(np.bincount(owner, minlength=len(placed)), 1)
+    if out["ok"]:           # it stands here: does all of it, and as this plan has it?
+        off = _moved_members(placed, stands, boxes)
+        slip = _common_shift(placed, boxes) if lot else 0.0
+        why = "; ".join(registration.get("against") or ()) or None
+        if why:
+            pass
+        elif off and off[0] > AL.DISTINCT_IN:
+            why = (f"{off[1] / 12:.0f} ft of the structure's walls stand in no wall of the plan here and in walls of their own size "
+                   f"{AL._length(off[0])} away: one of the two drawings has that core elsewhere, and one offset cannot place both")
+        elif slip > bound + 0.05:
+            why = (f"the structure's walls stand {slip:.0f} in from the architect's, all one way: that is no finish, the two drawings have "
+                   "them in different places")
+        elif lot and w @ mine < LOT_HELD * w.sum():
+            why = (f"the lot puts the sheet here, and only {w @ mine / w.sum():.0%} of the structure stands in the plan's walls there: "
+                   "nothing says that it is this plan's structure")
+        if why:
+            out.update(ok=False, why=why, doubt_in=None, apart=True)
+            out.pop("doubt_paper_in", None)
+        else:
+            doubt = max(out["doubt_in"] or 0.0, slip, off[0] if off else 0.0)
+            if doubt:
+                out.update(doubt_in=round(doubt, 3), doubt_paper_in=round(doubt * ppi / PS.PT_PER_INCH, 3))
+            if w @ mine < 0.9 * w.sum():
+                here = np.bincount(owner, weights=mine, minlength=len(placed)) / np.maximum(np.bincount(owner, minlength=len(placed)), 1)
+                loose = sorted({str(t) for t, s in zip(tags, here) if t and s < 0.5})
+                named = f" ({', '.join(loose[:8])}{' and others' if len(loose) > 8 else ''})" if loose else ""
+                out["remarks"] = [f"{w @ mine / 12:.0f} of {w.sum() / 12:.0f} ft of the structure compared stand in the architect's walls and "
+                                  f"columns, the rest in none that was read there{named}"]
+    if out["ok"]:           # does it stand better the other way round?
         why = _stands_better_otherwise(placed, {"pts": np.asarray(pts), "thick": np.asarray(thick), "along": np.asarray(along),
-                                                "whole": np.asarray(whole)}, boxes, mine, [w] + ([alone] if by_walls else []), tol)
+                                                "whole": np.asarray(whole)}, boxes, mine,
+                                       [w] + ([alone] if by_walls else []), tol, registration.get("other_way"))
         if why:
             out.update(ok=False, why=why, doubt_in=None)
             out.pop("doubt_paper_in", None)
@@ -2057,7 +2173,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
-                reg_row.update({k: rg[k] for k in ("wall_check", "wall_check_kind", "frame_only", "independently_confirmed", "doubt_in", "lined_up", *WITNESS_KEYS)
+                reg_row.update({k: rg[k] for k in ("wall_check", "wall_check_kind", "frame_only", "independently_confirmed", "doubt_in", "lined_up",
+                                                   "remarks", *WITNESS_KEYS)
                                 if rg.get(k) is not None})
                 if rg.get("proven_by"):
                     reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS})

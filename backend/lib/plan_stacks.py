@@ -1991,9 +1991,10 @@ def register_pair(arch_sheet: dict, other_sheet: dict) -> Tuple[dict, bool, List
     """(registration, usable, why not) for a pair ALREADY decided by title
     level: plan_sheet.register_offset, the one rule for S->A and P->A
     (ruling 63), and lib.plan_align for a pair it cannot place (another scale,
-    a quarter turn) - the stack pass's only registration call."""
+    a quarter turn) - the stack pass's only registration call. A plumbing plan is drawn over the architect's plan of its floor;
+    one marked "below_slab" shows the ground under it, so nothing asks its walls to be that plan's."""
     from lib import plan_align as AL
-    reg = AL.register_sheets(arch_sheet, other_sheet, census=_census_pair)
+    reg = AL.register_sheets(arch_sheet, other_sheet, census=_census_pair, traces=not other_sheet.get("below_slab"))
     return reg, bool(reg.get("usable")), ([reg["refused"]] if reg.get("refused") else [])
 
 
@@ -2056,6 +2057,7 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             # False: the offset stands on the shift-only rule alone (lib.plan_align.confirm found the drawings too thin)
             **({"independently_confirmed": reg["independently_confirmed"]} if "independently_confirmed" in reg else {}),
             **({"confirmation": reg.get("confirmation")} if reg.get("independently_confirmed") is False else {}),
+            **({"remarks": reg["remarks"]} if reg.get("remarks") else {}),
             **({k: reg.get(k) for k in _row_keys()} if reg.get("proven_by") else {})}
 
 
@@ -2256,7 +2258,8 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
         if not t.get("leaders"):
             rows.append(dict(tbase, stack_at=None, footprint_arch=None, at_arch=None,
                              status="no_leader",
-                             reason=t.get("leader_refused") or "the tag has no leader leaving its rim"))
+                             reason=t.get("leader_refused") or "no leader of the one style that is read (a line leaving the tag's split circle) starts at this tag, so "
+                                    "which circle on the plan is its stack is not known"))
             continue
         for ld in t["leaders"]:
             st = ld.get("stack")
@@ -2649,6 +2652,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 A = load_sheet(_DrawingOnly(arch_pg))
                 other_pg = open_page(p)
                 O = load_sheet(_DrawingOnly(other_pg))
+                if lv and isinstance(O, dict):
+                    O["below_slab"] = True
                 for sh, pg, row in ((A, arch_pg, a), (O, other_pg, p)):
                     if isinstance(sh, dict):
                         sh.update(name=str(row.get("sheet_number") or "a sheet"), pt_per_in=_scale_of(pg))

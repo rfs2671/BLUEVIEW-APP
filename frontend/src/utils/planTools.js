@@ -423,6 +423,8 @@ const REASON_RULES = [
   [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
   [/sleeve through a concrete/i, 'Only plumbing against steel walls and braces is checked. Pipe sleeves through concrete are not looked at.'],
   [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel walls. Only plumbing is.'],
+  [/no pipe is compared with them/i, 'The other walls and columns on the structural drawing are not checked against the pipes.'],
+  [/standing in one of them/i, 'At least one pipe stack is drawn inside one of them. Look at that by eye.'],
   [/plan-view comparison|height is proven/i, 'This compares the drawings from above. A pipe drawn through a wall may go above or below it, so every flag is for an engineer to look at.'],
   [/re-index is in progress|reindex/i, 'The drawings are still being sorted. Try again in a little while.'],
   [/already running/i, 'A reading is already running.'],

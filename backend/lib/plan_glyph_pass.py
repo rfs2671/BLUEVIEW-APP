@@ -1199,7 +1199,7 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     a_sheet, m_sheet = f.get("a_sheet"), f.get("m_sheet")
     try:
         mech = f.get("mech_data") or _mech_sheet(f, open_page, load_sheet)
-        reg_ = plan_align.proven_shift(f["data"], mech, census=register_offset)
+        reg_ = plan_align.proven_shift(f["data"], mech, census=register_offset, traces=True)
         if not reg_.get("usable"):          # refused before any sheet is read
             _v, res = ps.borrow(m_sheet, None, a_sheet, None, reg_, (), ())
         else:
@@ -1234,7 +1234,7 @@ def _partner_registration(f: Dict[str, Any], open_page) -> Dict[str, Any]:
     if "partner_reg" not in f:
         from lib.plan_sheet import load_sheet, register
         f["mech_data"] = _mech_sheet(f, open_page, load_sheet)
-        f["partner_reg"] = plan_align.proven_shift(f["data"], f["mech_data"], census=register)
+        f["partner_reg"] = plan_align.proven_shift(f["data"], f["mech_data"], census=register, traces=True)
     return f["partner_reg"]
 
 

@@ -354,8 +354,9 @@ const CENSUS = [
   'drawn below: the walls of the storey under this plan',
   'the pair is not shown to be one floor: S-101\'s printed title \'X\' does not name one level',
   'the track\'s S/A pairs state no one series offset',
-  'roof stacks and pipes (P-105, P-206) are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
-  'only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for',
+  'roof stacks and pipes are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
+  'only plumbing against the shear walls and braced frames of the structural plans is read; a pipe sleeve through a concrete wall or slab is not looked for',
+  'S-101 also draws 20 walls and 2 columns there, and no pipe is compared with them: only shear walls and braced frames are; standing in one of them: V-1 of P-101 in a column',
   'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the frames',
   'this is a plan-view comparison: no pipe\'s or frame\'s height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
   // CONCRETE (lib/plan_clash_concrete.py CONCRETE_LIMITS, plan_sleeves refusals, not-checked reasons)
