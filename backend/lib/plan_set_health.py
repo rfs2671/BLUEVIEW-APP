@@ -343,7 +343,11 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
             number = int(number)
             key = _pp._words_key(path, number)
             keys.append(key)
-            futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key), cache_dir))
+            try:
+                futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key), cache_dir))
+            except Exception as e:              # a worker died while the pages were still being handed out: read serially
+                failed = failed or e
+                futures.append(None)
         for i, (f, key) in enumerate(zip(futures, keys)):
             if f is None:                        # it could not be opened: the serial loop tries it once more, and names it
                 out.append(UNREAD)

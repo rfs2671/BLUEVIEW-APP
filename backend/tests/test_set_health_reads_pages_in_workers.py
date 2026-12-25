@@ -109,6 +109,22 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         got = self._run(2)
         self.assertEqual(got, serial)
 
+    def test_a_worker_that_dies_while_the_pages_are_handed_out_changes_nothing(self):
+        import concurrent.futures as cf
+        serial = self._run(0)
+        self.PP._WORDS.clear()
+        real, sent = cf.ProcessPoolExecutor.submit, []
+
+        def broken_after_the_first(pool, fn, *a, **k):
+            sent.append(fn)
+            if len(sent) > 1:
+                raise cf.process.BrokenProcessPool("a child process terminated abruptly")
+            return real(pool, fn, *a, **k)
+        cf.ProcessPoolExecutor.submit = broken_after_the_first
+        self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
+        self.assertEqual(self._run(2), serial)
+        self.assertGreater(len(sent), 1)
+
     def test_a_pool_that_cannot_start_falls_back_to_the_serial_loop(self):
         import concurrent.futures as cf
         serial = self._run(0)
