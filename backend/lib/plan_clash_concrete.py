@@ -3572,6 +3572,12 @@ def _level_plain(level: Any) -> str:
     return f"floor {m.group(1)}" if m else "one floor"
 
 
+#: what a pair is refused for when its two drawings are of one floor and only their place on each other is not proven
+_LINE_UP_WHY = re.compile(r"position of this sheet over the plan is not proven|registration (?:is not usable|does not meet)|no registration stored|"
+                          r"position of a sheet was proven|wall check", re.I)
+_NOT_LINED = "the drawing could not be lined up with the architect's plan with enough certainty"
+
+
 def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
     """One whole sentence with the real reason, for the entries this knows; None keeps what and why as they are."""
     if what.startswith("sleeve sheet"):
@@ -3587,9 +3593,13 @@ def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
     if what.startswith("structure pair"):
         sheet = what[len("structure pair"):].strip().replace(".00", "")
         m = re.search(r"is titled ([A-Z0-9 ]+?) \(", why)
-        reason = (f"no architect's floor plan is titled {m.group(1).lower()}" if m
+        reason = (f"no architect's floor plan is titled {m.group(1).lower()}" if m else _NOT_LINED if _LINE_UP_WHY.search(why)
                   else "it could not be matched to an architect's floor plan")
         return f"Structural drawing {sheet} was not compared: {reason}."
+    if what.startswith("plumbing pair"):
+        sheet = what[len("plumbing pair"):].strip().replace(".00", "")
+        reason = _NOT_LINED if _LINE_UP_WHY.search(why) else "it could not be matched to an architect's floor plan"
+        return f"The pipes of plumbing plan {sheet} were not compared with the structural plans and the sleeve drawings: {reason}."
     return {"the roof": "The roof is checked only where this list says so, floor by floor.",
             "pipes close beside concrete under a ceiling": "Pipes hung under a ceiling are compared by the line drawn for them. How thick they are is not read, "
                                                            "so one that passes close beside a column or a wall is not listed.",

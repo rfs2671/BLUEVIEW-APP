@@ -228,3 +228,19 @@ def test_a_pipe_beyond_a_long_grid_line_is_read(tmp_path):
     got = PS.Sheet(page)
     assert got.edge == 860
     assert sorted(round(c["x"]) for c in got.circles) == [400, 760]
+
+
+@pytest.mark.parametrize("kind, said", [("plumbing pair", "The pipes of plumbing plan P-3 on A-3 were not compared"), ("structure pair", "Structural drawing P-3 on A-3 was not compared")])
+@pytest.mark.parametrize("change", [{"wall_check": None, "independently_confirmed": None}, {"usable": False, "refused": "no single place"}, {"margin": 1.0, "anchor_fraction": 0.01},
+                                    {"wall_check": False}, None])
+def test_a_drawing_of_the_right_floor_that_could_not_be_lined_up_is_not_said_to_be_of_another_floor(kind, said, change):
+    from lib import plan_clash_concrete as X
+    base = {"usable": True, "wall_check": True, "independently_confirmed": True, "margin": 4.0, "anchors": 5000, "corners_arch": 1000, "corners_other": 1000,
+            "anchor_fraction": 0.9, "max_in": 1.0, "rms_in": 0.5, "wall_share_best": 0.5, "wall_share_second": 0.1}
+    reg = {**base, **change} if change else None
+    why = C._floors_problem(reg) or C._wall_problem(reg)
+    assert why
+    (row,) = X.plain_not_checked([{"what": f"{kind} P-3.00 on A-3.00", "why": "the pair is not shown to be one floor: " + why, "track": "t"}])
+    assert row["line"].startswith(said) and row["line"].endswith("could not be lined up with the architect's plan with enough certainty."), row["line"]
+    (row,) = X.plain_not_checked([{"what": f"{kind} P-3.00 on A-3.00", "why": "the pair is not shown to be one floor: P-3 pairs with A-3 at +1 in the series", "track": "t"}])
+    assert "could not be matched to an architect's floor plan" in row["line"]
