@@ -64372,7 +64372,7 @@ _DM_BRAIN_EXTRA_TOOLS = [
     {"name": "headcount", "description": (
         "Today's check-ins at a job: how many are on site now, by sub, each person and the time "
         "they came in, who came since the morning brief (or a time), who left. For 'how many on "
-        "site', 'who's here', 'is Arkon on site', 'update on workers', 'subs on site'."),
+        "site', 'who's here', 'is Acme on site', 'update on workers', 'subs on site'."),
      "input_schema": {"type": "object", "properties": {
          "job": _JOB_PROP,
          "company": {"type": "string", "description": "Only this sub (its name as on the subs list)."},
@@ -64423,7 +64423,7 @@ _DM_BRAIN_EXTRA_TOOLS = [
          "required": []}},
     {"name": "find_photos", "description": (
         "Search a job's daily-log photos by what they show: 'front of the building', 'roof', "
-        "'scaffold', 'Arkon framing'. Returns each match's id, date, sub and a description of the "
+        "'scaffold', 'Acme framing'. Returns each match's id, date, sub and a description of the "
         "picture. Leave `what` out for the best recent photos. Then send_photos the ones that fit."),
      "input_schema": {"type": "object", "properties": {
          "job": _JOB_PROP,
@@ -64476,7 +64476,7 @@ _DM_BRAIN_EXTRA_TOOLS = [
     {"name": "cancel_pending_change", "description": "Drop the pending change or reminder.",
      "input_schema": {"type": "object", "properties": {}, "required": []}},
     {"name": "set_sub_trade", "description": (
-        "PROPOSE saving a sub's trade on the subs list (\"Arkon is framer\"). Nothing is changed "
+        "PROPOSE saving a sub's trade on the subs list (\"Acme is framer\"). Nothing is changed "
         "until they say yes."),
      "input_schema": {"type": "object", "properties": {
          "company": {"type": "string", "description": "The sub, as on the subs list if you can match it."},
@@ -69210,7 +69210,8 @@ async def _write_page_records(*, project_id: str, company_id: str, file_id: str,
                               file_hash: str, page_number: int, fields: dict,
                               boilerplate, page_id: str, discipline=None,
                               file_name=None, raw_text: str = "",
-                              title_text: str = "", set_prefixes=None) -> int:
+                              title_text: str = "", set_prefixes=None,
+                              file_trade: str = "") -> int:
     """Replace this page's typed records.
 
     ── WHY THESE EXIST BESIDE THE CHUNKS, FOR NOW ─────────────────────────
@@ -69246,7 +69247,7 @@ async def _write_page_records(*, project_id: str, company_id: str, file_id: str,
             fields.get("sheet_number") or "",
             fields.get("sheet_title") or "",
             discipline or fields.get("discipline") or "",
-            set_prefixes=set_prefixes),
+            set_prefixes=set_prefixes, file_trade=file_trade),
         "floors": fields.get("floors") or [],
         # Read off the title block. approval_status is deliberately absent:
         # it changes without the drawing changing, so dob_logs is the join.
@@ -69387,6 +69388,27 @@ async def _opening_schedules_for_questions(pid: str, page_ids: List[str],
     return stored + read
 
 
+def _filed_mech_for(own: List[dict], filed: List[dict], by_number) -> List[dict]:
+    """The filed mechanical plans a second drawing set is read with: those of the floors its own architectural plans are
+    titled for. By sheet number only when a title names no floor."""
+    from lib import plan_sheet_ledger as _pl
+    from lib import plan_sheet_roles as _sr
+    floors: set = set()
+    for p in own:
+        info = _sr.classify_sheet(p)
+        if info["plan"] and info["discipline"] == "A":
+            floors |= set(_pl._levels([p.get("sheet_title")]))
+            if "roof" in floors and _pl.shows_bulkhead(p):
+                floors.add("bulkhead")
+    out = []
+    for p in filed:
+        info = _sr.classify_sheet(p)
+        mine = set(_pl._levels([p.get("sheet_title")])) if info["plan"] and info["discipline"] == "M" else set()
+        if (mine & floors) if mine and floors else by_number(p):
+            out.append(p)
+    return out
+
+
 def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
                        live: set, decisions: Optional[List[dict]] = None,
                        notes: Optional[List[dict]] = None) -> List[Tuple[str, List[dict]]]:
@@ -69445,7 +69467,7 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
     out = [("filed", current.get("filed", []))]
     for t in sorted(k for k in current if k != "filed"):
         seqs = {plan(p, "A") for p in current[t]} - {None}
-        mech = [p for p in current.get("filed", []) if plan(p, "M") in seqs]
+        mech = _filed_mech_for(current[t], current.get("filed", []), lambda p: plan(p, "M") in seqs)
         out.append((t, current[t] + mech))
     return out
 
@@ -69460,8 +69482,10 @@ async def _glyph_inputs(pid: str, *, text: bool = True) -> Tuple[List[dict], Dic
         {"project_id": pid},
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_title": 1, "discipline": 1,
-         "company_id": 1, "superseded_by": 1, **({"raw_text": 1} if text else {}),
-         "revision_date": 1, "sheet_position": 1, "indexed_at": 1},
+         "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1,
+         "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1,
+         # what tells a letter from a drawing (lib.plan_sheet_ledger._paper)
+         **({"raw_text": 1, "sheet_type": 1, "spaces": 1, "notes": 1, "summary": 1} if text else {})},
     ).to_list(5000)
     files = {str(f["_id"]): f for f in await db.project_files.find(
         {"project_id": pid, "is_deleted": {"$ne": True}},
@@ -69843,6 +69867,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     `progress` (lib.plan_pass_progress.PassProgress, from the run route) is
     told each track's sheets and every step; it never changes a row."""
     from lib.plan_glyph_pass import run_pass
+    from lib.plan_isolation import PlanFileUnavailable
     from lib.plan_page import PlanPage
 
     pid = str(project_id)
@@ -69926,11 +69951,14 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             if fid not in paths:
                 rec = files.get(fid)
                 if not rec or not rec.get("r2_key") or not _r2_client:
-                    raise FileNotFoundError(f"no R2 object for {page.get('file_name')}")
+                    raise PlanFileUnavailable(f"no R2 object for {page.get('file_name')}")
                 path = os.path.join(tmp, f"{fid}.pdf")
-                obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
-                with open(path, "wb") as fh:
-                    fh.write(obj["Body"].read())
+                try:
+                    obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
+                    with open(path, "wb") as fh:
+                        fh.write(obj["Body"].read())
+                except Exception as e:      # not one sheet's fault: the pass stops and writes nothing
+                    raise PlanFileUnavailable(f"{page.get('file_name')} could not be fetched: {e!r}") from e
                 paths[fid] = path
             pg = PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
             if getattr(pg, "too_dense", False):   # not parsed (lib.plan_page): the takeoff says so for this page
@@ -69980,6 +70008,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             except Exception as e:
                 if await lost_meanwhile():      # its drawing taken away under it: said as that
                     return summary
+                if isinstance(e, PlanFileUnavailable):      # no copy of a drawing to be had now: nothing is written, the
+                    raise                                   # last good reading stays
                 # THE COUNT OF ONE SET IS NOT THE PLAN CHECK: the stacks, the structure and the clash list below need none of it.
                 # Every mechanical sheet of the set is refused by name, so no total reads as complete.
                 logger.exception("plan count %s %s failed: %r", pid, track, e)
@@ -70027,6 +70057,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan set health %s failed: %r", pid, e)
             health = [_health.unavailable(e, datetime.now(timezone.utc))]
+        unread_sheets = _health.sheets_not_read(summary["tracks"])
+        if unread_sheets:
+            health = [h for h in health if h.get("kind") != _health.SET_HEALTH_CLEAN] + unread_sheets
         # WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree): printed figure against printed
         # figure, added AFTER the clean/unavailable decision above so no item already written moves. Its own
         # failure is said (one marker), never read as "nothing disagrees", and never sinks the items above.
@@ -70124,6 +70157,12 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             structure_step_failed = True
             logger.exception("plan structure %s failed: %r", pid, e)
             structure = [_structural.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
+            unread_structure = _health.structure_not_read({}, e, [t for t, _ps in by_track])
+        else:
+            unread_structure = _health.structure_not_read(structure_results)
+        # one list of the sheets not read: the structure step's join the others'
+        if unread_structure:
+            health = _health.dedupe([h for h in health if h.get("kind") != _health.SET_HEALTH_CLEAN] + unread_structure)
         # 3D MODEL, LEVEL REGISTRATIONS (lane MODEL, lib.plan_model3d), while
         # the PDFs are still here: each level's architectural plan registered
         # to the track's base plan by the one offset rule, one stored row per
@@ -70253,6 +70292,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         logger.warning("plan glyph pass %s aborted, nothing written: re-index during the pass %s",
                        pid, late)
         return summary
+    from lib.plan_sheet_kind import is_discipline
+    summary["pages_read"] = {t: [f"{p['file_id']}:{p['page_number']}" for p in ps if is_discipline(p, "M")] for t, ps in by_track}
     health = _without_lost_pages(health, tracks, {**dict.fromkeys(unkept, "newer_drawing"), **await _pages_lost(
         pid, {p["page_id"]: p for _t, ps in by_track for p in ps if p["page_id"] not in used})})
     summary["sheets_read"] = sorted(_symbol_sheets(by_track), key=repr)
@@ -71129,6 +71170,44 @@ def _finding_kinds(pd) -> tuple:
     return tuple(pd.FINDING_KINDS) + tuple(_sconf.KINDS)
 
 
+async def _sheet_not_read_items(project_id: str) -> List[dict]:
+    """The sheets the last reading could not read (lib.plan_set_health), for every output that shows a total."""
+    from lib import plan_set_health as _health
+    failed = await db[_health.COLLECTION].find({"project_id": str(project_id), "kind": _health.SHEET_NOT_READ},
+                                               {"_id": 0, "created_at": 0}).to_list(2000)
+    # and the ledger of sheets (lib.plan_sheet_ledger): every current page is used, set aside, or named here
+    pid = str(project_id)
+    raw, files, live = await _glyph_inputs(pid)
+    pages = [p for p in raw if str(p.get("file_id")) in live]
+    decisions = await _set_decisions(pid)
+    tracks = _glyph_track_pages(raw, files, live, decisions)
+    answered: set = set()       # the pages only the office's answers leave out
+    if decisions:
+        answered = {str(p["_id"]) for _t, ps in _glyph_track_pages(raw, files, live) for p in ps} \
+            - {str(p["_id"]) for _t, ps in tracks for p in ps}
+    try:        # the floors the building section prints: a level no plan is used for is one that may be missing
+        levels = [str(lv.get("name")) for r in await _level_evidence(pid, False)
+                  for lv in (r.get("payload") or {}).get("levels") or []]
+    except Exception as e:                                   # noqa: BLE001 - the used plans still name the floors
+        logger.warning("sheet ledger: the section's levels could not be read (%r)", e)
+        levels = []
+    from lib import plan_set_questions as _psq
+    try:        # the pages an answer put IN the set are read by the pass: they are not asked about again
+        included = _psq.included(pages, await db[_psq.COLLECTION].find(
+            {"project_id": pid, "status": _psq.ANSWERED, "answer": _psq.INCLUDE}).to_list(500))
+    except Exception as e:                                   # noqa: BLE001 - unread: the question is asked again
+        logger.warning("sheet ledger: the drawing-set answers could not be read (%r)", e)
+        included = set()
+    try:
+        late = _health.later_items(pages, await _pages_added_since_the_pass(pid, tracks))
+    except Exception as e:                                   # noqa: BLE001 - the ledger's own lines still stand
+        logger.warning("sheets added since the last reading could not be told (%r)", e)
+        late = []
+    fixtures = await _plumbing_evidence(pid)
+    return list(failed) + late + await asyncio.to_thread(
+        _health.title_items, pages, tracks, levels, answered, included, fixtures)
+
+
 async def _write_set_health(project_id: str, items: List[dict]) -> int:
     """Replace the project's set-health items with one pass's (own collection:
     they are no plan record, so search never returns them and the eval's
@@ -71180,7 +71259,7 @@ async def _write_page_chunks(*, project_id: str, company_id: str, file_id: str,
                              file_hash: str, page_number: int, fields: dict,
                              boilerplate, discipline: Optional[str] = None,
                              file_name: Optional[str] = None,
-                             set_prefixes=None) -> int:
+                             set_prefixes=None, file_trade: str = "") -> int:
     """Replace this page's chunks AND its typed records.
 
     One call site, deliberately: records and chunks describe the same page and
@@ -71197,7 +71276,8 @@ async def _write_page_chunks(*, project_id: str, company_id: str, file_id: str,
             file_hash=file_hash, page_number=page_number, fields=fields,
             boilerplate=boilerplate, page_id=str(page["_id"]),
             discipline=discipline, file_name=file_name,
-            raw_text=page.get("raw_text") or "", set_prefixes=set_prefixes)
+            raw_text=page.get("raw_text") or "", set_prefixes=set_prefixes,
+            file_trade=file_trade)
     except Exception as e:
         # Never fail the page over the new writer while the old one is what
         # answers questions.
@@ -71500,6 +71580,29 @@ async def _ocr_blind_grids(pdf_path: Optional[str], page_number: int,
     return out, flags, contested
 
 
+def _sheet_names(sheet_read: Optional[dict], number: Optional[str], title: Optional[str]) -> dict:
+    """The page's number and title with what the sheet prints filled in where
+    the indexer had none (lib.plan_title_block.page_fields). A failure keeps
+    what the indexer had."""
+    try:
+        from lib import plan_title_block as _ptb
+        return _ptb.page_fields(sheet_read, number, title)
+    except Exception as e:                  # one page's title never fails the page
+        logger.warning(f"plan title block unread: {e!r}")
+        return {"sheet_number": number, "sheet_title": title, "title_read": None}
+
+
+def _names_kept(stored: Optional[dict], sheet_read: Optional[dict], file_hash: Optional[str]) -> dict:
+    """The number and title a page that was not read is stored with: the ones its row holds, else what the sheet prints.
+    Of a new content what this content prints comes first. A title keeps its own word on where it was read."""
+    kept, printed = stored or {}, _sheet_names(sheet_read, None, None)
+    same = kept.get("file_hash") in (None, file_hash)
+    order = (kept, printed) if same else (printed, kept)
+    titled = next((r for r in order if r.get("sheet_title")), printed)
+    return {"sheet_number": next((r["sheet_number"] for r in order if r.get("sheet_number")), None),
+            "sheet_title": titled.get("sheet_title"), "title_read": titled.get("title_read")}
+
+
 async def _index_single_page(
     *,
     project_id: str,
@@ -71519,6 +71622,7 @@ async def _index_single_page(
     set_prefixes: Optional[List[str]] = None,
     outlined: Optional[dict] = None,
     drawing_titles: Optional[dict] = None,
+    sheet_read: Optional[dict] = None,
 ):
     """Index one page: text layer + sectioned Qwen extraction + chunks + R2 JPEG.
 
@@ -71552,6 +71656,7 @@ async def _index_single_page(
         "index_state": "read",
         "index_error": None,
         "kept_reading": False,
+        "render_failed": False,
     }
 
     # A new version is written under ids no reader knows; what is paid for and
@@ -71568,7 +71673,8 @@ async def _index_single_page(
     # `read_tries` is tries of `tries_hash` since the page was last read.
     key = {"file_id": file_id, "page_number": page_number}
     before = await db.document_page_index.find_one(
-        key, {"file_hash": 1, "tries_hash": 1, "read_tries": 1, "index_version": 1})
+        key, {"file_hash": 1, "tries_hash": 1, "read_tries": 1, "index_version": 1,
+              "sheet_number": 1, "sheet_title": 1, "title_read": 1})
     tries = await _claim_try(project_id, file_id, page_number, file_hash,
                              _tries_of(before, file_hash))
     if not tries:
@@ -71672,13 +71778,16 @@ async def _index_single_page(
                     paid_project, image_id, page_number, page_image_bytes)
             if spec_fields.get("sheet_number_proof"):
                 doc["sheet_number_proof"] = spec_fields["sheet_number_proof"]
+            named = _sheet_names(sheet_read, spec_fields["sheet_number"], None)
+            spec_fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
             doc.update({
+                "title_read":       named["title_read"],
                 "sheet_number":     spec_fields["sheet_number"],
                 "sheet_position":   spec_fields["sheet_position"],
                 "is_document":      bool(spec_fields["sheet_number"]) and not
                                     plan_text.looks_like_a_sheet_number(
                                         spec_fields["sheet_number"]),
-                "sheet_title":      None,
+                "sheet_title":      spec_fields["sheet_title"],
                 "sheet_type":       "notes",
                 "keywords":         spec_legacy["keywords"],
                 "summary":          spec_legacy["summary"],
@@ -71718,11 +71827,15 @@ async def _index_single_page(
 
     if not page_image_bytes:
         if await _keeps_a_reading(file_id, page_number):
+            # the render failed on a re-read: the last good reading stays, and the page is read again next time
+            await db.document_page_index.update_one(key, {"$set": {"render_failed": True}})
             raise PageNotRead("the page could not be rendered")
         doc = dict(base_doc)
+        named = _names_kept(before, sheet_read, file_hash)
         doc.update({
-            "sheet_number":       None,
-            "sheet_title":        None,
+            "title_read":         named["title_read"],
+            "sheet_number":       named["sheet_number"],
+            "sheet_title":        named["sheet_title"],
             "floor":              None,
             "keywords":           [],
             "summary":            "",
@@ -71948,6 +72061,13 @@ async def _index_single_page(
         raise ProviderAway("the provider did not answer", sent=bool(went_out))
     if _sections_lost(result["flags"]) and await _keeps_a_reading(file_id, page_number):
         raise PageNotRead("calls never answered: " + ",".join(_sections_lost(result["flags"])))
+    if "title_block" in _sections_lost(result["flags"]):
+        # THE TITLE BLOCK NEVER ANSWERED: the number and title read before are kept, not replaced by nothing
+        kept = await _stored_page(file_id, page_number) or {}
+        for name in ("sheet_number", "sheet_title"):
+            fields[name] = fields.get(name) or kept.get(name)
+    named = _sheet_names(sheet_read, fields.get("sheet_number"), fields.get("sheet_title"))
+    fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
 
     # 3b. THE SCHEDULES THE TEXT LAYER CANNOT READ. A grid whose ruling lines
     # are printed and whose cells contain no characters is a schedule drawn as
@@ -72014,6 +72134,7 @@ async def _index_single_page(
         "is_document":        bool(legacy["sheet_number"]) and not
                               plan_text.looks_like_a_sheet_number(legacy["sheet_number"]),
         "sheet_title":        legacy["sheet_title"],
+        "title_read":         named["title_read"],
         # ── THE SHEET DECIDES ITS DISCIPLINE, NOT THE FILE NAME ────────────
         #
         # `base_doc` carries `detect_discipline(file_name)`, which is one
@@ -72029,7 +72150,8 @@ async def _index_single_page(
                                   legacy["sheet_number"],
                                   legacy["sheet_title"],
                                   discipline,
-                                  set_prefixes=set_prefixes),
+                                  set_prefixes=set_prefixes,
+                                  file_trade=(sheet_read or {}).get("file_trade") or ""),
         "floor":              legacy["floor"],
         "keywords":           legacy["keywords"],
         "summary":            legacy["summary"],
@@ -72098,7 +72220,7 @@ async def _index_single_page(
             project_id=project_id, company_id=company_id, file_id=file_id,
             file_hash=file_hash, page_number=page_number, fields=fields,
             boilerplate=boilerplate, discipline=discipline, file_name=file_name,
-            set_prefixes=set_prefixes,
+            set_prefixes=set_prefixes, file_trade=(sheet_read or {}).get("file_trade") or "",
         )
         # ── COMPLETE MEANS COMPLETE ────────────────────────────────────────
         #
@@ -73318,6 +73440,7 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
             tag_vocab = ctx["tag_vocab"] if ctx else plan_text.SEED_TAGS
             drawing_index = ctx["drawing_index"] if ctx else {}
             drawing_titles = ctx.get("drawing_titles") if ctx else None
+            sheet_reads = (ctx.get("sheet_reads") or {}) if ctx else {}
             # A title block drawn as shapes gives the text layer no sheet
             # number. Each such page's strip is read by the local OCR ONCE,
             # here, so that two pages claiming one number can be settled
@@ -73400,6 +73523,7 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     set_prefixes=set_prefixes,
                     outlined=outlined_reads.get(page_num),
                     drawing_titles=drawing_titles,
+                    sheet_read=sheet_reads.get(page_num),
                 )
 
             # Three pages at a time, progress written after each batch. Between
@@ -73423,7 +73547,7 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                 del waiting_pages[:len(batch)]
                 this_turn += len(batch)
                 pages_read = await asyncio.gather(*[
-                    _index_page_or_mark(_process_page, n, {
+                    _index_page_or_mark(_process_page, n, sheet_reads.get(n), {
                         "project_id": target_project, "company_id": company_id, "file_id": target,
                         "file_name": file_name, "file_hash": file_hash, "page_number": n,
                         "discipline": discipline})
@@ -73660,22 +73784,25 @@ class PageNotRead(Exception):
 
 
 async def _stored_page(file_id: str, page_number: int) -> Optional[dict]:
-    """The page's stored row when it holds a reading (not a bare failure marker), else None."""
+    """The page's stored row when it holds a reading worth keeping (not a bare failure marker), else None. A row with a
+    number or a title is worth keeping whatever indexer wrote it: a failed re-read never writes over them."""
     row = await db.document_page_index.find_one({"file_id": file_id, "page_number": page_number})
-    return row if row and row.get("index_version") else None
+    return row if row and (row.get("index_version") or row.get("sheet_number") or row.get("sheet_title")) else None
 
 
 async def _keeps_a_reading(file_id: str, page_number: int) -> bool:
     """True when the stored row is one a worse reading must not overwrite."""
     row = await _stored_page(file_id, page_number)
-    return bool(row) and bool(row.get("page_complete") or row.get("index_state") == INDEX_FAILED
-                              or (row.get("index_version") or 0) < PLAN_INDEX_VERSION)
+    return bool(row and row.get("index_version")) and bool(
+        row.get("page_complete") or row.get("index_state") == INDEX_FAILED or row["index_version"] < PLAN_INDEX_VERSION)
 
 
-async def _index_page_or_mark(process, page_num: int, base: dict) -> bool:
+async def _index_page_or_mark(process, page_num: int, sheet_read: Optional[dict], base: dict) -> Optional[bool]:
     """One page that fails to index costs that page, never the file. Its row says
     it failed, so the next run reads it again; a page read before keeps that
-    reading. False when the page failed."""
+    reading (number and title, the vision model's included); a page never read
+    gets the number and title the sheet prints. False when the page failed, None
+    when the company had no page left today."""
     key = {"file_id": base["file_id"], "page_number": page_num}
     before = await db.document_page_index.find_one(key) or {}
     try:
@@ -73699,8 +73826,8 @@ async def _index_page_or_mark(process, page_num: int, base: dict) -> bool:
         logger.warning("Plan index: %s page %s failed: %r", base.get("file_name"), page_num, e)
         failed = {"page_complete": False, "index_state": INDEX_FAILED, "index_error": type(e).__name__}
         stored = await _stored_page(base["file_id"], page_num)
-        if not stored:
-            failed = {**base, "superseded_by": None, **failed}
+        if not (stored or {}).get("index_version"):     # no indexer's reading: only its number and title are kept
+            failed = {**base, "superseded_by": None, **_names_kept(before or stored, sheet_read, base.get("file_hash")), **failed}
         elif stored.get("page_complete") or stored.get("kept_reading"):
             failed["kept_reading"] = True       # the earlier reading still counts
         after = await db.document_page_index.find_one(key) or {}
@@ -73710,11 +73837,11 @@ async def _index_page_or_mark(process, page_num: int, base: dict) -> bool:
                 {"$inc": {"n": -1}})
             failed["read_tries"] = _tries_of(before, base["file_hash"])
             failed["tries_hash"] = base["file_hash"]
-        elif (after.get("read_tries"), after.get("tries_hash")) == (before.get("read_tries"),
+        elif base.get("file_hash") and (after.get("read_tries"), after.get("tries_hash")) == (before.get("read_tries"),
                                                                  before.get("tries_hash")):
             # it failed before the page writer counted it
             failed["read_tries"] = await _claim_try(
-                base["project_id"], base["file_id"], page_num, base["file_hash"],
+                base.get("project_id") or "", base["file_id"], page_num, base["file_hash"],
                 _tries_of(before, base["file_hash"])) or drawing_files.MAX_TRIES
             failed["tries_hash"] = base["file_hash"]
         await db.document_page_index.update_one(
@@ -75859,10 +75986,15 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     reads: Dict[Optional[str], dict] = {}
     if want and len(tracks) > 1:
         try:
-            for t, ps in (await _glyph_pages(pid))[0]:
+            now = (await _glyph_pages(pid))[0]
+            for t, ps in now:
                 reads[t] = {"pages": [str(p["_id"]) for p in ps],
                             "sheets": sorted({str(p["sheet_number"]) for p in ps
                                               if p.get("sheet_number")})}
+            for t, late in (await _pages_added_since_the_pass(pid, now)).items():
+                # listed for the set now, and never read for it
+                reads[t] = {"pages": [x for x in reads[t]["pages"] if x not in late],
+                            "sheets": [x for x in reads[t]["sheets"] if x not in set(late.values())]}
         except Exception as e:
             logger.warning("glyph track reads unavailable for %s: %r", pid, e)
             reads = {}
@@ -75937,6 +76069,34 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
             census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
     return await _apply_person_counts(pid, page_ids, rows + census + health)
+
+
+async def _pages_added_since_the_pass(pid: str, tracks: List[Tuple[str, List[dict]]]) -> Dict[str, Dict[str, str]]:
+    """{drawing set: {page id: sheet number}}: mechanical pages of a set (`tracks`, as _glyph_pages lists them now) that the last pass
+    did not read for it. The pass keeps what it read ("pages_read", by file and page: a re-index gives a page a new id). A pass from
+    before it did is told by its rows: a page's symbols are the same in every set that holds it, so rows of it under one set and none,
+    not even a refusal, under another mean that the other set's list grew afterwards."""
+    from lib.plan_sheet_kind import is_discipline
+    by: Dict[str, set] = {}
+    for r in await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "glyph", "sheet_number": {"$regex": "^M"}},
+            {"page_id": 1, "payload.track": 1}).to_list(GLYPH_EVIDENCE_MAX):
+        by.setdefault(str(r.get("page_id")), set()).add((r.get("payload") or {}).get("track"))
+    run = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "ok"}, {"pages_read": 1}) or {}
+    if isinstance(run.get("pages_read"), dict):          # a page with rows of the set was read for it, whatever the list says
+        late = {t: {str(p["_id"]): str(p.get("sheet_number") or "") for p in ps
+                    if is_discipline(p, "M") and f"{p.get('file_id')}:{p.get('page_number')}" not in run["pages_read"].get(t, [])
+                    and t not in by.get(str(p["_id"]), ())}
+                for t, ps in tracks if t in run["pages_read"]}
+        return {t: got for t, got in late.items() if got}
+    known = set().union(*by.values()) if by else set()
+    out: Dict[str, Dict[str, str]] = {}
+    for t, ps in tracks:
+        for p in ps if t in known else ():
+            got = by.get(str(p["_id"]))
+            if got and None not in got and t not in got:
+                out.setdefault(t, {})[str(p["_id"])] = str(p.get("sheet_number") or "")
+    return out
 
 
 #: Rows fetched per filter. NOT a silent cap: a family with more rows than
@@ -76268,6 +76428,19 @@ async def _section_mark_rows(scope: Dict[str, Any], *, strict: bool = False) -> 
         limit = len(want) * 6 + 1
         extra = await fetch({"project_id": scope.get("project_id"), "$or": want}, limit)
         if len(extra) >= limit:
+            return None
+        for r in extra:
+            if ident(r) not in have:
+                have.add(ident(r))
+                added.append(r)
+    # a page that prints its levels as "EL." marks: its level names and dimension strings are part of the mark
+    elevated = sorted({str(r.get("page_id")) for r in rows if str(r.get("quote") or "").strip().upper().startswith("EL")})
+    if elevated:
+        extra = await db[PLAN_RECORDS].find(
+            {"project_id": scope.get("project_id"), "page_id": {"$in": elevated},
+             "quote": {"$regex": plan_floor_to_floor.POSITIONAL_CONTEXT_QUERY}},
+            {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+        if len(extra) >= LEVEL_EVIDENCE_MAX:
             return None
         for r in extra:
             if ident(r) not in have:
@@ -77820,7 +77993,7 @@ _AGENT_TOOLS = [
                 "first: when, who, the transcript (what was said, in its own "
                 "language) and its English. Voice notes are transcribed and "
                 "readable here. Use for 'what was said in the last voice note', "
-                "'last voicenote on 588', 'what did Meilich say in his voice "
+                "'last voicenote on 412', 'what did Jordan say in his voice "
                 "note', 'any voice notes today?'. Pass `sender` to get one "
                 "person's notes. For a SUBJECT across all messages, use "
                 "search_project_history."
@@ -84046,7 +84219,7 @@ async def _punch_answer(ident: dict, q: dict, dm_chat: str = "", text: str = "")
             if likely:
                 return (f"Which job — {likely['label']}? Ask e.g. "
                         f"\"what's open on 6 at {wa_assistant.house_number(likely['label']) or likely['label']}?\"")
-            return "Which job? Ask e.g. \"what's open on 6 at 588?\""
+            return "Which job? Ask e.g. \"what's open on 6 at 12 Main St?\""
         pid = str(project.get("_id") or project.get("id"))
         rows = await db[punch.COLLECTION].find({"project_id": pid}).to_list(2000)
         return punch.open_text(wa_assistant.street_label(project), rows, q.get("floor"))
@@ -90071,6 +90244,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
     await _record_glyph_pass_result(pid, tracker)
     beat = asyncio.create_task(_glyph_pass_heartbeat(pid, tracker))
     finished_ok = False
+    pages_read: Optional[dict] = None
     outcome: Tuple[str, Optional[str]] = ("failed", None)
     try:
         await _drop_pages_past_the_end(pid)
@@ -90101,7 +90275,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
             await _record_reading_files(pid, read_from, read_pages, summary.get("sheets_read"),
                                         read_at=read_at, counted=summary.get("counted"))
             tracker.finish(OK, summary=counts)
-            finished_ok = True
+            finished_ok, pages_read = True, summary.get("pages_read")
             outcome = ("done", None)
             if summary.get("count_failed"):     # the rest was read and stored; the count of a set was not made
                 await _plan_alert("count_failed", pid, f"{job.get('_id')}:{job.get('enqueued_at')}:count",
@@ -90118,7 +90292,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
         outcome = ("failed", type(e).__name__)
     finally:
         beat.cancel()
-        await _record_glyph_pass_result(pid, tracker)
+        await _record_glyph_pass_result(pid, tracker, **({"pages_read": pages_read} if finished_ok else {}))
         if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
             await _warm_takeoff_summary(pid)
     return outcome
@@ -90427,12 +90601,15 @@ async def _plan_alert(step: str, project_id: Any, event_key: str, error_type: Op
         logger.warning(f"[plan-runs] alert not sent for {step}: {type(e).__name__}")
 
 
-async def _record_glyph_pass_result(pid: str, tracker) -> None:
+async def _record_glyph_pass_result(pid: str, tracker, pages_read: Optional[Dict[str, List[str]]] = None) -> None:
     """Keep the pass's result (lib.plan_pass_progress.PassProgress.
     last_result) - "running" when it starts - so a status after a redeploy
-    says "unknown" for a pass that never ended, never "ok". Never raises."""
+    says "unknown" for a pass that never ended, never "ok". `pages_read`:
+    the mechanical pages it read, per drawing set. Never raises."""
     try:
         doc = dict(tracker.last_result() or {}, project_id=pid)
+        if pages_read is not None:
+            doc["pages_read"] = pages_read
         await db[GLYPH_PASS_RUNS].delete_many({"project_id": pid})
         await db[GLYPH_PASS_RUNS].insert_one(doc)
     except Exception as e:
@@ -92686,6 +92863,11 @@ async def _deck_build(pid: str):
     cur_ids = {str(i) for i in page_ids}
     titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
     facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
+    # the floor the section draws: the architect's figure, shown beside the structural one and never settling anything
+    if levels is not None and lv:
+        section_rows = await _deck_get(_section_mark_rows({"project_id": pid, "page_id": str(lv[0].get("page_id"))}),
+                                       "section rows", pid)
+        facts = facts + dh.section_floor_facts(section_rows or [], levels)
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
     unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
@@ -93257,12 +93439,19 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     for r in plumbing:
         fids.update(pl.get("file_id") for pl in (r.get("places") or []) if isinstance(pl, dict))
     sources = await _plan_file_sources(pid, fids)
+    from lib import plan_set_health as _health
+    not_read = _health.unread_list(await _sheet_not_read_items(pid))
+    from lib import plan_title_block as _ptb
+    title_only = _ptb.single_source_floors(await db.document_page_index.find(
+        {"project_id": pid, "superseded_by": None},
+        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000))
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
                                       light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
                                       stack_rows=stack_rows, structure_rows=structure_rows,
                                       plan_settings=settings_in["plan_settings"],
                                       level_table_in=settings_in["level_table_in"],
-                                      schedules=settings_in["schedules"], deck_height=deck_in)
+                                      schedules=settings_in["schedules"], deck_height=deck_in, not_read=not_read,
+                                      title_only=title_only)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -93368,6 +93557,21 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         _code_sha())
 
 
+async def _plan_sheet_index(pid: str) -> "tuple[list, list, bool]":
+    """(the project's indexed sheets, the walls refusals stored, whether a reading of the drawings ever ended) - what an empty result
+    is explained from."""
+    from lib.plan_walls import COLLECTION as WALLS
+    pages = await db.document_page_index.find(
+        {"project_id": pid, "superseded_by": None},
+        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "page_number": 1}).to_list(5000)
+    refused = await db[WALLS].find({"project_id": pid, "payload.kind": "refused_sheet"},
+                                   {"_id": 0, "payload.why": 1}).to_list(200)
+    from lib.plan_set_health import COLLECTION as HEALTH
+    read = bool(await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "ok"}, {"_id": 1})
+                or await db[HEALTH].find_one({"project_id": pid}, {"_id": 1}))      # a pass that ended leaves one or the other
+    return pages, [str((r.get("payload") or {}).get("why")) for r in refused if (r.get("payload") or {}).get("why")], read
+
+
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
@@ -93375,6 +93579,9 @@ async def _takeoff_summary_build(project_id: str) -> dict:
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
+    if not out.get("checked"):
+        from lib import plan_empty as _pe
+        out = _pe.takeoff_summary(out, *(await _plan_sheet_index(str(project_id))))
     if (takeoff.height or {}).get("notes_unchecked"):
         out[_DO_NOT_KEEP] = True
     return out
@@ -93551,7 +93758,12 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     from lib import plan_model3d as _m3
     pid = str(project_id)
     models = await _model3d_build(pid)
-    return _m3.summary(models, pid)
+    out = _m3.summary(models, pid)
+    from lib import plan_empty as _pe
+    if _pe.model_has_no_rows(out):
+        out = _pe.model_answer(out, *(await _plan_sheet_index(pid)))
+    from lib import plan_set_health as _health
+    return _health.add_to_model(out, await _sheet_not_read_items(pid))
 
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
@@ -93577,8 +93789,7 @@ _CLASH_BUILDS: Dict[tuple, Any] = {}
 
 
 def _clash_list(rows: List[dict]) -> dict:
-    """IN A THREAD: {"payload", "body" (its JSON), "by_id" (every item, place and unread place)} of one project's stored rows."""
-    from fastapi.encoders import jsonable_encoder
+    """IN A THREAD: {"payload", "by_id" (every item, place and unread place)} of one project's stored rows."""
     from lib import plan_clash as _clash
     from lib.question_links import link_id as _link_id
     payload = _clash.route_payload(rows)
@@ -93593,8 +93804,7 @@ def _clash_list(rows: List[dict]) -> dict:
             i["id"] = _link_id(stored)
             by_id.setdefault(i["id"], i)
             by_id.setdefault(stored, i)                 # a screen opened before the update
-    return {"payload": payload, "by_id": by_id,
-            "body": json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")}
+    return {"payload": payload, "by_id": by_id}
 
 
 async def _clash_stored(project_id: str) -> dict:
@@ -93627,8 +93837,17 @@ async def _clash_stored(project_id: str) -> dict:
 
 
 async def _clash_payload(project_id: str) -> dict:
-    """The stored clash list as the route contract's JSON. Shared between requests: never changed by a caller."""
-    return (await _clash_stored(project_id))["payload"]
+    """The stored clash list as the route contract's JSON, with every sheet not read named (lib.plan_set_health: they
+    follow the drawings, so they are asked for at each request). Shared between requests: never changed by a caller."""
+    from lib import plan_set_health as _health
+    stored, unread = await asyncio.gather(_clash_stored(project_id), _sheet_not_read_items(project_id))
+    return _health.add_to_clash(stored["payload"], unread)
+
+
+def _clash_body(payload: dict) -> bytes:
+    """IN A THREAD: the list's JSON."""
+    from fastapi.encoders import jsonable_encoder
+    return json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
 @api_router.get("/projects/{project_id}/plan-clash",
@@ -93639,7 +93858,8 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
     opened here. `status` is "not_ready" until a pass has stored the list. Every item names the
     sheets, the overlap and the registration residual behind it; `not_checked` lists what was
     refused and the standing limits."""
-    return Response(content=(await _clash_stored(project_id))["body"], media_type="application/json")
+    return Response(content=await asyncio.to_thread(_clash_body, await _clash_payload(project_id)),
+                    media_type="application/json")
 
 
 _CLASH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()

@@ -234,7 +234,8 @@ def ink_only(img, ink_below: int):
     return _Image.merge("RGB", [g.point(lut)] * 3)
 
 
-def sweep(page, segs, ink_below: Optional[int] = None, region=None):
+def sweep(page, segs, ink_below: Optional[int] = None, region=None, *,
+          past_title_block: bool = False):
     """[(text, x, y, box)] over the drawing, in display points.
 
     THE CROP IS THE SHEET'S OWN: everything left of the title block's
@@ -258,7 +259,7 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     W, H = page.width, page.height
     edge = pc.title_block_edge(segs, W, H)
     rx0, ry0, rx1, ry1 = region if region is not None else (0, 0, edge, H)
-    rx1, ry1 = min(rx1, edge), min(ry1, H)
+    rx1, ry1 = min(rx1, W if past_title_block else edge), min(ry1, H)
     log.info(f"SWEEP CROP  x {rx0:.0f}..{rx1:.0f} of {W:.0f}   y {ry0:.0f}..{ry1:.0f}"
              f"   rotation {page.rotation}")
     workers = sweep_workers()
@@ -303,6 +304,12 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     # are the same tiles, placed by the same arithmetic.
     if page.rotation and region is None and ink_below is None:
         ok, why = frame_check(page, out, (0, 0, edge, H))
+        if not ok and edge < page.width:
+            # AN OUTLINED DRAWING HAS NO WORDS OF ITS OWN TO CHECK AGAINST: the
+            # title block's do, on the same page, placed by the same tiles. Its
+            # reads are the check's only and are never counted as the drawing's.
+            beside = sweep(page, segs, region=(edge, 0, page.width, H), past_title_block=True)
+            ok, why = frame_check(page, out + beside, (0, 0, page.width, H))
         if not ok and why.endswith(", 0 read only elsewhere"):
             # nothing is out of place: the sheet prints too few words of its own to tell by (its lettering is drawn as lines)
             raise SheetNotCounted(f"sweep: page rotation {page.rotation} - too few of the sheet's own words to check the reads against ({why})",

@@ -663,6 +663,11 @@ class Route(unittest.TestCase):
         q = patch.object(server, "_assert_project_access", lambda pid, user: _ok())
         q.start()
         self.addCleanup(q.stop)
+        async def _nothing_unread(pid):
+            return []
+        r = patch.object(server, "_sheet_not_read_items", _nothing_unread)
+        r.start()
+        self.addCleanup(r.stop)
         return TestClient(server.app)
 
     def _inputs(self, levels=LEVELS):

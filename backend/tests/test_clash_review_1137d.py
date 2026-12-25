@@ -244,7 +244,8 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
         ("plan_stacks", "run_stacks"): "calls pair_by_title_level, which asks the rule",
         ("plan_structural", "title_level"): "reads one title's level",
         ("plan_structural", "title_levels"): "reads one title's levels",
-        ("plan_structural", "run_track"): "calls pair_by_level, which asks the rule",
+        ("plan_structural", "run_track"): "calls pairing_of, whose pair_by_level asks the rule",
+        ("plan_structural", "pairing_of"): "wrapper of pair_by_level (the set's own series), which asks the rule",
         ("plan_structural", "plan_series"): "counts plans; counts only those that pass the rule",
     }
 

@@ -95,6 +95,10 @@ class Takeoff(NamedTuple):
     trades: Any = None
     #: the confirmed floor-to-floor (lib.plan_project_settings.for_takeoff) or None
     height: Any = None
+    #: lib.plan_set_health.unread_list: the sheets the last reading could not read
+    not_read: Sequence[Dict[str, Any]] = ()
+    #: lib.plan_title_block.single_source_floors: ((floor, sheet), ...)
+    title_only: Sequence[tuple] = ()
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -1458,7 +1462,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           plan_settings: Optional[Dict[str, Any]] = None,
           level_table_in: Sequence[float] = (),
           schedules: Sequence[Dict[str, Any]] = (),
-          deck_height: Optional[Dict[str, Any]] = None) -> Takeoff:
+          deck_height: Optional[Dict[str, Any]] = None,
+          not_read: Sequence[Dict[str, Any]] = (), title_only: Sequence[tuple] = ()) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -1522,7 +1527,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
                            schedules=schedules, deck_height=deck_height)
     from lib import plan_project_settings as _pps2
-    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings))
+    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()))
 
 
 # ── the workbook ───────────────────────────────────────────────────────────
@@ -1693,14 +1698,21 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         wf.column_dimensions[chr(66 + i)].width = 16
 
     wn = wb.create_sheet(NOT_CHECKED_SHEET)
-    nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    wn.append([f"Not checked ({sum(n.count for n in nc)})"])
+    nc = [n for n in p.not_checked if n.in_set(only)]
+    wn.append([f"Not checked ({_pl.left_out_count(nc)})"])
     wn["A1"].font = Font(bold=True, size=16)
-    wn.append(["These are NOT in the numbers on the first sheet. Please check them by hand on the drawings."])
+    wn.append(["These are NOT in the numbers on the first sheet. Please check them by hand on the drawings." if _pl.left_out_count(nc) or not nc
+               else "Nothing here is missing from the numbers on the first sheet."])
     wn.cell(row=wn.max_row, column=1).font = Font(bold=True, color="7A1818")
     head(wn, ["Drawings", "Trade", "How many", "Why"])
-    for n in nc:
-        wn.append([_pl.SET_NAME[n.set_key], n.trade, n.count if n.kind == "gap" else None, n.what])
+    named = [n for n in nc if n.kind == "named"]
+    for n in [n for n in nc if n.kind != "named"] + [None] * bool(named) + named:
+        if n is None:
+            wn.append([])
+            wn.append([_pl.NAMED_TITLE])
+            wn.cell(row=wn.max_row, column=1).font = Font(bold=True)
+            continue
+        wn.append([n.sets_said(), n.trade, n.count if n.kind == "gap" else None, n.what])
     for col, w in zip("ABCD", (24, 26, 10, 80)):
         wn.column_dimensions[col].width = w
 

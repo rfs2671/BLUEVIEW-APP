@@ -18,6 +18,8 @@ The grammar (each rule has a test):
   * "," "&" "AND" "/" "+" list floors; "-" "TO" "THRU" "THROUGH" make an INCLUSIVE range whether the floor word is written
     once or on both ends ("2ND FLOOR THRU 6TH FLOOR", "2ND FL.-6TH FL.")
   * "(4TH-6TH SIMILAR)", "(4TH SIM.)", "TYP. 3RD-6TH" add those floors
+  * PROPOSED or NEW between an ordinal and FLOOR is dropped; "TOP OF BULKHEAD" / "T.O. BULKHEAD" is BULKHEAD_TOP, a level of its
+    own that is not modelled (status "other"), so it never competes with the BULKHEAD floor plan
   * ROOF is the main roof when nothing but a DESCRIBING word stands next to it (STRUCTURAL, TYPICAL, PARTIAL, MAIN, "AT ROOF",
     a plan word); BULKHEAD, LOW, UPPER, MECH, PENTHOUSE, ELEVATOR ... mean their OWN level; a word on neither list is "unparsed"
 """
@@ -27,7 +29,9 @@ import functools
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-MAX_FLOOR = 60
+from lib import plan_floor_phrase as PHRASE
+
+MAX_FLOOR = 99
 
 _ORD_WORDS = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6, "SEVENTH": 7, "EIGHTH": 8,
               "NINTH": 9, "TENTH": 10, "ELEVENTH": 11, "TWELFTH": 12, "THIRTEENTH": 13, "FOURTEENTH": 14, "FIFTEENTH": 15}
@@ -92,6 +96,17 @@ def _guard(m):
 #: the projects at hand contain (FLOOR, LEVEL). The forms with NO witness are deleted, and a title that uses one is unparsed:
 #: dates, scales, sheet numbers, letter-number labels (B1, P2, L2, 2A), FL / FLR / LVL abbreviations, roman numerals, STORY, ordinals
 #: spelled past FIFTEENTH, cellar / basement levels, feet-inch and elevation dimensions, fire ratings, fractions.
+#: "TOP OF BULKHEAD" / "T.O. BULKHEAD": the plan of the bulkhead's top, a level of its own and not the bulkhead floor. Closed:
+#: these two spellings, directly before BULKHEAD. TOP OF anything else is not vocabulary and stays unread.
+TOP_OF_BULKHEAD = re.compile(r"(?:\bTOP\s+OF\s+|\bT\.\s?O\.?\s?)BULKHEAD\b", re.I)
+
+#: the elevator's and the stair's bulkhead are levels of their own, not the building's bulkhead. Closed: these words directly
+#: before BULKHEAD, with the "ROOF" of that same bulkhead if printed.
+OWN_BULKHEADS = (("ELEVATOR_BULKHEAD", re.compile(r"\b(?:ELEVATOR\b|ELEV\b\.?)\s*BULKHEADS?\b(?:\s+ROOF\b)?", re.I)),
+                 ("STAIR_BULKHEAD", re.compile(r"\bSTAIRS?\b\s*BULKHEADS?\b(?:\s+ROOF\b)?", re.I)))
+
+_BETWEEN = re.compile(r"\b(\d{1,2}(?:ST|ND|RD|TH)|" + "|".join(_ORD_WORDS) + r")\s+(?:PROPOSED|NEW)\s+(?=FLOORS?\b)")
+
 _PRE = [
     (re.compile(r"[\u2013\u2014\u2212]"), "-"),
     (re.compile(r"@"), " AT "),
@@ -99,6 +114,11 @@ _PRE = [
     (re.compile(r"\b\d{1,3}(?:ST|ND|RD|TH)\s+" + _STREET + r"\b"), _street),
     # ordinal words: FIRST..FIFTEENTH
     (re.compile(r"\b(" + "|".join(_ORD_WORDS) + r")\b"), lambda m: f" {_ORD_WORDS[m.group(1)]}{_suffix(_ORD_WORDS[m.group(1)])} "),
+    # "1ST PROPOSED FLOOR PLAN": PROPOSED or NEW written between an ordinal and its FLOOR says nothing about which floor
+    (_BETWEEN, r"\1 "),
+    (TOP_OF_BULKHEAD, " \u00a7LV:BULKHEAD_TOP "),
+    (OWN_BULKHEADS[0][1], " \u00a7LV:ELEVATOR_BULKHEAD "),
+    (OWN_BULKHEADS[1][1], " \u00a7LV:STAIR_BULKHEAD "),
     (re.compile(r"\bMEZZ(?:ANINE)?\b\.?"), " \u00a7LV:MEZZANINE "),
     # CELLAR / BASEMENT / SUB-CELLAR: levels of their own, a constant of the trade (nearly every New York building has a cellar)
     (re.compile(r"\bSUB[- ]?CELLAR\b"), " \u00a7LV:SUBCELLAR "),
@@ -198,6 +218,116 @@ VOCABULARY = frozenset({
     "SANITARY", "STORM", "SLEEVES", "SLEEVE", "ALTERNATE", "LIGHTING", "POWER", "PROTECTION", "DEMOLITION", "REINFORCING",
     "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS | _AREA_LONG
 
+
+
+# ── WHAT IS SETTLED BEFORE A TITLE IS READ, FOR EVERY READER ────────────────
+#
+# One place, used by this parser and by plan_sheet_roles.title_levels, plan_takeoff_plain.floor_keys and
+# plan_derive.title_ordinal: written ordinals 1 to 99 become digits, a "(SEE ...)" bracket is a reference and not a
+# level, "PLAN & NOTES" / "PLAN AND DETAILS" (or schedules, legends) is a plan, and a "CONSTRUCTION PLAN" is a plan.
+_WRITTEN = PHRASE.WRITTEN
+_COMPOUND_RX = re.compile(r"\b(" + "|".join(PHRASE.TENS) + r")(?:\s*-\s*|\s+)?(" + "|".join(PHRASE.ONES) + r")\b", re.I)
+_WRITTEN_RX = re.compile(r"\b(" + "|".join(_WRITTEN) + r")\b", re.I)
+#: a bracket that opens with SEE and says what to see; a bare "(SEE)" is not a reference
+_SEE_BRACKET = re.compile(r"[(\[]\s*SEE\b[^()\[\]]*?(?:\b(?:FLOORS?|PLANS?|NOTES?|DWGS?|DRAWINGS?|SHEETS?|DETAILS?)\b|\d)"
+                          r"[^()\[\]]*[)\]]", re.I)
+_PLAN_ENDING = re.compile(r"\b(PLANS?)\s*(?:&|\bAND\b|/|\+|,|\bW/|\bWITH\b)\s*(?:(?:GENERAL|KEY)\s+)?(?:NOTES?|DETAILS?|SCHEDULES?|LEGENDS?)"
+                          r"(?:\s*(?:&|\bAND\b|,|/)\s*(?:NOTES?|DETAILS?|SCHEDULES?|LEGENDS?))*(?=\s*(?:$|[(\[]))", re.I)
+_CONSTRUCTION = re.compile(r"\bCONSTRUCTION\s+(?=PLANS?\b)", re.I)
+#: a numbered street is never a floor: "21ST STREET", "TWENTY-FIRST ST.", "71 ST AVENUE"
+_NUMBERED_STREET = re.compile(r"\b(?:\d{1,3}\s?(?:ST|ND|RD|TH)|" + "|".join(_WRITTEN) + r")\s+"
+                     r"(STREET|ST(?![A-Z])\.?|AVENUE|AVE(?![A-Z])\.?|ROAD|RD(?![A-Z])\.?|PLACE|PL\.|BOULEVARD|BLVD\.?|"
+                     r"DRIVE|LANE|COURT|TERRACE|PARKWAY)", re.I)
+
+
+def _unbracketed(title: Any) -> str:
+    t = _SEE_BRACKET.sub(" ", str(title or ""))
+    t = re.sub(r"\bTHRU\.", "THRU", t, flags=re.I)
+    return _COMPOUND_RX.sub(lambda m: _digits(PHRASE.TENS[m.group(1).upper()] + PHRASE.ONES[m.group(2).upper()]), t)
+
+
+def _no_streets(title: Any) -> str:
+    """The title without its numbered streets, for a reader that only takes floors out of it (the title grammar reads a
+    street itself). Right after a list or range separator it may be the next floor of the list: left as printed."""
+    return _NUMBERED_STREET.sub(lambda m: m.group(0) if _AFTER_SEP.search(m.string[:m.start()]) else m.group(1),
+                                _unbracketed(title))
+
+
+def _digits(n: int) -> str:
+    return f"{n}{_suffix(n)}"
+
+
+def readable(title: Any, *, digits: bool = False) -> str:
+    """The title as every reader reads it (see above). A written number this cannot read is left as it was printed.
+    FIRST to FIFTEENTH are left written for this module's own grammar unless `digits`."""
+    t = _no_streets(title) if digits else _unbracketed(title)
+    if not floor_unknown(title):
+        t = _WRITTEN_RX.sub(lambda m: _digits(_WRITTEN[m.group(1).upper()])
+                            if digits or _WRITTEN[m.group(1).upper()] > 15 else m.group(1), t)
+    t = _CONSTRUCTION.sub("", t)
+    t = _PLAN_ENDING.sub(r"\1", t)
+    t = PHRASE.floor_number(_of_the_job(t))
+    return re.sub(r"[ \t]{2,}", " ", t).strip()
+
+
+#: what a title says of the JOB and not of the drawing. The work on its rooms ("KITCHEN & BATHROOM RENOVATION"), before the plan or behind
+#: it, unless it is work on part of the building or a demolition; behind the plan, the building's use ("- R-2 OCCUPANCY"), what is
+#: also marked on it ("(SMOKE DETECTORS)"), or a count of one sheet
+_WORK = (r"(?=[A-Z&/,\s]*\b(?:KITCHENS?|BATH(?:ROOM)?S?|TOILETS?|LAUNDRY|LOBBY|CORRIDORS?|STAIRS?|ROOMS?|STORES?)\b)"
+         r"(?:(?!DEMO|PART|PHASE|AREA|ZONE|WINGS?\b|NORTH|SOUTH|EAST|WEST)[A-Z&/,]+\s+){0,6}"
+         r"(?:RENOVATIONS?|ALTERATIONS?|REMODEL(?:ING)?|CONVERSION|REHABILITATION)")
+_JOB = re.compile(r"(?<=\bPLAN)\s*[-:,(\s]\s*" + _WORK + r"\s*\)?\s*$"
+                  r"|^\W*" + _WORK + r"\s*[-:]\s*(?=.*\bPLAN)"
+                  r"|^\W*\d{1,3}[\s-]?(?:UNIT|FAMILY)\s+(?:RESIDENTIAL\s+|APARTMENT\s+)?(?:BUILDING|BLDG\.?|HOUSE|DWELLING|RESIDENCE)\s*[-:]\s*(?=.*\bFL.*\bPLAN)"
+                  r"|(?<=\bPLAN)\s*[-:,(]\s*ACCESSIBLE\s+(?:UNITS|APARTMENTS)\s*\)?\s*$"
+                  r"|(?<=\bPLAN)\s*[-:,(]\s*(?:(?:MIXED|RESIDENTIAL|COMMERCIAL|BUSINESS|[A-Z]-?\d)\s+OCCUPANCY|OCCUPANCY\s+(?:GROUP|CLASS)\s+"
+                  r"[A-Z](?:-?\d)?)\s*\)?\s*$"
+                  r"|[\s,(-]{0,4}\bUSE\s+GROUP\s+[A-Z](?:-?\d)?\b\s*\)?"
+                  r"|(?<=\bPLAN)\s*[-:,(]\s*\d(?:\s*1/2)?[\s-]*(?:HRS?|HOURS?)\b\.?\s+(?:FIRE[\s-]+)?RATED\s+(?:WALLS?|PARTITIONS?|CONSTRUCTION)\s*\)?\s*$"
+                  r"|(?<=\bPLAN)\s*(?:[-:,(]|W/|WITH\b)\s*SMOKE\s+(?:DETECTORS?|ALARMS?)\s*\)?\s*$"
+                  r"|[\s,(-]{0,4}(?:\b(?:SHEET|SHT|PAGE|DWG|DRAWING)\.?\s*)?\b1\s+OF\s+1\b\s*\)?", re.I)
+#: one site of a job of several, as BUILDING 2 is one building: "SITE 2 - 1ST FLOOR PLAN"
+_ONE_SITE = re.compile(r"^\W*SITE\s*[-#]?\s*(?:\d{1,2}|[A-Z])\b\s*[-:,]\s*(?=.*\b(?:FL(?:OO)?R?S?|CELLAR|BASEMENT|ROOF)\b.*\bPLAN)", re.I)
+
+
+#: what the name of a job or its street ends with. A compass word, SIDE, END, HALF or WING inside such a name is no part of a floor
+_NAME_ENDS = (r"(?:STREET|AVENUE|AVE\.?|ROAD|RD\.?|BOULEVARD|BLVD\.?|PLACE|DRIVE|LANE|PARKWAY|HIGHWAY|SCHOOL|COLLEGE|ACADEMY|HOTEL|HOSPITAL|CHURCH|TEMPLE|"
+              r"LIBRARY|CENT(?:ER|RE)|LOFTS|APARTMENTS|RESIDENCES|CONDOMINIUMS?|HOMES|HOUSES|TOWERS?|MANOR|VILLAGE|BUILDING|BLDG\.?|HOUSE)")
+_COMPASS = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
+_NAME = (r"(?=[^:|()\n]*\b(?:NORTH|SOUTH|EAST|WEST|NORTHEAST|NORTHWEST|SOUTHEAST|SOUTHWEST|HALF|WING)\b)(?!(?:[^:|()\n]*\W)?" + _COMPASS + r"\s+WINGS?\b)"
+         r"(?:(?!\b(?:FL(?:OO)?R?S?|LEVELS?|PLANS?|ROOF|CELLAR|BASEMENT|PART(?:IAL)?|ENLARGED|PHASE|AREA|ZONE|SECTOR|PORTION|OF)\b)[^:|()\n])*?\b" + _NAME_ENDS)
+_NAMED_JOB = re.compile(r"^\W*" + _NAME + r"\s*(?:\s[-\u2013\u2014]\s*|[:|]\s*)(?=.*\b(?:FL(?:OO)?R?S?|LEVELS?|CELLAR|BASEMENT|ROOF|MEZZANINE|PENTHOUSE|BULKHEAD)\b)"
+                        r"|(?<=\bPLAN)\s*[-\u2013\u2014:,(]\s*" + _NAME + r"\s*\)?\s*$", re.I)
+#: which building of the job, by the compass: as BUILDING 2, it narrows no floor
+_BUILDING_BY_COMPASS = re.compile(r"\b" + _COMPASS + r"\s+(?=(?:TOWER|BUILDING|BLDG|HOUSE)\b)|(?<=\bTOWER)\s+" + _COMPASS + r"\b(?!\s+(?:WING|SIDE|END|HALF|PART))"
+                                  r"|(?<=\bBUILDING)\s+" + _COMPASS + r"\b(?!\s+(?:WING|SIDE|END|HALF|PART))", re.I)
+
+
+def _of_the_job(t: str) -> str:
+    """The title without what it says of the job; one too long to be a title is left as it is."""
+    if len(t) > MAX_TITLE or not _A_FLOOR.search(t.upper()):
+        return t
+    return _ONE_SITE.sub("", _JOB.sub("", t))
+
+
+def _no_job_name(t: str) -> str:
+    """The title without the name of its job, its street or its tower, for a reader that asks what part of the floor is drawn."""
+    return _BUILDING_BY_COMPASS.sub("", _NAMED_JOB.sub("", t)) if len(t) <= MAX_TITLE and _A_FLOOR.search(t.upper()) else t
+
+
+def without_pointer(title: Any) -> str:
+    """A floor plan's title without the note that points to another sheet: "3RD FLOOR PLAN SEE 1ST FLOOR FOR NOTES" is the third
+    floor's plan. Only a pointer behind the title's own PLAN is taken off, and what it says of the floors is judged by `floors_read`."""
+    t = str(title or "")
+    m = re.search(r"\bPLANS?\b(\W+(?:SEE|REFER\s+TO)\b.*)$", t, re.I | re.S)
+    return t[:m.start(1)] if m and _A_FLOOR.search(t[:m.start(1)].upper()) else t
+
+
+def floor_unknown(title: Any) -> bool:
+    """A written ordinal behind a word that makes it another number, or one that cannot be told ("HUNDRED FIRST",
+    "TWNETY-FIRST"): never the last word on its own (plan_floor_phrase.not_a_number_word)."""
+    t = _no_streets(title).upper()
+    return any(PHRASE.not_a_number_word(t[:m.start()]) for m in _WRITTEN_RX.finditer(t))
 
 
 def _read_chain(toks: Sequence[tuple], i: int, plain_ok: bool, mixed_ok: bool = False):
@@ -516,6 +646,10 @@ _FLOORISH = re.compile(
     r"|\b\d{1,2}(?:ST|ND|RD|TH)?\.?\s*-?\s*(?:FLOORS?|FLRS?|FL|LEVELS?|LVLS?|ROOF)\b"
     r"|\b(?:FLOORS?|FLRS?|FL|LEVELS?|LVLS?)\.?\s*-?\s*(?:\d{1,2}|[IVX]{1,4})\b"
     r"|\b[BP]\s+LEVEL\b|\bLEVEL\s+[BP]-?\d\b")
+
+
+#: appended to a title of which a line could not be read: it names no floor to any reader
+TITLE_CUT = "(PART OF THE TITLE NOT READ)"
 
 
 def _parse(title: Any) -> Dict[str, Any]:
@@ -842,7 +976,7 @@ def _production(title: Any, tokens: Sequence[str]) -> Optional[str]:
         }
         _LEVEL_RX.extend((name, re.compile(wide.get(name, PRODUCTION_PATTERNS[name]))) for name in LEVEL_PRODUCTIONS)
     t = re.sub(r"[\u2010-\u2015\u2212]", "-", str(title or "").replace("\u00a7", " ").upper())
-    t = re.sub(r"\b(" + _ORDF + r")\s+(?:PROPOSED|NEW)\s+(?=FLOORS?\b)", r"\1 ", re.sub(r"\s+", " ", t).strip())       # as the pre-pass reads it
+    t = _BETWEEN.sub(r"\1 ", re.sub(r"\s+", " ", t).strip())       # the form under "1ST PROPOSED FLOOR" is "1ST FLOOR"
     hit = [name for name, rx in _LEVEL_RX if rx.search(t)]
     # EVERY kind of level the title names needs a production of its own kind among the hits (a roof's production cannot accept a floor)
     floor_prods = {"ordinal + FLOOR", "ordinal word + FLOOR", "range with a hyphen", "range with TO / THRU", "list with & / AND", "list with commas",
@@ -872,7 +1006,7 @@ def same_floor(a: str, b: str) -> tuple:
 def _area(title: Any) -> Optional[str]:
     """The area qualifier of a title (EAST, NORTHWEST ...) when it is the LAST word of the title (after an optional hyphen), else None:
     "EAST 176TH STREET" is not an area. A single letter counts only after a hyphen. The plan covers only PART of the floor."""
-    toks = _tokens(title)
+    toks = _tokens(_no_job_name(str(title or "")))
     if not toks or toks[-1][0] != "word" or toks[-1][1] not in AREA_QUALIFIERS:
         return None
     if len(toks[-1][1]) == 1 and not (len(toks) >= 2 and toks[-2] == ("range", "-")):
@@ -1056,6 +1190,137 @@ def undeclared_forms(title: Any) -> List[str]:
     return [name for name, rx in _DELETED_FORMS.items() if re.search(rx, t)]
 
 
+#: a drawing of PART of a floor. A CLOSED list: a direction, a wing, a half; AREA, ZONE, PART, BLOCK, PHASE or UNIT with a
+#: letter or number of its own; PARTIAL, ENLARGED. "AMENITY AREA", "NET AREA" name no part. What only looks like one (an
+#: area schedule, a flood zone, a block wall, a tax block) is taken out first.
+_NO_PART = re.compile(
+    r"\bBLOCK\s*[:#]?\s*\d+\W+(?:AND\s+)?LOTS?\b|\b(?:FLOOR|FLOOD)\s+(?:AREAS?|ZONES?)\b(?!\s+[\x27\x22]?[A-Z0-9]\b)|\bWING\s+WALLS?\b"
+    r"|\bZONE\s+[RCM]\d{1,2}[A-Z]?\b|\b(?:STREET|ST|AVENUE|AVE|ROAD|RD|PLACE|PL|BOULEVARD|BLVD)\b\.?,?\s+[NS]\.?\s?[EW]\b\.?"
+    r"|\b[NS]\.?\s?[EW]\b\.?\s+(?=\d{1,3}(?:ST|ND|RD|TH)?\s+(?:STREET|ST|AVENUE|AVE|ROAD|RD|PLACE|PL|BOULEVARD|BLVD)\b)"
+    r"|\bAREA\s+(?:DRAINS?|SCHEDULES?|CALC[A-Z]*|TABLES?|TABULATIONS?|DIAGRAMS?)\b|\bHALF\s+(?:BATHS?|HEIGHT|SIZE|SCALE)\b")
+_DIRECTION = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
+_LABEL = r"['\"\u2018\u2019\u201c\u201d]?(?:[A-Z]|\d{1,2}(?![\d,.])[A-Z]?|[A-Z]\d{1,2}|II|III|IV|ONE|TWO|THREE)\b"
+#: what may stand between a floor or a room and its PLAN: the trade that draws it
+_TRADES = (r"(?:HVAC|MECHANICAL|PLUMBING|SPRINKLER|ELECTRICAL|FRAMING|FLOOR|DUCTWORK|PIPING|SANITARY|DOMESTIC|WATER|WASTE|VENT|GAS|STORM|SLAB|"
+           r"STRUCTURAL|DIMENSION|CONSTRUCTION|PARTITION|LIGHTING|POWER)")
+_PART_OF = re.compile(
+    r"\b(?:WINGS?|HALF|HALVES|SECTORS?|QUADRANT|QUAD|PORTION|SEGMENT|PARTIAL|ENLARGED|BLOW-?UP)\b"
+    r"|^\W*(?:PART\.?|PT\.)\s+(?:OF\s+)?(?=(?:THE\s+)?(?:\d|FL|[A-Z]+\s+(?:FL|PLAN)))|\bPART\.?\s+(?:" + _TRADES + r"\s+)*PLANS?\b"
+    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:PART\.?|PERIMETER)\s*\)?\s*$|(?<=\bPLAN)\s*\(?\s*[A-H]\s+OF\s+[A-H]\b"
+    r"|\bFL(?:OO)?R?\b\.?\s+(?:\d{1,2}\s+)?" + _DIRECTION + r"\s+(?:" + _TRADES + r"\s+)*PLANS?\b"
+    r"|\b" + _DIRECTION + r"\s+OF\s+(?:(?:(?:COLUMN|COL\.?|GRID)\s+)?LINE|GRID|(?:EXPANSION|SEISMIC|BUILDING)\s+JOINT)\b"
+    r"|(?<=\bPLAN)\s*[-:,(]?\s*ENLARGEMENTS?\b|(?<=\bPLAN)\s+AT\s+(?:ENTRANCE|ELEVATORS?|STAIRS?|LOBBY|CORE)\b"
+    r"|(?<=\bPLAN)\s*[-:,(]?\s*[\x22\x27\u2018\u201c][A-H][\x22\x27\u2019\u201d]|^\W*(?:LARGE|(?:3/8|1/2|3/4|1)\s*[\"\u201d\u2033])[\s-]+SCALE\b"
+    r"|\b(?:" + _DIRECTION + r"|[NS]\.?[EW]\.?|LEFT|RIGHT|FRONT|REAR)\s+(?:CORNER|ANNEX)\b|(?<=\bPLAN)\s*[-:,(]\s*(?:UPPER|LOWER)\s+(?:LEFT|RIGHT)\b"
+    r"|(?<=\bPLAN)\s*[-,(]\s*(?:1/2|2/2|[1-3]/3|[1-4]/4)\s*\)?\s*$|(?<=\bPLAN)\s*[-:,(]\s*(?:TENANT|SEG\.?)\s+" + _LABEL + r"\s*\)?\s*$"
+    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:FRONT|REAR|LEFT|RIGHT|CENTRAL|CENTER|MIDDLE|SIDE\s+[A-Z\d])\s*\)?\s*$"
+    # a room and nothing else of the floor; "FOR REFERENCE ONLY" is a whole plan
+    r"|(?<=\bPLAN)\s*[-:,(]\s*(?:LOBBY|KITCHENS?|BATHROOMS?|TOILETS?|CORRIDORS?|STORES?|APARTMENTS?|EXTENSION|ADDITION|ANNEX|CORE|STAIRS?|SHAFTS?|TERRACES?)\s+ONLY\s*\)?\s*$"
+    r"|(?<!& )(?<!AND )\b(?:AREA|ZONE|PART|BLOCK|POD|SPACE|SECTION|CLUSTER)[\s-]+" + _LABEL +
+    r"|\b(?:SUITE|STE)\.?\s*#?\s*(?:\d+[A-Z]?|[A-Z])\b"
+    r"|\b[NS]\.\s?[EW]\b\.?"
+    r"|(?<![\d/])\b\d+\s+OF\s+\d+\b"
+    # what stands between two lines of the grid
+    r"|\b(?:GRIDS?|(?:COLUMN|COL\.?|GRID)\s+LINES?|LINES)\s*\.?\s*[A-Z\d]{1,3}(?:\.\d)?\s*(?:-|TO\b|THRU\b|THROUGH\b)\s*[A-Z\d]{1,3}(?:\.\d)?\b"
+    # one apartment; a run of them ("APARTMENTS 2A TO 2D") may be all the floor has
+    r"|\b(?:UNITS?|APTS?|APARTMENTS?)\b\.?\s*[-#]?\s*" + _LABEL + r"(?!\s*(?:-|&|,|TO\b|THRU\b|THROUGH\b|AND\b)\s*(?:\d{1,2}[A-Z]?|[A-Z])\b(?!\s*FL[A-Z]*\b\.?(?!\s*\d)))"
+    # the part of the job a floor's plan is drawn for; in front of the floor it names the job ("PHASE 2 - 3RD FLOOR PLAN")
+    r"|(?<=[A-Z)\s-])(?<!^)\bPHASE\s*-?\s*" + _LABEL + r"(?!.*\bFL)"
+    r"|\b(?:" + _DIRECTION + r"|LEFT|RIGHT|REAR|FRONT)\s+(?:SIDE|AREA|PART|END)\b"
+    r"|\b(?:FLOORS?|FLRS?|FL|LEVEL)\.?\s+(?:" + _DIRECTION + r"|FRONT|REAR)\s+(?:[A-Z]+\s+)?PLANS?\b|\bPLANS?\W+" + _DIRECTION + r"(?:\s*/\s*" + _DIRECTION + r")?\W*$"
+    r"|(?:^|[-(,:])\s*" + _DIRECTION + r"\s*(?:$|[-),:])|^\W*" + _DIRECTION + r"\s+\d{1,2}(?:ST|ND|RD|TH)\s+FL"
+    r"|-\s*(?:[NSEW]|NE|NW|SE|SW)\W*$")
+
+
+_A_FLOOR = re.compile(r"\b(?:FLOORS?|FLRS?|FL|LEVELS?|ROOF|CELLAR|BASEMENT|MEZZ(?:ANINE)?|PENTHOUSE|BULKHEAD|ATTIC)\b")
+
+
+#: one room or part of a floor, by name ("- OAK TERRACE" is a street)
+_ROOM = (r"(?:LOBBY|TOILETS?(?:\s+ROOMS?)?|BATHROOMS?|KITCHENS?|CORRIDORS?|STAIRS?|STAIRCASES?|ELEVATORS?|RAMPS?|SHAFTS?|CORE|GYM|"
+         r"RESTROOMS?|GYMNASIUM|COURTYARD|DAYCARE|POOL(?:\s+AREA)?|LAUNDRY(?:\s+ROOM)?|AUDITORIUM|CAFETERIA|CLASSROOMS?|(?:(?<!\w )|(?<=FLOOR ))TERRACES?|BALCON(?:Y|IES)|PATIO|(?:TENANT|RETAIL|AMENITY)\s+SPACE)")
+#: that room's own plan, whatever trade draws it: named behind the plan ("2ND FLOOR HVAC PLAN - ELEVATOR LOBBY", "- STAIR A"), or
+#: between the floor and its PLAN ("2ND FLOOR KITCHEN HVAC PLAN"). An "&", a WITH or a comma joins one more thing to the whole floor
+_ROOM_PLAN = re.compile(
+    r"\bPLANS?\s*[-:(\s]\s*(?:(?!AND\b|WITH\b|SEE\b|REFER\b|FOR\b|AT\b|INCL)[A-Z]+\s+){0,3}(?:ROOMS?|" + _ROOM + r")"
+    r"(?:\s+[-#]?(?:[A-Z]|\d{1,4}[A-Z]?))?\s*\)?\s*$"
+    r"|\b(?:FL(?:OO)?R?|LEVEL)\b\.?\s+(?:\d{1,2}\s+)?(?:(?:(?:MAIN|PUBLIC|COMMON|RESIDENTIAL|ELEVATOR|MEN'?S|WOMEN'?S)\s+)?" + _ROOM + r"|"
+    r"(?:[A-Z]+\s+)?(?:RM\.?|ROOMS?|SUITE))\s+"
+    r"(?:" + _TRADES + r"\s+)*PLANS?\b", re.I)
+
+
+def _part_of(title: Any) -> Optional[str]:
+    """The words that say a plan draws only part of its floor, in a title the grammar does not read, else None."""
+    t = _NO_PART.sub(" ", _no_job_name(re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()))
+    m = _PART_OF.search(t) or _ROOM_PLAN.search(t) if _A_FLOOR.search(t) else None
+    return m.group(0).strip(" -(),:") if m else None
+
+
+def part_reason(title: Any) -> str:
+    """Why a plan `coverage` calls partial is not taken as its floor's, in words for a person."""
+    t = _NO_PART.sub(" ", _no_job_name(re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()))
+    m = re.search(r"\b(?:(SHEET|SHT|PAGE|PART|DWG|DRAWING)\.?\s*)?(\d+\s+OF\s+\d+)\b", t)
+    if m:
+        word = {"SHT": "sheet ", "DWG": "drawing "}.get(m.group(1), (m.group(1) or "").lower() + " " if m.group(1) else "")
+        return f"its title says {word}{m.group(2).lower()}, and whether the rest of its floor is on another sheet cannot be told"
+    part = _part_of(title) or ""
+    if part.startswith("PHASE"):
+        return f"it is drawn for {part.lower()} only"
+    return "it shows only part of its floor"
+
+
+#: a room or a part of the building whose own plan a title may be ("2ND FLOOR KITCHEN PLAN"): not shown to be the whole floor
+_A_ROOM = re.compile(r"\b(?:APARTMENTS?|APTS?|UNITS?|KITCHENS?|BATHROOMS?|BATHS?|TOILETS?|STAIRS?|STAIRCASES?|ELEVATORS?|ELEV|LOBBY|CORRIDORS?|"
+                     r"ROOMS?|SHAFTS?|KEY|AREAS?|ZONES?)\b", re.I)
+
+
+#: a word or a mark of a part of the floor that `_part_of` cannot say the part of ("PART", "1/2", a lone "EAST")
+_A_PART = re.compile(r"\b(?:PART|PARTIAL|ENLARGED|MATCH\s*LINES?|(?:NORTH|SOUTH)?(?:EAST|WEST)|NORTH|SOUTH)\b|\bOF\s+\d|(?<![\d/])\d+/\d+(?!\s*[\"\u201d\u2033])")
+#: a compass word in front of a numbered street
+_ON_A_STREET = re.compile(r"\b(?:NORTH|SOUTH|EAST|WEST)\s+(?=(?:\d+(?:ST|ND|RD|TH)|[A-Z]+)\s+(?:STREET|ST|AVENUE|AVE|ROAD|RD)\b)")
+
+
+_SET_COUNT = re.compile(r"[\s,(-]*(?:\b(SHEET|SHT|PAGE|DWG|DRAWING)\.?\s*)?\b(\d{1,3})\s+OF\s+(\d{1,3})\b\s*\)?", re.I)
+
+
+def without_set_count(pages):
+    """Pages whose titles count the sheets of the SET ("SHEET 2 OF 3"), without that count: sheets 1 to m, of one trade or of all,
+    are all here, or each of several names a floor, and no two of a trade name the same floors. A count that runs over one floor
+    stays: it may be a floor in parts."""
+    from lib.plan_sheet_roles import _prefix, title_levels
+    pages, by = list(pages), {}
+    for k, p in enumerate(pages):
+        m = _SET_COUNT.search(str(p.get("sheet_title") or ""))
+        if m:
+            own = _prefix(str(p.get("sheet_number") or ""))
+            for d in {own, None} if m.group(1) else {own}:         # a bare "2 OF 9" counts the sheets of its own trade only
+                by.setdefault((d, int(m.group(3))), []).append((k, int(m.group(2))))
+    for (_d, of), got in by.items():
+        floors = [f and (_prefix(str(pages[k].get("sheet_number") or "")),) + f
+                  for k, _n in got for f in [tuple(title_levels(pages[k].get("sheet_title")))]]
+        whole = sorted(n for _k, n in got) == list(range(1, of + 1))
+        over_floors = len(got) > 1 and len({n for _k, n in got}) == len(got) and all(floors)
+        if (whole or over_floors) and len(set(x for x in floors if x)) == sum(map(bool, floors)):
+            for k, _n in got:
+                pages[k] = dict(pages[k], sheet_title=_SET_COUNT.sub("", str(pages[k]["sheet_title"])).strip())
+    return pages
+
+
+def levels_said(title: Any) -> tuple:
+    """The level tokens (FLOOR_2, ROOF, CELLAR) the one reader reads from a title `parse` has no words for ("2ND FLOOR STEEL FRAMING
+    PLAN"): its numbered floors, or its one named level. () when it cannot tell, when a numbered floor stands beside a named level or a
+    foundation, and when the title says it draws only part of the floor."""
+    said = floors_read(title)
+    t = re.sub(r"\s+", " ", _no_job_name(PHRASE.without_scale(str(title or "")[:MAX_TITLE].upper())))
+    if len(str(title or "")) > MAX_TITLE or said.numbers is None or _part_of(title) or _A_PART.search(_ON_A_STREET.sub("", t)) \
+            or re.search(r"\bFOUNDATIONS?\b", t) or (re.search(r"\bUNDERGROUND\b", t) and not re.search(r"\b(?:CELLAR|BASEMENT)\b", t)):
+        return ()
+    from lib.plan_sheet_roles import title_levels
+    lv = title_levels(title)
+    if said.numbers:
+        return tuple(f"FLOOR_{n}" for n in said.numbers) if set(lv) <= {str(n) for n in said.numbers} else ()
+    return (lv[0].upper(),) if len(lv) == 1 and not said.names and not lv[0].isdigit() else ()
+
+
 def _coverage(title: Any) -> tuple:
     """(whole | partial | unknown, reason). `whole`: the title names its floors and nothing limits them. `partial`: it says it covers only
     PART of them (an area qualifier, PARTIAL, ENLARGED, PART n OF m, n OF m). `unknown`: the title cannot settle it (not read, names no
@@ -1064,6 +1329,11 @@ def _coverage(title: Any) -> tuple:
     t = re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()
     if re.search(r"\bKEY\s+PLANS?\b", t):
         return "unknown", "the sheet carries a key plan, so the floor may be split"
+    part = _part_of(title)
+    if part:
+        return "partial", f"the word{'s' if ' ' in part else ''} {part}"
+    if p["status"] == "unparsed" and len(t) < MAX_TITLE and p["unparsed"][:1] != ["internal error reading the title"] and not _A_ROOM.search(t) and levels_said(title):
+        return "whole", "names its floors and nothing that limits them"
     if p["status"] == "unparsed":
         return "unknown", "the title is not read: " + (p["unparsed"][0] if p["unparsed"] else "unreadable")
     if p["status"] != "named":
@@ -1082,6 +1352,59 @@ def _coverage(title: Any) -> tuple:
     if "PART" in words:
         return "partial", "the word PART"
     return "whole", "names its floors and nothing that limits them"
+
+
+# ── THE NUMBERED FLOORS OF ANY TITLE, FOR EVERY READER ─────────────────────
+#
+# plan_sheet_roles.title_levels, plan_takeoff_plain.floor_keys, plan_derive.title_ordinal and plan_walls.floor_of all ask
+# here, and here asks lib.plan_floor_phrase: ONE grammar, a floor phrase and the rest of the title. A title whose floor
+# cannot be told is None, with the reason (`floors_why`), and the sheet is asked about: a wrong floor is worse.
+
+#: a roof that is not the main roof
+OTHER_ROOF = re.compile(r"\b(?:CANOPY|PORCH|GARAGE|EMR|LOW|LOWER|UPPER|HIGH|HIGHER|SETBACK)\s+ROOFS?\b|\bROOF\s+TERRACES?\b", re.I)
+_UNREAD = PHRASE.Read(None, "part of its title could not be read", frozenset(), ())
+
+
+def floors_read(title: Any) -> "PHRASE.Read":
+    """Everything a title says of its floors (plan_floor_phrase.Read). Total."""
+    t = str(title or "")
+    if TITLE_CUT in t:
+        return _UNREAD
+    try:
+        return PHRASE.read(t[:MAX_TITLE])
+    except Exception:                                       # noqa: BLE001 - total by contract
+        return _UNREAD
+
+
+def numbered_floors(title: Any) -> Optional[List[int]]:
+    """The numbered floors a title names, [] when it names none, None when it speaks of floors that cannot be told. Total."""
+    got = floors_read(title).numbers
+    return None if got is None else list(got)
+
+
+def floors_unread_why(title: Any) -> Optional[str]:
+    """What in the title stands in the way of its floor, in words; None when nothing does."""
+    return floors_read(title).why
+
+
+def floor_reason(title: Any) -> Optional[str]:
+    """Why no floor is read from a title that speaks of one, in words for a person; None when it names its floors, or
+    names none at all."""
+    said = floors_read(title)
+    if said.numbers is None:
+        return f"which floor it shows cannot be told: {said.why}"
+    if said.names and not said.numbers:
+        return f"its title says {' and '.join(said.names)}, which is no numbered floor the app can place"
+    return None
+
+
+def unnumbered_floors(title: Any) -> List[str]:
+    """The floors a title says it is under a name no number can be put to: "ground floor", "level 3", "low roof", "attic"."""
+    return list(floors_read(title).names)
+
+
+def unnumbered_floor(title: Any) -> bool:
+    return bool(unnumbered_floors(title))
 
 
 # ── TOTAL FUNCTIONS: nothing in this module raises on any title; an internal failure reads as "unparsed" ───────────────────────
@@ -1103,9 +1426,17 @@ def _failed() -> Dict[str, Any]:
     return {"status": "unparsed", "tokens": [], "other_levels": [], "unparsed": [_INTERNAL], "partial_tokens": []}
 
 
-parse = _total(_parse, _failed)
+def _as_read(fn):
+    """`fn` of the title as every reader reads it (`readable`)."""
+    def wrapped(title, *a, **k):
+        return fn(readable(title), *a, **k)
+    wrapped.__name__, wrapped.__doc__ = fn.__name__, fn.__doc__
+    return wrapped
+
+
+parse = _total(_as_read(_parse), _failed)
 tokens_of = _total(_tokens_of, [])
-purpose = _total(_purpose, "primary")
-area = _total(_area, None)
-sheet_role = _total(_sheet_role, "unsure")
-coverage = _total(_coverage, ("unknown", _INTERNAL))
+purpose = _total(_as_read(_purpose), "primary")
+area = _total(_as_read(_area), None)
+sheet_role = _total(_as_read(_sheet_role), "unsure")
+coverage = _total(_as_read(_coverage), ("unknown", _INTERNAL))

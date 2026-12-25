@@ -314,6 +314,7 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
             "sheet": sheet, "basis": basis, "gapped": gapped, "unplaced": unplaced}
 
 
+from lib.plan_isolation import sheet_failed
 from lib.plan_floor_to_floor import NOT_A_STOREY  # noqa: E402
 
 
@@ -599,8 +600,23 @@ def _sheet_of(row: dict) -> str:
     return str(row.get("sheet_number") or "")
 
 
+def _typical_of(row: dict) -> List[str]:
+    """The numbered floors a row read off ONE drawing titled for several stands on, wherever its writer put them (a wall's
+    or stair's payload.typical_levels, a door row's typical_levels, a stack row's typical_floors); [] for any other row."""
+    tl = (row.get("payload") or {}).get("typical_levels") or row.get("typical_levels") or row.get("typical_floors") or []
+    tl = [str(n).strip() for n in tl]
+    return [str(int(n)) for n in tl] if len(tl) > 1 and all(n.isdigit() for n in tl) else []
+
+
 def _level_of(row: dict) -> Optional[str]:
+    """The level a row stands on: its own, else the first of the floors its one drawing is titled for."""
+    many = _typical_of(row)
+    return _own_level_of(row) or (f"FLOOR_{many[0]}" if many else None)
+
+
+def _own_level_of(row: dict) -> Optional[str]:
     from lib import plan_walls
+    from lib.plan_sheet_roles import title_levels
     rt = row.get("record_type")
     if rt == RECORD_DOORS:
         return row.get("level")
@@ -610,8 +626,10 @@ def _level_of(row: dict) -> Optional[str]:
         if row.get("level"):
             return row.get("level")
         return plan_walls.floor_of((row.get("a_sheet") or {}).get("sheet_title"))
-    if rt == "wall":
-        return (row.get("payload") or {}).get("floor") or plan_walls.floor_of(row.get("sheet_title"))
+    if rt in ("wall", "stair"):
+        pl = row.get("payload") or {}          # what the pass wrote knows the set's other plans; a row without it is read by its title
+        top = "floor" in pl and title_levels(row.get("sheet_title")) == ["bulkhead_top"]
+        return pl.get("floor") or (None if top else plan_walls.floor_of(row.get("sheet_title")))
     return plan_walls.floor_of(row.get("sheet_title"))
 
 
@@ -619,21 +637,17 @@ TYPICAL_NOTE = "typical floor - drawn once, shown on floors {names}"
 
 
 def _levels_of(row: dict) -> List[Optional[str]]:
-    """The model levels a row stands on. A row read off a typical-floor sheet (payload.typical_levels, one plan
+    """The model levels a row stands on. A row read off a typical-floor sheet (_typical_of, one plan
     titled for several floors) stands on EVERY floor the title names - one tag per floor, in the file's own
     level words; every other row stands on the one level its sheet names. A typical list that is not all plain
     floor numbers is not expanded (the title's own level is kept)."""
-    tl = (row.get("payload") or {}).get("typical_levels")
-    if tl and all(str(n).strip().isdigit() for n in tl):
-        return [f"FLOOR_{int(str(n).strip())}" for n in tl]
-    return [_level_of(row)]
+    tl = _typical_of(row)
+    return [f"FLOOR_{n}" for n in tl] if tl else [_level_of(row)]
 
 
 def _typical_note(row: dict) -> Optional[str]:
-    tl = (row.get("payload") or {}).get("typical_levels")
-    if tl and all(str(n).strip().isdigit() for n in tl):
-        return TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
-    return None
+    tl = _typical_of(row)
+    return TYPICAL_NOTE.format(names=", ".join(tl)) if tl else None
 
 
 _COLLECTION_OF = {"wall": "plan_walls", "structure": "plan_structural", "stack": "plan_stacks",
@@ -1311,7 +1325,7 @@ def typical_sentences(drawn: Sequence[dict]) -> List[str]:
     for e in drawn:
         note = (e.get("extra") or {}).get("typical_note") or (e.get("extras") or {}).get("typical_note")
         if note and e.get("sheet") and e["sheet"] not in seen:
-            seen[e["sheet"]] = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
+            seen[e["sheet"]] = _typical_of(e["row"])
     return [f"Floors {', '.join(lv)} share one plan, {sh}: it is one drawing, shown on each of them." for sh, lv in seen.items() if lv]
 
 
@@ -1705,7 +1719,7 @@ def _level_key(level: Optional[str]) -> Tuple[int, int]:
     if n is not None:
         return (1, n)
     return {"CELLAR": (0, 0), "GROUND": (0, 1), "MEZZANINE": (2, 0), "ROOF": (3, 0),
-            "BULKHEAD": (4, 0)}.get(level, (8, 0))
+            "BULKHEAD": (4, 0), "STAIR_BULKHEAD": (4, 1), "ELEVATOR_BULKHEAD": (4, 2)}.get(level, (8, 0))
 
 
 def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
@@ -1770,11 +1784,22 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         if not pgs:
             continue
         base = pgs[0]
-        bsheet = sheet_of(base)
+        try:
+            bsheet = sheet_of(base)
+        except Exception as e:
+            why = sheet_failed([], base, "level", e)
+            out.extend(_reg_row(t, p, None, False, refused=why, project_id=project_id,
+                                company_id=company_id) for p in pgs)
+            continue
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
-            r = PS.register_offset(bsheet, sheet_of(p))
+            try:
+                r = PS.register_offset(bsheet, sheet_of(p))
+            except Exception as e:                  # one plan never sinks the step
+                out.append(_reg_row(t, p, base, False, refused=sheet_failed([], p, "level", e),
+                                    project_id=project_id, company_id=company_id))
+                continue
             out.append(_reg_row(t, p, base, False, usable=bool(r.get("usable")), dx=r.get("dx"), dy=r.get("dy"),
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
     return out
@@ -1867,25 +1892,23 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
     return out
 
 
-_SPREAD_KINDS = ("wall", "column", "door", "opening", "apartment")
+_SPREAD_KINDS = ("wall", "column", "door", "opening", "apartment", "stack")
 
 
 def _spread_typical(elements: List[dict], lv: dict) -> None:
     """One plan titled for several floors is shown on EVERY floor its title names (the same rule the area labels
-    follow): each wall, header, window, column, door, opening and apartment label read off it is drawn again on
+    follow): each wall, header, window, column, door, opening, pipe stack and apartment label read off it is drawn again on
     each named floor, raised to that floor's level, with the same note. Floors the title does not name get
     nothing. A row drawn on three floors is still one row (the row counts see it once). An apartment box that
     lists one name per floor in order ("5M,6M,7M") gives each floor its own name."""
     out: List[dict] = []
     for e in elements:
         row = e["row"]
-        tl = (row.get("payload") or {}).get("typical_levels") or row.get("typical_levels")
-        if e["kind"] not in _SPREAD_KINDS or not tl or not all(str(n).strip().isdigit() for n in tl):
+        tl = _typical_of(row)
+        if e["kind"] not in _SPREAD_KINDS or not tl:
             continue
-        floors = [f"FLOOR_{int(str(n).strip())}" for n in tl]
-        if len(floors) < 2:
-            continue
-        note = TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+        floors = [f"FLOOR_{n}" for n in tl]
+        note = TYPICAL_NOTE.format(names=", ".join(tl))
         base_level = e["level"]
         rid = e.get("rid") or _rid(row)
         names = None

@@ -56,7 +56,7 @@ _LEVEL_WORD = re.compile(r"\b(FLOORS?|FLRS?|LEVELS?|ROOF|MEZZANINE|PENTHOUSE|BUL
 
 #: combined sheets: one number, two disciplines
 _COMBINED = {"MEP": ("P", "M"), "MP": ("P", "M")}
-_LETTERS = re.compile(r"^([A-Z]{1,3})\s*[-.]?\s*\d", re.I)
+_LETTERS = R._NUM
 #: a plan sheet number: letters (any prefix), an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
 PLAN_NUMBER = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)\.?(\d\d)(?:\.(\d\d))?$")
 
@@ -126,11 +126,15 @@ def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[
     from lib import plan_title_floors as TF
     r = TF.parse(title)
     st, toks = r["status"], tuple(r["tokens"])
+    if st == "named" and TF.numbered_floors(title) is None:
+        return "unparsed", (), TF.floors_unread_why(title)        # the one reader refuses it ("3RD FLOOR & MECHANICAL FLOOR FRAMING PLAN")
     if st == "named" and _numbered(toks) and len(_numbered(toks)) != len(toks):
         return "unparsed", (), f"it names a numbered floor together with {', '.join(t for t in toks if not t.startswith('FLOOR_')).lower()}: no one set of floors"
     if st == "named" and r.get("other_levels"):
         return "other", (), (f"it names {', '.join(toks).lower()} together with {', '.join(r['other_levels']).lower()}, a level the title "
                              "parser does not model: not read")
+    if st == "unparsed" and TF.levels_said(title):
+        return "named", TF.levels_said(title), None         # a word the closed parser has no meaning for hides no clean floor
     if st in ("other", "unparsed"):
         why = (f"it names a level the title parser does not model ({', '.join(r.get('other_levels') or [])})" if st == "other"
                else "the words cannot be read into floors" + (f" ({r['unparsed']})" if r.get("unparsed") else ""))
@@ -170,6 +174,27 @@ def coverage_why(title: Any) -> str:
     return TF.coverage(title)[1]
 
 
+#: what may stand on a floor plan's sheet, or in its title, without making it another kind of sheet: a schedule or notes printed beside
+#: the plan, an issue, a building's label, a pointer to another sheet
+_BESIDE_A_PLAN = re.compile(
+    r"(?<=PLAN)\s*(?:AND|&|,|/|WITH|W/|\+|-)\s*(?:[A-Z]+\s+){0,2}(?:SCHEDULES?|DETAILS?|NOTES?|LEGENDS?|SECTIONS?|ELEVATIONS?)\b.*$"
+    r"|(?<=PLAN)\W+(?:SEE|REFER\s+TO|REF\.?|CONT(?:INUED|\.|D)?\s+ON)\b.*$"
+    r"|\W+(?:REV(?:ISION)?|ADDENDUM|BULLETIN|ASI|RFI|ISSUE|SUBMISSION|AMENDMENT)\b\.?\s*[-#]?\s*\d*\s*\)?"
+    r"|\W+(?:(?:TAX\s+)?(?:BLOCK|BLK|LOTS?)\b\.?\s*[:#]?\s*\d+\W*(?:AND\s+)?)+"
+    r"|\b(?:BUILDING|BLDG|TOWER|PHASE|OPTION)\.?\s*[-#]?\s*(?:\d{1,2}|[A-Z])\b", re.I)
+
+
+#: how many homes a floor has: "1ST FLOOR PLAN - 4 UNITS" ("TYP. OF 4 UNITS" is one home's plan)
+_HOW_MANY = re.compile(r"(?<!OF )(?<!FOR )\b(?:\d{1,3}|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\s+"
+                       r"(?:DWELLING\s+|RESIDENTIAL\s+)?(?:UNITS|APARTMENTS|APTS)\b", re.I)
+
+
+def _of_the_plan(t: str) -> str:
+    """A floor plan's title without what is printed beside the plan; any other title as it is."""
+    t = _HOW_MANY.sub(" ", t)
+    return _BESIDE_A_PLAN.sub(" ", t) if re.search(r"\bFL(?:OO)?R?S?\b.*\bPLAN\b|\b(?:ROOF|CELLAR|BASEMENT)\b.*\bPLAN\b", t, re.I) else t
+
+
 def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
     """THE ONE QUESTION every pairing path asks of every sheet it would compare: is this a plan of a whole floor, made to be compared? Else the
     refusal (never None for a sheet that is: no plan of a floor (demolition, life-safety ... titles), only part of its floor, or made for
@@ -184,7 +209,8 @@ def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
         part = f"the {a} part of the floor" if a else "only part of its floor"
         return (f"{name} ({title!r}) shows {'only ' + part if a else part}: not checked, no architect plan covers this place "
                 "(a plan of part of a floor is not compared as the whole floor)")
-    t = str(title or "")
+    from lib.plan_title_floors import readable
+    t = _of_the_plan(readable(title))
     if t.strip() and _NOT_A_PLAN.search(t):
         return f"{name} ({title!r}) is not a plan of a floor ({_NOT_A_PLAN.search(t).group(0).lower()}): not compared"
     return None
@@ -195,6 +221,73 @@ def other_purpose_why(sheet: Any, title: Any) -> Optional[str]:
     if _secondary(title):
         return f"{sheet or 'a sheet'} ({title!r}) is a plan made for another purpose ({_purpose_words(title)}): not compared as the floor's plan"
     return None
+
+
+#: every word an architectural floor's own plan is titled with: the level words, PLAN, and what only says "as proposed". CLOSED:
+#: any other word names another kind of sheet (partition, construction, existing, power, amended ...) and is not the floor's plan.
+_OWN_PLAN_WORDS = frozenset("""PLAN PLANS PLN FLOOR FLOORS FL FLR FLRS LEVEL LEVELS PROPOSED NEW ARCHITECTURAL ARCH OVERALL
+    TYPICAL TYP MAIN AND THRU THROUGH TO ROOF BULKHEAD BULKHEADS BULKEAD CELLAR BASEMENT SUB SUBCELLAR MEZZANINE MEZZ PENTHOUSE
+    GROUND ELEVATOR ELEV STAIR MECHANICAL MECH TOP OF T O FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH
+    ELEVENTH TWELFTH THIRTEENTH FOURTEENTH FIFTEENTH""".split())
+
+
+def _judged_by_purpose() -> frozenset:
+    from lib import plan_title_floors as TF
+    return TF.PURPOSE_WORDS            # other_purpose_why has already said whether these make it another kind of plan
+
+
+def not_the_floor_plan_why(sheet: Any, title: Any) -> Optional[str]:
+    """THE ONE CLAIM CHECK every pairing path asks of an architectural sheet: is it the floor's own plan? None when it is (or when
+    it prints no title, which says nothing), else why not, naming the sheet."""
+    from lib.plan_title_floors import readable
+    t = readable(title)
+    if not t:
+        return None
+    why = not_whole_why(sheet, title) or other_purpose_why(sheet, title)
+    if why:
+        return why
+    other = [w for w in re.findall(r"\d+(?:ST|ND|RD|TH)\b|[A-Z]+", _of_the_plan(t.upper())) if not w[0].isdigit() and w not in _OWN_PLAN_WORDS and w not in _judged_by_purpose()]
+    if other:
+        return (f"{sheet or 'a sheet'} ({title!r}) is not shown to be the floor's own plan ({' '.join(other).lower()}): "
+                "not taken as the floor plan")
+    return None
+
+
+#: words that make an architectural sheet NEVER its floor's plan, however few other plans the floor has: it is made for
+#: something else, or it shows only part of the floor. CLOSED.
+_NEVER_THE_FLOOR_PLAN = frozenset("""DEMOLITION DEMO REFLECTED CEILING CEILINGS RCP FURNITURE FINISH FINISHES POWER
+    LIGHTING KEY ENLARGED PARTIAL PART UNIT UNITS EGRESS SAFETY SEPARATION SMOKE OCCUPANCY ACCESSIBILITY ADA TOILET TOILETS
+    BATHROOM BATHROOMS KITCHEN KITCHENS""".split())
+
+
+def never_the_floor_plan(title: Any) -> bool:
+    """Whether a sheet that is not plainly its floor's plan may still never be taken for it. One that may (a partition,
+    dimension or "2ND FL. PLAN" sheet) stands for its floor only when nothing plainer and nothing else claims it."""
+    from lib.plan_title_floors import readable
+    t = _HOW_MANY.sub(" ", readable(title))
+    words = set(re.findall(r"[A-Z]+", t.upper()))
+    return bool(words & _NEVER_THE_FLOOR_PLAN or _NOT_A_PLAN.search(R._TAX_LOT.sub(" ", t)) or plan_area(t) or coverage_of(t) == "partial"
+                or _secondary(t))
+
+
+_PLUMBING_WORDS = re.compile(r"\b(?:PLUMBING|SANITARY|STORM|VENT|WASTE|WATER|GAS|DOMESTIC|SUPPLY|PIPING)\b|&|\bAND\b", re.I)
+
+
+def is_plumbing_plan(page: Dict[str, Any]) -> bool:
+    """Whether a plumbing sheet is a plan: it says PLAN, or its title is its trade and a floor and nothing else ("PLUMBING 2ND FLOOR")."""
+    from lib import plan_title_floors as TF
+    from lib.plan_sheet_roles import title_levels
+    title = str(page.get("sheet_title") or "")
+    return TF.sheet_role(title) == "plan" or (
+        TF.sheet_role(_PLUMBING_WORDS.sub(" ", title)) == "plan" and bool(title_levels(title)))
+
+
+def part_why(page: Dict[str, Any]) -> Optional[str]:
+    """Why a plan is not its whole floor's, else None: THE ONE QUESTION the pairing of every trade, the plumbing steps and the page
+    list ask of it, so that the count and what is said of it never disagree. (never_the_floor_plan asks it of an architect's plan.)"""
+    from lib import plan_title_floors as TF
+    title = page.get("sheet_title")
+    return TF.part_reason(title) if coverage_of(title) == "partial" else None
 
 
 def partial_why(sheet: Any, title: Any) -> Optional[str]:
@@ -310,6 +403,52 @@ class Series:
         if s is not None or r is None:
             return s, out, [s is not None and v == s for v in out]
         return r, raw, [r is not None and v == r for v in raw]
+
+
+def in_building_order(rows: Sequence[Tuple[Any, int, tuple]], held: Iterable[Any]) -> set:
+    """THE SHEETS OF A SERIES THAT CLIMB THE BUILDING TOGETHER. `rows`: (key, the sheet's place in its series, how high its pair is);
+    `held`: keys of the rows a majority offset already holds. Returns the keys whose numbers and heights rise (or fall) in step.
+    A sheet drawn for several floors shifts every number after it, so the numbers' distance is no proof against a title; their
+    order is. A row out of order with a held one, or that another row could replace in the longest run, is left out. Empty when
+    fewer than three, or no more than half, are in step."""
+    rows, held = sorted(rows, key=lambda r: r[1]), set(held)
+    best: set = set()
+    for sign in (1, -1):
+        def before(x, y):
+            return x[1] < y[1] and (x[2] < y[2] if sign > 0 else x[2] > y[2])
+        fixed = [r for r in rows if r[0] in held]
+        ok = [r for r in rows if all(r is h or before(r, h) or before(h, r) for h in fixed)]
+        up, down = [1] * len(ok), [1] * len(ok)
+        for j in range(len(ok)):
+            up[j] += max([up[i] for i in range(j) if before(ok[i], ok[j])] or [0])
+        for i in reversed(range(len(ok))):
+            down[i] += max([down[j] for j in range(i + 1, len(ok)) if before(ok[i], ok[j])] or [0])
+        top = max(up or [0])
+        on = [k for k in range(len(ok)) if up[k] + down[k] - 1 == top]
+        got = {ok[k][0] for k in on if sum(up[m] == up[k] for m in on) == 1} | held
+        if len(got) >= 3 and 2 * len(got) > len(rows) and len(got) > len(best):
+            best = got
+    return best
+
+
+#: how high a named level stands over the numbered floors of one sheet
+_NAMED_RUNG = {"SUBCELLAR": -2, "CELLAR": -1, "BASEMENT": -1, "MEZZANINE": 1, "PENTHOUSE": 997, "ROOF": 998, "BULKHEAD": 999, "STAIR_BULKHEAD": 999,
+               "ELEVATOR_BULKHEAD": 999, "BULKHEAD_TOP": 1000}
+
+
+def in_step(pairs: Sequence[Tuple[dict, dict]], holds: Sequence[bool]) -> Optional[List[bool]]:
+    """Whether each [(sheet, architect's sheet)] of one series climbs the building in step with the others (`in_building_order`), None
+    when the series is too short to say. `holds`: the pairs the series' offset already holds (Series.check). The one place both the step
+    that pairs the plumbing and the clash list ask it."""
+    rows = []
+    for k, (o, a) in enumerate(pairs):
+        i, j = plan_number(o.get("sheet_number")), plan_number(a.get("sheet_number"))
+        if i and j:
+            # the architectural sheet's place, then the sheet's own floors on it: several sheets may stand on one plan
+            rows.append((k, i[1], (j[1],) + tuple(int(l[6:]) if l.startswith("FLOOR_") else _NAMED_RUNG.get(l, 500)
+                                                  for l in floors_of(o.get("sheet_title")))))
+    got = in_building_order(rows, [k for k, h in enumerate(holds) if h])
+    return [k in got for k in range(len(pairs))] if got else None
 
 
 class Drawing(tuple):
@@ -428,7 +567,7 @@ def floor_keys(title: Optional[str]) -> List[str]:
 
 def level_words(levels: Sequence[str]) -> str:
     """("FLOOR_2",) -> "floor 2"; ("ROOF", "BULKHEAD") -> "the roof and the bulkhead"."""
-    w = [("floor " + l[6:]) if l.startswith("FLOOR_") else ("level " + l[6:]) if l.startswith("LEVEL_") else l.lower() for l in levels]
+    w = [("floor " + l[6:]) if l.startswith("FLOOR_") else ("level " + l[6:]) if l.startswith("LEVEL_") else l.lower().replace("_", " ") for l in levels]
     w = [x if x.startswith(("floor", "level")) else "the " + x for x in w]
     return " and ".join(w)
 
@@ -471,8 +610,9 @@ def role_of(page: Dict[str, Any]) -> str:
 
 def floor_plan_info(page: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """{"levels", "typical", "secondary"} when the title is a plan of one or more levels, else None."""
-    title = str(page.get("sheet_title") or "").strip()
-    if not title or _NOT_A_PLAN.search(title):
+    from lib.plan_title_floors import readable
+    title = readable(page.get("sheet_title"))
+    if not title or _NOT_A_PLAN.search(R._TAX_LOT.sub(" ", title)):
         return None
     levels = floors_of(title)
     if not levels:

@@ -141,7 +141,16 @@ _REL_PAREN = re.compile(r"\(\s*(?P<sign>[+\-±])\s*(?P<rel>" + _REL_BODY + r")\s
 _NAME_ONLY = re.compile(r"[A-Z0-9][A-Z0-9.&/\-]*(?:\s+[A-Z0-9][A-Z0-9.&/\-]*)*")
 #: Query text (Mongo) for the rows these forms live in.
 LEVEL_FORM_QUERY = (r"\(\s*[+\-]\s*(\|\s*)?\d+\s*'\s*-\s*\d+|"
-                    r"^\s*[+\-]?\s*\d{2,4}\.\d{3}\s*'?\s*$")
+                    r"^\s*[+\-]?\s*\d{2,4}\.\d{3}\s*'?\s*$|"
+                    r"^\s*EL\.?\s*\d{1,4}\.\d{2,3}\s*'\s*$")
+#: the other rows of a page that prints "EL." marks: its level names and its dimension strings
+POSITIONAL_CONTEXT_QUERY = r"^\s*(\d{1,3}'\s*-\s*\d{1,2}\"|[A-Z0-9][A-Z0-9 .&/\-]{0,30})\s*$"
+_EL_ONLY = re.compile(r"\s*EL\.?\s*(?P<e>\d{1,4}\.\d{2,3})\s*'\s*")
+_DIM_ONLY = re.compile(r"\s*(?P<ft>\d{1,3})'\s*-\s*(?P<in>\d{1,2})\"\s*")
+#: how far the elevation is printed under its level's name, and how far to the side
+_UNDER_PT, _ASIDE_PT = 12.0, 12.0
+#: the thickest floor a section's dimension column is read as drawing
+_MAX_DRAWN_FLOOR_IN = 24
 #: A name that is not a level of the set (a title, a note) is not a mark; the
 #: datums and the pit a section prints between levels are named here.
 _DATUM_NAMES = {"BASE PLANE", "BASEPLANE", "ELEVATOR PIT", "PIT", "SUB-CELLAR", "SUBCELLAR", "PENTHOUSE"}
@@ -289,6 +298,68 @@ def is_bare_height(text: str) -> bool:
     return _REL_PAREN.fullmatch(str(text or "").strip()) is not None
 
 
+def _box(r: Dict[str, Any]) -> Optional[Sequence[float]]:
+    b = r.get("bbox")
+    return b if b and len(b) == 4 else None
+
+
+def dimension_rows(rows: Sequence[Dict[str, Any]]) -> List[Tuple[Fraction, Dict[str, Any]]]:
+    """(inches, row) for every row that prints one feet-and-inches dimension and nothing else, with its place."""
+    out = []
+    for r in rows or []:
+        m = _DIM_ONLY.fullmatch(str(r.get("quote") or ""))
+        if m and _box(r):
+            out.append((Fraction(int(m.group("ft")) * 12 + int(m.group("in"))), r))
+    return out
+
+
+def positional_marks(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The marks a section prints as a level's name with "EL. 36.93'" directly under it. The height above the lowest is the
+    difference of the elevations, so the check is the page's own dimension strings: every step between neighbouring marks must be
+    printed as a dimension on the page, or nothing is read."""
+    found: Dict[str, Fraction] = {}
+    for r in rows or []:
+        m = _EL_ONLY.fullmatch(str(r.get("quote") or ""))
+        b = _box(r)
+        if not m or not b:
+            continue
+        for n in rows:
+            nb = _box(n)
+            name = str(n.get("quote") or "").strip().upper()
+            if nb and abs(nb[0] - b[0]) <= _ASIDE_PT and 0 <= b[1] - nb[1] <= nb[3] - nb[1] + _UNDER_PT and _is_level_name(name):
+                e = Fraction(m.group("e"))
+                if found.setdefault(name, e) != e:
+                    return []
+    if len(found) < 2:
+        return []
+    order = sorted(found.items(), key=lambda kv: kv[1])
+    printed = {d for d, _r in dimension_rows(rows)}
+    if any(not any(abs((b - a) * 12 - d) < _TOL_IN for d in printed) for (_n, a), (_m, b) in zip(order, order[1:])):
+        return []
+    base = order[0][1]
+    return [{"name": n, "token": level_token(n), "elevation_ft": e, "height_in": Fraction(round((e - base) * 12)),
+             "text": f"{n} EL. {float(e):.2f}'"} for n, e in order]
+
+
+def drawn_floor(rows: Sequence[Dict[str, Any]], storey_in: Fraction) -> Optional[Tuple[Fraction, Dict[str, Any]]]:
+    """(inches, row) the floor a section draws inside a storey of `storey_in`: a dimension column that alternates two strings
+    adding up to it (1'-0", 9'-0"), at least twice, always the same two. The smaller is the floor. None otherwise."""
+    columns: Dict[int, List[Tuple[Fraction, Dict[str, Any]]]] = {}
+    for d, r in dimension_rows(rows):
+        x = _box(r)[0]
+        key = next((k for k in columns if abs(k - x) <= 3), round(x))
+        columns.setdefault(key, []).append((d, r))
+    got = []
+    for col in columns.values():
+        col.sort(key=lambda t: _box(t[1])[1])
+        pairs = [(a, b) for a, b in zip(col, col[1:]) if a[0] + b[0] == storey_in and a[0] != b[0]]
+        if len(pairs) >= 2:
+            got += [min(p, key=lambda t: t[0]) for p in pairs]
+    if not got or len({d for d, _r in got}) != 1 or got[0][0] > _MAX_DRAWN_FLOOR_IN:
+        return None
+    return got[0]
+
+
 def page_marks(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Every mark ONE page's records print, in any of the three forms: the
     one-string mark (`marks`), the schedule row (`table_marks`) and the
@@ -302,7 +373,7 @@ def page_marks(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out += table_marks(q)
         if r.get("ordinal") is not None and not q.startswith("TABLE"):
             pieces.append((int(r["ordinal"]), q))
-    return out + split_marks(pieces)
+    return out + split_marks(pieces) + positional_marks(rows)
 
 
 def page_gaps(rows: Sequence[Dict[str, Any]]) -> List[Tuple[Fraction, str]]:

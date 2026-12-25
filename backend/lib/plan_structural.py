@@ -60,6 +60,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import numpy as np
 
+from lib.plan_derive import title_says_no_plan
+from lib.plan_sheet_roles import classify_sheet
+from lib.plan_isolation import sheet_failed
 from lib import plan_registration as reg
 from lib import plan_sheet as PS
 from lib import plan_unread
@@ -79,6 +82,8 @@ COLLECTION = "plan_structural"
 #: sanitary plans as 2xx), sequence; the revision suffix is ignored
 # letters, an optional separator, the type digit, the sequence, an optional revision: A-101, A101, A.101, A1.01, A-101.00
 from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
+from lib import plan_sheet_roles as _R
+from lib import plan_title_floors as _TF
 
 PLAN_SERIES = _K.PLAN_NUMBER
 
@@ -158,14 +163,27 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             plans[disc].append((pn[1], p))
         if disc != arch and _K.is_discipline(p, arch) and pn[0] == arch_series:
             plans[arch].append((pn[1], p))
+    from lib.plan_sheet_ledger import not_its_floors_plan
     refused: List[dict] = []
     for p in pages:                       # a plan of this discipline whose number the series rule cannot read is refused BY NAME
         if ((_K.is_discipline(p, disc) or _K.is_discipline(p, arch)) and _K.floor_plan_info(p)
                 and not PLAN_SERIES.match(str(p.get("sheet_number") or "").strip().upper())):
             refused.append({"page": p, "reason": f"{p.get('sheet_number') or 'an unnumbered sheet'} ({p.get('sheet_title')}) is a plan of a level "
                                                  "but its number is not letters, a type digit and a two-digit sequence: it cannot be paired by series"})
+    # THE FLOOR COMES FROM THE TITLE. Where the A plan series is not the floor
+    # plans (a schedule or a legend carries one of its numbers, or none of them
+    # names a floor), the architectural plan of a level is the one whose title
+    # says so, whatever its number, and no series offset is asked of it.
+    # ONE grammar for the floors of a title (plan_sheet_kind): a title it does
+    # not read is refused, never read by a second parser.
+    in_series = plans.get(arch, [])
+    numbered_by_floor = (not any(title_says_no_plan(p.get("sheet_title")) for _i, p in in_series)
+                         and any(title_levels(p.get("sheet_title")) for _i, p in in_series))
+    if not numbered_by_floor:
+        in_series = [(None, p) for p in pages
+                     if _K.is_discipline(p, arch) and not title_says_no_plan(p.get("sheet_title"))]
     a_by_level: Dict[Tuple[str, ...], List[Tuple[int, dict]]] = defaultdict(list)
-    for i, p in plans.get(arch, []):
+    for i, p in in_series:
         lv = title_levels(p.get("sheet_title"))
         if lv:
             a_by_level[lv].append((i, p))
@@ -181,12 +199,24 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": f"{numbers[i]} pages of {sn} in this track: "
                                                  "which one governs is not decided here"})
             continue
+        part = _K.part_why(p)
+        if part:
+            refused.append({"page": p, "reason": f"{sn} ({title}): {part}"})
+            continue
+        purpose = not_its_floors_plan(title)            # a demolition framing plan is not the floor's: the page list asks the same question
+        if purpose:
+            refused.append({"page": p, "reason": f"{sn} ({title}): it is {purpose}, not the floor's own plan"})
+            continue
         lvs = title_levels(title)
         if lvs is None:
             refused.append({"page": p, "reason": _K.not_plain_floor(sn, title)})
             continue
         lv = level_text(lvs)
         cands = a_by_level.get(lvs, [])
+        if not cands and lvs in (("CELLAR",), ("BASEMENT",)):      # one place under two names, unless either side draws both
+            swap = ("BASEMENT",) if lvs == ("CELLAR",) else ("CELLAR",)
+            if not any(title_levels(q.get("sheet_title")) == swap for _i, q in plans.get(disc, [])):
+                cands = a_by_level.get(swap, [])
         if not cands and len(lvs) == 1:   # a plan titled for several numbered floors is the plan of each of them
             cands = [c for alv, cs in a_by_level.items() if _K.is_typical_levels(alv) and _K.same_floor(lvs, alv, typical=True) for c in cs]
         elif not cands and _K.is_typical_levels(lvs):
@@ -205,6 +235,10 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                 view = _K.compound_view(lvs[0], cands[0][1], drawings_of) if len(cands) == 1 else None
                 if view:
                     views[id(p)] = view
+        if not cands and lvs in (("BULKHEAD",), ("BULKHEAD_TOP",)):   # so are the bulkhead and its top: the slab over it is framed by either name
+            swap = ("BULKHEAD_TOP",) if lvs == ("BULKHEAD",) else ("BULKHEAD",)
+            if not any(title_levels(q.get("sheet_title")) == swap for _i, q in plans.get(disc, [])):
+                cands = a_by_level.get(swap, [])
         if not cands:
             comp = [c[1] for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
             if comp:
@@ -217,36 +251,51 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                                                   "no partner is picked" if off else
                                                   f"no architectural plan in this track is titled {lv} ({sn} {title!r})")})
             continue
-        whole = [c for c in cands if not _K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
+        # a word nobody knows hides no floor (plan_sheet_roles.floor_claims asks the same): only a plan known to be less is left out
+        whole = [c for c in cands if not _K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title"))
+                 or (_K.coverage_of(c[1].get("sheet_title")) == "unknown" and not _K.never_the_floor_plan(c[1].get("sheet_title")))]
         if cands and not whole:
             refused.append({"page": p, "reason": "; ".join(_K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in cands)
                             + f"; {sn} ({lv}) is not paired"})
             continue
-        plain = [c for c in whole if not _K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
+        plain = [c for c in whole if not _K.not_the_floor_plan_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
+        if whole and not plain:       # as plan_sheet_roles.floor_claims: one worded another way stands for its floor when it is alone
+            other = [c for c in whole if not _K.never_the_floor_plan(c[1].get("sheet_title"))]
+            plain = other if len(other) == 1 else []
         if whole and not plain:
-            refused.append({"page": p, "reason": "; ".join(_K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
+            refused.append({"page": p, "reason": "; ".join(_K.not_the_floor_plan_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
                             + f"; no plain plan of {lv} exists, so {sn} is not paired"})
             continue
         cands = plain
+        if len(cands) > 1:            # a floor drawn beside another drawing ("FIRST FLOOR & SITE PLAN") is no rival of the floor's own plan
+            own = [c for c in cands if classify_sheet(c[1])["plan"]]
+            cands = own if len(own) == 1 else cands
+        if len(cands) > 1:            # BULKHEAD PLAN and BULKHEAD ROOF PLAN are two levels of one bulkhead: each goes with its own
+            top = "bulkhead_top" in _R.title_levels(title)
+            same = [c for c in cands if ("bulkhead_top" in _R.title_levels(c[1].get("sheet_title"))) == top]
+            cands = same if len(same) == 1 else cands
         if len(cands) > 1:
             refused.append({"page": p, "reason": f"{len(cands)} architectural plans are titled {lv}: "
                                                  + ", ".join(str(c[1].get('sheet_number')) for c in cands)})
             continue
-        matched.append((i - cands[0][0], p, cands[0][1], lvs))
+        matched.append((None, p, cands[0][1], lvs))
     numbers_ = _K.Series([p for d in {disc, arch} for _i, p in plans.get(d, [])])
     offset, offs, holds = numbers_.check([(s, a) for _k, s, a, _l in matched])
+    if not numbered_by_floor:         # the architect's numbers follow no floors: the titles alone pair them
+        offset, offs = None, [None] * len(matched)
     matched = [(o, *m[1:]) for m, o in zip(matched, offs)]
     votes = defaultdict(int)
     for k, *_ in matched:
-        votes[k] += 1
+        if k is not None:
+            votes[k] += 1
     pairs = []
     held = {id(a) for k, _s, a, _lvs in matched if k == offset}
     for (k, s, a, lvs), ok in zip(matched, holds):
         lv = level_text(lvs)
-        if offset is None:
+        if numbered_by_floor and offset is None:
             refused.append({"page": s, "reason": "the set states no series offset: "
                                                  + ", ".join(f"{v} sheet(s) at {k:+d}" for k, v in sorted(votes.items()))})
-        elif not ok and not (id(s) in compound_served and id(a) in held):
+        elif numbered_by_floor and not ok and not (id(s) in compound_served and id(a) in held):
             # (the second level of a compound plan stands one off by its nature)
             refused.append({"page": s, "reason": f"{s.get('sheet_number')} ({lv}) would pair with "
                                                  f"{a.get('sheet_number')}, {k:+d} in the series; the set's "
@@ -1280,8 +1329,11 @@ def material_of(rows: Iterable[dict]) -> Optional[str]:
 def hold_down_zones(elements: List[dict], spec: Optional[List[dict]] = None) -> List[dict]:
     """One zone per END of every shear wall: the post drawn there (inside or
     touching the wall's end), else the wall's end square (its thickness by
-    its thickness). Hold-downs are not drawn on the plans; S-302 detail B
-    puts one "AT EACH END MEMBER"."""
+    its thickness). Hold-downs are not drawn on the plans, so there is a zone
+    only where the set's own hold-down note (`spec`) calls for them: none is
+    assumed for a set that prints none."""
+    if not spec:
+        return []
     posts = [e for e in elements if e["element"] == "post"]
     out = []
     for w in elements:
@@ -1304,7 +1356,7 @@ def hold_down_zones(elements: List[dict], spec: Optional[List[dict]] = None) -> 
                                   ("left" if k == 0 else "right"),
                                   "zone_from": "post at the end member" if use_post else "wall end square",
                                   "spec": spec or None},
-                        "evidence": {"of": w["tag"], "rule": "S-302 detail: hold-down at each end member"}})
+                        "evidence": {"of": w["tag"], "rule": "a hold-down at each end member of the wall; check the set's hold-down detail"}})
     return out
 
 
@@ -1660,28 +1712,32 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
 
     THE ENTRY POINT. Nothing in the server calls it yet: it writes nothing,
     and a pass that stores its rows waits for the operator (see the PR)."""
-    from lib import plan_sheet_kind as _SK
-    pairing = pair_by_level(pages, series=plan_series(pages, "S"), arch_series=plan_series(pages, "A"),
-                            drawings_of=_SK.drawings_reader(open_page))
+    pairing = pairing_of(pages, _K.drawings_reader(open_page))
     rows: List[dict] = []
     schedule: Dict[Tuple[str, str], dict] = {}
     hold_notes: List[dict] = []
+    failures: List[dict] = []
+    unread: List[dict] = []
     for p in pages:
         sn = str(p.get("sheet_number") or "")
         if _is_shear_wall_schedule(p):
-            pg = open_page(p)
             try:
-                got = read_shear_wall_schedule(pg)
-                for k, v in got["rows"].items():
-                    schedule.setdefault(k, dict(v, _sheet=sn))
-                for h in read_hold_down_notes(pg):
-                    hold_notes.append(dict(h, sheet=sn))
-            finally:
-                pg.close()
+                pg = open_page(p)
+                try:
+                    got = read_shear_wall_schedule(pg)
+                    for k, v in got["rows"].items():
+                        schedule.setdefault(k, dict(v, _sheet=sn))
+                    for h in read_hold_down_notes(pg):
+                        hold_notes.append(dict(h, sheet=sn))
+                finally:
+                    pg.close()
+            except Exception as e:
+                unread.append({"sheet": sn, "reason": sheet_failed(failures, p, "schedule", e)})
     summary = {"track": track, "offset": pairing["offset"], "pairs": [], "refused": [],
-               "schedule_rows": len(schedule)}
+               "schedule_rows": len(schedule), "sheet_failures": failures}
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
+    summary["refused"] += unread
     staged: List[tuple] = []
     kept: List[Optional[str]] = []
 
@@ -1690,117 +1746,127 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             kept.append(_set_material(pairing["pairs"], open_page))
         return kept[0]
     for pr in pairing["pairs"]:
-        s, a, lv = pr["s"], pr["a"], pr["level"]
-        levels = pr.get("levels") or [lv]
-        typical = bool(pr.get("typical"))
-        spg, apg = open_page(s), open_page(a)
-        if pr.get("a_view"):                     # several drawings on the sheet: the one captioned for this level
-            from lib.plan_sheet_roles import MaskedPage
-            apg = MaskedPage(apg, *pr["a_view"])
-        basis = None
         try:
-            ssheet, asheet = PS.load_sheet(spg), PS.load_sheet(apg)
-            reg_sheet = ssheet
-            if not any(d.get("layer") for d in spg.drawings):
-                # a LAYERLESS S sheet (a concrete frame): register its underlay, and stand the
-                # A plan's dark linework in for a wall layer when the A plan names none
-                from lib import plan_structural_concrete as SC
-                under = SC.underlay_sheet(spg)
-                if under is not None:
-                    reg_sheet, basis = under, SC.UNDERLAY_BASIS
-            if not len(_arch_wall_points(asheet)):       # an A plan that names no wall layer: its dark lines stand in for one
-                from lib import plan_structural_concrete as SC
-                asheet["ink_pts"] = SC.dark_ink_points(apg)
-            rg = dict(register_pair(asheet, reg_sheet))
+            s, a, lv = pr["s"], pr["a"], pr["level"]
+            levels = pr.get("levels") or [lv]
+            typical = bool(pr.get("typical"))
+            spg, apg = open_page(s), open_page(a)
+            if pr.get("a_view"):                     # several drawings on the sheet: the one captioned for this level
+                from lib.plan_sheet_roles import MaskedPage
+                apg = MaskedPage(apg, *pr["a_view"])
+            basis = None
+            try:
+                ssheet, asheet = PS.load_sheet(spg), PS.load_sheet(apg)
+                reg_sheet = ssheet
+                if not any(d.get("layer") for d in spg.drawings):
+                    # a LAYERLESS S sheet (a concrete frame): register its underlay, and stand the
+                    # A plan's dark linework in for a wall layer when the A plan names none
+                    from lib import plan_structural_concrete as SC
+                    under = SC.underlay_sheet(spg)
+                    if under is not None:
+                        reg_sheet, basis = under, SC.UNDERLAY_BASIS
+                if not len(_arch_wall_points(asheet)):       # an A plan that names no wall layer: its dark lines stand in for one
+                    from lib import plan_structural_concrete as SC
+                    asheet["ink_pts"] = SC.dark_ink_points(apg)
+                rg = dict(register_pair(asheet, reg_sheet))
 
-            def again(scaled, under=basis is not None):
-                from lib import plan_structural_concrete as SC
-                return register_pair(asheet, SC.underlay_sheet(scaled) if under else PS.load_sheet(scaled))
-            from lib.plan_lineup import at_one_scale
-            rg = dict(at_one_scale(rg, apg, spg, again))
-            if basis:
-                rg["basis"] = basis
-            got = read_structure(spg, said)
-        finally:
-            spg.close()
-            apg.close()
-        staged.append((pr, s, a, lv, levels, typical, rg, got, asheet))
+                def again(scaled, under=basis is not None):
+                    from lib import plan_structural_concrete as SC
+                    return register_pair(asheet, SC.underlay_sheet(scaled) if under else PS.load_sheet(scaled))
+                from lib.plan_lineup import at_one_scale
+                rg = dict(at_one_scale(rg, apg, spg, again))
+                if basis:
+                    rg["basis"] = basis
+                got = read_structure(spg, said)
+            finally:
+                spg.close()
+                apg.close()
+            staged.append((pr, s, a, lv, levels, typical, rg, got, asheet))
+        except Exception as e:                      # one framing plan never sinks the step
+            summary["refused"].append({"sheet": pr["s"].get("sheet_number"),
+                                       "reason": sheet_failed(summary["sheet_failures"], pr["s"], "framing", e)})
     _corroborate_below(staged)
     for pr, s, a, lv, levels, typical, rg, got, asheet in staged:
-        rg = walls_prove(got["elements"], asheet, rg)
-        rg = with_wall_check(rg, wall_check(got["elements"], asheet, rg))
-        els = got["elements"]
-        els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
-                                     for h in hold_notes])
-        for e in els:
-            if e["element"] == "shear_wall" and (e.get("attrs") or {}).get("material") != "concrete":
-                e["attrs"]["schedule"] = schedule.get((lv, e["tag"]))
-        size_posts_from_schedule(els)
-        pair_summary = {"s": s.get("sheet_number"), "a": a.get("sheet_number"), "level": lv,
-                        # the pair's identity is the PAGE (file id + page number), not the
-                        # sheet name: a name is re-read between passes (A-100.01 became
-                        # A-100.00) and two files can carry the same name
-                        "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
-                        "registration": rg, "elements": len(els),
-                        "unassigned_tags": got["unassigned_tags"]}
-        if pr.get("compared_with"):
-            pair_summary["compared_with"] = pr["compared_with"]      # a plan that shows more levels than the one compared: said, not silent
-        if typical:
-            pair_summary.update(typical=True, levels=levels)
-        if got.get("skipped") is not None:
-            pair_summary["skipped"] = got["skipped"]
-        pair_summary.update(ink_looked=got.get("ink_areas") is not None, unread_areas=got.get("ink_areas") or [])
-        if got.get("texture_pieces") is not None:
-            # settled on the members as they STAND: after a member drawn below was corroborated or dropped
-            from lib import plan_structural_concrete as SC
-            around = got.get("around_areas") or []
-            pair_summary["unread_areas"] = SC.unread_concrete(
-                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around + (got.get("fill_areas") or []) \
-                + SC.ink_left(got, els)
-            pair_summary["reader"] = "concrete"
-            pair_summary["note_symbols"] = got.get("note_symbols") or 0
-            pair_summary["untied_marks"] = got.get("untied_marks") or []
-            pair_summary.update(marks_checked=bool(got.get("marks_checked")), ppi=(got.get("evidence") or {}).get("ppi"),
-                                viewport=got.get("viewport"),
-                                members=[[e["element"], [[round(float(x), 1), round(float(y), 1)] for x, y in e["polygon"]]]
-                                         for e in els if e.get("element") != "slab_opening" and e.get("polygon")])
-            if not (got.get("evidence") or {}).get("ppi"):
-                pair_summary["unreadable"] = ("prints two scales" if got.get("printed_scales", 0) > 1
-                                              else "prints no scale")
-        summary["pairs"].append(pair_summary)
-        for floor in levels:
+        try:
+            rg = walls_prove(got["elements"], asheet, rg)
+            rg = with_wall_check(rg, wall_check(got["elements"], asheet, rg))
+            els = got["elements"]
+            els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
+                                         for h in hold_notes])
             for e in els:
-                if not _floor_gets(e, floor, levels, typical):
-                    continue
-                attrs = e["attrs"]
-                if typical:
-                    attrs = dict(attrs, typical=True, typical_levels=list(levels))
-                pa = to_arch(e["polygon"], rg)
-                reg_row = {k: rg.get(k) for k in (
-                    "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
-                    "wall_share_best", "wall_share_second", "usable",
-                    "corners_arch", "corners_other", "anchor_fraction")}
-                reg_row.update({k: rg[k] for k in ("basis", "scale", "confirmed_by", "turned") if rg.get(k)})
-                # the residual of THIS pair's registration, the A page it was registered to, and its verdict; None
-                # (never 0) when the pair did not register or the registration gave no residual
-                _reg_ok = rg.get("dx") is not None and rg.get("dy") is not None
-                reg_row.update(rms_in=rg.get("rms_in") if _reg_ok else None,
-                               max_in=rg.get("max_in") if _reg_ok else None,
-                               a_sheet=_page_ref(a),
-                               verdict=("usable" if rg.get("usable") else
-                                        (rg.get("refused") or "not registered")))
-                rows.append({"emit_version": EMIT_VERSION, "track": track, "level": floor,
-                             "element": e["element"], "tag": e["tag"],
-                             "label": f"{s.get('sheet_number')} {e['tag'] or e['element']}"
-                                      + (f" ({e['element'].replace('_', ' ')})" if e["tag"] else ""),
-                             "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
-                             "polygon_s": [[round(x, 2), round(y, 2)] for x, y in e["polygon"]],
-                             "polygon_a": pa,
-                             "placement": "placed" if pa is not None else "refused",
-                             "refused": None if pa is not None else (rg.get("refused") or "not registered"),
-                             "registration": reg_row,
-                             "structure_note": structure_note(s, track, borrowed_from),
-                             "attrs": attrs, "evidence": e["evidence"]})
+                if e["element"] == "shear_wall" and (e.get("attrs") or {}).get("material") != "concrete":
+                    e["attrs"]["schedule"] = schedule.get((lv, e["tag"]))
+            size_posts_from_schedule(els)
+            pair_summary = {"s": s.get("sheet_number"), "a": a.get("sheet_number"), "level": lv,
+                            # the pair's identity is the PAGE (file id + page number), not the
+                            # sheet name: a name is re-read between passes (A-100.01 became
+                            # A-100.00) and two files can carry the same name
+                            "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
+                            "registration": rg, "elements": len(els),
+                            "unassigned_tags": got["unassigned_tags"]}
+            if pr.get("compared_with"):
+                pair_summary["compared_with"] = pr["compared_with"]      # a plan that shows more levels than the one compared: said, not silent
+            if typical:
+                pair_summary.update(typical=True, levels=levels)
+            if got.get("skipped") is not None:
+                pair_summary["skipped"] = got["skipped"]
+            pair_summary.update(ink_looked=got.get("ink_areas") is not None, unread_areas=got.get("ink_areas") or [])
+            if got.get("texture_pieces") is not None:
+                # settled on the members as they STAND: after a member drawn below was corroborated or dropped
+                from lib import plan_structural_concrete as SC
+                around = got.get("around_areas") or []
+                pair_summary["unread_areas"] = SC.unread_concrete(
+                    got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around + (got.get("fill_areas") or []) \
+                    + SC.ink_left(got, els)
+                pair_summary["reader"] = "concrete"
+                pair_summary["note_symbols"] = got.get("note_symbols") or 0
+                pair_summary["untied_marks"] = got.get("untied_marks") or []
+                pair_summary.update(marks_checked=bool(got.get("marks_checked")), ppi=(got.get("evidence") or {}).get("ppi"),
+                                    viewport=got.get("viewport"),
+                                    members=[[e["element"], [[round(float(x), 1), round(float(y), 1)] for x, y in e["polygon"]]]
+                                             for e in els if e.get("element") != "slab_opening" and e.get("polygon")])
+                if not (got.get("evidence") or {}).get("ppi"):
+                    pair_summary["unreadable"] = ("prints two scales" if got.get("printed_scales", 0) > 1
+                                                  else "prints no scale")
+            pair_rows: List[dict] = []
+            for floor in levels:
+                for e in els:
+                    if not _floor_gets(e, floor, levels, typical):
+                        continue
+                    attrs = e["attrs"]
+                    if typical:
+                        attrs = dict(attrs, typical=True, typical_levels=list(levels))
+                    pa = to_arch(e["polygon"], rg)
+                    reg_row = {k: rg.get(k) for k in (
+                        "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
+                        "wall_share_best", "wall_share_second", "usable",
+                        "corners_arch", "corners_other", "anchor_fraction")}
+                    reg_row.update({k: rg[k] for k in ("basis", "scale", "confirmed_by", "turned") if rg.get(k)})
+                    # the residual of THIS pair's registration, the A page it was registered to, and its verdict; None
+                    # (never 0) when the pair did not register or the registration gave no residual
+                    _reg_ok = rg.get("dx") is not None and rg.get("dy") is not None
+                    reg_row.update(rms_in=rg.get("rms_in") if _reg_ok else None,
+                                   max_in=rg.get("max_in") if _reg_ok else None,
+                                   a_sheet=_page_ref(a),
+                                   verdict=("usable" if rg.get("usable") else
+                                            (rg.get("refused") or "not registered")))
+                    pair_rows.append({"emit_version": EMIT_VERSION, "track": track, "level": floor,
+                                 "element": e["element"], "tag": e["tag"],
+                                 "label": f"{s.get('sheet_number')} {e['tag'] or e['element']}"
+                                          + (f" ({e['element'].replace('_', ' ')})" if e["tag"] else ""),
+                                 "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
+                                 "polygon_s": [[round(x, 2), round(y, 2)] for x, y in e["polygon"]],
+                                 "polygon_a": pa,
+                                 "placement": "placed" if pa is not None else "refused",
+                                 "refused": None if pa is not None else (rg.get("refused") or "not registered"),
+                                 "registration": reg_row,
+                                 "structure_note": structure_note(s, track, borrowed_from),
+                                 "attrs": attrs, "evidence": e["evidence"]})
+            summary["pairs"].append(pair_summary)
+            rows.extend(pair_rows)
+        except Exception as e:                      # one framing plan never sinks the step
+            summary["refused"].append({"sheet": s.get("sheet_number"),
+                                       "reason": sheet_failed(summary["sheet_failures"], s, "framing", e)})
     return {"rows": rows, "summary": summary, "schedule": {f"{k[0]}|{k[1]}": v for k, v in schedule.items()},
             "hold_down_notes": hold_notes}
 
@@ -1826,6 +1892,28 @@ def _structural_pages(pages: Sequence[dict]) -> List[dict]:
     return [p for p in pages if _K.is_discipline(p, "S")]
 
 
+def pages_per_track(tracks: Sequence[Tuple[str, List[dict]]], source: str = "filed") -> List[Tuple[str, List[dict], Optional[str]]]:
+    """[(track, the pages its structure is read from, the track they are borrowed from or None)]: see run_tracks. The ledger of
+    sheets asks the same pairing of the same pages."""
+    tracks = [(t, _TF.without_set_count(ps)) for t, ps in tracks]
+    by = {t: list(ps) for t, ps in tracks}
+    out = []
+    for t, ps in tracks:
+        if _structural_pages(ps) or t == source or source not in by:
+            out.append((t, list(ps), None))
+        else:
+            mine = {str(q.get("page_id")) for q in ps}
+            out.append((t, list(ps) + [p for p in _structural_pages(by[source]) if str(p.get("page_id")) not in mine], source))
+    return out
+
+
+def pairing_of(pages: Sequence[dict], drawings_of: Optional[Callable] = None) -> Dict[str, Any]:
+    """The framing plans of one track's pages and the floor plans they stand on: `pair_by_level` in the series the set uses.
+    `drawings_of`: how the drawings on a plan of several levels are counted; the page list, which opens no drawing, has none."""
+    pages = _TF.without_set_count(pages)
+    return pair_by_level(pages, series=plan_series(pages, "S"), arch_series=plan_series(pages, "A"), drawings_of=drawings_of)
+
+
 def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],
                *, source: str = "filed") -> Dict[str, Dict[str, Any]]:
     """run_track per drawing track (server._glyph_pages' (track, pages)).
@@ -1834,16 +1922,9 @@ def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[di
     the owner's post-CO set prints no S sheet, so its plans are read against
     the filed set's S-1xx - and every row says "structure per filed set
     S-1xx; the owner's set has no structural sheets"."""
-    by = {t: list(ps) for t, ps in tracks}
     out = {}
-    for t, ps in tracks:
-        own = _structural_pages(ps)
-        if own or t == source or source not in by:
-            out[t] = run_track(ps, open_page, track=t)
-        else:
-            borrowed = [p for p in _structural_pages(by[source])
-                        if str(p.get("page_id")) not in {str(q.get("page_id")) for q in ps}]
-            out[t] = run_track(list(ps) + borrowed, open_page, track=t, borrowed_from=source)
+    for t, ps, borrowed in pages_per_track(tracks, source):
+        out[t] = run_track(ps, open_page, track=t, **({"borrowed_from": borrowed} if borrowed else {}))
     return out
 
 

@@ -126,6 +126,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib import plan_empty
 from lib import plan_registration as reg
 from lib.plan_sheet import PT_PER_INCH
 
@@ -1041,7 +1042,7 @@ def _counts(pieces: Sequence[dict], tol_in: float) -> dict:
             "touching_end_post": sum(1 for p in pieces if p["hold_down_in"] == 0)}
 
 
-_LEVEL_ORDER = ("FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4", "MEZZANINE", "ROOF", "BULKHEAD")
+_LEVEL_ORDER = ("FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4", "MEZZANINE", "ROOF", "BULKHEAD", "STAIR_BULKHEAD", "ELEVATOR_BULKHEAD")
 
 
 _CONCRETE_KIND_ORDER = ("vertical_at_column", "vertical_in_concrete_wall", "vertical_through_beam",
@@ -1342,9 +1343,14 @@ def track_pages(pages: Iterable[dict], track: Any) -> List[dict]:
     return mine or got
 
 
-def settle_series(ok: Sequence[tuple], pages: Iterable[dict], sheet_of, a_title) -> Tuple[Optional[int], Dict[Any, Optional[int]], Dict[Any, bool]]:
-    """(the series' offset or None, {pair key: its offset}, {pair key: holds}) by lib.plan_sheet_kind.Series; d["off"] is set too."""
-    maj, offs, holds = _K.Series(pages).check([(sheet_of(d), dict(d["a"], sheet_title=a_title(d["a"]))) for _k, d in ok])
+def settle_series(ok: Sequence[tuple], pages: Iterable[dict], sheet_of, a_title, *, climbs: bool = False
+                  ) -> Tuple[Optional[int], Dict[Any, Optional[int]], Dict[Any, bool]]:
+    """(the series' offset or None, {pair key: its offset}, {pair key: holds}) by lib.plan_sheet_kind.Series; d["off"] is set too.
+    `climbs`: a pair whose number climbs the building in step with the others holds too, as in the step that paired the plumbing."""
+    pairs = [(sheet_of(d), dict(d["a"], sheet_title=a_title(d["a"]))) for _k, d in ok]
+    maj, offs, holds = _K.Series(pages).check(pairs)
+    if climbs:
+        holds = _K.in_step(pairs, holds) or holds
     for (_k, d), o in zip(ok, offs):
         d["off"] = o
     keys = [k for k, _d in ok]
@@ -1390,8 +1396,9 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             t = (idx.get(str(ref.get("page_id"))) or {}).get("sheet_title")
         return t
 
-    def settle(ok, track, sheet_of):
-        return settle_series(ok, track_pages(idx.values(), track), lambda d: dict(sheet_of(d), sheet_title=title_of(sheet_of(d))), title_of)
+    def settle(ok, track, sheet_of, climbs=False):
+        return settle_series(ok, track_pages(idx.values(), track), lambda d: dict(sheet_of(d), sheet_title=title_of(sheet_of(d))), title_of,
+                             climbs=climbs)
 
     # ── S pairs: one decision per (track, S page, A page) ──────────────────
     spairs: Dict[Tuple, dict] = {}
@@ -1485,8 +1492,10 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     for track, digit in {(k[0], p_series(d)) for k, d in ppairs.items()}:
         ok = [(k, d) for k, d in ppairs.items()
               if k[0] == track and d["why"] is None and p_series(d) == digit]
-        majority, offs, holds = settle(ok, track, lambda d: {"sheet_number": d["p_sheet"], "sheet_title": d["p_title"]})
+        majority, offs, holds = settle(ok, track, lambda d: {"sheet_number": d["p_sheet"], "sheet_title": d["p_title"]}, climbs=True)
         for k, d in ok:
+            if holds[k]:
+                continue
             if offs[k] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
                             "the series offset cannot be read")
@@ -1709,7 +1718,18 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
         "sleeve_sheets_refused": sum(1 for r in sleeve_sheets if r.get("status") != "read")}
     if cx.get("unread_sheets"):
         res["summary"]["unread_sheets"] = cx["unread_sheets"]
-    lim = limits_for(steel) if steel else []
+    # "Nothing was compared" (plan_empty) was worded from the steel frames and pipes alone. Where the concrete rules
+    # compared something it is not true and would hide their items; where they compared nothing it stays, in words
+    # that are true of a concrete set.
+    compared_concrete = bool(cx["flags"] or cx["within_tolerance"] or cx["differences"]
+                             or any(c.get("checked") for c in cx["coverage"]))
+    if compared_concrete:
+        res["nothing_compared"] = None
+    elif res.get("nothing_compared") and (conc or skips):
+        first = next((n for n in nc if n.get("material") == "concrete"), None)
+        res["nothing_compared"] = ("Nothing was compared, so this is not a clean result. The concrete could not be checked"
+                                   + (f": {first.get('reason')}." if first and first.get("reason") else "."))
+    lim = limits_for(steel, pages) if steel else []
     seen = {l["what"] for l in lim}
     res["limits"] = lim + [l for l in X.CONCRETE_LIMITS if l["what"] not in seen]
     return res
@@ -1730,7 +1750,11 @@ def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], page
                                res["within_tolerance"])
     res["summary"]["pairs_refused"] = len(g["refused"])
     res["summary"]["sensitivity"] = sensitivity(res)
-    res["limits"] = limits_for(g["structure"])
+    res["summary"]["compared"] = {
+        "frames": sum(1 for r in g["structure"] if r.get("element") in FRAME_ELEMENTS),
+        "pipes": len(g["plumbing"])}
+    res["nothing_compared"] = plan_empty.nothing_compared(res["summary"], pages)
+    res["limits"] = limits_for(g["structure"], pages)
     res["gated"] = {"structure": g["structure"], "plumbing": g["plumbing"], "sleeves": []}
     return res
 
@@ -1763,12 +1787,20 @@ MATERIAL_UNKNOWN = ("the app could not tell from the drawings what the columns a
                     "walls and floors were not looked for")
 
 
-def limits_for(rows: Iterable[dict]) -> List[dict]:
-    """STANDING_LIMITS for these structure rows. "A building of steel studs" is said only when the drawings show steel studs."""
+def limits_for(rows: Iterable[dict], pages: Iterable[dict] = ()) -> List[dict]:
+    """STANDING_LIMITS for these structure rows, the roof line naming THIS set's roof plumbing sheets when it has any. "A building of
+    steel studs" is said only when the drawings show steel studs."""
     from lib import plan_structural as T
-    if T.material_of(rows) == T.STEEL_STUDS:
-        return list(STANDING_LIMITS)
-    return [dict(l, why=MATERIAL_UNKNOWN) if l["what"] == "sleeves through concrete" else l for l in STANDING_LIMITS]
+    out = [dict(l) for l in STANDING_LIMITS]
+    if T.material_of(rows) != T.STEEL_STUDS:
+        out = [dict(l, why=MATERIAL_UNKNOWN) if l["what"] == "sleeves through concrete" else l for l in out]
+    roof = sorted({str(p.get("sheet_number")).strip() for p in pages or []
+                   if str(p.get("sheet_number") or "").strip().upper().startswith("P")
+                   and "ROOF" in str(p.get("sheet_title") or "").upper()})
+    for l in out if roof else ():
+        if l["what"] == "the roof":
+            l["why"] = l["why"].replace("roof stacks and pipes", f"roof stacks and pipes ({', '.join(roof)})", 1)
+    return out
 
 
 def not_run_limits(why: str) -> List[dict]:
@@ -1840,6 +1872,7 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
     rows = rows_for_store(result, project_id=project_id, company_id=company_id)
     rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
                  "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
+                 "nothing_compared": result.get("nothing_compared"),
                  "limits": result.get("limits") or limits_for(())})
     return rows
 
@@ -2264,6 +2297,10 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
         payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t], _open_places(out_nc, t)) for t in tr_}
         sbt = sm.get("sensitivity_by_track") or {}
         payload["summary"]["sensitivity_by_track"] = {t: _close_places(v) or 0 for t, v in sbt.items()}
+    # NOTHING WAS COMPARED (lib.plan_empty) is said instead of an empty list, never instead of a place another check found
+    empty = summ.get("nothing_compared") or plan_empty.nothing_compared(sm)
+    if empty and not items and not _open_places(out_nc) and not was_compared(payload):
+        payload.update(status="not_ready", reason=empty)
     return payload
 
 

@@ -407,6 +407,9 @@ export const FALLBACK_REASON = 'This part could not be worked out from the drawi
 export const NOT_READ_BADGE = 'Waiting for the drawings to be read';
 const NOT_READ_REASON = 'The drawings have not been read yet.';
 
+// A reason the server already wrote in plain words, naming each trade: shown as written.
+const ALREADY_PLAIN = /^nothing (?:was compared|could be built)\b/i;
+
 // [pattern, plain sentence]. A reason can match several: the sentences are joined.
 const REASON_RULES = [
   [/no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
@@ -458,7 +461,7 @@ const REASON_RULES = [
 /** True when some rule above turns this reason into a plain sentence (the sentence then says everything). */
 export function isRecognizedReason(reason) {
   const raw = rawReason(reason);
-  return !!raw && REASON_RULES.some(([re]) => re.test(raw));
+  return !!raw && (ALREADY_PLAIN.test(raw) || REASON_RULES.some(([re]) => re.test(raw)));
 }
 
 /**
@@ -481,6 +484,8 @@ export function rawReason(reason) {
 export function plainReasons(reason) {
   const raw = rawReason(reason);
   if (!raw) return [];
+  // the engineer's note in brackets at the end is not part of the sentence
+  if (ALREADY_PLAIN.test(raw)) return [raw.replace(/\s*\([^()]*(?:\([^()]*\)[^()]*)*\)$/, '')];
   const out = [];
   for (const [re, text] of REASON_RULES) if (re.test(raw) && !out.includes(text)) out.push(text);
   return out.length ? out : [FALLBACK_REASON];

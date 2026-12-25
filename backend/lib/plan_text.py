@@ -39,6 +39,7 @@ function that imports the PDF library, lazily.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections import Counter
@@ -787,15 +788,36 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
     title_texts: List[str] = []
     origin_pages: List[int] = []
     drawing_titles: Dict[str, str] = {}
+    # Each page's words as lines, for the sheet number and title the sheet
+    # itself prints (lib.plan_title_block). None where a page would not read.
+    block_pages: List[Optional[Dict[str, Any]]] = []
     with _open_pdf(pdf_path) as pdf:
         count = len(pdf.pages)
     for i in range(1, count + 1):
         with _open_pdf(pdf_path) as pdf:
             page = pdf.pages[i - 1]
             try:
-                L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
-                                     height=float(page.height), page_number=i)
-                _note_origin(L, page)
+                try:
+                    L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
+                                         height=float(page.height), page_number=i)
+                    _note_origin(L, page)
+                except MemoryError:
+                    raise
+                except Exception as e:                                  # noqa: BLE001
+                    logging.getLogger(__name__).warning("page %d of %s has no readable text: %r",
+                                                        i, pdf_path, e)
+                    L = None
+                if L is None:
+                    block_pages.append(None)
+                    texts.append("")
+                    title_texts.append("")
+                    continue
+                try:
+                    from lib import plan_title_block as _ptb
+                    block_pages.append(_ptb.page_text(page))
+                except Exception as e:                                  # noqa: BLE001
+                    logging.getLogger(__name__).warning("title block: page %d of %s unread: %r", i, pdf_path, e)
+                    block_pages.append(None)
             finally:
                 page.close()
             texts.append(L["text"])
@@ -814,6 +836,12 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
             for sid, t in _pos.drawing_list_titles([L]).items():
                 drawing_titles.setdefault(sid, t)
             del L
+    try:
+        from lib import plan_title_block as _ptb
+        sheet_reads = _ptb.read_set(block_pages, drawing_titles)
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("title block: %s unread: %r", pdf_path, e)
+        sheet_reads = {}
     return {
         "page_count": count,
         "texts": texts,
@@ -824,6 +852,7 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
         "title_texts": title_texts,
         "origin_pages": origin_pages,
         "drawing_titles": drawing_titles,
+        "sheet_reads": sheet_reads,
     }
 
 
@@ -1137,8 +1166,10 @@ _SHEET_POSITION_RE = re.compile(r"(?<![\d.])(\d{1,3})\s*OF\s*(\d{1,3})(?!\d)", r
 # MEASURED BEFORE CHANGING, against all 173 sheet numbers the corpus holds:
 # zero become unfindable, zero become invalid. The six shapes above stop being
 # accepted, and `A.0.1` starts being both found and valid.
+#: 'SP/SD-002.00': two trades on one sheet. The same closed list as plan_sheet_roles.TWO_TRADES (this module imports nothing of it)
+_TWO_TRADES = r"(?:SP|SD|FP|FA|PL|ME|MH|EL|ST|AR)"
 _SHEET_NUMBER_RE = re.compile(
-    r"^(?:[A-Z]{1,3}-\d{3}(?:\.\d{2}|[A-Z]?)"
+    r"^(?:(?:" + _TWO_TRADES + r"/" + _TWO_TRADES + r"|[A-Z]{1,3})-\d{3}(?:\.\d{2}|[A-Z]?)"
     r"|[A-Z]{1,3}\.\d{1,2}(?:\.\d{1,2})+)$")
 
 
@@ -2294,7 +2325,8 @@ def set_prefix_count(set_prefixes: Optional[Iterable[str]]) -> Optional[int]:
 
 def discipline_for_page(sheet_number: str = "", sheet_title: str = "",
                         file_discipline: str = "",
-                        set_prefixes: Optional[Iterable[str]] = None) -> str:
+                        set_prefixes: Optional[Iterable[str]] = None,
+                        file_trade: str = "") -> str:
     """Sheet number, title, file — never the file first.
 
     `file_discipline` is what `detect_discipline(file_name)` returned. It is
@@ -2334,6 +2366,14 @@ def discipline_for_page(sheet_number: str = "", sheet_title: str = "",
     if by_number and (n is None or n >= 2):
         return by_number
     by_title = discipline_from_title(sheet_title)
+    # "FIRST FLOOR PLAN" names no trade: a number that names one (P-201, SP/SD-002) says whose plan it is
+    if by_number in ("ME", "PL", "ST", "SP", "FA", "EL") and by_title == "AR" \
+            and discipline_from_title(re.sub(r"\bFLOOR\s+PLANS?\b", " ", str(sheet_title or ""), flags=re.I)) != "AR":
+        return by_number
+    # A PAGE WITH NO SHEET NUMBER, IN A FILE WHOSE OTHER SHEETS PRINT ONE TRADE: "FIRST FLOOR PLAN" in a plumbing set is that
+    # trade's plan, not the architect's. A title that names a trade of its own still wins.
+    if file_trade and not str(sheet_number or "").strip() and by_title in (None, "AR"):
+        return file_trade
     if by_title:
         return by_title
     if by_number:

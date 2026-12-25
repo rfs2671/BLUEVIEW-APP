@@ -109,8 +109,8 @@ class AnA400TypeBindsByItsPanel(unittest.TestCase):
         rec = _doors()
         for c in ("Door D: 3.", "Door B: 3.", "Door C: 7.", "Door E: 6.", "Door D: 0."):
             self.assertFalse(_ok(c, rec), c)
-        # the same words on another sheet are not under the panel-sheet rule
-        self.assertTrue(_ok("Door D: 3.", _doors("A-401.00")))
+        # the sheet's number says nothing: the same grid on another sheet is under the same rule
+        self.assertFalse(_ok("Door D: 3.", _doors("A-401.00")))
 
     def test_a_fragment_of_a_dimension_refuses_in_every_panel(self):
         # Roy 2026-10-31: whole printed dimensions only; the 5 of 5'-0", the 10 of 2'-10" are fragments
@@ -139,10 +139,11 @@ class AnA400TypeBindsByItsPanel(unittest.TestCase):
         self.assertFalse(_ok("type B door SIZE: 3'-0\" X 7'-0\".", rec))
 
     def test_the_panel_sheets_are_named(self):
-        self.assertIn("A-400.00", getattr(S, "_PANEL_SHEETS", ()))
-        is_panel = getattr(S, "_is_panel_sheet", lambda r: None)
-        self.assertTrue(is_panel({"sheet_number": " a-400.00 "}))
-        self.assertFalse(is_panel({"sheet_number": "A-500.00"}))
+        # panels are told by the grid's own cells, on any sheet number
+        for sheet in ("A-400.00", "A-601.00", ""):
+            self.assertTrue(S._is_panel_sheet(_doors(sheet)), sheet)
+            self.assertTrue(S._is_panel_sheet(_windows(sheet)), sheet)
+        self.assertFalse(S._is_panel_sheet(_sched([("NUMBER W1", None), ("WIDTH", None)], [["3'-0\"", "x"]], "A-400.00", "SCHEDULE")))
 
 
 class APanelIsDerivedFromTheLayoutNotTheSheet(unittest.TestCase):

@@ -569,6 +569,13 @@ def validate_replacements(question: Dict[str, Any], items: Any,
     return out, []
 
 
+def included(pages: Iterable[Dict[str, Any]], questions: Iterable[Dict[str, Any]]) -> set:
+    """The ids of the pages an answered question put IN the set: the pass reads them as ordinary rows, so nothing asks again."""
+    asked = {(_file_key(q), int(x.get("page_number") or 0), str(x.get("sheet_number") or "").strip().upper())
+             for q in questions if q.get("answer") == INCLUDE for x in q.get("pages") or []}
+    return {str(p.get("_id") or p.get("page_id")) for p in pages if (_file_key(p), int(p.get("page_number") or 0), _num(p)) in asked}
+
+
 def _replaced(pages: Sequence[Dict[str, Any]], replacements: Sequence[Dict[str, Any]],
               by_id: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """`pages` with each replaced page taken out and its replacing page in its

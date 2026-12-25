@@ -716,15 +716,34 @@ def _wall(part, types, pieces, joints, ends, ppi, v, space, tags_on) -> Dict[str
 
 # ── the level a plan is ────────────────────────────────────────────────────
 
-def floor_of(sheet_title: Optional[str]) -> Optional[str]:
+_LEVEL_TOKEN = {"subcellar": "SUB_CELLAR", "cellar": "CELLAR", "mezzanine": "MEZZANINE", "roof": "ROOF", "bulkhead": "BULKHEAD",
+                "bulkhead_top": "BULKHEAD", "elevator_bulkhead": "BULKHEAD", "stair_bulkhead": "BULKHEAD"}
+
+
+def floor_of(sheet_title: Optional[str], beside: Iterable[Optional[str]] = ()) -> Optional[str]:
     """The ONE level the plan's title names (FLOOR_2, MEZZANINE, ROOF), or
     None. Floor identity comes from the sheet number and its title, never a
     registration fit (Roy's rule): a title that names no level - SET_UPDATED
-    titles every plan "FLOOR PLAN" - or two, gives no floor."""
+    titles every plan "FLOOR PLAN" - or two, gives no floor. `beside`: the
+    titles of the set's other plans. "T.O. BULKHEAD PLAN" is the bulkhead's
+    plan, unless one of them is titled for the bulkhead itself."""
+    from lib.plan_sheet_roles import title_levels
+    from lib.plan_title_floors import floors_read
     from lib.plans.level_suggestion import tokens_in
-    toks, _left = tokens_in(sheet_title or "")
-    toks = sorted(set(toks))
-    return toks[0] if len(toks) == 1 else None
+    said = floors_read(sheet_title)
+    if said.numbers is None:
+        return None
+    levels = title_levels(sheet_title)
+    if levels == ["bulkhead_top"] and any(title_levels(t) == ["bulkhead"] for t in beside):
+        return None
+    toks = {f"FLOOR_{lv}" if lv.isdigit() else _LEVEL_TOKEN.get(lv) for lv in levels}
+    if not toks and all(re.match(r"level \d+$|ground floor$", x) for x in said.names):
+        # names the one reader has no number for: the level table's own (GROUND, FOUNDATION, LEVEL 5, 5 FLOOR PLAN)
+        toks = {x for x in tokens_in(sheet_title or "")[0] if x in ("GROUND", "FOUNDATION") or f"level {x[6:]}" in said.names
+                or re.search(rf"(?<![\w./-])0?{x[6:]} FLOOR\b(?! PLANS)", str(sheet_title or ""), re.I)}
+    if toks == {"ROOF", "BULKHEAD"}:
+        return "ROOF"                       # the walls of a bulkhead drawn on the roof plan stand on the roof
+    return toks.pop() if len(toks) == 1 else None
 
 
 # ── A-500: the types the set defines ───────────────────────────────────────
@@ -888,7 +907,7 @@ def _in_box(x: float, y: float, b) -> bool:
 
 
 def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
-              track: Optional[str] = None) -> List[Dict[str, Any]]:
+              track: Optional[str] = None, beside: Iterable[Optional[str]] = ()) -> List[Dict[str, Any]]:
     """The rows one plan writes (floor_walls' result, the page it cites):
 
       wall              one per wall (a run, or its part where the type
@@ -905,7 +924,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
     names (floor_of), or None. Nothing here is a total: a floor's or the
     building's figure is the sum of its typed rows, with its untyped rows'
     LF beside it (ruling 52)."""
-    floor = floor_of(page.get("sheet_title"))
+    floor = floor_of(page.get("sheet_title"), beside)
     base = {k: page.get(k) for k in CITE}
 
     def row(kind, status, **payload):

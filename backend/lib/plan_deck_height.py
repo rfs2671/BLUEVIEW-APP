@@ -98,6 +98,51 @@ _EACH_SIDE = re.compile(r"\bEACH\s+SIDE\b|\bBOTH\s+SIDES\b", re.I)
 _TAG = re.compile(r"^(?:P|W|WT|PT|S|F)\d{1,2}[A-Z]?$")
 _HEADER = re.compile(r"\b(?:ASSEMBLY|WALL)\b", re.I)
 _WALLISH_SHEET = re.compile(r"WALL|PARTITION", re.I)
+#: A DETAIL that labels the head of a partition "BOTTOM OF SLAB" draws it full height. The label, then the partition's own
+#: title under it in the same column: never a ceiling, a concrete wall or a slab edge.
+_TO_SLAB = re.compile(r"\bBOTTOM\s+OF\s+(?:THE\s+)?(?:CONC(?:RETE|\.)?\s+)?SLAB\b", re.I)
+_DETAIL_SHEET = re.compile(r"WALL|PARTITION|DETAIL", re.I)
+_DETAIL_TITLE = re.compile(r"\b(?:PARTITION|WALL)S?\b", re.I)
+_DETAIL_NOT = re.compile(r"CEILING|SHEAR|CONCRETE|MASONRY(?!\s+EQUIVALENT)|\bCMU\b|BLOCK|SECTION|EDGE|FOUNDATION|PARAPET|EXTERIOR|TO\s+BE|FOLLOWS|:|\bSEE\b", re.I)
+#: how far under its "BOTTOM OF SLAB" label a detail's title is drawn, and how far to the side it may start
+_DETAIL_DROP_PT, _DETAIL_ASIDE_PT, _DETAIL_TEXT_PT = 450.0, 100.0, 130.0
+
+
+def _detail_types(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The partition details whose head is labelled "BOTTOM OF SLAB", one entry per titled detail."""
+    by_page: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        if r.get("record_type") == "text" and _box(r) and _DETAIL_SHEET.search(str(r.get("sheet_title") or "")):
+            by_page.setdefault(str(r.get("page_id")), []).append(r)
+    out: List[Dict[str, Any]] = []
+    for rs in by_page.values():
+        titles = [r for r in rs if _DETAIL_TITLE.search(_q(r)) and not _DETAIL_NOT.search(_q(r)) and len(_q(r)) < 90
+                  and _q(r).upper() == _q(r)]
+        seen = set()
+        for r in rs:
+            if not _TO_SLAB.search(_q(r)) or FULL_HEIGHT.search(_q(r)):
+                continue
+            bx = _box(r)
+            under = [t for t in titles if 0 < _box(t)[1] - bx[1] < _DETAIL_DROP_PT and abs(_box(t)[0] - bx[0]) < _DETAIL_ASIDE_PT]
+            if not under:
+                continue
+            head = min(under, key=lambda t: (_box(t)[1] - bx[1], abs(_box(t)[0] - bx[0])))
+            hb = _box(head)
+            if (round(hb[0]), round(hb[1])) in seen:
+                continue
+            seen.add((round(hb[0]), round(hb[1])))
+            text = [_q(t) for t in sorted(rs, key=lambda t: _box(t)[1])
+                    if 0 < _box(t)[1] - hb[1] < _DETAIL_TEXT_PT and abs(_box(t)[0] - hb[0]) < _DETAIL_ASIDE_PT / 2]
+            layer = next((x for x in text if _LAYERS.search(x)), "")
+            m = _LAYERS.search(layer)
+            n = (int(m.group(1)) if m.group(1).isdigit() else _WORDS[m.group(1).upper()]) if m else None
+            each = bool(_EACH_SIDE.search(layer))
+            out.append({"sheet": r.get("sheet_number"), "title": _q(head), "tags": [], "layers_per_side": n, "each_side": each,
+                        "layers_side1": n, "layers_side2": (n if each else 0) if n else None,
+                        "quote": " | ".join(x for x in (_q(r), _q(head), layer) if x),
+                        "page_id": r.get("page_id"), "page_number": r.get("page_number"), "file_id": r.get("file_id"),
+                        "file_hash": r.get("file_hash"), "sheet_title": r.get("sheet_title")})
+    return out
 
 
 def _box(r: Dict[str, Any]) -> Optional[Tuple[float, float, float, float]]:
@@ -162,6 +207,8 @@ def full_height_types(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
                         "page_id": r.get("page_id"), "page_number": r.get("page_number"),
                         "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                         "sheet_title": r.get("sheet_title")})
+    have = {(t["page_id"], t["title"]) for t in out}
+    out += [t for t in _detail_types(rows) if (t["page_id"], t["title"]) not in have]
     return sorted(out, key=lambda t: (str(t["sheet"]), t["title"], t["tags"]))
 
 
@@ -265,10 +312,16 @@ def is_floor_plan(title: Any) -> bool:
         return False
 
 
+def _slab_levels_named(title: Any) -> List[str]:
+    """Every level a title names, as the slab questions count them: an elevator's or stair's own bulkhead asks the bulkhead's
+    slab question, as it always has."""
+    return list(dict.fromkeys("BULKHEAD" if t in ("ELEVATOR_BULKHEAD", "STAIR_BULKHEAD") else t for t in TF.tokens_of(title)))
+
+
 def slab_tokens_of_title(title: str) -> List[str]:
     """The slab levels a title names: FLOOR_n ascending, then ROOF, then BULKHEAD; [] unless the title is fully read. A level
     of its own (MEZZANINE, CELLAR, BASEMENT_1 ...) is named by the parser but is no storey a slab question covers."""
-    return [t for t in TF.tokens_of(title) if t.startswith("FLOOR_") or t in ("ROOF", "BULKHEAD")]
+    return [t for t in _slab_levels_named(title) if t.startswith("FLOOR_") or t in ("ROOF", "BULKHEAD")]
 
 
 def _kind_of_sheet(title: str) -> str:
@@ -343,7 +396,9 @@ _NOTE_FILLER = re.compile(r"\b(?:N\.?\s?W\.?\s?C?|L\.?\s?W\.?\s?C?|CONC(?:RETE)?
 _NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9/])(?:\d{1,2}\s*/\s*S|\d{1,2}\s+S)-\d{1,3}(?:\.\d{1,2})?(?![A-Z0-9])")
 #: what may stand BEFORE the first "SLAB THICKNESS" of a record: nothing, or a note number ("5.", "NOTE 3:", "GENERAL NOTES: 5.")
 _ZERO_DEN = re.compile(r"\d\s*/\s*0+(?![\d.])")
-_NOTE_HEAD = re.compile(r"SLAB\s+THICKNE", re.I)
+#: the same note written as a sentence, '2. SLAB SHALL BE 8" THICK U.O.N.'. Only this whole shape is a head.
+_NOTE_SHALL = re.compile(r"SLAB\s+SHALL\s+BE\s+(?P<n>" + NUMBER + r")\s*[\"”]\s*THICK(?:NESS)?\b\s*,?\s*(?P<uon>U\.?O\.?N\.?)?(?P<at>(?!x)x)?", re.I)
+_NOTE_HEAD = re.compile(r"SLAB\s+THICKNE|SLAB\s+SHALL\s+BE\s+(?=" + NUMBER + r"\s*[\"”]\s*THICK)", re.I)
 _OWN_HEAD = re.compile(r"\b(?:STAIRS?|RAMP|LANDINGS?|PIT)\s+$", re.I)
 #: THE ACCOUNTING VOCABULARY. Every number a slab/deck/thickness record prints is either a figure (read, or asked) or consumed by ONE of
 #: these anchored tokens, each a whole printed form with its own shape ("GRADE 60", "#5@12" O.C.", "6000 PSI", "f'c = 4000", "ASTM A615",
@@ -705,7 +760,7 @@ def read_notes(q: str) -> List[Dict[str, Any]]:
         if _OWN_HEAD.search(q[:a]):
             continue                          # "STAIR SLAB THICKNESS": a stair's own slab, never a floor's (the accounting names it)
         clause = q[a:(heads[k + 1] if k + 1 < len(heads) else len(q))]
-        m = _NOTE.match(clause)
+        m = _NOTE.match(clause) or _NOTE_SHALL.match(clause)
         ask = "deck" if re.search(r"\bDECK|\bDK\b|TOPPING|COMPOSITE", clause, re.I) else "note"
         if not m:
             # a bare legend label has nothing numeric in its value slot; anything numeric after the head that the template does not
@@ -771,14 +826,14 @@ _RETRIEVAL_EXTRA = (r"UNDERSIDE\s+OF", r"REINFORCEMENT\s+LEGEND", r"\bPLATES?\b"
 
 def retrieval_regex() -> str:
     """One case-insensitive regex (Mongo / PCRE compatible) matching any record a slab or height parser reads."""
-    return "|".join(p.pattern for p in (_NOTE, _NOTE_HEAD, _SLAB_THICK, _SLABISH, _SHOW_ONLY, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, _SLAB_TOTAL, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+    return "|".join(p.pattern for p in (_NOTE, _NOTE_HEAD, _SLAB_THICK, _SLABISH, _SHOW_ONLY, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, _SLAB_TOTAL, FULL_HEIGHT, _ELEV, _TO_SLAB)) + "|" + "|".join(_RETRIEVAL_EXTRA)
 
 
 def legend_context_regex() -> str:
     """The other words of a wall-type legend or a slab-detail page that the readers use by POSITION (the legend's headers, the
     type tags drawn beside an assembly, the 'SL-n' label under a callout): fetched for the pages a trigger was found on, and
     only these - never every text line of the page, which on a big detail sheet runs to thousands."""
-    return "|".join((_TAG.pattern, _HEADER.pattern, r"\bSL-?\d"))
+    return "|".join((_TAG.pattern, _HEADER.pattern, r"\bSL-?\d", _DETAIL_TITLE.pattern, _LAYERS.pattern))
 
 
 def _notes_zones(rows: Sequence[Dict[str, Any]]) -> Dict[Any, Tuple[float, float, float, float]]:
@@ -984,7 +1039,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         the typical sheet's picture, never a figure that settles a height by itself."""
         pt = TF.parse(r.get("sheet_title"))
         if pt["status"] == "named":
-            all_toks = TF.tokens_of(r.get("sheet_title"))
+            all_toks = _slab_levels_named(r.get("sheet_title"))
             placed = slab_tokens_of_title(r.get("sheet_title"))
             if len(placed) != len(all_toks) or pt["other_levels"] or not placed:
                 # the title also names a level the slab path does not place (CELLAR, MEZZANINE, LEVEL 3 ...): the note may be that
@@ -1551,6 +1606,10 @@ def derive_levels(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     or None when no section prints two level marks."""
     cand = [r for r in rows if re.search(f2f.LEVEL_MARK_QUERY, r.get("quote") or "")
             or re.search(f2f.LEVEL_FORM_QUERY, r.get("quote") or "")]
+    elevated = {str(r.get("page_id")) for r in cand if str(r.get("quote") or "").strip().upper().startswith("EL")}
+    have = {id(r) for r in cand}
+    cand += [r for r in rows if str(r.get("page_id")) in elevated and id(r) not in have
+             and re.search(f2f.POSITIONAL_CONTEXT_QUERY, r.get("quote") or "")]
     by: Dict[str, List[Dict[str, Any]]] = {}
     for r in sorted(cand, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0)):
         by.setdefault(str(r.get("page_id")), []).append(r)
@@ -1570,6 +1629,33 @@ def derive_levels(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             "intervals": [{"from": i["from"], "to": i["to"], "from_token": i.get("from_token"),
                            "to_token": i.get("to_token"), "inches": Fraction(i["inches"]), "text": i["text"]}
                           for i in d["intervals"]]}
+
+
+def section_floor_facts(rows: Sequence[Dict[str, Any]], levels: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The floor the building SECTION draws, as an architect's figure for the slab above each storey it is drawn in: never a
+    structural one, so it never settles anything, and where the structural plan prints another thickness it is shown and named
+    beside it."""
+    if not levels:
+        return []
+    mine = [r for r in rows if r.get("sheet_number") == levels.get("sheet")]
+    by: Dict[Fraction, Dict[str, Any]] = {}
+    for iv in levels.get("intervals") or []:
+        got = f2f.drawn_floor(mine, Fraction(iv["inches"]))
+        to = str(iv.get("to_token") or "")
+        if not got or not to:
+            continue
+        t, r = got
+        said = f"{r.get('sheet_number')} section draws a {f2f.feet_inches(t)} floor inside {iv['text']} floor to floor"
+        f = by.setdefault(t, {"inches": t, "kind": "roof" if to == "ROOF" else "floor", "what": "slab",
+                              "sheet": r.get("sheet_number"), "needle": str(r.get("quote") or "").strip(), "context": [],
+                              "tier": r.get("tier") or r.get("source") or "", "read_by": r.get("read_by"), "glyph_exact": False,
+                              "tag": "", "quote": said, "page_id": r.get("page_id"), "page_number": r.get("page_number"),
+                              "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "record_type": r.get("record_type"),
+                              "region": None, "bbox": list(r.get("bbox")), "structural": False, "slab_tokens": [],
+                              "sheet_title": r.get("sheet_title"), "uon": False, "others": [], "composite": None,
+                              "proposed": False, "on_structural": False, "seen_only": False, "fire": None})
+        f["slab_tokens"].append(to)
+    return list(by.values())
 
 
 def levels_from_record(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1881,7 +1967,7 @@ def slab_mentions(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             title = r.get("sheet_title")
             placed = slab_tokens_of_title(title)
             foundation = is_foundation_title(title)
-            if not foundation and TF.parse(title)["status"] == "named" and placed and len(placed) == len(TF.tokens_of(title)):
+            if not foundation and TF.parse(title)["status"] == "named" and placed and len(placed) == len(_slab_levels_named(title)):
                 toks = list(placed) + [x for x in named_levels(_q(r)) if x not in placed]
         except Exception:                                       # noqa: BLE001
             pass
@@ -1932,7 +2018,7 @@ def slab_texts(rows: Iterable[Dict[str, Any]], neighbour_pages: Optional[Iterabl
             foundation = is_foundation_title(title)
             if foundation:
                 pass                                            # as a general sheet: every floor
-            elif TF.parse(title)["status"] == "named" and placed and len(placed) == len(TF.tokens_of(title)):
+            elif TF.parse(title)["status"] == "named" and placed and len(placed) == len(_slab_levels_named(title)):
                 toks = list(placed) + [x for x in named_levels(_q(r)) if x not in placed]
         except Exception:                                       # noqa: BLE001
             pass

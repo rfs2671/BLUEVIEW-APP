@@ -437,7 +437,8 @@ class ShearWallsAreTaggedBracedFrames(unittest.TestCase):
     def test_a_hold_down_zone_at_each_end_member(self):
         _present()
         els = _els(_frame_page())["elements"]
-        hd = T.hold_down_zones(els)
+        self.assertEqual(T.hold_down_zones(els), [])          # no note in the set calls for one: none is assumed
+        hd = T.hold_down_zones(els, [{"text": "HOLDOWN AT EACH END MEMBER", "detail": "DETAIL B", "sheet": "S-302.00"}])
         self.assertEqual(len(hd), 2)
         self.assertEqual({h["attrs"]["zone_from"] for h in hd}, {"post at the end member"})
         boxes = sorted(T._bbox(h["polygon"])[1] for h in hd)

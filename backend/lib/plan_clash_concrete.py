@@ -359,8 +359,10 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
             by_track_series[(k[0], pi[1] if pi else None)].append((k, d))
     for (track, ser), ok in by_track_series.items():
         maj, _offs, holds = C.settle_series(ok, C.track_pages(idx.values(), track), lambda d: {"sheet_number": d["p_sheet"], "sheet_title": d["p_title"]},
-                                            lambda ref: _title(ref, idx))
+                                            lambda ref: _title(ref, idx), climbs=True)
         for k, d in ok:
+            if holds[k]:
+                continue
             if d["off"] is None:
                 d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
                             "the series offset cannot be read")

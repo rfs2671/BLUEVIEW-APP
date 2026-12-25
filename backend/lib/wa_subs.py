@@ -269,7 +269,7 @@ TOOLS = [
         "description": (
             "Find subs in the company's subs list by trade or company name: "
             "'low voltage' (also LV, data, security, fire alarm cabling), "
-            "'electrician', 'Arkon'. Returns each match with its trade, the jobs "
+            "'electrician', 'Acme'. Returns each match with its trade, the jobs "
             "it is on and its punch contact there, or that there is none."),
         "parameters": {"type": "object", "properties": {
             "trade_or_name": {"type": "string",

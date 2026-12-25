@@ -903,5 +903,12 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   ok(M.comparedFor(c, 'filed').join() === 'holes against beams' && M.comparedFor(M.normalizeClash({ status: 'ready' }), 'filed').length === 0, 'compared, for the chosen set');
 }
 
+// nothing counted or compared: the server's sentence, which names each trade, is what a person reads
+const nothing = 'Nothing was compared, so this is not a clean result. Structure: no structural framing plan was found (no S sheet whose title names a floor).';
+ok(M.plainReason(nothing) === nothing && M.officeText(nothing) === '', 'a set with nothing to compare says why, as written');
+ok(M.plainReason('Nothing could be built. Walls: no wall could be measured on A-101. (Filed set: no rows)') === 'Nothing could be built. Walls: no wall could be measured on A-101.', 'a model with nothing in it says why, per trade');
+const empty = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: nothing }), set: 'filed', finished: true });
+ok(empty.tone !== 'ready' && !/none found/i.test(empty.badge) && !empty.canOpen, 'nothing compared never reads as none found');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

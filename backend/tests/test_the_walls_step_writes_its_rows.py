@@ -170,7 +170,10 @@ class TheStepReadsEveryPlanOnce(unittest.TestCase):
         self.assertEqual(opened, ["A-101.00", "A-102.00", "A.1.2"])
         self.assertEqual([(p, s is not None, d) for p, s, d in spaces],
                          [("A-101.00", True, 56.0), ("A-102.00", False, 56.0), ("A.1.2", False, 56.0)])
-        self.assertEqual({r["sheet_number"] for r in rows}, {"A-101.00", "A.1.2"})
+        # the plan that failed is written as a refused sheet, never silently left out
+        bad = [r for r in rows if r["sheet_number"] == "A-102.00"]
+        self.assertEqual([r["payload"]["kind"] for r in bad], ["refused_sheet"])
+        self.assertEqual({r["sheet_number"] for r in rows if r not in bad}, {"A-101.00", "A.1.2"})
         self.assertTrue(all(r["payload"]["track"] == "post_co" for r in rows))
         self.assertTrue(any(n.startswith("A-102.00: walls failed (RuntimeError)") for n in notes), notes)
         self.assertEqual({r["payload"]["floor"] for r in rows if r["sheet_number"] == "A.1.2"}, {None})
