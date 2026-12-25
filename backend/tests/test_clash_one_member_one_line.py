@@ -106,3 +106,39 @@ def test_other_numbers_on_another_floor_are_said_in_the_line(monkeypatch):
     out, = through_the_other_checks(monkeypatch, [place("1", 0, title="A wall narrows the corridor to about 4 ft 2 in"), place("2", 0, title="A wall narrows the corridor to about 5 ft 6 in")],
                                     solids("a1", 0) + solids("a2", 0), {"a1": 1.0, "a2": 1.0})
     assert any("5 ft 6 in" in d["value"] for d in out["detail"]) or "5 ft 6 in" in out["title"]
+
+
+# ---- buildings of two or three columns and walls: too few for a measured line-up, enough to know one place again
+
+def _s(x, y, w=12.0, h=600.0, el="shear_wall"):
+    return el, (x, y), (w, h)
+
+
+@pytest.mark.parametrize("dx, dy", [(0.0, 0.0), (-38.0, 8.0), (400.0, -250.0)])
+@pytest.mark.parametrize("walls", [[_s(0, 0), _s(291, 0)], [_s(0, 0), _s(291, 0), _s(150, 100, 24, 24, "column")], [_s(0, 0), _s(200, 310, 400, 12)]])
+def test_two_plans_of_a_few_walls_are_one_building_when_every_wall_agrees(walls, dx, dy):
+    from lib import plan_clash_one_line as L
+    other = [(e, (x + dx, y + dy), s) for e, (x, y), s in walls] + [("slab_opening", (77.0, 5.0), (30.0, 30.0))]
+    got = L._few(walls, other)
+    assert abs(got["dx"] - dx) < 1 and abs(got["dy"] - dy) < 1
+    back = L._few(other, walls)
+    assert abs(back["dx"] + dx) < 1 and abs(back["dy"] + dy) < 1
+
+
+@pytest.mark.parametrize("a, b", [
+    ([_s(0, 0)], [_s(50, 0)]),                                                      # one wall agrees with anything
+    ([_s(0, 0), _s(291, 0)], [_s(0, 0), _s(350, 0)]),                               # the second wall stands elsewhere
+    ([_s(0, 0), _s(291, 0)], [_s(0, 0, 12, 300), _s(291, 0, 12, 300)]),             # walls of another length
+    ([_s(0, 0), _s(200, 0), _s(400, 0)], [_s(0, 0), _s(200, 0)]),                   # evenly spaced: one bay over fits as well
+])
+def test_a_few_walls_that_do_not_settle_it_join_nothing(a, b):
+    from lib import plan_clash_one_line as L
+    assert L._few(a, b) is None and L._few(b, a) is None
+
+
+def test_a_wall_of_a_two_wall_building_is_one_line_over_its_floors(monkeypatch):
+    walls = lambda p, dx: [dict(solids(p, dx)[0], element="shear_wall", polygon_a=[[x + dx, 0.0], [x + 12 + dx, 0.0], [x + 12 + dx, 600.0], [x + dx, 600.0]]) for x in (144, 500)]    # noqa: E731
+    items = [place("1", 0.0, x=150.0), place("2", 60.0, x=150.0), place("1", 0.0, x=506.0), place("2", 60.0, x=506.0)]
+    pages = [i["crop"]["page_id"] for i in items]
+    out = through_the_other_checks(monkeypatch, items, walls(pages[0], 0.0) + walls(pages[1], 60.0), {p: 1.0 for p in pages})
+    assert sorted(tuple(i["floors"]) for i in out) == [("1", "2"), ("1", "2")]

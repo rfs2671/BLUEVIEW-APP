@@ -22,6 +22,28 @@ def _solid(r: dict, ppi: float) -> Tuple[str, Tuple[float, float], Tuple[float, 
     return str(r.get("element")), ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2), (max(xs) - min(xs), max(ys) - min(ys))
 
 
+def _few(a: Sequence[tuple], b: Sequence[tuple]) -> Optional[Dict[str, float]]:
+    """The shift between two plans of only two or three columns and walls, which `shift_between` leaves open: every one of the shorter list has its
+    partner of the same kind and size at ONE shift, and no other shift fits more than half of them. Good enough to call two lines one place; never
+    used to measure."""
+    stands = lambda s: [m for m in s if m[0] in ("column", "shear_wall", "braced_frame", "post")]          # noqa: E731
+    a, b = stands(a), stands(b)
+    small = min(len(a), len(b))
+    if small < 2:
+        return None
+    votes: List[Tuple[int, float, float]] = []
+    for p in a:
+        for q in b:
+            dx, dy = q[1][0] - p[1][0], q[1][1] - p[1][1]
+            n = sum(any(m[0] == o[0] and abs(m[2][0] - o[2][0]) <= 3.0 and abs(m[2][1] - o[2][1]) <= 3.0 and
+                        math.hypot(o[1][0] - m[1][0] - dx, o[1][1] - m[1][1] - dy) <= 3.0 for o in b) for m in a)
+            votes.append((n, dx, dy))
+    n, dx, dy = max(votes)
+    if n < small or any(2 * v[0] > n and math.hypot(v[1] - dx, v[2] - dy) > 6.0 for v in votes):
+        return None
+    return {"dx": dx, "dy": dy}
+
+
 class Frame:
     """Every architect's plan of one set in the inches of one of them, laid by the structural members drawn on both."""
 
@@ -45,7 +67,8 @@ class Frame:
             return 0.0, 0.0
         k = (track, a, b)
         if k not in self._shift:
-            got = shift_between(self.solids.get((track, a)) or [], self.solids.get((track, b)) or [])
+            A, B = self.solids.get((track, a)) or [], self.solids.get((track, b)) or []
+            got = shift_between(A, B) or _few(A, B)
             self._shift[k] = (got["dx"], got["dy"]) if got else None
             self._shift[(track, b, a)] = (-got["dx"], -got["dy"]) if got else None
         return self._shift[k]
