@@ -394,13 +394,23 @@ const FINISHED_RULES = [
   [/structure step produced no rows|nothing to compare plumbing with/i,
     'The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
     'If the structural drawings are not in this job, add them and read the drawings again. Otherwise ask the office.'],
+  [/not run: no (structural|architect's) plan with a floor in its title was found: (.+)$/i,
+    (m) => `None of the ${m[1].toLowerCase()} plans says in its title which floor it is: ${m[2].replace(/\.$/, '')}.`,
+    'Ask the office to check the titles of these drawings.'],
+  [/not run: no architect's plan was found in this set/i,
+    "No architect's floor plan was found in this set, so the other drawings could not be laid on one.",
+    "Add the architect's floor plans and read the drawings again."],
+  [/not run: no structural plan could be put on its architect's plan/i,
+    "None of the structural plans could be laid on the architect's plan of the same floor.",
+    'Ask the office to check the floors in the titles of these drawings.'],
 ];
+const said = (text, m) => (typeof text === 'function' ? text(m) : text);
 
 /** { why, next } when a finished reading gave this reason and waiting will not change it; otherwise null. */
 export function permanentReason(reason) {
   const raw = rawReason(reason);
   const hit = FINISHED_RULES.find(([re]) => re.test(raw));
-  return hit ? { why: hit[1], next: hit[2] } : null;
+  return hit ? { why: said(hit[1], raw.match(hit[0])), next: hit[2] } : null;
 }
 
 export const FALLBACK_REASON = 'This part could not be worked out from the drawings. Read the drawings again, or ask the office.';
@@ -418,8 +428,10 @@ const REASON_RULES = [
   // nothing to compare plumbing with"). That is about what the reading got, not about what the drawings hold
   // (a concrete building has shear walls, not steel), so it does not say "no steel".
   [/structure step produced no rows|nothing to compare plumbing with/i, 'The structural drawings could not be read for walls and braces, so there is nothing to check the pipes against yet.'],
+  // The step that failed, with the drawings, when their titles say it (plan_sheet_kind.no_structure_why).
+  ...FINISHED_RULES.filter(([re]) => /not run: no/.test(re.source)).map(([re, why]) => [re, why]),
   // Any other way the check stopped: the drawings were read, the problem check itself did not run.
-  [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
+  [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with|not run: no (?:structural|architect's) plan))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
   [/earlier list is out of date/i, 'The earlier list is out of date.'],
   [/no level marks are printed|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
   [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
@@ -487,7 +499,10 @@ export function plainReasons(reason) {
   // the engineer's note in brackets at the end is not part of the sentence
   if (ALREADY_PLAIN.test(raw)) return [raw.replace(/\s*\([^()]*(?:\([^()]*\)[^()]*)*\)$/, '')];
   const out = [];
-  for (const [re, text] of REASON_RULES) if (re.test(raw) && !out.includes(text)) out.push(text);
+  for (const [re, text] of REASON_RULES) {
+    const m = raw.match(re);
+    if (m && !out.includes(said(text, m))) out.push(said(text, m));
+  }
   return out.length ? out : [FALLBACK_REASON];
 }
 

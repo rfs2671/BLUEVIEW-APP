@@ -38,6 +38,7 @@ in both frames for a picture. Pure of the database; nothing here writes.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import defaultdict
@@ -242,6 +243,75 @@ def paint_covers(arch: dict, members: Sequence[dict]) -> Tuple[int, int]:
     return n, len(members)
 
 
+#: a fill is what the sheet paints concrete with, without a legend that says so, when it lies under this share of the structural columns and walls
+#: (and at least this many of them), and this share of what it paints on that part of the plan is at them
+PAINT_MIN, PAINT_SHARE, PAINT_AT_THEM = 6, 0.8, 0.5
+LEGEND_PAGES = 4
+NO_PAINT = "no legend shows which fill is concrete, and no one fill matches the structural columns and walls"
+
+
+def paint_by_members(page, members: Sequence[dict], ppi: float) -> Optional[Dict[str, Any]]:
+    """The one fill of a sheet that lies under nearly all the structural columns and walls placed on it and little else, as a paint. None when no
+    fill does: it is then not known what the sheet draws as concrete."""
+    if len(members) < PAINT_MIN:
+        return None
+    boxes = [_ring_box(m["polygon_a"]) for m in members]
+    hit: Dict[Tuple[int, int, int], set] = defaultdict(set)
+    for d in page.drawings:
+        f = _fill(d)
+        if not f or min(f) >= 250:
+            continue
+        r = d["rect"]
+        for n, b in enumerate(boxes):
+            if n not in hit[f] and r[0] <= (b[0] + b[2]) / 2 <= r[2] and r[1] <= (b[1] + b[3]) / 2 <= r[3] or (r[0] < b[2] and b[0] < r[2] and r[1] < b[3] and b[1] < r[3]):
+                hit[f].add(n)
+    x0, y0, x1, y1 = min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+    best = None
+    for f, ns in sorted(hit.items()):
+        if len(ns) < PAINT_SHARE * len(members):
+            continue
+        bodies = [b for b in _bodies(page, {f}, ppi) if x0 <= b["rect"]["centre"][0] <= x1 and y0 <= b["rect"]["centre"][1] <= y1]
+        n, of = paint_covers({"bodies": bodies}, members)
+        if n < PAINT_MIN or n < PAINT_SHARE * of:
+            continue
+        total = at = 0.0
+        for b in bodies:
+            a = float(SC.area([tuple(p) for p in b["polygon"]]))
+            total += a
+            at += a * _share_at(b["polygon"], members, 12.0 * ppi)
+        if total and at / total >= PAINT_AT_THEM and (best is None or (n, at / total) > best[:2]):
+            best = (n, at / total, f, of)
+    if best is None:
+        return None
+    n, _s, f, of = best
+    return {"concrete": [f], "wall_paints": [f], "legend_cells": [], "lent": True, "by_members": True,
+            "evidence": f"no legend says it, but the fill {f} lies under {n} of the {of} structural columns and walls and under little else"}
+
+
+def _ring_box(p) -> Tuple[float, float, float, float]:
+    return min(q[0] for q in p), min(q[1] for q in p), max(q[0] for q in p), max(q[1] for q in p)
+
+
+def _share_at(poly, members: Sequence[dict], pad: float) -> float:
+    """How much of an outline lies within `pad` of a structural member."""
+    X, Y = _grid([poly])
+    if X.size > 400000:                                              # a fill over the whole sheet is no column
+        return 0.0
+    inB = _mask(poly, X, Y)
+    near = np.zeros(X.shape, dtype=bool)
+    for m in members:
+        b = _ring_box(m["polygon_a"])
+        near |= (X >= b[0] - pad) & (X <= b[2] + pad) & (Y >= b[1] - pad) & (Y <= b[3] + pad)
+    return float((inB & near).sum()) / max(float(inB.sum()), 1.0)
+
+
+def legend_pages(index_rows: Sequence[dict]) -> List[dict]:
+    """The architect's sheets of the set that carry a legend, a few."""
+    from lib.plan_sheet_kind import may_carry_a_legend
+    out = [p for p in index_rows if str(p.get("sheet_number") or "").strip().upper().startswith("A") and may_carry_a_legend(p.get("sheet_title"))]
+    return out[:LEGEND_PAGES]
+
+
 def read_doors_only(page, ppi: float) -> Dict[str, Any]:
     """The swung doors of a sheet whose concrete paint nothing proves: its door leaves, each standing on a filled wall piece of any paint
     and closing on another. No concrete body, window or plain gap is told from this, so nothing else is compared there."""
@@ -290,6 +360,91 @@ def doors_in_walls(core: Sequence[dict], arch: dict, ppi: float) -> Dict[str, An
     return out
 
 
+#: a strip thinner than this (inches) is no wall or column by itself: a piece of a bigger fill
+PIECE_THIN_IN = 4.0
+
+
+def _same_outline(p, q) -> bool:
+    """The same outline drawn twice (a hair apart): what the two share is nearly all of both. Two pieces of one rectangle can have ONE bounding
+    rectangle (the two triangles a fill is cut into), so the rectangle alone never says it."""
+    from shapely.geometry import Polygon
+    a, b = Polygon(p).buffer(0), Polygon(q).buffer(0)
+    return a.symmetric_difference(b).area <= 0.05 * max(a.area, b.area, 1e-9)
+
+
+def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[List[Tuple[float, float]]]:
+    """The outlines of ONE fill as the reader sees them: a fill cut into triangles or thin strips that share edges is one outline again. Two whole
+    outlines that only touch (a column against a wall) stay two."""
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+    polys = [[tuple(map(float, q)) for q in p] for p in polys]
+    whole: List[Any] = []
+    for p in polys:
+        g = Polygon(p)
+        whole.append(g if g.is_valid else g.buffer(0))
+    piece = [len(p) == 3 or min_rect(p)["short"] < PIECE_THIN_IN * ppi for p in polys]
+    if not any(piece):
+        return polys
+    up = list(range(len(polys)))
+
+    def root(i):
+        while up[i] != i:
+            up[i] = up[up[i]]
+            i = up[i]
+        return i
+    tree = STRtree(whole)
+    fat = [g.buffer(0.15, join_style=2) if not g.is_empty else g for g in whole]
+    for i, is_piece in enumerate(piece):
+        if not is_piece or whole[i].is_empty:
+            continue
+        for j in tree.query(fat[i]):
+            j = int(j)
+            if j == i or root(i) == root(j) or whole[j].is_empty:
+                continue
+            # they share an edge, not a corner: along one side of the piece, for the greater part of the shorter of the two sides
+            if any(LineString((a, b)).intersection(fat[j]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[i], polys[i][1:] + polys[i][:1])) \
+                    or any(LineString((a, b)).intersection(fat[i]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[j], polys[j][1:] + polys[j][:1])):
+                up[root(i)] = root(j)
+    groups: Dict[int, List[int]] = defaultdict(list)
+    for i in range(len(polys)):
+        groups[root(i)].append(i)
+    out: List[List[Tuple[float, float]]] = []
+    for ids in groups.values():
+        if len(ids) == 1:
+            out.append(polys[ids[0]])
+            continue
+        g = unary_union([fat[i] for i in ids]).buffer(-0.15, join_style=2)
+        for part in (g.geoms if hasattr(g, "geoms") else [g]):
+            if not part.is_empty and part.interiors and part.area < 0.97 * Polygon(part.exterior).area:
+                out += [polys[i] for i in ids]             # a ring of strips round a room is no solid body: its pieces stay as drawn
+                break
+            if not part.is_empty:
+                out.append(SC.simplify([(float(x), float(y)) for x, y in part.exterior.coords[:-1]]))
+    return out
+
+
+def _bodies(page, want, ppi: float) -> List[dict]:
+    """The filled outlines of the paints in `want`, each once, the pieces of a cut fill joined."""
+    raw = []
+    for d in page.drawings:
+        if _fill(d) in want:
+            for s in _subpaths(d):
+                poly = SC.simplify(s[:-1] if math.dist(s[0], s[-1]) < 0.5 else s)
+                if len(poly) >= 3:
+                    raw.append(poly)
+    out: List[dict] = []
+    seen: Dict[tuple, List[Any]] = defaultdict(list)
+    for poly in join_pieces(raw, ppi):
+        mr = min_rect(poly)
+        key = (round(mr["centre"][0]), round(mr["centre"][1]), round(mr["short"]), round(mr["long"]))
+        if any(_same_outline(poly, q) for q in seen[key]):
+            continue
+        seen[key].append(poly)
+        out.append({"polygon": [[round(x, 2), round(y, 2)] for x, y in poly], "rect": mr, "short_in": mr["short"] / ppi, "long_in": mr["long"] / ppi})
+    return out
+
+
 def read_arch(page, ppi: Optional[float] = None, *, doors: bool = True, paint: Optional[dict] = None) -> Dict[str, Any]:
     """What the A sheet draws that a structural outline can run into: its concrete bodies (learned paint),
     doors and windows (plan_doors, from the wall paints), parking stall lines, apartment boxes. `paint` is one proven on another
@@ -304,21 +459,7 @@ def read_arch(page, ppi: Optional[float] = None, *, doors: bool = True, paint: O
     if not paint["concrete"]:
         out["refused"] = paint.get("why")
         return out
-    want = set(paint["concrete"])
-    seen = set()
-    for d in page.drawings:
-        if _fill(d) in want:
-            for s in _subpaths(d):
-                poly = SC.simplify(s[:-1] if math.dist(s[0], s[-1]) < 0.5 else s)
-                if len(poly) < 3:
-                    continue
-                mr = min_rect(poly)
-                key = (round(mr["centre"][0]), round(mr["centre"][1]), round(mr["short"]), round(mr["long"]))
-                if key in seen:
-                    continue
-                seen.add(key)
-                out["bodies"].append({"polygon": [[round(x, 2), round(y, 2)] for x, y in poly], "rect": mr,
-                                      "short_in": mr["short"] / ppi, "long_in": mr["long"] / ppi})
+    out["bodies"] = _bodies(page, set(paint["concrete"]), ppi)
     try:
         boxes = page.directed_word_boxes
     except Exception:
@@ -554,19 +695,48 @@ _TAG = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
 
 
 def _drop_chart_cells(bodies: List[dict], legend_cells: Sequence[Sequence[float]], boxes: Sequence[tuple] = ()) -> List[dict]:
-    """A legend swatch and a chart's filled cells are not drawn concrete: a body that IS a legend swatch, and a
-    body with a word of three or more letters printed inside it (a table cell; a stall number is digits)."""
+    """A legend swatch and a chart's filled cells are not drawn concrete: a body that IS a legend swatch, and a table cell - a plain rectangle
+    with a word of three or more letters standing on it, in a row or a column of at least three like cells side by side. A word in the room a
+    core goes round stands on no concrete, and a word on one wall makes no table: both stay (a body with a word on it says so, "word")."""
     words = [b for b in boxes if len(b) >= 5 and re.search(r"[A-Za-z]{3}", str(b[0]))]
     keep = []
-    for b in bodies:
+    on = [any(_in_poly(b["polygon"], ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)) for w in words) for b in bodies]
+    cells = _table_cells(bodies, on)
+    for n, b in enumerate(bodies):
         a = np.array(b["polygon"], dtype=float)
         x0, y0, x1, y1 = a[:, 0].min(), a[:, 1].min(), a[:, 0].max(), a[:, 1].max()
         if any(abs(x0 - c[0]) < 3 and abs(y0 - c[1]) < 3 and abs(x1 - c[2]) < 3 and abs(y1 - c[3]) < 3 for c in legend_cells):
             continue
-        if any(x0 <= (w[1] + w[3]) / 2 <= x1 and y0 <= (w[2] + w[4]) / 2 <= y1 for w in words):
+        if n in cells:
             continue
-        keep.append(b)
+        keep.append(dict(b, word=True) if on[n] else b)
     return keep
+
+
+def _table_cells(bodies: Sequence[dict], on: Sequence[bool]) -> set:
+    """The numbers of the bodies that are cells of a filled table."""
+    box = {}
+    for n, b in enumerate(bodies):
+        a = np.array(b["polygon"], dtype=float)
+        x0, y0, x1, y1 = a[:, 0].min(), a[:, 1].min(), a[:, 0].max(), a[:, 1].max()
+        if len(b["polygon"]) <= 5 and SC.area([tuple(p) for p in b["polygon"]]) >= 0.97 * max((x1 - x0) * (y1 - y0), 1e-9):
+            box[n] = (x0, y0, x1, y1)
+    out: set = set()
+    for lo, hi, a, b_ in ((0, 2, 1, 3), (1, 3, 0, 2)):                # cells beside each other, then cells over each other
+        lines: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+        for n, r in box.items():
+            lines[(round(r[a] / 1.5), round(r[b_] / 1.5))].append(n)
+        for ns in lines.values():
+            ns.sort(key=lambda n: box[n][lo])
+            run: List[int] = []
+            for n in ns + [None]:
+                if n is not None and run and -1.0 <= box[n][lo] - box[run[-1]][hi] <= 3.0:
+                    run.append(n)
+                    continue
+                if len(run) >= 3 and 2 * sum(on[i] for i in run) > len(run):
+                    out.update(run)
+                run = [n] if n is not None else []
+    return out
 
 
 def _door_tag(d: dict, boxes, PD) -> Dict[str, Any]:
@@ -701,6 +871,23 @@ def _runs(flags: np.ndarray) -> List[Tuple[int, int]]:
     return out
 
 
+def _bits_inside(P, bodies: Sequence[dict], pad: float) -> List[dict]:
+    """The pieces of concrete, however small, that lie inside an outline: at least 80% of each, and together more than a twentieth of it."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    outline = Polygon(P).buffer(0)
+    wide = outline.buffer(max(pad, 0.1))
+    bits, seen = [], []
+    for b in bodies:
+        if not _bbox_hit(P, b["polygon"]):
+            continue
+        g = Polygon(b["polygon"]).buffer(0)
+        if g.area > 0 and g.intersection(wide).area >= 0.8 * g.area:
+            bits.append(b)
+            seen.append(g.intersection(outline))
+    return bits if bits and unary_union(seen).area >= 0.05 * outline.area else []
+
+
 def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float) -> Dict[str, Any]:
     """The difference between one structural member and the architect's concrete around it.
 
@@ -725,7 +912,21 @@ def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float) 
     out["covered"] = round(cover, 2)
     rect_near = [b for b in near if b["rect"]["fill_share"] >= 0.9 and b["short_in"] >= BODY_MIN_IN
                  and math.hypot(ms["centre"][0] - b["rect"]["centre"][0], ms["centre"][1] - b["rect"]["centre"][1]) / ppi <= SEARCH_IN]
-    if cover < 0.2 and not (rect_near and not wall):
+    bare = cover < 0.2 and not (rect_near and not wall)
+    if cover < 0.9:
+        bits = _bits_inside(P, bodies, lim["size_in"] * ppi)
+        whole = False
+        if len(bits) > 1:                                            # the ends that show are the ends of this very column
+            m_ = min_rect([q for b in bits for q in b["polygon"]])
+            tol = lim["size_in"] * ppi
+            whole = (abs(m_["short"] - ms["short"]) <= tol and abs(m_["long"] - ms["long"]) <= tol
+                     and math.dist(m_["centre"], ms["centre"]) <= lim["shift_in"] * ppi)
+        if bits and (whole or bare):                                 # another symbol is drawn over the architect's column: what shows of it is no "not drawn"
+            out["near_polygons"] = [b["polygon"] for b in bits]
+            out["differences"] = ["same"] if whole else ["joined"]
+            out["part_drawn"] = True
+            return out
+    if bare:
         out["differences"] = ["not_drawn"]
         out["_excess_mask"] = (X, Y, inS)
         out["struct_outside_sqin"] = round(s_area, 1)
@@ -1290,6 +1491,9 @@ def _col_first(it: dict) -> str:
     if "not_drawn" in d:
         return f"{where}: the structural plan draws a {_fmt(s_)} column; the architect draws no concrete there. {ASK}"
     if d == ["joined"]:
+        if it.get("part_drawn"):
+            return (f"{where}: a {_fmt(s_)} column of which the architect's plan shows only pieces of concrete (another symbol may be drawn over it): "
+                    f"it is not compared. Check on site if its size matters.")
         door_ = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
         nm_ = "" if not door_ else " near the " + (door_["what"] if door_["label"] in (None, door_["what"]) else f"{door_['what']} {door_['label']}")
         return (f"{where}: a {_fmt(s_)} column{nm_} that the architect draws joined into a wall strip: its size cannot be told from the wall, "
@@ -1475,6 +1679,12 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
             round_by_page[key_].append(r)
             by_page.setdefault(key_, [])
     arch_cache = arch_cache if arch_cache is not None else {}
+    legends: Optional[List[dict]] = None
+    drawn_only: List[dict] = []
+    everywhere: Dict[str, List[dict]] = defaultdict(list)            # every member of the framing, whatever it is made of and however it is drawn
+    for r in result.get("rows", []):
+        if r.get("element") in ("column", "shear_wall", "wall", "beam") and r.get("polygon_a") and r.get("element") != "beam":
+            everywhere[str((r.get("a_sheet") or {}).get("page_id"))].append(r)
     findings: List[dict] = []
     titles = {str(p.get("page_id")): p.get("sheet_title") for p in index_rows}
 
@@ -1510,10 +1720,33 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
             work.append(((pid, sheet), rs, True))
             continue
         if arch.get("refused") and again:
-            lent = shared_paint(list(arch_cache.values()))
-            if lent is not None:
+            if legends is None:                                      # a legend sheet of its own, read once and only when a plan needs it
+                legends = []
+                for ref in legend_pages(index_rows):
+                    try:
+                        pg = open_page(ref)
+                    except Exception:
+                        continue
+                    try:
+                        p_ = learn_paint(pg)
+                    finally:
+                        try:
+                            pg.close()
+                        except Exception:
+                            pass
+                    if p_.get("concrete"):
+                        legends.append({"paint": p_})
+            one = {json.dumps([lv_, r["polygon_a"]]): r for r in rs for lv_ in [r["element"]]}
+            for lent in (shared_paint(list(arch_cache.values())), shared_paint(legends), "members"):
+                if lent is None or ck[1] is None:
+                    continue
                 pg = open_page(every[0]["a_sheet"])
                 try:
+                    if lent == "members":
+                        lent = paint_by_members(pg, list(one.values()), ck[1])
+                        if lent is None:
+                            arch = dict(arch, refused=NO_PAINT)
+                            continue
                     got = read_arch(pg, ck[1], paint=lent)
                 finally:
                     try:
@@ -1522,9 +1755,11 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
                         pass
                 n, of = paint_covers(got, rs)
                 if n >= LENT_MIN and n >= LENT_SHARE * of:
-                    got["paint"]["evidence"] += f", and covers {n} of the {of} structural walls and columns on {sheet}"
+                    if not lent.get("by_members"):
+                        got["paint"]["evidence"] += f", and covers {n} of the {of} structural walls and columns on {sheet}"
                     arch = arch_cache[ck] = got
                     out.setdefault("paint_lent", []).append({"sheet": sheet, "levels": sorted({r["level"] for r in every}), "why": got["paint"]["evidence"]})
+                    break
         if arch.get("refused"):
             why = arch["refused"]
             walls_ = [r for r in rs if r["element"] == "shear_wall"]
@@ -1592,9 +1827,16 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
                                  "floors": list(lv), "centre": cen})
                 for w in core:
                     zones.append(_expanded(min_rect(w["polygon_a"]), 12.0 * ppi))
-        # concrete the architect draws that no structural member is near: not a disagreement (the framing plan
-        # does not carry it); counted, never listed
+        # concrete the architect draws that no structural member is near. A free-standing body of a column's size, among the columns the framing
+        # plan does draw, is a column one of the two plans leaves out: listed. Anything else (a kerb, a wall of a yard) is counted
         n_other, thick = 0, []
+        here = everywhere.get(str(pid), [])
+        cols_ = [r for r in here if r["element"] == "column" and r.get("placement") == "placed"]
+        hull = _hull([q for r in here for q in r["polygon_a"]], 12.0 * ppi) if len({repr(r["polygon_a"]) for r in cols_}) >= PAINT_MIN - 2 else None
+        around = _hull([q for r in here for q in r["polygon_a"]], 12.0 * ppi) if here else []
+        for r in here:
+            if r.get("placement") == "placed":
+                zones.append(_expanded(min_rect(r["polygon_a"]), 12.0 * ppi))
         for b in arch["bodies"]:
             if b["short_in"] < 4.0 or b["long_in"] > 700.0:
                 continue
@@ -1604,8 +1846,16 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
             for z in zones:
                 if _bbox_hit(z, b["polygon"]):
                     near_z |= _mask(z, X, Y)
-            if float((inB & near_z).sum()) / max(float(inB.sum()), 1.0) >= 0.3:
+            alone = hull is not None and _in_poly(hull, tuple(b["rect"]["centre"])) and _column_like(b, arch["bodies"], ppi) and not _has_member(b, here, arch["bodies"], ppi)
+            if not alone and float((inB & near_z).sum()) / max(float(inB.sum()), 1.0) >= 0.3:
                 continue
+            if alone:
+                lvs = sorted({r["level"] for r in rs}, key=_lv_key)
+                drawn_only.append({"kind": "architect_only", "centre": tuple(b["rect"]["centre"]), "floors": lvs, "sheet": sheet, "body": b, "arch": arch, "a_sheet": every[0]["a_sheet"],
+                                   "s_sheet": every[0].get("s_sheet") or {}, "lim": lim})
+                continue
+            if b.get("word") and here and not _in_poly(around, tuple(b["rect"]["centre"])):
+                continue                                             # a filled heading or a box of notes beside the plan
             n_other += 1
             thick.append(b["short_in"])
         if n_other:
@@ -1630,7 +1880,7 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
     found = list(notes) if notes is not None else find_opening_notes(notes_pages, open_page, index_rows)
     out["engineer_notes"] = found
     out["wall_sections"] = [{"marks": x["marks"], "limbs": x["limbs"]} for x in sections]
-    return _items(out, findings, sections, found)
+    return _items(out, findings, sections, found, drawn_only)
 
 
 def _cluster(findings: List[dict]) -> List[List[dict]]:
@@ -1731,8 +1981,59 @@ def _parking_item(pk: dict, cols: List[dict]) -> dict:
             "polygons": pic["polygons"], "limits": {}, "hits": []}
 
 
-def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] = (), notes: Sequence[dict] = ()) -> Dict[str, Any]:
-    items: List[dict] = []
+def _hull(pts: Sequence[Sequence[float]], pad: float) -> List[Tuple[float, float]]:
+    from shapely.geometry import MultiPoint
+    return [tuple(q) for q in MultiPoint([tuple(p[:2]) for p in pts]).convex_hull.buffer(pad).exterior.coords]
+
+
+def _has_member(b: dict, members: Sequence[dict], bodies: Sequence[dict], ppi: float) -> bool:
+    """Whether a structural member is this body: it reaches within 2 in of it, or stands within SEARCH_IN with no body of its own (it is then
+    this one, drawn in another place)."""
+    x0, y0, x1, y1 = _ring_box(b["polygon"])
+    for m in members:
+        u0, v0, u1, v1 = _ring_box(m["polygon_a"])
+        gap = max(u0 - x1, x0 - u1, v0 - y1, y0 - v1) / ppi
+        if gap <= 2.0:
+            return True
+        if gap <= SEARCH_IN and not any(o is not b and _bbox_hit(m["polygon_a"], o["polygon"]) and _overlap_area(m["polygon_a"], o["polygon"]) > 0 for o in bodies):
+            return True
+    return False
+
+
+def _column_like(b: dict, bodies: Sequence[dict], ppi: float) -> bool:
+    """A free-standing body of the size and shape of a column, with no word on it."""
+    if b.get("word") or not (BODY_MIN_IN <= b["short_in"] and b["long_in"] <= COLUMN_MAX_LONG_IN) or b["rect"]["fill_share"] < 0.75:
+        return False
+    x0, y0, x1, y1 = _ring_box(b["polygon"])
+    for o in bodies:
+        if o is b:
+            continue
+        u0, v0, u1, v1 = _ring_box(o["polygon"])
+        if u0 <= x1 + ppi and x0 - ppi <= u1 and v0 <= y1 + ppi and y0 - ppi <= v1:
+            return False
+    return True
+
+
+def _architect_only(drawn: Sequence[dict]) -> List[dict]:
+    """One item for each column only the architect draws, over its floors."""
+    items = []
+    for g in _cluster(list(drawn)):
+        top = g[0]
+        floors = sorted({lv for f in g for lv in f["floors"]}, key=_lv_key)
+        b = top["body"]
+        size = [round(b["short_in"]), round(b["long_in"])]
+        poly = b["polygon"]
+        items.append({"kind": KIND, "element": "architect_column", "floors": floors, "differences": ["architect_only"], "struct_in": None, "arch_in": size, "shift_in": None,
+                      "sheets": {"architectural": top["sheet"], "structural": top["s_sheet"].get("sheet_number")}, "sheets_all": list(dict.fromkeys(f["sheet"] for f in g)),
+                      "place": place_of(top["arch"], top["centre"], []), "hits": [], "rank": 5, "per_floor": [], "limits": top["lim"], "note": NOTE,
+                      "polygons": {"structural_a": [], "architect_a": [poly], "hits_a": []}, "pictures": [_picture(top["a_sheet"], floors, [], [poly], [])], "_a_sheet": top["a_sheet"],
+                      "sentence": f"The architect draws a {_fmt(size)} in column here. The app read no column or wall there on the structural plan. {ASK}",
+                      "detail": [f"{_floors_text(f['floors'])}: {_fmt([round(f['body']['short_in']), round(f['body']['long_in'])])} in on {f['sheet']}" for f in g]})
+    return items
+
+
+def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] = (), notes: Sequence[dict] = (), drawn_only: Sequence[dict] = ()) -> Dict[str, Any]:
+    items: List[dict] = _architect_only(drawn_only)
     members: List[dict] = []
     for g in _cluster(findings):
         per_floor = []
@@ -1776,6 +2077,8 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
                     "polygons": {"structural_a": m0["polygon_a"], "structural_s": m0["polygon_s"], "architect_a": c.get("near_polygons"),
                                  "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
             item["pictures"] = [_picture(m0["a_sheet"], floors, m0["polygon_a"], c.get("near_polygons"), item["polygons"]["hits_a"])]
+            if any(f["cmp"].get("part_drawn") for f in bad):
+                item["part_drawn"] = True
             item["sentence"] = _col_first(item)
             item["detail"] = _col_detail(item)
             item["_a_sheet"] = m0["a_sheet"]
@@ -1854,6 +2157,11 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
             gk = make_group(grp, "", k)
             gk["rank"] = 6
             items.append(gk)
+    for nf in out.get("not_on_framing", []):
+        n = nf["count"]
+        out["not_checked"].append({"sheet": nf["sheet"], "levels": sorted(nf["floors"], key=_lv_key), "count": n, "extra": True,
+                                   "why": f"the app read no column or wall there on the structural plan, and {'it is' if n == 1 else 'they are'} not of the size and shape of a column that stands by "
+                                          "itself"})
     for i in items:
         if "picture" not in i:
             i["picture"] = i["pictures"][0]

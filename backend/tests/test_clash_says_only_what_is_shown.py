@@ -53,7 +53,7 @@ def test_a_line_that_meets_the_pipe_is_said_as_a_turn_and_a_short_piece_is_not()
         assert ("drawn sideways" in _words(i)) is turned, (pieces, _words(i))
 
 
-@pytest.mark.parametrize("note,want", [({"left": "CW UP", "right": ""}, "up"), ({"left": "S DN"}, "down"), ({"left": "S UP & DN"}, "down"), ({"left": "UP", "right": "DN"}, ""),
+@pytest.mark.parametrize("note,want", [({"left": "CW UP", "right": ""}, "up"), ({"left": "S DN"}, "down"), ({"left": "S UP & DN"}, "down"), ({"left": "UP", "right": "DN"}, "unclear"),
                                        ({"left": "UP FROM CELLAR"}, ""), ({"left": "CW RISER"}, ""), ({"left": '4" V.T.R. UP'}, "up"), ({"left": "BT-1", "right": "V UP"}, "up"),
                                        ({}, ""), (None, ""), ({"left": "CUP"}, ""), ({"left": "UP TO ROOF"}, "")])
 def test_what_a_note_read_from_its_picture_shows(note, want):

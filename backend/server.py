@@ -70211,13 +70211,17 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             sleeve_read["sheets"] = [{"record_type": "sleeve_sheet", "status": "refused", "track": None, "floor": None,
                                       "sheet": {"sheet_title": "the sleeve sheets"}, "a_sheet": None,
                                       "reason": f"the sleeve reader failed ({type(e).__name__}); no sleeve was read"}]
-        if not clash_input and not sleeve_read["sleeves"] and not sleeve_read["redraw"]:
-            # A STATED REFUSAL, not a crash: nothing was read from the structure sheets, so there is
-            # nothing to compare plumbing with. It leaves the same marker the route already serves (an
+        # A plumbing plan laid on its architect's plan is worth the run without any structure: a pipe in a doorway or on a
+        # stair is still found, and every sheet is named with the reason it was not compared.
+        pipes_laid = any(r.get("plumbing_page_id") and (r.get("arch_page_id") or r.get("a_sheet")) for r in stacks)
+        if not clash_input and not sleeve_read["sleeves"] and not sleeve_read["redraw"] and (structure_step_failed or not pipes_laid):
+            # A STATED REFUSAL, not a crash: nothing was read from the structure sheets and no pipe was
+            # laid on a plan, so there is nothing to compare. It leaves the same marker the route already serves (an
             # earlier list is said to be out of date, never "ready"), in words the screen already
             # matches, and logs no traceback. A structure step that itself threw was logged above.
+            from lib.plan_sheet_kind import no_structure_why as _sheet_kind_why
             clash_failure = (CLASH_NOT_RUN_STEP_FAILED if structure_step_failed
-                             else CLASH_NOT_RUN_NO_STRUCTURE)
+                             else _sheet_kind_why(by_track, structure_results) or CLASH_NOT_RUN_NO_STRUCTURE)
             clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
                                   if p.get("company_id")), None)
             logger.warning("plan clash %s not run: %s", pid, clash_failure)

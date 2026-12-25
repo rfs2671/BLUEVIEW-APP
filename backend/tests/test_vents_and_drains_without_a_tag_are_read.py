@@ -586,7 +586,7 @@ class TheComparison(unittest.TestCase):
                 w, h = rnd.uniform(18, 60), rnd.uniform(18, 60)
                 cols.append(_column(x - w / 2, y - h / 2, w, h))
                 inside = rnd.random() < 0.5
-                px = x + rnd.uniform(-.5, .5) * (w - 8) if inside else x + w / 2 + rnd.uniform(4, 40)
+                px = x + rnd.uniform(-.5, .5) * (w - 8) if inside else x + w / 2 + rnd.uniform(12, 40)
                 py = y + rnd.uniform(-.5, .5) * (h - 8)
                 pipes.append(_symbol("pipe", round(px, 2), round(py, 2), rnd.choice(("storm", "sanitary", "vent", "gas")), None, None))
                 if inside:

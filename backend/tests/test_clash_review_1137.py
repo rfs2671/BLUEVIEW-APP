@@ -592,11 +592,12 @@ class RunJoinedToAFlaggedRiser(unittest.TestCase):
         line = next(d for d in out[0]["detail"] if d["label"] == "Pipe under the ceiling")
         self.assertIn("1.3 in", line["value"])
 
-    def test_a_flagged_run_beside_a_milder_riser_stays_its_own_item(self):
+    def test_a_flagged_run_beside_a_milder_riser_leads_the_one_line_of_the_place(self):
         riser = _item("riser", "1", "within_tolerance", W1, 95.0, 100.0, 1.125, tag="W1")
         riser["_geo"]["riser_pts"] = [(95.0, 100.0)]
         run = _item("run", "1", "flag", W1, 95.0, 100.0, 1.125, tag="W1", run_pts=[(96.0, 100.0), (110.0, 100.0)])
-        self.assertEqual(len(X.merge_places([riser, run], C.floors_words)), 2)
+        out = X.merge_places([riser, run], C.floors_words)
+        self.assertEqual([i["status"] for i in out], ["flag"])
 
     def test_a_run_at_the_far_end_of_the_wall_does_not_join(self):
         riser = _item("riser", "1", "flag", W1, 95.0, 100.0, 1.125, tag="W1")

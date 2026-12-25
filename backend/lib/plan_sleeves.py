@@ -32,10 +32,13 @@ Pure but for the page it is handed: no database, no network.
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections import defaultdict
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 #: the stored rows' shape; bump when a row's meaning changes
 EMIT_VERSION = 1
@@ -64,6 +67,8 @@ RING_MIN_IN, RING_MAX_IN = 1.25, 20.0
 RECT_MIN_IN, RECT_MAX_IN = 4.0, 60.0
 #: with no scale known a ring from this size up is read (pt); a smaller one is left out by name
 RING_UNKNOWN_PT = 2.5
+#: a box in the colour of a pipe system is that pipe's hole up to this side (in); a larger one is left out by name
+PIPE_BOX_MAX_IN = 24.0
 #: under this a mark is a dot of the pen, over it no symbol (pt)
 INK_MIN_PT, INK_MAX_PT = 0.6, 120.0
 #: two drawn outlines with centres this close are ONE symbol drawn twice (the sheet doubles every outline)
@@ -146,6 +151,7 @@ def read_legend(words: Sequence[tuple], drawings: Sequence[dict]) -> Dict[str, A
     with the colour of the filled swatch beside it (left, same line)."""
     entries: Dict[str, Tuple[int, int, int]] = {}
     missing: List[str] = []
+    used: List[tuple] = []
     ws = [(str(t), float(x), float(y)) for t, x, y in words]
     swatches = [d for d in drawings if d.get("filled")
                 and (d["rect"][2] - d["rect"][0]) >= SWATCH_MIN_W_PT
@@ -173,7 +179,8 @@ def read_legend(words: Sequence[tuple], drawings: Sequence[dict]) -> Dict[str, A
             missing.append(name)
         else:
             entries[name] = col
-    return {"entries": entries, "missing": missing}
+            used.append(near[0]["rect"])
+    return {"entries": entries, "missing": missing, "swatches": used}
 
 
 def is_sleeve_sheet(title: Optional[str], words: Sequence[tuple], drawings: Sequence[dict] = ()) -> Tuple[bool, str]:
@@ -298,6 +305,19 @@ def _rect_corners(d: dict, limits: Limits) -> Optional[List[Tuple[float, float]]
     return [(i[1][0], i[1][1]) for i in it]
 
 
+def _closed_shape(d: dict) -> bool:
+    """A closed outline of straight lines, filled or not (a filled one of three sides is an arrow's head)."""
+    it = d.get("items") or []
+    if len(it) < (4 if d.get("filled") else 3) or any(i[0] != "l" for i in it):
+        return False
+    return all(math.hypot(it[k][2][0] - it[(k + 1) % len(it)][1][0], it[k][2][1] - it[(k + 1) % len(it)][1][1]) <= 0.3 for k in range(len(it)))
+
+
+def _neutral(col) -> bool:
+    """Black, grey or white: the pen of the whole drawing, so a plain box in it says nothing."""
+    return max(col) - min(col) <= 30
+
+
 def _dedupe(items: List[dict]) -> List[dict]:
     """One symbol per place: the sheet draws every outline twice a hair apart."""
     out: List[dict] = []
@@ -310,8 +330,8 @@ def _dedupe(items: List[dict]) -> List[dict]:
 
 
 def _system_for(kind: str, col, legend: Dict[str, Tuple[int, int, int]]) -> Tuple[Optional[str], Optional[str]]:
-    """(system, note): the legend name whose swatch colour is this symbol's, among the names of its shape."""
-    names = ROUND_SYSTEMS if kind == "round" else OPENING_SYSTEMS
+    """(system, note): the legend name whose swatch colour is this symbol's, among the names of its shape. A box ("box") may be for any of them."""
+    names = {"round": ROUND_SYSTEMS, "opening": OPENING_SYSTEMS}.get(kind) or tuple(n for n, _p in LEGEND_NAMES)
     hits = [n for n in names if n in legend and _close(col, legend[n])]
     if len(hits) == 1:
         return hits[0], None
@@ -330,14 +350,19 @@ def read_sheet(page) -> Dict[str, Any]:
     lines at right angles in a legend colour with printed text inside it; one with none is not read and is
     counted in `skipped`.
 
-    LEFT OUT, NEVER SILENT: a round outline in the colour of a pipe system that is not read as a hole (its size is no pipe hole's at the
-    sheet's scale, it is not drawn as a ring, or the scale is not known and it is small) is in "left_out" with its place and the reason."""
+    A BOX IN THE COLOUR OF A PIPE SYSTEM is that pipe's hole drawn square (a block-out): "round" as the pipe holes are, with its corners.
+
+    LEFT OUT, NEVER SILENT: any closed outline in a colour of the legend that is not read as a hole (its size is no pipe hole's at the
+    sheet's scale, it is not drawn as a ring or a plain box, it prints words, no size is printed in a box for a duct, or the scale is not known
+    and it is small) is in "left_out" with its place and the reason."""
     note = page_scale(page)[0] if hasattr(page, "directed_word_boxes") else None
-    read = _read_at(page, symbol_limits([note]))
+    limits = symbol_limits([note])
+    read = _read_at(page, limits)
     drawn = symbol_scale(read).get("pt_per_in")
     if drawn and (not note or abs(drawn - note) > 0.06 * note):      # the rings themselves say another scale than the note
-        read = _read_at(page, symbol_limits([note, drawn]))
-    return read
+        limits = symbol_limits([note, drawn])
+        read = _read_at(page, limits)
+    return dict(read, limits=limits)
 
 
 def _read_at(page, limits: Limits) -> Dict[str, Any]:
@@ -352,10 +377,18 @@ def _read_at(page, limits: Limits) -> Dict[str, Any]:
                 "the sheet's legend does not give colours to enough systems to read a sleeve's system"}
     ring_colours = [c for n, c in ent.items() if n in ROUND_SYSTEMS]
     open_colours = [c for n, c in ent.items() if n in OPENING_SYSTEMS]
+    swatches = {tuple(r) for r in legend["swatches"]}
     wl = [(str(t), float(x), float(y)) for t, x, y in words]
     raw_rings: List[dict] = []
     raw_rects: List[dict] = []
+    raw_boxes: List[dict] = []
     odd: List[dict] = []
+    ppi_lo, ppi_hi = limits.rect[0] / RECT_MIN_IN, limits.rect[1] / RECT_MAX_IN
+    box_limits = limits._replace(rect=(limits.ring[0], PIPE_BOX_MAX_IN * ppi_hi))
+
+    def aside(d, col, why):
+        cx, cy = _centre(d)
+        odd.append({"kind": "box", "x": cx, "y": cy, "r": max(_bbox_wh(d)) / 2, "system": _system_for("box", col, ent)[0], "filled": bool(d.get("filled")), "why": why})
     for d in drawings:
         col = _rgb(d.get("colour"))
         if col is None:
@@ -371,20 +404,46 @@ def _read_at(page, limits: Limits) -> Dict[str, Any]:
                         "why": ("small, and the scale of the sheet is not known" if not limits.known and w < limits.ring[0]
                                 else "too small to be a pipe hole" if w < limits.ring[0] else "too large to be a pipe hole" if w > limits.ring[1]
                                 else "not drawn as a plain ring")})
-        elif any(_close(col, c) for c in open_colours):
-            cs = _rect_corners(d, limits)
-            if cs:
+        elif any(_close(col, c) for c in ent.values()):
+            pipe, duct = any(_close(col, c) for c in ring_colours), any(_close(col, c) for c in open_colours)
+            cs = _rect_corners(d, limits if duct else box_limits) if pipe or duct else None
+            if cs and pipe and not duct:
+                xs, ys = [c[0] for c in cs], [c[1] for c in cs]
+                raw_boxes.append({"kind": "round", "x": sum(xs) / 4, "y": sum(ys) / 4, "w": math.hypot(cs[1][0] - cs[0][0], cs[1][1] - cs[0][1]),
+                                  "h": math.hypot(cs[2][0] - cs[1][0], cs[2][1] - cs[1][1]), "corners": cs, "layer": d.get("layer") or "", "colour": col})
+            elif cs:
                 cx = sum(c[0] for c in cs) / 4
                 cy = sum(c[1] for c in cs) / 4
                 w = math.hypot(cs[1][0] - cs[0][0], cs[1][1] - cs[0][1])
                 h = math.hypot(cs[2][0] - cs[1][0], cs[2][1] - cs[1][1])
                 raw_rects.append({"kind": "opening", "x": cx, "y": cy, "w": w, "h": h, "corners": cs,
                                   "layer": d.get("layer") or "", "colour": col})
+            elif _closed_shape(d) and not _neutral(col) and tuple(d["rect"]) not in swatches:
+                lo, hi = sorted(_bbox_wh(d))
+                if lo >= RECT_MIN_IN * ppi_lo and hi <= INK_MAX_PT:       # smaller is a letter or an arrow, larger no symbol
+                    aside(d, col, "a filled box or shape, not an outline" if d.get("filled") else "too large to be a pipe hole" if pipe and hi > PIPE_BOX_MAX_IN * ppi_hi
+                          else "an outline that is no plain box or ring")
     # the sheet draws every outline twice a hair apart: keep the larger of a pair
     raw_rings.sort(key=lambda s: -s["r"])
     rings = _dedupe(raw_rings)
+    boxes = []
+    for b in _dedupe(sorted(raw_boxes, key=lambda b: -b["w"] * b["h"])):
+        x0, x1, y0, y1 = (f(c[i] for c in b["corners"]) for i in (0, 1) for f in (min, max))
+        if any(x0 <= s["x"] <= x1 and y0 <= s["y"] <= y1 for s in rings) or any(abs(b["x"] - o["x"]) < o["w"] / 2 and abs(b["y"] - o["y"]) < o["h"] / 2 for o in boxes):
+            continue                                       # the frame of a ring, or a box in a box: one symbol
+        inside = [t for t, x, y in wl if x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1]
+        size = next((v for t in inside for v in [parse_opening_size(t) or parse_round_size(t)] if v), None)
+        o = {"kind": "box", "x": b["x"], "y": b["y"], "r": max(b["w"], b["h"]) / 2, "system": _system_for("round", b["colour"], ent)[0], "filled": False}
+        if _neutral(b["colour"]) and size is None:
+            if not any(q.get("neutral") and q["system"] == o["system"] for q in odd):
+                odd.append(dict(o, neutral=True, why="boxes in the same black or grey as the rest of the drawing: which of them are holes could not be told"))
+        elif inside and size is None:
+            odd.append(dict(o, why="a box with words in it, not a size"))
+        else:
+            boxes.append(dict(b, printed_size_in=list(size) if isinstance(size, tuple) else size, r=(b["w"] + b["h"]) / 4,
+                              printed_text=next(iter(inside), None)))
     # an outline inside, round or upon a ring that was read is part of that ring's symbol
-    left_out = [o for o in _dedupe(odd) if not any(math.hypot(o["x"] - s["x"], o["y"] - s["y"]) <= max(s["r"], o["r"]) for s in rings)]
+    left_out = [o for o in _dedupe(odd) if not any(math.hypot(o["x"] - s["x"], o["y"] - s["y"]) <= max(s["r"], o["r"]) for s in rings + boxes)]
     rects = _dedupe(raw_rects)
     skipped["outlines_drawn_twice_merged"] = (len(raw_rings) - len(rings)) + (len(raw_rects) - len(rects))
     sleeves: List[dict] = []
@@ -403,6 +462,11 @@ def _read_at(page, limits: Limits) -> Dict[str, Any]:
             text = near[0][1] if near else None
         sleeves.append({**s, "system": system, "system_note": note, "printed_text": text,
                         "printed_size_in": size})
+    for b in boxes:
+        system, note = _system_for("round", b["colour"], ent)
+        if b["printed_size_in"] is None:
+            skipped["rings_without_readable_size"] += 1
+        sleeves.append(dict(b, system=system, system_note=note))
     for s in rects:
         xs = [c[0] for c in s["corners"]]
         ys = [c[1] for c in s["corners"]]
@@ -416,10 +480,14 @@ def _read_at(page, limits: Limits) -> Dict[str, Any]:
                 break
             if "x" in _decode(t)[0].lower() or "(cid:" in t:
                 raw = raw or t
+        # one colour for a pipe and for a duct: an oblong box with its two sides printed is a duct's, whose a square one is is not told
+        shared = any(_close(s["colour"], c) for c in ring_colours) and not (got and got[0] != got[1])
+        system, note = _system_for("box" if shared else "opening", s["colour"], ent)
         if got is None and raw is None:
             skipped["rectangles_without_printed_size"] += 1
+            if not _neutral(s["colour"]) and not any(x0 <= q["x"] <= x1 and y0 <= q["y"] <= y1 for q in rings):
+                left_out.append({"kind": "box", "x": s["x"], "y": s["y"], "r": max(s["w"], s["h"]) / 2, "system": system, "filled": False, "why": "a box with no size printed in it"})
             continue
-        system, note = _system_for("opening", s["colour"], ent)
         sleeves.append(dict(s, system=system, system_note=note, printed_text=raw,
                             printed_size_in=list(got) if got else None))
     sleeves.sort(key=lambda s: (round(s["y"]), round(s["x"])))
@@ -432,7 +500,7 @@ def symbol_scale(read: Dict[str, Any]) -> Dict[str, Any]:
     that is drawn at the number it prints is evidence the number is a diameter in inches at this scale.
     {"pt_per_in", "rings", "agree"} or {"pt_per_in": None, "why"}."""
     vals = [2 * s["r"] / s["printed_size_in"] for s in read["sleeves"]
-            if s["kind"] == "round" and s.get("printed_size_in")]
+            if s["kind"] == "round" and s.get("printed_size_in") and not s.get("corners")]
     if len(vals) < MIN_RINGS_FOR_SCALE:
         return {"pt_per_in": None, "rings": len(vals), "why": f"only {len(vals)} rings print a size"}
     vals.sort()
@@ -604,7 +672,14 @@ def sleeve_rows(sheet_ref: dict, a_ref: dict, track: Optional[str], floor: str, 
                 "printed_size_in": s.get("printed_size_in"), "size_unit_note": NOT_UNIT,
                 "layer": s.get("layer"), "colour": list(s["colour"]), "registration": _reg_view(reg),
                 "at_sheet": [round(s["x"], 2), round(s["y"], 2)], "revision_dates": list(revision_dates)}
-        if s["kind"] == "round":
+        if s["kind"] == "round" and s.get("corners"):       # a pipe's hole drawn as a box: its outline is the box, turned as it is drawn
+            w, h, printed = s["w"] * s_scale, s["h"] * s_scale, s.get("printed_size_in")
+            ok, how = _rect_confirmed(w, h, printed if isinstance(printed, list) or not printed else [printed, printed], ppi, s.get("printed_text"))
+            base.update(kind="round", shape="box", size_check=how, footprint_arch=None if not usable else {
+                "type": "rect", "x": round(ax, 2), "y": round(ay, 2), "w": round(w, 2), "h": round(h, 2), "r": round(s["r"] * s_scale, 2),
+                "polygon": [[round((x * s_scale) - reg["dx"], 2), round((y * s_scale) - reg["dy"], 2)] for x, y in s["corners"]], "frame": "arch_page_pt",
+                "size_confirmed": ok})
+        elif s["kind"] == "round":
             r = s["r"] * s_scale
             ok, how = _ring_confirmed(2 * r, s.get("printed_size_in"), ppi)
             base.update(kind="round", size_check=how, footprint_arch=None if not usable else {
@@ -777,17 +852,20 @@ def _closed_chain(d: dict) -> Optional[List[Tuple[float, float]]]:
     return [(i[1][0], i[1][1]) for i in it]
 
 
-def read_redraw(page) -> Dict[str, Any]:
+def read_redraw(page, limits: Optional[Limits] = None) -> Dict[str, Any]:
     """The columns and concrete walls the sleeve sheet REDRAWS as its background, by layer name (a column layer
     names CON and COL, a wall layer WALCO or SHEAR WALL), in the sheet's display points:
     {"columns": [polygon], "walls": [polygon]}. A shape that is not a closed chain of straight lines is not read.
+    `limits`: the sizes the sheet's own holes were read with (`symbol_limits`); without them, those of its printed scale note.
     This is the sleeve sheet's copy of the structure, NOT the structural sheets."""
+    if limits is None:
+        limits = symbol_limits([page_scale(page)[0] if hasattr(page, "directed_word_boxes") else None])
     cols: List[dict] = []
     walls: List[dict] = []
     for d in page.drawings:
         layer = str(d.get("layer") or "")
         if REDRAW_COL.search(layer):
-            c = _rect_corners(d)
+            c = _rect_corners(d, limits)
             tgt = cols
         elif REDRAW_WALL.search(layer):
             c = _closed_chain(d)
@@ -866,8 +944,8 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
             try:
                 pg = look(p) if only_looked else open_page(p)
             except Exception as e:                       # a page that will not open is a sheet not read
-                sheets.append(sheet_row(ref, None, track, None, "refused",
-                                        f"the page could not be opened ({type(e).__name__})"))
+                logger.warning("sleeve sheet %s not opened: %r", p.get("sheet_number"), e)
+                sheets.append(sheet_row(ref, None, track, None, "refused", "the page could not be opened"))
                 continue
             try:
                 title = p.get("sheet_title")
@@ -966,8 +1044,13 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                 scales[str(a.get("page_id"))] = a_scale_pt
                 rows = sleeve_rows(ref, a_ref, track, floor, read, reg, k, a_scale_pt, _revision_dates(pg.words))
                 sleeves += rows
-                red = read_redraw(pg)
-                redraw += redraw_rows(ref, a_ref, track, floor, red, reg, k)
+                no_red = None
+                try:                                         # the sheet's background is an extra: the holes read above stand without it
+                    red = read_redraw(pg, read.get("limits"))
+                    redraw += redraw_rows(ref, a_ref, track, floor, red, reg, k)
+                except Exception as e:
+                    logger.warning("sleeve sheet %s: background not read: %r", p.get("sheet_number"), e)
+                    red, no_red = {"columns": [], "walls": []}, "the columns and walls drawn in its background could not be read, so they were not used"
                 srow = sheet_row(ref, a_ref, track, floor, "read" if reg.get("usable") else "refused",
                                  None if reg.get("usable") else "the sleeve sheet does not register to the plan: "
                                  + str(reg.get("refused")), read, reg, a_scale_pt, s_note,
@@ -977,15 +1060,16 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                 srow["scale_note_matches_drawing"] = bool(s_note and sym.get("pt_per_in")
                                                           and abs(s_note - sym["pt_per_in"]) < 0.06 * s_note)
                 srow["revision_dates"] = _revision_dates(pg.words)
-                srow["left_out"] = [{"system": o["system"], "why": o["why"], "at_sheet": [round(o["x"], 1), round(o["y"], 1)],
+                srow["left_out"] = [{"system": o["system"], "shape": o["kind"], "why": o["why"], "at_sheet": [round(o["x"], 1), round(o["y"], 1)],
                                      "at_arch": [round(o["x"] * k - reg["dx"], 1), round(o["y"] * k - reg["dy"], 1)] if reg.get("usable") else None,
                                      "across_in": round(2 * o["r"] * k / a_scale_pt, 1)} for o in read.get("left_out") or []]
+                srow["background_not_used"] = no_red
                 srow["redraw_columns"] = len(red["columns"])
                 srow["redraw_walls"] = len(red["walls"])
                 sheets.append(srow)
             except Exception as e:
-                sheets.append(sheet_row(ref, None, track, None, "refused",
-                                        f"the sheet could not be read ({type(e).__name__}: {str(e)[:100]})"))
+                logger.exception("sleeve sheet %s not read: %r", p.get("sheet_number"), e)
+                sheets.append(sheet_row(ref, None, track, None, "refused", "the app could not read this sheet"))
             finally:
                 try:
                     pg.close()

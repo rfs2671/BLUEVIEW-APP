@@ -343,13 +343,26 @@ def test_a_set_that_does_not_show_which_slab_lists_an_opening_only_when_it_is_on
 
 # ── 2. structural openings with nothing at them ──────────────────────────────────────────────────────────────
 
-def test_an_opening_with_nothing_drawn_on_the_floor_below_is_listed_with_its_size():
+def test_an_opening_with_nothing_drawn_on_the_two_floors_it_joins_is_listed_with_its_size():
     b = house()
     b.openings["2"].append((650, 430, 124, 22))
-    b.drawn["2"].append(("SHAFT", 650, 430))
     items = kind(run(b)[0], "openings_without_shaft")
     assert len(items) == 1
-    assert "10 ft 4 in x 22 in" in items[0]["title"] and items[0]["crop"]["page_id"] == "a1" and "A-100" in items[0]["story"][0]
+    assert "10 ft 4 in x 22 in" in items[0]["title"] and items[0]["crop"]["page_id"] == "a1" and "A-100" in items[0]["story"][0] and "A-101" in items[0]["story"][0]
+
+
+@pytest.mark.parametrize("n", [1, 3])
+@pytest.mark.parametrize("above", [True, False])
+@pytest.mark.parametrize("what", ["SHAFT", "STAIR", "OPENING"])
+def test_a_shaft_that_starts_or_ends_at_the_slab_is_one_plain_line_and_no_place(what, above, n):
+    b = house()
+    for i in range(n):
+        b.openings["3"].append((560 + 130 * i, 430, 60, 40))
+        b.drawn["3" if above else "2"].append((what, 560 + 130 * i, 430))
+    items, said = run(b)
+    assert kind(items, "openings_without_shaft") == []
+    (line,) = [r for r in said if "one of the two floor plans only" in str(r.get("what"))]
+    assert line["what"].startswith(f"{n} floor opening") and ("drawn on A-102 and not on A-101" if above else "drawn on A-101 and not on A-102") in line["why"]
 
 
 @pytest.mark.parametrize("what", ["SHAFT", "MECH", "CHUTE", "ELEV", "STAIR", "X"])

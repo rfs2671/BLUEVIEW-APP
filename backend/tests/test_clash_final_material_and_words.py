@@ -135,7 +135,7 @@ def test_an_outline_is_a_wall_only_where_it_encloses_one(layer, shape, limbs):
     pg = Page(GRID + [path(outline(shape, 700, 400, 400, 300, 9), layer)], STUDS + [("SW", 690, 500), ("3", 702, 500)])
     got = T.read_elements(pg)
     walls = [e for e in got["elements"] if e["element"] not in ("post", "beam", "header", "joist_bay", "joist_span")]
-    assert len(walls) == limbs
+    assert len(walls) == (0 if "A-WALL" in layer else limbs)      # the architect's plan seen through is no structure
     assert all(min(e["attrs"]["length_in"], e["attrs"]["thickness_in"]) <= 8 for e in walls)
     tagged = [e for e in walls if e["tag"]]
     if "A-WALL" in layer or shape == "room":
@@ -200,7 +200,8 @@ def test_the_workbook_says_what_the_list_is_about_in_words_true_of_every_place()
 def test_an_empty_workbook_is_calm_only_about_what_was_compared(comparisons, calm):
     t = text(book(**({} if comparisons is None else {"comparisons": comparisons})))
     assert ("No place to check was found in what was compared" in t) == calm
-    assert ("does not show that any drawings were compared" in t) != calm
+    assert ("does not show that any drawings were compared" in t) == (not comparisons)          # an older list without the record
+    assert ("The drawings were not compared, so nothing is known about them" in t) == (bool(comparisons) and not calm)
 
 
 def test_the_programs_arithmetic_never_reaches_a_reader():

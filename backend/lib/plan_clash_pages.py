@@ -98,6 +98,8 @@ def refusal_line(n: dict) -> Optional[str]:
     why, what = str(n.get("reason") or n.get("why") or ""), str(n.get("what") or "")
     if what == "sleeve versions":
         return f"{n.get('label')} could not be told: {why}."
+    if what == "sleeve background":
+        return f"The sleeve drawing {n.get('label')}: {why}. Its holes were read."
     if what == "sleeve symbols":
         one = str(n.get("label")).startswith("1 ")
         return f"{n.get('label')} {'was' if one else 'were'} not compared: {'it is' if one else 'they are'} {why}."
@@ -274,7 +276,7 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
     for t_, role_, no_, why_ in sheets_named(not_checked):
         told[(t_, role_, no_)].append(why_)
     for n in gaps:
-        if n.get("sheet"):
+        if n.get("sheet") and not n.get("extra"):
             told[(n.get("track"), "architect", _no(n["sheet"]))].append(str(n.get("why") or ""))
     # the architect's plans the check stopped at, and the drawings that were laid on them: those are not compared for the same reason
     stopped = {(n.get("track"), str((n.get("a_sheet") or {}).get("page_id"))): (_no((n.get("a_sheet") or {}).get("sheet_number")), plain_reason(n.get("reason")))

@@ -612,7 +612,7 @@ class WithinDrawingTolerance(unittest.TestCase):
 
     def test_a_hold_down_pieces_overlap_is_against_the_end_post(self):
         _present_tol()
-        near = (1631.0, 714.0, 1631.0, 730.0, "sanitary")            # 1 in below the post, in the zone
+        near = (1632.5, 714.0, 1632.5, 730.0, "sanitary")            # 1 in below the post, in the zone
         deep = (1631.0, 703.0, 1631.0, 720.0, "sanitary")            # runs into the post
         res = self._res([near, deep], p_max=None, s_max=None)
         got = {p["index"]: p for p in one(flags(res, C.KIND_HOLD_DOWN))["pieces"]}
@@ -736,7 +736,7 @@ class WithinDrawingTolerance(unittest.TestCase):
 
     def test_a_hold_down_piece_not_touching_the_post_is_within_tolerance_one_in_it_is_not(self):
         _present_tol()
-        near = (1631.0, 714.0, 1631.0, 730.0, "sanitary")
+        near = (1632.5, 714.0, 1632.5, 730.0, "sanitary")            # a line of its own: two strokes of one line are one pipe
         deep = (1631.0, 703.0, 1631.0, 720.0, "sanitary")
         res = self._res([near, deep])
         f = one(flags(res, C.KIND_HOLD_DOWN))

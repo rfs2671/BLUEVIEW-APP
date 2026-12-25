@@ -77,6 +77,30 @@ class TheClashStepStatesItsRefusal(G._Route):
         # the screen's own match (frontend planTools.js) still fires on this text
         self.assertIn("nothing to compare plumbing with", served["reason"])
 
+    def _with_pipes(self, structure_pass, row):
+        from lib import plan_clash_run as RUN, plan_stacks as S
+        jobs = []
+
+        async def run(job, open_page, tmp):
+            jobs.append(job)
+            return {"result": C.check_gated(job["structure"], job["plumbing"], job["pages"]), "trouble": []}
+        with patch.object(RUN, "run", run), patch.object(S, "run_stacks", lambda *a, **k: {"rows": [row], "summary": {}}), patch.object(S, "crosscheck_row", lambda got: {"record_type": "stack_crosscheck"}):
+            _logs, stored, _last = self._run(structure_pass)
+        return jobs, stored
+
+    def test_pipes_laid_on_the_plan_are_checked_without_any_structure(self):
+        """A pipe in a doorway needs no structure to be found; the sheets that could not be compared are named one by one."""
+        none = lambda *a, **k: {"rows": [], "by_track": {}, "clash_input": []}          # noqa: E731
+        boom = lambda *a, **k: (_ for _ in ()).throw(ValueError("S-104 unreadable"))    # noqa: E731
+        laid = {"record_type": "pipe_segments", "track": "filed", "plumbing_page_id": "P1", "arch_page_id": "A1", "segments": []}
+        jobs, stored = self._with_pipes(none, laid)
+        self.assertEqual(len(jobs), 1)
+        self.assertFalse([d for d in stored if d["record_type"] == "clash_failed"])
+        jobs, stored = self._with_pipes(none, dict(laid, arch_page_id=None))            # not laid on any plan: nothing to look at
+        self.assertEqual((len(jobs), len([d for d in stored if d["record_type"] == "clash_failed"])), (0, 1))
+        jobs, stored = self._with_pipes(boom, laid)                                     # the step that failed keeps the earlier list
+        self.assertEqual((len(jobs), len([d for d in stored if d["record_type"] == "clash_failed"])), (0, 1))
+
     def test_a_structure_step_that_threw_says_so(self):
         def boom(*a, **k):
             raise ValueError("S-104 unreadable")

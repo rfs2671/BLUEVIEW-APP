@@ -37,6 +37,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_clash_more as M
+from lib import plan_floor_order as FO
 
 log = logging.getLogger(__name__)
 
@@ -1124,6 +1125,37 @@ def _goes_on_elsewhere(bits: np.ndarray, k: np.ndarray, R: float) -> np.ndarray:
     return np.array([ends[top(a)] >= 2 and math.degrees(long_[top(a)] / R) < 12.0 for a in range(n)], dtype=bool)
 
 
+def _swing_of_chords(dots: np.ndarray, hinge: Tuple[float, float], tip: Tuple[float, float], ppi: float) -> Optional[Dict[str, Any]]:
+    """A swing drawn as 3 to 8 straight strokes, end to end, from the leaf's free end to the closing jamb, a quarter turn away and a leaf from the
+    hinge. {"shut", "turn", "far" (the farthest corner, in leaf lengths), "n"}. Two strokes are the corner of a box, one is a line."""
+    hx, hy = hinge
+    R = math.dist(hinge, tip)
+    span = _lengths(dots)
+    some = dots[(span >= 0.1 * R) & (span <= 1.1 * R)]
+    if len(some) < 3:
+        return None
+    A = np.concatenate([some, some[:, [2, 3, 0, 1]]])
+    t0 = math.atan2(tip[1] - hy, tip[0] - hx)
+    turn = np.degrees((np.arctan2(A[:, 3] - hy, A[:, 2] - hx) - t0 + math.pi) % (2 * math.pi) - math.pi)
+    far = np.hypot(A[:, 2] - hx, A[:, 3] - hy) / R
+    mid = np.hypot((A[:, 0] + A[:, 2]) / 2 - hx, (A[:, 1] + A[:, 3]) / 2 - hy) / R
+    fits = (far >= 0.93) & (far <= 1.2) & (mid >= 0.88) & (mid <= 1.12)
+    for sg in (1.0, -1.0):
+        at, reach, last, n, top, got = tip, 2.5 * ppi, 0.0, 0, 1.0, None
+        while n < 8:
+            ok = np.nonzero(fits & (np.hypot(A[:, 0] - at[0], A[:, 1] - at[1]) <= reach) & (turn * sg >= last + 5.0) & (turn * sg <= 100.0))[0]
+            if not len(ok):
+                break
+            i = int(ok[np.argmin(turn[ok] * sg)])
+            at, reach, last, n, top = (float(A[i, 2]), float(A[i, 3])), 0.5, float(turn[i] * sg), n + 1, max(top, float(far[i]))
+            if n >= 3 and last >= 80.0 and abs(far[i] - 1.0) * R <= 2.5 * ppi:
+                k = R / math.dist(at, hinge)                         # the shut leaf is as long as the open one, however far out its swing is drawn
+                got = {"shut": (hx + (at[0] - hx) * k, hy + (at[1] - hy) * k), "turn": last, "far": top, "n": n}
+        if got:
+            return got
+    return None
+
+
 def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: float) -> List[Dict[str, Any]]:
     """The doors drawn within reach of the point: a swing (pieces of one circle, a door leaf in radius, over 25 to 110 degrees) with the
     leaf standing at one end of it. {"hinge", "leaf_in", "open", "shut" (the leaf's free end, open and shut), "opening": rectangle ends}.
@@ -1135,7 +1167,7 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
     L, Lb = _lengths(near) / ppi, _lengths(dots) / ppi
     leaf = near[(L >= DOOR_IN[0] * 0.8) & (L <= DOOR_IN[1])]
     bits = dots[(Lb >= 0.4) & (Lb <= 14.0)]
-    if not len(leaf) or len(bits) < 3:
+    if not len(leaf) or len(dots) < 3:
         return []
     mid = (bits[:, :2] + bits[:, 2:]) / 2
     ba = _angles(bits)
@@ -1144,9 +1176,18 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
     for ln in leaf:
         for hx, hy, tx, ty in ((ln[0], ln[1], ln[2], ln[3]), (ln[2], ln[3], ln[0], ln[1])):
             R = math.hypot(tx - hx, ty - hy)
+            few = _swing_of_chords(dots, (float(hx), float(hy)), (float(tx), float(ty)), ppi)
+            if few is not None:
+                out.append({"hinge": (float(hx), float(hy)), "leaf_in": R / ppi, "open": (float(tx), float(ty)), **few})
+                continue
             r = np.hypot(mid[:, 0] - hx, mid[:, 1] - hy)
             th = np.degrees(np.arctan2(mid[:, 1] - hy, mid[:, 0] - hx))
-            tangent = np.abs((ba - th) % 180.0 - 90.0) <= 8.0
+            off = np.abs((ba - th) % 180.0 - 90.0)
+            # a straight line that leaves the circle where it starts (a jamb across the wall at the end of the swing, a stop) runs square to the radius
+            # at its own end; a piece of the swing runs square to the radius at its middle
+            ends = np.stack([np.abs((ba - np.degrees(np.arctan2(bits[:, i + 1] - hy, bits[:, i] - hx))) % 180.0 - 90.0) for i in (0, 2)]).min(0)
+            straight = (blen >= 1.5 * ppi) & (ends < 0.35 * off)
+            tangent = (off <= 8.0) & ~straight
             on = tangent & (np.abs(r - R) <= max(1.6, 2.5 * ppi))
             if on.sum() < 3:
                 continue
@@ -1192,7 +1233,10 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
                 own = ~_goes_on_elsewhere(bits, k, R)
                 if float(np.degrees(blen[k][own].sum() / R)) < 0.35 * stop:
                     continue
-                s = math.radians(t0 + sg * (stop + 2.0))
+                # the leaf shuts where the curve ends; one drawn square to its wall shuts at a quarter turn
+                e_ = np.degrees(np.arctan2(bits[k][:, [1, 3]] - hy, bits[k][:, [0, 2]] - hx))
+                last = max(stop, min(stop + 14.0, float((((e_ - t0 + 180.0) % 360.0 - 180.0) * sg).max())))
+                s = math.radians(t0 + sg * (90.0 if abs(last - 90.0) <= 8.0 else last))
                 shut = (hx + R * math.cos(s), hy + R * math.sin(s))
                 out.append({"hinge": (float(hx), float(hy)), "leaf_in": R / ppi, "open": (float(tx), float(ty)), "shut": shut, "turn": stop, "n": int(on.sum())})
     out = [_leaf_and_opening(q, near, leaf, ppi) for q in out]
@@ -1246,7 +1290,7 @@ def without_doors(S: np.ndarray, doors: Sequence[dict], ppi: float) -> np.ndarra
             r = np.hypot(x, y)
             th = np.degrees((np.arctan2(y, x) - a0) * side)
             th = (th + 180.0) % 360.0 - 180.0
-            ok &= (r <= 1.06 * R) & ((r <= 0.12 * R) | ((th >= -8.0) & (th <= d["turn"] + 1.0)))
+            ok &= (r <= max(1.06, d.get("far", 1.0) + 0.02) * R) & ((r <= 0.12 * R) | ((th >= -8.0) & (th <= d["turn"] + 1.0)))
             far = np.maximum(far, r)
         keep &= ~(ok & (far > 0.12 * R))
     return S[keep]
@@ -1526,20 +1570,35 @@ def note_way(note: Any) -> str:
     return "down" if any(w in _NOTE_DOWN for w in words) else "up" if any(w in _NOTE_UP for w in words) else ""
 
 
+#: one note for one pipe that goes both ways (the reader takes "&" for an 8 now and then)
+_BOTH = re.compile(r"\b(?:UP|RISES?)\s*(?:&|8|\+|/|AND)\s*(?:DN|DOWN)\b|\b(?:DN|DOWN)\s*(?:&|8|\+|/|AND)\s*(?:UP|RISES?)\b")
+
+
+def ocr_said(row: dict) -> List[str]:
+    """The direction words read from the picture of this pipe's note, as they stand there: ["UP", "DN"]."""
+    note = row.get("note_ocr")
+    text = " ".join(str(t or "").upper() for t in (note.values() if isinstance(note, dict) else [note] if note else ()))
+    return ["UP"] * any(w in _NOTE_UP for w in re.findall(r"[A-Z]+", text)) + ["DN"] * any(w in _NOTE_DOWN for w in re.findall(r"[A-Z]+", text))
+
+
 def ocr_way(row: dict) -> str:
-    """"up" or "down" from a note that is drawn, not lettered, and was read from its picture (`note_ocr`: the text left and right of the pipe).
+    """"up", "down" (also UP & DN) or "unclear" from a note that is drawn, not lettered, and was read from its picture (`note_ocr`: the text left and right of the pipe).
     Sizes and stray marks are read badly there, UP and DN are not: only a side that holds one of them counts, and only when it holds no other
-    word (FROM, TO, RISER, VTR ...). Two sides that disagree, which may be two pipes' notes, say nothing."""
+    word (FROM, TO, RISER, VTR ...). A side that holds both, not joined by "&", and two sides that disagree may be two pipes' notes: which word
+    is this pipe's is not told ("unclear")."""
     note = row.get("note_ocr")
     got = set()
     for t in (note.values() if isinstance(note, dict) else [note] if note else ()):
-        words = re.findall(r"[A-Z]+", re.sub(r"\([^)]*\)", " ", str(t or "").upper()))
+        plain = re.sub(r"\([^)]*\)", " ", str(t or "").upper())
+        words = re.findall(r"[A-Z]+", plain)
         up, down = any(w in _NOTE_UP for w in words), any(w in _NOTE_DOWN for w in words)
         if not up and not down:
             continue
         if any(w not in _NOTE_PIPES | _NOTE_UP | _NOTE_DOWN and (len(w) > 2 or w in ("TO", "FR", "BE")) and w not in _NOTE_MARKS for w in words):
             return ""
-        got.add("down" if down else "up")
+        got.add("unclear" if up and down and not _BOTH.search(plain) else "down" if down else "up")
+    if len(got) > 1:
+        return "unclear"
     if got == {"up"} and row.get("_below"):                        # the same tag stands on a lower floor: a DN beside this UP was not read
         return ""
     return got.pop() if len(got) == 1 else ""
@@ -1556,12 +1615,14 @@ def notes_of(rows: Sequence[dict]) -> List[str]:
 
 def way(rows: Sequence[dict]) -> str:
     """What the notes of these pipes plainly say: "up" (all of them, from this floor), "down" (all of them, through it), "some" (at least
-    one of them down through it), "" when they say neither plainly or were not read."""
+    one of them down through it), "unclear" (UP and DN were both read, and which one belongs to a pipe was not told), "" when they say neither plainly or were not read."""
     got = [note_way(t) for t in notes_of(rows)] + [ocr_way(r) for r in rows if _from_picture(r)]
     if got and all(g == "down" for g in got):
         return "down"
     if "down" in got:
         return "some"
+    if "unclear" in got:
+        return "unclear"
     return "up" if got and all(g == "up" for g in got) else ""
 
 
@@ -1617,7 +1678,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
     proof = {k: v and not any(id(r) == k for r in in_tub) for k, v in proof.items()}
     boxed = [r for r in rows if proof[id(r)] and id(r) in alone]
     if all(proof.values()):
-        out.update(where="unknown" if boxed else "in", places=[walled for _r in rows], unsure=boxed)
+        out.update(where="unknown" if boxed else "in", places=[dict(walled, where="unknown") if any(r is q for q in boxed) else walled for r in rows], unsure=boxed)
         return out
     loose = [r for r in rows if not proof[id(r)]]
     # most pipes stand in a wall: doors and tubs are looked for only round the others
@@ -1671,7 +1732,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
         return out
     if hits:
         r, h = min(hits, key=lambda q: (order[q[1]["how"]], q[1]["beside_in"]))
-        out.update(kind="door", door=h, door_rows=[q for q, _h in hits], stair=not names and sees_stair(S, *mid["_xy"], ppi))
+        out.update(kind="door", door=h, door_rows=[q for q, _h in hits], door_all=len(opened) == sum(q["how"] == h["how"] for _r, q in hits), stair=not names and sees_stair(S, *mid["_xy"], ppi))
         return out
     sealed = next(p.get("closed_sf") for r, p in pl if r is mid) is not None
     psg = None if sealed else passage_at(S, *mid["_xy"], ppi)
@@ -1720,12 +1781,16 @@ def _way_words(w: str, n: int, notes: Sequence[str], picture: Sequence[str] = ()
     if notes:
         says = ("The note says " if len(notes) == 1 else "The notes say ") + _quote(notes)
     else:
-        says = f"The note{'' if n == 1 else 's'} read{'s' if n == 1 else ''} " + _names(["UP" if v == "up" else "DN" for v in picture]) if picture else ""
+        says = f"The note{'' if n == 1 else 's'} read{'s' if n == 1 else ''} " + _names(picture) if picture else ""
     it, they = ("it", "the pipe goes") if n == 1 else ("they", "the pipes go")
     if w == "up" and turned:
         return f"{says}, and {'a pipe drawn sideways meets it' if n == 1 else 'pipes drawn sideways meet them'}: {they} up from here, with no hole in this floor. Check on site that {it} turn{'s' if n == 1 else ''} at the ceiling, not at the floor."
     if w == "up":
         return f"{says}: {they} up from here, so {it} may turn at the ceiling. Check on site that nothing stands in the way."
+    if w == "unclear":
+        return f"UP and DN were both read near {'this pipe' if n == 1 else 'these pipes'}; which one belongs to {'it' if n == 1 else 'each'} could not be told. Check on site."
+    if w == "down" and (any(_BOTH.search(str(t).upper()) for t in notes) if notes else "UP" in picture):
+        return f"{says}: {they} up and down through this floor. Ask the engineer and the architect where the wall round {'it' if n == 1 else 'them'} is."
     if w == "down":
         return f"{says}: {they} down through this floor. Ask the engineer and the architect where the wall round {'it' if n == 1 else 'them'} is."
     if w == "some":
@@ -1767,7 +1832,7 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     lo, n = _count(grp)
     every = [r for q in grp for r in q["g"]["rows"]]
     tags, notes, going = _tags(every), notes_of(every), way(every)
-    picture = sorted({ocr_way(r) for r in every if _from_picture(r)}, reverse=True)      # "up" before "down"
+    picture = sorted({w for r in every if _from_picture(r) for w in ocr_said(r)}, reverse=True)      # UP before DN
     turned = all(r.get("_turned") for q in grp for r in q["g"]["open_rows"])
     # a pipe that only goes up from here does not come through this floor
     up = going == "up"
@@ -1789,6 +1854,8 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
         d = h["door"]
         near = len(g["door_rows"])
         where = {"swing": "in the swing of a door", "opening": "in a door opening", "beside": "right beside a door opening"}[h["how"]]
+        if h["how"] != "beside" and not all(q["g"].get("door_all", True) for q in grp):
+            where += " or beside it"                              # one of a row stands there, not every one
         title = f"{word} drawn {where}"
         place = f"In the {room}, at a door" if room else "At a door" + (" in sight of a stair" if g.get("stair") else "") + by
         if h["how"] == "beside":
@@ -1830,7 +1897,7 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
         detail.append(("Nearest line of the plan", f"{round(g['clear_in'])} in from the middle of the nearest pipe"))
     if g["kind"] in ("door", "passage", "stair", "room") and not g.get("names"):
         detail.append(("Room name", "could not be read here: check whether this is the way out"))
-    detail.append(("What the pipe note says", " / ".join(notes) or (_names(["UP" if v == "up" else "DN" for v in picture]) + " (read from the picture of the drawing)" if picture else "not read")))
+    detail.append(("What the pipe note says", " / ".join(notes) or (_names(picture) + " (read from the picture of the drawing)" if picture else "not read")))
     if not tags:
         detail.append(("Pipe tag", "could not be read"))
     elif any(not r.get("tag_id") for q in grp for r in q["g"]["open_rows"]):
@@ -1859,6 +1926,33 @@ def _spans(P: np.ndarray, u: float) -> List[Tuple[float, float]]:
     cut_ = (a[:, 0] > u) != (b[:, 0] > u)
     v = np.sort(a[cut_, 1] + (u - a[cut_, 0]) / (b[cut_, 0] - a[cut_, 0]) * (b[cut_, 1] - a[cut_, 1]))
     return [(float(v[i]), float(v[i + 1])) for i in range(0, len(v) - 1, 2)]
+
+
+#: an opening in a wall (a door, an elevator's doors, a niche) no deeper and no wider than this: the wall's face is carried on across it
+RECESS_IN, RECESS_WIDE_IN = 18.0, 144.0
+
+
+def _carried(a: np.ndarray, b: np.ndarray, level: np.ndarray, u: float, cell: Tuple[float, float]) -> Tuple[float, float]:
+    """The two sides of a passage at `u`, from wall face to wall face: where the line met there is the back of a recess (a door set back in its wall),
+    the wall's own face, drawn on both sides of the recess, is carried on across it."""
+    lo, hi = cell
+    A = np.minimum(a[level, 0], b[level, 0])
+    B = np.maximum(a[level, 0], b[level, 0])
+    v = (a[level, 1] + b[level, 1]) / 2
+    long_ = B - A >= 6.0
+    A, B, v = A[long_], B[long_], v[long_]
+
+    def face(at: float, way: float) -> float:
+        best = at
+        deep = (v - at) * way
+        for f in np.unique(np.round(v[(deep > 0.5) & (deep <= RECESS_IN)], 1)):
+            same = np.abs(v - f) <= 0.5
+            left, right = B[same & (B <= u + 0.5)], A[same & (A >= u - 0.5)]
+            if len(left) and len(right) and right.min() - left.max() <= RECESS_WIDE_IN and (f - best) * way > 0:
+                best = float(f)
+        return best
+    lo2, hi2 = face(lo, 1.0), face(hi, -1.0)
+    return (lo2, hi2) if hi2 - lo2 >= PASSAGE_MIN_IN else cell
 
 
 def narrowing(S: np.ndarray, poly: Sequence[Sequence[float]], ppi: float, others: Sequence[Sequence[Sequence[float]]] = ()) -> Optional[Dict[str, Any]]:
@@ -1945,6 +2039,15 @@ def narrowing(S: np.ndarray, poly: Sequence[Sequence[float]], ppi: float, others
                     verdict = verdict or {"how": "agreed"}
                     break
             left = q["left"][0]
+            faces = _carried(a, b, level, q["u"], q["cell"])
+            if faces != q["cell"]:                                 # measured from wall face to wall face, not from the back of a doorway
+                f0, f1 = max(q["left"][1], faces[0]), min(q["left"][2], faces[1])
+                wide = faces[1] - faces[0]
+                if wide - max(0.0, f1 - f0) < WIDTH_SMALL_IN:
+                    verdict = verdict or {"how": "small", "mid": back(q["u"], m)}
+                    break
+                q = dict(q, w=wide, cell=faces, left=(max(0.0, f1 - f0), f0, f1))
+                left = q["left"][0]
             if q["w"] > PASSAGE_MAX_IN and left >= WIDE_LEFT_IN:
                 verdict = verdict or {"how": "wide", "mid": back(q["u"], m)}
                 break
@@ -2277,7 +2380,9 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
                 g["unsure"] = [r for r in g["unsure"] if id(r) not in told]
                 if g["where"] == "unknown" and not g["unsure"]:
                     g["where"] = "in"
-        out["in_walls"] = sum(p["where"] in ("wall", "chase") for g in out["groups"] for p in g["places"]) - sum(q["in_wall"] for q in out["marked"])
+        wall_marked = {id(q["row"]) for q in out["marked"] if q["in_wall"]}
+        out["in_walls"] = sum(p["where"] in ("wall", "chase") and id(r) not in wall_marked and not any(r is q for q in g["unsure"])
+                              for g in out["groups"] for r, p in zip(g["rows"], g["places"]))
     finally:
         pg.close()
     return out
@@ -2374,7 +2479,7 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
                 and r.get("level") != "BELOW_SLAB":
             by_track[r.get("track")][str(r["plumbing_page_id"])].append(r)
     lowest: Dict[Any, int] = {}                                    # (set, tag) -> the lowest floor whose plan draws it
-    floor_no = lambda r: min((int(f) if f.isdigit() else -1 if f in ("cellar", "basement") else 99 for f in X.floors_of(pages[str(r["plumbing_page_id"])].get("sheet_title"))), default=99)
+    floor_no = lambda r: min((FO.rank(f) for f in X.floors_of(pages[str(r["plumbing_page_id"])].get("sheet_title"))), default=99)
     for t_, by_ in by_track.items():
         for r in (r for rs in by_.values() for r in rs if r.get("tag_id")):
             lowest[(t_, r["tag_id"])] = min(lowest.get((t_, r["tag_id"]), 99), floor_no(r))
@@ -2549,7 +2654,8 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         f = min(g, key=lambda q: q["left_in"])
         proven = all(M.lined_up(ctx, track, q["floor"]) for q in g)
         sure = proven and all(q["takes_in"] > q["err"] for q in g)
-        items.append(width_item(f, f["sheet"]["page"], track, [q["floor"] for q in g], M.FLAG if sure else M.SITE, f["err"], proven))
+        items.append(dict(width_item(f, f["sheet"]["page"], track, sorted((q["floor"] for q in g), key=FO.rank), M.FLAG if sure else M.SITE, f["err"], proven),
+                          _spot=(f["sheet"]["arch"], *f["spot"])))
     slight = 0
     widths = list(zip(items, [{id(r) for q in g for r in [q["row"], *(m["row"] for m in q["mates"])]} for g in groups]))
     for g in _doors_over_floors(in_doors, beside, track):
@@ -2558,7 +2664,8 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         if all(q["takes_in"] <= min(q["err"], DOOR_STOP_IN) for q in g):
             slight += len(g)                                       # less than a door's own frame, and less than the sheets can be off
             continue
-        it = door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] for q in g) else M.SITE, worst, proven)
+        it = dict(door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] for q in g) else M.SITE, worst, proven),
+                  _spot=(g[0]["sheet"]["arch"], *g[0]["spot"]))
         near = next((w for w, rows in widths if {id(r) for q in g for r in q["rows"]} <= rows and set(it["floors"]) <= set(w["floors"])), None)
         if near is None:
             items.append(it)
@@ -2661,7 +2768,7 @@ def _doors_over_floors(hits: Sequence[Dict[str, Any]], beside: Dict[Tuple[str, s
 
 def _floors(fl: Iterable[str]) -> str:
     from lib.plan_clash import floors_words
-    return floors_words(sorted((str(f) for f in fl), key=lambda v: (not v.isdigit(), int(v) if v.isdigit() else 0, v)))
+    return floors_words([str(f) for f in fl])
 
 
 __all__ = ["KIND_PIPES", "KIND_WIDTH", "background", "place_of_pipe", "passage_at", "door_swings", "at_door", "tub_at", "against_wall",

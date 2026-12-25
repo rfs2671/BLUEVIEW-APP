@@ -13,6 +13,8 @@ import re
 from collections import defaultdict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from lib import plan_floor_order as FO
+
 FLAG, SITE, DIFF = "flag", "within_tolerance", "plan_difference"
 #: a person sees at most this many lines first
 LINES_FIRST = 12
@@ -263,8 +265,8 @@ def _line(sort: str, places: List[dict], floors_words: Callable[[Sequence[str]],
     title, know = SORTS[sort]
     first = places[0]
     floors = list(dict.fromkeys(str(f) for p in places for f in (p.get("floors") or [])))
-    floors.sort(key=lambda f: (0, int(f)) if f.isdigit() else (1, 0))
-    ft = floors_words([f if f.isdigit() else f.lower() for f in floors]) if floors else ""
+    floors.sort(key=FO.rank)
+    ft = floors_words(floors) if floors else ""
     where = (ft[:1].upper() + ft[1:] + ".") if ft else ""
     title = title.format(n=len(places))
     do = _DO_STEEL if sort.startswith("steel_") else _DO
