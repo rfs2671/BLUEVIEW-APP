@@ -2208,6 +2208,7 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     h = _headline(out.get("items") or [], _open_places(out.get("not_checked") or [])) if out.get("status") == "ready" else None
     if h:
         out["summary"]["headline"] = h
+    if h or out.get("status") == "ready" and not out.get("items") and out.get("floors"):       # an empty list of a concrete set speaks as plainly as a full one
         from lib import plan_clash_concrete as _X
         out["not_checked"] = _X.plain_not_checked(out.get("not_checked") or [])
         out = _drop_said_twice(out)

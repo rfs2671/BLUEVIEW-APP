@@ -107,6 +107,8 @@ CONCRETE_LIMITS = [
      "flag or absence of a flag says anything about rebar"},
     {"what": "slab penetrations", "why": "whether each sleeve or opening has an approved core or slab opening is not "
      "checked: a thing inside a drawn slab opening is not flagged, and one outside it is not flagged either"},
+    {"what": "stud rails", "why": "the stud rails or extra shear bars an engineer puts in the slab round a column are not read from the plans or their "
+     "schedules: a sleeve or a pipe that stands between them, clear of the column itself, is not listed"},
     {"what": "ducts through shear walls", "why": "duct runs are not read; a duct opening is read only where the sleeve "
      "sheet draws one"},
     {"what": "pipes close beside concrete under a ceiling", "why": "a pipe hung under a ceiling is compared by the line drawn for it; how thick it "
@@ -2710,7 +2712,7 @@ def site_sentence(members: Sequence[dict]) -> str:
         return (f"Drawn with the middle of the circle {min(cg):.1f} in outside the concrete and the drawn circle reaching up to {sym:.1f} in into it "
                 f"(a pipe symbol, not the pipe). {SITE_TAIL}" if cg else
                 f"Drawn with the pipe circle reaching up to {sym:.1f} in into the concrete (a pipe symbol, not the pipe). {SITE_TAIL}")
-    return ("Drawn touching the concrete" + (f", with a gap under one drawn line ({line:.1f} in at this scale)" if line else "")
+    return ("Drawn touching the concrete" + (f": any gap between them is less than the thickness of a drawn line ({line:.1f} in at this scale)" if line else "")
             + f". {SITE_TAIL}")
 
 
@@ -2754,12 +2756,12 @@ def engineer_numbers(members: Sequence[dict], noun: str) -> str:
 
 
 def _touch_words(ents: Sequence[dict], noun: str) -> str:
-    """"touching the wall, the gap under one drawn line (0.9 in at this scale)" or "about 0.3 in from the wall": from the measured entries."""
+    """"touching the wall, any gap being less than the thickness of a drawn line (0.9 in at this scale)" or "about 0.3 in from the wall": from the measured entries."""
     touching, away, _sym = gap_summary(ents)
     if away is not None:
         return f"{'touching, or about ' if touching else 'about '}{away:.1f} in from the {noun}"
     line = max((float(e["line_in"]) for e in ents if e.get("line_in") is not None), default=None)
-    return f"touching the {noun}" + (f", the gap under one drawn line ({line:.1f} in at this scale)" if line else "")
+    return f"touching the {noun}" + (f", any gap being less than the thickness of a drawn line ({line:.1f} in at this scale)" if line else "")
 
 
 def _deepest(ents: Sequence[dict]) -> float:
@@ -3553,6 +3555,8 @@ _PLAIN_NC = (
     ("the roof", "The roof", "is checked only where the list says so, floor by floor."),
     ("rebar", "Reinforcing steel", "is not read from the drawings."),
     ("slab penetrations", "Openings through the floors", "are not checked: whether a hole or opening is approved is not read."),
+    ("stud rails", "Stud rails round a column", "are not read, so a sleeve or a pipe that stands between them, clear of the column itself, is not listed. "
+     "Look for them on the structural plan before drilling or pouring near a column."),
     ("ducts through shear walls", "Ducts", "are not checked, except the duct openings the sleeve drawing shows."),
     ("pipes close beside concrete under a ceiling", "Pipes hung under a ceiling", "are compared by the line drawn for them; one that passes close "
      "beside a column or a wall is not listed."),
@@ -3589,6 +3593,8 @@ def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
     return {"the roof": "The roof is checked only where this list says so, floor by floor.",
             "pipes close beside concrete under a ceiling": "Pipes hung under a ceiling are compared by the line drawn for them. How thick they are is not read, "
                                                            "so one that passes close beside a column or a wall is not listed.",
+            "stud rails": "Stud rails in the slab round a column are not read, so a sleeve or a pipe that stands between them, clear of the column itself, is "
+                          "not listed. Look for them on the structural plan before drilling or pouring near a column.",
             "slab penetrations": "Whether each opening through a floor is approved is not checked."}.get(what)
 
 

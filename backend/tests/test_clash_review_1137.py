@@ -570,7 +570,7 @@ class SiteSentenceFromTheNumbers(unittest.TestCase):
             self.assertNotIn("touching", t.split(".")[0])
         m0 = self._m(ov=0.0, gap=0.0)
         m0["_geo"]["measures"][0]["line_in"] = 0.89
-        self.assertIn("a gap under one drawn line (0.9 in at this scale)", X.site_sentence([m0]))
+        self.assertIn("any gap between them is less than the thickness of a drawn line (0.9 in at this scale)", X.site_sentence([m0]))
         self.assertIn("2.3 in", X.site_sentence([self._m(depth=2.33, what="riser")]))
 
     def test_the_largest_of_several_numbers_is_the_one_said(self):

@@ -13,6 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib import plan_cells as PC  # noqa: E402
 from lib import plan_clash as C  # noqa: E402
+from lib import plan_clash_concrete as C_X  # noqa: E402
 from tests.test_clash_concrete_rules import A3, PAGES, REG, SCALES, box, sleeve, stack, struct  # noqa: E402
 
 SKIP = {"track": "t", "s_sheet": {"page_id": "s3", "sheet_number": "S-202.00"}, "a_sheet": dict(A3), "levels": ["FLOOR_3"],
@@ -72,16 +73,17 @@ def test_every_pipe_in_a_place_is_marked_on_its_picture():
     assert all(x0 < m[0] < x1 and y0 < m[1] < y1 for m in crop[0]["marks"])
 
 
-@pytest.mark.parametrize("gap,listed", [(-0.3, True), (0.04, True), (0.2, True), (0.53, True), (0.85, True), (1.6, False)])
+@pytest.mark.parametrize("gap,listed", [(-0.3, True), (0.04, True), (0.2, True), (0.53, True), (0.85, True), (1.6, None), (6.0, False)])
 def test_a_riser_a_hair_outside_a_member_is_listed_as_a_sleeve_is(gap, listed):
-    """The gap in inches; one drawn line is 0.89 in at this scale."""
+    """The gap in inches; one drawn line is 0.89 in at this scale. None: listed for the pipe alone, whose size nobody could read and which is held
+    against the concrete as far as the largest usual pipe reaches; a hole is as large as it is drawn."""
     for element in ("column", "shear_wall", "beam"):
         r = 2.25
         x = 120 + gap * 1.125 + r
         for what in ({"plumbing": [stack(x, 110, r)]}, {"sleeves": [sleeve(x, 110, 4)]}):
             res = result(rows=[struct(element, box(100, 80, 20, 60))], **what)
             assert res["flags"] == [] or gap < 0
-            assert bool(res["within_tolerance"] or res["flags"]) == listed, (element, gap, list(what))
+            assert bool(res["within_tolerance"] or res["flags"]) == ("plumbing" in what if listed is None else listed), (element, gap, list(what))
     if listed and gap > 0:
         note = payload(result(rows=[struct("column", box(100, 80, 20, 60))], plumbing=[stack(x, 110, r)]))["items"][0]
         assert "reaches" not in note["title"]
@@ -175,3 +177,54 @@ def test_a_shape_in_thousands_of_pieces_is_compared_only_where_the_pipe_is(monke
     got = K.unread_hits([z], "3", risers, [], [], 1.125)
     assert [h["marks"][0][:2] for _z, h in got] == [[400, 200], [902, 455.5]]
     assert asked[0] < 600
+
+
+def test_an_empty_list_speaks_plainly_and_says_stud_rails_are_not_read():
+    """With something found and with nothing found: no name of the program's own, and what is not read round a column is said."""
+    for pipes in ([stack(300, 300, 2.0)], [stack(1010, 1010)]):
+        out = payload(result(plumbing=pipes))
+        names = {n["what"] for n in out["not_checked"]}
+        raw = {l["what"] for l in C_X.CONCRETE_LIMITS} | {"wide outlines"}
+        assert not names & (raw - {"rebar"}), names & raw
+        rails = [n for n in out["not_checked"] if n["what"] == "Stud rails round a column"]
+        assert len(rails) == 1 and "is not listed" in rails[0]["line"]
+
+
+@pytest.mark.parametrize("element, word", [("column", "column"), ("shear_wall", "wall"), ("beam", "beam")])
+@pytest.mark.parametrize("x", [110, 120 + 2.3])
+def test_a_place_says_the_member_it_is_about(element, word, x):
+    out = payload(result(rows=[struct(element, box(100, 80, 20, 60))], plumbing=[stack(x, 110, 2.25)]))
+    (it,) = out["items"]
+    said = " ".join([it["title"], it["place"], *it["story"]]).lower()
+    assert word in said and not [w for w in ("column", "wall", "beam") if w != word and w in said], said
+
+
+@pytest.mark.parametrize("title, role", [(t, "plumbing") for t in (
+    "GROUND FLOOR PLUMBING PLAN", "7TH FLOOR & ROOF PLUMBING PLAN", "TYPICAL FLOOR PLUMBING PLAN", "PENTHOUSE PLUMBING PLAN", "CELLAR & 1ST FLOOR PLUMBING PLAN",
+    "4TH FLOOR PLUMBING PLAN - PART 1", None)] + [("SLEEVES", "sleeve")])
+def test_a_drawing_whose_floor_is_not_known_is_named_as_not_compared(title, role):
+    """The card counts these (planTools.sheetsNotCompared), so "None found" never stands over a drawing nobody compared."""
+    from lib import plan_clash_pages as P
+    new = {"page_id": "x7", "sheet_number": "P-107.00" if role == "plumbing" else None, "sheet_title": title}
+    pages = PAGES + [new]
+    sheets = [{"record_type": "sleeve_sheet", "status": "refused", "track": "t", "floor": None, "sheet": dict(new), "a_sheet": None, "reason": "the title names no floor"}]
+    rows = P.page_rows(pages=pages, page_tracks={p["page_id"]: "t" for p in pages}, used=set(), sleeve_sheets=sheets if role == "sleeve" else [])
+    (mine,) = [r for r in rows if r["page_id"] == "x7"]
+    assert (mine["role"], mine["state"]) == (role, "not_compared") and mine["why"]
+
+
+def test_a_pipe_beyond_a_long_grid_line_is_read(tmp_path):
+    """A grid, match or property line as long as the title block's rule cuts nothing off: the plumbing reader keeps what stands beyond it, and still
+    leaves out what is drawn in the title block."""
+    from lib import plan_stacks as PS
+    from tests.test_a_place_the_app_cannot_name_is_an_item import sheet
+
+    def ring(x, y, r=4.0):
+        k = 0.5523 * r
+        return (f"0 G 0.7 w {x + r} {y} m {x + r} {y + k} {x + k} {y + r} {x} {y + r} c {x - k} {y + r} {x - r} {y + k} {x - r} {y} c "
+                f"{x - r} {y - k} {x - k} {y - r} {x} {y - r} c {x + k} {y - r} {x + r} {y - k} {x + r} {y} c h S\n")
+    lines = "".join(f"0 G 0.7 w {a} {b} m {c} {d} l S\n" for a, b, c, d in page_lines(cross=3))
+    page = sheet(tmp_path, lines + ring(400, 300) + ring(760, 300) + ring(920, 300))
+    got = PS.Sheet(page)
+    assert got.edge == 860
+    assert sorted(round(c["x"]) for c in got.circles) == [400, 760]
