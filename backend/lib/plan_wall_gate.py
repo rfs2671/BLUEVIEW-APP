@@ -54,6 +54,19 @@ def _body(w: Dict[str, Any]):
     return unary_union([box(*r) for r in w["cover"] if r[2] > r[0] and r[3] > r[1]]) if w.get("cover") else unary_union(_polys(w))
 
 
+#: ... and in its doorway when it is this near (inches) an end of it, between its faces
+DOORWAY_IN = 48.0
+
+
+def _in_doorway(w: Dict[str, Any], end, ppi: Optional[float]) -> bool:
+    if not ppi or w.get("quads") or w.get("axis") not in ("h", "v"):
+        return False
+    a = 0 if w["axis"] == "h" else 1
+    at = (end.x, end.y)
+    return any(r[1 - a] - END_PT <= at[1 - a] <= r[3 - a] + END_PT and max(r[a] - at[a], at[a] - r[a + 2]) <= DOORWAY_IN * ppi
+               for r in w.get("pieces") or [])
+
+
 # -- the evidence -----------------------------------------------------------
 
 def _sure(w: Dict[str, Any]) -> int:
@@ -156,6 +169,55 @@ def _furring_ends(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]
                         p["lf"] = round(max(0.0, float(p.get("lf") or 0) + ft), 2)
                         p["drawn_lf"] = round(max(0.0, float(p.get("drawn_lf") or 0) + ft), 2)
                     break
+
+
+#: a gap no longer than this (inches) between two stretches of one double wall is where the studs of a wall that meets it stand
+STEM_IN = 12.0
+
+
+def _stems(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], ppi_of) -> None:
+    """A DOUBLE WALL (two skins round a chase) RUNS ON PAST A WALL THAT MEETS ONE OF ITS SKINS (2026-12-25). The studs of that wall
+    break the skin it meets, so the two skins together stop there; the other skin and the space between run on. The gap is the
+    double wall's when a wall across it ends there, coming from one side only: it goes to the longer of the two stretches."""
+    def ok(w):
+        return w.get("axis") in ("h", "v") and not w.get("quads") and w.get("pieces") and w.get("status") != "not_counted"
+    twos = [i for i, w in enumerate(walls) if ok(w) and w.get("kind") == "chase" and len(w["pieces"]) == 1]
+    for i in twos:
+        for j in twos:
+            w, z, ppi = walls[i], walls[j], ppi_of(rows[i])
+            a = 0 if w["axis"] == "h" else 1
+            side = 1 - a
+            p, q = w["pieces"][0], z["pieces"][0]
+            if i == j or not ppi or z["axis"] != w["axis"] or z.get("viewport") != w.get("viewport") or w.get("type") != z.get("type") \
+                    or abs(p[side] - q[side]) > 1.0 or abs(p[side + 2] - q[side + 2]) > 1.0 or not 0.3 < q[a] - p[a + 2] <= STEM_IN * ppi:
+                continue
+            g0, g1 = p[a + 2], q[a]
+            sides, inside = set(), False
+            for k, o in enumerate(walls):
+                if k in (i, j) or not ok(o) or o.get("viewport") != w.get("viewport"):
+                    continue
+                for r in o["pieces"]:
+                    if min(r[a + 2], g1) - max(r[a], g0) <= 0.3 or min(r[side + 2], p[side + 2]) - max(r[side], p[side]) < -1.0:
+                        continue
+                    if o["axis"] == w["axis"] or not (r[a] <= g0 + 1.0 and r[a + 2] >= g1 - 1.0):
+                        inside = True
+                    elif r[side] < p[side] - 1.0 and r[side + 2] < p[side + 2] - 1.0:
+                        sides.add(0)
+                    elif r[side + 2] > p[side + 2] + 1.0 and r[side] > p[side] + 1.0:
+                        sides.add(1)
+                    else:
+                        inside = True                     # (it runs through the double wall)
+            if inside or len(sides) != 1:
+                continue
+            k = i if p[a + 2] - p[a] >= q[a + 2] - q[a] else j
+            new = [float(v) for v in walls[k]["pieces"][0]]
+            new[a + 2 if k == i else a] = g1 if k == i else g0
+            ft = (g1 - g0) / ppi / 12.0
+            pay = rows[k]["payload"]
+            walls[k]["pieces"] = pay["pieces"] = [new]
+            pay["rect"] = list(new)
+            pay["lf"] = round(float(pay.get("lf") or 0) + ft, 2)
+            pay["joint_lf"] = round(float(pay.get("joint_lf") or 0) + ft, 2)
 
 
 def _join(spans):
@@ -262,6 +324,7 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
     mine = [r for r in rows if (r.get("payload") or {}).get("kind") == "wall"]
     if len(mine) != len(walls):
         return
+    _stems(walls, mine, ppi_of)
     _furring_ends(walls, mine, ppi_of)
     _once(walls, mine, ppi_of)
     if result.get("columns_drawn"):
@@ -296,6 +359,9 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
             if polys[i] is None:
                 continue
             ends = end is not None and whole[i].distance(end) <= END_PT
+            if key == (str((w.get("tag_beside") or [""])[0]), *[round(float(z), 1) for z in (w.get("tag_beside") or ["", 0, 0])[1:]]):
+                on_rows[key] = True                      # (the wall it stands beside took its type from it)
+                continue
             # (a tag's own wall from end to end: its leader may end where one of the wall's faces is missing)
             if end is not None and norm_tag_text(key[0]) in [norm_tag_text(str(t)) for t in w.get("tags") or []] and box(*polys[i].bounds).distance(end) <= END_PT:
                 on_rows[key] = True
@@ -318,6 +384,10 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
                     r["into"] = [round(float(z), 1) for z in mine[into[0]]["payload"].get("rect") or ()]
             if key[0] and r not in p.setdefault("rivals", []):
                 p["rivals"].append(r)
+        if end is not None and not on_rows.get(key) and any(
+                norm_tag_text(key[0]) in [norm_tag_text(str(t)) for t in w.get("tags") or []]
+                and _in_doorway(w, end, ppi_of(mine[i])) for i, w in enumerate(walls)):
+            on_rows[key] = True                          # its leader ends in the doorway of its own wall
         on_rows.setdefault(key, False)
     unknown = {norm_tag_text(str(g["tag"])) for g in leaders if g.get("state") == "unknown"}
     for r in mine:

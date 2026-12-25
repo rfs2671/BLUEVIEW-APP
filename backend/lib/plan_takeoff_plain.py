@@ -683,14 +683,18 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 continue
             kind = "area" if l.basis.startswith("Gross SF") else "length"
             d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit, "meas": [],
-                                                                     "least": []})
+                                                                     "least": [], "open": 0.0})
+            # SOLID WALL IS WHAT IS ORDERED (2026-12-25): a window, a door or a wide opening is never in a length of wall; its
+            # feet are said beside it
+            gone = float(getattr(l, "openings_lf", None) or 0.0) if kind == "length" else 0.0
             # A FLOOR WITH AN OPEN LAYER (lib.plan_takeoff_trades.AT_LEAST): its proven walls, at least
             note = str(getattr(l, "note", "") or "")
             if note.startswith("at least:"):
                 d["least"].append(note.split(";")[1].strip() if ";" in note else "")
             # ONE PLAN TITLED FOR FLOORS 5, 6, 7 counts once per named floor (ruling 2026-12-17), as the doors do
             for f in ([str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]):
-                d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0)
+                d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0) - gone
+                d["open"] += gone
                 d["conf"] = d["conf"] or l.status != "Verified"
                 if "measured wall runs" in l.basis and f not in d["meas"]:
                     d["meas"].append(f)
@@ -726,6 +730,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 where = ", ".join(d["meas"])
                 cav = (f"some door headers are not counted (floor{'s' if len(d['meas']) > 1 else ''} {where}); "
                        "a framer must add those headers")
+            if d["open"] > 0.05:
+                what = f"{item} (length, {_ft(d['open'])} of openings left out)"
             least = list(dict.fromkeys(x for x in d["least"] if x))
             rows.append(Item(sk, TRADE_NAME["Walls"], what + (AT_LEAST_NAME if d["least"] else ""), _r(tot), _unit(d["unit"]),
                              not d["conf"] and not d["least"], "", tuple((f, _r(v)) for f, v in d["fl"].items()), caveat=cav,

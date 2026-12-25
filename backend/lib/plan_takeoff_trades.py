@@ -147,6 +147,8 @@ class TLine(NamedTuple):
     held_why: str = ""
     held_tag: str = ""
     # the tag they carry is a type: that type's total is not the whole of it while these feet are held
+    # A GROSS LINE'S OPENINGS (2026-12-25): the feet of windows, doors and wide openings inside `qty`, no solid wall
+    openings_lf: Optional[float] = None
 
 
 class Total(NamedTuple):
@@ -480,7 +482,13 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         # A FLOOR WITH A LAYER NOBODY HAS ANSWERED (a layer outside the closed vocabulary that draws paired faces,
         # lib.plan_layer_questions): ONE refusal for the rest of the floor, naming the layer, and its PROVEN walls
         # stated AT LEAST beside it (2026-12-23: an open question never hides the walls the drawing proves)
-        unl = [r.get("payload") or {} for r in prs if (r.get("payload") or {}).get("kind") == "unlisted_layer"]
+        no_say = _lq.layer_undecided(prs)
+        unl = [r.get("payload") or {} for r in prs if (r.get("payload") or {}).get("kind") == "unlisted_layer" and id(r) not in no_say]
+        for r in prs:
+            if id(r) in no_say:
+                p_ = r.get("payload") or {}
+                refuse("Lines on a layer that is not a wall layer by name", f"layer {p_.get('layer')!r}, {float(p_.get('paired_lf') or 0):g} LF",
+                       f"not asked whether they are walls: {no_say[id(r)]}", qty_note="in no figure")
         hold = _lq.floor_hold(track, unl, layer_says, left_out) if unl else ""
         if hold:
             open_ = [p_ for p_ in unl if layer_says.get((track, _lq.layer_key(p_.get("layer")))) != _lq.NO]
@@ -865,6 +873,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 nd = _doorways_left(gl, door_ft)
                 a["door_left_ft"] = a.get("door_left_ft", 0.0) + door_ft
                 a["door_left_n"] = None if nd is None or a.get("door_left_n", 0) is None else a.get("door_left_n", 0) + nd
+            a["window_left"] = a.get("window_left", 0.0) + max(0.0, net - lf - door_ft)
             a["n"] += 1
             if p.get("confirmed_by"):
                 a.setdefault("people", defaultdict(float))[p["confirmed_by"]] += lf
@@ -1046,7 +1055,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 if a.get("corner_trim", 0.0) > 0.005 else "") if x)]
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
-                           basis=gross_basis, qty=_r2(a["gross"]),
+                           basis=gross_basis, qty=_r2(a["gross"]), openings_lf=_r2(max(0.0, a["gross"] - a.get("solid", 0.0))),
                            note="; ".join(note + gnote + [SF_REFUSED_NOTE]), **common))
         for mat_, basis_, said_ in (("studs", "Framing LF (plus headers)", "the studs the legend entry lists beside the concrete"),
                                     ("furring", "Furring LF", "the furring or channel the legend entry lists")):
@@ -1061,6 +1070,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             nn.append((f"still includes {nd} doorway{'s' if nd != 1 else ''} ({ft:g} LF), not deducted" if nd
                        else f"still includes {ft:g} LF of doorway, not deducted")
                       + ": no door or window symbol is matched at them, and a doorway's height is not drawn")
+        if a.get("window_left", 0.0) > RECONCILE_FT:
+            nn.append(f"still includes {_r2(a['window_left']):g} LF of windows, not deducted: no window symbol is matched at them; "
+                      f"the solid wall is {_r2(a.get('solid', 0.0)):g} LF")
         ins = _tag_counts([f"{t} {k}" for t, k, i, _o in a.get("touch", []) if i])
         outs = _tag_counts([f"{t} {k}" for t, k, i, _o in a.get("touch", []) if not i])
         if ins:
@@ -1103,6 +1115,8 @@ NOT_WALL_INK = frozenset({"dashed lines", "stair lines", "boxes against a wall",
 #: ... and the others in the few words the contractor's page has room for
 INK_WORDS = {"concrete, not measured": "concrete drawn as one shape that is not a plain rectangle",
              "painted, not read": "painted like a concrete wall, without its dots",
+             "piece against a column": "a short piece of wall against a column, its end cut at an angle",
+             "tagged, drawn solid": "drawn as solid strips that were not read as walls",
              "one face only": "only one face of a wall is drawn",
              "furring in front of a wall": "furring or a lining drawn in front of a counted wall",
              "a column's wrap": "boards around a column that stands in a counted wall",

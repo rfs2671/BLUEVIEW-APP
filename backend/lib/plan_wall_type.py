@@ -67,8 +67,10 @@ class Read:
         self.asked = lq.Asked(wall_rows, a)
         # an answer about one tag or one wall stands only while its question is still raised: it can always be changed
         live = self.asked.ids | self.asked.left_out
+        # (a wall between two tags is in a question whose id changes with its walls: raised while any of them is asked about)
         a = {q: d for q, d in a.items() if d.get("kind") not in (lq.TAG_Q, lq.BETWEEN_Q)
-             or lq.question_id(d.get("track"), d.get("key")) in live}
+             or lq.question_id(d.get("track"), d.get("key")) in live
+             or d.get("kind") == lq.BETWEEN_Q and any(self.asked.of_wall(str(d.get("track")), str(s)) for s in d.get("covers") or ())}
         self.legend_answers = {(str(d.get("track")), str(d.get("key"))): d for d in a.values()
                                if str(d.get("key") or "").startswith(("CONFLICT:", "STUD:"))}
         self.thick_says = lq.thickness_says(a)
@@ -171,6 +173,15 @@ class Read:
                 drawn = p.get("drawn_in") if p.get("drawn_in") is not None else p["thickness_options"][0]["thick_in"]
                 by = (f"{lq._inches(drawn)} walls with no tag, typed {hit[0]} by {hit[1] or 'a person'}'s answer: not tagged on "
                       f"the drawing")
+        # A TAGGED PIECE ASKED WITH THE WALL IT IS A PART OF (lib.plan_layer_questions.tagged_in_line)
+        off = p.get("legend") if p.get("legend_mismatch") and status == "typed" else None
+        lined = bool(off) and lq.question_id(track, lq.mismatch_key(p)) not in (self.asked.ids | self.asked.left_out) \
+            and self.asked.of_wall(track, sig)
+        lp = self.between_picks.get((track, sig)) if lined else None
+        if lp:
+            by = (f"typed {lp[0]} by {lp[1] or 'a person'}'s answer for the wall it is a part of: tagged {wt}, which the legend draws "
+                  f"{_fi(float(off.get('thick_in') or 0))} thick, and drawn {_fi(float(p.get('thick_in') or 0))}")
+            wt = lp[0]
         if status == "typed" and wt:
             wt = str(wt)
             k = (track, wt)
@@ -206,20 +217,21 @@ class Read:
                 note = (note + "; " if note else "") + (
                     f"drawn {_fi(b_['drawn_in'])} between its two face lines and {_fi(b_['with_in'])} more to the line outside them: "
                     f"{_fi(b_['total_in'])}, as the legend")
-            if p.get("legend_mismatch") and not why:
+            if p.get("legend_mismatch") and not why and not lp:
                 lg = p.get("legend") or {}
                 key = lq.mismatch_key(p)
                 a = (self.mismatch_says.get((track, key, sig)) or ("",))[0]
-                if a == "no":
+                if a == "no" or lined == "answered":
                     # its drawing carries the tag all the same: named so, never "no tag reaches it"
                     status, by = "untyped", (f"tagged {wt}, which a person said it is not (drawn "
                                              f"{_fi(float(p.get('thick_in') or 0))} thick, the legend gives "
                                              f"{_fi(float(lg.get('thick_in') or 0))})")
                 elif a != "yes":
-                    not_asked = lq.question_id(track, key) in self.left_out
+                    not_asked = lined == "not asked" if lined else lq.question_id(track, key) in self.left_out
+                    no_q = self.asked.why_not_wall(track, sig) if lined else self.asked.why_not(lq.question_id(track, key))
                     why = (f"tagged {wt}, drawn {_fi(float(p.get('thick_in') or 0))} thick between its two face lines; the legend on {lg.get('sheet')} "
                            f"gives {wt} as {_fi(float(lg.get('thick_in') or 0))}: "
-                           + (f"type not known ({self.asked.why_not(lq.question_id(track, key))})" if not_asked else f"not counted as {wt} until a person answers"))
+                           + (f"type not known ({no_q})" if not_asked else f"not counted as {wt} until a person answers"))
                     held = {"key": "mismatch", "say": "drawn thickness differs from the legend", "open": not not_asked}
         return Said(status, wt, why, held, by, note, two, legend)
 

@@ -1666,13 +1666,15 @@ def type_from_unattached_tags(w: Dict[str, Any], mkind: str, thick_in: float, in
     if len(beside) == 1 and len(fits) == 1:
         u = fits[0]
         t = norm_tag_text(u["text"])
-        return {"status": TYPED, "type": t, "why": "", "type_by": "tag beside the wall", "tags": [],
-                "type_note": (f"type read from the {u['text']} tag standing beside this wall (its leader is not drawn): the legend gives "
+        led = "its leader ends beside it, on no wall" if u.get("drawn_leader") else "its leader is not drawn"
+        return {"status": TYPED, "type": t, "why": "", "type_by": "tag beside the wall", "tags": [], "tag_beside": [u["text"], u["x"], u["y"]],
+                "type_note": (f"type read from the {u['text']} tag standing beside this wall ({led}): the legend gives "
                               f"{u['text']} as a {mkind} wall of this thickness, and no other wall stands beside that tag")}
     other = sorted({norm_tag_text(u["text"]) for u in beside if norm_tag_text(u["text"]) != inferred})
     if inferred and other:
+        led = "ends on no wall" if any(u.get("drawn_leader") for u in beside if norm_tag_text(u["text"]) in other) else "is not drawn"
         return {"status": UNTYPED, "type": None, "why": "", "unattached_near": other, "type_by": None,
-                "type_note": (f"a {' and '.join(other)} tag stands next to this wall but its leader is not drawn: type not chosen "
+                "type_note": (f"a {' and '.join(other)} tag stands next to this wall but its leader {led}: type not chosen "
                               f"(the legend would give {inferred})")}
     return None
 
@@ -1753,6 +1755,41 @@ def _attach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[Optional[int], s
     if len(hits) == 1:
         return hits[0], "diamond on it"
     return None, f"no leader, and the diamond touches {len(hits)} walls"
+
+
+#: the doorway of a wall reaches at most this far (inches) from the wall's end to a leader's end drawn in it
+DOORWAY_IN = 48.0
+
+
+def walls_of_its_doorway(leaders: Sequence[Sequence[float]], ents: Sequence[tuple], polys: Sequence[Any], want: Optional[Sequence[float]],
+                         ppi: float, labels: Sequence[Tuple[float, float, float]]) -> List[int]:
+    """A LEADER THAT ENDS IN THE DOORWAY OF A WALL NAMES THAT WALL (2026-12-25): its end lies between the wall's two faces carried
+    on past the wall's end, at the jamb or in an opening whose door or window label is printed there, with nothing else drawn
+    between. One line of framed wall, as thick as the tag's type, standing on BOTH sides of the opening: its two stretches. [] for
+    anything less (a pier with no wall past the opening is no doorway's wall)."""
+    from shapely.geometry import LineString
+    got: Dict[int, float] = {}
+    for ld in leaders if want else ():
+        x, y = float(ld[2]), float(ld[3])
+        for i, (kind, r, t_in) in enumerate(ents):
+            if kind != "partition" or not any(abs(t_in - w) <= THICK_SNAP_IN + 0.25 for w in want):
+                continue
+            u, _u, n, _n = _proj([(x, y)], r["ang"])
+            f = _face_pieces(r)
+            u0, u1, n0, n1 = min(q[0] for q in f), max(q[1] for q in f), min(q[2] for q in f), max(q[3] for q in f)
+            off = max(u0 - u, u - u1)
+            if not (n0 <= n <= n1) or not 0 < off <= DOORWAY_IN * ppi:
+                continue
+            if off > END_REACH_PT and not any(math.hypot(lx - x, ly - y) <= max(DOORWAY_IN / 2, wid / 2) * ppi for lx, ly, wid in labels):
+                continue
+            end = u0 if u < u0 else u1
+            (ax, ay), _b, (bx, by), _d = _unproj(r["ang"], end, u, (n0 + n1) / 2, (n0 + n1) / 2)
+            way = LineString([(ax, ay), (bx, by)])
+            if any(k != i and p.intersects(way) for k, p in enumerate(polys)):
+                continue
+            got[i] = u - u0
+    line = {(round(ents[i][1]["ang"], 1), round(sum(sum(q[2:4]) / 2 for q in _face_pieces(ents[i][1])) / len(ents[i][1]["pieces"]) / 2)) for i in got}
+    return sorted(got) if len(got) == 2 and min(got.values()) < 0 < max(got.values()) and len(line) == 1 else []
 
 
 #: a closing line lies this near the end of the body, across at least this share of its thickness
@@ -1885,9 +1922,11 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             for j in reached_:
                 rows[j].setdefault("tag_leaders", []).append(
                     (norm_tag_text(t["text"]), st_ or ("names it" if j in mine_ else "other")))
+        if not named and lds_:
+            named = walls_of_its_doorway(lds_, ents, allpoly, (legend.get("by_tag") or {}).get(t["text"]), ppi, opening_labels)
         if not named:
             unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how,
-                               "box": [round(v, 1) for v in (t.get("box") or ())]})
+                               "box": [round(v, 1) for v in (t.get("box") or ())], **({"drawn_leader": True} if lds_ else {})})
             said_()
             continue
         for i in named:
@@ -1929,6 +1968,12 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         for p in _face_pieces(c):
             allp.append(Polygon(_unproj(c["ang"], p[0], p[1], p[2], p[3])))
             meta.append(-1)
+    for i, (kind, _r, _t) in enumerate(ents):   # (a chase is its two skins: an end meets a skin where the other one has stopped)
+        if kind == "chase":
+            for skin in cl["chases"][i - (len(ents) - len(cl["chases"]))]:
+                for p in _face_pieces(skin):
+                    allp.append(Polygon(_unproj(skin["ang"], *p)))
+                    meta.append(-1)
     for q in odd_polys:                  # (paint no wall reads - a chamfer, a triangle - is still something the end meets)
         allp.append(q)
         meta.append(-1)
@@ -2090,6 +2135,9 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                 w["type_why"] = why
         if w.get("tag_note"):
             w["type_note"] = (w["type_note"] + "; " if w.get("type_note") else "") + w["tag_note"]
+    # (a tag that types the wall it stands beside names a wall: it is on no list of tags that name none)
+    took = {tuple(w["tag_beside"]) for w in rows if w.get("tag_beside")}
+    unattached = [u for u in unattached if (u["text"], u["x"], u["y"]) not in took]
     return {"rows": rows, "ents": ents, "unattached": unattached, "polys": polys_of}
 
 
@@ -2114,6 +2162,8 @@ SPECK_IN = 1.0
 #: a leftover touching a wall (within this) and no longer than this is a corner piece of that wall
 LEFTOVER_TOUCH_PT = 1.0
 LEFTOVER_CORNER_IN = 48.0
+#: a leftover piece thinner than this (inches) is a skin's edge, no wall
+ODD_PIECE_IN = 2.0
 #: a body thicker than this (the thickest wall of the legend + a few inches) is not read as a wall of an odd thickness
 THICK_MAX_IN = 14.0
 PROOF_BY = "the architect's wall shading"
@@ -2200,6 +2250,14 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
                      "face_strips": len(c.get("face_strips", ())), "face_framed": len(c.get("face_framed", ())),
                      **fp[id(c)], "printed_size": printed_size_of(faces["size_in"], printed)})
     not_measured = []
+    # A PIECE OF WALL THAT ONLY A COLUMN TOUCHES is no wall's corner (2026-12-25): named with its feet
+    alone_ = [a_ for a_ in absorbed if a_["wall_ids"] == [-1] and min(a_["size_in"]) >= ODD_PIECE_IN]
+    if alone_:
+        for a_ in alone_:
+            a_["why"] = "a piece painted as wall that only a column touches: named, not measured"
+        not_measured.append({"what": "piece against a column", "why": "painted as wall between a column and an opening, its end cut at an angle by the "
+                             "column: not read as a wall, in no figure", "lf": round(sum(max(a_["size_in"]) for a_ in alone_) / 12.0, 2), "n": len(alone_),
+                             "places": [a_["rect"] for a_ in alone_], "viewport": viewport})
     for u_ in tr["undotted"]:
         b_ = u_["poly"].bounds
         like = ", ".join(sorted({sm["tag"] for sm in paint["samples"] if any(l[0] == u_["colour"] for l in sm["layers"])}))

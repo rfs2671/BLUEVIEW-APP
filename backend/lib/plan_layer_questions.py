@@ -99,8 +99,11 @@ def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out.append({"id": question_id(tr, key), "kind": kind, "track": tr, "key": key, "tag": tag, "layer": "",
                     "why": p.get("why"), "places": places, "pages": [], "paired_lf": 0.0, "geometry_hash": geo})
     mm: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    lined = {id(m) for ms in tagged_in_line(wall_rows).values() for m in ms}
     for r in wall_rows:
         p = r.get("payload") or {}
+        if id(r) in lined:
+            continue                                   # asked with the wall it is a part of (_between_each)
         if p.get("kind") == "wall" and (p.get("legend_mismatch") or p.get("tag_mismatch")):
             mm[(_track(r), mismatch_key(p))].append(r)
     for (tr, key), rs in sorted(mm.items()):
@@ -166,13 +169,40 @@ def units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             + between_units(wall_rows))
 
 
+#: a drawing titled so, naming no floor, is no floor plan
+_NO_FLOOR_PLAN = re.compile(r"\b(?:SITE|PLOT|ELEVATIONS?|SECTIONS?|DETAILS?|RISERS?|DIAGRAMS?)\b", re.I)
+
+
+def layer_undecided(wall_rows: Sequence[Dict[str, Any]]) -> Dict[int, str]:
+    """{id(a layer's row): why its question is not asked}: an answer that could count no wall (2026-12-25). The sheet's walls are
+    not counted for another reason, or every drawing the lines are in is no floor plan."""
+    from lib.plan_sheet_roles import title_levels
+    refused = {(r.get("page_id"), _track(r)): str((r.get("payload") or {}).get("why") or "") for r in wall_rows
+               if (r.get("payload") or {}).get("kind") == "refused_sheet"}
+    out = {}
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "unlisted_layer":
+            continue
+        why = refused.get((r.get("page_id"), _track(r))) or ""
+        titles = [str(t or "") for t in p.get("viewports") or []]
+        if why and not why.startswith("no wall layer"):
+            out[id(r)] = f"no wall is counted on this sheet whatever the answer: {why}"
+        elif titles and all(_NO_FLOOR_PLAN.search(t) and not title_levels(t) for t in titles):
+            out[id(r)] = f"they are on {', '.join(dict.fromkeys(titles))}, which is no floor plan"
+    return out
+
+
 def layer_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """One question per (set, layer), with every floor it draws paired faces on, the floor with the most first."""
+    """One question per (set, layer), with every floor it draws paired faces on, the floor with the most first. Lines whose
+    answer could count no wall are not asked about (layer_undecided)."""
+    no = layer_undecided(wall_rows)
+    walls_on = {str(r.get("page_id")) for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"}
     by: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     names: Dict[Tuple[str, str], str] = {}
     for r in wall_rows:
         p = r.get("payload") or {}
-        if p.get("kind") != "unlisted_layer":
+        if p.get("kind") != "unlisted_layer" or id(r) in no:
             continue
         k = (_track(r), layer_key(p.get("layer")))
         names.setdefault(k, str(p.get("layer")))
@@ -185,7 +215,7 @@ def layer_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             pages.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
                           "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "page_number": r.get("page_number"),
                           "paired_lf": float(p.get("paired_lf") or 0), "rect": p.get("rect"), "pieces": p.get("pieces") or [],
-                          "n_pieces": p.get("n_pieces")})
+                          "n_pieces": p.get("n_pieces"), "walls_counted": str(r.get("page_id")) in walls_on})
         geo = hashlib.sha1(repr([lk, [(pg["file_hash"], pg["page_number"], round(pg["paired_lf"], 1), pg["n_pieces"])
                                       for pg in pages]]).encode()).hexdigest()[:16]
         out.append({"id": question_id(track, lk), "kind": KIND, "track": track, "layer": names[(track, lk)],
@@ -196,8 +226,40 @@ def layer_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def answer_of(u_or_qid: Any, answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The answer stored for a question, with its history. A question about a wall between two tags has every earlier answer
+    about its walls, or about walls of its look, in it (2026-12-25): its id is made of its walls, so another wall read, or one
+    read a little thinner, made it another question and what was said was gone without a word."""
     qid = u_or_qid["id"] if isinstance(u_or_qid, dict) else str(u_or_qid)
-    return (answers or {}).get(qid)
+    own = (answers or {}).get(qid)
+    if not isinstance(u_or_qid, dict) or u_or_qid.get("kind") != BETWEEN_Q:
+        return own
+    kin = [a for q, a in (answers or {}).items() if q != qid and _same_between(u_or_qid, a)]
+    if not kin:
+        return own
+    evs = _events_once([own] * bool(own) + kin)
+    last = own or evs[-1]
+    return dict({k: v for k, v in last.items() if k != "history"}, rev=int((own or {}).get("rev") or 1) if own else 0,
+                history=[{k: v for k, v in e.items() if k not in ("history", "_id", "rev")} for e in evs if e is not last])
+
+
+def _events_once(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every answer of these stored answers, oldest first, each once (one is in the history of the next)."""
+    seen: Dict[str, Dict[str, Any]] = {}
+    for d in docs:
+        for e in events_of(d):
+            seen.setdefault(repr([str(e.get(k)) for k in ("answered_by", "answered_at", "answer", "choice", "question_id")]), e)
+    return sorted(seen.values(), key=_when_key)
+
+
+def _same_between(u: Dict[str, Any], a: Dict[str, Any]) -> bool:
+    """Is a stored answer about this question's walls, or about walls between the same types, drawn as thick?"""
+    from lib.plan_wall_legend import ALIKE_IN
+    if a.get("kind") != BETWEEN_Q or str(a.get("track")) != str(u.get("track")):
+        return False
+    if set(map(str, a.get("covers") or ())) & set(map(str, u.get("covers") or ())):
+        return True
+    return set(a.get("options") or ()) == set(u.get("options") or ()) and a.get("thickness_in") is not None \
+        and u.get("thickness_in") is not None and abs(float(a["thickness_in"]) - float(u["thickness_in"])) <= ALIKE_IN
 
 
 def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[str]:
@@ -225,7 +287,7 @@ def is_answered(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> bool:
 
 
 def rev_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> int:
-    a = answer_of(u, answers)
+    a = answer_of(u["id"], answers)
     return 0 if not a else int(a.get("rev") or 1)
 
 
@@ -439,6 +501,16 @@ def _stale_words(st: Dict[str, Any]) -> str:
 ABOUT_WALLS = ("wall_thickness", "tag_wall", "wall_between_types", "legend_mismatch")
 
 
+def _layer_finishes(u: Dict[str, Any], sheets: Sequence[str]) -> str:
+    """What answering about a layer does: a count is confirmed only on a sheet that has one (2026-12-25)."""
+    on = list(dict.fromkeys(str(pg.get("sheet") or "") for pg in u["pages"] if pg.get("walls_counted", True)))
+    off = [s for s in sheets if s not in on]
+    return " ".join(x for x in (
+        f"Answering lets the wall count of {f'{len(on)} floors' if len(on) > 1 else on[0]} be confirmed." if on else "",
+        f"No wall is counted on {', '.join(off)} now, and a No leaves it so." if off else "",
+        "A Yes needs the drawings read again to count the new walls.") if x)
+
+
 def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     """One question as the questions screen shows it."""
     if u.get("kind") == THICK:
@@ -461,8 +533,7 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
             "help": (f"The red lines are everything the drawings put on the layer \"{u['layer']}\" that is drawn as two "
                      f"faces of something: {u['paired_lf']:g} LF on {len(sheets)} floor{'s' if many else ''}. The layer's "
                      f"name does not say what it is. Yes reads it as walls on every floor of this set; No leaves it out."),
-            "finishes": ("Answering lets the wall count of " + (f"{len(sheets)} floors" if many else str(first.get("sheet")))
-                         + " be confirmed. A Yes needs the drawings read again to count the new walls."),
+            "finishes": _layer_finishes(u, sheets),
             "floors": sheets, "sheets": sheets, "geometry_hash": u["geometry_hash"], "buttons": dict(BUTTONS),
             "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers), "answer": ans,
             **_standing_words(state_of(u, answers), "the layer's lines are in no figure", "")}
@@ -1327,7 +1398,8 @@ def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         g.append(u) if g else groups.append([u])
     out = []
     for g in groups:
-        if len(g) == 1:
+        n = sum(int(u.get("walls") or 1) for u in g)
+        if n == 1:
             out.append(g[0])
             continue
         g.sort(key=lambda u: (-u["lf"], u["key"]))
@@ -1338,7 +1410,8 @@ def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             old = pages.setdefault(str(pg.get("page_id") or (pg.get("file_id"), pg.get("page_number"))), dict(pg, paired_lf=0.0))
             old["paired_lf"] = round(old["paired_lf"] + float(pg["paired_lf"] or 0), 2)
         tiles = [dict(t, label=f"{t['label']}: picture {i}") for i, t in enumerate((t for u in g for t in u["tiles"]), 1)]
-        out.append(dict(a, id=question_id(a["track"], key), key=key, tiles=tiles, pages=list(pages.values()), walls=len(g),
+        out.append(dict(a, id=question_id(a["track"], key), key=key, tiles=tiles, pages=list(pages.values()), walls=n,
+                        tagged=[x for u in g for x in u.get("tagged") or ()],
                         openings=all(u["openings"] for u in g), lf=round(sum(u["lf"] for u in g), 2), covers=covers,
                         geometry_hash=hashlib.sha1(repr([key, covers]).encode()).hexdigest()[:16]))
     out.sort(key=lambda u: (-u["lf"], u["key"]))
@@ -1361,8 +1434,38 @@ def _between_options(p: Dict[str, Any]) -> Tuple[Dict[str, str], List[str]]:
     return said, off
 
 
+def tagged_in_line(wall_rows: Sequence[Dict[str, Any]]) -> Dict[int, List[Dict[str, Any]]]:
+    """{id(a wall between two tags): the walls that ONE WALL IS ASKED ABOUT ONCE with (2026-12-25)}: a wall that goes on from its end
+    between the same two faces, tagged one of its two types, which the legend draws in another thickness. It was asked by itself
+    "is it that type?", the one answer that is not true."""
+    far = 1.0
+    off = [r for r in wall_rows if (r.get("payload") or {}).get("legend_mismatch") and (r["payload"].get("rect"))
+           and r["payload"].get("source") != "unlayered" and r.get("status") == "typed"]
+    out: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    taken = set()
+    for r in wall_rows if off else ():
+        p = r.get("payload") or {}
+        if p.get("kind") != "wall" or r.get("status") != "ambiguous" or len(p.get("between_types") or []) < 2 \
+                or p.get("source") == "unlayered" or not p.get("rect"):
+            continue
+        opts, _off = _between_options(p)
+        i, j = (1, 0) if p.get("axis") == "h" else (0, 1)
+        a = p["rect"]
+        for m in off:
+            q = m["payload"]
+            b, t = q["rect"], str(q.get("wall_type"))
+            if id(m) in taken or not opts or t in opts or t not in map(str, p["between_types"]) or q.get("axis") != p.get("axis") \
+                    or _track(m) != _track(r) or str(m.get("page_id")) != str(r.get("page_id")) \
+                    or abs(a[i] - b[i]) > far or abs(a[i + 2] - b[i + 2]) > far or min(abs(a[j + 2] - b[j]), abs(b[j + 2] - a[j])) > far:
+                continue
+            taken.add(id(m))
+            out[id(r)].append(m)
+    return dict(out)
+
+
 def _between_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
+    lined = tagged_in_line(wall_rows)
     for r in wall_rows:
         p = r.get("payload") or {}
         if p.get("kind") != "wall" or r.get("status") != "ambiguous" or len(p.get("between_types") or []) < 2 \
@@ -1373,16 +1476,21 @@ def _between_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         opts, off = _between_options(p)
         if not opts:
             continue
+        more = lined.get(id(r)) or []
         tiles = [{"file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "page_number": r.get("page_number"),
-                  "rect": p["rect"], "pieces": p.get("pieces") or [p["rect"]], "label": str(r.get("sheet_number") or "")}]
+                  "rect": q["rect"], "pieces": q.get("pieces") or [q["rect"]], "label": str(r.get("sheet_number") or "")}
+                 for q in [p] + [m["payload"] for m in more]]
+        lf = float(p.get("lf") or 0) + sum(float(m["payload"].get("lf") or 0) for m in more)
         out.append({"id": question_id(tr, key), "kind": BETWEEN_Q, "track": tr, "key": key, "tag": "", "layer": "",
                     "options": opts, "off": off, "between": [str(t) for t in p["between_types"]], "tiles": tiles,
                     "openings": bool(p.get("between_openings")),
                     "pages": [{"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
                                "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
-                               "page_number": r.get("page_number"), "paired_lf": float(p.get("lf") or 0)}],
+                               "page_number": r.get("page_number"), "paired_lf": lf}],
+                    **({"walls": 1 + len(more), "tagged": [(str(m["payload"]["wall_type"]), float(m["payload"].get("lf") or 0))
+                                                           for m in more]} if more else {}),
                     "thickness_in": p.get("thick_in"), "fill": str(p.get("fill") or ""),
-                    "lf": round(float(p.get("lf") or 0), 2), "covers": [sig],
+                    "lf": round(lf, 2), "covers": [sig] + [wall_sig(m) for m in more],
                     "geometry_hash": hashlib.sha1(repr([key, sorted(p["between_types"])]).encode()).hexdigest()[:16]})
     out.sort(key=lambda u: (-u["lf"], u["key"]))
     return out
@@ -1390,8 +1498,19 @@ def _between_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def between_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tuple[str, str]]:
     """{(track, wall place): (the type picked, who)} for every standing pick of a wall between two tags."""
-    return {(str(a.get("track")), sig): (str(st["choice"]), st["who"]) for a, sig, st in wall_says(answers, BETWEEN_Q)
-            if not st["disputed"] and st["answer"] == YES and st["choice"]}
+    by: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for a in (answers or {}).values():
+        if a.get("kind") == BETWEEN_Q:
+            by[str(a.get("track"))].append(a)
+    out = {}
+    for tr, docs in by.items():
+        evs = _events_once(docs)
+        # (one list of answers for the set: a wall's own are the ones whose screen showed it, whichever question it was in)
+        one = {tr: dict({k: v for k, v in evs[-1].items() if k != "history"}, kind=BETWEEN_Q,
+                        history=[{k: v for k, v in e.items() if k != "history"} for e in evs[:-1]])}
+        out.update({(tr, sig): (str(st["choice"]), st["who"]) for _a, sig, st in wall_says(one, BETWEEN_Q)
+                    if not st["disputed"] and st["answer"] == YES and st["choice"]})
+    return out
 
 
 def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
@@ -1400,16 +1519,22 @@ def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], num
     sheet, tags, n = ", ".join(sheets), list(u["between"]), int(u.get("walls") or 1)
     drawn = f" {'It is' if n == 1 else 'They are'} drawn {_inches(u['thickness_in'])} thick." if u.get("thickness_in") else ""
     drawn += "".join(f" {x[:1].upper()}{x[1:]}." for x in u.get("off") or ())
+    own = u.get("tagged") or []
+    drawn += (f" {sum(f for _t, f in own):,.0f} ft of them carry tag {' and '.join(sorted({t for t, _f in own}))} themselves, in the same "
+              "line and as thick as the rest.") if own else ""
     callout = []
     if st["disputed"]:
         callout.append("; ".join(st["sides"]) + ". These disagree, so the wall is counted as no type until it is "
                        "settled: look at the picture, then answer.")
+    elif st["stale"] and st["said"]:
+        callout.append(_stale_words(st))
     by = st["event"] if not st["stale"] else None
     return {"kind": BETWEEN_Q, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
             "title": f"a wall on {sheet}" if n == 1 else f"{n} walls on {sheet}", "layer": "", "track": u["track"], "tag": "",
             "question": (f"The wall in red on {sheet} lies between walls tagged {' and '.join(tags)}"
                          + (", past doors or windows" if u.get("openings") else "") + ". What type is it?" if n == 1 else
-                         f"{n} walls on {sheet} each lie between walls tagged {' and '.join(tags)}: {u['lf']:,.0f} ft. "
+                         (f"{n} walls on {sheet} are in one line with walls tagged {' and '.join(tags)}: {u['lf']:,.0f} ft. " if own else
+                          f"{n} walls on {sheet} each lie between walls tagged {' and '.join(tags)}: {u['lf']:,.0f} ft. ") +
                          "What type are they?"),
             "where": sheet,
             "help": (("The wall in red is one line with the walls on either side of it"

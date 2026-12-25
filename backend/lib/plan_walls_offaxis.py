@@ -201,9 +201,12 @@ def _finish(w: Dict[str, Any], quads: List[List[Pt]], shape: str, deg: Optional[
 
 def walls(segs: Sequence[Tuple[Pt, Pt]], curves: Sequence[Tuple[Pt, ...]], covers: Sequence[Tuple[float, float, float, float]],
           tags: Sequence[Tuple[str, Pt]], ppi: float, max_t_in: float, fits: Sequence[float], space, v,
-          openings: Sequence[Tuple[float, float, float, float]] = ()) -> Tuple[List[Dict[str, Any]], List[Tuple[float, List[float]]], List[Tuple[int, int]]]:
+          openings: Sequence[Tuple[float, float, float, float]] = (), thick: Optional[Dict[str, Optional[float]]] = None,
+          built: Optional[List[Tuple[Tuple[float, ...], bool]]] = None) -> Tuple[List[Dict[str, Any]], List[Tuple[float, List[float]]], List[Tuple[int, int]]]:
     """(wall dicts, [(feet, box)] of the ink that is in none of them, [(tag index, wall index)]). `covers`: the boxes of
-    the walls read along the axes (a stroke inside one is its hatch); `tags`: [(text, where a leader ends)]."""
+    the walls read along the axes (a stroke inside one is its hatch); `tags`: [(text, where a leader ends)]; `thick`: {tag: its
+    type's thickness}; `built`: the make-up of the walls drawn with their layers (W.bands)."""
+    built = built if built is not None else []
     out: List[Dict[str, Any]] = []
     left: List[Tuple[float, List[float]]] = []
     named: List[Tuple[int, int]] = []
@@ -245,9 +248,15 @@ def walls(segs: Sequence[Tuple[Pt, Pt]], curves: Sequence[Tuple[Pt, ...]], cover
                 lines["v"].append(((x0 + x1) / 2, min(y0, y1), max(y0, y1)))
         fill = W.fill_strokes(lines, ppi)
         lines = {ax: [ln for i, ln in enumerate(lines[ax]) if i not in fill[ax]] for ax in ("h", "v")}
-        aside: List[Dict[str, Any]] = []
-        pieces = [W.Piece(ax, s_, e_, a_, b_) for ax in ("h", "v") for s_, e_, a_, b_ in
-                  W.bands(lines[ax], ppi, max_t_in, (), fits, lines["v" if ax == "h" else "h"], aside=aside)]
+        said = [(*turn(p), float(thick[t])) for t, p in tags if (thick or {}).get(t)]
+        for _again in range(3):
+            aside: List[Dict[str, Any]] = []
+            known = len(built)
+            pieces = [W.Piece(ax, s_, e_, a_, b_) for ax in ("h", "v") for s_, e_, a_, b_ in
+                      W.bands(lines[ax], ppi, max_t_in, (), fits, lines["v" if ax == "h" else "h"], aside=aside,
+                              said_t=said if ax == "h" else [(y, x, th) for x, y, th in said], built=built)]
+            if len(built) == known:
+                break
         across = W.inside_perpendicular(pieces)
         pieces = [p for p, x in zip(pieces, across) if not x]
         pieces = [p for p in pieces if p.length >= p.t and not W.in_the_gap(p, pieces)]

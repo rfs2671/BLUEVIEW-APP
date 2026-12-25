@@ -1859,6 +1859,62 @@ def concrete_not_read(page, bbox: Sequence[float], ppi: float, walls: Sequence[D
 CONCRETE_WHY = "a concrete body (grey with the concrete's dots) drawn as one shape that is not a plain rectangle: not measured"
 
 
+#: A TAG THAT POINTS AT A SOLID STRIP NO ROW HOLDS (2026-12-25: a parapet drawn in solid dark strips) names it with its feet
+SOLID_WHY = "drawn as a solid strip that was not read as a wall: in no figure"
+#: a strip's thickness (inches) runs from STRIP_IN to this much over the legend's thickest wall, and two strips of one body touch
+SOLID_OVER_IN, SOLID_TOUCH_PT, SOLID_WHITE = 6.0, 1.0, 235
+
+
+def tagged_solids(page, bbox: Sequence[float], ppi: float, walls: Sequence[Dict[str, Any]], left: Sequence[tuple],
+                  legend_in: Sequence[float]) -> List[Tuple[List[Any], float, List[Any]]]:
+    """[(the strips, their feet, the tags' entries)]: every solid filled strip as thick as a wall that a leader of a tag which
+    reaches no wall ends in, with the strips of its colour and thickness that touch it. `left`: (the tag's entry, its leaders'
+    ends). What a wall's row holds of it is not told again, nor a strip that lies along a row's face (a layer of that wall)."""
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+    from lib.plan_walls_ink import fill_shapes, _thickness_pt
+    if not left:
+        return []
+    held = unary_union([box(*q) for w in walls for q in w["pieces"]]) if walls else None
+    near = held.buffer(SOLID_TOUCH_PT, cap_style=3, join_style=2) if walls else None
+    strips, seen = [], set()
+    for s in fill_shapes(page, bbox):
+        g = s["poly"]
+        k = (s["colour"], tuple(round(z) for z in g.bounds), round(g.area))
+        if k in seen or min(s["colour"]) >= SOLID_WHITE:
+            continue
+        seen.add(k)
+        h = g.length / 2
+        t = _thickness_pt(g) if len(g.interiors) else (h - math.sqrt(max(0.0, h * h - 4 * g.area))) / 2
+        if t <= 0 or not 3.0 <= t / ppi <= max(legend_in) + SOLID_OVER_IN or g.area / t < 2 * t:
+            continue
+        free = g.area
+        if held is not None:
+            free = g.difference(held).area
+            if free < 0.5 * g.area or g.boundary.intersection(near).length > 0.5 * g.area / t:
+                continue
+        strips.append((g, t, s["colour"], free))
+    out, used = [], {}
+    for u, ends in left:
+        hit = [i for i, (g, _t, _c, _f) in enumerate(strips) if any(g.distance(Point(*e)) <= 1.5 for e in ends)]
+        if not hit:
+            continue
+        n = next((used[i] for i in hit if i in used), None)
+        if n is None:
+            n, body, todo = len(out), [], list(hit[:1])
+            while todo:
+                i = todo.pop()
+                if i in used:
+                    continue
+                used[i] = n
+                body.append(i)
+                todo += [j for j, (g, t, c, _f) in enumerate(strips) if j not in used and c == strips[i][2]
+                         and abs(t - strips[i][1]) <= 1.0 * ppi and g.distance(strips[i][0]) <= SOLID_TOUCH_PT]
+            out.append((body, []))
+        out[n][1].append(u)
+    return [([strips[i][0] for i in body], sum(strips[i][3] / strips[i][1] for i in body) / ppi / 12, us) for body, us in out]
+
+
 def name_what_is_left(page, out: Dict[str, Any], v, ppi: float, legend_in: Sequence[float], tags: Sequence[Dict[str, Any]]) -> None:
     """EVERY WALL BODY RECOGNISED IS COUNTED OR NAMED (2026-12-24), on one drawing with no layers: concrete no wall holds is a
     line with its feet, and a tag whose leader ends in it says so; a drawing with no wall at all is refused by name, with
@@ -1881,6 +1937,19 @@ def name_what_is_left(page, out: Dict[str, Any], v, ppi: float, legend_in: Seque
             lds = ([t["leader"]] if t and t.get("leader") else []) + list((t or {}).get("others") or [])
             if any(g.distance(Point(float(ld[2]), float(ld[3]))) <= 1.5 for ld in lds for g in bodies):
                 u["why"] = "the wall it reaches is " + CONCRETE_WHY
+    ends = []
+    for u in out["unattached"]:
+        t = next((t for t in tags if t["text"] == u["text"] and round(t["x"], 1) == u["x"] and round(t["y"], 1) == u["y"]), None)
+        if t and "reaches no wall" in str(u.get("why")) and bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]:
+            lds = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+            ends.append((u, [(float(z[2]), float(z[3])) for z in lds + [e for ld in lds for e in (t.get("elbows") or {}).get(tuple(ld), ())]]))
+    solids = tagged_solids(page, bbox, ppi, mine, ends, legend_in)
+    for gs, ft_, us in solids:
+        out.setdefault("not_measured", []).append({
+            "what": "tagged, drawn solid", "why": SOLID_WHY, "lf": round(ft_, 2), "n": len(gs), "tags": sorted({u["text"] for u in us}),
+            "places": [[round(float(z), 1) for z in g.bounds] for g in gs], "viewport": v.title})
+        for u in us:
+            u["why"] = "the wall it reaches is " + SOLID_WHY
     if mine or any(_same_box(r["bbox"], bbox) for r in out["refused_viewports"]):
         return
     lines, _skew = dark_lines(page, bbox)
@@ -1888,6 +1957,8 @@ def name_what_is_left(page, out: Dict[str, Any], v, ppi: float, legend_in: Seque
     said = []
     if ft:
         said.append(f"its walls are drawn as unfilled double lines (about {ft:g} ft of line pairs as far apart as a wall of the legend is thick)")
+    if solids:
+        said.append(f"{sum(f for _g, f, _u in solids):.1f} ft of tagged wall is drawn as solid strips that were not read as walls")
     if bodies:
         said.append(f"{sum(lfs):.1f} ft of concrete is drawn as one shape that is not a plain rectangle")
     out["refused_viewports"].append({

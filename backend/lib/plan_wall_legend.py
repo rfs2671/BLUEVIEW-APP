@@ -1014,6 +1014,44 @@ def _apart(e: Dict[str, Any], twins: Sequence[Dict[str, Any]]) -> str:
     return ""
 
 
+#: two leaves of one wall stand no further apart than this (inches), and a leaf ends within LEAF_END_PT of the wall it goes on from
+LEAF_APART_IN, LEAF_END_PT = 12.0, 3.0
+
+
+def leaves(wall_rows: Sequence[Dict[str, Any]]) -> Dict[int, str]:
+    """{id(row): type}: THE TWO LEAVES OF A TAGGED WALL (2026-12-25). Two walls without a type, alike and side by side over one
+    stretch, one of them inside the band of a thicker TAGGED wall and against its end, share a face with it: that wall goes on as
+    two leaves (a shaft, a pipe chase). What type a leaf is drawn as is not said, and it is no wall of its own to ask about with
+    the closet walls of its thickness."""
+    from lib.plan_takeoff_trades import pt_per_inch
+    on: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") == "wall" and p.get("source") != "unlayered" and p.get("rect") and p.get("axis") in ("h", "v") \
+                and p.get("thick_in") is not None and r.get("status") in ("typed", "untyped"):
+            on[(r.get("page_id"), p["axis"])].append(r)
+    out: Dict[int, str] = {}
+    for (_page, ax), rs in on.items():
+        i, j = (1, 0) if ax == "h" else (0, 1)                    # i: across the wall, j: along it
+        z = lambda r: (r["payload"]["rect"][i], r["payload"]["rect"][i + 2], r["payload"]["rect"][j], r["payload"]["rect"][j + 2])  # noqa: E731
+        free = [r for r in rs if r["status"] == "untyped"]
+        for r in free:
+            ppi, t = pt_per_inch(r["payload"].get("scale_text")), float(r["payload"]["thick_in"])
+            s, e, a, b = z(r)
+            other = ppi and next((q for q in free if q is not r and abs(float(q["payload"]["thick_in"]) - t) <= 0.5
+                                  and abs(z(q)[2] - a) <= LEAF_END_PT and abs(z(q)[3] - b) <= LEAF_END_PT
+                                  and 0 < max(z(q)[0] - e, s - z(q)[1]) <= LEAF_APART_IN * ppi), None)
+            if not other:
+                continue
+            for w in rs:
+                ws, we, wa, wb = z(w)
+                if w["status"] == "typed" and w["payload"].get("tags") and float(w["payload"]["thick_in"]) > t + 1.0 \
+                        and s >= ws - 1.0 and e <= we + 1.0 and min(abs(s - ws), abs(e - we)) <= 1.0 \
+                        and min(abs(wb - a), abs(wa - b)) <= LEAF_END_PT:
+                    out[id(r)] = out[id(other)] = str(w["payload"]["wall_type"])
+    return out
+
+
 def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[str, Any]], *, track: str) -> List[Dict[str, Any]]:
     """The wall rows with what the set's legend says about each TAGGED wall read from layers (a painted wall read
     without layers keeps its own legend reading, lib.plan_walls_ink), plus one LEGEND_ISSUE row per thing to ask.
@@ -1070,6 +1108,7 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
     askable: List[Dict[str, Any]] = []
     # a set whose plans fill their poured walls: a wall drawn without that fill is not opened on a concrete type
     fills = any((r.get("payload") or {}).get("fill") for r in wall_rows)
+    leaf = leaves(wall_rows)
     for r in wall_rows:
         p = r.get("payload") or {}
         if p.get("kind") == "wall" and r.get("status") == "typed" and p.get("tags") and p.get("wall_type") \
@@ -1084,6 +1123,11 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
             # A TAG THE LEGEND LACKS REACHES IT (2026-12-24): it is tagged, so it is in no question about untagged walls
             p["thickness_options"] = []
             p["options_why"] = f"it is tagged {', '.join(map(str, p['unknown_tags']))}, which no legend of the set defines"
+            continue
+        if id(r) in leaf:
+            p["thickness_options"] = []
+            p["options_why"] = f"it is one of the two leaves a wall tagged {leaf[id(r)]} goes on as: the drawing does not say its type"
+            p["why"] = f"no tag of its own: one of the two leaves the wall tagged {leaf[id(r)]} goes on as"
             continue
         if p.get("struct_mark"):
             p["thickness_options"] = []
