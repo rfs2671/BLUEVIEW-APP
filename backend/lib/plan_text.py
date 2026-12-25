@@ -774,8 +774,9 @@ _PATH_OPERATORS = re.compile(
 
 
 def without_paths(data: bytes) -> bytes:
-    """A content stream with its path-building operators taken out: what is left draws the same text."""
-    return _PATH_OPERATORS.sub(rb"\1 ", data)
+    """A content stream with its path-building operators taken out: what is left draws the same text. Everything else stays byte for byte: a space
+    put after `<</MCID 0>` would part the `>>` that closes a dictionary, and the page would read as one with no words at all."""
+    return _PATH_OPERATORS.sub(rb"\1", data)
 
 
 def text_only(page):
