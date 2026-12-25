@@ -3,8 +3,9 @@
     place_marks(found, ...)        each mark at the doorway it stands at, one with no leaf in it too; with settle_marks: where one way
                                    of giving the marks is clearly the best
     led_to(...)                    the one door a line leads to from a text that stands apart from it
-    foreign(...), tied(...)        the words with a figure that a door's own width does not have
+    foreign(...), typed_with(...)  the words with a figure that a door's own width does not have, on its line and round it
     block_of(...)                  the lines of print that are typed together with one, as one block of text
+    at_a_line(...), in_a_box(...)  a line, or a thing, that is as long as the figure says
     measures(door, found)          the widths that the leaf drawn at the door measures
     weigh(...)                     the other doors and marks that have as good a claim to a figure (for lib.plan_printed_widths)
     against(door, own, could)      "" when the figure is that door's confirmed width, else the reason it is not
@@ -12,17 +13,19 @@
 A figure is CLEAN when its line holds nothing but a size and the words of DOOR_WORDS, which only a door's own width has. No list
 says which words are bad: a word or a sign that is not known makes the figure unproven, and so does one on another line of the
 block of text it is typed in: a line of a door's own words alone (TYP.) hides nothing, the line beyond it is read too.
-An unproven figure is a door's width only where the leaf that is drawn there measures it; so is one that a line of its own length
-is drawn along, whatever the line ends in.
+An unproven figure is a door's width only where the leaf that is drawn there measures it; so is one that stands at a line of its own
+length, over it or past an end of it, whichever way the line runs and whatever it ends in; so is one that stands in a thing as wide as
+it says; and so is a width that few doors have (NARROW_IN). No figure is one door's where two leaves of two widths hang in one opening.
 A clean figure is a door's width when it is that door's ALONE: no other door, and no other mark, has as good a claim to it. Two
 claims are weighed by how the drawing would read if they changed places: where that reads about as well, it is confirmed for
-neither, unless the leaves that are drawn say which. So a doorway with no leaf, and a mark whose door was not read, claim as a door
-does; and a figure at the end of a line is the width of the door the line leads to only where the leaf there measures it. The lines
-of a door and the faces of a wall are no such lines.
+neither, unless the leaves that are drawn say which; and no leaf says it of a figure that stands nearer to the other door. So a
+doorway with no leaf, and a mark whose door was not read, claim as a door does; and a figure at the end of a line is the width of the
+door the line leads to only where the leaf there measures it. The lines of a door and the faces of a wall are no such lines.
 What does not pass is not dropped: the door keeps the schedule's size, and its line says that the size is to be confirmed, with
 the figure, the place and the reason. Pure: no database, no network."""
 from __future__ import annotations
 
+import bisect
 import math
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -40,6 +43,8 @@ DOOR_HIGH_IN = (72.0, 120.0)
 #: words on the line right over or under a figure, no farther than this many letter heights (from middle to middle), are tied to it;
 #: and words on its own line, no farther from it than TIED_BESIDE
 TIED_OVER, TIED_BESIDE = 1.8, 2.5
+#: a figure is written at a line no farther from it than this many letter heights, and past an end of it no farther than that
+AT_LINE, PAST_END = 1.6, 2.5
 #: a mark and the figure typed right over, under or beside it, this many letter heights apart at most, are one block of text
 ONE_BLOCK = 1.8
 #: another way to read the drawing is as good when it costs no more than this many times as much, and this many inches
@@ -52,11 +57,15 @@ BETTER_IN = 3.0
 FAR_IN = 84.0
 #: a leaf measures a figure that is not proven when it is drawn as wide as that, to this much (inches)
 MEASURED_IN = 0.75
+#: few leaves are narrower than this (inches): a smaller figure is a door's width only where the leaf that is drawn there measures it
+NARROW_IN = 20.0
 #: how many other doors must print what the sheet leaves off a leaf
 PROOF_DOORS = 3
 #: how wide a doorway is, for one leaf or two (inches), and a mark this near to its door (inches) stands at no other one
 DOORWAY_IN = (20.0, 100.0)
 NO_NEARER_IN = 9.0
+#: a leaf stands open when its free end is this much of its length off the line of the wall
+STANDS_OPEN = 0.3
 #: how many doors may change places at once
 RING = 4
 
@@ -114,9 +123,10 @@ def block_of(way: Any, at: Tuple[float, float, float, float], lines: Sequence[Tu
                 todo.append(lines[n][1])
 
 
-def tied(k: Dict[str, Any], lines: Sequence[Tuple[Any, Tuple[float, float, float, float], Sequence[Any]]], names: Set[str], marks_at: Sequence[Point]) -> List[str]:
-    """The words of the other lines of a figure's block of text that a door's own width does not have. A mark (`marks_at`) is not one
-    of them: whose mark it is, is weighed."""
+def typed_with(k: Dict[str, Any], lines: Sequence[Tuple[Any, Tuple[float, float, float, float], Sequence[Any]]], names: Set[str], marks_at: Sequence[Point]
+               ) -> List[Tuple[Sequence[Any], List[str]]]:
+    """[(words, those of them that a door's own width does not have)] of the other lines of a figure's block of text. A mark (`marks_at`) is not
+    one of them: whose mark it is, is weighed."""
     from lib import plan_printed_widths as pw
     h = pw._along(k["word"])[3]
 
@@ -125,7 +135,99 @@ def tied(k: Dict[str, Any], lines: Sequence[Tuple[Any, Tuple[float, float, float
         return foreign([pw.flat(w[0]) for w in ws], names, k["v"], bool(k.get("by"))) if ws else None
     lines = [line for line in lines if not any(w is k["word"] for w in line[2])]
     at = pw._along(("", *k["all"], k["word"][5]))[:2] + pw._along(k["word"])[2:]
-    return [t for _n, got in block_of(k["word"][5], at, lines, says) for t in got or []]
+    return [(lines[n][2], got) for n, got in block_of(k["word"][5], at, lines, says) if got is not None]
+
+
+# ── what else is as long as the figure says ────────────────────────────────
+
+def _both_ways(k: Dict[str, Any], lines: Sequence[Tuple[float, float, float, float]]) -> Iterable[Tuple[Tuple[float, float, float, float], List[Tuple[float, float, float, float]]]]:
+    """(the box of the figure, the lines round it), as the figure is read, and once more turned a quarter: a length is written along the thing it
+    measures, or level beside one that runs up the sheet."""
+    b = tuple(k["box"]) if k["way"] != "up" else (k["box"][1], k["box"][0], k["box"][3], k["box"][2])
+    yield b, list(lines)
+    yield (b[1], b[0], b[3], b[2]), [(y0, x0, y1, x1) for x0, y0, x1, y1 in lines]
+
+
+def _levels(lines: Sequence[Tuple[float, float, float, float]], lo: float, hi: float) -> Dict[float, List[Tuple[float, float]]]:
+    """{where: the runs of ink} of the level lines between `lo` and `hi`."""
+    from lib import plan_printed_widths as pw
+    out: Dict[float, List[Tuple[float, float]]] = {}
+    for x0, y0, x1, y1 in lines:
+        if abs(y0 - y1) <= 0.3 and abs(x0 - x1) >= 0.5 and lo <= (y0 + y1) / 2 <= hi:
+            out.setdefault(round((y0 + y1) / 2 * 2) / 2, []).append((min(x0, x1), max(x0, x1)))
+    return {y: pw._joined(runs) for y, runs in out.items()}
+
+
+def _as_far(want: float) -> float:
+    return max(0.6, 0.02 * want)
+
+
+def at_a_line(k: Dict[str, Any], lines: Sequence[Tuple[float, float, float, float]], ppi: float, ink: Optional[Sequence[Tuple[float, float, float, float]]] = None) -> bool:
+    """The figure stands at a line as long as it says, whichever way that runs and whatever its ends are drawn as: over the middle of it, or, where
+    there is no room over it, past one of its ends. It may be the length of that line. `ink`: everything that is drawn there, where `lines` are
+    without the lines of a door: no line of a door is one that a length is written on, but one can end at a door."""
+    from lib import plan_printed_widths as pw
+    if k.get("by"):
+        return False
+    want, h = k["v"] * ppi, k["h"]
+    tol = _as_far(want)
+    for n, ((b, here), (_b, cross)) in enumerate(zip(_both_ways(k, lines), _both_ways(k, lines if ink is None else ink))):
+        x, lo, hi = (b[0] + b[2]) / 2, b[0] - want - PAST_END * h - tol, b[2] + want + PAST_END * h + tol
+        tall = [(min(t[1], t[3]), max(t[1], t[3]), t) for t in cross]
+        for y, runs in _levels(here, b[1] - AT_LINE * h, b[3] + AT_LINE * h).items():
+            runs = [r for r in runs if r[1] >= lo - 1 and r[0] <= hi + 1]
+            least, most = want - tol - 1.6, want + tol + 1.6
+            if not any(r[1] - r[0] >= least or any(least <= s[1] - r[0] <= most or least <= s[0] - r[1] <= most for s in runs) for r in runs):
+                continue                            # no line that long, and no two that end or part that far from each other
+            cuts = {v for r in runs for v in r if lo <= v <= hi}
+            by = [t for y0, y1, t in tall if y0 <= y + 1.2 and y1 >= y - 1.2]
+            crossed = {round(x0 + (x1 - x0) * min(1.0, max(0.0, (y - y0) / (y1 - y0))), 1) for x0, y0, x1, y1 in by if abs(y0 - y1) > 0.3 and min(y0, y1) <= y + 0.8 and max(y0, y1) >= y - 0.8}
+            at, ends = sorted(cuts | {c for c in crossed if lo <= c <= hi}), {}
+
+            def end(c: float) -> bool:
+                if c not in ends:
+                    ends[c] = pw._ends(c, y, [t for t in by if min(t[0], t[2]) <= c + 1.2 and max(t[0], t[2]) >= c - 1.2], h)
+                return ends[c]
+            for p in at:
+                for q in at[bisect.bisect_left(at, p + want - tol - 1e-6):bisect.bisect_right(at, p + want + tol + 1e-6)]:
+                    over, past = abs((p + q) / 2 - x) <= 0.15 * want, -0.3 * h <= max(b[0] - q, p - b[2]) <= PAST_END * h
+                    if not (over or past) or not all(c in cuts or end(c) for c in (p, q)):
+                        continue
+                    if any(r[0] <= p + 0.8 and r[1] >= q - 0.8 for r in runs) or over and n == 0 and pw._broken(k, runs, p, q):
+                        return True
+                    if past and end(p) and end(q) and any(abs(r[1] - p) <= 0.8 for r in runs) and any(abs(r[0] - q) <= 0.8 for r in runs):
+                        return True                 # two arrows that point at each other from outside
+    return False
+
+
+def in_a_box(k: Dict[str, Any], lines: Sequence[Tuple[float, float, float, float]], ppi: float) -> bool:
+    """The figure stands in a thing that is as wide as it says, one way or the other: between two lines that far apart with none between them, in a
+    box with a side as long, or at the middle of a side as long: a range, a sink, a cabinet, a hall. (A side ends where the line does, or
+    where one meets it square.)"""
+    if k.get("by"):
+        return False
+    want, h = k["v"] * ppi, k["h"]
+    tol, half = _as_far(want), 0.35 * want
+    for b, here in _both_ways(k, lines):
+        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        up = _levels([(y0, x0, y1, x1) for x0, y0, x1, y1 in here], b[0] - want - tol, b[2] + want + tol)
+        sides = [(at, r) for at, runs in up.items() for r in runs if r[1] - r[0] >= 0.1 * want]
+        past = sorted(at for at, r in sides if r[0] <= y - h / 2 and r[1] >= y + h / 2 and r[1] - r[0] >= 0.5 * want)
+        left, right = [at for at in past if at < x], [at for at in past if at > x]
+        if left and right and abs(right[0] - left[-1] - want) <= tol:
+            return True
+        for at, runs in _levels(here, y - want, y + want).items():
+            for p0, q0 in runs:
+                if q0 - p0 < want - tol:
+                    continue
+                ends = sorted({p0, q0} | {s for s, r in sides if p0 - 0.8 <= s <= q0 + 0.8 and min(abs(r[0] - at), abs(r[1] - at)) <= 0.8})
+                for p in ends:
+                    for q in ends:
+                        if p < x < q and abs(q - p - want) <= tol and (
+                                abs((p + q) / 2 - x) <= 0.15 * want and p0 <= x - half and q0 >= x + half
+                                or all(any(abs(s - e) <= 0.8 and r[0] <= max(at, y) - 0.8 * (at > y) and min(r[0], r[1]) <= min(at, y) + 0.8 and r[1] >= max(at, y) - 0.8 for s, r in sides) for e in (p, q))):
+                            return True
+    return False
 
 
 # ── how near a thing stands to a door ──────────────────────────────────────
@@ -328,22 +430,23 @@ class _Bare:
         self.tips = _By((e, (lf["a"], lf["b"])) for _o, lf in self.leaves for e in (lf["a"], lf["b"]))
         weights = sorted(dl._weight_of(lf, self.walls) for _o, lf in self.leaves)
         self.weight = 0.95 * weights[len(weights) // 2] if weights else math.inf
-        self.ends: Dict[Tuple[Point, Point], List[Tuple[Point, Point]]] = {}
+        self.ends: Dict[Tuple[Point, Point], List[Tuple[Tuple[Point, Point], bool]]] = {}
 
     def near(self, p: Point) -> List[Tuple[Point, Point]]:
         """The leafless doorways a mark at `p` may stand at, each once."""
         from lib import plan_door_leaves as dl
-        out: List[Tuple[Point, Point]] = []
+        out: List[Tuple[Tuple[Point, Point], bool]] = []
         for a, b, w, n in self.walls.near(p, dl.TAG_REACH_IN * self.ppi) if self.weight < math.inf else ():
             if w < self.weight or not dl.THICK_IN[1] * self.ppi < n <= dl.CAP_IN[1] * self.ppi:        # as thin as a leaf is a leaf's end
                 continue
             if (a, b) not in self.ends:
                 self.ends[(a, b)] = self._from(a, b, n)
             out += self.ends[(a, b)]
-        out.sort(key=lambda g: math.dist(*g))       # of two that lie in each other the narrow one: a frame draws two lines at each end
-        return [g for n, g in enumerate(out) if not any(_one_gap(g, h) for h in out[:n])]
+        out.sort(key=lambda g: math.dist(*g[0]))    # of two that lie in each other the narrow one: a frame draws two lines at each end
+        return [g for n, (g, stood_in) in enumerate(out) if not stood_in and not any(_one_gap(g, h) for h, _in in out[:n])]
 
-    def _from(self, a: Point, b: Point, n: float) -> List[Tuple[Point, Point]]:
+    def _from(self, a: Point, b: Point, n: float) -> List[Tuple[Tuple[Point, Point], bool]]:
+        """[(the doorway that runs from this end of a wall to the one it faces, a door that was read stands in it)]."""
         from lib import plan_door_leaves as dl
         c, out = _mid((a, b)), []
         for u in (((b[1] - a[1]) / n, (a[0] - b[0]) / n), ((a[1] - b[1]) / n, (b[0] - a[0]) / n)):
@@ -355,8 +458,8 @@ class _Bare:
             far = [s for s, _cap, _lo, _hi in far if s >= DOORWAY_IN[0] * self.ppi] if not far or far[0][0] >= DOORWAY_IN[0] * self.ppi else []
             if far:
                 gap = (c, (c[0] + u[0] * far[0], c[1] + u[1] * far[0]))
-                if not self._walled(gap, u, far[0], n) and not any(self._stands_in(o, lf, gap) for o, lf in self.leaves):
-                    out.append(gap)
+                if not self._walled(gap, u, far[0], n):
+                    out.append((gap, any(self._stands_in(o, lf, gap) for o, lf in self.leaves)))
         return out
 
     def _runs_on(self, a: Point, b: Point, away: Point) -> bool:
@@ -390,13 +493,13 @@ class _Bare:
         return False
 
     def _stands_in(self, o: Dict[str, Any], lf: Dict[str, Any], gap: Tuple[Point, Point]) -> bool:
-        """A door that was read stands in this doorway."""
+        """A door that was read stands in this doorway: its own is there, or, where it is not known which one is its own, one end of the leaf is at
+        it. Either end: the one the swing seems to be drawn round is not proven to be the hinge where no doorway was found from it."""
         from lib import plan_door_leaves as dl
         wide, way = math.dist(*gap), dl._doorway(o) if o.get("n") == 1 else o.get("hinges")
         if way:
             return math.dist(_mid(way), _mid(gap)) <= 0.4 * wide
-        hinges = [lf["hinge"]] if lf.get("hinge") else [lf["a"], lf["b"]]
-        return min(dl._seg_dist(h, *gap) for h in hinges) <= 7.0 * self.ppi and abs(lf["len"] * o.get("n", 1) - wide) <= 0.35 * wide
+        return min(dl._seg_dist(h, *gap) for h in (lf["a"], lf["b"])) <= 7.0 * self.ppi and abs(lf["len"] * o.get("n", 1) - wide) <= 0.35 * wide
 
 
 def _mid(g: Sequence[Point]) -> Point:
@@ -414,7 +517,52 @@ def place_marks(found: Sequence[Dict[str, Any]], drawings: Any, ppi: float, text
     walls = once(lambda: dl._Walls(drawings or [], ppi))
     found = _follow(found, drawings, ppi, walls)
     bare = once(lambda: _Bare(found, walls(), ppi, texts))
-    return own_doorways(settle_marks(own_doorways(found, ppi, bare, True), ppi), ppi, bare)
+    return _with_other_leaf(own_doorways(settle_marks(own_doorways(found, ppi, bare, True), ppi), ppi, bare), ppi, walls)
+
+
+def _with_other_leaf(found: List[Dict[str, Any]], ppi: float, walls: Callable[[], Any]) -> List[Dict[str, Any]]:
+    """The openings, each marked door told of the leaf of another width that is hung in the same opening ("other": which of them it is): the two
+    are hinged as far apart as they are wide together, shut toward each other, and the wall is open from hinge to hinge, with no jamb between.
+    The width of one of them is not the width of the door the mark names."""
+    from lib import plan_door_leaves as dl
+    ones = [(i, o["leaves"][0]) for i, o in enumerate(found) if o.get("n") == 1 and len(o.get("leaves") or []) == 1 and not o.get("sliding")]
+    by_end = _By((e, (i, lf)) for i, lf in ones for e in (lf["a"], lf["b"]))
+    weight: Callable[[], float] = once(lambda: 0.95 * sorted(dl._weight_of(lf, walls()) for _i, lf in ones)[len(ones) // 2])
+    slack = 5.0 * ppi
+
+    def ends(o: Dict[str, Any], lf: Dict[str, Any]) -> List[Tuple[Point, Point]]:
+        hinge = o["way"][0] if o.get("way") else lf.get("hinge")
+        return [(h, t) for h, t in ((lf["a"], lf["b"]), (lf["b"], lf["a"])) if hinge is None or math.dist(h, hinge) <= 0.01]
+
+    def one_opening(o: Dict[str, Any], lf: Dict[str, Any], x: Dict[str, Any], lx: Dict[str, Any]) -> bool:
+        wide = lf["len"] + lx["len"]
+        for h, t in ends(o, lf):
+            for h2, t2 in ends(x, lx):
+                d = math.dist(h, h2)
+                if abs(d - wide) > slack:
+                    continue
+                u = ((h2[0] - h[0]) / d, (h2[1] - h[1]) / d)
+                a, b = [((q[0] - p[0]) * u[0] + (q[1] - p[1]) * u[1], (q[1] - p[1]) * u[0] - (q[0] - p[0]) * u[1]) for p, q in ((h, t), (h2, t2))]
+                if a[0] < -0.5 * lf["len"] or b[0] > 0.5 * lx["len"] or a[1] * b[1] < 0:
+                    continue                        # they open to two sides, or away from each other
+                if min(abs(a[1]) / lf["len"], abs(b[1]) / lx["len"]) < STANDS_OPEN:
+                    continue                        # one lies in the line of the wall: a face of the wall
+                if any(leaf.get("shut") and (leaf["shut"][0] - p[0]) * w[0] + (leaf["shut"][1] - p[1]) * w[1] < 0.9 * math.dist(leaf["shut"], p)
+                       for leaf, p, w in ((lf, h, u), (lx, h2, (-u[0], -u[1])))):
+                    continue                        # its swing shuts another way
+                if dl._gap_from(walls(), h, u, d - slack, d + 7.0 * ppi, weight()) and not any(
+                        dl._gap_from(walls(), p, w, 0.85 * n, n + 7.0 * ppi, weight()) for p, w, n in ((h, u, lf["len"]), (h2, (-u[0], -u[1]), lx["len"]))):
+                    return True
+        return False
+    for i, lf in ones:
+        o = found[i]
+        if not o.get("tags"):
+            continue
+        near = {k: lx for e in (lf["a"], lf["b"]) for k, lx in by_end.near(e, 2.2 * lf["len"] + slack) if k != i and not found[k].get("tags") and abs(lx["len"] - lf["len"]) > 2.0 * ppi}
+        other = next((k for k, lx in near.items() if one_opening(o, lf, found[k], lx)), None)
+        if other is not None:
+            o["other"] = other
+    return found
 
 
 def _follow(found: Sequence[Dict[str, Any]], drawings: Any, ppi: float, walls: Callable[[], Any]) -> List[Dict[str, Any]]:
@@ -615,14 +763,15 @@ def weigh(found: Sequence[Dict[str, Any]], got: Sequence[Dict[str, Any]], taken:
             to = next((i2 for j2, i2 in moves if j2 == j), None)
             if to is None or name[to] and name[to] == name[i]:
                 continue                            # one more figure at the door itself is weighed where it is read; two doors of a type are one size
-            if in_its_swing(j, i, to):
+            nearer = cost.get((j, to), math.inf) < cost[(j, i)]         # what is printed right at the other door is that one's, or it is not known whose
+            if in_its_swing(j, i, to) and not nearer:
                 continue
             old = _now(moves, j, taken, cost)
             now = [(j2, taken[j2]) for j2 in {j} | {x for x, _i in moves if x in taken}]
             now_fits = all(drawn_so(j2, i2) for j2, i2 in now) and sum(off(j2, i2) for j2, i2 in now) + BETTER_IN <= sum(off(j2, i2) for j2, i2 in moves)
-            its = by_tag.get(j) == to or swept(found[to], got[j]["at"]) <= 0.01 and not (_shuts(found[i]) and swept(found[i], got[j]["at"]) <= 3 * ppi)
+            its = nearer or by_tag.get(j) == to or swept(found[to], got[j]["at"]) <= 0.01 and not (_shuts(found[i]) and swept(found[i], got[j]["at"]) <= 3 * ppi)
             if now_fits and not its and not all(drawn_so(j2, i2) for j2, i2 in moves):
-                continue                            # the leaves say it, and the figure stands neither by the other door's mark nor in its swing
+                continue                            # the leaves say it, and the figure stands neither by the other door's mark nor in its swing, nor nearer to it
             if c <= AS_GOOD * old + AS_GOOD_IN:
                 out.setdefault(i, set()).add(to)
         if j not in block and not drawn_so(j, i):   # a mark whose door is not read stands as near
@@ -689,6 +838,12 @@ def not_its_own(d: Dict[str, Any], own: Dict[str, Any], could: Iterable[Optional
     return bool(own.get("foreign") and own.get("on_line") or (own.get("foreign") or own.get("lined")) and not measured(d, own, could))
 
 
+def kind_of(d: Dict[str, Any], own: Dict[str, Any], could: Iterable[Optional[float]]) -> str:
+    """Which kind of reason `against` gives."""
+    kinds = [k for k in ("foreign", "lined", "led") if own.get(k)] + (["narrow"] if own["width_in"] < NARROW_IN else [])
+    return next((k for k in kinds if not measured(d, own, could)), "leaf" if d.get("uneven") else "beside" if own.get("beside") else "unpaired")
+
+
 def against(d: Dict[str, Any], own: Dict[str, Any], could: Iterable[Optional[float]], vif: bool = True) -> str:
     """What stands against stating a printed figure as the door's own width, in words; "" when nothing does. `vif`: it would be
     ordered as it is; where the schedule has no such note a person is asked, with the place in a picture."""
@@ -698,6 +853,10 @@ def against(d: Dict[str, Any], own: Dict[str, Any], could: Iterable[Optional[flo
         return "a line as long as that is drawn along it, so it may be the length of something else"
     if own.get("led") and not measured(d, own, could):
         return "it stands apart from the door, at the end of a line"
+    if own["width_in"] < NARROW_IN and not measured(d, own, could):
+        return "few doors are that narrow, and no leaf that wide is drawn there"
+    if d.get("uneven"):
+        return 'two leaves of two widths are drawn in that opening, about {}" and {}" wide'.format(*map(round, d["uneven"]))
     if own.get("shared"):
         return "it may be the next door's"
     if own.get("beside"):

@@ -856,7 +856,7 @@ def _figure(own: Dict[str, Any]) -> Optional[str]:
 
 def _as_text(text: str) -> str:
     """A width's own words for a sentence: 36" x 96", PR 3'-0", 762 mm."""
-    return re.sub(r"\s*MM\b", " mm", re.sub(r"(?<=[\d\"' ])X(?=[\d ])", "x", text))
+    return re.sub(r"\s*MM\b", " mm", re.sub(r"(?<=[\d\"' ])X(?=[\d ])", "x", re.sub(r"(?<=\d) (?=[\"'])", "", text)))
 
 
 def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict[str, Any]], declared: Sequence[str],
@@ -897,23 +897,28 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
             at = [(math.dist(o["centre"], x["centre"]), n) for n, x in enumerate(found) if x.get("leaves") == [] and x.get("tags") and not x.get("gap") and x["tags"][0]["text"] == o.get("may_be")]
             if at and not books[min(at)[1]]["own"]:
                 books[min(at)[1]]["spare"].append({k: own[k] for k in ("text", "width_in", "leaves", "v", "said", "box")} | {"why": "apart"})
+    for o, book in zip(found, books):               # and one that is printed at the other leaf of its opening is named at the mark
+        own = books[o["other"]]["own"] if o.get("other") is not None else None
+        if own and own["text"]:
+            book["spare"] = [x for x in book["spare"] if x["box"] != own["box"]] + [{k: own[k] for k in ("text", "width_in", "leaves", "v", "said", "box")} | {"why": "leaf"}]
     out = []
     for o, book in zip(found, books):
         t = next((t for t in o.get("tags") or [] if t["text"] in marks), None)
         if t is None:
             continue
+        uneven = [o["drawn_in"], found[o["other"]]["drawn_in"]] if o.get("other") is not None else None
         own, label = book["own"], None
         if own and o.get("leaves") == []:                 # no leaf is there to agree or to disagree with
             own = dict(own, fits=True)
         if own:
             label = own["box"] or (_label_box(o, own["width_in"], words) or (None,))[0]
         drawn = None
-        if (own is None or not own["fits"]) and o.get("drawn_in"):
+        if (own is None or not own["fits"]) and o.get("drawn_in") and not uneven:
             est = ppt._from_drawing(o, proven) if len(proven) >= ppt.PROOF_DOORS else None
             drawn = {"in": float(est if est else o["drawn_in"]), "proven": bool(est)}
         n = int(o.get("n") or 1)
         out.append({"mark": t["text"], "sheet": sheet, "levels": list(levels), "leaves": n, "drawn_leaves": n,
-                    "each": n == 2 and sum(x["text"] == t["text"] for x in o["tags"]) == 2,
+                    "each": n == 2 and sum(x["text"] == t["text"] for x in o["tags"]) == 2, "uneven": uneven,
                     "pair_said": bool(own and (own["said"] and not own.get("twin") or own["whole"])),
                     "unpaired": n == 2 and not (own and (own["said"] and not own.get("twin") or own["whole"] and own.get("dim"))) and not dl.one_opening(o),
                     "width_in": None, "text": None, "own": own, "spare": book["spare"], "drawn_in": o.get("drawn_in"), "measures": gate.measures(o, found),
@@ -1227,10 +1232,10 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
         doubt = "" if same or agrees(own) else gate.against(d, own, could, vif)
         if (same or agrees(own)) and gate.not_its_own(d, own, could):       # APT 2-10 is no print of the 2'-10" the schedule gives, and nothing disagrees
             out["unsure"] = True
-        elif doubt and own.get("shared") and not own.get("foreign"):      # told with the other figures of the two doors
+        elif doubt and own.get("shared") and not (own.get("foreign") or d.get("uneven")):      # told with the other figures of the two doors
             spare = [{"text": own["text"], "v": own["v"], "why": "either"}] + spare
         elif doubt:                                 # it does not pass the gate: the schedule's size stays, to be confirmed
-            note(own["v"], text, NEAR, doubt, "foreign" if own.get("foreign") else "lined" if own.get("lined") else "beside" if own.get("beside") else "unpaired", beside=str(own.get("foreign") or ""))
+            note(own["v"], text, NEAR, doubt, gate.kind_of(d, own, could), beside=str(own.get("foreign") or ""))
         elif own["fits"] and (vif or asks or same or not d.get("no_opening")) or same:
             out.update(size)
         elif agrees(own):
@@ -1259,8 +1264,8 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
         why = {"wide": "one leaf is drawn, and no leaf is that wide" if d.get("drawn_in") else "no leaf is that wide",
                "opening": "it is the length of a line drawn beside the doorway" + (f', and {"the leaf is" if d["leaves"] == 1 else "the leaves are"} drawn about {round(d["drawn_in"])}" wide' if d.get("drawn_in") else ""),
                "second": f"{_as_text(own['text']) or _inch(own['v'])} is printed at {'the door itself' if out['width_in'] is not None or agrees(own) else 'it too'}" if own else ""}.get(x["why"]) \
-            or WHY.get(x["why"], WHY["near"])[0]
-        note(x["v"], _as_text(x["text"]), NEAR, why, x["why"], _leaves_open(x, d, could))
+            or WHY.get(x["why"], WHY["near"])[0].format(beside=x.get("with"))
+        note(x["v"], _as_text(x["text"]), NEAR, why, x["why"], _leaves_open(x, d, could), str(x.get("with") or ""))
     # the schedule's size stays, and nothing says it is settled: not even that size once more, printed at the door itself
     out["confirm"] = out["width_in"] is None and any(n["doubt"] for n in notes) and not (own and agrees(own) and not own.get("shared") and not own.get("foreign"))
     return out
@@ -1514,11 +1519,15 @@ WHY = {"clear": ("it is a clear or a least opening", "they are clear or least op
        "either": ("it may be the next door's", "each may be the next door's"),
        "apart": ("it is printed at a door this mark stands apart from", "each is printed at a door the mark stands apart from"),
        "off": ("it stands off the door's mark", "they stand off the doors' marks"),
+       "leaf": ("it is printed at one of two leaves of two widths in one opening", "each is printed at one of two leaves of two widths in one opening"),
        "near": ("it is not certain that it is this door's", "it is not certain that they are these doors'"),
-       "foreign": ("", "{beside} printed with them, so they may be the size of something else"),
-       "lined": ("", "a line as long as each says is drawn along it, so they may be the length of something else"),
+       "unread": ("it is not read as a length", "they are not read as lengths"),
+       "foreign": ("{beside} is printed with it, so it may be the size of something else", "{beside} printed with them, so they may be the size of something else"),
+       "lined": ("a line as long as that is drawn along it, so it may be the length of something else",
+                 "a line as long as each says is drawn along it, so they may be the length of something else"),
+       "led": ("", "each stands apart from its door, at the end of a line"), "narrow": ("", "few doors are that narrow, and no leaf that wide is drawn there"),
        "beside": ("", "another width is printed there too"), "second": ("", "another width is printed there too"),
-       "opening": ("", "each is the length of a line drawn beside a doorway, and the leaf is drawn at another width"),
+       "opening": ("", "each is the length of a line drawn beside a doorway, and of no leaf that is read there"),
        "drawn": ("", "the leaves there are drawn at another width")}
 
 
