@@ -2353,6 +2353,13 @@ def by_sisters(registration: dict, places: Sequence[dict], through: Optional[str
     return out
 
 
+def settled_by_sisters(registration: Optional[dict]) -> bool:
+    """Whether the row says that its sister sheets settled its place (by_sisters): it then has no two kinds of evidence of its own, no
+    hold-out and no scale check, and is not asked for them - its ratio is the one its sisters were proven at."""
+    rg = registration or {}
+    return rg.get("proven_by") == "evidence" and rg.get("witness") == SISTER and bool(rg.get("witness_text")) and rg.get("max_in") is not None
+
+
 def not_proven(registration: Optional[dict]) -> Optional[str]:
     """Why a usable registration's position is not proven, in words for the result that rests on it; None when a second,
     independent proof stands behind it: the drawings' evidence, or the structure standing in the architect's walls. A row

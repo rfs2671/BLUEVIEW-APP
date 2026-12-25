@@ -199,12 +199,12 @@ def registration_ok(reg: Optional[dict]) -> Tuple[bool, str]:
         if isinstance(why, (list, tuple)):
             why = "; ".join(str(w) for w in why)
         return False, f"registration not usable: {why or 'refused by the pass'}"
-    from lib.plan_align import PROOF_NOT_RECORDED, enough_kinds, not_proven
+    from lib.plan_align import PROOF_NOT_RECORDED, enough_kinds, not_proven, settled_by_sisters
     why = not_proven(reg)
     if why and why != PROOF_NOT_RECORDED:           # a row from before the proof is judged by the legacy floors below
         return False, why
     if reg.get("proven_by") == "evidence":          # placed by the drawings' evidence: it has no census peaks to compare
-        ok = reg.get("frame_only") is True or enough_kinds((reg.get("evidence") or {}).get("kinds"))      # not_proven asked for its walls
+        ok = reg.get("frame_only") is True or settled_by_sisters(reg) or enough_kinds((reg.get("evidence") or {}).get("kinds"))      # not_proven asked for its walls
         return ok, "" if ok else "the kinds of evidence that placed the sheet are not on the row: run the pass again"
     anchors = reg.get("best_peak_anchors") or reg.get("anchors") or 0
     if anchors < MIN_ANCHORS:

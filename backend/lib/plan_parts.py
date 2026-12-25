@@ -195,6 +195,9 @@ def drawn_elsewhere(a, o, t, turned: bool = True) -> List[Dict[str, Any]]:
                 if w[m].sum() < PART_IN or m.sum() < PART_LINES or (not whole if core else len(set(u[m][:, 0])) < 2):
                     continue
                 box = np.r_[B[m][:, :2].min(0), B[m][:, 2:].max(0)]
+                ways = u[m][:, 0]
+                if len(set(ways)) < 2 and np.ptp(B[m][:, ways[0]]) < PART_GAP_IN:
+                    continue                                        # one row of things along a wall is no room and no core
                 so_moved = so_moved or list(lines.moved(way, at))
                 so, here = _weigh(so_moved, box)
                 if so >= ONLY_SO_IN and so >= (1.0 if whole else ONLY_TIMES) * here:

@@ -96,17 +96,18 @@ def confidence(reg: Dict[str, Any], corners_a: int, corners_b: int, *,
 def _evidence_confidence(reg: Dict[str, Any]) -> Dict[str, Any]:
     """A placement lib.plan_align decided carries no census peaks: what it
     stands on is re-read here instead, and anything missing fails closed."""
-    from lib.plan_align import MAX_HOLDOUT_IN, MAX_SCALE_DEV, enough_kinds
+    from lib.plan_align import MAX_HOLDOUT_IN, MAX_SCALE_DEV, enough_kinds, settled_by_sisters
     kinds = set((reg.get("evidence") or {}).get("kinds") or ())
     holdout, scale = reg.get("holdout_in"), reg.get("scale_check")
     reasons = []
     if reg.get("frame_only") and reg.get("wall_check") is True:
         kinds.add("walls")                  # laid by its frame, and its wall bodies stand in the plan's (plan_structural.wall_check)
-    if not enough_kinds(kinds):
+    asked = not settled_by_sisters(reg)
+    if asked and not enough_kinds(kinds):
         reasons.append("two kinds of evidence, one of them the inner walls, are not recorded on the placement")
-    if holdout is None or holdout > MAX_HOLDOUT_IN:
+    if asked and (holdout is None or holdout > MAX_HOLDOUT_IN):
         reasons.append("the hold-out error is missing or over its limit")
-    if scale is None or abs(scale) > MAX_SCALE_DEV:
+    if asked and (scale is None or abs(scale) > MAX_SCALE_DEV):
         reasons.append("the scale check is missing or over its limit")
     already = not reg.get("usable")
     return {"fraction": None, "margin": None, "fraction_ok": not reasons, "margin_ok": not reasons,

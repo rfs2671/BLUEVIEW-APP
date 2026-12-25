@@ -88,6 +88,18 @@ def test_a_flat_in_the_other_hand_is_found(seed):
     assert "mirrored left to right" in [g["way"] for g in rg["parts"]["elsewhere"]], rg["parts"]["elsewhere"]
 
 
+@pytest.mark.parametrize("seed", SEEDS[:3])
+def test_a_row_of_units_along_one_wall_is_no_part_of_the_building(seed):
+    """The sheet draws the units under the windows and the plan the edge of the balconies outside them: one row, no room moved."""
+    P = I.tower(seed, seed + 1)
+    x = P.W / 2 + 9.0
+    row_at = lambda d: [(x + d + k, 40.0 + 130.0 * n, x + d + k, 130.0 + 130.0 * n) for n in range(4) for k in (0.0, 9.0, 18.0)]      # noqa: E731
+    A, Q = P.copy(), P.copy()
+    A.lines, Q.lines = P.lines + row_at(40.0), P.lines + row_at(0.0)
+    rg, used, why = judged(I.pack("P", A, Q, seed))
+    assert used and not rg["parts"]["elsewhere"], (why, rg["parts"]["elsewhere"])
+
+
 # -- what is done with such a part --------------------------------------------
 
 def moved_sheet(seed=201, by=(-32.0, 0.0)):
@@ -216,6 +228,16 @@ def test_two_sisters_at_its_own_place_settle_a_sheet_whose_walls_are_the_plans()
     got = AL.by_sisters(open_place(), sisters(0.0, 1.0))
     assert got["usable"] and got["witness"] == AL.SISTER and (got["dx"], got["dy"]) == (100.0, 50.0) and "open" not in got
     assert "sister sheets" in AL.position_basis(got) and AL.not_proven(got) is None
+
+
+def test_the_clash_and_the_takeoff_take_a_place_the_sisters_settled():
+    """Such a row carries one kind of evidence, no hold-out and no scale check of its own; without its witness it is refused for that."""
+    from lib import plan_clash as C, plan_stacks as SK, plan_takeoff_trades as TT
+    one = open_place(evidence={"kinds": ["outline"]}, holdout_in=None, scale_check=None)
+    got = SK._reg_view(AL.by_sisters(one, sisters(0.0, 1.0)), True, [])
+    assert C._floors_problem(got) is None and TT.registration_ok(got) == (True, "")
+    for bare in (dict(got, witness=None), dict(got, witness_text=None), dict(got, max_in=None)):
+        assert C._floors_problem(bare) and not TT.registration_ok(bare)[0]
 
 
 @pytest.mark.parametrize("name, rg, places, through", [

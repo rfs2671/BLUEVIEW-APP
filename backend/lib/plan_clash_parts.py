@@ -169,7 +169,7 @@ def _items(found: List[dict]) -> List[dict]:
         cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
         w, h = (max(b[i + 2] - b[i] + 2 * AROUND_PT, LEAST_BOX[i]) / 2 for i in (0, 1))
         detail = [{"label": "Not compared here", "value": f"{held}: held back, because they would be compared at a place where the sheet does not have them."
-                   if held else "no pipe or hole of the sheet is placed in this part."},
+                   if held else "no pipe or hole was read on the sheet in this part."},
                   {"label": "Seen on", "value": f"{a_no}, by {part['lines_in'] / 12:.0f} ft of walls that stand on the architect's only so."}]
         title = f"{'Pipes' if kind == 'plumbing' else 'Holes'} drawn over a part of the plan that stands elsewhere"
         place = f"Marked on {a_no}" + (f", {ft}" if ft else "") + "."
