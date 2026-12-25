@@ -1187,7 +1187,7 @@ def _settled(doc: dict, w: float, f: float) -> Optional[_Block]:
 def _questions(doc: dict, w: float, f: float) -> Optional[_Block]:
     rows = []
     for t, n in Counter(q["text"] for q in doc["questions"]).items():
-        rows += _para(t + (f" (asked for {n} pipes)" if n > 1 else ""), w, f, gap=3.5)
+        rows += _para(t + (f" (asked at {n} places)" if n > 1 else ""), w, f, gap=3.5)
     return _Block("QUESTIONS NOT YET ANSWERED", rows) if rows else None
 
 
