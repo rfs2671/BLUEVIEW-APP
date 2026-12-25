@@ -69482,7 +69482,7 @@ async def _glyph_inputs(pid: str, *, text: bool = True) -> Tuple[List[dict], Dic
         {"project_id": pid},
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_title": 1, "discipline": 1,
-         "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1,
+         "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1, "floor": 1,
          "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1,
          # what tells a letter from a drawing (lib.plan_sheet_ledger._paper)
          **({"raw_text": 1, "sheet_type": 1, "spaces": 1, "notes": 1, "summary": 1} if text else {})},
@@ -69897,6 +69897,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                    "page_number": p.get("page_number"),
                    "sheet_number": p.get("sheet_number"),
                    "sheet_title": p.get("sheet_title"),
+                   # the floor the file list holds: a sheet whose title names none is placed by the one it prints when the two agree (plan_sleeves)
+                   "floor": p.get("floor"),
                    "discipline": p.get("discipline")}
             # THE FILE'S TRACK, ON EVERY PAGE (DRAWING_TRACKS): the rows placed
             # against this page carry it, and the render names a post-CO set
