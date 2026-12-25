@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, LIST_COMING, RULE_TITLE, answeredLine, cap, comparisonLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
+  DRAFT_LINE, LIST_COMING, OUTLETS_LINE, RULE_TITLE, answeredLine, cap, comparisonLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -352,6 +352,27 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
                   {[`Pipe ${s.pipe}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.
                 </Text>
               ))}
+            </Fold>
+          ) : null}
+          {doc.outlets && doc.outlets.length ? (
+            <Fold title={`Toilets, tubs and drains (${doc.outlets.length})`}>
+              <Text style={[styles.small, quiet]}>{OUTLETS_LINE}</Text>
+              {doc.outlet_groups.map((g) => <Text key={g.text} selectable style={[styles.small, text, g.decide ? styles.strong : null]}>{g.text}</Text>)}
+              {doc.outlets.map((o) => (
+                <Text key={o.no} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${o.no}. ${cap(o.kind)}${o.tag ? `, ${o.tag}` : ''}. `}</Text>{outletLine(o)}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.outlets_not_placed && doc.outlets_not_placed.length ? (
+            <Fold title={`Fixtures with no place for the outlet (${doc.outlets_not_placed_count})`}>
+              {doc.outlets_not_placed.map((t) => <Text key={t} selectable style={[styles.small, text]}>{t}</Text>)}
+            </Fold>
+          ) : null}
+          {doc.outlet_notes && doc.outlet_notes.length ? (
+            <Fold title="About the fixtures of this floor">
+              {doc.outlet_notes.map((t) => <Text key={t} selectable style={[styles.small, text]}>{t}</Text>)}
             </Fold>
           ) : null}
           {doc.comparison ? (

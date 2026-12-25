@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_place_text as T
 from lib import plan_sleeve_under as U
 from lib.plan_sleeve_pdf import Page, width, wrap, write
@@ -296,7 +297,7 @@ class _Plan:
 
     def _box(self) -> T.Box:
         d = self.doc
-        pts = [p for m in d["frame_members"] + d["openings"] for p in m["polygon_pt"]] + [s["at_pt"] for s in d["sleeves"]]
+        pts = [p for m in d["frame_members"] + d["openings"] for p in m["polygon_pt"]] + [s["at_pt"] for s in d["sleeves"]] + O.points(d)
         pts += [n["at_pt"] for n in d["not_placed"] if n.get("mark") and n.get("at_pt")]
         if self.rooms:                                   # all of the building the background draws; a lot line or a stray note far out does not stretch the plan
             a = np.concatenate(self.rooms)
@@ -801,6 +802,7 @@ def annotate(plan: _Plan, taken: T.Taken) -> Dict[str, List[Any]]:
             taken.add(("mark", i), [(x - 6, y - 6, x + 6, y + 6)], open=True)
     for s in ss:
         taken.add(("sleeve", s["no"]), [_symbol_box(plan.at(s["at_pt"]), _radius_pt(s, plan.ppi))])
+    O.hold(plan, taken)
     groups = _clusters(ss, plan.at)
     groups.sort(key=lambda g: (-len(g), g[0]["no"]))
     things = [t for k, g in enumerate(groups) for t in [_tag_thing(k, g, plan)] + _dim_things(k, g, plan)]
@@ -836,12 +838,13 @@ def annotate(plan: _Plan, taken: T.Taken) -> Dict[str, List[Any]]:
             out["tags" if t.who[0] == "tag" else "dims"] += t.at["ink"]
             if t.at["conflicts"] >= T.THROUGH:
                 out["conflicts"].append((t.who, t.at["conflicts"]))
+    out["outlets"] = O.tags(plan, taken)
     return out
 
 
 def plan_alone(doc: dict, under: Optional[Dict[str, bytes]] = None) -> Optional[Tuple[_Plan, Dict[str, List[Any]]]]:
     """The plan of a floor with its tags and dimensions placed, without a sheet round it: for a drawing file. None when the floor has no plan."""
-    if not (doc["frame"].get("ppi") and doc["frame"].get("a_page_id") and (doc["sleeves"] or doc["frame_members"])):
+    if not (doc["frame"].get("ppi") and doc["frame"].get("a_page_id") and (doc["sleeves"] or doc["frame_members"] or O.points(doc))):
         return None
     plan = _Plan(doc, under or {})
     plan.put(0.0, 0.0)
@@ -877,6 +880,7 @@ def _draw_notes(page: Page, plan: _Plan, notes: Dict[str, List[Any]]):
     for n in plan.doc["not_placed"]:
         if n.get("mark") and n.get("at_pt"):
             _unread_mark(page, *plan.at(n["at_pt"]))
+    O.draw(page, plan, notes)
     for s in plan.doc["sleeves"]:
         _marker(page, s, *plan.at(s["at_pt"]), plan.ppi)
     for s, x, foot, w, _p, _e in notes["tags"]:
@@ -934,6 +938,7 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
         mark(None, "Opening the framing plan already draws in the slab", shut)
     if any(n.get("mark") and n.get("at_pt") for n in doc["not_placed"]):
         mark(None, "A pipe mark on the plumbing plan that could not be read. No sleeve is drawn: see NOT PLACED", _unread_mark)
+    O.legend(doc, mark)
     if doc["sleeves"]:
         rows += _para("Beside each sleeve: its number, its riser, its service, its hole." + (" (?): something of it is not sure, see TO CONFIRM." if any(s.get("doubt") for s in doc["sleeves"]) else ""), w, f)
     return _Block("LEGEND", rows)
@@ -1032,6 +1037,8 @@ def _decide(doc: dict, w: float, f: float) -> _Block:
         rows.append((max(17.0, 6 + (f + 2.2) * len(lines)), ink))
     text, bad = clear_words(doc)
     rows += _para(text, w, f, colour=RED if bad else INK, bold=bad)
+    if O.decide(doc):
+        rows += _para(O.decide(doc), w, f, colour=RED)
     lost = not_held(doc)
     for t in lost:
         rows += _para(t, w, f, colour=RED, bold=True)
@@ -1252,7 +1259,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         titles.append(title)
         return p
     plan = _Plan(doc, under) if doc["frame"].get("ppi") and doc["frame"].get("a_page_id") else None
-    if plan and not (plan.rooms or plan.frame or doc["sleeves"] or doc["frame_members"]):
+    if plan and not (plan.rooms or plan.frame or doc["sleeves"] or doc["frame_members"] or O.points(doc)):
         plan = None                                       # nothing of the floor could be read: a sheet that says so, not an empty plan
     paper = _paper(plan) if plan else PAPERS[0]
     first = new(title_of(doc), paper)
@@ -1291,7 +1298,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
 
     def lists(f):
         cw = SCHEDULE_W * f / 8.4
-        return cw, [_schedule(doc, cw, f)] + [b for b in (_to_confirm(doc, cw, f), _not_placed(doc, cw, f), _questions(doc, cw, f), _settled(doc, cw, f)) if b]
+        return cw, [_schedule(doc, cw, f)] + [b for b in (_to_confirm(doc, cw, f), _not_placed(doc, cw, f), _questions(doc, cw, f), _settled(doc, cw, f)) if b] + O.blocks(doc, cw, f)
 
     def spots(page, cw, y):
         n = max(int((right - left - 26) // (cw + 26)), 1)

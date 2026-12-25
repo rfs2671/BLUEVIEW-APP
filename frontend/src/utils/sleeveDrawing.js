@@ -60,8 +60,15 @@ export function wantedSet(data, picked) {
 export function floorLine(f) {
   if (!f) return '';
   if (!f.drawn) return 'No plan could be drawn.';
-  return [n(f.placed, 'sleeve'), f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
+  return [n(f.placed, 'sleeve'), f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
     f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
+}
+
+// ── toilets, tubs, showers, floor drains ─────────────────────────────────────
+export const OUTLETS_LINE = 'Drawn with a broken ring and numbered F-1, F-2. The plumber confirms the place and the size of each one.';
+/** One outlet in the list. */
+export function outletLine(o) {
+  return `${[o.hole === 'size to confirm' ? o.hole : `hole ${o.hole}`, o.x, o.y, `known from: ${o.known}`].filter(Boolean).join(', ')}${o.doubt ? ' (?)' : ''}.`;
 }
 
 // ── the size of the holes ────────────────────────────────────────────────────
