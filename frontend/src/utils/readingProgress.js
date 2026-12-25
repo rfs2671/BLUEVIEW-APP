@@ -90,7 +90,7 @@ export function partWhen(run, key) {
 
 /**
  * Everything the block draws, from the server's `run`:
- *   { title, words, detail, pct, timeLine, clockLine, roughLine, asleepLine, notes, steps, parts, leaveLine, state, live, gaps }
+ *   { title, words, detail, pct, needsLine, timeLine, clockLine, roughLine, asleepLine, notes, steps, parts, leaveLine, state, live, gaps }
  * `sendingHere`: THIS screen is sending files. Nobody is told they can leave while files are still being sent.
  * `gaps`: ready, but something that was sent is not in it. The server's words name it and are the title.
  */
@@ -103,7 +103,9 @@ export function progressView(run, job, sendingHere) {
   const left = (iso) => (iso && now ? (new Date(iso) - now) / 1000 : null);
   const range = live && r.ready_from && r.ready_to ? rangeWords(Math.max(0, left(r.ready_from)), left(r.ready_to)) : '';
   const when = range ? betweenWords(r.ready_from, r.ready_to, r.server_time) : '';
-  const sending = live && (r.sending || r.step === 'send');
+  // a file did not arrive, and the floor plans wait for a person: the server names it, and no time is known
+  const needs = r.state === 'working' ? String(r.needs_you || '') : '';
+  const sending = r.state === 'working' && !needs && (r.sending || r.step === 'send');
   return {
     live,
     state: r.state || 'working',
@@ -113,7 +115,8 @@ export function progressView(run, job, sendingHere) {
     words: r.words || 'Getting started',
     detail: r.detail || '',
     pct: live || r.state === 'done' ? pct : null,
-    timeLine: r.asleep ? '' : range ? `${cap(range)} left` : r.state === 'working' ? 'We will say how long it takes in a moment.' : '',
+    needsLine: needs,
+    timeLine: r.asleep || needs ? '' : range ? `${cap(range)} left` : r.state === 'working' ? 'We will say how long it takes in a moment.' : '',
     clockLine: r.asleep || !when ? '' : `Everything should be ready ${when}.`,
     roughLine: !r.asleep && range && r.rough ? 'This is a first estimate. It gets closer as more is done.' : '',
     asleepLine: r.asleep ? r.asleep_words || '' : '',
@@ -121,11 +124,11 @@ export function progressView(run, job, sendingHere) {
     steps: (Array.isArray(r.steps) ? r.steps : []).map((s) => ({ key: s.key, title: s.words, state: r.state === 'waiting' && s.state === 'now' ? 'next' : s.state })),
     parts: (Array.isArray(r.parts) ? r.parts : []).map((p) => ({
       key: p.key, words: p.words, ready: !!p.ready,
-      line: p.ready ? 'Ready. You can open it now.' : partWhen(r, p.key) || (live ? 'Not ready yet.' : 'Not ready.'),
+      line: p.ready ? 'Ready. You can open it now.' : partWhen(r, p.key) || (live && p.waits ? 'Waits until every file is here.' : live ? 'Not ready yet.' : 'Not ready.'),
     })),
     leaveLine: !live ? '' : sendingHere ? 'Keep this screen open until all files are sent. After that you can leave.'
       : sending ? 'Files are still being sent. Keep the screen that sends them open until all are in.'
-      : r.state === 'waiting' ? '' : 'You can leave this screen. We will keep going and tell you when it is ready.',
+      : r.state === 'waiting' || needs ? '' : 'You can leave this screen. We will keep going and tell you when it is ready.',
   };
 }
 

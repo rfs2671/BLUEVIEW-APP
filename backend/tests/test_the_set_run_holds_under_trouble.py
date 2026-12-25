@@ -117,7 +117,7 @@ class AShortStretchLosesNoSheet(unittest.TestCase):
 class HowLongItWaits(unittest.TestCase):
 
     def drive(self, go):
-        return asyncio.run(go(quick_away()))
+        return asyncio.run(go(quick_away(give_up=None)))
 
     def test_growing_pauses_the_ones_it_asked_for_and_an_end(self):
         async def go(away):

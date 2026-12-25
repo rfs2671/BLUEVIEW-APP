@@ -33,52 +33,89 @@ import math
 import statistics
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
-# ── the steps of the reading ────────────────────────────────────────────────
+# ── what every step weighs: THE ONE TABLE ───────────────────────────────────
 
-#: A stage that is not counted in sheets, and what it works on. "mb" is megabytes of page
-#: content, "sp" the structure and plumbing pages together.
-STAGE_UNIT = {
-    "door": "tracks", "set_questions": "tracks",
-    "seeding": "a", "areas": "a", "walls": "a", "stairs": "a", "voids": "a",
-    "set_health": "mb", "stacks": "p", "plumbing": "p", "structure": "s", "model3d": "a",
-    "clash": "sp", "writing": "all",
+class Weight(NamedTuple):
+    """`unit`: what the step works on. `seconds`: one unit takes this long, before anything was learned. `spread`:
+    how far one run strays from it (of the logarithm). `rev`: raised when the step's own code gets slower or faster."""
+    unit: str
+    seconds: float
+    spread: float
+    rev: int = 1
+
+
+#: HOW TO REFRESH IT. Nothing has to be done for a figure to follow this server: every finished run is kept (the steps of
+#: a reading in `plan_glyph_pass_runs`, the paces of the rest in `plan_run_paces`), and what was finished counts instead
+#: of `seconds` from the first run on. The figures here are the start, for a server or a step with no finished run.
+#:   a step was CHANGED      raise its `rev`: runs of the old code no longer say how long the new one takes. Put a
+#:                           guess in `seconds` (twice as slow: twice the figure) until one run has finished.
+#:   a step was ADDED        give it a row, at its place in the order. A step that reports itself and has no row is not
+#:                           lost: it is learned from finished runs too, by the page, and shown under the floor plans.
+#:   new start figures       measured([documents of plan_glyph_pass_runs]) says seconds, spread and number of runs of
+#:                           each step in this table's own units. Type them in.
+#: Units: "sheet" the sheets the step works on; "tracks" once a drawing set; "a" "p" "s" the architectural, plumbing,
+#: structural pages; "sp" both; "mb" megabytes of page content; "all" every page.
+#:
+#: Measured live on a set of 110 pages (20 A, 12 M, 16 P, 27 S; 286 MB of page content), 2026-12-17, 1466 s in all; the
+#: 221 s that log did not name are shared over the sheet steps in the proportions of a later run. set_health is the
+#: figure with worker processes (2026-12-20); clash is the 5 to 8 minutes measured live. Plumbing and structure had no
+#: live time and carry a wide spread. One call to the service: two live sets, about 30 and about 80 s.
+WEIGHTS: Dict[str, Weight] = {
+    # before the floor plans
+    "upload": Weight("byte", 1 / 2.5e6, 0.8),
+    "open": Weight("mb", 2.4, 0.40),            # of our processor; and OPEN_S_PER_PAGE for each page
+    "draw": Weight("page", 2.0, 0.4),           # the picture of a page and its smaller copy
+    "call": Weight("call", 45.0, 0.50),         # one call to the reading service with the storing around it
+    # the floor plans, in the order they run: once a set of drawings
+    "door": Weight("tracks", 3.0, 0.5),
+    "sheet_scope": Weight("sheet", 12.0, 0.5),
+    "floors": Weight("sheet", 19.0, 0.45),
+    "openings": Weight("sheet", 6.4, 0.5),
+    "takeoff": Weight("sheet", 8.0, 0.5),
+    "plan_only": Weight("sheet", 6.0, 0.6),
+    "seeding": Weight("a", 0.05, 0.8),
+    "areas": Weight("a", 1.75, 0.45),
+    "walls": Weight("a", 1.5, 0.45),
+    "stairs": Weight("a", 2.3, 0.45),
+    "voids": Weight("a", 6.25, 0.45),
+    "set_questions": Weight("tracks", 1.0, 0.8),
+    # ...and once, after every set
+    "set_health": Weight("mb", 0.75, 0.45),
+    "stacks": Weight("p", 15.0, 0.45),
+    "plumbing": Weight("p", 3.0, 0.7),
+    "structure": Weight("s", 2.5, 0.7),
+    "model3d": Weight("a", 5.35, 0.45),
+    "clash": Weight("sp", 9.0, 0.45),
+    "writing": Weight("all", 0.03, 0.6),
+    # after them
+    "question": Weight("page", 30.0, 0.4),      # a page looked at again for the picture questions
 }
-SHEET_STAGES = ("sheet_scope", "floors", "openings", "takeoff", "plan_only")
+#: a step that has no row
+UNLISTED = Weight("all", 0.5, 1.0)
+
+NOT_READING = ("upload", "open", "draw", "call", "question")
+ALL_STAGES = tuple(s for s in WEIGHTS if s not in NOT_READING)
+SHEET_STAGES = tuple(s for s in ALL_STAGES if WEIGHTS[s].unit == "sheet")
+#: Stages that run once, after every track, in the server.
+SERVER = ALL_STAGES[ALL_STAGES.index("set_health"):]
 #: Stages that run once per drawing track (the filed set, the owner's set).
+PER_TRACK = tuple(s for s in ALL_STAGES if s not in SERVER and s not in SHEET_STAGES)
+#: A stage that is not counted in sheets, and what it works on.
+STAGE_UNIT = {s: WEIGHTS[s].unit for s in ALL_STAGES if s not in SHEET_STAGES}
+BASELINE: Dict[str, Tuple[float, float]] = {s: (WEIGHTS[s].seconds, WEIGHTS[s].spread) for s in ALL_STAGES}
 #: the model step opens each floor plan twice: to line it up, and for its doors
 LOOKS_AT_EACH = {"model3d": 2}
-PER_TRACK = ("door", "seeding", "areas", "walls", "stairs", "voids", "set_questions")
-#: Stages that run once, after every track, in the server.
-SERVER = ("set_health", "stacks", "plumbing", "structure", "model3d", "clash", "writing")
-ALL_STAGES = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only", "seeding", "areas",
-              "walls", "stairs", "voids", "set_questions") + SERVER
 
 KEEP_RUNS = 5
 
-#: Seconds for one unit and how far one run strays from it (spread of the logarithm), for the first
-#: run anywhere. Measured live on a set of 110 pages (20 A, 12 M, 16 P, 27 S; 286 MB of page content),
-#: 2026-12-17, 1466 s in all; the 221 s that log did not name are shared over the sheet steps in the
-#: proportions of a later run. set_health is the figure with worker processes (2026-12-20); clash is
-#: the 5 to 8 minutes measured live. Plumbing and structure had no live time and carry a wide spread.
-#: Stored runs replace all of it.
-BASELINE: Dict[str, Tuple[float, float]] = {
-    "door": (3.0, 0.5), "set_questions": (1.0, 0.8),
-    "sheet_scope": (12.0, 0.5), "floors": (19.0, 0.45), "openings": (6.4, 0.5), "takeoff": (8.0, 0.5),
-    "plan_only": (6.0, 0.6),
-    "seeding": (0.05, 0.8), "areas": (1.75, 0.45), "walls": (1.5, 0.45), "stairs": (2.3, 0.45),
-    "voids": (6.25, 0.45),
-    "set_health": (0.75, 0.45), "stacks": (15.0, 0.45), "plumbing": (3.0, 0.7), "structure": (2.5, 0.7),
-    "model3d": (5.35, 0.45), "clash": (9.0, 0.45), "writing": (0.03, 0.6),
-}
 #: of the architectural pages, how many each sheet step works on, until the reading has planned them
 SHEET_GUESS = {"sheet_scope": 0.1, "floors": 0.25, "openings": 0.25, "takeoff": 0.25, "plan_only": 0.05}
 
-#: seconds of our processor to open one megabyte of page content, and one page whatever its weight
-OPEN_S_PER_MB, OPEN_S_PER_PAGE, OPEN_SPREAD = 2.4, 0.3, 0.40
-#: drawing the picture of a page and its smaller copy
-DRAW_S, DRAW_SPREAD = 2.0, 0.4
-#: one call to the reading service with the storing around it. Two live sets: about 30 and about 80 s.
-CALL_S, CALL_SPREAD = 45.0, 0.50
+OPEN_S_PER_MB, OPEN_SPREAD = WEIGHTS["open"].seconds, WEIGHTS["open"].spread
+#: seconds of our processor to open one page whatever its weight
+OPEN_S_PER_PAGE = 0.3
+DRAW_S, DRAW_SPREAD = WEIGHTS["draw"].seconds, WEIGHTS["draw"].spread
+CALL_S, CALL_SPREAD = WEIGHTS["call"].seconds, WEIGHTS["call"].spread
 #: a page that makes no call still has its picture stored and its words written: this part of a call
 PAGE_BASE = 0.3
 #: one page's own scatter around the pace, and how far the service drifts within a run
@@ -87,11 +124,10 @@ PAGE_SCATTER, CALL_DRIFT, OPEN_SCATTER, OPEN_DRIFT = 0.55, 0.15, 0.35, 0.08
 LAST_PAGE = 0.2
 #: calls a page makes when nothing is known of it but its file
 CALLS_GUESS = 1.6
-#: a page looked at again for the picture questions (our processor), and how many of a set's pages that is
-#: before the reading says which
-QUESTION_S, QUESTION_SPREAD, QUESTION_SHARE = 30.0, 0.4, 0.04
+#: how many of a set's pages are looked at again for the picture questions, before the reading says which
+QUESTION_S, QUESTION_SPREAD, QUESTION_SHARE = WEIGHTS["question"].seconds, WEIGHTS["question"].spread, 0.04
 #: the upload's speed before the first bytes are timed (bytes a second)
-UPLOAD_BPS, UPLOAD_SPREAD = 2.5e6, 0.8
+UPLOAD_BPS, UPLOAD_SPREAD = 1 / WEIGHTS["upload"].seconds, WEIGHTS["upload"].spread
 
 PAGES_AT_ONCE = 3
 #: how much of the likely ends the range covers, in standard deviations, and its least half width
@@ -118,7 +154,7 @@ def units_from_pages(by_track: Sequence[Tuple[str, Sequence[dict]]]) -> Dict[str
 
 
 def unit_count(stage: str, units: Dict[str, Any]) -> float:
-    u = STAGE_UNIT[stage]
+    u = STAGE_UNIT.get(stage, UNLISTED.unit)
     units = units or {}
     if u == "sp":
         return float(units.get("s") or 0) + float(units.get("p") or 0)
@@ -131,13 +167,20 @@ def unit_count(stage: str, units: Dict[str, Any]) -> float:
 MB_A_PAGE = 1.4
 
 
-def stage_units(planned: Dict[str, int], units: Dict[str, int]) -> Dict[str, float]:
-    """{stage: how many units it works on in THIS run}."""
+def stage_units(planned: Dict[str, int], units: Dict[str, int], ran: Iterable[str] = ()) -> Dict[str, float]:
+    """{stage: how many units it works on in THIS run}. `ran`: the stages seen, with a row in the table or not."""
     out: Dict[str, float] = {s: int((planned or {}).get(s, 0)) for s in SHEET_STAGES}
     for s, u in STAGE_UNIT.items():
         n = unit_count(s, units)
         out[s] = round(n, 1) if u == "mb" else int(n)
+    for s in ran:
+        out.setdefault(s, int(unit_count(s, units)))
     return out
+
+
+def revs(stages: Iterable[str]) -> Dict[str, int]:
+    """{stage: the revision of its code}, kept with a finished run."""
+    return {s: WEIGHTS[s].rev for s in stages if s in WEIGHTS}
 
 
 # ── small arithmetic ────────────────────────────────────────────────────────
@@ -219,6 +262,8 @@ def _clash_told_apart(run: dict) -> Tuple[Dict[str, Any], Dict[str, Any]]:
 def _rate(run: dict, stage: str) -> Optional[float]:
     """Seconds a unit of a stored run, or None when it has none (or counted another unit: until
     2026-12-24 set_health was stored by the page, so its megabytes are worked out)."""
+    if stage in WEIGHTS and int((run.get("stage_revs") or {}).get(stage) or 1) != WEIGHTS[stage].rev:
+        return None                         # the step's code has changed since
     secs, units = _clash_told_apart(run)
     sec, n = secs.get(stage), units.get(stage)
     if sec is None or not n or n <= 0:
@@ -239,8 +284,24 @@ def expected(stage: str, n: float, own: Sequence[dict], others: Sequence[dict]) 
     got = _from_history([r for r in (_rate(r, stage) for r in others) if r is not None], OTHER_SCATTER)
     if got:
         return got[0] * n, got[1], "other_projects"
-    rate, spread = BASELINE[stage]
-    return rate * n, spread, "built_in"
+    start = WEIGHTS.get(stage, UNLISTED)
+    return start.seconds * n, start.spread, "built_in"
+
+
+def measured(runs: Iterable[dict]) -> Dict[str, Dict[str, Any]]:
+    """What finished readings (documents of plan_glyph_pass_runs, their own history included) say of each step:
+    {step: {unit, seconds, spread, runs}}. For the table above."""
+    rates: Dict[str, List[float]] = {}
+    for doc in runs:
+        for run in [*(doc.get("history") or []), doc]:
+            if run is doc and not usable(doc):
+                continue
+            for s in run.get("stage_seconds") or {}:
+                r = _rate(run, s)
+                if r:
+                    rates.setdefault(s, []).append(r)
+    return {s: {"unit": WEIGHTS.get(s, UNLISTED).unit, "seconds": round(statistics.median(r), 3),
+                "spread": round(statistics.pstdev([math.log(x) for x in r]), 2), "runs": len(r)} for s, r in rates.items()}
 
 
 # ── one piece of the way ────────────────────────────────────────────────────
@@ -424,7 +485,10 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
     sub = st.get("sub") or {}
     past = ALL_STAGES.index(cur) if cur in ALL_STAGES else -1
     rows = []
-    for s in ALL_STAGES:
+    # a step with no row in the table: one that ran in the last runs, or runs now
+    unlisted = {s: 1 for run in ([own[-1]] if own else others) for s in run.get("stage_seconds") or {}}
+    unlisted = [s for s in {**unlisted, **{s: 1 for s in spent}, **({cur: 1} if cur else {})} if s not in ALL_STAGES]
+    for s in (*ALL_STAGES[:-1], *unlisted, ALL_STAGES[-1]):
         n = float(planned.get(s, 0)) if s in SHEET_STAGES else unit_count(s, units)
         mean, spread, basis = expected(s, n, own, others)
         if s not in SHEET_STAGES and n <= 0 and s != cur:
@@ -436,6 +500,8 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
         # a server step the pass has gone by without naming it is not still to come
         if s in SERVER and share < 1 and s != cur and past >= 0 and ALL_STAGES.index(s) < past:
             share = 1.0
+        if s in unlisted and share < 1 and s != cur and cur == ALL_STAGES[-1]:
+            share = 1.0                     # nothing of its kind comes after the last step
         rows.append([s, n, mean, spread, basis, share])
     # how fast this server is today against what was expected: the steps finished, and the opening
     ratio, r_spread = cpu if cpu[1] > 0 else (1.0, 0.0)
@@ -503,6 +569,8 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
         if mean > 5 and basis != "none":
             bases.append(basis)
     var += (common * f_spread) ** 2
+    if rd.get("spent_s") and cur is None and not spent and total > 0:      # it runs, and names no step
+        total, var = rest_of(total, math.sqrt(math.log(1 + var / total ** 2)), float(rd["spent_s"]))
     order = {"built_in": 0, "other_projects": 1, "this_project": 2}
     basis = min(bases, key=order.__getitem__) if bases else "none"
     return Rest(total, var), pieces, basis, ratio
@@ -526,7 +594,8 @@ def estimate(facts: dict) -> Dict[str, Any]:
     facts: files [{bytes, bytes_left, guessed, to_open [{mb}], opened_work, opened_pages, open_cpu_s,
     to_read [{calls}], going [{calls, spent_s}], timed [{calls, wait_s, draw_s, at}], read_units, over}],
     upload {sent, seconds}, workers, pages_at_once, ahead_calls, ahead_mb, wait_s (a known wait: the
-    company's page limit until midnight), away_s (how long the service has turned us away), reading {state, pass, units, ahead_s, ahead_spread, tap},
+    company's page limit until midnight), away_s (how long the service has turned us away), back_s (in how long it said
+    it is back), reading {state, pass, units, ahead_s, ahead_var},
     questions {state, pages, done, spent_s}, paces {call_s, open_s, draw_s, question_s, own_runs, other_runs},
     again: a second reading after the one that runs, for drawings that came in meanwhile ({state, units}).
 
@@ -538,10 +607,15 @@ def estimate(facts: dict) -> Dict[str, Any]:
     wait = float(facts.get("wait_s") or 0.0)
     rd = facts.get("reading") or {}
     reading, r_pieces, basis, ratio = reading_pieces(facts, cpu)
-    ahead = Rest(float(rd.get("ahead_s") or 0.0), (float(rd.get("ahead_s") or 0.0) * 0.35) ** 2)
-    # the reading service turns us away: it has lasted this long, and may last as long again
-    away = float(facts.get("away_s") or 0.0) if index.mean > 0 else 0.0
-    until = Rest(index.mean + wait + away, index.var + away ** 2)
+    ahead = Rest(float(rd.get("ahead_s") or 0.0), float(rd.get("ahead_var") or (float(rd.get("ahead_s") or 0.0) * 0.35) ** 2))
+    # the reading service turns us away. It said when it is back: we do not ask before. It did not: it has lasted
+    # this long, and may last as long again
+    away = Rest(0.0, 0.0)
+    if index.mean > 0 and facts.get("back_s"):
+        away = Rest(float(facts["back_s"]), (0.25 * float(facts["back_s"])) ** 2)
+    elif index.mean > 0 and facts.get("away_s"):
+        away = Rest(float(facts["away_s"]), float(facts["away_s"]) ** 2)
+    until = Rest(index.mean + wait + away.mean, index.var + away.var)
     # another project's reading runs while our pages are read: only what outlasts them is waited for
     if ahead.mean > until.mean:
         until = Rest(ahead.mean, max(ahead.var, until.var))
@@ -579,7 +653,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
             "slow": next((p.key for p in pieces if p.slow), None),
             "paces": {"call_s": seen["call"].value, "call_was": seen["call"].prior,
                       "open_s": opens.value, "open_was": opens.prior, "server": ratio},
-            "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait - away), "wait": wait, "away": away,
+            "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait - away.mean), "wait": wait, "away": away.mean,
                       **needs}}
 
 
@@ -589,12 +663,25 @@ def run_summary(doc: Dict[str, Any]) -> Dict[str, Any]:
     """What a finished run keeps for the next estimate."""
     return {"stage_seconds": dict(doc.get("stage_seconds") or {}),
             "stage_units": dict(doc.get("stage_units") or {}), "weighed": bool(doc.get("weighed")),
+            "stage_revs": dict(doc.get("stage_revs") or {}),
             "duration_s": doc.get("duration_s"), "ended_at": doc.get("ended_at")}
 
 
 def usable(doc: Optional[Dict[str, Any]]) -> bool:
     """A finished (ok) run with stage seconds."""
     return bool(doc and doc.get("result") == "ok" and doc.get("stage_seconds"))
+
+
+def reading_left(state: Optional[Dict[str, Any]], spent: float, usual: float, own_runs: Iterable[dict] = (),
+                 other_runs: Iterable[dict] = ()) -> Rest:
+    """What is left of a reading that runs, for those who wait behind it: from its own steps when they are known here,
+    else from how long such readings take (`usual`) and that this one has lasted `spent` already."""
+    if state:
+        rest = reading_pieces({"reading": {"state": "running", "pass": state},
+                               "paces": {"own_runs": list(own_runs), "other_runs": list(other_runs)}})[0]
+        if rest.mean > 0:
+            return rest
+    return rest_of(usual, 0.5, spent)
 
 
 def reading_only(state: Dict[str, Any], own_runs: Iterable[dict] = (), other_runs: Iterable[dict] = ()) -> Dict[str, Any]:

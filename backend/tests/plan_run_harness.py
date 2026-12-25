@@ -268,7 +268,7 @@ async def settle(n=200):
 def forget_memory():
     """Everything a process holds that a restart loses."""
     for name in ("_GLYPH_PASS_RUNNING", "_GLYPH_PASS_PROGRESS", "_SPOT_RUNNING", "_SPOT_TASKS",
-                 "_SPOT_BLOCKERS", "_RUN_LOCAL"):
+                 "_SPOT_BLOCKERS", "_RUN_LOCAL", "_KEPT_PAGES"):
         held = getattr(server, name, None)
         if held is not None:
             held.clear()

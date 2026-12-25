@@ -79,6 +79,15 @@ const asleep = R.progressView({ ...RUN, asleep: true, asleep_words: 'The server 
 ok(asleep.timeLine === '' && asleep.clockLine === '' && /Nothing is lost/.test(asleep.asleepLine) && asleep.pct === 42 && asleep.parts[1].line === 'Not ready yet.', 'the server is starting: the bar stands, no time is promised, and it is said');
 const waits = R.progressView({ ...RUN, state: 'waiting', words: 'Waiting for 1 file', ready_from: null, ready_to: null });
 ok(waits.live && waits.timeLine === '' && waits.leaveLine === '' && waits.steps.every((s) => s.state !== 'now'), 'waiting for a person: no time, nothing spins');
+{ // a file did not arrive: the floor plans wait for a person, so no end is promised and nobody is sent away
+  const held = { ...RUN, ready_from: null, ready_to: null, step: 'send', needs_you: 'S.pdf did not arrive. The floor plans are not read until you send it again, or read the drawings that are here.',
+    parts: [{ ...RUN.parts[1], key: 'sheets', words: 'Every sheet' }, { ...RUN.parts[1], ready_from: null, ready_to: null, waits: true }] };
+  const h2 = R.progressView(held);
+  ok(h2.needsLine === held.needs_you && h2.timeLine === '' && h2.clockLine === '' && h2.leaveLine === '', 'a missing file: what to do is said, no time, no "you can leave", no "files are still being sent"');
+  ok(/^Ready between/.test(h2.parts[0].line) && h2.parts[1].line === 'Waits until every file is here.', 'the sheets that are here have their time, the results wait');
+  ok(R.progressView(RUN).needsLine === '' && R.progressView({ ...held, state: 'waiting' }).needsLine === '' && R.progressView({ ...held, state: 'waiting' }).leaveLine === '', 'said once: a run that only waits has its own words');
+  ok(/Keep this screen open/.test(R.progressView(held, '', true).leaveLine), 'while it is sent again from here the screen stays open');
+}
 const done = R.progressView({ ...RUN, state: 'done', bar: 1, ready_from: null, ready_to: null }, 'Tower');
 ok(done.pct === 100 && done.title === 'The drawings for Tower are ready' && !done.live, 'done is 100 and says so');
 ok(R.progressView(null).words === 'Getting started' && R.progressView({ state: 'stopped', words: 'x' }).pct === null && R.progressView({ state: 'working' }).timeLine === 'We will say how long it takes in a moment.', 'nothing known: no number is made up');
@@ -114,8 +123,11 @@ ok((screen.match(/<ReadingProgress /g) || []).length === 1 && /<ReadingProgress 
   && (files.match(/<ReadingProgress /g) || []).length === 1 && /<ReadingProgress run=\{setRun\.run\}/.test(files), 'Files and Takeoff & Model draw the same block from the same answer');
 ok(!/progressbar/.test(screen) && !/progress_bar|sheets_done/.test(screen + comp + hook) && !/fraction/.test(screen), 'there is no second bar on the screen');
 ok(!/setInterval|Date\.now|setTimeout/.test(comp) && !/setInterval|setTimeout/.test(read('src/utils/readingProgress.js')), 'nothing counts down by itself');
-ok(/next \? 10000 : 60000/.test(hook) && /asked: true \}\);\s*\} catch \(_e\) \{\s*\/\/ asked again\s*if \(mine === seq\.current\) setGot\(\(g\) => \(g\.asked \? g : \{ \.\.\.g, asked: true \}\)\);/.test(hook), 'asked every ten seconds while it goes on, and an answer that does not come changes nothing');
+ok(/next \? 10000 : 60000/.test(hook) && /asked: true, answers: g\.answers \+ 1 \}\)\);\s*\} catch \(_e\) \{\s*\/\/ asked again\s*if \(mine === seq\.current\) setGot\(\(g\) => \(g\.asked \? g : \{ \.\.\.g, asked: true \}\)\);/.test(hook), 'asked every ten seconds while it goes on, and an answer that does not come changes nothing');
 ok(/setRun\.live, useCallback\(\(\) => \{ reloadReading\(true\); \}/.test(screen) && /setInterval\(look, 10000\)/.test(screen), 'while the run goes on the results are looked for too');
+ok(/view\.needsLine/.test(comp), 'the block draws what a person has to do');
+ok(/const reached = fetchState !== 'ok' && !uploading \? setRun\.answers : 0;/.test(files) && /\[reached, filesHere\]/.test(files), 'a list that did not load is asked for again as soon as the server answers, and follows files sent elsewhere');
+ok(/readChoice === null && setRun\.readBefore\s*\? 'Off, because the drawings of this job were read already\./.test(files), 'the switch says why it is off by itself');
 const sizes = [...comp.matchAll(/fontSize: (\d+)/g)].map((m) => Number(m[1]));
 ok(sizes.length >= 6 && Math.min(...sizes) >= 16, `no word in the progress block is under 16 points (smallest: ${Math.min(...sizes)})`);
 ok(/accessibilityRole="progressbar"/.test(comp) && /accessibilityLiveRegion="polite"/.test(comp), 'the bar is a progress bar for a screen reader, and the words are announced politely');

@@ -546,5 +546,63 @@ class ARestartMidPassIsReportedAsInterrupted(_Route):
         self.assertFalse(st["last_result"]["interrupted"])
 
 
+class EveryStepIsWeighedInOneTable(unittest.TestCase):
+    """lib.plan_eta.WEIGHTS: the start; from the first finished run on, this server's own runs say it."""
+
+    def test_the_figures_follow_the_finished_runs(self):
+        eta = _eta()
+        slow = _run({k: v * 2 for k, v in LAST["stage_seconds"].items()})
+        for own in ([LAST], [LAST, slow, slow, slow]):
+            mean, _spread, basis = eta.expected("stacks", 16, own, [])
+            self.assertEqual(basis, "this_project")
+        self.assertGreater(mean, 391 * 1.4, "three slower runs are believed")
+
+    def test_a_step_whose_code_changed_is_not_said_by_the_runs_before(self):
+        eta = _eta()
+        old = {**LAST, "stage_revs": eta.revs(LAST["stage_seconds"])}
+        w = eta.WEIGHTS["stacks"]
+        with patch.dict(eta.WEIGHTS, stacks=w._replace(seconds=w.seconds * 2, rev=w.rev + 1)):
+            mean, _s, basis = eta.expected("stacks", 16, [old, LAST], [])       # LAST was kept before revisions were
+            self.assertEqual((mean, basis), (w.seconds * 32, "built_in"))
+            self.assertEqual(eta.expected("clash", 43, [old], [])[2], "this_project", "the other steps are")
+            new = {**_run({"stacks": 700.0}), "stage_revs": eta.revs(["stacks"])}
+            self.assertEqual(eta.expected("stacks", 16, [old, new], [])[2], "this_project")
+            self.assertAlmostEqual(eta.expected("stacks", 16, [old, new], [])[0], 700, delta=1)
+
+    def test_a_step_nobody_wrote_into_the_table_is_learned_too(self):
+        eta = _eta()
+        with_it = _run({**LAST["stage_seconds"], "sleeves": 600.0}, dict(LAST_UNITS, sleeves=110))
+        without, first = eta.reading_only(_state(), [LAST], []), eta.reading_only(_state(), [with_it], [])
+        self.assertGreater(first["low_s"], without["low_s"] + 300, "one finished run is enough")
+        late = {"stage": "sleeves", "stage_elapsed_s": 300.0, "done": dict(PLANNED),
+                "stage_seconds": {k: v for k, v in LAST["stage_seconds"].items() if k != "writing"},
+                "occurrences": {k: 1 for k in LAST["stage_seconds"] if k != "writing"}}
+        e = eta.reading_only(_state(**late), [with_it], [])
+        self.assertTrue(200 < e["high_s"] < 700, e)
+        eta.reading_only(_state(**late), [], [])                                # and no run ever finished with it
+
+    def test_a_run_keeps_the_step_and_its_revision(self):
+        eta = _eta()
+        tr, clock = _tracker()
+        tr.server_stage("sleeves")
+        clock.t += 40
+        tr.server_stage("clash")
+        clock.t += 10
+        tr.finish("ok")
+        doc = tr.last_result()
+        self.assertEqual(doc["stage_seconds"]["sleeves"], 40.0)
+        self.assertIn("sleeves", doc["stage_units"])
+        self.assertEqual(doc["stage_revs"]["clash"], eta.WEIGHTS["clash"].rev)
+        self.assertEqual(eta.run_summary(doc)["stage_revs"], doc["stage_revs"], "in the history too")
+
+    def test_the_start_figures_are_worked_out_of_finished_runs(self):
+        eta = _eta()
+        rows = eta.measured([{**_run({"stacks": 16 * r}), "result": "ok", "project_id": str(r),
+                              "history": [_run({"stacks": 16.0 * 20})] if r == 40 else []} for r in (10, 20, 40)]
+                            + [{**_run({"stacks": 9e9}), "result": "error"}])
+        self.assertEqual({k: rows["stacks"][k] for k in ("unit", "seconds", "runs")}, {"unit": "p", "seconds": 20.0, "runs": 4})
+        self.assertGreater(rows["stacks"]["spread"], 0.3)
+
+
 if __name__ == "__main__":
     unittest.main()

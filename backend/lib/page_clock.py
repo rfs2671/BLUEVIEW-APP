@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextvars
+import hashlib
 import logging
 import random
 import re
@@ -141,7 +142,8 @@ async def save_weight(db, project_id: str, file_id: str, data: bytes) -> None:
         pages = await asyncio.to_thread(weigh, io.BytesIO(data))
         await db[COLLECTION].update_one(
             {"_id": str(file_id)},
-            {"$set": {"project_id": str(project_id), "weight": pages, "size": len(data), "opened": {}, "going": {},
+            {"$set": {"project_id": str(project_id), "weight": pages, "size": len(data),
+                      "hash": hashlib.md5(data).hexdigest(), "begun_at": None, "opened": {}, "going": {},
                       "times": {}, "at": datetime.now(timezone.utc)}}, upsert=True)
     except Exception as e:
         log.warning("a file's weight was not kept: %r", e)
@@ -179,10 +181,14 @@ def paused(seconds: float) -> None:
 
 
 class Refused:
-    """How one call was refused, over all its asks."""
+    """How one call was refused, over all its asks (kept while its page waits its turn: server._KEPT_PAGES)."""
 
-    def __init__(self):
-        self.own, self.answers, self.since = 0, None, None
+    def __init__(self, page: Any = None):
+        self.page = page or id(self)        # one page asked again by another reading of its file is the same page
+        self.own, self.answers, self.since, self.times, self.until = 0, None, None, 0, 0.0
+        self.in_all = 0                     # `own`, over every time it stepped back
+        #: refused() said no: it may be asked again later (the service is busy), it is not the page that is wrong
+        self.later = False
 
 
 class Away:
@@ -191,65 +197,93 @@ class Away:
     Before 2026-12-24 every sheet met in such a stretch was marked failed at once, and the floor plans were read
     without it.
 
-    It ends. A service that answers nobody is asked for GIVE_UP_S (an error of its own, 500 or 502, for ERROR_S); and
-    a call that alone is met with errors while others are answered is given up after OWN_MOST: that is about the page."""
+    ONE REFUSAL IS NOT AN OUTAGE. While other calls are answered, a refused one waits only its own short pause,
+    whatever pause it was told, and after OWN_MOST of them it steps back: the file goes on, and comes back to the page
+    (`Refused.later`). Nobody waits behind it: a file that only waits gives way (server._index_pdf_file).
 
-    FIRST_S, MOST_S, GAP_S = 5.0, 60.0, 2.0
-    GIVE_UP_S, ERROR_S, OWN_MOST, STALE_S = 3600.0, 1200.0, 5, 900.0
+    It ends. Each call is asked for GIVE_UP_S from ITS OWN first refusal, however late in an outage it was sent. An
+    error of its own (500, 502) that one page alone meets may be about the page: given up after ERROR_S, and after
+    OWN_MOST while others are answered. A page refused so alone for ALONE_S is given up too."""
+
+    FIRST_S, MOST_S, GAP_S, LOOK_S = 5.0, 60.0, 2.0, 5.0
+    GIVE_UP_S, ERROR_S, ALONE_S, OWN_MOST, STALE_S = 12 * 3600.0, 1200.0, 7200.0, 5, 900.0
+    #: a longer Retry-After is asked about once in this time all the same: an ask costs nothing
+    TOLD_MOST_S = 3600.0
 
     def __init__(self, clock=time.monotonic, sleep=None, rand=random.random):
         self.clock, self.sleep, self.rand = clock, sleep or (lambda s: asyncio.sleep(s)), rand
         self.since: Optional[float] = None          # the first refusal since the last answer
         self.until, self.last, self.times, self.answers, self.waiting = 0.0, 0.0, 0, 0, 0
+        self.told = False                           # `until` is the service's own word
+        self._met: set = set()                      # the pages refused since the last answer
 
     def _long_ago(self) -> bool:
         """Nobody has asked for a while: what was then says nothing about now."""
         return self.since is not None and self.clock() > max(self.last, self.until) + self.STALE_S
 
+    def _over(self) -> None:
+        self.since, self.until, self.times, self.told, self._met = None, 0.0, 0, False, set()
+
     def answered(self) -> None:
-        self.since, self.until, self.times = None, 0.0, 0
+        self._over()
         self.answers += 1
 
     def refused(self, call: Refused, retry_after: Optional[float] = None, *, error: bool = False) -> bool:
-        """Note one refusal. True: wait() and ask again; False: give this call up."""
+        """Note one refusal. True: wait() and ask again; False: not now (`call.later`: it may be asked again later)."""
         now = self.clock()
         if self._long_ago():
-            self.since, self.times = None, 0
+            self._over()
         self.last, self.since = now, now if self.since is None else self.since
+        self._met.add(call.page)
         call.since = now if call.since is None else call.since
-        if error and call.answers is not None and self.answers > call.answers:
-            call.own += 1
+        if call.answers is not None and self.answers > call.answers:
+            call.own, call.in_all = call.own + 1, call.in_all + 1
         call.answers = self.answers
-        most = self.ERROR_S if error else self.GIVE_UP_S
-        left = most - (now - min(self.since, call.since))
-        if left <= 0 or call.own >= self.OWN_MOST:
+        call.times += 1
+        grown = lambda n: min(self.FIRST_S * 2 ** min(n - 1, 10), self.MOST_S) * (0.8 + 0.4 * self.rand())
+        call.until = now + grown(call.times)
+        left = (self.ERROR_S if error and len(self._met) == 1 else self.GIVE_UP_S) - (now - call.since)
+        # refused more than once while others were answered, and two hours later still, alone: it is the page
+        alone = call.in_all >= 2 and len(self._met) == 1 and now - call.since > self.ALONE_S
+        call.later = not error and left > 0 and not alone
+        if left <= 0 or alone or call.own >= self.OWN_MOST:
             return False
+        told = None if retry_after is None else min(max(retry_after, self.GAP_S), self.TOLD_MOST_S)
         if now >= self.until:                       # pages refused in one moment are one refusal
             self.times += 1
-            pause = min(self.FIRST_S * 2 ** min(self.times - 1, 10), self.MOST_S) * (0.8 + 0.4 * self.rand())
-            self.until = now + min(pause if retry_after is None else max(retry_after, self.GAP_S), left)
-        elif retry_after is not None:
-            self.until = max(self.until, now + min(retry_after, left))
+            self.until, self.told = now + min(grown(self.times) if told is None else told, left), told is not None
+        elif told is not None:
+            self.until, self.told = max(self.until, now + min(told, left)), True
         return True
 
-    async def wait(self) -> float:
-        """Until the service may be asked again; the seconds it took. One page asks first and the others a little
-        after it: when it is refused too, they go on waiting."""
+    def closed(self) -> bool:
+        """We would not ask it now: it turned us away, and the pause is not over."""
+        return self.since is not None and not self._long_ago() and self.clock() < self.until
+
+    async def wait(self, call: Optional[Refused] = None, leave=lambda: False) -> float:
+        """Until the service may be asked again, or leave(); the seconds it took. One page asks first and the others a
+        little after it: when it is refused too, they go on waiting. An answer to anybody ends the pause of all: then
+        only the call's own is left. Looked at every LOOK_S."""
         began, place = self.clock(), self.waiting
         self.waiting += 1
         try:
-            while self.since is not None and self.clock() < self.until + place * self.GAP_S:
-                await self.sleep(self.until + place * self.GAP_S - self.clock())
+            while not leave():
+                until = self.until + place * self.GAP_S if self.since is not None else call.until if call else 0.0
+                left = until - self.clock()
+                if left <= 0:
+                    break
+                await self.sleep(min(left, self.LOOK_S))
         finally:
             self.waiting -= 1
         return self.clock() - began
 
-    def said(self) -> Optional[Dict[str, float]]:
-        """{since, until} on the wall clock while the service turns us away, else None."""
+    def said(self) -> Optional[Dict[str, Any]]:
+        """{since, until, told} on the wall clock while the service turns us away, else None. `told`: `until` is what
+        the service itself said."""
         if self.since is None or self._long_ago():
             return None
         now, wall = self.clock(), time.time()
-        return {"since": round(wall - (now - self.since), 1), "until": round(wall + self.until - now, 1)}
+        return {"since": round(wall - (now - self.since), 1), "until": round(wall + self.until - now, 1), "told": self.told}
 
 
 #: one service, one process: what one page learns every page knows
@@ -398,5 +432,4 @@ def file_facts(row: Optional[dict], *, state: str, size: float, now: float) -> D
     out["to_read"] = [{"calls": calls(p)} for p in todo if p not in going and p not in ended]
     out["going"] = [{"calls": calls(p), "spent_s": max(0.0, now - t)} for p, t in going.items()]
     out["step"] = row.get("step") if here else None
-    out["away_since"] = (row.get("away") or {}).get("since") if here else None
     return out

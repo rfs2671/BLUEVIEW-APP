@@ -435,14 +435,15 @@ class PassProgress:
         """How the pass ended, as GET .../plan-glyphs/status says it (and the
         server keeps it): result is "running" until it has ended."""
         with self._lock:
-            from lib.plan_eta import stage_units
+            from lib.plan_eta import revs, stage_units
             st = self._estimate_state()
             out = {"result": self.result or "running", "started_at": _iso(self.started_at),
                    "ended_at": _iso(self.ended_at), "duration_s": self._duration,
                    "summary": dict(self.summary),
                    # what the NEXT estimate is made from (lib.plan_eta), and where this run is
                    "stage_seconds": st["stage_seconds"],
-                   "stage_units": stage_units(st["planned"], st["units"]),
+                   "stage_units": stage_units(st["planned"], st["units"], st["stage_seconds"]),
+                   "stage_revs": revs(st["stage_seconds"]),
                    "weighed": bool(st["units"].get("mb")),
                    "history": [dict(h) for h in self.history],
                    "stage": self.stage, "heartbeat_at": _iso(self._now())}

@@ -46,6 +46,12 @@ const all = [M.preparingWords({ pages_done: 1, pages_total: 3, seconds_left: 100
 ok(!NEVER.test(all), 'the words are plain');
 ok(/403|company admin/.test(M.failWords({ response: { status: 403 } })) && /not saved/.test(M.failWords({})), 'a refused or failed answer says what happened');
 
+{ // nobody is thanked for answers nobody gave
+  const none = M.doneWords({ state: 'done', questions: [], summary: { not_asked: [1, 2] } });
+  const some = M.doneWords({ state: 'done', questions: [{ answer: 'yes' }, { answer: null }] });
+  ok(!/Thank|Your answers/.test(JSON.stringify(none)) && /^2 counts/.test(none.extra) && !/read every tag/.test(none.body), 'no answer, no thanks, and what could not be asked is said');
+  ok(M.doneWords({}).body === M.NOTHING_TO_ASK.body && /Thank you/.test(some.title) && /Your answers are saved/.test(some.body), 'nothing to ask; and thanks for a real answer');
+}
 // ── wired ───────────────────────────────────────────────────────────────────
 const tools = read('app/projects/[id]/plan-tools.jsx');
 ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.match(/<PlanQuestionsBanner/g) || []).length === 1, 'Takeoff & Model mounts the banner once (one import, one use)');

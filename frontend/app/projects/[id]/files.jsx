@@ -339,6 +339,11 @@ export default function ProjectFilesScreen() {
   const readsAlready = setRun.live && !!setRun.run.reads_after;
   const readAfter = mayRead && (readsAlready || (readChoice ?? setRun.readBefore === false));
 
+  // the list did not load (the phone was locked, or without a signal) and the server answers again: it is asked for
+  // once more. And a file that came or went on another phone is seen here too.
+  const reached = fetchState !== 'ok' && !uploading ? setRun.answers : 0;
+  const filesHere = (setRun.run && setRun.run.files_here) ?? null;
+  useEffect(() => { if (reached || (filesHere != null && !uploading)) fetchFiles({ quiet: true }); }, [reached, filesHere]);  // eslint-disable-line react-hooks/exhaustive-deps
   // sent from another phone: the list here follows
   const noneYet = setRun.live && !uploading && fetchState === 'ok' && files.length === 0 ? setRun.run.computed_at : null;
   useEffect(() => { if (noneYet) fetchFiles({ quiet: true }); }, [noneYet]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -1143,7 +1148,9 @@ export default function ProjectFilesScreen() {
                     <Text style={s.readAfterTitle}>Read the drawings when all files are uploaded</Text>
                     <Text style={s.readAfterHint}>
                       {readAfter ? 'The lists, the 3D building, the problems to check and the picture questions are made by themselves.'
-                        : 'Off: every sheet is kept and can be searched. You start the reading in Takeoff & Model.'}
+                        : readChoice === null && setRun.readBefore
+                          ? 'Off, because the drawings of this job were read already. Turn it on, and they are read again together with the files you send.'
+                          : 'Off: every sheet is kept and can be searched. You start the reading in Takeoff & Model.'}
                     </Text>
                   </View>
                 </View>

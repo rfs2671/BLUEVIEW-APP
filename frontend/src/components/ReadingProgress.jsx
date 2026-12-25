@@ -46,6 +46,13 @@ export default function ReadingProgress({ run, job, onOpen, sending }) {
         </View>
       ) : null}
 
+      {view.needsLine ? (
+        <View style={styles.needs} accessibilityLiveRegion="polite">
+          <AlertTriangle size={28} color={colors.status.warning} />
+          <Text style={[styles.needsText, ink]}>{view.needsLine}</Text>
+        </View>
+      ) : null}
+
       {view.timeLine || view.asleepLine ? (
         <View style={styles.timeBlock} accessibilityLiveRegion="polite">
           {view.timeLine ? <Text style={[styles.time, ink]}>{view.timeLine}</Text> : null}
@@ -111,6 +118,8 @@ const styles = StyleSheet.create({
   fill: { height: 18, borderRadius: 9 },
   pct: { fontSize: 22, fontWeight: '800', minWidth: 60, textAlign: 'right' },
   timeBlock: { gap: 2 },
+  needs: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  needsText: { flex: 1, fontSize: 18, lineHeight: 27, fontWeight: '700' },
   time: { fontSize: 22, lineHeight: 30, fontWeight: '800' },
   steps: { gap: spacing.sm },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 32 },

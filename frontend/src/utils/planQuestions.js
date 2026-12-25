@@ -249,10 +249,11 @@ export function preparingShare(progress) {
 /** The screen when nothing is left to ask. */
 export function doneWords(data) {
   const notAsked = ((data && data.summary && data.summary.not_asked) || []).length;
-  return {
-    title: 'All done. Thank you.',
-    body: 'Your answers are saved with your name and the date. The counts they finish now say '
-      + '"confirmed by a person from the drawing".',
+  const answered = ((data && data.questions) || []).some((q) => q && q.answer);
+  return {                                   // nobody is thanked for answers nobody gave
+    title: answered ? 'All done. Thank you.' : NOTHING_TO_ASK.title,
+    body: answered ? 'Your answers are saved with your name and the date. The counts they finish now say '
+      + '"confirmed by a person from the drawing".' : notAsked ? 'There is no question for you here now.' : NOTHING_TO_ASK.body,
     extra: notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
       + 'so the app leaves it unconfirmed.' : '',
   };
