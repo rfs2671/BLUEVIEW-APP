@@ -246,6 +246,17 @@ def test_basins_letters_and_counters_are_no_toilets_and_no_tubs():
     assert got["toilets"] == [] and got["tubs"] == []
 
 
+@pytest.mark.parametrize("turn", [0, 90, 210])
+def test_the_windows_of_a_parked_car_are_no_tubs(turn):
+    """A garage beside a bathroom: a windshield is as big as a tub's basin, with a wider side toward the hood."""
+    p = Plan()
+    p.room(300, 300, turn).box(-36, -110, 36, 100)
+    p.line((-30, -45), (-15, -50), (0, -52), (15, -50), (30, -45), (22, -20), (0, -18), (-22, -20), close=True)
+    p.line((-28, 60), (-14, 64), (0, 65), (14, 64), (28, 60), (20, 36), (-20, 36), close=True)
+    p.line((-27, -75), (-25, -88), (-14, -94), (0, -96), (14, -94), (25, -88), (27, -75), (23, -69), (0, -68), (-23, -69), close=True)
+    assert F.read(p.drawings, PPI)["tubs"] == []
+
+
 # ── only where it is drawn ─────────────────────────────────────────────────
 
 def test_a_pipe_end_at_the_toilet_comes_first_and_leaves_the_question_about_ends():

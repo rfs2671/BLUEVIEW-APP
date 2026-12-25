@@ -37,6 +37,8 @@ TOILET_DEPTH, WALL_GAP = (22.0, 35.0), 4.0
 WALL_LONG, WALL_OVER = 26.0, 0.5
 #: a tub's basin
 BASIN_W, BASIN_L, BASIN_LONG = (17.0, 34.5), (40.0, 69.0), 1.45
+#: how far (inches) the middle of a basin may wander from its long middle line: a car's window is wider on one side
+BASIN_EVEN = 0.5
 #: a drain's circle, how far from the middle line and from the basin's end it stands
 DRAIN_D, DRAIN_OFF, DRAIN_END = (0.9, 4.6), 3.0, (1.5, 18.0)
 #: a shower's floor
@@ -439,7 +441,7 @@ def tubs(pg: _Page) -> List[Dict[str, Any]]:
     k, got = pg.ppi, []
     ok = lambda v, r: r[0] * k <= v <= r[1] * k
     for g in pg.loops:
-        if not (ok(g.w, BASIN_W) and ok(g.l, BASIN_L) and g.l / g.w >= BASIN_LONG and g.fill >= 0.70):
+        if not (ok(g.w, BASIN_W) and ok(g.l, BASIN_L) and g.l / g.w >= BASIN_LONG and g.fill >= 0.70 and _lopsided(g) <= BASIN_EVEN * k):
             continue
         v = np.array([-g.u[1], g.u[0]])
         on = []
@@ -468,6 +470,19 @@ def tubs(pg: _Page) -> List[Dict[str, Any]]:
         g["drains"] = len(places)
         g.setdefault("nested", False)
     return out
+
+
+def _lopsided(g: Loop) -> float:
+    """How far the middle of a loop lies from its long middle line, in points: the mean over cuts across it."""
+    q = np.vstack([g.p, g.p[:1]]) - g.c
+    a, b = q @ g.u, q @ np.array([-g.u[1], g.u[0]])
+    off = []
+    for x in np.linspace(-0.47, 0.47, 24) * g.l:
+        i = np.flatnonzero((a[:-1] <= x) != (a[1:] <= x))
+        if len(i) >= 2:
+            y = b[i] + (x - a[i]) * (b[i + 1] - b[i]) / (a[i + 1] - a[i])
+            off.append(abs(float(y.max() + y.min())) / 2)
+    return float(np.mean(off)) if off else 0.0
 
 
 def _square_corners(g: Loop) -> int:
