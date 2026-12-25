@@ -746,10 +746,12 @@ def fill_strokes(lines: Dict[str, Sequence[Tuple[float, float, float]]], ppi: fl
 
 
 def inside_perpendicular(pieces: Sequence[Piece]) -> List[bool]:
-    """Per piece: True when it lies INSIDE a perpendicular piece's band - a stroke across that wall, from face to face."""
+    """Per piece: True when it lies INSIDE a perpendicular piece's band - a stroke across that wall, from face to face.
+    A band SHORTER THAN IT IS THICK is no wall and holds none: it is two faces of the wall that crosses it (a 4" wall
+    through a 6" one, a door's jamb return at a corner), and that wall keeps its pieces."""
     out = [False] * len(pieces)
     for ax in ("h", "v"):
-        other = [q for q in pieces if q.axis != ax]
+        other = [q for q in pieces if q.axis != ax and q.length >= q.t - EPS_PT]
         if not other:
             continue
         qs = np.array([[q.s, q.e, q.a, q.b] for q in other], dtype=float)
@@ -1496,17 +1498,17 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         stubs = jamb_stubs(ink, doors, ppi)
         pieces = [Piece(ax, s, e, a, b, vp=k) for ax in ("h", "v")
                   for s, e, a, b in bands(ink[ax], ppi, max_t_in, stubs[ax], fits)]
-        for p in pieces:
-            p.jamb = p.length < MIN_FACE_IN * ppi - EPS_PT and any(
-                p.axis == ax and p.s - 1.0 <= c <= p.e + 1.0 and a < p.b and b > p.a
-                for ax in (p.axis,) for c, a, b in stubs[ax])
-        # ... and a piece inside a perpendicular wall's band is a stroke across that wall (a jamb return is its own wall's end)
-        across = [x and not p.jamb for p, x in zip(pieces, inside_perpendicular(pieces))]
+        # ... and a piece inside a perpendicular wall's band is a stroke across that wall
+        across = inside_perpendicular(pieces)
         fill_lf = sum(p.length for p, x in zip(pieces, across) if x) / ppi / 12
         pieces = [p for p, x in zip(pieces, across) if not x]
         if drop["h"] or drop["v"] or fill_lf:
             out["fill"].append({"viewport": v.title, "strokes": len(drop["h"]) + len(drop["v"]),
                                 "pieces_across_a_wall": int(sum(across)), "pieces_across_lf": round(fill_lf, 1)})
+        for p in pieces:
+            p.jamb = p.length < MIN_FACE_IN * ppi - EPS_PT and any(
+                p.axis == ax and p.s - 1.0 <= c <= p.e + 1.0 and a < p.b and b > p.a
+                for ax in (p.axis,) for c, a, b in stubs[ax])
         short = [p for p in pieces if p.length < p.t and not p.jamb]
         pieces = [p for p in pieces if p.length >= p.t or p.jamb]
         run_of, joints = join_runs(pieces, ppi, openings, ink, max_t_in, widest_door_in)

@@ -150,6 +150,16 @@ class AWallIsTwoFaces(unittest.TestCase):
         self.assertEqual(res["by_type"], {"P2": 10.0})       # 120" of wall = 10 LF
         self.assertEqual(typed(res, "P2")[0]["thick_in"], 6.0)
 
+    def test_a_wall_crossed_by_a_thinner_one_is_one_wall(self):
+        # a 4" wall crosses it, its sides drawn 3" and 5" past the faces and not between them: read across, they are a band 14" thick and 4"
+        # long, which is no wall
+        x, t = 100 + 60 * Q, 6 * Q
+        cross = [_draw(WALL, *[_seg(v, a, v, b) for v in (x, x + 4 * Q) for a, b in ((100 - 3 * Q, 100), (100 + t, 100 + t + 5 * Q))]),
+                 _draw(WALL, _seg(x, 100 - 3 * Q, x + 4 * Q, 100 - 3 * Q), _seg(x, 100 + t + 5 * Q, x + 4 * Q, 100 + t + 5 * Q))]
+        d, w = tag("P2", 150, 200, leader_to=(150, 100 + t))
+        res = build([h_wall(100, 100, x, 6), h_wall(100, x + 4 * Q, x + 64 * Q, 6), d] + cross, [w])
+        self.assertEqual([w_["lf"] for w_ in typed(res, "P2")], [round(124 / 12, 2)])
+
     def test_an_exterior_walls_skins_are_not_a_second_wall(self):
         # faces 10" apart, three skin lines within 0.8" of the outer face
         d, w = tag("W1", 300, 60, leader_to=(300, 100 + 10 * Q))
