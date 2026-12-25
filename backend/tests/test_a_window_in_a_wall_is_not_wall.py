@@ -120,7 +120,12 @@ class AWindowInAWallIsNotWall(unittest.TestCase):
         # (2026-12-24: glass drawn on a glazing layer is a window whatever the wall's fill; a line of an unknown layer is not)
         res = read([faces(*RUN), glass(*WIN)])
         self.assertAlmostEqual(sum(w["lf"] for w in h_walls(res)), ((RUN[1] - RUN[0]) - (WIN[1] - WIN[0])) / Q / 12, delta=0.05)
+        # (2026-12-25, changed on purpose: panes closed by a jamb from face to face at both ends are a window whatever their layer -
+        # drawn on the wall's own layer they were counted solid; two loose lines on an unknown layer are still none)
         res = read([faces(*RUN), glass(*WIN, layer="0")])
+        self.assertAlmostEqual(sum(w["lf"] for w in h_walls(res)), ((RUN[1] - RUN[0]) - (WIN[1] - WIN[0])) / Q / 12, delta=0.05)
+        m = Y + T * Q / 2
+        res = read([faces(*RUN), G._draw("0", G._seg(WIN[0], m - 1.5, WIN[1], m - 1.5), G._seg(WIN[0], m + 1.5, WIN[1], m + 1.5))])
         self.assertAlmostEqual(sum(w["lf"] for w in h_walls(res)), (RUN[1] - RUN[0]) / Q / 12, delta=0.05)
         self.assertEqual(windows(res), [])
 

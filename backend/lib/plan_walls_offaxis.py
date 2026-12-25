@@ -201,12 +201,11 @@ def _finish(w: Dict[str, Any], quads: List[List[Pt]], shape: str, deg: Optional[
 
 def walls(segs: Sequence[Tuple[Pt, Pt]], curves: Sequence[Tuple[Pt, ...]], covers: Sequence[Tuple[float, float, float, float]],
           tags: Sequence[Tuple[str, Pt]], ppi: float, max_t_in: float, fits: Sequence[float], space, v,
-          openings: Sequence[Tuple[float, float, float, float]] = (), thick: Optional[Dict[str, Optional[float]]] = None,
-          built: Optional[List[Tuple[Tuple[float, ...], bool]]] = None) -> Tuple[List[Dict[str, Any]], List[Tuple[float, List[float]]], List[Tuple[int, int]]]:
+          openings: Sequence[Tuple[float, float, float, float]] = (), thick: Optional[Dict[str, Optional[float]]] = None
+          ) -> Tuple[List[Dict[str, Any]], List[Tuple[float, List[float]]], List[Tuple[int, int]]]:
     """(wall dicts, [(feet, box)] of the ink that is in none of them, [(tag index, wall index)]). `covers`: the boxes of
     the walls read along the axes (a stroke inside one is its hatch); `tags`: [(text, where a leader ends)]; `thick`: {tag: its
-    type's thickness}; `built`: the make-up of the walls drawn with their layers (W.bands)."""
-    built = built if built is not None else []
+    type's thickness}. A wall no tag settles as one wall or two (W.OneOrTwo) carries "_doubt", the reason."""
     out: List[Dict[str, Any]] = []
     left: List[Tuple[float, List[float]]] = []
     named: List[Tuple[int, int]] = []
@@ -249,14 +248,15 @@ def walls(segs: Sequence[Tuple[Pt, Pt]], curves: Sequence[Tuple[Pt, ...]], cover
         fill = W.fill_strokes(lines, ppi)
         lines = {ax: [ln for i, ln in enumerate(lines[ax]) if i not in fill[ax]] for ax in ("h", "v")}
         said = [(*turn(p), float(thick[t])) for t, p in tags if (thick or {}).get(t)]
-        for _again in range(3):
+        side = W.OneOrTwo({"h": said, "v": [(y, x, th) for x, y, th in said]}, ppi)
+        for _again in range(2):
             aside: List[Dict[str, Any]] = []
-            known = len(built)
             pieces = [W.Piece(ax, s_, e_, a_, b_) for ax in ("h", "v") for s_, e_, a_, b_ in
                       W.bands(lines[ax], ppi, max_t_in, (), fits, lines["v" if ax == "h" else "h"], aside=aside,
-                              said_t=said if ax == "h" else [(y, x, th) for x, y, th in said], built=built)]
-            if len(built) == known:
+                              side=side, axis=ax)]
+            if side.settled or not side.seen:
                 break
+            side.settle()
         across = W.inside_perpendicular(pieces)
         pieces = [p for p, x in zip(pieces, across) if not x]
         pieces = [p for p in pieces if p.length >= p.t and not W.in_the_gap(p, pieces)]
@@ -280,6 +280,9 @@ def walls(segs: Sequence[Tuple[Pt, Pt]], curves: Sequence[Tuple[Pt, ...]], cover
                 quads.append([back(x0, y0), back(x1, y0), back(x1, y1), back(x0, y1)])
             found += quads
             give(w, quads, "at an angle", round(math.degrees(ang), 2))
+            why = side.doubted(w)
+            if why:
+                w["_doubt"] = why
         for ax, c_, a_, b_ in W.unread_lines(lines, boxes, ppi):
             ends = (back(a_, c_), back(b_, c_)) if ax == "h" else (back(c_, a_), back(c_, b_))
             left.append(((b_ - a_) / ppi / 12, _box(ends)))

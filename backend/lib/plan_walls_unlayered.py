@@ -315,6 +315,19 @@ def split_concrete(bodies: Sequence[Tuple[float, float, float, float]], ppi: flo
                 break
         else:
             merged.append([ax, s_, e_, a_, b_])
+    # A SHORT BODY FLUSH WITH BOTH FACES OF A WALL AND TOUCHING ITS END IS THAT WALL (2026-12-25): the painted reading does the same
+    # (plan_walls_ink._continue_wall); taken for a column its feet were in no figure and under no name
+    more = True
+    while more:
+        more = False
+        for c in list(columns):
+            for m in merged:
+                (s0, e0), (a0, b0) = ((c[1], c[3]), (c[0], c[2])) if m[0] == "h" else ((c[0], c[2]), (c[1], c[3]))
+                if abs(m[1] - s0) <= 1.0 and abs(m[2] - e0) <= 1.0 and (-1.0 <= a0 - m[4] <= 2.0 or -1.0 <= m[3] - b0 <= 2.0):
+                    m[3], m[4] = min(m[3], a0), max(m[4], b0)
+                    columns.remove(c)
+                    more = True
+                    break
     for ax, s_, e_, a_, b_ in merged:
         walls.append(Piece(ax, s_, e_, a_, b_))
     return walls, columns
@@ -380,6 +393,27 @@ def concrete_first(pieces: Sequence[Any], cwalls: Sequence[Any]) -> List[Any]:
         if not gone:
             out.append(p)
     return out + list(cwalls)
+
+
+SHORT_CONCRETE_WHY = ("a concrete body as thick as a wall of the legend and too short to be known for a wall: a column, a pier or a "
+                      "wall's end")
+
+
+def short_concrete(columns: Sequence[Dict[str, Any]], walls: Sequence[Dict[str, Any]], legend_in: Sequence[float], ppi: float,
+                   title: Optional[str]) -> List[Dict[str, Any]]:
+    """A SHORT CONCRETE BODY AS THICK AS A WALL IS NAMED WITH ITS FEET (2026-12-25): the painted reading lists every column as a row
+    of its own, here they stood on the proof only, and a pier of a 10" wall was in no row at all."""
+    got: List[Tuple[float, List[float]]] = []
+    for c in columns:
+        r = c["rect"]
+        w, h = r[2] - r[0], r[3] - r[1]
+        if not any(abs(min(w, h) / ppi - t) <= THICK_SNAP_IN for t in legend_in):
+            continue
+        in_wall = sum(max(0.0, min(r[2], q[2]) - max(r[0], q[0])) * max(0.0, min(r[3], q[3]) - max(r[1], q[1])) for x in walls for q in x["pieces"])
+        if in_wall < 0.5 * w * h:
+            got.append((max(w, h) / ppi / 12, list(r)))
+    return [{"what": "short concrete body", "why": SHORT_CONCRETE_WHY, "lf": round(sum(f for f, _r in got), 2), "n": len(got),
+             "places": [r for _f, r in got], "viewport": title}] if got else []
 
 
 def drop_columns(pieces: Sequence[Any], columns: Sequence[Tuple[float, float, float, float]]):
@@ -1865,6 +1899,23 @@ SOLID_WHY = "drawn as a solid strip that was not read as a wall: in no figure"
 SOLID_OVER_IN, SOLID_TOUCH_PT, SOLID_WHITE = 6.0, 1.0, 235
 
 
+FIGURE_WHY = ("its band runs through a printed room-area figure, where a rail or a fixture is drawn too: tagged, but not measured as a "
+              "wall")
+
+
+def _shares(a: Sequence[float], b: Sequence[float]) -> bool:
+    """Do two boxes cover half of the first?"""
+    x, y = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    return x > 0 and y > 0 and x * y >= 0.5 * (a[2] - a[0]) * (a[3] - a[1])
+
+
+def _goes_on(q: Sequence[float], b: Sequence[float], axis: str) -> bool:
+    """Is a strip `b` drawn along inside the band of the wall piece `q`, over it or up to its end?"""
+    i, j = (0, 1) if axis == "h" else (1, 0)
+    return b[j] >= q[j] - 1.0 and b[j + 2] <= q[j + 2] + 1.0 and b[i] <= q[i + 2] + 3.0 and b[i + 2] >= q[i] - 3.0 \
+        and b[i + 2] - b[i] > b[j + 2] - b[j]
+
+
 def tagged_solids(page, bbox: Sequence[float], ppi: float, walls: Sequence[Dict[str, Any]], left: Sequence[tuple],
                   legend_in: Sequence[float]) -> List[Tuple[List[Any], float, List[Any]]]:
     """[(the strips, their feet, the tags' entries)]: every solid filled strip as thick as a wall that a leader of a tag which
@@ -1945,11 +1996,20 @@ def name_what_is_left(page, out: Dict[str, Any], v, ppi: float, legend_in: Seque
             ends.append((u, [(float(z[2]), float(z[3])) for z in lds + [e for ld in lds for e in (t.get("elbows") or {}).get(tuple(ld), ())]]))
     solids = tagged_solids(page, bbox, ppi, mine, ends, legend_in)
     for gs, ft_, us in solids:
+        said_, bx = sorted({u["text"] for u in us}), [tuple(float(z) for z in g.bounds) for g in gs]
+        # (a wall read there and left out because a room's figure stands in its band is said to be that, never "a solid strip")
+        thru = all(any("room-area figure" in str(n.get("why")) and n.get("viewport") == v.title and _shares(b, n["rect"]) for n in out["not_walls"])
+                   for b in bx)
+        what, why = ("tagged, a room's figure in it", FIGURE_WHY) if thru else ("tagged, drawn solid", SOLID_WHY)
         out.setdefault("not_measured", []).append({
-            "what": "tagged, drawn solid", "why": SOLID_WHY, "lf": round(ft_, 2), "n": len(gs), "tags": sorted({u["text"] for u in us}),
-            "places": [[round(float(z), 1) for z in g.bounds] for g in gs], "viewport": v.title})
+            "what": what, "why": why, "lf": round(ft_, 2), "n": len(gs), "tags": said_,
+            "places": [[round(z, 1) for z in b] for b in bx], "viewport": v.title})
         for u in us:
-            u["why"] = "the wall it reaches is " + SOLID_WHY
+            u["why"] = f"the wall it reaches is not measured: {why}" if thru else "the wall it reaches is " + why
+        for w in mine:
+            # the end of it that WAS read: a tag does reach this wall
+            if w["status"] == "untyped" and not w.get("tags") and len(gs) == 1 and any(_goes_on(q, bx[0], w["axis"]) for q in w["pieces"]):
+                w["why"] = f"a tag {' or '.join(said_)} names the wall it is an end of, and the rest of that wall is not measured: type not chosen"
     if mine or any(_same_box(r["bbox"], bbox) for r in out["refused_viewports"]):
         return
     lines, _skew = dark_lines(page, bbox)
@@ -2197,6 +2257,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 if c_ in out["columns"]:
                     out["columns"].remove(c_)
             out["columns"] += ink["columns"]
+        else:
+            out.setdefault("not_measured", []).extend(short_concrete(old_cols_k, walls, legend_in, ppi, v.title))
         # the proof: printed rooms closed by these walls
         # the fill itself closes a room too (a window's jamb, a skewed wall's body): added AFTER the
         # doorways are found, so a jamb cap beside a gap does not hide the gap

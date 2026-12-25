@@ -70,13 +70,17 @@ class Read:
         # (a wall between two tags is in a question whose id changes with its walls: raised while any of them is asked about)
         a = {q: d for q, d in a.items() if d.get("kind") not in (lq.TAG_Q, lq.BETWEEN_Q)
              or lq.question_id(d.get("track"), d.get("key")) in live
-             or d.get("kind") == lq.BETWEEN_Q and any(self.asked.of_wall(str(d.get("track")), str(s)) for s in d.get("covers") or ())}
+             or d.get("kind") == lq.BETWEEN_Q and any(self.asked.of_wall(str(d.get("track")), str(s)) for s in d.get("covers") or ())
+             or d.get("kind") == lq.TAG_Q and any((str(d.get("track")), str(d.get("tag")), str(s)) in self.asked.tag_walls
+                                                  for s in d.get("covers") or ())}
         self.legend_answers = {(str(d.get("track")), str(d.get("key"))): d for d in a.values()
                                if str(d.get("key") or "").startswith(("CONFLICT:", "STUD:"))}
         self.thick_says = lq.thickness_says(a)
+        self.thick_was = {(tr, sig): v for (tr, _k, sig), v in self.thick_says.items()}
         self.mismatch_says = lq.mismatch_says(a)
         self.tag_picks = lq.tag_says(a)
         self.between_picks = lq.between_says(a)
+        self.between_disputes = lq.between_disputes(a)
         # EIGHT QUESTIONS AT MOST PER SET (2026-12-23): what is not asked is named "type not known", never waited on
         self.left_out = self.asked.left_out
         # A TYPE'S LEGEND ENTRY BY ITS TAG (2026-12-24), whatever decided the type: the one for the wall's own plan (a legend
@@ -120,7 +124,7 @@ class Read:
             return Said("untyped", None, said, {"key": "mismatch", "say": "the legend draws that tag otherwise: ask the architect",
                                                 "open": False, "tag": c["tag"]})
         key = lq.mismatch_key(p)
-        a = self.mismatch_says.get((track, key, lq.wall_sig(r))) or ("", "")
+        a = self.mismatch_says.get((track, str(tm["tag"]), lq.wall_sig(r))) or ("", "")
         if a[0] == "yes":
             return Said("typed", str(tm["tag"]), by_answer=f"typed {tm['tag']} by {a[1] or 'a person'}'s answer: tagged so and drawn "
                         f"{float(tm['drawn_in']):g} inches thick, the legend gives {float(tm['legend']['thick_in']):g}", legend=tm["legend"])
@@ -173,11 +177,20 @@ class Read:
                 drawn = p.get("drawn_in") if p.get("drawn_in") is not None else p["thickness_options"][0]["thick_in"]
                 by = (f"{lq._inches(drawn)} walls with no tag, typed {hit[0]} by {hit[1] or 'a person'}'s answer: not tagged on "
                       f"the drawing")
+        if status == "untyped" and not p.get("thickness_options") and (track, sig) in self.thick_was:
+            t_, who_ = self.thick_was[(track, sig)]
+            note = (f"{who_ or 'a person'} picked type {t_} for it, which no longer counts: " +
+                    str(p.get("options_why") or p.get("why") or "it is in no question now"))
         # A TAGGED PIECE ASKED WITH THE WALL IT IS A PART OF (lib.plan_layer_questions.tagged_in_line)
         off = p.get("legend") if p.get("legend_mismatch") and status == "typed" else None
         lined = bool(off) and lq.question_id(track, lq.mismatch_key(p)) not in (self.asked.ids | self.asked.left_out) \
             and self.asked.of_wall(track, sig)
         lp = self.between_picks.get((track, sig)) if lined else None
+        lp = None if lp and lp[0] == str(wt) else lp            # (said to be what its tag says: that answer counts below)
+        if lined and (track, sig) in self.between_disputes:
+            sides = "; ".join(self.between_disputes[(track, sig)])
+            return Said(status, str(wt), f"tagged {wt}, and two answers about it disagree ({sides}): not counted as any type until it "
+                        "is settled", {"key": "answers", "say": f"two answers disagree ({sides})", "open": True}, legend=legend)
         if lp:
             by = (f"typed {lp[0]} by {lp[1] or 'a person'}'s answer for the wall it is a part of: tagged {wt}, which the legend draws "
                   f"{_fi(float(off.get('thick_in') or 0))} thick, and drawn {_fi(float(p.get('thick_in') or 0))}")
@@ -220,12 +233,19 @@ class Read:
             if p.get("legend_mismatch") and not why and not lp:
                 lg = p.get("legend") or {}
                 key = lq.mismatch_key(p)
-                a = (self.mismatch_says.get((track, key, sig)) or ("",))[0]
-                if a == "no" or lined == "answered":
+                a = (self.mismatch_says.get((track, wt, sig)) or ("",))[0]
+                if a == "no":
                     # its drawing carries the tag all the same: named so, never "no tag reaches it"
                     status, by = "untyped", (f"tagged {wt}, which a person said it is not (drawn "
                                              f"{_fi(float(p.get('thick_in') or 0))} thick, the legend gives "
                                              f"{_fi(float(lg.get('thick_in') or 0))})")
+                elif a != "yes" and lined == "answered":
+                    # (the answer for the wall it is a part of picked no type: nobody said what the tagged piece is)
+                    why = (f"tagged {wt}, drawn {_fi(float(p.get('thick_in') or 0))} thick; the legend on {lg.get('sheet')} gives {wt} as "
+                           f"{_fi(float(lg.get('thick_in') or 0))}, and a person said the walls in its line are none of the types "
+                           "offered, or not all one type: type not known")
+                    held = {"key": "mismatch", "say": "drawn thickness differs from the legend, and a person picked no type for its line",
+                            "open": False, "q": "answered"}
                 elif a != "yes":
                     not_asked = lined == "not asked" if lined else lq.question_id(track, key) in self.left_out
                     no_q = self.asked.why_not_wall(track, sig) if lined else self.asked.why_not(lq.question_id(track, key))

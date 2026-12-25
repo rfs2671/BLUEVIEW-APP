@@ -220,6 +220,54 @@ def _stems(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], ppi_
             pay["joint_lf"] = round(float(pay.get("joint_lf") or 0) + ft, 2)
 
 
+def _end_stems(walls: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], ppi_of) -> None:
+    """... AND AT ITS END (2026-12-25): one skin is painted on to the wall the double wall ends at, the other is broken just before
+    that by a wall meeting it from its own side. The double wall ends where the painted skin does, or at the face of the wall
+    there. Every inch of the broken skin must be that wall's body or a bit of the skin itself: anything else and nothing is added."""
+    for i, w in enumerate(walls):
+        ppi, skins = ppi_of(rows[i]), w.get("skins") or ()
+        if not ppi or not skins or w.get("axis") not in ("h", "v") or w.get("quads") or len(w.get("pieces") or ()) != 1:
+            continue
+        a = 0 if w["axis"] == "h" else 1
+        side = 1 - a
+        others = [(o, r) for k, o in enumerate(walls) if k != i and o.get("axis") in ("h", "v") and not o.get("quads")
+                  and o.get("viewport") == w.get("viewport") and o.get("status") != "not_counted" for r in o.get("pieces") or ()]
+        for up in (False, True):
+            p = [float(v) for v in w["pieces"][0]]
+            mid, end = (p[side] + p[side + 2]) / 2, p[a + 2] if up else p[a]
+            out = lambda v: (v - end) if up else (end - v)                                                   # noqa: E731
+            got = [q for q in skins if q[a] <= end + 0.5 and q[a + 2] >= end - 0.5 and out(q[a + 2] if up else q[a]) > 0.3
+                   and p[side] - 1.0 <= q[side] and q[side + 2] <= p[side + 2] + 1.0]
+            if len(got) != 1 or not got[0][side + 2] <= mid and not got[0][side] >= mid:
+                continue
+            low = got[0][side + 2] <= mid                                      # (the skin that runs on is the one nearer 0)
+            far = out(got[0][a + 2] if up else got[0][a])
+            run = lambda r: sorted((out(r[a]), out(r[a + 2])))                                               # noqa: E731
+            for o, r in others:                                                # the wall it ends at: across the skin that runs on
+                if o["axis"] != w["axis"] and min(r[side + 2], got[0][side + 2]) - max(r[side], got[0][side]) > 1.0 and run(r)[1] > 0.3:
+                    far = min(far, run(r)[0])
+            if not 0.3 < far <= STEM_IN * ppi:
+                continue
+            fill, stem = [], False
+            for o, r in others:
+                if o["axis"] != w["axis"]:
+                    meets = (r[side + 2] > p[side + 2] + 1.0 and mid < r[side] <= p[side + 2]) if low else \
+                        (r[side] < p[side] - 1.0 and p[side] <= r[side + 2] < mid)
+                    if meets and min(run(r)[1], far) - max(run(r)[0], 0.0) > 0.3:
+                        stem = True
+                        fill.append(run(r))
+                elif (r[side] >= mid and r[side + 2] <= p[side + 2] + 1.0) if low else (r[side + 2] <= mid and r[side] >= p[side] - 1.0):
+                    fill.append(run(r))
+            if not stem or sum(y - x for x, y in _less([(0.0, far)], [(x - 1.0, y + 1.0) for x, y in fill])) > 0:
+                continue
+            p[a + 2 if up else a] = end + far if up else end - far
+            ft, pay = far / ppi / 12.0, rows[i]["payload"]
+            w["pieces"] = pay["pieces"] = [p]
+            pay["rect"] = list(p)
+            pay["lf"] = round(float(pay.get("lf") or 0) + ft, 2)
+            pay["joint_lf"] = round(float(pay.get("joint_lf") or 0) + ft, 2)
+
+
 def _join(spans):
     out: List[List[float]] = []
     for a, b in sorted(s for s in spans if s[1] > s[0]):
@@ -325,6 +373,7 @@ def facts(result: Dict[str, Any], rows: List[Dict[str, Any]], ppi_of, lost_row) 
     if len(mine) != len(walls):
         return
     _stems(walls, mine, ppi_of)
+    _end_stems(walls, mine, ppi_of)
     _furring_ends(walls, mine, ppi_of)
     _once(walls, mine, ppi_of)
     if result.get("columns_drawn"):

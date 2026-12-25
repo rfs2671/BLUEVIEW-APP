@@ -707,13 +707,17 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             for f in ([str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]):
                 h[f] = h.get(f, 0.0) + float(l.held_lf)
         for (sk, item, tag, why), h in held.items():
-            if item != f"Wall type {tag}":
-                continue
-            said = f"{_ft(sum(h.values()))} more is tagged {tag} and not counted: {why}"
-            if (sk, item, "length") in wall:
-                wall[(sk, item, "length")]["least"].append(said)
-            else:
-                only_held.setdefault((sk, item), []).append((tag, why, h))
+            # EVERY ROW OF A TAG SAYS WHAT CARRIES IT (2026-12-25): "Yes" beside a type with hundreds of feet of its tag not measured
+            # was no yes; feet that carry two tags are said beside both
+            tags = [t for t in str(tag or "").split(", ") if t]
+            w_ = why[len(f"tagged {' or '.join(tags)}, "):] if why.startswith(f"tagged {' or '.join(tags)}, ") else why
+            for t in tags:
+                also = "".join(f" or {x}" for x in tags if x != t)
+                if (sk, f"Wall type {t}", "length") in wall:
+                    wall[(sk, f"Wall type {t}", "length")]["least"].append(
+                        f"{_ft(sum(h.values()))} more is {'' if item == 'Wall, no type' else f'tagged {t}{also} and '}not counted: {w_}")
+                else:
+                    only_held.setdefault((sk, f"Wall type {t}"), []).append((t + also, w_, h))
         for (sk, item), hs in only_held.items():
             rows.append(Item(sk, TRADE_NAME["Walls"], f"{item} (length)", None, "LF", False, f"{NOT_COUNTED} - " + "; ".join(
                 f"tagged {tag}, {_ft(sum(h.values()))}: {why}" for tag, why, h in hs),

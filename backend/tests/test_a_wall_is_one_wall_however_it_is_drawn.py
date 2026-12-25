@@ -2,9 +2,9 @@
 lib.plan_walls_unlayered, lib.plan_wall_gate, lib.plan_wall_legend, lib.plan_layer_questions, lib.plan_wall_type,
 lib.plan_takeoff_trades, lib.plan_takeoff_plain), on invented plans.
 
-Plans with layers: a line inside a toned wall is a layer of it, no window; brick, a cavity and the wall behind are one wall; the
+Plans with layers: a line inside a toned wall is a layer of it, no window; brick, a cavity and the wall behind are one wall where a tag says so; the
 walls between equal rooms are no dashed line; a tag may stand in a long outline and have a word printed over it. Printed plans:
-a double wall runs on past a wall that meets one of its skins; a leader in the doorway of a wall names that wall; a tag that
+a double wall runs on past a wall that meets one of its skins; a leader in the doorway of a wall names none; a tag that
 gave a wall its type is on no list of tags that name none; a tagged solid strip is named with its feet. What is printed: openings
 are in no length to order; an answer that could count no wall is not asked for; one wall is asked about once; an answer stays
 with its wall when the reading changes.
@@ -80,11 +80,13 @@ class PlansWithLayers(unittest.TestCase):
 
     def test_brick_a_cavity_and_the_wall_behind_are_one_wall(self):
         self.assertEqual(self.said(self.brick(("5", 600, 512.0))), [("5", 13.0, 33.3)])
-        leg = {"1": 2.5, "9": 3.0}                                   # (no wall of the legend is as thick as the brick)
-        self.assertEqual([t[1:] for t in self.said(self.brick(leg=leg))], [(13.0, 33.3)])
+        # (2026-12-25, changed on purpose: with no tag on it nobody says whether that is one wall or two, whatever the legend lists:
+        # it was read as one 13" wall, and two walls standing side by side were too)
+        for leg in ({"1": 2.5, "9": 3.0}, {}):
+            res = self.brick(leg=leg)
+            self.assertEqual((self.said(res), [(m["what"], round(m["lf"], 1)) for m in res["not_measured"]]), ([], [("one wall or two", 33.3)]))
 
-    def test_two_walls_that_could_be_layers_are_two_unless_a_tag_says_one(self):
-        self.assertEqual([t[1:] for t in self.said(self.brick())], [(4.0, 33.3), (8.0, 33.3)])
+    def test_two_walls_each_tagged_are_two(self):
         self.assertEqual(self.said(self.brick(("1", 450, 503.0), ("2", 750, 513.0))), [("1", 4.0, 33.3), ("2", 8.0, 33.3)])
 
     def test_layers_are_one_wall_at_an_angle_too(self):
@@ -98,10 +100,12 @@ class PlansWithLayers(unittest.TestCase):
             got = self.read([wall, d], [w])["walls"]
             self.assertEqual(sorted(((z["type"], round(z["thick_in"], 1)) for z in got), key=str), sorted(want, key=str))
 
-    def test_a_make_up_a_tag_proves_is_known_everywhere_on_the_floor(self):
+    def test_a_make_up_a_tag_proves_is_that_walls_alone(self):
+        # (2026-12-25, changed on purpose: two walls elsewhere may stand as far apart as those layers; they are held, not counted as one)
         other = W.seg(L, *[(300, 800 - z * Q, 900, 800 - z * Q) for z in (0, 4, 5, 13)], (300, 800, 300, 800 - 13 * Q), (900, 800, 900, 800 - 13 * Q))
         res = self.brick(("5", 600, 512.0), more=[other])
-        self.assertEqual(sorted((round(w["thick_in"], 1), round(w["lf"], 1)) for w in res["walls"]), [(13.0, 33.3)] * 2)
+        self.assertEqual(self.said(res), [("5", 13.0, 33.3)])
+        self.assertEqual([(m["what"], round(m["lf"], 1)) for m in res["not_measured"]], [("one wall or two", 33.3)])
 
     def test_the_walls_between_equal_rooms_are_no_dashed_line(self):
         for n in (3, 4, 5, 6):
@@ -139,17 +143,17 @@ class PlansWithLayers(unittest.TestCase):
 class PrintedPlans(unittest.TestCase):
     TYPES = {"P-1": 4.0, "P-2": 6.0, "W-1": 12.0, "S-1": 10.0}
 
-    def test_a_leader_in_a_doorway_names_the_wall_on_both_sides_of_it(self):
-        # (another 6" type, so the thickness alone names nothing); the door's label stands in the doorway
+    def test_a_leader_that_ends_in_a_doorway_types_no_wall(self):
+        # (another 6" type, so the thickness alone names nothing); the door's label stands in the doorway. 2026-12-25, changed on
+        # purpose: it typed the walls on both sides, over their own tags too. A tag types the walls its leaders end in or cross.
         types = {**self.TYPES, "P-3": 6.0}
         for past in (True, False):                                    # (no wall past the opening: it is no doorway)
             sh = [[R(500, 230, 650, 239)]] + ([[R(704, 230, 850, 239)]] if past else [])
             with S.mock.patch.dict(F.TYPES, types, clear=True):
                 rows = F.rows_of(F.read(F.INSIDE + sh, [], [("P-2", 677, 180, (677, 234))], rooms=[(668, 256, '36" x 84"')]))
             tagged = [r["payload"]["lf"] for r in rows if r["payload"].get("kind") == "wall" and r["payload"].get("tags") == ["P2"]]
-            self.assertAlmostEqual(sum(tagged), (150 + 146) / 18 if past else 0.0, delta=0.05, msg=(past, S.all_said(rows)))
-            if past:
-                self.assertEqual([r for r in rows if r["payload"].get("kind") == "unattached_tag"], [])
+            self.assertEqual(tagged, [], (past, S.all_said(rows)))
+            self.assertEqual([r["payload"]["tag"] for r in rows if r["payload"].get("kind") == "unattached_tag"], ["P2"], past)
 
     def test_a_tagged_solid_strip_is_named_with_its_feet(self):
         # an L of dark strips of 16", no wall of the legend is painted so: the tag on one names both, a loose strip is not told of

@@ -120,6 +120,20 @@ def wall_type_of(r: Dict[str, Any]) -> str:
     return str(p.get("wall_type") or p.get("measured_type") or "type not shown")
 
 
+def type_as_it_stands(r: Dict[str, Any], read: Any) -> str:
+    """The type the wall list prints for a row: what the one place that decides types says (lib.plan_wall_type.Read, the order
+    list's own, 2026-12-25). A wall whose tag is not settled is "tagged S1, being asked", never "type not shown"."""
+    s = read.of(r)
+    if s.held or s.why:
+        tag = (s.held or {}).get("tag") or s.type
+        return (f"{TAGGED}{tag}, " + ("being asked" if (s.held or {}).get("open") else "type not settled")) if tag else wall_type_of(r)
+    return str(s.type) if s.status == "typed" and s.type else wall_type_of(r)
+
+
+#: how a line of the wall list begins whose tag is known and whose type is not settled
+TAGGED = "tagged "
+
+
 def geometry_hash(pieces: Iterable[Dict[str, Any]]) -> str:
     """What a picture stood for: the page, and every traced piece's rectangle, direction, thickness (to a tenth of a
     point), LENGTH (with what it carries from column faces), TYPE and SCALE. Not the proof status (a better proof does
@@ -980,7 +994,8 @@ def _floor_record(head: Dict[str, Any], *, drawing: str, track: str, viewport: s
             "counted": [], "open": [], "excluded": []}
 
 
-def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]],
+            layer_answers: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """THE Walls result of a layerless set, from the stored rows and the people's answers.
 
     -> {"floors": [...], "apartments": n, "apartments_settled": n, "by_drawings": n, "by_person": n,
@@ -989,6 +1004,8 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
     (`reason`). Its wall LF (`lf_total`, `lf_by_type`) is given only when it is finished: never a partial total.
     Every piece read on it is in exactly one of `counted`, `open`, `excluded` (lengths in feet, along the wall:
     read_lf = counted_lf + open_lf + excluded_lf; `lf_furring` is inside counted_lf and outside lf_total)."""
+    from lib.plan_wall_type import Read
+    read = Read(rows, layer_answers)
     qd = questions(rows, answers)
     by_draw: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for u in qd["units"]:
@@ -1002,6 +1019,9 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
         all_floors = drawing_floors(d["sheet_title"], d["floor"], names)
         f = _floor_record(d, drawing=key, track=d["track"], viewport=str(d["viewport"] or ""), floors=all_floors, floor=d["floor"])
         counted, left_open, excluded = _classify(d, us)
+        stands = {str(w.get("_id") or w.get("id") or ""): (type_as_it_stands(w, read), read.of(w)) for w in d["walls"]}
+        for e in counted + left_open:
+            e["type"] = stands[e["row"]][0] if e["row"] in stands else e["type"]
         left = [u for u in us if u["state"] not in (PROVEN, CONFIRMED)]
         reasons = sorted({u["reason"] or REASON[NOT_CONFIRMED] for u in left})
         if not d["walls"]:
@@ -1013,6 +1033,7 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
         fur_lf = 0.0
         how: Dict[str, float] = defaultdict(float)
         not_shown: Dict[Tuple[str, float], Dict[str, Any]] = {}
+        tagged: Dict[Tuple[str, str], float] = defaultdict(float)
         if done:
             all_pcs = {pc["id"]: pc for w in d["walls"] for pc in pieces_of(w, d["page_number"], d["file_hash"])}
             typed_by = {str(w.get("_id") or w.get("id") or ""): _p(w) for w in d["walls"]}
@@ -1020,7 +1041,9 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
                 by_type[e["type"]] += e["lf"]
                 p = typed_by.get(e["row"], {})
                 fur_lf += e["lf"] if "furring" in (e["type"], p.get("wall_kind")) else 0.0
-                if p.get("type_by") and e["type"] != "type not shown":
+                if e["type"].startswith(TAGGED):
+                    tagged[(e["type"], (stands[e["row"]][1].held or {}).get("say") or stands[e["row"]][1].why)] += e["lf"]
+                elif p.get("type_by") and e["type"] != "type not shown":
                     how[p["type_by"]] += e["lf"]
                 if e["type"] == "type not shown" and all_pcs[e["id"]].get("type_options") is not None:
                     ns = not_shown.setdefault((str(p.get("wall_kind") or "partition"), round(e["thick_in"] * 2) / 2.0), {"lf": 0.0, "opts": {}})
@@ -1040,6 +1063,7 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
                   "lf_how_typed": {k: round(v, 2) for k, v in sorted(how.items())},
                   "lf_not_shown": [{"kind": k[0], "thickness_in": k[1], "lf": round(v["lf"], 2), "legend": dict(sorted(v["opts"].items())),
                                     "text": not_shown_words(k[0], k[1], v["opts"])} for k, v in sorted(not_shown.items())],
+                  "lf_tagged": [{"text": k[0], "why": k[1], "lf": round(v, 2)} for k, v in sorted(tagged.items())],
                   "left": len(left), "units": len(us), "left_reasons": [] if done else reasons,
                   "counted": counted, "open": left_open, "excluded": excluded,
                   "counted_lf": _sum(counted), "open_lf": _sum(left_open), "excluded_lf": _sum(excluded),
@@ -1205,6 +1229,8 @@ def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> Li
             from lib.plan_walls import TYPE_BY_WORDS
             out.append(f"  How the types were got: " + "; ".join(
                 f"{v:,.1f} LF {TYPE_BY_WORDS.get(k, k)}" for k, v in sorted(f["lf_how_typed"].items(), key=lambda kv: (kv[0] != "tag", kv[0]))) + ".")
+        for x in f.get("lf_tagged") or []:
+            out.append(f"  {_cap(x['text'])}: {x['lf']:,.1f} LF, in no type's figure ({x['why']}).")
         for ns in f.get("lf_not_shown") or []:
             leg = "; ".join(f"{t} {s_}".strip() for t, s_ in ns["legend"].items())
             out.append(f"  Type not shown on the drawing: {ns['text']}: {ns['lf']:,.1f} LF" + (f" (legend: {leg})" if leg else "") + ".")

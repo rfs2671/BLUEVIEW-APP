@@ -180,9 +180,12 @@ class OverlappingBandsAreOneWall(unittest.TestCase):
     def test_two_walls_side_by_side_are_two(self):
         # a 4" partition and a 6" one 1 1/2" apart (a chase between them): their bands do not overlap, two walls
         dr = h_band(400, 100, 400, 4.0) + h_band(400 + 5.5 * Q, 100, 400, 6.0)
-        res = read(dr, legend_thicknesses=[4.0, 6.0, 11.5])
+        res = read(dr, legend_thicknesses=[4.0, 6.0])
         self.assertEqual(sorted(round(w["thick_in"], 1) for w in res["walls"]), [4.0, 6.0])
         self.assertAlmostEqual(total(res), 2 * 300 / Q / 12, places=1)
+        # (2026-12-25, changed on purpose: a legend with an 11 1/2" wall too, and no tag: one wall or two is not known; held)
+        res = read(dr, legend_thicknesses=[4.0, 6.0, 11.5])
+        self.assertEqual((res["walls"], [(m["what"], round(m["lf"], 1)) for m in res["not_measured"]]), ([], [("one wall or two", 16.7)]))
 
     def test_random_layouts_never_count_a_point_twice(self):
         rng = random.Random(20261223)

@@ -89789,7 +89789,7 @@ async def _wall_result(pid: str, wall_rows: list) -> Optional[dict]:
     except Exception:
         logger.exception("wall answers could not be read for %s; walls built without them", pid)
         answers = {}
-    return await asyncio.to_thread(wc.takeoff, wall_rows, answers)
+    return await asyncio.to_thread(wc.takeoff, wall_rows, answers, await _layer_answers(pid))
 
 
 @api_router.get("/projects/{project_id}/wall-questions",
@@ -89801,7 +89801,7 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     inp = await _wall_inputs(str(project_id))
     qs = inp["built"]["questions"]
     out = [wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1)]
-    t = wc.takeoff(inp["rows"], inp["answers"])
+    t = wc.takeoff(inp["rows"], inp["answers"], await _layer_answers(str(project_id)))
     return {"state": "ready" if out else "none", "questions": out, "summary": {
                 "apartments": t["apartments"], "settled": t["apartments_settled"], "by_drawings": t["by_drawings"],
                 "by_person": t["by_person"], "questions": len(out),
@@ -89913,7 +89913,7 @@ async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_u
     apartment and core is proven or confirmed; full-height wall SF from the existing deck-height answers."""
     from lib import plan_wall_confirm as wc
     inp = await _wall_inputs(str(project_id))
-    t = wc.takeoff(inp["rows"], inp["answers"])
+    t = wc.takeoff(inp["rows"], inp["answers"], await _layer_answers(str(project_id)))
     return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
             "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
 
@@ -89937,7 +89937,7 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     from lib import plan_wall_confirm as wc
     try:
         inp = await _wall_inputs(str(project_id))
-        t = wc.takeoff(inp["rows"], inp["answers"])
+        t = wc.takeoff(inp["rows"], inp["answers"], await _layer_answers(str(project_id)))
     except Exception:
         logger.exception("wall confirmation progress failed for %s", project_id)
         return None

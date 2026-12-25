@@ -1657,18 +1657,17 @@ def type_from_unattached_tags(w: Dict[str, Any], mkind: str, thick_in: float, in
     """What the diamonds that reach no wall (no leader drawn, the diamond touches none) standing within TAG_NEAR_PT of this wall
     say about its type. `beside` are those tags, `walls_beside[k]` = (x, y, how many walls the k-th stands beside).
     - exactly one such tag, standing beside THIS wall only, whose legend row is this kind and thickness: it is the wall's own tag
-      (type_by "tag beside the wall");
+      (type_by "tag beside the wall") - never one whose leader is drawn and ends on no wall (2026-12-25: it points elsewhere);
     - otherwise a tag of ANOTHER type than the one the legend / thickness / line would give: no inferred type is given;
     - else None (nothing changes)."""
     from lib.plan_walls import TYPED, UNTYPED
-    fits = [u for u, (_x, _y, n) in zip(beside, walls_beside) if n == 1 and any(
+    fits = [u for u, (_x, _y, n) in zip(beside, walls_beside) if n == 1 and not u.get("drawn_leader") and any(
         p_["tag"] == norm_tag_text(u["text"]) and p_["kind"] == mkind and abs(p_["thickness_in"] - thick_in) <= THICK_MATCH_IN for p_ in pats)]
     if len(beside) == 1 and len(fits) == 1:
         u = fits[0]
         t = norm_tag_text(u["text"])
-        led = "its leader ends beside it, on no wall" if u.get("drawn_leader") else "its leader is not drawn"
         return {"status": TYPED, "type": t, "why": "", "type_by": "tag beside the wall", "tags": [], "tag_beside": [u["text"], u["x"], u["y"]],
-                "type_note": (f"type read from the {u['text']} tag standing beside this wall ({led}): the legend gives "
+                "type_note": (f"type read from the {u['text']} tag standing beside this wall (its leader is not drawn): the legend gives "
                               f"{u['text']} as a {mkind} wall of this thickness, and no other wall stands beside that tag")}
     other = sorted({norm_tag_text(u["text"]) for u in beside if norm_tag_text(u["text"]) != inferred})
     if inferred and other:
@@ -1763,7 +1762,8 @@ DOORWAY_IN = 48.0
 
 def walls_of_its_doorway(leaders: Sequence[Sequence[float]], ents: Sequence[tuple], polys: Sequence[Any], want: Optional[Sequence[float]],
                          ppi: float, labels: Sequence[Tuple[float, float, float]]) -> List[int]:
-    """A LEADER THAT ENDS IN THE DOORWAY OF A WALL NAMES THAT WALL (2026-12-25): its end lies between the wall's two faces carried
+    """A LEADER THAT ENDS IN THE DOORWAY OF A WALL ends on no wall, and types none (2026-12-25: either side may be another type);
+    the walls it stands between are said, with the reason. Its end lies between the wall's two faces carried
     on past the wall's end, at the jamb or in an opening whose door or window label is printed there, with nothing else drawn
     between. One line of framed wall, as thick as the tag's type, standing on BOTH sides of the opening: its two stretches. [] for
     anything less (a pier with no wall past the opening is no doorway's wall)."""
@@ -1877,6 +1877,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         ov0, ov1 = max(a["u0"], b["u0"]), min(a["u1"], b["u1"])
         full = [(ov0, ov1, lo, hi)]
         w = _row("chase", a["ang"], full, ppi, viewport, (hi - lo) / ppi)
+        if a["ang"] in (0.0, 90.0):                          # its two skins as painted: one may run on past the other (plan_wall_gate)
+            w["skins"] = [[float(z) for z in (_unproj(a["ang"], *f)[0] + _unproj(a["ang"], *f)[2])] for r in (a, b) for f in _face_pieces(r)]
         rows.append(w)
         runs_of.append(a)
         polys_of.append([Polygon(_unproj(a["ang"], ov0, ov1, lo, hi))])
@@ -1923,7 +1925,9 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                 rows[j].setdefault("tag_leaders", []).append(
                     (norm_tag_text(t["text"]), st_ or ("names it" if j in mine_ else "other")))
         if not named and lds_:
-            named = walls_of_its_doorway(lds_, ents, allpoly, (legend.get("by_tag") or {}).get(t["text"]), ppi, opening_labels)
+            for i in walls_of_its_doorway(lds_, ents, allpoly, (legend.get("by_tag") or {}).get(t["text"]), ppi, opening_labels):
+                how = "its leader ends in an opening of a wall, on no wall: it types neither side"
+                rows[i].setdefault("_doorway", []).append(norm_tag_text(t["text"]))
         if not named:
             unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how,
                                "box": [round(v, 1) for v in (t.get("box") or ())], **({"drawn_leader": True} if lds_ else {})})
@@ -2133,6 +2137,10 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                 w["tags"] = []
             else:
                 w["type_why"] = why
+        door_ = w.pop("_doorway", None)
+        if door_ and w["status"] == UNTYPED and w["why"].startswith("no wall-type tag reaches"):
+            w["why"] = (f"the leader of a {' and of a '.join(sorted(set(door_)))} tag ends in the opening beside this wall, on no wall: "
+                        "type not chosen")
         if w.get("tag_note"):
             w["type_note"] = (w["type_note"] + "; " if w.get("type_note") else "") + w["tag_note"]
     # (a tag that types the wall it stands beside names a wall: it is on no list of tags that name none)
