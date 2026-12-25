@@ -264,6 +264,12 @@ export const NOTHING_TO_ASK = {
     + 'the question will show up here.',
 };
 
+/** Before a reading ever finished there is nothing to be sure about. */
+export const NOT_READ_YET = {
+  title: 'The drawings are not read yet.',
+  body: 'When they are, anything the app is not sure about is shown here as a picture question.',
+};
+
 /** What a button does to the count, in one plain sentence under the buttons. */
 export const SAVE_NOTE = 'Your answer is saved with your name and today\'s date.';
 

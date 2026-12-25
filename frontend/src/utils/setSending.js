@@ -2,11 +2,12 @@
  * WHAT THE SERVER IS TOLD WHILE FILES ARE SENT, so that the bar counts from the tap on Upload and the set is known
  * to be complete only when every chosen file is there: names, sizes and bytes sent, before the first file and then
  * at most every five seconds (POST .../plan-set-run/sending). Telling it never holds up and never fails an upload.
+ * `idOf(file)` is the id its upload carries (uploadIdentity.sameIdFor): two files of one name are two files.
  */
 export const EVERY_MS = 5000;
 
-export function createSending(files, tell, { readAfter = false, now = () => Date.now() } = {}) {
-  const rows = (files || []).map((f) => ({ name: (f && f.name) || 'file.pdf', size: Number(f && (f.size ?? (f.file && f.file.size))) || 0, sent: 0, over: false }));
+export function createSending(files, tell, { readAfter = false, now = () => Date.now(), idOf = () => null } = {}) {
+  const rows = (files || []).map((f) => ({ name: (f && f.name) || 'file.pdf', size: Number(f && (f.size ?? (f.file && f.file.size))) || 0, sent: 0, over: false, ...(f && idOf(f) ? { id: idOf(f) } : {}) }));
   let last = -Infinity;
   const say = async (force) => {
     if (!rows.length || (!force && now() - last < EVERY_MS)) return;

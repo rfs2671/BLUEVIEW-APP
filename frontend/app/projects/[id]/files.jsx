@@ -19,6 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { readSiteReadiness, readinessForFilesScreen } from '../../../src/utils/siteDeviceReadiness';
 import { uploadEach, errorDetail, batchSummary } from '../../../src/utils/multiUpload';
 import { createSending } from '../../../src/utils/setSending';
+import { sameIdFor } from '../../../src/utils/uploadIdentity';
 import { justEnded } from '../../../src/utils/readingProgress';
 import useSetRun from '../../../src/hooks/useSetRun';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -334,7 +335,9 @@ export default function ProjectFilesScreen() {
   const setRun = useSetRun(projectId, seesDrawings);
   const [readChoice, setReadChoice] = useState(null);        // null = nobody touched the switch
   const mayRead = canRunPlanReading(user);
-  const readAfter = mayRead && (readChoice ?? setRun.readBefore === false);
+  // files added to a run that reads its drawings are read with them: nothing to choose until it ends
+  const readsAlready = setRun.live && !!setRun.run.reads_after;
+  const readAfter = mayRead && (readsAlready || (readChoice ?? setRun.readBefore === false));
 
   const scopeKey = `plans:${projectId}`;
 
@@ -739,7 +742,8 @@ export default function ProjectFilesScreen() {
       // A file that is stored but cannot be read is not "uploaded successfully".
       const unreadable = [];
       // The server is told what is coming, so the bar counts from here and nothing is read before all files are in.
-      const sending = createSending(seesDrawings ? files : [], (body) => planToolsAPI.setRunSending(projectId, body), { readAfter });
+      const sending = createSending(seesDrawings ? files : [], (body) => planToolsAPI.setRunSending(projectId, body),
+        { readAfter, idOf: (f) => sameIdFor(projectId, f) });
       await sending.begin();
       setRun.again();
       const alive = setInterval(sending.alive, 20000);
@@ -1124,7 +1128,7 @@ export default function ProjectFilesScreen() {
                   <Switch
                     value={readAfter}
                     onValueChange={setReadChoice}
-                    disabled={uploading}
+                    disabled={uploading || readsAlready}
                     trackColor={{ false: colors.glass.border, true: colors.switchOn }}
                     thumbColor={colors.switchThumb}
                     activeThumbColor={colors.switchThumb}

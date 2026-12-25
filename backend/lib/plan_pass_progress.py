@@ -231,12 +231,36 @@ class PassProgress:
             self._tick(stage, done, total)
         return tick
 
+    def looked(self, open_page: Callable[[Any], Any], what: str = "drawings looked at") -> Callable[[Any], Any]:
+        """`open_page`, counting the drawings opened in the step that runs: "7 drawings looked at". For the steps
+        whose loop is not told here (tick): a count of real work with no total. Another `what` counts from the
+        start again. The page is opened by the same function, with the same answer and the same errors."""
+        def opened(page: Any) -> Any:
+            got = open_page(page)
+            self._looked(what, page)
+            return got
+        return opened
+
+    @_safe
+    def _looked(self, what: str, page: Any) -> None:
+        with self._lock:
+            sub, stage = self._sub, self.stage
+            if self.finished or stage is None or stage in SHEET_STAGES or (sub and sub["total"]):
+                return                              # counted by sheets, or by its own loop
+            if not sub or sub["stage"] != stage:
+                sub = self._sub = {"stage": stage, "done": 0, "total": 0, "t0": self._clock(), "seen": set()}
+            key = (what, str(page.get("page_id")) if isinstance(page, dict) else id(page))
+            if key not in sub["seen"]:
+                sub["seen"].add(key)
+                sub["done"] = len(sub["seen"])
+                sub["what"], sub["of_what"] = what, sum(1 for w, _p in sub["seen"] if w == what)
+
     @_safe
     def _tick(self, stage: str, done: int, total: int) -> None:
         with self._lock:
             if self.stage != stage or self.finished:
                 return
-            first = self._sub["t0"] if self._sub and self._sub["stage"] == stage else self._clock()
+            first = self._sub["t0"] if self._sub and self._sub["stage"] == stage and self._sub["total"] else self._clock()
             self._sub = {"stage": stage, "done": max(0, int(done)), "total": max(0, int(total)),
                          "t0": first}               # t0: when the loop began (its rate is measured from here)
 
@@ -311,7 +335,8 @@ class PassProgress:
         sub = None
         if self._sub and st:
             sub = {"stage": self._sub["stage"], "done": self._sub["done"], "total": self._sub["total"],
-                   "elapsed_s": round(self._clock() - self._sub["t0"], 1)}
+                   "elapsed_s": round(self._clock() - self._sub["t0"], 1),
+                   **({"what": self._sub["what"], "of_what": self._sub["of_what"]} if self._sub.get("what") else {})}
         return {"running": not self.finished,
                 "elapsed_s": self._duration if self._duration is not None
                 else round(self._clock() - self._t0, 1),

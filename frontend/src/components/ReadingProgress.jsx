@@ -16,13 +16,13 @@ export default function ReadingProgress({ run, job, onOpen }) {
   const view = progressView(run, job);
   const ink = { color: colors.text.primary };
   const soft = { color: colors.text.secondary };
-  const stopped = view.state === 'stopped';
+  const stopped = view.state === 'stopped' || view.gaps;
   const openable = view.state === 'done' || view.parts.some((p) => p.ready);
   return (
     <GlassCard style={styles.gap} contentStyle={styles.card} hoverEffect={false}>
       <View style={styles.top}>
         <IconTile size={56} tone={stopped || view.state === 'waiting' ? 'warn' : undefined}>
-          {(c) => (view.state === 'done' ? <Check size={28} color={c} />
+          {(c) => (view.state === 'done' && !view.gaps ? <Check size={28} color={c} />
             : stopped || view.state === 'waiting' ? <AlertTriangle size={28} color={c} /> : <ActivityIndicator color={c} />)}
         </IconTile>
         <View style={styles.grow} accessibilityLiveRegion="polite">

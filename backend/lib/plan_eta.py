@@ -45,6 +45,8 @@ STAGE_UNIT = {
 }
 SHEET_STAGES = ("sheet_scope", "floors", "openings", "takeoff", "plan_only")
 #: Stages that run once per drawing track (the filed set, the owner's set).
+#: the model step opens each floor plan twice: to line it up, and for its doors
+LOOKS_AT_EACH = {"model3d": 2}
 PER_TRACK = ("door", "seeding", "areas", "walls", "stairs", "voids", "set_questions")
 #: Stages that run once, after every track, in the server.
 SERVER = ("set_health", "stacks", "plumbing", "structure", "model3d", "clash", "writing")
@@ -201,11 +203,24 @@ def _from_history(values: Sequence[float], scatter: float) -> Optional[Tuple[flo
 OWN_SCATTER, OTHER_SCATTER = 0.12, 0.28
 
 
+def _clash_told_apart(run: dict) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """(seconds, units) of a stored run. Until 2026-12-24 the clash had no step of its own: its seconds are in
+    model3d's. Such a run is split as the measured figures split the two, so the clash is counted once."""
+    secs, units = run.get("stage_seconds") or {}, run.get("stage_units") or {}
+    both, n = secs.get("model3d"), units.get("model3d") or 0
+    sp = (units.get("structure") or 0) + (units.get("stacks") or 0)
+    if both is None or "clash" in secs or sp <= 0:
+        return secs, units
+    model, clash = BASELINE["model3d"][0] * n, BASELINE["clash"][0] * sp
+    part = float(both) * clash / (model + clash)
+    return {**secs, "model3d": float(both) - part, "clash": part}, {**units, "clash": sp}
+
+
 def _rate(run: dict, stage: str) -> Optional[float]:
     """Seconds a unit of a stored run, or None when it has none (or counted another unit: until
     2026-12-24 set_health was stored by the page, so its megabytes are worked out)."""
-    sec = (run.get("stage_seconds") or {}).get(stage)
-    n = (run.get("stage_units") or {}).get(stage)
+    secs, units = _clash_told_apart(run)
+    sec, n = secs.get(stage), units.get(stage)
     if sec is None or not n or n <= 0:
         return None
     if STAGE_UNIT.get(stage) == "mb" and not run.get("weighed"):
@@ -238,6 +253,7 @@ class Piece(NamedTuple):
     unit_s: float          # clock seconds of one unit, as believed now
     rest: Rest
     slow: bool = False     # past its usual time
+    again: bool = False    # a step of the second reading, for drawings that came in during the first
 
 
 class Pace(NamedTuple):
@@ -378,8 +394,8 @@ def index_pieces(facts: dict) -> Tuple[Rest, List[Piece], Dict[str, Any]]:
     pieces = []
     if bytes_all > 0:
         pieces.append(Piece("upload", bytes_sent, bytes_all, 1.0 / bps, Rest(base["sending"], 0.0)))
-    per_u = base["pages"] / left_u if left_u > 0 else calls.value / side
-    per_o = base["open"] / open_left if open_left > 0 else opens.value / max(1.0, float(facts.get("workers") or 1))
+    # what one unit weighs in the bar: the same for the work done and the work left, whatever is left
+    per_u, per_o = calls.value / side, opens.value / max(1.0, float(facts.get("workers") or 1))
     pieces.append(Piece("open", open_done, open_done + open_left, per_o, Rest(base["open"], 0.0)))
     pieces.append(Piece("pages", read_u, read_u + left_u, per_u, Rest(base["pages"], 0.0)))
     return Rest(base["end"], var), pieces, {"call": calls, "open": opens, "ahead_s": base["ahead"]}
@@ -469,6 +485,9 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
                 rest = rest_of(once, spread, cur_s)
                 slow = steps_past(once, spread, cur_s) > OVERRUN_Z and cur_s > OVERRUN_MIN_S
                 gone = whole * share
+                if sub.get("stage") == s and d and s not in SHEET_STAGES:     # drawings looked at, of about `whole`
+                    gone += whole / (tracks if s in PER_TRACK else 1) * min(
+                        0.9, d / max(whole * LOOKS_AT_EACH.get(s, 1), d + 1))
                 pieces.append(Piece(s, gone, whole, mean / whole, rest, slow))
             later = max(0.0, 1 - share - (1 / n if s in SHEET_STAGES and n else 1 / tracks if s in PER_TRACK else 1))
             if later > 0:
@@ -508,7 +527,8 @@ def estimate(facts: dict) -> Dict[str, Any]:
     to_read [{calls}], going [{calls, spent_s}], timed [{calls, wait_s, draw_s, at}], read_units, over}],
     upload {sent, seconds}, workers, pages_at_once, ahead_calls, ahead_mb, wait_s (a known wait: the
     company's page limit until midnight), reading {state, pass, units, ahead_s, ahead_spread, tap},
-    questions {state, pages, done, spent_s}, paces {call_s, open_s, draw_s, question_s, own_runs, other_runs}.
+    questions {state, pages, done, spent_s}, paces {call_s, open_s, draw_s, question_s, own_runs, other_runs},
+    again: a second reading after the one that runs, for drawings that came in meanwhile ({state, units}).
 
     {low_s, high_s, read_low_s, read_high_s, pieces, parts, basis, slow, paces}. `read_*` is when the
     lists, the 3D building and the problems are there; the other pair is the last result."""
@@ -523,6 +543,12 @@ def estimate(facts: dict) -> Dict[str, Any]:
     # another project's reading runs while our pages are read: only what outlasts them is waited for
     if ahead.mean > until.mean:
         until = Rest(ahead.mean, max(ahead.var, until.var))
+    if facts.get("again"):          # the reading that runs and the pages that came in go on side by side, then all is read
+        if reading.mean > until.mean:
+            until = reading
+        first = r_pieces
+        reading, r_pieces, basis, _r = reading_pieces({**facts, "reading": facts["again"]}, cpu)
+        r_pieces = first + [p._replace(again=True) for p in r_pieces]
     q = facts.get("questions") or {}
     qr = Rest(0.0, 0.0)
     if q.get("state") in ("later", "running"):
@@ -542,6 +568,9 @@ def estimate(facts: dict) -> Dict[str, Any]:
     r_lo, r_hi = span(until_read)
     lo, hi = span(whole)
     i_lo, i_hi = span(until)
+    needs: Dict[str, float] = {}
+    for p in pieces:
+        needs[p.key] = needs.get(p.key, 0.0) + p.rest.mean
     return {"low_s": lo, "high_s": hi, "mean_s": whole.mean,
             "read_low_s": r_lo, "read_high_s": r_hi, "index_low_s": i_lo, "index_high_s": i_hi,
             "pieces": pieces, "basis": basis if basis != "none" else "built_in",
@@ -549,7 +578,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
             "paces": {"call_s": seen["call"].value, "call_was": seen["call"].prior,
                       "open_s": opens.value, "open_was": opens.prior, "server": ratio},
             "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait), "wait": wait,
-                      **{p.key: p.rest.mean for p in pieces}}}
+                      **needs}}
 
 
 # ── what a finished run leaves for the next ─────────────────────────────────

@@ -22,7 +22,13 @@ ORDER = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only", "a
 UNIT = {"door": "one", "areas": "a", "walls": "a", "stairs": "a", "voids": "a", "set_questions": "one",
         "set_health": "mb", "stacks": "p", "plumbing": "p", "structure": "s", "model3d": "a", "clash": "sp",
         "writing": "all"}
-TICKS = ("set_health", "stacks", "clash", "structure", "model3d")
+#: what the pass tells while a step runs: a count of a known total from the step's own loop (lib.plan_pass_progress
+#: substep), or only the drawings it opened, by what for (looked). Held to server.py by
+#: test_the_set_run_tells_the_whole_truth.
+TICKS = ("set_health", "stacks", "clash")
+LOOKS = {"voids": ("drawings looked at",), "stacks": ("drawings looked at",), "plumbing": ("drawings looked at",), "structure": ("drawings looked at",),
+         "areas": ("drawings looked at",), "walls": ("drawings looked at",), "stairs": ("drawings looked at",),
+         "model3d": ("floor plans lined up", "floor plans checked for doors")}
 
 
 class World:
@@ -30,6 +36,7 @@ class World:
                  ahead=None, questions=None, workers=1):
         r = self.r = random.Random(seed)
         self.batches, self.workers = batches, workers
+        self.looks = random.Random(seed + 77).uniform(.6, 1.4)              # drawings a step opens, of those it is counted by
         #: how much of its processes' work the machine really gets done (memory, a busy neighbour)
         self.efficient = r.uniform(.5, 1) if workers > 1 else 1.0
         n = int(round(math.exp(r.uniform(math.log(10), math.log(200)))))
@@ -224,6 +231,14 @@ class World:
             k = 40
             out["sub"] = {"stage": cur[0], "total": k, "done": int(k * min(1.0, (t - cur[1]) / (cur[2] - cur[1]) / .95)),
                           "elapsed_s": t - cur[1]}
+        elif cur and cur[0] in LOOKS:
+            what, gone = LOOKS[cur[0]], (t - cur[1]) / (cur[2] - cur[1]) * .999
+            n = max(1, round(self.units.get(UNIT[cur[0]], 1) * self.looks))       # not every page is opened, some twice
+            each = [int(n * min(1.0, max(0.0, gone * len(what) - i))) for i in range(len(what))]
+            i = min(len(what) - 1, int(gone * len(what)))
+            if sum(each):
+                out["sub"] = {"stage": cur[0], "total": 0, "done": sum(each), "elapsed_s": t - cur[1],
+                              "what": what[i], "of_what": each[i]}
         return out
 
 

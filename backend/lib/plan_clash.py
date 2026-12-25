@@ -667,7 +667,7 @@ def _below_slab_text(*texts: Any) -> bool:
 
 
 def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
-          tol_in: float = TOL_IN) -> Dict[str, Any]:
+          tol_in: float = TOL_IN, tick: Optional[Callable[[int, int], Any]] = None) -> Dict[str, Any]:
     """{"flags", "inconsistencies", "not_checked", "skipped", "summary"} - the
     whole of clash v1.
 
@@ -691,6 +691,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                    the flag they left, `of_kind` naming it, label
                    TOLERANCE_LABEL, both numbers on the item and on each entry.
                    Never a clash flag, never dropped.
+    `tick(done, total)`: walls and frames compared, of all of them (the progress bar). It changes nothing.
     """
     tol = pts(tol_in)
     plumbing = list(plumbing)
@@ -789,8 +790,12 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     r.get("segments") is None and r.get("curves") is None):
                 for _k, _i, q, sysm in _pieces(r):
                     floors[(r.get("track"), str(r.get("plumbing_sheet")))].append((sysm, q))
+    compared, to_compare = 0, sum(len(fs) for fs in frames.values())
     for key, fs in frames.items():
         for f in fs:
+            if tick is not None:
+                tick(compared, to_compare)
+                compared += 1
             poly = f["polygon_a"]
             # stacks near this frame; ruling 116 sets aside those their sheet draws off the agreed line
             near, off_here = [], []
@@ -1439,12 +1444,12 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
 
 
 def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
-                tol_in: float = TOL_IN) -> Dict[str, Any]:
+                tol_in: float = TOL_IN, tick: Optional[Callable[[int, int], Any]] = None) -> Dict[str, Any]:
     """THE ENTRY POINT THE ROUTE AND THE PASS USE: `pair_gate`, then `check` on what it kept.
     Every refused pair is a not_checked entry; every flag and tolerance item carries the
     evidence its pair rests on (`pair_basis`). `check` alone does not look at titles."""
     g = pair_gate(structure, plumbing, pages)
-    res = check(g["structure"], g["plumbing"], tol_in=tol_in)
+    res = check(g["structure"], g["plumbing"], tol_in=tol_in, tick=tick)
     res["not_checked"] = g["refused"] + res["not_checked"]
     for lst in ("flags", "within_tolerance", "inconsistencies"):
         for it in res[lst]:

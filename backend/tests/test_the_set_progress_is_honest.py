@@ -17,6 +17,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -98,10 +99,58 @@ class TheRealEndIsInsideTheRange(unittest.TestCase):
             told = _s(seq[0][1]["ready_to"])
             for (t, a), (t2, b) in zip(seq, seq[1:]):
                 end = _s(b["ready_to"])
-                if end > told + max(300, .25 * (end - t2)):
+                if b["bar"] < R.FIRST_SHARE:        # hardly anything done: the screen says it is a first estimate
+                    self.assertTrue(b["rough"])
+                    told = end
+                elif end > told + max(300, .25 * (end - t2)):
                     since = [n for n in b["notes"] if n not in seq[0][1]["notes"]]
                     self.assertTrue(since, (t2, told, end))
                     told = end
+
+
+class TheBarIsWhereTheWorkIs(unittest.TestCase):
+    """Control on 521c5e60: the bar took every dip in the share of work done as a new start and ran ahead of it (at
+    half time 68 to 80 in 100 in two whole runs), then stood; the first minutes said twice why it takes longer."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.runs = []
+        real = R._share
+        for seed in range(8000, 8024):
+            w = World(seed, restart=False, added=False, ahead=0, workers=3)
+            shares = []
+            with patch.object(R, "_share", lambda p, s=shares: (s.append(real(p)), s[-1])[1]):
+                seq, _ = replay(w, 60.0)
+            each = len(shares) // len(seq)
+            cls.runs.append((w, seq, shares[::each]))
+
+    def test_it_is_never_far_from_the_share_of_work_done(self):
+        for w, seq, shares in self.runs:
+            for (t, v), share in zip(seq, shares):
+                if v["bar"] <= R.BAR_SLOW_FROM:
+                    self.assertLess(abs(v["bar"] - share), .12, (t, w.end))
+
+    def test_at_half_time_it_is_about_half_way(self):
+        for mark in (.25, .5, .75):
+            off = sorted([x for x in seq if x[0] <= w.end * mark][-1][1]["bar"] - mark for w, seq, _ in self.runs)
+            self.assertLess(off[-1], .15, "ahead of the time")
+            self.assertLess(abs(off[len(off) // 2]), .10)
+
+    def test_another_idea_of_the_work_left_does_not_move_it(self):
+        P = plan_eta.Piece
+        rest = plan_eta.Rest(100.0, 1.0)
+        run = {"bar": None}
+        bar, run["bar"] = R._bar(run, [P("pages", 30, 100, 1.0, rest)], False)
+        for unit in (4.0, .2, 9.0, 1.0) * 20:                       # the pace swings, nothing is finished
+            again, run["bar"] = R._bar(run, [P("pages", 30, 100, 1.0, rest), P("clash", 0, 100, unit, rest)], False)
+            self.assertEqual(again, bar)
+
+    def test_the_first_minutes_do_not_explain_a_guess(self):
+        for w, seq, _ in self.runs:
+            for t, v in seq:
+                if v["bar"] < R.FIRST_SHARE:
+                    self.assertTrue(v["rough"])
+                    self.assertFalse([n for n in v["notes"] if n["words"] in R.LATER_WHY.values()], (t, v["notes"]))
 
 
 class TheBarIsWorkAndNeverATimer(unittest.TestCase):

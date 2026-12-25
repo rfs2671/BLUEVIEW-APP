@@ -10,7 +10,8 @@ THE RESULT IS THE SAME, BY CONSTRUCTION AND BY TEST: the same code reads the sam
 depend on each other. Whatever cannot be done here (no memory, a worker that died, a page that took too long) is
 done as before, in this process.
 
-MEMORY: a page needs about 70 MB for each MB of its content (measured: 6 MB of content, 407 MB). Pages run side by
+MEMORY: a page needs 70 MB (long lines) to 290 MB (very many short ones) for each MB of its content, a symbol
+counted as often as it is placed. The most is what is promised. Pages run side by
 side only while what they may need together fits in what the container has left, with a reserve, and with what
 other pools were promised taken off (lib.work_memory). A page heavier than all of it runs alone, as it does today.
 """
@@ -31,8 +32,8 @@ log = logging.getLogger(__name__)
 WHO = "open_pages"
 MOST_WORKERS = 3
 MIN_PAGES = 4
-#: bytes a page may need: a worker's own size, and by MB of content (measured up to 70 MB, with margin)
-WORKER_BYTES, BYTES_PER_MB = 400 << 20, 110 << 20
+#: bytes a page may need: a worker's own size, and by MB of content (measured up to 290 MB)
+WORKER_BYTES, BYTES_PER_MB = 400 << 20, 300 << 20
 RESERVE_BYTES = 2 << 30
 #: layouts waiting on disk for their page
 DISK_BYTES = 1 << 30

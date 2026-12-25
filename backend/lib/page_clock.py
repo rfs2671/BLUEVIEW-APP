@@ -10,8 +10,10 @@ import asyncio
 import base64
 import contextvars
 import logging
+import re
 import time
 import zlib
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -27,8 +29,13 @@ _MOST = 400_000_000
 SCAN, SPEC, DRAWING = 5.0, 0.0, 1.25
 
 
+#: "/Name Do": a drawing placed here
+_PLACED = re.compile(rb"/([^\s/<>\[\](){}%]+)\s+Do(?![^\s/<>\[\](){}%])")
+_NAME = 200                                             # a name and its Do, cut by the end of a piece
+
+
 def _unpacked(stream) -> tuple:
-    """(bytes, text operators) of one content stream, counted in pieces and never held whole."""
+    """(bytes, text operators, {name: times placed}) of one content stream, counted in pieces and never held whole."""
     raw = getattr(stream, "_data", b"") or b""
     filters = stream.get("/Filter")
     filters = [str(f) for f in (filters if isinstance(filters, (list, tuple)) else [filters] if filters else [])]
@@ -39,8 +46,10 @@ def _unpacked(stream) -> tuple:
             pass
     if filters != ["/FlateDecode"]:
         known = not filters                             # packed some other way: guessed, never too little
-        return len(raw) * (1 if known else 10), raw.count(b"Tj") + raw.count(b"TJ") + (0 if known else 1)
+        return (len(raw) * (1 if known else 10), raw.count(b"Tj") + raw.count(b"TJ") + (0 if known else 1),
+                Counter(_PLACED.findall(raw)) if known else Counter())
     size = marks = 0
+    placed, tail = Counter(), b""
     z = zlib.decompressobj()
     data = raw
     while data and size < _MOST:
@@ -50,18 +59,33 @@ def _unpacked(stream) -> tuple:
             break
         size += len(out)
         marks += out.count(b"Tj") + out.count(b"TJ")
+        text, cut = tail + out, len(tail + out) - _NAME
+        at = 0
+        for m in _PLACED.finditer(text):
+            if m.end() < len(text):                     # one that ends the piece may go on: it is met again
+                placed[m.group(1)] += 1
+                at = m.end()
+        tail = text[max(at, cut, 0):]
         data = z.unconsumed_tail
         if not out and not data:
             break
-    return size, marks
+    for name in _PLACED.findall(tail):
+        placed[name] += 1
+    return size, marks, placed
 
 
-def _forms(resources, seen: Dict[Any, tuple], depth: int = 0) -> tuple:
+def _times(placed: Counter, name: str) -> int:
+    """How often a form is placed; one that is never seen placed counts once."""
+    return sum(n for k, n in placed.items() if "/" + re.sub(
+        r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), k.decode("latin-1")) == name) or 1
+
+
+def _forms(resources, seen: Dict[Any, tuple], placed: Counter, depth: int = 0) -> tuple:
     """(bytes, text operators, pictures) of the drawings a page places in itself (form objects), which are parsed
-    with it. One used by many pages is unpacked once and counted on each."""
+    with it, each as often as it is placed. One used by many pages is unpacked once and counted on each."""
     size = marks = images = 0
     found = resources.get_object().get("/XObject") if resources is not None else None
-    for ref in (found.get_object() if found is not None else {}).values():
+    for name, ref in (found.get_object() if found is not None else {}).items():
         x = ref.get_object()
         if x.get("/Subtype") == "/Image":
             images += 1
@@ -69,11 +93,12 @@ def _forms(resources, seen: Dict[Any, tuple], depth: int = 0) -> tuple:
             key = getattr(ref, "idnum", None) or id(x)
             if key not in seen:
                 seen[key] = (0, 0, 0)                   # a form that places itself
-                s, m = _unpacked(x)
-                more = _forms(x.get("/Resources"), seen, depth + 1) if depth < 4 else (0, 0, 0)
+                s, m, inside = _unpacked(x)
+                more = _forms(x.get("/Resources"), seen, inside, depth + 1) if depth < 4 else (0, 0, 0)
                 seen[key] = (s + more[0], m + more[1], more[2])
-            size, marks, images = size + seen[key][0], marks + seen[key][1], images + seen[key][2]
-    return size, marks, images
+            n = _times(placed, str(name))
+            size, marks, images = size + n * seen[key][0], marks + n * seen[key][1], images + seen[key][2]
+    return min(size, _MOST), marks, images
 
 
 def weigh(source) -> List[List[float]]:
@@ -85,13 +110,15 @@ def weigh(source) -> List[List[float]]:
     try:
         for page in pypdf.PdfReader(source).pages:
             size = marks = images = 0
+            placed: Counter = Counter()
             try:
                 got = page.get("/Contents")
                 got = got.get_object() if got is not None else []
                 for part in (got if isinstance(got, list) else [got]):
-                    s, m = _unpacked(part.get_object())
+                    s, m, here = _unpacked(part.get_object())
                     size, marks = size + s, marks + m
-                s, m, images = _forms(page.get("/Resources"), seen)
+                    placed.update(here)
+                s, m, images = _forms(page.get("/Resources"), seen, placed)
                 size, marks = size + s, marks + m
             except Exception:
                 pass

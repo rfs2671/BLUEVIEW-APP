@@ -22,6 +22,11 @@ export function uploadIdFor(projectId, file) {
   return pending.get(key);
 }
 
+/** The id this file's upload WILL carry, or null when no two asks about it give the same one. */
+export function sameIdFor(projectId, file) {
+  return file && file.lastModified != null ? uploadIdFor(projectId, file) : null;
+}
+
 export function uploadDone(projectId, file) {
   pending.delete(keyOf(projectId, file));
 }

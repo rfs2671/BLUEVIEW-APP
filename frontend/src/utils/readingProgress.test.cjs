@@ -109,7 +109,7 @@ ok((screen.match(/<ReadingProgress /g) || []).length === 1 && /<ReadingProgress 
   && (files.match(/<ReadingProgress /g) || []).length === 1 && /<ReadingProgress run=\{setRun\.run\}/.test(files), 'Files and Takeoff & Model draw the same block from the same answer');
 ok(!/progressbar/.test(screen) && !/progress_bar|sheets_done/.test(screen + comp + hook) && !/fraction/.test(screen), 'there is no second bar on the screen');
 ok(!/setInterval|Date\.now|setTimeout/.test(comp) && !/setInterval|setTimeout/.test(read('src/utils/readingProgress.js')), 'nothing counts down by itself');
-ok(/next \? 10000 : 60000/.test(hook) && /catch \(_e\) \{ \/\* asked again \*\/ \}/.test(hook), 'asked every ten seconds while it goes on, and an answer that does not come changes nothing');
+ok(/next \? 10000 : 60000/.test(hook) && /asked: true \}\);\s*\} catch \(_e\) \{\s*\/\/ asked again\s*if \(mine === seq\.current\) setGot\(\(g\) => \(g\.asked \? g : \{ \.\.\.g, asked: true \}\)\);/.test(hook), 'asked every ten seconds while it goes on, and an answer that does not come changes nothing');
 ok(/setRun\.live, useCallback\(\(\) => \{ reloadReading\(true\); \}/.test(screen) && /setInterval\(look, 10000\)/.test(screen), 'while the run goes on the results are looked for too');
 const sizes = [...comp.matchAll(/fontSize: (\d+)/g)].map((m) => Number(m[1]));
 ok(sizes.length >= 6 && Math.min(...sizes) >= 16, `no word in the progress block is under 16 points (smallest: ${Math.min(...sizes)})`);
@@ -148,6 +148,25 @@ ok(!BANNED.test(everyWord), `none of its words is jargon: ${(everyWord.match(BAN
   ok(none.length === 0, 'a server that does not know this never stops an upload; nothing to send, nothing said');
   ok(/await sending\.begin\(\);/.test(files) && /await sending\.failed\(file\);\s*throw error;/.test(files) && /clearInterval\(alive\)/.test(files), 'the Files screen says it, passes the error on, and stops the timer');
   ok(/setRun\.readBefore === false/.test(files) && /canRunPlanReading\(user\)/.test(files), 'reading by itself is on by default only for a job never read, and only for who may start one');
+
+  // two files of one name, told apart by the id each upload carries; and a file that has none
+  const ids = [];
+  const twin = [{ name: 'plan.pdf', size: 5, lastModified: 1 }, { name: 'plan.pdf', size: 5, lastModified: 2 }, { name: 'x.pdf', size: 5 }];
+  const U = loadEsm('src/utils/uploadIdentity.js');
+  await S.createSending(twin, async (x) => ids.push(...x.files.map((f) => f.id)), { idOf: (f) => U.sameIdFor('p', f) }).begin();
+  ok(ids[0] && ids[1] && ids[0] !== ids[1] && ids[2] === undefined, 'each chosen file is told by its own id');
+  ok(ids[0] === U.uploadIdFor('p', twin[0]), 'the id told before is the id the upload carries');
+  ok(/readsAlready = setRun\.live && !!setRun\.run\.reads_after/.test(files) && /disabled=\{uploading \|\| readsAlready\}/.test(files), 'files added to a run that reads its drawings are read with them');
+
+  // ready, but not all of it: the server names it and the screen does not say "are ready"
+  const short = R.progressView({ state: 'done', gaps: true, bar: 1, words: 'Ready, but ST.pdf could not be read', detail: 'ST.pdf could not be read. It is not in these numbers.' }, 'Tower');
+  ok(short.gaps && short.title === 'Ready, but ST.pdf could not be read' && /ST\.pdf/.test(short.detail) && short.pct === 100, 'a file that could not be read is in the title');
+  ok(!R.progressView({ state: 'done', bar: 1 }, 'Tower').gaps && R.progressView({ state: 'done', bar: 1 }, 'Tower').title === 'The drawings for Tower are ready', 'everything there: ready');
+
+  // the picture questions: "nothing to ask" only when the reading that makes them is over
+  const qs = read('app/projects/[id]/plan-questions.jsx');
+  ok(/else if \(!making\) cards\.push\(setRun\.readBefore === false \? NOT_READ_YET : \{ \.\.\.NOTHING_TO_ASK, done: true \}\)/.test(qs)
+    && /making && data\.state === 'none' \? <ReadingProgress run=\{setRun\.run\} \/>/.test(qs), 'while the drawings are read the questions screen shows the bar, not "nothing to ask"');
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

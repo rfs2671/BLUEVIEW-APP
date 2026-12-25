@@ -210,12 +210,14 @@ def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
 
 def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
                admin: Optional[bool] = True, linked: bool = True,
-               unopened: int = 0, unrendered: int = 0, tried_out: int = 0) -> dict:
+               unopened: int = 0, unrendered: int = 0, tried_out: int = 0,
+               failed: Optional[int] = None) -> dict:
     """What one file says about itself: reading, read, waiting, not used or
     failed, with the words a person reads and what to do next. `job` is its
     plan_index_jobs row, `pages` how many of its pages are indexed complete,
     `unopened` how many are not (`unrendered` of those could not be drawn,
-    `tried_out` of those are not tried again),
+    `tried_out` of those are not tried again, `failed` of those had a reading that
+    failed: the others are being read now or wait for it; None: all of them failed),
     `admin` whether the reader can press Sync and delete."""
     advice = _advice(rec, admin, linked)
     again = advice["again"]
@@ -262,9 +264,9 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
                 "missing": unopened if pages else 0}
     if status in ("queued", "running"):
         # `resume`: pages that failed are being tried again, and until they
-        # are read they are still not in the numbers.
+        # are read they are still not in the numbers. A page in work did not fail.
         return {**_state("reading", "Reading", "This can take a while. You can leave this screen.", pages),
-                "missing": unopened if (job or {}).get("resume") else 0}
+                "missing": (unopened if failed is None else failed) if (job or {}).get("resume") else 0}
     if not rec.get("r2_key"):
         return _failed_but_used(rec, _could_not("it did not finish copying", again, pages), pages)
     if rec.get("copy_failed"):

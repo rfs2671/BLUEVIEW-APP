@@ -235,6 +235,42 @@ class AFormIsWeighedWithItsPage(_Folder):
         self.assertAlmostEqual(one[0], two[0], places=3)
         self.assertEqual(one[1], page_clock.DRAWING)
 
+    def test_a_symbol_weighs_as_often_as_it_is_placed(self):
+        """Control on 521c5e60: a symbol placed 1000 times weighed 0.03 MB, 403 MB were promised and 981 MB used."""
+        def page(times, nested=1):
+            path = os.path.join(self.dir, f"s{times}-{nested}.pdf")
+            c = canvas.Canvas(path, pagesize=(600, 600))
+            c.beginForm("mark")
+            for i in range(200):
+                c.line(i % 40, i % 31, i % 37, i % 23)
+            c.endForm()
+            c.beginForm("group")
+            for _ in range(nested):
+                c.doForm("mark")
+            c.endForm()
+            for _ in range(times):
+                c.doForm("group")
+            c.showPage()
+            c.save()
+            return page_clock.weigh(path)[0][0]
+        one = page(1)
+        self.assertGreater(page(1000), 500 * one)
+        self.assertGreater(page(100, 50), 2500 * one)
+        # measured 2026-12-24: that page took 981 MB, an idle worker 24
+        self.assertGreater(open_pages.need(page(1000)), 981 << 20)
+
+    def test_a_placing_cut_by_the_end_of_a_piece_counts_once(self):
+        import zlib
+        from pypdf.generic import NameObject, StreamObject
+        body = b"q 1 0 0 1 5 5 cm /Sym#20A Do Q\n" * 3000
+        s = StreamObject()
+        s._data = zlib.compress(body)
+        s[NameObject("/Filter")] = NameObject("/FlateDecode")
+        for piece in (7, 64, 201, 1 << 20):
+            with patch.object(page_clock, "_CHUNK", piece):
+                size, _marks, placed = page_clock._unpacked(s)
+            self.assertEqual((size, page_clock._times(placed, "/Sym A")), (len(body), 3000), piece)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,7 +90,8 @@ export function partWhen(run, key) {
 
 /**
  * Everything the block draws, from the server's `run`:
- *   { title, words, detail, pct, timeLine, clockLine, roughLine, asleepLine, notes, steps, parts, leaveLine, state, live }
+ *   { title, words, detail, pct, timeLine, clockLine, roughLine, asleepLine, notes, steps, parts, leaveLine, state, live, gaps }
+ * `gaps`: ready, but something that was sent is not in it. The server's words name it and are the title.
  */
 export function progressView(run, job) {
   const r = run && typeof run === 'object' ? run : {};
@@ -105,7 +106,8 @@ export function progressView(run, job) {
   return {
     live,
     state: r.state || 'working',
-    title: r.state === 'done' ? `The drawings${job ? ` for ${job}` : ''} are ready`
+    gaps: r.state === 'done' && !!r.gaps,
+    title: r.state === 'done' && r.gaps ? r.words : r.state === 'done' ? `The drawings${job ? ` for ${job}` : ''} are ready`
       : r.state === 'stopped' ? 'The reading stopped' : `Reading the drawings${job ? ` for ${job}` : ''}`,
     words: r.words || 'Getting started',
     detail: r.detail || '',
