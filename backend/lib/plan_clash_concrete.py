@@ -3228,7 +3228,7 @@ def _plan_rank(it: dict, place: str) -> int:
 
 #: the comparison's own reasons that only its writer understands, in plain words
 _CONCRETE_NOT_SHOWN = "the architect's sheet does not show which of its walls are concrete in a way that could be read"
-_PLAIN_VS = (("legend has too few swatches", _CONCRETE_NOT_SHOWN), ("no wall legend", _CONCRETE_NOT_SHOWN), ("no legend row describes", _CONCRETE_NOT_SHOWN),
+_PLAIN_VS = (("no legend shows which fill", "no legend shows which fill is concrete, and no one fill matches the structural columns and walls"), ("legend has too few swatches", _CONCRETE_NOT_SHOWN), ("no wall legend", _CONCRETE_NOT_SHOWN), ("no legend row describes", _CONCRETE_NOT_SHOWN),
              ("no paint is in every concrete legend row", _CONCRETE_NOT_SHOWN), ("prints no single scale", "the architect's sheet prints no one scale, so sizes could not be compared"))
 
 
@@ -3252,6 +3252,12 @@ def plan_difference_gaps(out: Dict[str, Any], track: Optional[str]) -> List[dict
         sheet = re.sub(r"\.00$", "", str(n.get("sheet") or ""))
         lv = [str(x) for x in n.get("levels") or []]
         head = " ".join(x for x in (sheet and f"{sheet}", lv and "(" + V._floors_text(lv) + ")") if x)
+        if n.get("extra"):
+            c = n["count"]
+            rows.append(_plain_json({"status": "plan_not_checked", "track": track, "kind": V.KIND, "sheet": sheet or None, "levels": lv, "extra": True,
+                                     "what": f"concrete only the architect draws {sheet}", "why": why,
+                                     "line": f"Concrete that only the architect's plan {head} draws: {c} piece{'' if c == 1 else 's'} not compared, because {why}."}))
+            continue
         rows.append(_plain_json({"status": "plan_not_checked", "track": track, "kind": V.KIND, "sheet": sheet or None, "levels": lv,
                                  "what": "structure against the architect" + (f" {sheet}" if sheet else ""), "why": why,
                                  "line": f"Structural plan against the architect's plan{', ' + head if head else ''}: columns and concrete walls not "
@@ -3330,6 +3336,12 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             else:
                 title = "Column drawn a different size"
             story = (sents[:2] if len(sents) >= 2 else sents + [_ASK_BOTH])[:2]
+        elif el == "architect_column":
+            core_where = "Column"
+            title = "Column the structural plan does not draw"
+            size = V._fmt(it["arch_in"])
+            story = [f"The architect draws a {size} in column here, and the app read no column or wall there on the structural plan" +
+                     (f" {_sheet_plain(it['sheets']['structural'])}" if len(it.get("sheets_all") or []) < 2 and it["sheets"].get("structural") else "s" if len(it.get("sheets_all") or []) > 1 else "") + ".", _ASK_BOTH]
         elif el == "column_group":
             core_where = "Columns"
             first = V._group_first(it).replace(" " + _ASK_BOTH, "")
@@ -3364,7 +3376,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             core_where = "Column"
             title, story = "Plans differ", [V._col_first(it), _ASK_BOTH][:2]
         detail.append({"label": "Floors", "value": cap + "."})
-        if el in ("column", "column_group", "shear_wall_core"):
+        if el in ("column", "column_group", "shear_wall_core", "architect_column"):
             if it.get("detail"):
                 detail.append({"label": "Plans", "value": "; ".join(it["detail"][:12])})
         elif el == "parking":
