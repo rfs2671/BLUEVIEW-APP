@@ -72,8 +72,9 @@ PLACEMENT_CAVEAT = "count confirmed from tag symbols; placement not proven"
 _PERSON_SAYS = re.compile(r"counted by [^;:]+: confirmed by a person from the drawing(?: \(typical floor[^)]*\))?")
 _COVERED_SAYS = re.compile(r"door type \S+ from the drawing's own text \(covered on the printed sheet\); door confirmed by [^;:()]*[^;:() ]")
 #: a scheduled mark not found on some floors (lib.plan_takeoff_export._not_found_lines): the app's own sentences, said whole
-_NOT_FOUND = re.compile(r"\S+ is in the (?:door|window) schedule, but no \S+ (?:door|window) tag was found on [^;]+?\."
+_NOT_FOUND = re.compile(r"(?:type )?\S+ is in the (?:door|window) schedule, but no (?:type )?\S+ (?:door|window) tag was found on [^;]+?\."
                         r"(?: A person checked the places where it is printed on [^;]+?: none is a tag\.)?")
+_NOT_FOUND_OF = re.compile(r"((?:type )?\S+) is in the (door|window) schedule, but no \1 \2 tag was found on ([^;]+)\Z")
 _ZERO = re.compile(r"0 on [^;]+?, checked by [^;]+")
 NOT_COUNTED = "Not counted for the whole building"
 NOT_COUNTED_CELL = "not counted"
@@ -200,15 +201,17 @@ def _named_levels(reason: str) -> List[int]:
 #: a door named with its number, the reason, and the sheet it is on (lib.plan_plan_tags)
 _DOOR_LINE = re.compile(
     r"(?s)(?:\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|no door could be read at|the doors? drawn at|a door is drawn at"
-    r"|the tag says|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?) .*"
+    r"|the tag says|this door is drawn|these doors are drawn|(?:this mark|these marks) (?:is|are) (?:the second|drawn in another)|nothing is drawn like a door"
+    r"|the door at (?:this tag|each of these tags) is|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?) .*"
     r"|\d+ doors? (?:is|are) drawn on a layer named .*"
     r"|\d+ door swings? (?:is|are) drawn at no wall opening and .*|\d+ drawn openings? may be .*"
     r"|\d+ drawings? in a legend .*"
+    r"|\d+ doors? (?:is|are) marked both .*|.* stand in one doorway: whether .*"
     r"|(?:\d+ doors? (?:has|have)|\d+ drawings? on the door layer (?:has|have)) no tag and (?:is|are) not in this count.*"
     r"|(?:A door symbol at this place may|\d+ door symbols on this sheet may each) hold another door\. .*"
     r"|(?:\S+: at least \d+\. )?\d+ (?:doors? drawn with no tag may be of this type|tags? of this schedule stands? at no door"
     r"|doors? with this tag (?:is|are) drawn on a layer named) .*"
-    r"|doors with no tag were not counted here: this drawing's lines .*"
+    r"|doors with no tag were not counted here: th(?:is drawing's lines|is sheet has|e sheet prints) .*"
     r"|An opening with no tag, no door leaf and no swing drawn .*)")
 
 
@@ -228,15 +231,19 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     said = _DOOR_LINE.match(raw)
     if said:                        # lib.plan_plan_tags writes these whole: how many, why, where on which sheet
         return said.group(0)
+    said = re.match(r"\S+ is in the [^;]* schedule and in the [^;]* schedule(?:: |, )[^;]+", raw)
+    if said:                        # a mark two schedules share (lib.plan_openings): said whole
+        return said.group(0)
     said = re.search(r"Doors with no tag were not looked for on this set: (?:(?! \(sheet)[^;])+", raw)
     if said:
         return said.group(0)
     said = re.search(r"doors with no tag are not read on this sheet|doors with no tag were not counted here", raw)
     if said:
         return said.group(0) + (f" ({where.group(1)})" if (where := re.search(r"\((sheet [^()]+)\)$", raw)) else "")
-    m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
-    if m:
-        noun = m.group(1).lower()
+    m = re.search(r"\(([^()]*SCHEDULE[^()]*)\): in the schedule, but not counted - .*no plan prints it", raw)
+    from lib import plan_openings as popen
+    noun = m and popen.schedule_kind(m.group(1))
+    if noun:
         return f"In the {noun} schedule, but no {noun} tag for it is drawn on any floor plan, so there is nothing to count."
     m = re.search(r"prints it \d+ more time\(s\) than a tag symbol was read for \((\d+) tag symbol\(s\) read, (\d+) printed", raw)
     if m:
@@ -250,8 +257,15 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
             where = "on " + where if not who else where
         else:
             where = (f"the {_ordinal(int(n))} floor" if n.isdigit() else f"sheet {who.group(2)}") if who else "this floor"
-        return (f"{who.group(1) + ' on ' if who else ''}{where}: the plan shows {m.group(2)} tags but we could only read "
-                f"{m.group(1)} of them, so no number is given. Count them by hand.")
+        away = re.search(r"not one of them stands in its tag: ([^;]+)", raw)
+        if away:
+            k = int(m.group(2))
+            return (f"{who.group(1) + ' on ' if who else ''}{where}: these letters are printed {k} time{'s' if k > 1 else ''}, and "
+                    f"not in one of its tags ({away.group(1)}), so nothing is counted there.")
+        return (f"{who.group(1) + ' on ' if who else ''}{where}: the plan shows {m.group(2)} tag{'' if m.group(2) == '1' else 's'} but we could only read "
+                f"{m.group(1)} of them, so no number is given. Count them by hand." if m.group(2) != "1" else
+                f"{who.group(1) + ' on ' if who else ''}{where}: the plan shows 1 tag that we could not read, so no number is given. "
+                f"Count it by hand.")
     if re.search(r"one plan drawn for|not separated with proof", raw) and raw.startswith("a sheet on this floor could not be read"):
         sheet = re.search(r"(A-\d+)\.\d+ \(", raw)
         nums = _named_levels(raw)
@@ -260,7 +274,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
             words = {3: "three", 2: "two", 4: "four"}.get(len(nums), str(len(nums)))
             return (f"Sheet {sheet.group(1)} is one plan drawn for floors {lst} together. We cannot tell the {words} floors "
                     f"apart on it, so doors and windows on floors {nums[0]} to {nums[-1]} are not counted.")
-    m = re.match(r"(\S+) is drawn on the plans \(sheets [^)]*\) but is not in the (door|window|door or window) schedule", raw)
+    m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets [^)]*\) but is not in the (door|window|door or window) schedule", raw)
     if m:
         return f"{m.group(1)}: drawn on the plans but not in the {m.group(2)} schedule, so it is not counted"
     if raw.startswith("sheets that could carry these symbols could not be read") and trade != "Doors & windows":
@@ -309,6 +323,14 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"drawn as outlines cannot be read", "the schedule's lettering is drawn as lines and cannot be read"),
         (r"are doors or windows", "the schedule does not say which of its numbers are doors and which are windows"),
         (r"which floor the sheet", "which floor this plan is for is not read, so its tags are not added up"),
+        (r"a bare number is also a dimension", "its mark is a plain number, and its tags could not be told from room numbers and dimensions, "
+                                               "so it is not counted: count it by hand"),
+        (r": in the schedule, but not counted - drawn in .* symbols", "the plans draw this mark in two different outlines, and which of them "
+                                                                      "is this type is not shown, so it is not counted: count it by hand"),
+        (r"are printed in more than one outline, and no door", "the marks of this schedule are printed in more than one outline, "
+         "and no door of its width stands at this one, so it is not counted: count it by hand"),
+        (r"the door marks on the plans stand in a", "it is only printed in another outline than the door marks on the plans, so "
+                                                   "it is another thing's mark there: no door with it was found"),
         (r"not read as a tag|drawn in different shapes", "not every place this tag is printed could be read as a tag"),
         (r"no identifier column|cannot be counted", "the schedule has no item numbers, so items cannot be counted"),
         (r"no located symbols", "no symbol was found on the drawing"),
@@ -628,7 +650,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         # A COUNT A PERSON MADE FROM THE DRAWING says so, with who (lib.plan_spot_questions)
         said = list(dict.fromkeys(m for ln in lns for m in (
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
-        said += list(dict.fromkeys(m for ln in lns for rx in (_NOT_FOUND, _ZERO)
+        said += list(dict.fromkeys(m.rstrip(".") for ln in lns for rx in (_NOT_FOUND, _ZERO)
                                    for m in rx.findall(str(getattr(ln, "check", "") or ""))))
         # WHAT THE SCHEDULE SAYS OF THE UNIT: a count without a size cannot be ordered
         said += list(dict.fromkeys(m for ln in lns for m in _UNIT_SAYS.findall(str(getattr(ln, "check", "") or ""))))
@@ -766,6 +788,16 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             nouns[key] = ("sheet", "sheets")
         elif riser:
             nouns[key] = ("riser tag", "riser tags")
+    # MARKS NOT FOUND ON THE SAME FLOORS are one sentence, every mark in it
+    alike: Dict[Tuple[str, str, str, str], List[Tuple[str, Tuple[str, str, str]]]] = OrderedDict()
+    for key in list(nc):
+        if m := _NOT_FOUND_OF.match(key[2]):
+            alike.setdefault((key[0], key[1], m.group(2), m.group(3)), []).append((m.group(1), key))
+    for (sk, tn, noun, floors_), who in alike.items():
+        if len(who) > 1:
+            names = [w for w, _k in who]
+            nc[(sk, tn, f"{', '.join(names[:-1])} and {names[-1]} are in the {noun} schedule, but no {noun} tag of any of them was "
+                        f"found on {floors_}")] = sum(nc.pop(k) for _w, k in who)
     for sk in sf_types:
         if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
             rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, "SF", False, WALL_HEIGHT_WHY))

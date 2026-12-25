@@ -377,8 +377,8 @@ def test_a_mark_in_a_doorway_names_that_door_and_not_the_next_one(mode, tmp_path
         s.line((0, -16), (0, -48))
         s.arc((0, -16), 32, 0, -90)
     got = _plan(tmp_path, mode, two, schedule(D1), n=3, turned=False)
-    # (on layered sheets the marks say "at least" while an untagged door may be of their type)
-    assert got.order.get(W36) == 4 and got.order.get("D1 door", got.at_least) == 3, (got.order, got.left)
+    # (the marks say "at least": the door in the wall behind stands beside them, and nothing says it is not of their type)
+    assert got.order == {W36: 4} and got.at_least_widths.get("D1 door", got.at_least) == 3, (got.order, got.left)
     assert got.named == 3 and not got.check, (got.left, got.check)
 
 

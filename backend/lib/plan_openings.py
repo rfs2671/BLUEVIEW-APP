@@ -76,6 +76,7 @@ import hashlib
 import logging
 import math
 import re
+from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_emit as emit
@@ -242,6 +243,8 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     shared = {t for t, ns in owners.items() if len(ns) > 1}
     for name, f in out.items():
         f["ambiguous"] = sorted(set(f["tags"]) & shared)
+        # (a mark one door schedule and a window schedule list: its doors can still be told by the drawing)
+        f["shared"] = {t: sorted(n for n in owners[t] if n != name) for t in f["ambiguous"]}
         f["tags"] = [t for t in f["tags"] if t not in shared]
     return out
 
@@ -338,6 +341,46 @@ def outline_boxes(draws: Sequence[Dict[str, Any]]) -> List[List[float]]:
     return out
 
 
+#: a mark that is whole by itself, a size of a door, a bare number
+_WHOLE_MARK = re.compile(r"[A-Z]{1,3}-?\d{1,3}[A-Z]?")
+_SIZE_WORD = re.compile(r"""(?:\(\d\))?(?:\d{1,2}["\u201d]|\d'-?\d{1,2}["\u201d]?)""")
+#: two words of one outline further apart than this are two tags' (points)
+TWO_TAGS_PT = 5.0
+
+
+def tags_in(c: Sequence[float], words: Sequence[Tuple[str, float, float]]) -> Optional[List[Dict[str, Any]]]:
+    """SEVERAL WORDS IN ONE OUTLINE THAT ARE NOT ONE MARK, each with its place: [{"text", "x", "y", "box"}], or None when the
+    words are to be read as one. A whole mark over a size, or with a number of another symbol drawn over it, is that mark;
+    one mark twice, apart from each other, is two tags whose outlines touch."""
+    said = [(str(t).strip().upper(), x, y) for t, x, y in words if str(t).strip()]
+    marks = [w for w in said if _WHOLE_MARK.fullmatch(w[0])]
+    rest = [w for w in said if not _WHOLE_MARK.fullmatch(w[0])]
+    if not marks or len(said) < 2 or not all(_SIZE_WORD.fullmatch(w[0]) or w[0].isdigit() for w in rest):
+        return None
+    if len({w[0] for w in marks}) > 1 or not rest and len(marks) < 2:
+        return None                                         # (two of the set's marks: split_stacked_tags knows them)
+    if rest and len(marks) == 1 and marks[0][1] < min(w[1] for w in rest) and any(
+            w[0].isdigit() and abs(w[2] - marks[0][2]) < 1.0 for w in rest):
+        return None                                         # "D1" and "0" on one line, in that order: may be D10
+    if any(math.hypot(a[1] - b[1], a[2] - b[2]) < TWO_TAGS_PT for i, a in enumerate(marks) for b in marks[i + 1:]):
+        return None                                         # one text drawn twice
+    out = []
+    for m in marks:
+        box = list(c)
+        for o in marks:
+            if o is not m:                                  # half the way to the other tag
+                k = 0 if abs(o[1] - m[1]) >= abs(o[2] - m[2]) else 1
+                half = (o[1 + k] + m[1 + k]) / 2
+                if o[1 + k] > m[1 + k]:
+                    box[2 + k] = min(box[2 + k], half)
+                else:
+                    box[k] = max(box[k], half)
+        one = len(marks) == 1
+        out.append({"text": m[0], "x": (c[0] + c[2]) / 2 if one else m[1], "y": (c[1] + c[3]) / 2 if one else m[2],
+                    "box": tuple(box)})
+    return out
+
+
 def read_tags(page) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "legend"}] - every outline drawn on an
     opening-tag layer, and the words inside it (joined, left to right; ""
@@ -353,8 +396,9 @@ def read_tags(page) -> List[Dict[str, Any]]:
         cy = (c[1] + c[3]) / 2
         right = [w for w in words if abs(w[2] - cy) <= 4 and c[2] < w[1] <= c[2] + LEGEND_REACH_PT]
         legend = any(re.sub(r"[^A-Z]", "", w[0].upper()) == "TAG" for w in right)
-        out.append({"text": text, "x": (c[0] + c[2]) / 2, "y": cy, "box": tuple(c),
-                    "legend": legend})
+        many = tags_in(c, inside)
+        out += [dict(t, legend=legend) for t in many] if many else [
+            {"text": text, "x": (c[0] + c[2]) / 2, "y": cy, "box": tuple(c), "legend": legend}]
     return out
 
 
@@ -509,7 +553,10 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             log.exception("schedule sheet %s failed: %r", where, e)
             notes.append(f"{where}: not read ({type(e).__name__})")
             continue
-        votes = pts.shape_votes(syms, read["marks"])
+        # (circles in a row head the panels of an elevation sheet: a mark drawn in another outline too has its tag's there)
+        heads = {id(s) for _axis, row in pts.circles_in_rows(syms) for s in row}
+        votes = {**pts.shape_votes(syms, read["marks"]),
+                 **pts.shape_votes([s for s in syms if id(s) not in heads], read["marks"])}
         try:
             from lib import plan_covered_tags as pcov
             sz = pcov.schedule_sizes(boxes, syms, read["marks"])
@@ -590,6 +637,52 @@ def schedule_outlines(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict
             "tier": TIER_TEXT_LAYER, "sheet_number": None}
 
 
+#: this much of an outline's marks stand at doors drawn as their schedule says, and this much more than any other's
+OUTLINE_AT_DOORS, OUTLINE_LEAD = 0.6, 0.2
+
+
+def _outline_at_doors(by_page: Sequence[Tuple[Any, Sequence[Dict[str, Any]]]], marks: set,
+                      widths: Dict[str, float]) -> Tuple[Optional[str], set]:
+    """(the outline whose `marks` stand at the drawn doors, each the nearest mark of a door that is drawn as wide as the
+    schedule says that mark is (`widths`), None when no door is read or two outlines do as well; the outlines whose marks
+    stand at no such door, on plans whose doors are all read)."""
+    from lib import plan_door_leaves as dl, plan_plan_tags as ppt, plan_tag_symbols as pts
+    says: Counter = Counter()
+    clear: Counter = Counter()                              # the marks on the plans whose doors are read, an outline each
+    all_: Counter = Counter()
+    for pg, symbols in by_page:
+        mine = [s for s in symbols if s["text"] in marks and not s.get("table") and not s.get("grid")]
+        try:
+            boxes = pts.word_frame(pg)[0] or []
+            ppi = dl.sheet_scale(boxes)
+            found = dl.openings(pg, boxes, ppi) if mine and ppi else []
+        except Exception as e:                      # the doors are one more witness: without them the mark stays refused
+            log.exception("doors not read for the marks' outline: %r", e)
+            continue
+        if not found:
+            continue
+        all_.update(s["shape"] for s in mine)
+        read = ppt.read_doors(pg, mine, sorted(marks))["found"]
+        if read and ppt.understood(read):
+            clear.update(s["shape"] for s in mine)
+        at: Dict[int, List[int]] = defaultdict(list)            # each mark at its nearest door
+        for k, s in enumerate(mine):
+            d, i = min((dl._reach(o, (s["x"], s["y"]), ppi), i) for i, o in enumerate(found))
+            if d <= dl.TAG_REACH_IN * ppi:
+                at[i].append(k)
+        for i, ks in at.items():
+            fit = [k for k in ks if (w := widths.get(mine[k]["text"])) is None
+                   or dl.drawn_as(found[i], w) and not dl.other_size(found[i], w, ppi)]
+            if fit:
+                s = mine[min(fit, key=lambda k: dl._reach(found[i], (mine[k]["x"], mine[k]["y"]), ppi))]
+                says[s["shape"]] += 1
+    share = sorted(((says[z] / n, says[z], z) for z, n in all_.items()), reverse=True)
+    away = {z for z, n in clear.items() if n == all_[z] and not says[z]}
+    if not share or share[0][0] < OUTLINE_AT_DOORS or share[0][1] < 2:
+        return None, away
+    return (share[0][2] if len(share) == 1 or share[0][0] - share[1][0] >= OUTLINE_LEAD else None), away
+
+
 def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[Dict[str, Any]]:
     """Prove each family's marks against the tag symbols the PLANS draw, and
     settle each mark's symbol shape. Changes `fams` (tags removed, `shapes`
@@ -625,6 +718,7 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
     from lib import plan_mark_outlines as pmo
     pmo.extend(layerless, fams)     # a mark in its family's own outline is a tag, however the outline was drawn
     allsyms: List[Dict[str, Any]] = []
+    by_page: List[Tuple[Any, List[Dict[str, Any]]]] = []
     why: List[str] = []
     empty = 0
     ocr_read = ocr_unread = 0
@@ -634,6 +728,7 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
         if got["why"]:
             why.append(got["why"])
         allsyms += got["symbols"]
+        by_page.append((pg, got["symbols"]))
         empty += got.get("empty") or 0
         if not got["why"]:
             try:
@@ -654,6 +749,10 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
         votes = pts.shape_votes(allsyms, list(f["tags"]) + list(f.get("numeric") or []))
         have = dict(f.get("shapes") or {})
         keep, unproven, shapes = [], [], {}
+        # THE FAMILY'S OWN OUTLINE: a schedule's marks are drawn in one. Where a wall type or a note prints one of them in
+        # another, the outline that stands at the drawn doors is the doors' mark
+        main, away = _outline_at_doors(by_page, set(votes), f.get("widths") or {}) if schedule_kind(name) == "door" \
+            and not have and len({sh for v in votes.values() for sh in v}) > 1 else (None, set())
         for t in list(f["tags"]) + list(f.get("numeric") or []):
             v = votes.get(t) or {}
             numeric = t in (f.get("numeric") or [])
@@ -672,6 +771,15 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
                 unproven.append((t, "a bare number is also a dimension and a room number, and the "
                                     "schedule does not draw its tag symbol, so a plan tag cannot "
                                     "be told from either"))
+            elif main and not v.get(main) and v:
+                unproven.append((t, f"the door marks on the plans stand in a {main} at the drawn doors, and this one is only "
+                                    f"printed in a {next(iter(v))}"))
+            elif main and v.get(main):
+                keep.append(t)
+                shapes[t] = main
+            elif len(v) == 1 and next(iter(v)) in away:
+                unproven.append((t, f"the marks of this schedule are printed in more than one outline, and no door of its "
+                                    f"width stands at any that is in a {next(iter(v))}"))
             elif len(v) == 1:
                 keep.append(t)
                 shapes[t] = next(iter(v))
@@ -913,6 +1021,41 @@ def _more(got, c_) -> int:
     return c_["printed_unseated"]
 
 
+def known_marks(fams: Dict[str, Dict[str, Any]]) -> set:
+    """Every mark a door or window schedule lists, however far its count got: none of them is "not in the schedule"."""
+    return {str(t) for f in fams.values() for t in [*(f.get("tags") or []), *(f.get("numeric") or []), *(f.get("ambiguous") or []),
+                                                    *(u[0] for u in f.get("unproven") or []), *(f.get("widths") or {})]}
+
+
+def _two_schedules(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Set health for the marks two schedules both list: what is counted of them, and what is not."""
+    out = []
+    for name, f in sorted(fams.items()):
+        for t in f.get("ambiguous") or []:
+            others = (f.get("shared") or {}).get(t) or []
+            kinds = {(fams.get(n) or {}).get("kind") for n in others}
+            if len(others) == 1 and f.get("kind") == "window" and kinds == {"door"}:
+                said = (f"{t} is in the {others[0].lower()} and in the {name.lower()}: its doors are told by the doors drawn at "
+                        f"them, and its windows are not counted - count the windows marked {t} by hand")
+            elif len(others) == 1 and f.get("kind") == "door" and kinds == {"window"}:
+                said = (f"{t} is in the {name.lower()} and in the {others[0].lower()}, and no door tag proven to be its own was "
+                        f"read, so it is not counted - count the doors marked {t} by hand")
+            else:
+                said = (f"{t} is listed by more than one door/window schedule; it is counted in none - state no count of {t}")
+            out.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"), "subject": t, "family": name, "detail": said})
+    return out
+
+
+def _numbered_windows(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A window schedule whose marks are bare numbers, on plans prove_marks does not read: each mark is said, as it says
+    them. (A door's number is told by the doors drawn: lib.plan_plan_tags.)"""
+    return [{"kind": "schedule_tag_not_proven", "sheet": f.get("sheet"), "subject": t, "family": name,
+             "detail": f"{t} ({name}): in the schedule, but not counted - a bare number is also a dimension and a room number, "
+                       f"so a window tag cannot be told from either"}
+            for name, f in sorted(fams.items()) if f.get("kind") == "window"
+            for t in f.get("numeric") or [] if t not in {u[0] for u in f.get("unproven") or []} | set(f.get("tags") or [])]
+
+
 def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
     return [{"kind": "tag_count_refused", "sheet": sheet, "subject": c_["tag"], "track": track,
              "counted": int((got.get("count_numbers") or {}).get(c_["tag"], {}).get("symbols_read") or 0),
@@ -922,7 +1065,9 @@ def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
                        f"symbol(s) read, "
                        f"{(got.get('count_numbers') or {}).get(c_['tag'], {}).get('printed')} printed "
                        f"outside tables; a tag under a dimension, under "
-                       f"another symbol, or in a shape not read); a short count is not shown as confirmed"}
+                       f"another symbol, or in a shape not read); a short count is not shown as confirmed"
+                       + (f"; not one of them stands in its tag: {said}" if (said := (got.get("count_numbers") or {})
+                                                                            .get(c_["tag"], {}).get("elsewhere")) else "")}
             for c_ in got.get("count_refused") or []]
 
 
@@ -1144,6 +1289,9 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
     # a piece of a frame stands at an end of a doorway, whether or not its door is read
     ways = [(w, ppt.WALL_IN * read["ppi"]) for o in found for w in o.get("doorways") or []]
     ways += [((f["a"], f["b"]), 3.0) for f in getattr(dl._walls_of(page, read["ppi"]), "frames", ())]
+    # (a door that slides or folds has no doorway of its own read: its far jamb stands within a leaf of it)
+    ways += [((lf["a"], lf["b"]), lf["len"] + ppt.WALL_IN / 2 * read["ppi"]) for o in found
+             if not o.get("doorways") and (o["sliding"] or o.get("kind")) for lf in o["leaves"]]
     def own(u) -> bool:
         """A PIECE OF A READ DOOR'S OWN INK, a dash of its swing or of its leaf: that door's, and no door by itself."""
         x0, y0, x1, y1 = u["box"]
@@ -1151,8 +1299,31 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
         at = ((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / long, (y1 - y0) / long)
         return max(x1 - x0, y1 - y0) < ppt.LEFT_OVER_IN * read["ppi"] and any(
             ppt._own_ink(at, o, read["ppi"]) for o in found if not o.get("removal"))
+    ppi = read["ppi"]
+
+    def sill(u) -> bool:
+        """THE LINE OF A READ DOOR'S THRESHOLD: a thin symbol lying along its doorway, or along the line where its leaves
+        shut, and no longer than that."""
+        x0, y0, x1, y1 = u["box"]
+        if min(x1 - x0, y1 - y0) > dl.THICK_IN[1] * ppi:
+            return False
+        flat = x1 - x0 >= y1 - y0
+        a, b = ((x0, (y0 + y1) / 2), (x1, (y0 + y1) / 2)) if flat else (((x0 + x1) / 2, y0), ((x0 + x1) / 2, y1))
+        line = {"a": a, "b": b, "len": math.dist(a, b) or 1.0}
+        return any(dl._is_threshold(line, [*(o.get("doorways") or []), *([o["hinges"]] if o.get("hinges") else []),
+                                           *filter(None, map(dl._closed_line, o["leaves"]))], ppi)
+                   for o in found if not o.get("removal") and not o["sliding"])
+
+    def narrow_leaf(u) -> bool:
+        """THE NARROW LEAF OF A PAIR whose wide one is known by its swing: it meets that swing where the door shuts."""
+        size = max(u["box"][2] - u["box"][0], u["box"][3] - u["box"][1])
+        return size < dl.SWING_IN[0] * 1.5 * ppi and not any(_touch(o["box"], u["box"], -1.0) for o in found) and any(
+            _dist_to_box(e[0], e[1], u["box"]) <= 2.0 * ppi
+            for o in found if o.get("unread") and not o.get("removal") for _h, _r, ends in o.get("arcs") or [] for e in ends)
     out, used = [], set()
     for u in symbols:
+        if u["kind"] == "door" and (sill(u) or narrow_leaf(u)):
+            continue
         inside = [i for i, o in enumerate(found) if _touch(o["box"], u["box"], 1.0) and i not in used] \
             if u["kind"] == "door" else []
         if not inside:
@@ -1163,14 +1334,15 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
             if u["kind"] != "door" or size < ppt.LEFT_OVER_IN * read["ppi"] \
                     and not any(dl._seg_dist(((u["box"][0] + u["box"][2]) / 2, (u["box"][1] + u["box"][3]) / 2), *w) <= r
                                 for w, r in ways) \
-                    and not any(_touch(o["box"], u["box"], 1.0) for o in found):
+                    and not any(_touch(o["box"], u["box"], 1.0) or o.get("unread") and not o.get("arcs")
+                                and _touch(o["box"], u["box"], ppt.LEFT_OVER_IN * ppi) for o in found):
+                # (a piece beside a door that was only half read is a piece of that door)
                 out.append(u)
             continue
         used |= set(inside)
         open_ = [i for i in inside if not found[i]["tags"] and found[i]["width_in"] is None
                  and not found[i].get("elevator")]
-        drawn = {i: {"drawn": f"; drawn about {'a pair of ' if found[i]['n'] == 2 else ''}"
-                              f"{round(found[i]['drawn_in'])}\" wide"} for i in open_
+        drawn = {i: {"drawn": f"; drawn about {dl.drawn_words(found[i], ppi)} wide"} for i in open_
                  if found[i].get("drawn_in") and not found[i].get("kind") and not found[i].get("sliding")
                  and (found[i].get("arcs") or not found[i].get("unread"))}
         if len(open_) == 1 and len(inside) == 1:
@@ -1748,6 +1920,7 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             return b and b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad
         mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
         drawn = {t: (f.get("outlines") or {}).get(t) for f in fams.values() for t in f["tags"]}
+        looks_of = {n: {v for v in (f.get("outlines") or {}).values() if v} for n, f in fams.items()}
         syms = None
         table: Dict[str, Dict[str, int]] = {}
         refused: List[Dict[str, Any]] = []
@@ -1786,6 +1959,8 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             if left or orphan_recs:
                 refused.append({"tag": t, "printed_unseated": len(left) + orphan_recs})
                 numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
+                if not rs and left and (said := _stand_elsewhere(page, left, looks_of.get(family_of[t]) or set())):
+                    numbers[t]["elsewhere"] = said
         # A TAG THAT WAS READ IS ALWAYS COUNTED AND STORED, whatever else prints the same letters: while a place is open
         # its count is "at least N" wherever it is said (mark_open).
         short = {r["tag"] for r in refused}
@@ -1800,6 +1975,23 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
         for name in recs:
             recs[name] = [r for r in recs[name] if r.get("tag") not in bad]
         return {"refused": [{"tag": t, "printed_unseated": -1} for t in bad], "numbers": {}, "table": {}}
+
+
+def _stand_elsewhere(page, places: Sequence[Tuple[float, float]], looks: set) -> str:
+    """Where the letters of a mark stand when NONE of them stands in a tag of its schedule: in a table, or in an outline
+    that none of that schedule's tags has. "" when one of them may be a tag. The words change, the refusal stays."""
+    from lib import plan_tag_symbols as pts
+    regions, table, other = pts.proven_schedule_regions(page), 0, 0
+    for x, y in places:
+        here = [w for w in _words_of(page) if w[1] <= x <= w[3] and w[2] <= y <= w[4]]
+        if here and pts.table_place(here[0], regions):
+            table += 1
+        elif looks and (look := outline_look(page, x, y)[0]) and look not in looks:
+            other += 1
+        else:
+            return ""
+    return " and ".join(s for s in (f"{table} in a table" if table else "",
+                                    f"{other} in an outline that no tag of its schedule has" if other else "") if s)
 
 
 def removal_layer_tags(page, fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -2170,7 +2362,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                "floors": [], "refused": [], "set_questions": []}
     health: List[Dict[str, Any]] = []
     if not run:
-        return {"rows": rows, "summary": summary, "health": health, "questions": []}
+        return {"rows": rows, "summary": summary, "health": _two_schedules(fams) + _numbered_windows(fams), "questions": []}
     door = widest_door or {"inches": None}
     answers = answers or {}
 
@@ -2265,6 +2457,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 r["payload"].update(mark)
             rows += out
     located: set = set()
+    listed_marks = known_marks(fams)
     for i, f in enumerate(floors, 1):
         arch_p, a_sheet = f["arch_p"], f["a_sheet"]
         tell(progress, "sheet", stage="openings", sheet=a_sheet, i=i, n=len(floors))
@@ -2301,8 +2494,15 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 pass_key=f"openings|{a_sheet}", role=KIND)])
             floor["refused"] = got["refused_reason"]
             continue
+        # (a mark a schedule lists is never "not in the schedule", whether or not it could be proven)
+        got["orphans"] = [t for t in got["orphans"] if t["text"] not in listed_marks]
+        got["unlisted"] = {m: u for m, u in (got.get("unlisted") or {}).items() if m not in listed_marks}
         sheets.append((a_sheet, str(arch_p.get("sheet_title") or ""), pg, got))
         if got.get("tag_symbols"):
+            try:
+                pg._openings_read = got             # (the ledger of the doors reads the same records)
+            except Exception:
+                pass
             floor["counted_from"] = "tag symbols"
             health.append({"kind": "openings_counted_from_tags", "sheet": a_sheet, "subject": a_sheet,
                            "track": track,
@@ -2403,12 +2603,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                          f"{d['schedule']}; the plans' tags count {d['plans']} on "
                                          f"the {track} set. Both are shown; neither is settled"})
     health += unit_health(fams)
-    for name, f in sorted(fams.items()):
-        for t in f.get("ambiguous") or []:
-            health.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"),
-                           "subject": t, "family": name,
-                           "detail": f"{t} is listed by more than one door/window schedule; "
-                                     f"it is counted in none - state no count of {t}"})
+    health += _two_schedules(fams) + _numbered_windows(fams)
     checks, excused = sheet_checks(sheets, run, track)
     health += checks
     for sheet, got in excused:

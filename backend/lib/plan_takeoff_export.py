@@ -731,8 +731,16 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
     """A tag two door or window schedules both list is counted in neither
     (plan_openings.families, set health tag_in_two_schedules): one refused line
     per schedule that lists it, with the pass's reason, never an absence."""
-    said = {str(h.get("subject")): str(h.get("detail") or "") for h in records
-            if h.get("record_type") == "set_health" and h.get("kind") == "tag_in_two_schedules"}
+    said = {(k, str(h.get("subject"))): str(h.get("detail") or "") for h in records
+            if h.get("record_type") == "set_health" and h.get("kind") == "tag_in_two_schedules"
+            for k in (str(h.get("family") or ""), "")}
+    # (the marks of such a schedule are said one by one: it is no schedule without item numbers)
+    each = {k for k, _t in said if k} | {str(c.get("family")) for c in records if c.get("ambiguous")}
+    ctx.refused[:] = [ln for ln in ctx.refused if not (ln.trade == DOORS_WINDOWS and ln.item in each and ln.tag == "(all)"
+                                                       and str(ln.reason) == _UNRECONCILED)]
+    # its doors told by the drawing are counted: those that were not are their own line there
+    told = {(str(h.get("family")), S._type_name(str(h.get("subject")))) for h in records
+            if h.get("kind") == "tags_counted_from_plans" and h.get("class") == "number" and h.get("count")}
     for c in records:
         if c.get("record_type") != S.GLYPH_CENSUS or c.get("scope") != S.OPENING \
                 or c.get("kind") != "family":
@@ -740,12 +748,14 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
         label = ob.labels.get(c.get("track")) or S._FILED_LABEL
         for tag in c.get("ambiguous") or []:
             shown = S._type_name(str(tag))
-            if any(ln.item == c.get("family") and ln.tag == shown and ln.scope == BUILDING
-                   and ln.set_label == label for ln in ctx.refused + ctx.out):
+            if (str(c.get("family")), shown) in told or any(
+                    ln.item == c.get("family") and ln.tag == shown and ln.scope == BUILDING
+                    and ln.set_label == label for ln in ctx.refused + ctx.out):
                 continue
             ctx.refused.append(Line(
                 DOORS_WINDOWS, str(c.get("family")), shown, BUILDING, "", None, "ea", label, "", "", "",
-                "", said.get(str(tag)) or f"{tag} is listed by more than one door/window schedule; "
+                "", said.get((str(c.get("family")), str(tag))) or said.get(("", str(tag)))
+                or f"{tag} is listed by more than one door/window schedule; "
                                           "it is counted in none"))
 
 
@@ -933,8 +943,8 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
             floors[k] = (_typical_of(on_k) or [str(lv if lv is not None else k)],
                          {str(r.get("sheet_number") or "") for r in on_k})
         for name, fam in sorted(book.families.items()):
-            up = name.upper()
-            noun = "door" if "DOOR" in up else "window" if "WINDOW" in up else ""
+            from lib import plan_openings as _popen
+            noun = _popen.schedule_kind(name) or ("door" if "DOOR" in name.upper() else "window" if "WINDOW" in name.upper() else "")
             if not noun:
                 continue
             for tag in fam.tags:
@@ -1001,6 +1011,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
     """A door or window tag the plans print that no schedule lists (set health `plan_tag_not_in_schedule`,
     Baily S18, the closet doors): one refused Doors & windows line per tag, never silence. It carries no count
     of its own: nothing proves what it is."""
+    told = {(str(h.get("track") or S._FILED), str(h.get("sheet") or ""), str(h.get("subject") or "")) for h in records
+            if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans" and h.get("unlisted")}
     by_tag: Dict[Tuple[str, str], List[str]] = {}
     items_of: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for h in records:
@@ -1009,6 +1021,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         sheet, tag = str(h.get("sheet") or ""), str(h.get("subject") or "")
         if not tag or not sheet.upper().startswith("A"):
             continue                   # a mechanical plan's unlisted tag is not a door or a window
+        if (str(h.get("track") or S._FILED), sheet, tag) in told:
+            continue                   # said with its places: the door at it is drawn (lib.plan_plan_tags)
         by_tag.setdefault((str(h.get("track") or S._FILED), tag), []).append(sheet)
         items_of.setdefault((str(h.get("track") or S._FILED), tag), []).append(h)
     for (t, tag), sheets in sorted(by_tag.items()):
@@ -1017,7 +1031,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         letters = tag.rstrip("0123456789")
         sib = [n for n, f in sorted(book.families.items())
                if any(x.rstrip("0123456789") == letters for x in f.tags)] if book else []
-        kinds = {("door" if "DOOR" in n.upper() else "window" if "WINDOW" in n.upper() else "") for n in sib}
+        from lib import plan_openings as _popen
+        kinds = {_popen.schedule_kind(n) or "" for n in sib}
         kind = kinds.pop() if len(kinds) == 1 and "" not in kinds else "door or window"
         item = sib[0] if len(sib) == 1 else "DOOR SCHEDULE" if kind == "door" else "Door and window tags"
         shown = S._type_name(tag)
@@ -1044,9 +1059,10 @@ def _unread_page_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Glyph
 
 #: the lines lib.plan_plan_tags writes in its own words, by class: the item each is listed under
 _DOOR_WORDS = {"tag_no_door": "Door tags with no door drawn", "tag_unread_door": "Door tags whose door could not be read",
-               "width_differs": "Door tags that differ from the drawing", "unread_door": "Doors that could not be read",
+               "width_differs": "Door tags that differ from the drawing", "two_widths": "Marks on doors of two widths", "unread_door": "Doors that could not be read",
                "sliding": "Sliding doors", "not_seen": "Openings with no door drawn",
-               "removal": "Doors on a layer to be removed", "legend": "Samples in a legend"}
+               "removal": "Doors on a layer to be removed", "legend": "Samples in a legend",
+               "two_entries": "Doors with two marks", "other_kind": "Door tags at another kind of door"}
 
 #: why a counted door line is a minimum: these words, then the reason (lib.plan_takeoff_plain._at_least_why)
 SHORT = "at least this many: "
@@ -1169,6 +1185,25 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not counted as {noun}s: "
                                         f"{h.get('detail')}"))
     _doubt_the_counts(ctx, [*mine, *left_out], lambda h: ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL)
+
+
+def _door_gate(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """Hold the door lines to what each sheet's drawn doors prove (the ledgers lib.plan_plan_tags.census writes), then
+    the lines to each other. A set stored before there were ledgers has its lines held to each other only."""
+    from lib import plan_door_ledger as pdl
+    from lib import plan_openings as popen
+    # (a schedule whose marks are each said on a line of their own is not "without item numbers")
+    each = {(ln.set_label, ln.item) for ln in ctx.refused + ctx.out if ln.trade == DOORS_WINDOWS and ln.tag != "(all)"}
+    ctx.refused[:] = [ln for ln in ctx.refused if not (
+        ln.trade == DOORS_WINDOWS and ln.tag == "(all)" and str(ln.reason) == _UNRECONCILED
+        and any(item == ln.item and ln.set_label in ("", label) for label, item in each))]
+    ledgers = [dict(led, track=led.get("track") or h.get("track")) for h in records if h.get("record_type") == "set_health"
+               for led in h.get("ledger") or []]
+    pdl.gate(ctx.out, ctx.refused, ledgers, trade=DOORS_WINDOWS, floor=FLOOR, building=BUILDING, type_name=S._type_name,
+             label_of=lambda t: ob.labels.get(str(t or S._FILED)) or S._FILED_LABEL,
+             kind_of=lambda item: popen.schedule_kind(item) or (
+                 "door" if re.match(r"Doors? ", item) and not re.match(r"Door and window ", item) else
+                 "window" if re.match(r"Windows? ", item) else ""))
 
 
 def book_rows(book: S.GlyphBook) -> List[Dict[str, Any]]:
@@ -1386,6 +1421,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
+    # EVERY DOOR NUMBER PASSES HERE LAST, whatever path made it (lib.plan_door_ledger)
+    _door_gate(ctx, records, ob)
     if area_rows:
         actx = _Ctx(list(area_rows), sources, ctx.src_list, ctx.out, ctx.refused)
         _area_lines(actx, area_rows)

@@ -318,7 +318,8 @@ def test_a_second_door_in_a_tagged_symbol_is_named(tmp_path):
     s.arc((36, 0), 36, 0, 90)
     s.cell(1100, 500).door(36, tag="D1")
     got = _read(s, tmp_path, schedule(D1))
-    assert got.confirmed + got.at_least == 2 and got.named == 1, (got.order, got.left)
+    # (the two marks stand, and the door beside them is not explained: a minimum)
+    assert got.at_least_widths == {"D1 door": 2} and not got.order and got.named == 1, (got.order, got.left)
 
 
 def test_sliding_panels_off_the_door_layer_are_asked(tmp_path):

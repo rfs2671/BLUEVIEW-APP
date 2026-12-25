@@ -201,12 +201,16 @@ class Read:
         proof = popen.prove_marks(fams, [page]) if fams else []
         got = popen.run_openings(floors, lambda _p: page, fams, track="filed")
         self.rows, self.health = got["rows"], list(got["health"]) + list(proof or [])
+        for i, r in enumerate(self.rows):
+            r["ordinal"] = i                                        # as the pass numbers them, over all families
         self.items = ppt.census(floors, lambda _p: page, schedules, fams, track="filed")
         recs = list(self.rows) + [dict(x, record_type="set_health") for x in self.health + self.items]
         for name, f in fams.items():
             c = ps.glyph_census("family", "p", ["A-101"], 0, family=name, tags=f["tags"], qty={}, track="filed",
                                 scope=ps.OPENING)
             c["count"] = sum(1 for r in self.rows if ps.glyph_in_census(r, c))
+            if f.get("ambiguous"):
+                c["ambiguous"] = list(f["ambiguous"])               # as the pass writes it
             recs.append(c)
         c = ps.glyph_census("refusals", "p", ["A-101"], 0, track="filed", scope=ps.OPENING)
         c["count"] = sum(1 for r in self.rows if ps.glyph_in_census(r, c))

@@ -237,6 +237,7 @@ def test_a_floor_with_nothing_left_finishes_as_a_confirmed_0_only_where_the_shee
     wb = __import__("openpyxl").load_workbook(__import__("io").BytesIO(T.TX.write(t, project_name="x", generated="y")))
     cells = " ".join(str(c) for ws_ in wb for r in ws_.iter_rows(values_only=True) for c in r if c)
     assert ("checked by Maria Lopez" if reconciled else "no G2 door tag was found on floors 2 to 4") in cells
+    assert not [c for c in [cells] if __import__("re").search(r"[a-z0-9]\.\.(?!\.)", c)], "a sentence ends in one full stop"
 
 
 # ── 4: an outline drawn as separate strokes ──────────────────────────────────

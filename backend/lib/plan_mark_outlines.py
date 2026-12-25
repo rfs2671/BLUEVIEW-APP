@@ -184,6 +184,8 @@ def extend(pages: Sequence[Any], fams: Dict[str, Dict[str, Any]]) -> Dict[str, i
                                 added[t] += 1
                         continue
                     for _n, key in family:
+                        if key[2] != want:              # (a family's letters in a second outline are another thing's)
+                            continue
                         at = match(ink, example[(name, key)], x, y)
                         if at is None:
                             continue

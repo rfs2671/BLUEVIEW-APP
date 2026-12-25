@@ -273,6 +273,13 @@ def _holds(r, inside: Sequence[WordBox], cells) -> bool:
     return True
 
 
+def _mark_over_size(box, inside: Sequence[WordBox]) -> Optional[str]:
+    """The mark of a tag split in two, a mark over the size of its door (lib.plan_openings.tags_in), else None."""
+    from lib.plan_openings import tags_in
+    got = tags_in(box, [(w[0], (w[1] + w[3]) / 2, (w[2] + w[4]) / 2) for w in inside])
+    return got[0]["text"] if got and len(got) == 1 and not any(str(w[0]).strip().isdigit() for w in inside) else None
+
+
 def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str, Any]:
     """{"symbols": [{"text", "x", "y", "box", "shape", "table"}], "why": None | str}.
 
@@ -318,7 +325,7 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
             empty += (shape in ("hexagon", "diamond") or (shape == "rect" and len(d["items"]) > 8)) \
                 and max(r[2] - r[0], r[3] - r[1]) >= 8.0
             continue
-        text = _join(inside)
+        text = _mark_over_size(r, inside) or _join(inside)
         if not text or len(text) > MAX_TEXT or not _holds(r, inside, cells):
             continue
         out.append({"text": text, "x": (r[0] + r[2]) / 2, "y": (r[1] + r[3]) / 2,
@@ -357,7 +364,7 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
     for s in dedup:
         if not s["table"] and any(abs(s["x"] - lx) < 8 and abs(s["y"] - ly) < 8 for lx, ly in like.get(s["text"], [])):
             s["table"] = True
-    for g in grid_bubbles(dedup):
+    for g in grid_bubbles(dedup, page.drawings):
         g["grid"] = True                  # circles of one size in a line: never counted as a tag, and ASKED about
     return {"symbols": dedup, "why": None, "empty": int(empty)}
 
@@ -644,20 +651,113 @@ def _dist_seg(px, py, a, b) -> float:
     return math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy))
 
 
-def grid_bubbles(symbols: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The circles that are gridline bubbles: GRID_MIN or more circles of one
-    size standing in a line (the same x or y within 2 pt). A label in one is a
-    grid line's, whatever it reads (A, B, 1, 2)."""
-    circ = [s for s in symbols if s["shape"] == "circle"]
+#: a grid line runs on this far from its bubble (points), its dashes no further apart than the second number
+GRID_LINE_PT, GRID_DASH_PT = 90.0, 16.0
+
+
+def _straight_lines(drawings) -> Tuple[List[Tuple[Tuple[float, float], Tuple[float, float]]],
+                                                             Dict[Tuple[int, int], List[int]]]:
+    """Every straight line of the drawings, and which have an end in each 32pt cell."""
+    lines, cells = [], {}
+    for d in drawings:
+        for it in d.get("items") or []:
+            if it[0] == "l" and math.isfinite(it[1][0] + it[1][1] + it[2][0] + it[2][1]) and math.dist(it[1], it[2]) >= 3.0:
+                for e in (it[1], it[2]):
+                    cells.setdefault((int(e[0] // 32), int(e[1] // 32)), []).append(len(lines))
+                lines.append((it[1], it[2]))
+    return lines, cells
+
+
+def _has_grid_line(s: Dict[str, Any], lines, cells) -> bool:
+    """A line ends on the circle, points at its middle, and runs on away from it as a grid line does (one line, or its
+    dashes in a row). A door's leader is short, and a wall beside a tag does not point at its middle."""
+    b, (cx, cy) = s["box"], (s["x"], s["y"])
+    r = max(b[2] - b[0], b[3] - b[1]) / 2
+
+    def ends_near(p, far):
+        gx, gy = int(p[0] // 32), int(p[1] // 32)
+        for k in {k for i in (gx - 1, gx, gx + 1) for j in (gy - 1, gy, gy + 1) for k in cells.get((i, j), ())}:
+            a, c = lines[k]
+            for e, f in ((a, c), (c, a)):
+                if math.dist(e, p) <= far:
+                    yield e, f
+    for e, f in ends_near((cx, cy), r + 2.5):
+        n = math.dist(e, f)
+        ux, uy = (f[0] - e[0]) / n, (f[1] - e[1]) / n
+        if math.dist(e, (cx, cy)) < r - 2.0 or abs((cx - e[0]) * uy - (cy - e[1]) * ux) > 1.0 \
+                or (e[0] - cx) * ux + (e[1] - cy) * uy <= 0:
+            continue
+        tip, run = f, n
+        for _step in range(60):
+            if run >= GRID_LINE_PT:
+                return True
+            on = [q for p, q in ends_near(tip, GRID_DASH_PT)
+                  if (p[0] - tip[0]) * ux + (p[1] - tip[1]) * uy >= -0.5 and (q[0] - tip[0]) * ux + (q[1] - tip[1]) * uy > 1.0
+                  and all(abs((v[0] - e[0]) * uy - (v[1] - e[1]) * ux) <= 0.7 for v in (p, q))]
+            if not on:
+                break
+            tip = max(on, key=lambda q: (q[0] - e[0]) * ux + (q[1] - e[1]) * uy)
+            run = math.dist(e, tip)
+    return False
+
+
+def _one_after_another(grp: Sequence[Dict[str, Any]], axis: str) -> bool:
+    """The labels run on along the row, as a grid's do (A B C D, 4 3 2 1): no two are alike. `axis`: the one they share."""
+    along = "y" if axis == "x" else "x"
+    def key(t: str):
+        m = re.fullmatch(r"([A-Z]?)(\d*)(?:\.\d+)?", t)
+        return (m.group(1), int(m.group(2) or 0)) if m and t else None
+    said = [key(str(s["text"])) for s in sorted(grp, key=lambda s: s[along])]
+    if any(k is None for k in said) or any(k[1] >= 100 for k in said):
+        return False
+    return said == sorted(set(said)) or said[::-1] == sorted(set(said))
+
+
+def _stands_free(s: Dict[str, Any], lines, cells) -> bool:
+    """No line but its own outline comes near the circle: it stands outside whatever is drawn."""
+    b = s["box"]
+    pad = max(b[2] - b[0], b[3] - b[1])
+    for i in range(int((b[0] - pad) // 32), int((b[2] + pad) // 32) + 1):
+        for j in range(int((b[1] - pad) // 32), int((b[3] + pad) // 32) + 1):
+            for k in cells.get((i, j), ()):
+                for p in lines[k]:
+                    if b[0] - pad <= p[0] <= b[2] + pad and b[1] - pad <= p[1] <= b[3] + pad \
+                            and not (b[0] - 1 <= p[0] <= b[2] + 1 and b[1] - 1 <= p[1] <= b[3] + 1):
+                        return False
+    return True
+
+
+def circles_in_rows(symbols: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[Dict[str, Any]]]]:
+    """(the axis they share, the circles) of every GRID_MIN or more circles of one size standing in a line (within 2 pt)."""
     out = []
     for axis in ("x", "y"):
         by: Dict[Tuple[int, int], List[Dict[str, Any]]] = {}
-        for s in circ:
-            size = round(max(s["box"][2] - s["box"][0], s["box"][3] - s["box"][1]))
-            by.setdefault((round(s[axis] / 3), size), []).append(s)
-        for grp in by.values():
-            if len(grp) >= GRID_MIN:
-                out += grp
+        for s in symbols:
+            if s["shape"] == "circle":
+                size = round(max(s["box"][2] - s["box"][0], s["box"][3] - s["box"][1]))
+                by.setdefault((round(s[axis] / 3), size), []).append(s)
+        out += [(axis, grp) for grp in by.values() if len(grp) >= GRID_MIN]
+    return out
+
+
+def grid_bubbles(symbols: Sequence[Dict[str, Any]], drawings: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """The circles that are gridline bubbles: GRID_MIN or more circles of one size standing in a line (the same x or y
+    within 2 pt), AND the grid says so: a grid line runs out of them (half of the row or more), or, where the lines stop
+    short, their labels run on (A B C D) and nothing is drawn at them. Circles in a row prove nothing alone: the doors
+    of one corridor wall have their marks in a row."""
+    out: List[Dict[str, Any]] = []
+    drawn = None
+    lined: Dict[int, bool] = {}
+    for axis, grp in circles_in_rows(symbols):
+        drawn = drawn or _straight_lines(drawings)
+        for s in grp:
+            if id(s) not in lined:
+                lined[id(s)] = _has_grid_line(s, *drawn)
+        if 2 * sum(lined[id(s)] for s in grp) >= len(grp) \
+                or _one_after_another(grp, axis) and all(_stands_free(s, *drawn) for s in grp):
+            out += grp
+        else:
+            out += [s for s in grp if lined[id(s)]] if sum(lined[id(s)] for s in grp) >= GRID_MIN else []
     return out
 
 

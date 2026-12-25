@@ -511,6 +511,26 @@ class Panels(unittest.TestCase):
         self.assertEqual(fams["WINDOW SCHEDULE"]["tags"], ["W0"])
         self.assertEqual(notes, [])
 
+    def test_a_row_of_circles_heading_the_panels_is_not_the_marks_outline(self):
+        """Every panel is headed by its mark in a circle, and shows the tag itself in its own outline."""
+        import math
+        pg = FakePage(1300, 300)
+        heads = (("W0", "CASEMENT WINDOW"), ("W1", "FIXED WINDOW"), ("G1", "SWING DOOR"), ("G2", "SWING DOOR"), ("F1", "FLUSH DOOR"))
+        for i, (mark, head) in enumerate(heads):
+            x = 150 + 200 * i
+            pg.word("TAG", x - 80, 80, "btt")
+            for j, part in enumerate(head.split()):
+                pg.word(part, x - 20 + 40 * j, 60)
+            pg.word(mark, x, 80)
+            ring = [(x + 9 * math.cos(math.pi * k / 16), 80 + 9 * math.sin(math.pi * k / 16)) for k in range(32)]
+            pg.drawings.append(_poly(ring))
+            pg.drawings += outline(ring)
+            pg.tag(mark, x, 220, "hexagon" if mark[0] == "W" else "rect")
+        page = {"sheet_title": "FENESTRATION SCHEDULES", "sheet_number": None, "file_name": "AR.pdf", "page_number": 28}
+        by = {r["name"]: r for r in O.page_schedules([page], lambda p: pg)[0]}
+        self.assertEqual(by["WINDOW SCHEDULE"]["shapes"], {"W0": "hexagon", "W1": "hexagon"})
+        self.assertEqual(by["DOOR SCHEDULE"]["shapes"], {"G1": "rect", "G2": "rect", "F1": "rect"})
+
 
 @unittest.skipUnless(os.environ.get("PLAN_FIXTURE_PDFS") and
                      (Path(os.environ["PLAN_FIXTURE_PDFS"]) / "AR - 8.18.26.pdf").exists(),
