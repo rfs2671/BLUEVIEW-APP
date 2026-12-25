@@ -447,10 +447,11 @@ def nearest(S: np.ndarray, x: float, y: float) -> Tuple[float, int]:
     return float(d[j]), j
 
 
-def _rows(S: np.ndarray, x: float, y: float, ppi: float, base: float, half: float) -> List[Tuple[float, List[Tuple[float, float]]]]:
+def _rows(S: np.ndarray, x: float, y: float, ppi: float, base: float, half: float, both: bool = False) -> List[Tuple[float, List[Tuple[float, float]]]]:
     """The lines running along `base` degrees, seen from the point: [(offset, [(from, to), ...])] in inches, offsets rising, pieces of one
     line joined over gaps up to 3 in, only offsets up to `half`. The longest line sets its row: a chain of small dashes (the dots of a
-    concrete hatch) never runs two faces together."""
+    concrete hatch) never runs two faces together. `both`: the caller only wants rows that pass the point on both of its sides; where no line comes
+    near enough for that on one side, there is nothing to put together and the answer is empty."""
     c, s = math.cos(math.radians(base)), math.sin(math.radians(base))
     q = S[np.abs((_angles(S) - base + 90.0) % 180.0 - 90.0) <= 2.0]
     if not len(q):
@@ -461,6 +462,10 @@ def _rows(S: np.ndarray, x: float, y: float, ppi: float, base: float, half: floa
     v, lo, hi = v[on], np.minimum(u0, u1)[on], np.maximum(u0, u1)[on]
     if not len(v):
         return []
+    if both:                                                       # a run passes the point when it covers it within 1 in, and joins gaps up to 3 in
+        here = (lo <= 4.1) & (hi >= -4.1)
+        if not (here & (v <= 0.46)).any() or not (here & (v >= -0.46)).any():
+            return []
     o = np.argsort(lo - hi, kind="stable")
     v, lo, hi = v[o].tolist(), lo[o].tolist(), hi[o].tolist()
     by_v = sorted(range(len(v)), key=v.__getitem__)                # a hatch has hundreds of rows: each looks only at the offsets beside its own
@@ -536,7 +541,7 @@ def _in_run(S: np.ndarray, x: float, y: float, ppi: float) -> Optional[Dict[str,
     near = None
     for base in _bases(close, 10.0, ppi):
         # quickly, from the lines beside it only: is there a pair at all?
-        at = _at(_rows(close, x, y, ppi, base, WALL_THICK_IN + 1.0), 10.0)
+        at = _at(_rows(close, x, y, ppi, base, WALL_THICK_IN + 1.0, True), 10.0)
         if not any(v <= 0.0 for v, _r in at) or not any(v >= 0.0 for v, _r in at):
             continue
         if near is None:
@@ -763,7 +768,7 @@ def floor_lines(S: np.ndarray, x: float, y: float, ppi: float, least: int = ROW_
     beside = _near(S, x, y, (ROW_PITCH_IN[1] + 2.0) * ppi)
 
     def row(base, want, pitch=None):
-        at = [(v, r) for v, r in _at(_rows(near, x, y, ppi, base, REACH_IN), 16.0)]
+        at = [(v, r) for v, r in _at(_rows(near, x, y, ppi, base, REACH_IN, True), 16.0)]
         best = None
         i0 = max((i for i, (v, _r) in enumerate(at) if v <= 0.0), default=None)
         if i0 is None or i0 + 1 >= len(at):
@@ -1854,6 +1859,8 @@ def _way_words(w: str, n: int, notes: Sequence[str], picture: Sequence[str] = ()
         return f"{says}: {they} up and down through this floor. Ask the engineer and the architect where the wall round {'it' if n == 1 else 'them'} is."
     if w == "down":
         return f"{says}: {they} down through this floor. Ask the engineer and the architect where the wall round {'it' if n == 1 else 'them'} is."
+    if w == "some" and n == 1:                                     # one note for the two ends of a pipe that moves over
+        return f"{says}, for more than one pipe: this pipe may be the one that goes down through this floor. Ask the engineer and the architect where the wall round it is."
     if w == "some":
         return f"{says}: at least one pipe of this group goes down through this floor. Ask the engineer and the architect where the wall round it is."
     if says:

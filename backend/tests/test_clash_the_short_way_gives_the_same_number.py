@@ -6,11 +6,12 @@ import os
 import random
 import sys
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib import plan_clash as C, plan_clash_one_line as ONE  # noqa: E402
+from lib import plan_clash as C, plan_clash_one_line as ONE, plan_clash_rooms as R  # noqa: E402
 
 
 def outline(rng, n):
@@ -69,3 +70,26 @@ def test_the_shift_of_two_plans_is_the_one_counted_the_long_way(seed):
     b = [(k, (x + dx + rng.uniform(-1, 1), y + dy + rng.uniform(-1, 1)), s) for k, (x, y), s in a[rng.randint(0, 2):]] + a[:rng.randint(0, 2)]
     stand = lambda s: [m for m in s if m[0] != "beam"]
     assert ONE._few(a, b) == plain_few(stand(a), stand(b))
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_rows_on_both_sides_of_a_point_are_the_same_the_quick_way(seed):
+    """Whatever stands round the point: where the long way finds a row that passes it on each side, the quick way gives the very same rows."""
+    rng = random.Random(seed)
+    seen = 0
+    for _ in range(120):
+        lines = []
+        for _k in range(rng.randint(1, 14)):
+            v, u, long_ = rng.choice([rng.uniform(-12, 12), 0.0, 0.45, -0.45]), rng.uniform(-30, 20), rng.uniform(1, 40)
+            for _j in range(rng.randint(1, 3)):                   # pieces of one line with gaps about as wide as a run bridges
+                lines.append([u, v, u + long_, v + rng.uniform(-.2, .2)])
+                u, long_ = u + long_ + rng.uniform(0, 3.4), rng.uniform(.5, 20)
+        S = np.array(lines)
+        full, quick = R._rows(S, 0.0, 0.0, 1.0, 0.0, 13.0), R._rows(S, 0.0, 0.0, 1.0, 0.0, 13.0, True)
+        at = R._at(full, 10.0)
+        if any(v <= 0 for v, _r in at) and any(v >= 0 for v, _r in at):
+            seen += 1
+            assert quick == full
+        else:
+            assert quick in ([], full)
+    assert seen

@@ -195,3 +195,9 @@ def test_a_sheet_refused_whole_takes_its_pipes_of_the_same_reason_into_its_line(
     assert len(said) == 1 and "The pipes of plumbing plan P-104 (3 of them with a round tag) were not compared" in said[0] and "floor 4" in said[0]
     assert [l["line"] for l in lines] == ["1 pipe with a round tag on plumbing plan P-104 (V-9) was not compared with the structural plans and the sleeve drawings: "
                                          "the line from the tag could not be followed to a pipe."]
+
+
+def test_one_pipe_is_not_called_a_group():
+    from lib.plan_clash_rooms import _way_words
+    one, two = _way_words("some", 1, [], ["UP and DN"]), _way_words("some", 2, [], ["UP and DN"])
+    assert "group" not in one and "may be the one that goes down" in one and "at least one pipe of this group" in two
