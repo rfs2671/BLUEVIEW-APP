@@ -872,6 +872,7 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
     found: List[dict] = []
     lines: List[dict] = []
     did: Dict[Any, List[str]] = defaultdict(list)
+    read_on: Dict[Any, Dict[str, List[str]]] = defaultdict(dict)               # set -> floor -> the plumbing sheets whose loose pipes met concrete there
     used: Dict[Any, List[str]] = defaultdict(list)
     loose: List[Tuple[_Sheet, str, List[Tuple[dict, dict]]]] = []
     tracks: List[Any] = []
@@ -931,6 +932,8 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
             loose.append((sh, f, off))
         if concrete:
             against.append("the concrete")
+            for f in concrete:
+                read_on[track].setdefault(str(f), []).append(p_no)
         if sleeved:
             against.append("the sleeve plan")
         drains = [s for s in through if s["kind"] in DRAINS]
@@ -973,8 +976,8 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
     for track in tracks:
         texts = did.get(track) or []
         if texts:                                           # nothing read, or nothing that could be put beside another plan: said above, never "compared"
-            lines.append(M.compared(KIND, track=track, text="vents, drains and pipes that carry no round tag: " + "; ".join(texts),
-                                    page_ids=list(dict.fromkeys(used[track]))))
+            lines.append(dict(M.compared(KIND, track=track, text="vents, drains and pipes that carry no round tag: " + "; ".join(texts),
+                                         page_ids=list(dict.fromkeys(used[track]))), read_on=dict(read_on.get(track) or {})))
     return {"items": items, "lines": lines}
 
 

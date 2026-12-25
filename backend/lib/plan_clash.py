@@ -2256,6 +2256,8 @@ def nothing_line(payload: Dict[str, Any]) -> str:
     """What an empty list says: "nothing found" only of what was compared."""
     if payload.get("status") != "ready":
         return ""
+    if (payload.get("comparisons") or []) and not was_compared(payload):
+        return "The drawings were not compared, so nothing is known about them. See the sheet \u201cDetails - Not checked\u201d for the reasons."
     if not was_compared(payload):
         return "Nothing is known: this list does not show that any drawings were compared. Read the drawings again."
     return "No place to check was found in what was compared. See the sheet \u201cDetails - Not checked\u201d for what was not."
@@ -2534,6 +2536,7 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
         if r.get("crop"):
             r["crop"] = M.own_scale(r["crop"], ctx.page_scale)
     rows += unplaced_marks(ctx.structure_results)
+    F.symbols_done(result.get("floors") or [], rows)
     F.steel_done(result.get("floors") or [], rows)
     pd = result.get("plan_differences") or []
     used = P.used_pages(result)

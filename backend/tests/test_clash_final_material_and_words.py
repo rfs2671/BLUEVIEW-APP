@@ -200,7 +200,8 @@ def test_the_workbook_says_what_the_list_is_about_in_words_true_of_every_place()
 def test_an_empty_workbook_is_calm_only_about_what_was_compared(comparisons, calm):
     t = text(book(**({} if comparisons is None else {"comparisons": comparisons})))
     assert ("No place to check was found in what was compared" in t) == calm
-    assert ("does not show that any drawings were compared" in t) != calm
+    assert ("does not show that any drawings were compared" in t) == (not comparisons)          # an older list without the record
+    assert ("The drawings were not compared, so nothing is known about them" in t) == (bool(comparisons) and not calm)
 
 
 def test_the_programs_arithmetic_never_reaches_a_reader():

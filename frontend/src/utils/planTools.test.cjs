@@ -546,6 +546,20 @@ ok(/^Cannot be made from these drawings\./.test(m4.badge) && !/Not ready yet|yet
   'ux 4: a finished reading with no level marks says it CANNOT be made from these drawings, and the one next step');
 ok(/^Not ready yet/.test(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: false }).badge),
   'ux 4: before the reading finishes it stays "Not ready yet"');
+// The step that failed, and the drawings, when the server names them (plan_sheet_kind.no_structure_why).
+for (const [raw, want, never] of [
+  ["not run: no structural plan with a floor in its title was found: S-1 (FRAMING PLAN A), S-2 (FRAMING PLAN B)", /None of the structural plans says in its title which floor it is: S-1 \(FRAMING PLAN A\), S-2 \(FRAMING PLAN B\)\.$/, /could not be run/],
+  ["not run: no architect's plan with a floor in its title was found: A-1 (PLAN)", /None of the architect's plans says in its title which floor it is: A-1 \(PLAN\)\.$/, /could not be run/],
+  ["not run: no architect's plan was found in this set, so nothing could be placed on one", /No architect's floor plan was found in this set/, /could not be run/],
+  ["not run: no structural plan could be put on its architect's plan: no architectural plan in this track is titled ROOF (S-9 'ROOF')", /None of the structural plans could be laid on the architect's plan of the same floor\.$/, /track/],
+]) {
+  const reason = `the last pass on 2026-12-24 could not compare plumbing with structure: ${raw}`;
+  const got = M.plainReason(reason);
+  ok(want.test(got) && !never.test(got) && M.officeText(reason) === '', `the step that failed is said: ${got}`);
+  const p = M.permanentReason(reason);
+  ok(p && want.test(p.why) && p.next.length > 20, 'and what to do about it');
+}
+
 const BAILY_CLASH2 = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
 const p4 = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: BAILY_CLASH2 }), set: null, finished: true });
 ok(/^Cannot be made from these drawings\. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them\./.test(p4.badge)
