@@ -658,6 +658,7 @@ def parking_spaces(arch: dict, struct_polys: Sequence[Sequence[Sequence[float]]]
     for c in arch.get("stall_cells", []):
         xa, xb = c["line_x"]
         y0, y1 = c["y"]
+        y0, y1 = y0 - 3.0 * ppi, y1 + 3.0 * ppi                  # a column at the very end of the two lines stands on them, a hair more or less
         ys = np.arange(y0, y1 + 1.0, 1.0)
 
         def measure(polys):

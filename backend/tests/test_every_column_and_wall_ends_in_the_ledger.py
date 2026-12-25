@@ -375,3 +375,11 @@ def test_two_columns_that_pass_each_other_by_a_hair_stand_across_from_each_other
         s = [rect(-10, 47, 20, 30), rect(90, 71 + gap, 20, 30)]
         return V.parking_spaces({"bodies": a, "stall_cells": [cell]}, s, 1.0)
     assert [space(g)[0]["loss_in"] for g in (-1.0, 0.0, 0.6, 1.5)] == [8.0] * 4
+
+
+def test_a_column_at_the_very_end_of_the_parking_lines_stands_on_them():
+    def loss(end):
+        cell = {"line_x": [0.0, 100.0], "y": [0.0, end], "number": "5", "width_in": 100.0, "polygon": []}
+        a = [{"polygon": rect(x, 100, 12, 24), "long_in": 24} for x in (-6, 94)]
+        return V.parking_spaces({"bodies": a, "stall_cells": [cell]}, [rect(x, 97, 20, 30) for x in (-10, 90)], 1.0)[0]["loss_in"]
+    assert [loss(e) for e in (99.99, 100.0, 100.01, 104.0)] == [8.0] * 4
