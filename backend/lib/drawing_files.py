@@ -335,7 +335,7 @@ _SENT_AGAIN = re.compile(r"^(.*)-\d{8}-\d{6}(\.[^.]+)$")
 SAME_FILE = "This is the same file, sent twice. It is counted once."
 
 
-def _first_name(name: str) -> str:
+def first_name(name: str) -> str:
     m = _SENT_AGAIN.match(name)
     return m.group(1) + m.group(2) if m else name
 
@@ -378,8 +378,8 @@ def files_left_out(files: list, pages: list) -> dict:
     bytes_of = {fid: {p.get("file_hash") for p in mine if p.get("file_hash")} for fid, mine in by_file.items()}
     newest = {}
     for fid in by_file:         # by their first name: the one sent last, for the ones sent before it
-        same = [x for x in by_file if _first_name(names[x]) == _first_name(names[fid])]
-        last = max(same, key=lambda x: (names[x] != _first_name(names[x]), names[x]))
+        same = [x for x in by_file if first_name(names[x]) == first_name(names[fid])]
+        last = max(same, key=lambda x: (names[x] != first_name(names[x]), names[x]))
         newest[fid] = last if len(same) > 1 and last != fid else None
     out = {}
     for fid in by_file:
@@ -402,13 +402,31 @@ def files_left_out(files: list, pages: list) -> dict:
     return out
 
 
+def replaced_by(files: list, pages: list) -> dict:
+    """{file_id: the file that most of its sheets are replaced by}."""
+    _names_, by_file = _by_file(files, pages)
+    won = {fid: _winner(fid, by_file)[0] for fid in by_file}
+    return {fid: w for fid, w in won.items() if w}
+
+
+def still_in_the_numbers(name: str) -> str:
+    """Of a drawing whose newer one came in after the last reading (`name`: the newer one)."""
+    return (f'The numbers still come from this one. "{name}" has the same sheet numbers, and takes its place when the '
+            "plans are read again.")
+
+
+def used_from_the_next(names: list) -> str:
+    """...and of that newer one."""
+    return f"The numbers do not have this one yet. It takes the place of {' and '.join(sorted(names))} when the plans are read again."
+
+
 def files_in_use(files: list, pages: list) -> dict:
     """{file_id: "This one is used, not ..."} for a file that stands wholly in the place of others of its name."""
     names, by_file = _by_file(files, pages)
     out: dict = {}
     for fid in (x for x, why in files_left_out(files, pages).items() if wholly_left_out(why)):
         winner, n, of = _winner(fid, by_file)
-        if winner and n == of and _first_name(names[winner]) == _first_name(names[fid]):
+        if winner and n == of and first_name(names[winner]) == first_name(names[fid]):
             out.setdefault(winner, []).append(f'"{names[fid]}"')
     return {fid: f"This one is used, not {' or '.join(sorted(old))}." for fid, old in out.items()}
 

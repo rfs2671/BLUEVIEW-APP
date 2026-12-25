@@ -127,6 +127,7 @@ ok(/next \? 10000 : 60000/.test(hook) && /asked: true, answers: g\.answers \+ 1 
 ok(/setRun\.live, useCallback\(\(\) => \{ reloadReading\(true\); \}/.test(screen) && /setInterval\(look, 10000\)/.test(screen), 'while the run goes on the results are looked for too');
 ok(/view\.needsLine/.test(comp), 'the block draws what a person has to do');
 ok(/const reached = fetchState !== 'ok' && !uploading \? setRun\.answers : 0;/.test(files) && /\[reached, filesHere\]/.test(files), 'a list that did not load is asked for again as soon as the server answers, and follows files sent elsewhere');
+ok(/if \(wasLive\.current && !setRun\.live\) setDrawingsAsk\(/.test(files), 'when the reading ends, what each drawing says of itself is asked for again');
 const A = (o) => R.readAfterChoice({ on: false, choice: null, readBefore: null, asked: false, ...o });
 ok(/^Off, because the drawings of this job were read already\./.test(A({ readBefore: true, asked: true }).hint), 'the switch says why it is off by itself');
 ok(!A({}).known && !/\boff\b/i.test(A({}).hint) && A({ asked: true }).known && !/\boff\b/i.test(A({ asked: true }).hint), 'while nothing is known the switch is not drawn and nothing says Off');

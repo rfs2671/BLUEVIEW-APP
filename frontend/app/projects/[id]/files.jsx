@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -333,6 +333,12 @@ export default function ProjectFilesScreen() {
   // (lists, 3D building, problems, questions) by itself when every file is in. On by default only for a job that was
   // never read; a job with results is read again only when a person says so.
   const setRun = useSetRun(projectId, seesDrawings);
+  // it ended: which drawings the numbers come from may be others now, so each one is asked for its words again
+  const wasLive = useRef(false);
+  useEffect(() => {
+    if (wasLive.current && !setRun.live) setDrawingsAsk((n) => n + 1);
+    wasLive.current = setRun.live;
+  }, [setRun.live]);
   const [readChoice, setReadChoice] = useState(null);        // null = nobody touched the switch
   const mayRead = canRunPlanReading(user);
   // files added to a run that reads its drawings are read with them: nothing to choose until it ends

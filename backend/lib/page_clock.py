@@ -143,7 +143,7 @@ async def save_weight(db, project_id: str, file_id: str, data: bytes) -> None:
         await db[COLLECTION].update_one(
             {"_id": str(file_id)},
             {"$set": {"project_id": str(project_id), "weight": pages, "size": len(data),
-                      "hash": hashlib.md5(data).hexdigest(), "begun_at": None, "opened": {}, "ever": {}, "going": {},
+                      "hash": hashlib.md5(data).hexdigest(), "begun_at": None, "opened": {}, "ever": {}, "going": {}, "refused": {},
                       "times": {}, "at": datetime.now(timezone.utc)}}, upsert=True)
     except Exception as e:
         log.warning("a file's weight was not kept: %r", e)
@@ -187,8 +187,16 @@ class Refused:
         self.page = page or id(self)        # one page asked again by another reading of its file is the same page
         self.own, self.answers, self.since, self.times, self.until = 0, None, None, 0, 0.0
         self.in_all = 0                     # `own`, over every time it stepped back
+        self.near = False                   # somebody was answered a moment before its first refusal
+        self.sent_at = 0.0
+        self.let_by = False                 # at the end of its time it stepped back once, so that others are asked
         #: refused() said no: it may be asked again later (the service is busy), it is not the page that is wrong
         self.later = False
+
+    def goes_on(self, kept: Optional[dict], now: float) -> None:
+        """What a server before this one knew of it (keep_refusal): a restart does not begin its time again."""
+        if kept:
+            self.since, self.in_all = now - max(0.0, time.time() - float(kept["since"])), int(kept.get("in_all") or 0)
 
 
 class Away:
@@ -201,15 +209,20 @@ class Away:
     whatever pause it was told, and after OWN_MOST of them it steps back: the file goes on, and comes back to the page
     (`Refused.later`). Nobody waits behind it: a file that only waits gives way (server._index_pdf_file).
 
-    It ends. Each call is asked for GIVE_UP_S from ITS OWN first refusal, however late in an outage it was sent. An
-    error of its own (500, 502) that one page alone meets may be about the page: given up after ERROR_S, and after
-    OWN_MOST while others are answered. A page refused so alone for ALONE_S is given up too.
+    It ends. Each call is asked for GIVE_UP_S from ITS OWN first refusal, however late in an outage it was sent, and
+    past the hour the service named itself. IT IS THE PAGES AND NOT THE SERVICE when others were answered beside every
+    page refused since the last answer, one page or ten: each is given up after ALONE_S, and an error of its own (500,
+    502) after ERROR_S, or after OWN_MOST while others are answered. First it steps back once: when the pages behind
+    it are refused too, it is the service all the same.
 
     WHEN IT IS BACK is known only while the service names a time at least as long as it has been away already
-    (`named`, never cut). A short pause named again and again is no promise."""
+    (`named`, never cut). A short pause named again and again is no promise, and neither is one answer: away again
+    before STEADY others, nothing is known until so many were given (`unsteady`)."""
 
     FIRST_S, MOST_S, GAP_S, LOOK_S = 5.0, 60.0, 2.0, 5.0
     GIVE_UP_S, ERROR_S, ALONE_S, OWN_MOST, STALE_S = 12 * 3600.0, 1200.0, 7200.0, 5, 900.0
+    #: nobody answered for so long is an outage; so many answers without one, and it is back
+    QUIET_S, STEADY = 20.0, 3
     #: a longer Retry-After is asked about once in this time all the same: an ask costs nothing
     TOLD_MOST_S = 3600.0
 
@@ -219,18 +232,31 @@ class Away:
         self.until, self.last, self.times, self.answers, self.waiting = 0.0, 0.0, 0, 0, 0
         self.told = False                           # `until` is the service's own word
         self.named: Optional[float] = None          # when it said it is back, whole, while that can be believed
-        self._met: set = set()                      # the pages refused since the last answer
+        self._met: Dict[Any, Refused] = {}          # the pages refused since the last answer
         self._out: Dict[int, float] = {}            # the calls on their way now, and since when
+        self.unsteady: Optional[float] = None       # it comes and goes, since then
+        self._calm: Optional[int] = None            # answers since the last outage; None: there was none
+        self._before, self._answered = 0.0, 0.0     # when that one began, and the last answer
+        self._lost: Dict[str, tuple] = {}           # given up: {number and bytes of a page: (its file's page, since, when)}
 
     def _long_ago(self) -> bool:
         """Nobody has asked for a while: what was then says nothing about now."""
         return self.since is not None and self.clock() > max(self.last, self.until) + self.STALE_S
 
     def _over(self) -> None:
-        self.since, self.until, self.times, self.told, self.named, self._met = None, 0.0, 0, False, None, set()
+        self.since, self.until, self.times, self.told, self.named, self._met = None, 0.0, 0, False, None, {}
+
+    def of_pages(self) -> bool:
+        """Others were answered beside every page refused since the last answer: after a refusal of it, or just before."""
+        return bool(self._met) and all(c.in_all or c.near for c in self._met.values())
+
+    @staticmethod
+    def _same(call: Refused) -> str:
+        """The page without its file (server._try_key: file, number, bytes)."""
+        return str(call.page).partition(":")[2] or str(call.page)
 
     def sent(self, call: Refused) -> None:
-        self._out[id(call)] = self.clock()
+        self._out[id(call)] = call.sent_at = self.clock()
 
     def back(self, call: Refused) -> None:
         self._out.pop(id(call), None)
@@ -247,9 +273,20 @@ class Away:
         else:
             self.named = end if retry_after >= now - self.since else None
 
-    def answered(self) -> None:
+    def answered(self, call: Optional[Refused] = None) -> None:
+        now = self.clock()
+        if call is not None and call.since is not None and self.since is not None and now - self.since >= self.QUIET_S \
+                and call.sent_at > self.since:          # an outage ends: this very call was refused in it
+            again = self._calm is not None and self._calm < self.STEADY
+            self.unsteady = (self._before if self.unsteady is None else self.unsteady) if again else None
+            self._before, self._calm = self.since, 0
+        if self._calm is not None:
+            self._calm += 1
+            if self._calm >= self.STEADY:
+                self.unsteady = None
         self._over()
         self.answers += 1
+        self._answered = now
 
     def refused(self, call: Refused, retry_after: Optional[float] = None, *, error: bool = False) -> bool:
         """Note one refusal. True: wait() and ask again; False: not now (`call.later`: it may be asked again later)."""
@@ -257,19 +294,28 @@ class Away:
         if self._long_ago():
             self._over()
         self.last, self.since = now, now if self.since is None else self.since
-        self._met.add(call.page)
-        call.since = now if call.since is None else call.since
+        self._met[call.page] = call
+        if call.since is None:
+            call.since, call.near = now, bool(self.answers) and now - self._answered <= self.MOST_S
+            page, since, at = self._lost.get(self._same(call), (call.page, 0.0, 0.0))
+            if page != call.page and now - at <= self.ALONE_S:      # the same sheet, in a second copy of its drawing
+                call.since, call.near, call.let_by = since, True, True
         if call.answers is not None and self.answers > call.answers:
             call.own, call.in_all = call.own + 1, call.in_all + 1
         call.answers = self.answers
         call.times += 1
         grown = lambda n: min(self.FIRST_S * 2 ** min(n - 1, 10), self.MOST_S) * (0.8 + 0.4 * self.rand())
         call.until = now + grown(call.times)
-        left = (self.ERROR_S if error and len(self._met) == 1 else self.GIVE_UP_S) - (now - call.since)
-        # refused more than once while others were answered, and two hours later still, alone: it is the page
-        alone = call.in_all >= 2 and len(self._met) == 1 and now - call.since > self.ALONE_S
-        call.later = not error and left > 0 and not alone
-        if left <= 0 or alone or call.own >= self.OWN_MOST:
+        its_own = self.of_pages() or (error and len(self._met) == 1)
+        most = (self.ERROR_S if error else self.ALONE_S) if its_own else max(
+            self.GIVE_UP_S, min((self.named or 0.0) - call.since + self.STALE_S, 2 * self.GIVE_UP_S))
+        left = most - (now - call.since)
+        if left <= 0 or call.own >= self.OWN_MOST:
+            call.later = its_own and not call.let_by if left <= 0 else not error
+            call.let_by = call.let_by or left <= 0
+            if not call.later:
+                self._met.pop(call.page, None)
+                self._lost[self._same(call)] = (call.page, call.since, now)
             return False
         self._names(now, retry_after)
         told = None if retry_after is None else min(max(retry_after, self.GAP_S), self.TOLD_MOST_S)
@@ -302,19 +348,59 @@ class Away:
         return self.clock() - began
 
     def said(self) -> Optional[Dict[str, Any]]:
-        """{since, until, told, named, others} on the wall clock while the service turns us away, else None. `until`: we ask
-        again then; `told`: because it said so. `named`: when it said it is back, whole, or None when that is not known.
-        `others`: calls sent before the first refusal are still being answered, so it is one page that is refused."""
+        """{since, until, told, named, others, pages} on the wall clock while the service turns us away, else None.
+        `until`: we ask again then; `told`: because it said so. `named`: when it said it is back, whole, or None when
+        that is not known. `others`: calls sent before the first refusal are still being answered, so it is one page
+        that is refused. `pages`: how many get no answer, when it is about them and not the service."""
         if self.since is None or self._long_ago():
             return None
         now, wall = self.clock(), time.time()
         return {"since": round(wall - (now - self.since), 1), "until": round(wall + self.until - now, 1), "told": self.told,
                 "named": None if self.named is None else round(wall + self.named - now, 1),
-                "others": any(at <= self.since for at in self._out.values())}
+                "others": any(at <= self.since for at in self._out.values()),
+                "pages": len(self._met) if self._met and all(c.in_all > 1 for c in self._met.values()) else 0}
+
+    def for_the_bar(self) -> Optional[Dict[str, Any]]:
+        """said(); and while it only answers now and then, that it is away and nobody knows until when."""
+        now, got = self.clock(), self.said()
+        if self.unsteady is None or now - max(self._answered, self.last) > self.STALE_S:
+            return got
+        return {"until": round(time.time(), 1), "told": False, "pages": 0, **(got or {}), "named": None, "others": False,
+                "since": round(time.time() - (now - self.unsteady), 1)}
 
 
 #: one service, one process: what one page learns every page knows
 SERVICE = Away()
+
+
+async def refusal_kept(db, file_id: str, page: int, file_hash: str) -> Optional[dict]:
+    """How this page was refused before the server was started again: {since, in_all}. Never raises."""
+    try:
+        row = await db[COLLECTION].find_one({"_id": str(file_id)}, {f"refused.{int(page)}": 1}) or {}
+        got = (row.get("refused") or {}).get(str(int(page))) or {}
+        return got if got.get("hash") == file_hash and got.get("since") else None
+    except Exception as e:
+        log.warning("an earlier refusal was not looked up: %r", e)
+        return None
+
+
+async def keep_refusal(db, file_id: str, page: int, file_hash: str, call: Optional[Refused]) -> None:
+    """Since when a page is refused, for the server that may come after this one; None: it is answered, or given up.
+    Never raises."""
+    field = f"refused.{int(page)}"
+    try:
+        await db[COLLECTION].update_one({"_id": str(file_id)}, {"$unset": {field: ""}} if call is None else {"$set": {field: {
+            "hash": file_hash, "since": round(time.time() - (SERVICE.clock() - call.since), 1), "in_all": call.in_all or int(call.near)}}})
+    except Exception as e:
+        log.warning("a refusal was not kept: %r", e)
+
+
+async def forget_refusals(db, file_id: str) -> None:
+    """The file is read to its end. Never raises."""
+    try:
+        await db[COLLECTION].update_one({"_id": str(file_id)}, {"$unset": {"refused": ""}})
+    except Exception as e:
+        log.warning("refusals were not forgotten: %r", e)
 
 
 class SideBySide:
@@ -391,7 +477,7 @@ class FileClock:
         told = None
         while True:
             await asyncio.sleep(WRITE_SECONDS)
-            away = SERVICE.said()
+            away = SERVICE.for_the_bar()
             if away or told:
                 self._set(away=away)
             told = away

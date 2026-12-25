@@ -270,7 +270,8 @@ class OnlyWhatIsSo(unittest.TestCase):
     def test_the_words_of_the_end(self):
         say = lambda made, lacking, counted, q: plan_set_run.end_words({"made": made, "lacking": lacking, "counted": counted}, q)
         self.assertEqual(say(["lists", "problems to check"], ["3D building"], True, None),
-                         ("", "The lists and the problems to check are ready. The 3D building could not be made from these drawings. Takeoff & Model says why."))
+                         ("the 3D building could not be made",
+                          "The lists and the problems to check are ready. The 3D building could not be made from these drawings. Takeoff & Model says why."))
         self.assertEqual(say(["lists", "3D building", "problems to check"], [], False, 1)[1],
                          "The lists, the 3D building, the problems to check and the picture questions are ready. Nothing could be counted for the lists.")
         self.assertEqual(say(["lists"], [], None, None), ("", "The lists are ready."), "what could not be looked up is not told")
