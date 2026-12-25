@@ -76,6 +76,8 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
         logger.exception("plan clash coverage failed: %r", e)
         trouble.append(("coverage", repr(e)))
         res["more"] = C.more_failed([t for t, _ps in job["by_track"]])
+    from lib import plan_clash_titles
+    res["more"] = list(res["more"]) + plan_clash_titles.lines(job)
     if in_levels:
         from lib import plan_sheet_kind as K
         res = K.as_printed(res)                          # no sentence carries the internal mark of a set that counts in levels

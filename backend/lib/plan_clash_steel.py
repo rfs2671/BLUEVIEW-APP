@@ -429,9 +429,9 @@ def _member_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     s_no = _no_list([str((h["row"].get("s_sheet") or {}).get("sheet_number") or "") for h in mine])
     p_no = _no_list([str(h["pipe"]["sheet"] or "") for h in mine])
     word = _WORD[main]
-    said = _pipes_said(tags, kinds) if tags else (f"{n} pipes without a tag" if n > 1 else "a pipe without a tag")
+    said = _pipes_said(tags, kinds) if tags else (f"{n} pipes with no tag that could be read" if n > 1 else "a pipe with no tag that could be read")
     if tags and loose:
-        said += f" and {loose} pipe{'' if loose == 1 else 's'} without a tag"
+        said += f", and {loose} pipe{'' if loose == 1 else 's'} with no tag that could be read,"
     one = n == 1 and len(tags) <= 1
     if main == "beam":
         what = f"{p_no} draw{'' if ' and ' in p_no else 's'} {said} where {s_no} draw{'' if ' and ' in s_no else 's'} a steel beam under this floor. A pipe that goes down through the floor there goes through the beam."
@@ -467,7 +467,7 @@ def _member_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
         detail.append(("Picture", f"the picture shows {_said([pic])}"))
     at = min(mine, key=lambda h: (floors.index(h["floor"]), h["pipe"]["x"], h["pipe"]["y"]))
     names = list(dict.fromkeys(str(q["pipe"]["tag"]) for q in g if q["pipe"]["tag"]))
-    where = f"{'Pipe' if one else 'Pipes'} {', '.join(tags)}" if names else ("Pipe" if one else "Pipes") + " without a tag"
+    where = f"{'Pipe' if one else 'Pipes'} {', '.join(tags)}" if names else ("Pipe" if one else "Pipes") + " with no tag that could be read"
     return M.item(kind=KIND_MEMBER, key=(main, tags, round(at["pipe"]["x"] / 24), round(at["pipe"]["y"] / 24)), track=track, floors=floors,
                   sheets=[*(h["pipe"]["sheet"] for h in mine), *((h["row"].get("s_sheet") or {}).get("sheet_number") for h in mine), *((h["row"].get("a_sheet") or {}).get("sheet_number") for h in mine)],
                   tag=", ".join(tags) or None, title=f"{'Pipe' if one else 'Pipes'} drawn in a {word}", place=where + (f", by {near}" if near else ", marked on the picture"),
@@ -702,9 +702,13 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
                     text += f" ({loose} small or untagged pipe{'' if loose == 1 else 's'} in or at bearing walls {'is' if loose == 1 else 'are'} not listed one by one: pipes stand between the studs there)"
                 lines.append(dict(M.compared(KIND_MEMBER, track=track, text=text, page_ids=sorted({_page_of(r) for r in kept})), floors=every))
             left = _floors({_floor(r.get("level")) for r in steel if r.get("track") == track and r.get("element") in _ELEMENT} - set(every))
-            if left:
-                lines.append(M.not_compared(KIND_MEMBER, track=track, what=f"Pipes that go up through the floors against the steel beams, posts and bearing walls, {_said(left)}",
-                                            why="the structural plan or the plumbing plan could not be laid on the architect's plan there"))
+            # a floor whose two plans both lie on the architect's plan, and only the pipes on it could not be read, is said as that
+            laid = {_page_of(r) for r in ctx.gated.get("plumbing") or [] if r.get("track") == track and r.get("level") != C.BELOW_SLAB_LEVEL}
+            both = _floors({_floor(r.get("level")) for r in kept if r.get("element") in _ELEMENT and _page_of(r) in laid}) if laid else []
+            for some, why in (([f for f in left if f in both], "no pipe that goes up through the floor could be read on the plumbing plan there"),
+                              ([f for f in left if f not in both], "the structural plan or the plumbing plan could not be laid on the architect's plan there")):
+                if some:
+                    lines.append(M.not_compared(KIND_MEMBER, track=track, what=f"Pipes that go up through the floors against the steel beams, posts and bearing walls, {_said(some)}", why=why))
         if any(r.get("element") in ("post", *C.FRAME_ELEMENTS) for r in kept):
             aside: Dict[str, List[str]] = {}
             got, done, bad, used = opening_hits(ctx, track, aside)

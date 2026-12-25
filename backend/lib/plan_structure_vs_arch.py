@@ -169,19 +169,21 @@ def learn_paint(page) -> Dict[str, Any]:
 # outlines
 # ══════════════════════════════════════════════════════════════════════════
 
+_ANGLES = np.arange(0.0, 90.0, 0.25)
+_COS, _SIN = np.array([math.cos(math.radians(t)) for t in _ANGLES]), np.array([math.sin(math.radians(t)) for t in _ANGLES])
+
+
 def min_rect(poly: Sequence[Sequence[float]]) -> Dict[str, Any]:
     """The smallest rectangle round an outline: sides (short, long) in points, the long side's angle (0-180),
     its centre, its corners, and the outline's area share of it (1.0 = an exact rectangle)."""
     P = np.array(poly, dtype=float)
-    best = None
-    for th in np.arange(0.0, 90.0, 0.25):
-        c, s = math.cos(math.radians(th)), math.sin(math.radians(th))
-        x = P[:, 0] * c + P[:, 1] * s
-        y = -P[:, 0] * s + P[:, 1] * c
-        a = (x.max() - x.min()) * (y.max() - y.min())
-        if best is None or a < best[0] - 1e-9:
-            best = (a, th, x.min(), y.min(), x.max(), y.max())
-    a, th, x0, y0, x1, y1 = best
+    X, Y = P[:, 0:1] * _COS + P[:, 1:2] * _SIN, -P[:, 0:1] * _SIN + P[:, 1:2] * _COS          # every point (rows) at every angle (columns)
+    lo_x, hi_x, lo_y, hi_y = X.min(0), X.max(0), Y.min(0), Y.max(0)
+    best, at = None, 0
+    for n, a in enumerate(((hi_x - lo_x) * (hi_y - lo_y)).tolist()):
+        if best is None or a < best - 1e-9:
+            best, at = a, n
+    th, x0, y0, x1, y1 = _ANGLES[at], lo_x[at], lo_y[at], hi_x[at], hi_y[at]
     w, h = x1 - x0, y1 - y0
     corners = SC._rot([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], th, inv=True)
     long_ang = th if w >= h else th + 90.0
@@ -375,7 +377,8 @@ def _same_outline(p, q) -> bool:
 def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[List[Tuple[float, float]]]:
     """The outlines of ONE fill as the reader sees them: a fill cut into triangles or thin strips that share edges is one outline again. Two whole
     outlines that only touch (a column against a wall) stay two."""
-    from shapely.geometry import LineString, Polygon
+    import shapely
+    from shapely.geometry import Polygon
     from shapely.ops import unary_union
     from shapely.strtree import STRtree
     polys = [[tuple(map(float, q)) for q in p] for p in polys]
@@ -395,6 +398,15 @@ def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[
         return i
     tree = STRtree(whole)
     fat = [g.buffer(0.15, join_style=2) if not g.is_empty else g for g in whole]
+    sides: Dict[int, Tuple[Any, np.ndarray]] = {}
+
+    def runs_along(i, j) -> bool:
+        """Whether one side of outline i, longer than a point, lies on outline j for the greater part."""
+        if i not in sides:
+            ends = [(a, b) for a, b in zip(polys[i], polys[i][1:] + polys[i][:1]) if math.dist(a, b) > 1.0]
+            sides[i] = (shapely.linestrings(np.array(ends, dtype=float)) if ends else np.zeros(0, dtype=object), np.array([math.dist(a, b) for a, b in ends]))
+        lines, long = sides[i]
+        return bool(len(long)) and bool((shapely.length(shapely.intersection(lines, fat[j])) >= 0.6 * long).any())
     for i, is_piece in enumerate(piece):
         if not is_piece or whole[i].is_empty:
             continue
@@ -403,8 +415,7 @@ def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[
             if j == i or root(i) == root(j) or whole[j].is_empty:
                 continue
             # they share an edge, not a corner: along one side of the piece, for the greater part of the shorter of the two sides
-            if any(LineString((a, b)).intersection(fat[j]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[i], polys[i][1:] + polys[i][:1])) \
-                    or any(LineString((a, b)).intersection(fat[i]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[j], polys[j][1:] + polys[j][:1])):
+            if runs_along(i, j) or runs_along(j, i):
                 up[root(i)] = root(j)
     groups: Dict[int, List[int]] = defaultdict(list)
     for i in range(len(polys)):
@@ -700,7 +711,8 @@ def _drop_chart_cells(bodies: List[dict], legend_cells: Sequence[Sequence[float]
     core goes round stands on no concrete, and a word on one wall makes no table: both stay (a body with a word on it says so, "word")."""
     words = [b for b in boxes if len(b) >= 5 and re.search(r"[A-Za-z]{3}", str(b[0]))]
     keep = []
-    on = [any(_in_poly(b["polygon"], ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)) for w in words) for b in bodies]
+    mids = np.array([((w[1] + w[3]) / 2, (w[2] + w[4]) / 2) for w in words], dtype=float).reshape(-1, 2)
+    on = [bool(SC.inside([tuple(p) for p in b["polygon"]], _within(mids, b["polygon"])).any()) for b in bodies]
     cells = _table_cells(bodies, on)
     for n, b in enumerate(bodies):
         a = np.array(b["polygon"], dtype=float)
@@ -1061,6 +1073,13 @@ def _pad(poly, pad):
     a = np.array(poly, dtype=float)
     lo, hi = a.min(0) - pad, a.max(0) + pad
     return [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
+
+
+def _within(pts: np.ndarray, poly) -> np.ndarray:
+    """The points of `pts` in the outline's own box: no other can lie in it."""
+    a = np.array(poly, dtype=float)
+    lo, hi = a.min(0), a.max(0)
+    return pts[(pts[:, 0] >= lo[0]) & (pts[:, 0] <= hi[0]) & (pts[:, 1] >= lo[1]) & (pts[:, 1] <= hi[1])]
 
 
 def _in_poly(poly, pt) -> bool:

@@ -1543,6 +1543,7 @@ def clean_name(text: Any) -> str:
     """A printed name without its area and its room number ("CORRIDOR 101", "LOBBY 1", "BATHROOM 38 SF")."""
     t = re.sub(r"\s+\d+\s?SF$", "", str(text or "").upper()).strip(" .,:-")
     t = re.sub(r"\s+#?\d{1,4}[A-Z]?$", "", t).strip(" .,:-")
+    t = re.sub(r"(?:\s+(?:AND|OR|OF|THE|TO|FOR|WITH|&))+$", "", t).strip(" .,:-&")            # the first line of a longer note
     return re.sub(r"\b(STAIRS?|CORRIDOR|ELEVATOR|ELEV|LOBBY)\.?\s+[\"'(]?[A-H][\"')]?$", r"\1", t)
 
 

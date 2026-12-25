@@ -156,15 +156,15 @@ class _Walls:
         self.r = [tuple(float(z) for z in r) for r in rects if r and r[2] > r[0] and r[3] > r[1]]
         # most thick-and-long enough to be a wall piece, as the reader stores them
         self.ax = [_axis_of(r) for r in self.r]
+        R = np.array(self.r, dtype=float).reshape(-1, 4)
+        self._x0, self._y0, self._x1, self._y1 = R.T
+        self._mx, self._my = (self._x0 + self._x1) / 2, (self._y0 + self._y1) / 2
 
     def hit(self, p, tol: float = 0.8) -> Optional[int]:
-        best, bd = None, 1e9
-        for i, r in enumerate(self.r):
-            if _inside(p, r, tol):
-                d = abs((r[0] + r[2]) / 2 - p[0]) + abs((r[1] + r[3]) / 2 - p[1])
-                if d < bd:
-                    best, bd = i, d
-        return best
+        at = np.nonzero((self._x0 - tol <= p[0]) & (p[0] <= self._x1 + tol) & (self._y0 - tol <= p[1]) & (p[1] <= self._y1 + tol))[0]
+        if not len(at):
+            return None
+        return int(at[np.argmin(np.abs(self._mx[at] - p[0]) + np.abs(self._my[at] - p[1]))])          # of two as near, the first
 
     def thickness(self, i: int) -> float:
         r = self.r[i]
@@ -173,26 +173,15 @@ class _Walls:
     def cast(self, axis: str, start: float, c: float, t: float, sign: int, limit: float, skip: Sequence[int] = ()):
         """First wall piece the centre line (`axis`, cross coordinate `c`) meets going from `start` in
         `sign` direction within `limit` points: (distance, index) or None."""
-        best = None
-        for i, r in enumerate(self.r):
-            if i in skip:
-                continue
-            if axis == "h":
-                if not (r[1] <= c + t * 0.25 and r[3] >= c - t * 0.25):
-                    continue
-                a0, a1 = r[0], r[2]
-            else:
-                if not (r[0] <= c + t * 0.25 and r[2] >= c - t * 0.25):
-                    continue
-                a0, a1 = r[1], r[3]
-            d = (a0 - start) if sign > 0 else (start - a1)
-            if d < -0.4:       # behind the start, or already inside the piece
-                if (a0 - 0.4 <= start <= a1 + 0.4):
-                    continue
-                continue
-            if d <= limit and (best is None or d < best[0]):
-                best = (max(d, 0.0), i)
-        return best
+        c0, c1, a0, a1 = (self._y0, self._y1, self._x0, self._x1) if axis == "h" else (self._x0, self._x1, self._y0, self._y1)
+        d = (a0 - start) if sign > 0 else (start - a1)
+        at = np.nonzero((c0 <= c + t * 0.25) & (c1 >= c - t * 0.25) & (d >= -0.4) & (d <= limit))[0]          # not behind the start
+        at = at[~np.isin(at, list(skip))] if len(skip) else at
+        if not len(at):
+            return None
+        touching = at[d[at] < 0.0]                          # a piece that begins a hair behind the start is met at once
+        i = int(touching[-1]) if len(touching) else int(at[np.argmin(d[at])])
+        return max(float(d[i]), 0.0), i
 
 
 # ── the finder ─────────────────────────────────────────────────────────────

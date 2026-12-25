@@ -2217,7 +2217,8 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
         from lib import plan_clash_concrete as _X
         out["not_checked"] = _X.plain_not_checked(out.get("not_checked") or [])
         out = _drop_said_twice(out)
-    return out
+    from lib import plan_clash_plain
+    return plan_clash_plain.payload(out)
 
 
 def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
@@ -2262,7 +2263,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     notes_ = [i for i in pd if i["status"] == "plan_note"]      # under the drawing's own size limit: a summary line, not an item
     gaps_ = [i for i in pd if i["status"] == "plan_not_checked"]
     pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared")]
-    items = _order_items(items + pd)
+    from lib import plan_clash_titles
+    items = _order_items(plan_clash_titles.on_site_only(items + pd, rows, STATUS_FLAG, STATUS_WITHIN))
     from lib.plan_clash_concrete import picture_words
     for it in items:
         said = picture_words(it.get("crop"))

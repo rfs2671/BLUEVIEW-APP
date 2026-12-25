@@ -1358,7 +1358,7 @@ _FIXTURE = "a tub, a toilet or another fixture"
 
 def _kinds_of(slot: dict) -> str:
     return plan_clash_match.kind_word(slot["kind"]) if slot.get("kind") else (
-        "one more of these pipes" if slot.get("kinds") else "a pipe whose kind is not told")
+        "another of these pipes" if slot.get("kinds") else "a pipe whose kind is not told")
 
 
 def _some(n: int) -> str:
@@ -3805,7 +3805,7 @@ def _never_drawn_places(rows: Sequence[dict], floors_words) -> Tuple[List[dict],
         blind = any(sl.get("marks_unread") for sl in slots)
         out.append(_no_hole_item(
             mine, floors_words, kind="hole_kind_never_drawn", key=("never", what), flag=False,
-            title=f"{'Some pipes have no hole that' if all(not sl.get('kind') for sl in slots) else f'No {what} holes'} {'could be read ' if blind else 'is drawn ' if all(not sl.get('kind') for sl in slots) else ''}on any sleeve drawing of this set",
+            title=f"{'Some pipes have no hole that' if all(not sl.get('kind') for sl in slots) else f'No {what} holes' if all(sl.get('kind') for sl in slots) else f'No hole for {what}'} {'could be read ' if blind else 'is drawn ' if all(not sl.get('kind') for sl in slots) else ''}on any sleeve drawing of this set",
             place=f"{n} pipe group{'s' if n != 1 else ''} with {what} pipes, marked on the picture",
             story=[f"The plumbing drawings draw {n} pipe group{'s' if n != 1 else ''} with {what} pipes; " + (
                 f"no {what} hole could be read on the sleeve drawings, and not every mark or sheet of them was read." if blind else
