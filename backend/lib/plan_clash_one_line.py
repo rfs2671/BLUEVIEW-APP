@@ -191,6 +191,9 @@ def _join(same: List[dict], floors_words, FO) -> dict:
         sure = floors_words(sorted({str(f) for i in same if i not in mild for f in i["floors"]}, key=FO.rank))
         said = f"This is for {sure}; on {words} the drawings do not settle it: check on site there."
         out["story"] = out["story"][:-1] + [f"{out['story'][-1]} {said}".strip()] if out["story"] else [said]
+    tags = list(dict.fromkeys(t for i in [lead] + same for t in str(i.get("tag") or "").split(", ") if t))
+    if tags:
+        out["tag"] = ", ".join(tags)                               # another pipe on another floor is named too
     if any(i.get("replaces") for i in same):
         out["replaces"] = list(dict.fromkeys(r for i in same for r in i.get("replaces") or []))
     for i in same:

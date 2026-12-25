@@ -183,3 +183,9 @@ def test_the_stored_items_carry_where_their_floor_lies(monkeypatch):
     flags = [{"track": "filed", "concrete": True, "a_sheet": {"page_id": p}, "scale_pt_per_in": 1.0, "floor": p[1:]} for p in ("a1", "a2")]
     C.more_checks({"flags": flags}, structure=solids("a1", 0.0) + solids("a2", 60.0), scales={"a1": 1.0, "a2": 1.0}, page_tracks={"a1": "filed", "a2": "filed"})
     assert abs(flags[0]["laid"][0] - flags[1]["laid"][0]) == 60.0 and flags[0]["laid"][2] == flags[1]["laid"][2]
+
+
+def test_a_joined_line_names_the_pipes_of_every_floor(monkeypatch):
+    a, b = dict(place("1", 0), tag="S-1, S-2"), dict(place("2", 0), tag="S-2, S-9")
+    out, = through_the_other_checks(monkeypatch, [a, b], solids("a1", 0) + solids("a2", 0), {"a1": 1.0, "a2": 1.0})
+    assert out["tag"] == "S-1, S-2, S-9"
