@@ -74,3 +74,18 @@ def test_a_pipe_near_the_concrete_still_misses_its_hole(off):
     missing = [i for i in res["inconsistencies"] if i.get("difference") == "no_sleeve" and i.get("listed")]
     assert [i["tag_id"] for i in missing] == ["S-1"]
     assert bool(res["within_tolerance"]) == (off < 10) and not res["flags"]
+
+
+def test_the_list_says_that_a_ceiling_pipe_is_compared_by_its_line():
+    """A ceiling pipe has no size on the drawing: one that passes just beside a column is not listed, and the reader is told."""
+    from lib import plan_clash_concrete as X
+    limit = [e for e in X.CONCRETE_LIMITS if "ceiling" in e["what"]]
+    assert limit and "not listed" in limit[0]["why"]
+    said = str(X.plain_not_checked(limit))
+    assert "compared by the line drawn for them" in said and "close beside a column or a wall is not listed" in said
+
+
+@pytest.mark.parametrize("size, word", [(4, "A 4 in"), (6, "A 6 in"), (8, "An 8 in")])
+def test_the_article_fits_the_size(size, word):
+    from lib import plan_clash_concrete as X
+    assert word in X.size_unread_words([{"centre_gap_in": 2.0, "usual_size_in": size}], 2.0)

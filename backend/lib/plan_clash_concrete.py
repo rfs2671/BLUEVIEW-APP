@@ -108,6 +108,8 @@ CONCRETE_LIMITS = [
      "checked: a thing inside a drawn slab opening is not flagged, and one outside it is not flagged either"},
     {"what": "ducts through shear walls", "why": "duct runs are not read; a duct opening is read only where the sleeve "
      "sheet draws one"},
+    {"what": "pipes close beside concrete under a ceiling", "why": "a pipe hung under a ceiling is compared by the line drawn for it; how thick it "
+     "is is not read, so one that passes close beside a column or a wall is not listed"},
     {"what": "anything with unproven height", "why": "this is a plan-view comparison: no pipe's, beam's or wall's height is "
      "proven from the drawings, so a pipe drawn across a beam in plan may pass above or below it. Every flag is "
      "for an engineer to look at, none is a finding"},
@@ -2584,7 +2586,7 @@ def size_unread_words(ents: Sequence[dict], err: Optional[float]) -> str:
     near = gaps[0] if gaps else 0.0
     one = len(gaps) <= 1
     sure = near < PIPE_OD_IN[size] / 2.0
-    return (f"The middle of the {'pipe is' if one else 'nearest pipe is'} drawn {near:.1f} in from the concrete and its size could not be read. A {size:g} in pipe there would "
+    return (f"The middle of the {'pipe is' if one else 'nearest pipe is'} drawn {near:.1f} in from the concrete and its size could not be read. {'An' if size in (8, 11, 18) else 'A'} {size:g} in pipe there would "
             + ("reach into the concrete." if sure else f"reach into the concrete when the drawings are off by their line-up error{f' ({err:.1f} in)' if err else ''}."))
 
 
@@ -3417,6 +3419,8 @@ _PLAIN_NC = (
     ("rebar", "Reinforcing steel", "is not read from the drawings."),
     ("slab penetrations", "Openings through the floors", "are not checked: whether a hole or opening is approved is not read."),
     ("ducts through shear walls", "Ducts", "are not checked, except the duct openings the sleeve drawing shows."),
+    ("pipes close beside concrete under a ceiling", "Pipes hung under a ceiling", "are compared by the line drawn for them; one that passes close "
+     "beside a column or a wall is not listed."),
     ("anything with unproven height", "Heights", "are not known from the drawings: a pipe drawn across a beam may pass above or below it."),
 )
 
@@ -3446,6 +3450,8 @@ def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
                   else "it could not be matched to an architect's floor plan")
         return f"Structural drawing {sheet} was not compared: {reason}."
     return {"the roof": "The roof is checked only where this list says so, floor by floor.",
+            "pipes close beside concrete under a ceiling": "Pipes hung under a ceiling are compared by the line drawn for them. How thick they are is not read, "
+                                                           "so one that passes close beside a column or a wall is not listed.",
             "slab penetrations": "Whether each opening through a floor is approved is not checked."}.get(what)
 
 
