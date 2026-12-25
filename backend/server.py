@@ -88976,12 +88976,14 @@ async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
     for c in checks:
         named.setdefault(c.get("page_hash"), []).extend(p for p in c.get("places") or [] if p.get("answer") in (psq.YES, psq.NO)
                                                         and not p.get("excused"))
-    async def put(coll, old, fields):
+    async def put(coll, old, fields) -> bool:
         try:
-            await db[coll].update_one({"_id": old["_id"], "project_id": pid, "updated_at": old.get("updated_at")},
-                                      {"$set": dict(fields, updated_at=datetime.now(timezone.utc))})
-        except Exception as e:                    # the place is asked again: nothing is lost
+            res_ = await db[coll].update_one({"_id": old["_id"], "project_id": pid, "updated_at": old.get("updated_at")},
+                                             {"$set": dict(fields, updated_at=datetime.now(timezone.utc))})
+            return bool(getattr(res_, "matched_count", 0))
+        except Exception as e:
             logger.warning("spot questions: earlier answers were not put on %s: %r", old["_id"], e)
+            return False
     asked: Dict[Any, List[dict]] = {}
     gone = {g["_id"] for g in psq.superseded_groups(groups, health)}
     for g in groups:
@@ -88995,7 +88997,8 @@ async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
             return max(got, key=psq.said_when, default=None)
         new = psq.carry(g, said)
         if new is not g:
-            await put(psq.COLLECTION, g, {k: new.get(k) for k in ("spots", "rev", "completeness", "earlier_completeness") if k in new})
+            if not await put(psq.COLLECTION, g, {k: new.get(k) for k in ("spots", "rev", "completeness", "earlier_completeness") if k in new}):
+                new = g                           # not written: the sheet's check keeps the answer, and the next look moves it
         if g["_id"] not in gone:
             asked.setdefault((g.get("page_hash"), str(g.get("track") or "filed")), []).append(new)
     for c in checks:

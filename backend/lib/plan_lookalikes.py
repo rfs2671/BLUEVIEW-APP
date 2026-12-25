@@ -104,17 +104,23 @@ def _line(words, x: float, y: float) -> List[Any]:
 _SECOND = re.compile(r"^(?:[\dA-Z]{1,2}[.)]?\s+)?(?:(?=.*\bENLARGED\b|.*\bBLOW-?UP\b).*\bPLANS?|.*\bELEVATIONS?|.*\bDETAILS?|.*\bSECTIONS?)"
                      r"(?:\s+(?:[A-Z]|\d{1,2}|[A-Z]-[A-Z]))?$")
 _POINTS_AWAY = re.compile(r"\b(?:SEE|REFER|PER|FOR|AS|TO|NOTE|NOTES|ON|OF|SHOWN|TYP)\b")
+#: a title that names a floor is that floor's own plan, whatever else stands on the sheet
+_FLOOR_PLAN = re.compile(r"(?=.*\bPLANS?\b).*\b(?:FLOORS?|FLR|CELLAR|SUB-?CELLAR|BASEMENT|ROOF|BULKHEAD|PENTHOUSE|MEZZANINE|MEZZ|GROUND|LEVELS?|STOR(?:E?Y|IES)|ATTIC|GARAGE|SITE|PLOT)\b")
+#: beside the SCALE of a title block, and of no drawing on the sheet
+_TITLE_BLOCK = re.compile(r"(?:DATE|DRAWN|DWN|CHECKED|CHK'?D|APPROVED|JOB)[.:#]*$")
 #: a drawing this near above its title is that title's (the width counts to either side of it)
 DRAWING_W_PT, DRAWING_H_PT = 300.0, 450.0
 
 
 def _captions(words) -> List[Any]:
     """[(title, middle x, top y, is it a second drawing's)] of the drawing titles on the page: a short line with its scale under it, or
-    a second drawing's title that starts with its number"""
+    a second drawing's title that starts with its number. None: the title does not say (in_second_drawings looks at its tags)."""
     rows: Dict[int, List[Any]] = {}
     for w in words:
         for k in {int(w[2] // 40), int(w[4] // 40)}:
             rows.setdefault(k, []).append(w)
+    block = [(w[1], w[2]) for w in words if _TITLE_BLOCK.match(str(w[0]).upper())]
+    in_block = lambda x, y: any(abs(bx - x) <= 250 and abs(by - y) <= 120 for bx, by in block)  # noqa: E731
     out, seen = [], set()
     for w in words:
         t = str(w[0]).upper().strip(".:,")
@@ -130,23 +136,49 @@ def _captions(words) -> List[Any]:
         scale = any(str(v[0]).upper().startswith("SCALE") and 0 < (v[2] + v[4]) / 2 - y <= 4 * h and x0 - 60 <= v[1] <= x1 + 60
                     for k in range(int(y // 40), int((y + 4 * h) // 40) + 1) for v in rows.get(k, ()))
         second = bool(_SECOND.match(title))
+        if not second and not _FLOOR_PLAN.search(title) and in_block(x, y):
+            continue
         if scale or second and re.match(r"\d{1,2}[.)]?\s", title):
-            out.append((title, (x0 + x1) / 2, min(v[2] for v in line), second))
+            out.append((title, (x0 + x1) / 2, min(v[2] for v in line), second or (None if not _FLOOR_PLAN.search(title) else False)))
+    # A DRAWING IS KNOWN BY ITS SCALE LINE, whatever its title says ("STREET FACADE", "TYPICAL BATHROOM", "WINDOW TYPES")
+    for w in words:
+        if not str(w[0]).upper().startswith("SCALE"):
+            continue
+        x, y, h = w[1], (w[2] + w[4]) / 2, max(4.0, w[4] - w[2])
+        over = [v for k in range(int((y - 5 * h) // 40), int(y // 40) + 1) for v in rows.get(k, ())
+                if 0.6 * h < y - (v[2] + v[4]) / 2 <= 4 * h and v[1] - 60 <= x <= v[3] + 60 and re.search(r"[A-Za-z]{2}", str(v[0]))]
+        if not over or in_block(x, y):
+            continue
+        v = max(over, key=lambda v: (round((v[2] + v[4]) / 2), -abs(v[1] - x)))
+        line = _line(rows.get(int((v[2] + v[4]) / 2 // 40), []), (v[1] + v[3]) / 2, (v[2] + v[4]) / 2)
+        title = " ".join(str(v[0]) for v in line).upper().strip(" .,")
+        top = min((v[2] for v in line), default=0.0)
+        if not line or len(line) > 8 or ":" in title or re.match(r"(?:SCALE|DATE|DRAWN|CHECKED|JOB|PROJECT|SHEET|DWG)\b", title) or any(
+                abs(c[2] - top) < 6 and line[0][1] - 6 <= c[1] <= line[-1][3] + 6 for c in out):
+            continue
+        out.append((title, (line[0][1] + line[-1][3]) / 2, top, bool(_SECOND.match(title)) or (False if _FLOOR_PLAN.search(title) else None)))
     return out
 
 
 def in_second_drawings(page, tags: Sequence[Dict[str, Any]]) -> List[Any]:
     """[(tag, the drawing's title)] - the tags that stand over the title of a second drawing on the sheet (an enlarged plan, an
-    elevation, a detail) nearer than over any other title: it may show a door or window of the plan again."""
+    elevation, a detail) nearer than over any other title: it may show a door or window of the plan again. A title that names no
+    floor and no kind of drawing is a second drawing's when fewer than half of the sheet's tags stand over it."""
     caps = _captions(op.once(op._words_of(page))) if tags and op._has_word_boxes(page) else []
-    if not any(c[3] for c in caps):
+    if all(c[3] is False for c in caps):
         return []
-    out = []
+    out, unsaid = [], {}
     for t in tags:
         over = [(math.hypot(c[1] - t["x"], c[2] - t["y"]), c) for c in caps if t["y"] < c[2]]
         c = min(over, key=lambda d: d[0])[1] if over else None
-        if c and c[3] and abs(c[1] - t["x"]) <= DRAWING_W_PT and c[2] - t["y"] <= DRAWING_H_PT:
-            out.append((t, c[0]))
+        if c and c[3] is not False and abs(c[1] - t["x"]) <= DRAWING_W_PT and c[2] - t["y"] <= DRAWING_H_PT:
+            if c[3]:
+                out.append((t, c[0]))
+            else:
+                unsaid.setdefault(c, []).append(t)
+    for c, ts in unsaid.items():
+        if 2 * len(ts) < len(tags):
+            out += [(t, c[0]) for t in ts]
     return out
 
 

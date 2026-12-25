@@ -957,6 +957,14 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         if _unlisted_counted(ctx, records, ob, t, tag, items_of.get((t, tag), []), kind, label):
             continue
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
+        # A SCHEDULE WHOSE MARKS COULD NOT BE READ may well list it: the app does not know, and says so
+        unread = next((str(h.get("subject")) for h in records if not sib and h.get("record_type") == "set_health"
+                       and h.get("kind") == "family_not_reconciled" and re.search(r"DOOR|WINDOW", str(h.get("subject") or ""), re.I)), None)
+        if unread:
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}), and the app could not read the marks of the {unread}, so it is not counted"))
+            continue
         ctx.refused.append(Line(
             DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
             f"{shown} is drawn on the plans (sheets {sh}) but is not in the {kind} schedule, so it is not counted"))

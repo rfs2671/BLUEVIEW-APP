@@ -168,10 +168,19 @@ def held_by(doc: Dict[str, Any], groups: Sequence[Dict[str, Any]], item: Optiona
 
     def held(p):
         if p.get("answer") not in (psq.YES, psq.NO) or p.get("excused") or any(_apart(p, q) < 4.0 for q in listed):
-            return False
-        return any(sp.get("answer") in psq.ANSWERS and _stands_at(p, sp) and (p["answer"] == psq.NO or p.get("mark") == g.get("tag"))
-                   for g in groups for sp in g.get("spots") or [])
-    return [p for p in doc.get("places") or [] if not held(p)]
+            return None
+        return next(([g.get("tag"), sp["x"], sp["y"]] for g in groups for sp in g.get("spots") or [] if sp.get("answer") in psq.ANSWERS
+                     and _stands_at(p, sp) and (p["answer"] == psq.NO or p.get("mark") == g.get("tag"))), None)
+    out, at = [], []
+    for p in doc.get("places") or []:
+        spot = held(p)
+        if spot is None:
+            out.append(p)
+        elif p["answer"] == psq.YES:
+            at.append(spot)
+    # another tag tapped beside one that goes is still another tag: the question's place is not "read since" for it (reads_at)
+    near = lambda p: [b for b in at if p.get("tapped") and _apart(p, {"x": b[1], "y": b[2]}) < FINGER_PT]  # noqa: E731
+    return [dict(p, beside=list(p.get("beside") or []) + near(p)) if near(p) else p for p in out]
 
 
 def said_of(places: Sequence[Dict[str, Any]], sp: Dict[str, Any], tag: str) -> Optional[Dict[str, Any]]:
@@ -685,8 +694,12 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
         reads = h.get("reads") or []
         said_no = [(str(g.get("tag")), sp) for g in groups if str(g.get("track") or "filed") == str(doc.get("track") or "filed")
                    and str(g.get("sheet_number")) == str(doc.get("sheet_number")) for sp in g.get("spots") or [] if sp.get("answer") == psq.NO]
-        if h.get("doubts"):                            # a place a person says is no tag leaves nothing in doubt
-            h = dict(h, doubts=[d for d in h["doubts"] if not any(m == d["mark"] and _near(sp, d) for m, sp in said_no)])
+        if h.get("doubts"):                            # a place a person says is no tag, or names this one mark, leaves nothing in doubt
+            here_no = [p for p in doc.get("places") or [] if p.get("answer") == psq.NO]
+            here_yes = [p for p in doc.get("places") or [] if p.get("answer") == psq.YES]
+            h = dict(h, doubts=[d for d in h["doubts"] if not any(m == d["mark"] and _near(sp, d) for m, sp in said_no)
+                                and not any(_near(p, d) for p in here_no)
+                                and not (d.get("one") and any(p.get("mark") == d["mark"] and _near(p, d) for p in here_yes))])
         unlooked = bool(h.get("unlearned") or doc.get("unlearned")) and floor_answer(doc) != psq.YES
         # a check made from another reading of the sheet hides nothing: the sheet is open until it is built again
         old = stale(doc, h)
@@ -711,9 +724,18 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                 continue
             here += [r for r in asked if r["mark"] in reads_at(asked, p) and _apart(r, p) < FINGER_PT]
             same = next((r for r in sorted(here, key=lambda r: _apart(r, p)) if r["mark"] == p["mark"]
-                         and not any(r is t for _m, t in taken)), None)
+                         and not any(r is t for _m, t in taken)
+                         and (_near(r, p) or not any(q is not p and q.get("answer") == psq.YES and q.get("mark") == p["mark"] and _near(r, q)
+                                                     for q in doc.get("places") or []))), None)      # another place's own tag
             if same is not None:                               # read since: counted once
                 taken.append((p["mark"], same))
+                if p.get("tapped") and not p.get("box") and _apart(same, p) > SAME_TAP_PT + 0.5:      # as near as a tap is still that tag
+                    # THE TAG THEY TAPPED, MISSED BY A FINGER, OR ITS NEIGHBOUR? Nothing drawn says which: one door, and "at least"
+                    j = next(j for j, r in enumerate(recs) if r.get("record_type") == "set_health" and r.get("kind") == HEALTH
+                             and str(r.get("track") or "filed") == str(h.get("track") or "filed") and str(r.get("sheet")) == str(h.get("sheet")))
+                    recs[j] = dict(recs[j], doubts=list(recs[j].get("doubts") or []) + [{
+                        "mark": p["mark"], "x": p["x"], "y": p["y"],
+                        "why": f": a tag {p.get('answered_by_name') or 'a person'} tapped stands close to one the app read later, and is counted as the same one"}])
             elif not any(one_tag(p, q) for q in named.get(p["mark"], [])):
                 named.setdefault(p["mark"], []).append(p)
         for mark in [m for m in sorted(named) if m in (doc.get("unlisted") or [])]:

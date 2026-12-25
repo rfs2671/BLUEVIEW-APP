@@ -447,8 +447,11 @@ export default function PlanQuestionsScreen() {
         // This answer put a circle on a floor picture or took one off, and the list also holds the look at that floor: read
         // the list again, so the look is answered about the circles as they are now.
         setSaved({ text: `Saved: ${WORD[value] || ''}.`, n: Date.now() });
-        startedFor.current = '';
-        await load();
+        const d = await load();
+        const list = dropReadByApp((d && d.questions) || [], d && d.summary);
+        startedFor.current = list.map((x) => x.spot_id).join(',');      // on to the next question here: the list may be the same one
+        setIndex(Math.max(0, nextToAnswer(list, 0)));
+        if (list.length && allAnswered(list) && noSlabRows(d).length) setFinished(true);
         return;
       }
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness), res && res.seen);

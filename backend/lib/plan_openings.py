@@ -118,6 +118,8 @@ SYMBOL_LAYER = re.compile(r"(?i)(?:^|\|)A-(DOOR|GLAZ)(?:-[A-Z0-9]+)*$")
 REMOVAL_LAYER = _REMOVAL_LAYER
 #: a tag as these schedules print it: A, F, D1, W3
 TAG_SHAPE = re.compile(r"^[A-Z]{1,2}\d{0,2}$")
+#: a mark written otherwise beside marks of that shape in one identifier column: "D2A", "SD-1", "D100"
+ODD_MARK = re.compile(r"^[A-Z]{1,4}-?\d{1,3}[A-Z]?$")
 _PANEL_HEAD = re.compile(r"^(?:NUMBER\s+([A-Z]{1,2}\d{0,2})|([A-Z]{1,2}\d{0,2})\s+NUMBER)$")
 
 #: the tag search and the symbol's size, as the equipment's (plan_takeoff)
@@ -206,7 +208,14 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         tags, _corr = psym.closed_set_from_schedule(s.get("columns") or [], s.get("rows") or [])
         if not tags:
             tags = panel_tags(s.get("columns") or [], s.get("rows") or [])
-        tags = [t for t in tags if TAG_SHAPE.match(t)]
+        every, tags = tags, [t for t in tags if TAG_SHAPE.match(t)]
+        if tags:
+            # ONE SCHEDULE, MARKS OF MORE THAN ONE SPELLING ("D1, D2, D2A, SD-1"): the column that says which are its marks says
+            # it of all of them. What is no mark the app can count ("101" beside "C01") is named as left out, never as unlisted.
+            tags = [t for t in every if TAG_SHAPE.match(t) or ODD_MARK.match(t)]
+            every = [t for t in every if t not in tags and re.fullmatch(r"(?=.*\d)[A-Z0-9][A-Z0-9./-]{0,7}", t)]
+        else:
+            every = []
         # THE FORMS OTHER OFFICES DRAW (lib.plan_schedule_marks), tried only
         # when the original reading finds nothing, so no schedule read before
         # reads differently. A mark read this way is PROVEN against the plans'
@@ -217,6 +226,8 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
+        if every:
+            out[name]["left"] = every
     drawn: Dict[str, str] = {}
     for s in schedules:
         drawn.update(s.get("outlines") or {})
@@ -904,7 +915,7 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     tags = split_stacked_tags(page, tags, family_of)
     unreadable = [t for t in tags if not t["text"]]
     orphans = [dict(t, text=u) for t in tags if t["text"] and t["text"] not in family_of and not compound_marks(t["text"], family_of)
-               and not lettered_marks(t["text"], family_of) and not any(_says_several(t["text"], m) for m in family_of)
+               and not lettered_marks(t["text"], family_of) and not letters_in(t["text"], family_of) and not any(_says_several(t["text"], m) for m in family_of)
                for u in unlisted_in(t["text"], family_of) or [t["text"]]]        # "(2)D9" is a D9 tag, not a type of its own
     named = [t for t in tags if t["text"] in family_of]
     # the symbol beside each tag
@@ -1099,28 +1110,39 @@ def _explained(page, x: float, y: float) -> bool:
 
 #: the words of a heading that says what stands under it is a key to the drawing's symbols
 KEY_HEADS = frozenset({"LEGEND", "LEGENDS", "SYMBOLS", "KEY"})
+_HEAD_NOT = frozenset({"SEE", "REFER", "PER", "TO", "ON", "IN", "OF", "FOR", "AS", "SHOWN", "THIS"})
 _HEAD_WORDS = KEY_HEADS | {"SYMBOL", "DRAWING", "GRAPHIC", "ARCHITECTURAL", "GENERAL", "DOOR", "WINDOW", "TAG", "TAGS", "AND", ""}
 KEY_REACH_PT = 400.0
+KEY_COLUMN_PT = 150.0     # a key that writes its words first sets its samples in a column this near them
 
 
 def _in_a_key(page, x: float, y: float) -> bool:
-    """A sample in a key to the symbols: it stands under a heading that is only "LEGEND", "DRAWING SYMBOLS", "KEY" ..., and the words
-    right after it start with the thing's own name ("DOOR", "NEW DOOR - SEE SCHEDULE"). Like _explained it excuses nothing."""
+    """A sample in a key to the symbols: it stands under a heading of a key ("LEGEND", "FLOOR PLAN LEGEND", "SYMBOLS LIST", "KEY"), and
+    the words beside it, after it or before it, name a door or a window ("NEW DOOR - SEE SCHEDULE", "FIRE RATED DOOR", "DOOR TAG
+    [D1]"). Like _explained it excuses nothing: the place is asked about."""
     from lib import plan_lookalikes as la
     if not _has_word_boxes(page):
         return False
     words = _words_of(page)
     plain = lambda w: re.sub(r"[^A-Z]", "", str(w[0]).upper())  # noqa: E731
-    row = sorted((w for w in words if abs((w[2] + w[4]) / 2 - y) <= 4 and w[1] > x), key=lambda w: w[1])
-    row = [w for w in row if plain(w)]
-    while row and row[0][1] - x <= LEGEND_GAP_PT + 12.0 and plain(row[0]) in LEGEND_JOINS | {"NEW", "EXISTING", "PROPOSED"}:
-        x, row = row[0][3], row[1:]
-    if not row or row[0][1] - x > LEGEND_GAP_PT + 12.0 or plain(row[0]) not in ("DOOR", "DOORS", "WINDOW", "WINDOWS"):
+    row = [w for w in sorted((w for w in words if abs((w[2] + w[4]) / 2 - y) <= 4), key=lambda w: w[1]) if plain(w)]
+    after, at = [], x
+    for w in row:
+        if w[1] > x and w[1] - at <= LEGEND_GAP_PT + 12.0 and len(after) < 6:
+            after.append(w)
+            at = w[3]
+    before = [w for w in row if w[3] < x][-1:]
+    before = la._line(words, (before[0][1] + before[0][3]) / 2, (before[0][2] + before[0][4]) / 2) \
+        if before and x - before[0][3] <= KEY_COLUMN_PT else []
+    said = next((ws for ws in (after, before) if any(plain(w) in ("DOOR", "DOORS", "WINDOW", "WINDOWS") for w in ws)), None)
+    if not said:
         return False
+    x0, x1 = min(x, said[0][1]), max(x, said[0][1])
     for w in words:
         if plain(w) in KEY_HEADS and 0 < y - w[4] <= KEY_REACH_PT:
             line = la._line(words, (w[1] + w[3]) / 2, (w[2] + w[4]) / 2)
-            if line and all(plain(v) in _HEAD_WORDS for v in line) and line[0][1] - 60 <= x and row[0][1] <= line[-1][3] + 160:
+            its_own = all(plain(v) in _HEAD_WORDS for v in line) or plain(w) != "KEY" and len(line) <= 5 and not any(plain(v) in _HEAD_NOT for v in line)
+            if line and its_own and line[0][1] - 60 <= x0 and x1 <= line[-1][3] + 160:
                 return True
     return False
 
@@ -1630,6 +1652,19 @@ def lettered_marks(text: Any, family_of: Dict[str, str]) -> List[Tuple[str, int]
     said, state = re.subn(r"^\((?:E|N|EX|EXIST|NEW)\)\s?|\s?\((?:E|N|EX|EXIST|NEW)\)$", "", str(text or "").strip().upper())
     pieces = re.split(r"\s?[/&+,]\s?", said)
     return [(m, 1) for m in pieces] if (len(pieces) > 1 or state) and all(re.fullmatch(r"[A-Z]{1,2}", m) and m in family_of for m in pieces) else []
+
+
+def letters_in(text: Any, family_of: Dict[str, str]) -> List[str]:
+    """the scheduled marks that are only letters and that a tag's text holds beside something else ("B-LH", "BR", "EX-B", "B/90",
+    "B.1"): one of them as likely as not. A text that is one mark of a numbered kind the set has ("D3" where D1 is listed) is
+    that mark. Asked only of a text that stands in a door or window tag's own outline."""
+    t = re.sub(r"\s+", " ", str(text or "").strip().upper())
+    if not t or t in family_of or reads_as_one_mark(t, {m: f for m, f in family_of.items() if re.search(r"\d", m)}):
+        return []
+    runs = [r for r in re.findall(r"[A-Z]+", t) if r in family_of or r not in ("EX", "EXIST", "EXISTING", "NEW", "TYP", "ETR", "LH", "RH", "LHR", "RHR", "OH")]
+    alone = bool(re.fullmatch(r"[A-Z]+\d+[A-Z]?", t))                 # "B12" is a mark of its own, which no schedule lists
+    return [m for m in sorted(family_of) if re.fullmatch(r"[A-Z]{1,2}", m) and not alone and any(
+        r == m or len(m) < len(r) <= 3 and (r.startswith(m) or r.endswith(m)) for r in runs)]
 
 
 def unlisted_in(text: Any, family_of: Dict[str, str]) -> List[str]:
@@ -2182,28 +2217,69 @@ def _leave_open(got: Dict[str, Any], mark: str, at: Tuple[float, float]) -> None
 
 
 def _says_several(text: Any, mark: str) -> bool:
-    """the text is this mark with a number of its own: "(2) W1", "2-W1", "W1 X2", "W1 (2)" """
+    """the text is this mark with a number of its own: "(2) W1", "(2)-W1", "2-W1", "W1 X2", "W1 (2)", "W1 (x2)", "W1 TYP (2)" """
     m, n = re.escape(mark), r"(?:[2-9]|[1-9]\d)"
-    return bool(re.fullmatch(rf"(?:\({n}\)|{n}\s?[-X])\s?{m}|{m}\s?(?:X\s?{n}|\({n}\))", re.sub(r"\s+", " ", str(text)).strip().upper()))
+    return bool(re.fullmatch(rf"(?:\({n}X?\)\s?-?|{n}\s?[-X])\s?{m}|{m}\s?(?:TYP\.?\s?)?(?:X\s?{n}|\(X?\s?{n}\s?X?\))", re.sub(r"\s+", " ", str(text)).strip().upper()))
 
 
-def doubts_of(page, sheet: str, got: Dict[str, Any], reads: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _more_than_one(text: Any, mark: str) -> bool:
+    """what is printed in this mark's own outline, or as one word with it, says the mark twice or a small number beside it
+    ("D5 (x2)", "2 D5", "D5-2", "D5 TYP (2)", "D5,D5"): it may stand for several. A size or another mark's number is not that."""
+    t = re.sub(r"\s+", " ", str(text or "")).strip().upper()
+    own = rf"(?<![A-Z0-9]){re.escape(mark)}(?![A-Z0-9])" if not re.search(r"\d", mark) else rf"(?<![A-Z]){re.escape(mark)}(?!\d)"
+    rest, n = re.subn(own, " ", t)
+    rest = re.sub(r"[A-Z]+-?\d+[A-Z]?", lambda m: m.group(0) if re.fullmatch(r"X\d+", m.group(0)) else " ", rest)
+    return n > 1 or n == 1 and bool(re.search(r"(?<![\d.'\"/#])[2-9](?![\d.'\"/A-WYZ]|\s?-?\s?\d)", rest))
+
+
+def lettered_doubts(page, reads: Sequence[Dict[str, Any]], places: Sequence[Tuple[str, float, float]], family_of: Dict[str, str],
+                    drawn: Dict[str, List[Dict[str, Any]]]) -> List[Tuple[str, float, float, str]]:
+    """[(mark, x, y, the text)] - the outlines drawn like a family's read tags whose text holds one of its lettered marks and
+    something more (letters_in), where that mark is neither read nor asked about (`places`)."""
+    lettered = {family_of[m] for m in family_of if re.fullmatch(r"[A-Z]{1,2}", m)} & set(drawn)
+    if not lettered or not _has_word_boxes(page):
+        return []
+    from lib import plan_tag_symbols as pts
+    words, out = _words_of(page), []
+    regions = pts.proven_schedule_regions(page)
+    for o in drawn_outlines(page, sorted({d["layer"] for f in lettered for d in drawn[f]})):
+        fams_ = {f for f in lettered if any(_scaled_shape(o["shape"], d["shape"]) for d in drawn[f])}
+        inside = words_inside(words, o) if fams_ else []
+        if not inside or is_other_text(inside) or pts.in_proven_region(("", o["x"], o["y"], o["x"], o["y"], "ltr"), regions):
+            continue
+        r, text = o["rect"], texts_of(inside)[0]
+        here = {m for m, x, y in places if r[0] - 1 <= x <= r[2] + 1 and r[1] - 1 <= y <= r[3] + 1}
+        out += [(m, o["x"], o["y"], text) for m in letters_in(text, family_of) if family_of[m] in fams_ and m not in here]
+    return out
+
+
+def doubts_of(page, sheet: str, got: Dict[str, Any], reads: Sequence[Dict[str, Any]], family_of: Optional[Dict[str, str]] = None,
+              drawn: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> List[Dict[str, Any]]:
     """[{"mark", "x", "y", "why"}] - what on this sheet no answer settles, so the mark's count is never exact: a tag printed with a
     number of its own ("(2) W1"), and a second drawing on the sheet that may show the same doors and windows again."""
     from lib import plan_lookalikes as la
-    several = [(t, x, y, w) for t, row in sorted((got.get("census") or {}).items()) for x, y, w, n in row.get("compound") or [] if n > 1]
+    several = [(t, x, y, w) for t, row in sorted((got.get("census") or {}).items()) for x, y, w, n in row.get("compound") or [] if n > 1 or _more_than_one(w, t)]
     try:
         for t, row in sorted((got.get("census") or {}).items()):       # "(2)" and "W1" as two words of one outline
             for x, y in list(row.get("uncounted_at") or []) + [(r["x"], r["y"]) for r in row.get("read_at") or []]:
-                o = outline_round(page, float(x), float(y), t)
+                o = outline_round(page, float(x), float(y), t) or _round_word(_closed_outlines(page), float(x), float(y), 10.0, 10.0, 6.0)
                 beside = " ".join(str(w[0]) for w in once(la._line(_words_of(page), float(x), float(y))))
-                for w in (texts_of(words_inside(_words_of(page), o)) if o else []) + [beside]:
-                    if _says_several(w, t) and not any(q[0] == t and math.hypot(q[1] - x, q[2] - y) < 6 for q in several):
+                for w, its_own in [(w, True) for w in (texts_of(words_inside(_words_of(page), o)) if o else [])] + [(beside, False)]:
+                    if (_says_several(w, t) or its_own and _more_than_one(w, t)) and not any(q[0] == t and math.hypot(q[1] - x, q[2] - y) < 6 for q in several):
                         several.append((t, x, y, w))
     except Exception as e:
         log.exception("numbers beside tags on %s not read: %r", sheet, e)
     out = [{"mark": t, "x": round(float(x), 2), "y": round(float(y), 2),
             "why": f": a tag that reads \"{re.sub(r'[^ -~]', '', str(w))[:24]}\" may stand for more than one"} for t, x, y, w in several]
+    try:
+        places = [(t, float(x), float(y)) for t, row in (got.get("census") or {}).items() for x, y in list(row.get("uncounted_at") or []) + [
+            (r["x"], r["y"]) for r in row.get("read_at") or []]]
+        for t, x, y, w in lettered_doubts(page, reads, places, family_of or {}, drawn or {}):
+            # `one`: a person who names this very place the mark has settled it (plan_sheet_check.apply)
+            out.append({"mark": t, "x": round(float(x), 2), "y": round(float(y), 2), "one": not re.search(r"(?<!\d)[2-9](?!\d)", str(w)),
+                        "why": f": a tag that reads \"{re.sub(r'[^ -~]', '', str(w))[:24]}\" may be one more"})
+    except Exception as e:
+        log.exception("lettered tags of %s not read: %r", sheet, e)
     try:
         tags = list(reads) + [{"mark": m, "x": x, "y": y} for m, u in (got.get("unlisted") or {}).items()
                               if u.get("proven") for x, y, _b in u.get("places") or []]
@@ -2248,7 +2324,7 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
         except Exception as e:
             log.exception("tag shapes of %s not read: %r", sheet, e)
     # a mark a schedule lists that was not proven has its own line in the takeoff: an outline that holds it was read
-    listed = dict({t: n for n, f in (every or fams).items() for t, _why in f.get("unproven") or []}, **family_of)
+    listed = dict({t: n for n, f in (every or fams).items() for t in [t for t, _why in f.get("unproven") or []] + list(f.get("left") or [])}, **family_of)
     unread = any(not f["tags"] and not f.get("numeric") and not f.get("unproven") for f in (every or fams).values())
     shapes = learned_shapes(learn)
     odd_on = doubt_odd_shapes(sheets, reads_on, shapes, family_of)
@@ -2264,8 +2340,12 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
             log.exception("tag legend of %s not read: %r", sheet, e)
     # the marks no schedule lists that are counted from the plans: a person may name an outline one of them
     unlisted = {m: sibling_family(m, fams) for _s, _t, _p, got in sheets for m, u in (got.get("unlisted") or {}).items()
-                if u.get("proven") and not u.get("why") and sibling_family(m, fams)}
+                if u.get("proven") and not u.get("why") and sibling_family(m, fams) and m not in listed}
     out, changed = [], []
+    drawn: Dict[str, List[Dict[str, Any]]] = {}      # every outline a tag was read in, by family
+    for r in (r for here in reads_on for r in here if r["outline"]):
+        if not any(same_shape(r["outline"]["shape"], d["shape"]) and r["outline"]["layer"] == d["layer"] for d in drawn.get(r["family"], [])):
+            drawn.setdefault(r["family"], []).append(r["outline"])
     for i, ((sheet, title, pg, got), here) in enumerate(zip(sheets, reads_on)):
         try:
             excused = la.excuse(pg, got, family_of, shapes, reach, tagged)
@@ -2305,7 +2385,7 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
         out.append(sc.health_item(sheet, track, title, places, here, family_of, present - present_ok, shapes, present_ok,
                                   excused=excused, reach=reach, doubted=odd_on.get(i) or (), mark_shapes=mark_shapes if got.get("tag_symbols") else None,
                                   drawing=drawing_print(pg) if present - present_ok else "", tagged=tagged, unlisted=unlisted,
-                                  doubts=doubts_of(pg, sheet, got, here)))
+                                  doubts=doubts_of(pg, sheet, got, here, family_of, drawn)))
     return out, changed
 
 
@@ -2389,6 +2469,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
 
     run = {n: f for n, f in fams.items() if f["tags"]}
     rows: List[Dict[str, Any]] = []
+    left = {t: n for n, f in run.items() for t in f.get("left") or []}      # in a schedule, and no mark the app can count
     summary: Dict[str, Any] = {"track": track, "families": {n: f["tags"] for n, f in run.items()},
                                "floors": [], "refused": [], "set_questions": []}
     health: List[Dict[str, Any]] = []
@@ -2466,7 +2547,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 except Exception as e:
                     log.exception("openings %s removal layer not read: %r", sheet, e)
                 health += _count_refused_health(got, sheet, track)
-                for t in got["orphans"]:
+                for t in [t for t in got["orphans"] if t["text"] not in left]:
                     health.append({"kind": "plan_tag_not_in_schedule", "sheet": sheet,
                                    "subject": t["text"], "track": track,
                                    "detail": f"{t['text']} is printed in a door/window tag on "
@@ -2488,6 +2569,10 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 r["payload"].update(mark)
             rows += out
     located: set = set()
+    for t, n in sorted(left.items()):
+        health.append({"kind": "schedule_tag_not_proven", "sheet": run[n].get("sheet"), "subject": t, "family": n, "track": track,
+                       "detail": f"{t} ({n}): in the schedule, but not counted - its mark is written another way than the schedule's "
+                                 f"other marks, and the app cannot tell it from other numbers on the plans"})
     for i, f in enumerate(floors, 1):
         arch_p, a_sheet = f["arch_p"], f["a_sheet"]
         tell(progress, "sheet", stage="openings", sheet=a_sheet, i=i, n=len(floors))
@@ -2572,7 +2657,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 units=member, records=got["records"])
         except Exception as e:
             log.exception("openings %s removal layer not read: %r", a_sheet, e)
-        for t in got["orphans"]:
+        for t in [t for t in got["orphans"] if t["text"] not in left]:
             health.append({"kind": "plan_tag_not_in_schedule", "sheet": a_sheet,
                            "subject": t["text"], "track": track,
                            "detail": f"{t['text']} is printed in a door/window tag on {a_sheet} "
