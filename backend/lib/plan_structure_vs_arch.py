@@ -678,6 +678,9 @@ def parking_spaces(arch: dict, struct_polys: Sequence[Sequence[Sequence[float]]]
                         right[k] = max(right[k], xb - min(ex[0], xb))
                     elif xa < cx < xb:
                         inner[k] = max(inner[k], ex[1] - ex[0])
+            # two columns whose ends pass each other by a hair, or miss by one, stand across from each other all the same
+            n = int(round(3.0 * ppi))
+            left, right = (np.array([v[max(0, k - n):k + n + 1].max() for k in range(len(v))]) if len(v) else v for v in (left, right))
             return float(xb - xa) / ppi - float((left + right).max()) / ppi, float(inner.max()) / ppi
         ac, ai = measure(cols_a)
         sc, si = measure(struct_polys)
@@ -1706,7 +1709,7 @@ def _col_first(it: dict) -> str:
         return (f"{where}: a {_fmt(s_)} column that reaches about {_n_in(it.get('out_in'))} out of the concrete the architect draws there"
                 f"{', ' + it['way'] + ' on the drawing' if it.get('way') else ''}. {ASK}")
     if "shifted" in d:
-        size = f" ({_fmt(a_)})" if s_ == a_ or "shifted" == d[0] else f", who draws it {_fmt(a_)}"
+        size = f" ({_fmt(a_)})" if s_ == a_ or "shifted" == d[0] else f" ({_fmt(a_)} there)"
         return (f"{where}: a {_fmt(s_)} column that stands about {_n_in(it['shift_in'] or 0)} from where the architect "
                 f"draws it{size}{_moved_words(it)}. {ASK}")
     door = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
@@ -1740,7 +1743,7 @@ def _moved_words(it: dict) -> str:
 def _wall_first(it: dict) -> str:
     where = _where(_floors_text(it["floors"]).capitalize(), it["place"])
     d, (thick, long_) = it["differences"], it["struct_in"]
-    size = f"{thick} in thick, {_ft_in(long_)} long"
+    size = f"{thick} in thick, {_ft_in(long_)} long" if "thickness" not in d else f"{_ft_in(long_)} long"
     if "not_drawn" in d:
         return f"{where}: the structural plan draws a concrete wall ({size}); the architect draws no concrete there. {ASK}"
     said = []
@@ -1922,14 +1925,14 @@ def close_ledger(out: Dict[str, Any], rows: Sequence[dict], ledger: Dict[int, di
         sheet = str((r.get("a_sheet") or {}).get("sheet_number"))
         do = ML.ON_SITE
         if at.get("material") != "concrete":
-            why, do = (("it is framed in steel studs, and the architect draws no concrete to compare it with" if T.material_of([r]) == T.STEEL_STUDS else
-                        "what it is made of could not be told"), "Compare it with the architect's plan by eye before framing.")
+            why, do = (("the structure is framed in steel studs, and only poured concrete is compared here" if T.material_of([r]) == T.STEEL_STUDS else
+                        "what it is made of could not be told"), "Compare the two plans by eye before framing.")
         elif r.get("placement") != "placed" or not r.get("polygon_a"):
-            why = "its drawing could not be lined up with the architect's plan with enough certainty"
+            why = "the structural drawing could not be lined up with the architect's plan with enough certainty"
         elif at.get("shape") == "round":
             why = "a round column is not compared with the architect's concrete"
         elif sheet in sheets or given:
-            why = given or sheets[sheet]
+            why, do = given or sheets[sheet], "Compare the two plans by eye at each of them before the forms are set."
         else:
             why = ML.LEFT_OUT
             missing.add(sheet)
@@ -2229,6 +2232,19 @@ def _cluster(findings: List[dict]) -> List[List[dict]]:
     return groups
 
 
+def _small_apart(g: List[dict]) -> List[List[dict]]:
+    """The floors of one column where the plans differ by a little in its size only, apart from the floors where it is more than that: a small
+    note never widens the floors of a place that matters."""
+    def small(f):
+        c = f["cmp"]
+        s_, a_ = c.get("struct_in"), c.get("arch_in")
+        return (f["kind"] == "column" and bool({"larger", "smaller", "different_size"} & set(c["differences"])) and not {"shifted", "stands_out", "turned"} & set(c["differences"])
+                and bool(s_ and a_) and max(abs(s_[0] - a_[0]), abs(s_[1] - a_[1])) < MINOR_IN and not c.get("hits"))
+    few = [small(f) for f in g]
+    rest = [f for f, s in zip(g, few) if not s]
+    return [rest, [f for f, s in zip(g, few) if s]] if any(few) and any(not {"same", "inside"} & set(f["cmp"]["differences"]) for f in rest) else [g]
+
+
 def _say_each(item: dict, bad: Sequence[dict], weight: Callable[[dict], Any], first: Callable[[dict], str]) -> None:
     """The sentence of a column or a wall over its floors. What is not the same on all of them is said floor by floor: a sentence of one floor
     never stands for another."""
@@ -2398,7 +2414,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
     items: List[dict] = _architect_only(drawn_only)
     members: List[dict] = []
     said_core = {repr(w["polygon_a"]) for f in findings if f["kind"] == "core" and "same" not in f["cmp"]["differences"] for w in f["members"]}
-    for g in _cluster(findings):
+    for g in [part for g in _cluster(findings) for part in _small_apart(g)]:
         per_floor = []
         for f in g:
             c = f["cmp"]
@@ -2505,7 +2521,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
     minor = [i for i in items if i["element"] == "column" and not {"shifted", "stands_out", "turned"} & set(i["differences"]) and (size_gap(i) < MINOR_IN or i["differences"] == ["joined"])
              and not any(h["what"] in ("exit door", "door", "opening", "window", "parking stall", "parking stall line") for h in i["hits"])]
     items = [i for i in items if i not in minor]
-    out["minor"] = [{"sentence": _col_first(i), "floors": i["floors"], "picture": i["pictures"][0], "detail": _col_detail(i)} for i in minor]
+    out["minor"] = [{"sentence": _col_first(i), "floors": i["floors"], "picture": i["pictures"][0], "detail": _col_detail(i), "mark": i.get("mark")} for i in minor]
     cols = [i for i in items if i["element"] == "column"]
     # only a column whose WORST hit is a parking stall or stall line becomes part of the parking item (always rank 4, no door evidence):
     # a column that also reaches an exit door, a door, an opening, a window or a room keeps its own item and its rank, never downgraded

@@ -279,7 +279,8 @@ def _line(sort: str, places: List[dict], floors_words: Callable[[Sequence[str]],
     return {"id": "sort-" + "-".join(str(x) for x in (first.get("track") or "one", first.get("status"), sort)), "kind": first.get("kind"), "track": first.get("track"), "level": None,
             "floors": floors, "floors_text": ft, "title": title, "a": title, "place": where, "b": where, "where": where, "story": story, "detail": [], "note": " ".join(story),
             "status": first.get("status"), "rank": min(p.get("rank", 1) for p in places), "crop": first.get("crop"), "sheets": sheets, "tag": None, "per_floor": [],
-            "less_certain_floors": [], "label": first.get("label"), "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": None, "places": places}
+            "less_certain_floors": [], "label": first.get("label"), "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": None, "places": places,
+            **({"sort": sort} if sort == "moved" else {})}
 
 
 def _one_question(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str]) -> List[dict]:

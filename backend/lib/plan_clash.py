@@ -2066,7 +2066,9 @@ SHOWN_FIRST = 12
 
 def _item_order(i: dict) -> Tuple:
     fl = i.get("floors") or [str(i.get("floor"))]
-    return ({STATUS_WITHIN: 1, STATUS_DIFF: 2}.get(i.get("status"), 0), i.get("rank", 1), min((int(f) if str(f).isdigit() else 99) for f in fl),
+    return ({STATUS_WITHIN: 1, STATUS_DIFF: 2}.get(i.get("status"), 0), i.get("rank", 1),
+            0 if i.get("sort") == "moved" else 1,                  # where a column stands comes before what size it is
+            min((int(f) if str(f).isdigit() else 99) for f in fl),
             -len(fl), str(i.get("title") or ""))
 
 
@@ -2290,7 +2292,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                 {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
                  "plain": " ".join(n_["story"][:1]), "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: another symbol is drawn over the architect's column, so no size was compared."
                                                                       if n_.get("joined") else
-                                                                      " This is within the drawings' own size limit, so it is counted here and not listed above.")}
+                                                                      " The sizes are less than 4 inches apart and no door, window or parking space is reached, so it is counted here and not listed above.")}
                 for n_ in notes_],
             "not_checked": out_nc,
             **({**_with_plan_picks(_coverage_parts(cov), shs),

@@ -24,7 +24,7 @@ STATES = (SAME, OFF, SIZE, TURNED, NONE, UNTOLD)
 COLUMNS, WALLS = ("column", "post"), ("shear_wall", "wall", "bearing_wall")
 
 ASK = "Ask the engineer and the architect which plan is right."
-ON_SITE = "Measure its place on site from the dimensions of the structural plan before the forms are set."
+ON_SITE = "Measure on site from the dimensions of the structural plan before the forms are set."
 
 INSIDE = "the architect draws them inside a longer piece of concrete that hides where they end"
 PART_SHOWN = "another symbol is drawn over the architect's column, and only pieces of it show"
@@ -115,13 +115,19 @@ def _list(xs: Sequence[str]) -> str:
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
+def how_many(entries: Sequence[dict]) -> str:
+    """"12 columns and 3 pieces of wall"; "" for none."""
+    cols, walls = (sum(1 for e in entries if e["element"] == k) for k in ("column", "wall"))
+    said = [w for w in (_n(cols, "column", "columns") if cols else "", _n(walls, "piece of wall", "pieces of wall") if walls else "") if w]
+    return _list(said) if said else ""
+
+
 def words(entries: Sequence[dict]) -> str:
     """The counts in one plain line. Each member is counted once on each floor it is drawn on, and the parts add up to the whole."""
     c = Counter(e["state"] for e in entries if e["state"] != ONLY_ARCH)
-    cols, walls = (sum(1 for e in entries if e["state"] != ONLY_ARCH and e["element"] == k) for k in ("column", "wall"))
-    if not cols + walls:
+    who = how_many([e for e in entries if e["state"] != ONLY_ARCH])
+    if not who:
         return ""
-    who = _list([w for w in (_n(cols, "column", "columns") if cols else "", _n(walls, "piece of wall", "pieces of wall") if walls else "") if w])
     say = ((SAME, "drawn alike on both plans"), (OFF, "in another place or reaching out of the architect's concrete"), (SIZE, "of another size"), (TURNED, "turned"),
            (NONE, "not drawn by the architect"), (UNTOLD, "could not be told"))
     more = sum(1 for e in entries if e["state"] == ONLY_ARCH)
@@ -129,4 +135,4 @@ def words(entries: Sequence[dict]) -> str:
         f"; {_n(more, 'column', 'columns')} more only on the architect's plans" if more else "")
 
 
-__all__ = ["SAME", "OFF", "SIZE", "TURNED", "NONE", "UNTOLD", "ONLY_ARCH", "STATES", "drawn", "entry", "of_member", "of_body", "state_of", "missing", "counts", "words", "key"]
+__all__ = ["SAME", "OFF", "SIZE", "TURNED", "NONE", "UNTOLD", "ONLY_ARCH", "STATES", "drawn", "entry", "of_member", "of_body", "state_of", "missing", "counts", "how_many", "words", "key"]

@@ -225,7 +225,7 @@ def test_each_state_is_told_and_the_counts_add_up():
     assert said.startswith("8 columns and 4 pieces of wall, counted on each floor: 4 drawn alike on both plans") and "could not be told" in said
     # one that could not be told is said, with what to do; it is never a small note and never "the same"
     (gap,) = [n for n in out["not_checked"] if not n.get("extra")]
-    assert gap["count"] == 1 and "hides where they end" in gap["why"] and gap["do"].startswith("Measure its place on site")
+    assert gap["count"] == 1 and "hides where they end" in gap["why"] and gap["do"].startswith("Measure on site")
 
 
 def test_a_member_nothing_accounts_for_takes_the_word_compared_off_its_sheet(monkeypatch):
@@ -248,6 +248,11 @@ def test_members_of_a_sheet_that_was_not_compared_are_in_the_ledger_with_the_rea
     out = check(rows + more, fills, 1.5)
     assert len(out["ledger"]) == 6 and [e["state"] for e in out["ledger"][4:]] == [ML.UNTOLD] * 2
     assert "lined up" in out["ledger"][4]["reason"] and out["ledger_missing"] == []
+    from lib import plan_clash_concrete as X
+    lines = [r["line"] for r in X.plan_ledger(out, "t") if r["status"] == "plan_not_checked"]
+    assert len(lines) == 2 and all(n.startswith("1 column on S-103, counted on each floor, was not compared with the architect's plan: ") for n in lines)
+    assert any("could not be lined up" in n and "Measure on site" in n for n in lines)
+    assert X.plan_ledger(out, "t")[-1]["line"] == "6 columns, counted on each floor: 4 drawn alike on both plans and 2 could not be told"
 
 
 def test_a_column_beside_its_neighbour_is_not_the_neighbour():
@@ -297,7 +302,7 @@ def test_a_pipe_in_a_column_the_two_plans_put_in_different_places_says_so():
     from lib import plan_clash_concrete as X
     rows, out = moved_column()
     member = rows[-1]["polygon_a"]
-    ledger = X.plan_ledger(out, "t")
+    ledger = [r for r in X.plan_ledger(out, "t") if r["status"] == "plan_ledger"]
     pipe = {"track": "t", "floor": "3", "scale_pt_per_in": 1.5, "a_sheet": {"page_id": "A"}, "frame": {"polygon_a": member}}
     other = {**pipe, "frame": {"polygon_a": rows[0]["polygon_a"]}}
     more = {"record_type": "clash_more_item", "track": "t", "floors": ["3", "4"], "crop": {"page_id": "A", "member": member}, "story": ["A pipe is there."], "detail": [], "note": ""}
@@ -346,3 +351,27 @@ def test_what_differs_from_floor_to_floor_is_said_floor_by_floor():
     assert "1st floor: a 12x24 column that stands about 13 inches" in it["sentence"] and "Floors 2 to 3: a 12x24 column that stands about 5 inches" in it["sentence"]
     c = ML.counts(out["ledger"])["column"]
     assert c == {ML.SAME: 12, ML.OFF: 3}
+
+def test_a_small_size_note_never_widens_the_floors_of_a_place_that_matters():
+    k = 1.5
+    d, w = legend()
+    rows, polys = [], {}
+    for lv, size in ((1, (24, 24)), (2, (12, 24)), (3, (12, 24))):
+        mine, fills = three()
+        mine.append(row("column", [(x * k, y * k) for x, y in rect(100, 200, *size)], size=size))
+        for r in mine:
+            rows.append(dict(r, level=f"FLOOR_{lv}", a_sheet={"page_id": f"A{lv}", "sheet_number": f"A-00{lv}", "file_name": "AR"}))
+        polys[f"A{lv}"] = fills + [[(x * k, y * k) for x, y in rect(100, 200, 10, 26)]]
+    out = V.check({"rows": rows, "summary": {"pairs": [{"level": f"FLOOR_{n}", "registration": {"max_in": 0.4}} for n in (1, 2, 3)]}},
+                  lambda ref: Page(d + [fill(p) for p in polys[ref["page_id"]]], w))
+    (it,) = [i for i in out["items"] if i["element"] == "column"]
+    assert it["floors"] == ["FLOOR_1"] and [m["floors"] for m in out["minor"]] == [["FLOOR_2", "FLOOR_3"]]
+
+
+def test_two_columns_that_pass_each_other_by_a_hair_stand_across_from_each_other():
+    def space(gap):
+        cell = {"line_x": [0.0, 100.0], "y": [0.0, 200.0], "number": "5", "width_in": 100.0, "polygon": []}
+        a = [{"polygon": rect(-6, 50, 12, 24), "long_in": 24}, {"polygon": rect(94, 74 + gap, 12, 24), "long_in": 24}]
+        s = [rect(-10, 47, 20, 30), rect(90, 71 + gap, 20, 30)]
+        return V.parking_spaces({"bodies": a, "stall_cells": [cell]}, s, 1.0)
+    assert [space(g)[0]["loss_in"] for g in (-1.0, 0.0, 0.6, 1.5)] == [8.0] * 4

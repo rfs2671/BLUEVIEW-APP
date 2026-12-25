@@ -587,7 +587,7 @@ class FinalFixes(unittest.TestCase):
                [dict(x, record_type="clash_plan_difference") for x in v]
         out = C_.route_payload(rows)
         self.assertFalse(any(i["status"] == "plan_note" for i in out["items"]))
-        self.assertTrue(any("within the drawings' own size limit" in l["note"] for l in out["inconsistencies"]))
+        self.assertTrue(any("less than 4 inches apart" in l["note"] for l in out["inconsistencies"]))
 
 
 class CodexFindings(unittest.TestCase):
@@ -1014,7 +1014,7 @@ class CodexJoinedColumn(unittest.TestCase):
         out = C.route_payload(rows)
         lines = {l["id"]: l["note"] for l in out["inconsistencies"]}
         self.assertEqual(sum("no size was compared" in n for n in lines.values()), 1)
-        self.assertEqual(sum("within the drawings' own size limit" in n for n in lines.values()), 1)
+        self.assertEqual(sum("less than 4 inches apart" in n for n in lines.values()), 1)
 
 
 class CodexContainment(unittest.TestCase):
