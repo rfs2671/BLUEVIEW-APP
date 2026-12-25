@@ -1138,7 +1138,7 @@ def _swing_of_chords(dots: np.ndarray, hinge: Tuple[float, float], tip: Tuple[fl
     turn = np.degrees((np.arctan2(A[:, 3] - hy, A[:, 2] - hx) - t0 + math.pi) % (2 * math.pi) - math.pi)
     far = np.hypot(A[:, 2] - hx, A[:, 3] - hy) / R
     mid = np.hypot((A[:, 0] + A[:, 2]) / 2 - hx, (A[:, 1] + A[:, 3]) / 2 - hy) / R
-    fits = (far >= 0.94) & (far <= 1.2) & (mid >= 0.9) & (mid <= 1.12)
+    fits = (far >= 0.93) & (far <= 1.2) & (mid >= 0.88) & (mid <= 1.12)
     for sg in (1.0, -1.0):
         at, reach, last, n, top, got = tip, 2.5 * ppi, 0.0, 0, 1.0, None
         while n < 8:
@@ -1148,7 +1148,8 @@ def _swing_of_chords(dots: np.ndarray, hinge: Tuple[float, float], tip: Tuple[fl
             i = int(ok[np.argmin(turn[ok] * sg)])
             at, reach, last, n, top = (float(A[i, 2]), float(A[i, 3])), 0.5, float(turn[i] * sg), n + 1, max(top, float(far[i]))
             if n >= 3 and last >= 80.0 and abs(far[i] - 1.0) * R <= 2.5 * ppi:
-                got = {"shut": at, "turn": last, "far": top, "n": n}
+                k = R / math.dist(at, hinge)                         # the shut leaf is as long as the open one, however far out its swing is drawn
+                got = {"shut": (hx + (at[0] - hx) * k, hy + (at[1] - hy) * k), "turn": last, "far": top, "n": n}
         if got:
             return got
     return None

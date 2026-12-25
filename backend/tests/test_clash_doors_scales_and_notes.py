@@ -190,3 +190,17 @@ def test_strokes_that_do_not_go_from_the_leaf_to_the_jamb_are_no_swing(breaks):
 def test_the_corner_of_a_box_beside_a_line_is_no_swing():
     S = np.array([(300, 300, 338, 300), (338, 300, 338, 338), (338, 338, 300, 338), (300, 338, 300, 300)], float)
     assert R.door_swings(S, S, 310, 310, 1.125) == []
+
+
+@pytest.mark.parametrize("short", [0.94, 0.96, 1.0, 1.04])
+@pytest.mark.parametrize("strokes", [3, 5, 8])
+def test_a_column_at_the_jamb_takes_nothing_from_a_door_whose_swing_is_drawn_a_little_short(short, strokes):
+    ppi, leaf = 1.125, 36.0
+    S, _shut = _few_strokes(ppi, strokes, False, leaf=leaf)
+    S = np.vstack([S[:1], 300 + (S[1:] - 300) * short])
+    door, = R.door_swings(S, S, 310, 310, ppi)
+    assert abs(math.dist(door["shut"], door["hinge"]) - leaf * ppi) < 0.01
+    jamb = 300 + leaf * ppi - 1.0 * ppi                        # the column's face stands one inch inside the leaf's length
+    assert R.in_door([door], [[298, jamb], [309, jamb], [309, jamb + 27], [298, jamb + 27]], ppi) is None
+    deep = R.in_door([door], [[298, jamb - 9 * ppi], [309, jamb - 9 * ppi], [309, jamb + 27], [298, jamb + 27]], ppi)
+    assert deep and abs(deep["takes_in"] - 10.0) < 0.1
