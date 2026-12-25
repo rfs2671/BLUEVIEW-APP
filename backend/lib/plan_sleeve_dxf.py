@@ -81,17 +81,16 @@ def _zero(plan) -> Tuple[Tuple[float, float], str]:
     g = plan.doc["grids"]
     if g["status"] == "proven" and g.get("datum"):
         return plan.at(g["datum"]["at_pt"]), f"the zero point the structural engineer prints on {g['source_sheet']}"
-    ends = plan.grid_ends()
-    fams: Dict[Any, list] = {}
-    for e in sorted(ends, key=lambda e: (len(e[0]["name"]), e[0]["name"])):
-        fams.setdefault(e[0]["family"], e)
-    if len(fams) == 2:
-        (l1, p, _q, u), (l2, r, _s, v) = fams.values()
-        d = u[0] * v[1] - u[1] * v[0]
-        if abs(d) > 1e-6:
-            t = ((r[0] - p[0]) * v[1] - (r[1] - p[1]) * v[0]) / d
-            return (p[0] + u[0] * t, p[1] + u[1] * t), f"where grid lines {l1['name']} and {l2['name']} cross"
-    return (plan.on[0], plan.on[3]), "the lower left corner of this plan. No grid line of this floor could be proven"
+    from lib.plan_grid_lines import CROSS_DEG, _cross, _meet, twice
+    twins = set(twice(g["lines"]))
+    ends = sorted((e for e in plan.grid_ends() if e[0]["name"] not in twins), key=lambda e: (e[0]["family"], len(e[0]["name"]), e[0]["name"]))
+    for i, (l1, p, _q, u) in enumerate(ends):              # the first two lines that cross, whichever of a building's wings they are of
+        for l2, r, _s, v in ends[i + 1:]:
+            d = u[0] * v[1] - u[1] * v[0]
+            if l2["family"] != l1["family"] and _cross(l1["angle_deg"], l2["angle_deg"]) >= CROSS_DEG and _meet(l1, l2):
+                t = ((r[0] - p[0]) * v[1] - (r[1] - p[1]) * v[0]) / d
+                return (p[0] + u[0] * t, p[1] + u[1] * t), f"where grid lines {l1['name']} and {l2['name']} cross"
+    return (plan.on[0], plan.on[3]), "the lower left corner of this plan" + ("" if g["status"] == "proven" else ". No grid line of this floor could be proven")
 
 
 def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
@@ -168,7 +167,8 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     x0, y0 = at((plan.on[0] - H.AROUND, plan.on[1] - H.AROUND))
     x1, y1 = at((plan.on[2] + H.AROUND, plan.on[3] + H.AROUND))
     high = 9.0 / k
-    say = head + [f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
+    say = head + [H.clear_words(doc)[0], *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
+                  f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
         [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"])]
     f.text("DRAFT-NOTE", (x0, y0 + 2 * high), 2 * high, DRAFT)
     from lib.plan_sleeve_pdf import wrap

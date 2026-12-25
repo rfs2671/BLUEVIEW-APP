@@ -69,13 +69,13 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
         for i, j in zip(*linear_sum_assignment(cost)):
             if cost[i, j] < 0:
                 pair[int(i)] = int(j)
-    same, moved, size = [], [], []
+    same, place, moved, size = [], [], [], []           # `place`: a hole stands there too, but which of its services the pipe is was not known here
     for i, j in sorted(pair.items()):
         s, h = S[i], mine[j]
         d = math.dist(s["at_pt"], at[j]) / ppi
         dx, dy = (at[j][0] - s["at_pt"][0]) / ppi, (at[j][1] - s["at_pt"][1]) / ppi
         if d <= same_in:
-            same.append(s["no"])
+            (place if str(s["service"]).startswith("one of ") else same).append(s["no"])
         else:
             moved.append({"no": s["no"], "by_in": round(d, 1), "dx_in": round(dx, 1), "dy_in": round(dy, 1), "service": h.get("system"),
                           "text": f"Sleeve {s['no']}: the sleeve sheet has it {feet(d)} away."})
@@ -87,8 +87,9 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
     extra = [s["no"] for i, s in enumerate(S) if i not in pair]
     sh = (sheet or mine[0]).get("sheet") or {}
     return {"sheet": {"sheet_number": sh.get("sheet_number"), "title": sh.get("sheet_title"), "file_name": sh.get("file_name"), "page_number": sh.get("page_number"), "page_id": sh.get("page_id")},
-            "on_sheet": len(mine), "same": same, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
-            "text": f"Of {len(mine)} holes on the job's sleeve sheet the app draws {len(same)} at the same place and {len(moved)} moved; {len(missing)} are not in the app's drawing, and "
+            "on_sheet": len(mine), "same": same, "place_only": place, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
+            "text": f"Of {len(mine)} holes on the job's sleeve sheet the app draws {len(same)} at the same place"
+                    + (f", {len(place)} at a place where the app could not say which pipe it is," if place else "") + f" and {len(moved)} moved; {len(missing)} are not in the app's drawing, and "
                     f"{len(extra)} of the app's are not on the sheet."}
 
 

@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, LIST_COMING, RULE_TITLE, RULE_WHY, answeredLine, cap, comparisonLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, ruleChoices, ruleLine, saveErrorText,
+  DRAFT_LINE, LIST_COMING, RULE_TITLE, answeredLine, cap, comparisonLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -71,18 +71,20 @@ function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, 
   );
 }
 
+const ruleKey = (v) => `rule:${v == null ? 'own' : v}`;
+
 function RuleBox({ rule, busy, onPick, onCancel }) {
   const { colors } = useTheme();
   const wash = useWash();
   return (
     <View style={[styles.ask, { backgroundColor: wash }]}>
       <Text style={[styles.askTitle, { color: colors.text.primary }]}>{RULE_TITLE}</Text>
-      <Text style={[styles.body, { color: colors.text.primary }]}>{RULE_WHY}</Text>
+      <Text style={[styles.body, { color: colors.text.primary }]}>{ruleWhy(rule)}</Text>
       <View style={styles.wrap}>
         {ruleChoices(rule).map((c) => (
-          <View key={c.add_in} style={styles.choice}>
-            <PlanButton big variant={c.suggested && rule.needed ? 'primary' : 'tonal'} selected={!rule.needed && Number(rule.add_in) === c.add_in} title={c.label} hint={c.hint}
-                        busy={busy === c.add_in} disabled={busy != null && busy !== c.add_in} onPress={() => onPick(c.add_in)} />
+          <View key={ruleKey(c.add_in)} style={styles.choice}>
+            <PlanButton big variant={c.suggested && rule.needed ? 'primary' : 'tonal'} selected={!rule.needed && ruleIs(rule, c.add_in)} title={c.label} hint={c.hint}
+                        busy={busy === ruleKey(c.add_in)} disabled={busy != null && busy !== ruleKey(c.add_in)} onPress={() => onPick(c.add_in)} />
             {c.suggested ? <Text style={[styles.small, { color: colors.text.secondary }]}>{"The app's suggestion, not the engineer's"}</Text> : null}
           </View>
         ))}
@@ -185,7 +187,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
     } catch (e) { setError(saveErrorText(e)); }
     setBusy(null);
   };
-  const pickRule = (v) => save(v, () => planToolsAPI.sleeveRule(projectId, v));
+  const pickRule = (v) => save(ruleKey(v), () => planToolsAPI.sleeveRule(projectId, v));
   const answer = (id, value) => save(id, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set));
 
   const text = { color: colors.text.primary };
@@ -229,7 +231,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
       ) : null}
       {doc && drawn && doc.dims_why ? <Text style={[styles.body, text]}>{`No dimensions on this floor: ${doc.dims_why}. The sleeves are drawn, but cannot be measured from grid lines.`}</Text> : null}
 
-      {rule.needed || change ? <RuleBox rule={rule} busy={typeof busy === 'number' ? busy : null} onPick={pickRule} onCancel={change ? () => setChange(false) : null} />
+      {rule.needed || change ? <RuleBox rule={rule} busy={String(busy || '').startsWith('rule:') ? busy : null} onPick={pickRule} onCancel={change ? () => setChange(false) : null} />
         : ruleLine(rule) ? (
           <View style={styles.ruleRow}>
             <Text style={[styles.body, styles.grow, text]}>{ruleLine(rule)}</Text>
@@ -275,7 +277,21 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               ))}
               {doc.decide.length > FEW ? <PlanButton title={all ? 'Show fewer' : `Show all ${doc.decide.length}`} onPress={() => setAll((a) => !a)} style={styles.left} /> : null}
             </View>
-          ) : drawn ? <Text style={[styles.body, text]}>Nothing in the way was found on this floor. The engineer still has to check the whole drawing.</Text> : null}
+          ) : null}
+          {drawn && doc.checked ? (
+            doc.checked.framing ? <Text style={[styles.body, text]}>{`${doc.checked.text} The engineer still has to check the whole drawing.`}</Text>
+              : <StatusPill tone="stop">{doc.checked.text}</StatusPill>
+          ) : null}
+          {doc.confirm && doc.confirm.length ? (
+            <Fold title={`To confirm (${at ? at.confirm : doc.confirm.length})`} start>
+              <Text style={[styles.small, quiet]}>These sleeves have (?) on the drawing.</Text>
+              {doc.confirm.map((c) => (
+                <Text key={c.sleeves.join('-') + c.text} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${c.sleeves.length > 1 ? 'Sleeves' : 'Sleeve'} ${c.sleeves.join(', ')}: `}</Text>{`${cap(c.text)}.`}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
 
           {asks.length ? (
             <Fold title={`You can help: ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`}>
@@ -305,6 +321,21 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               ))}
             </Fold>
           ) : null}
+          {doc.settled && doc.settled.length ? (
+            <Fold title={`Not through this slab (${doc.settled.reduce((k, g) => k + g.count, 0)})`}>
+              <Text style={[styles.small, quiet]}>Other ends of pipes, and pipes that start on this floor. They need no hole here.</Text>
+              {doc.settled.map((g, i) => (
+                <Text key={`${g.sheet}-${i}`} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${g.names.join(', ') || 'Pipe'}: `}</Text>{`${cap(g.reason)}.`}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.not_in && doc.not_in.length ? (
+            <Fold title="What is not in this drawing">
+              {doc.not_in.map((t) => <Text key={t} selectable style={[styles.small, text]}>{t}</Text>)}
+            </Fold>
+          ) : null}
           {doc.sleeves.length ? (
             <Fold title={`The list of sleeves (${doc.sleeves.length})`}>
               {doc.tolerance ? <Text style={[styles.small, quiet]}>{doc.tolerance}</Text> : null}
@@ -319,7 +350,8 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           {doc.comparison ? (
             <Fold title="Next to the job's own sleeve sheet">
               <Text style={[styles.body, text]}>{comparisonLine(doc.comparison)}</Text>
-              <Text style={[styles.small, quiet]}>This draft was made without looking at that sheet. The last sheet of the PDF shows both.</Text>
+              <Text style={[styles.small, quiet]}>This draft was made without looking at that sheet. The comparison stays on this screen: it is in none of the files.</Text>
+              <FloorPicture projectId={projectId} floor={floor} set={set} view="beside" page={1} rev={rev} label={`${name}, this draft over the job's own sleeve sheet`} bigName="Make it bigger" maxHeight={tall} />
             </Fold>
           ) : null}
         </>

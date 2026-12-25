@@ -826,7 +826,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await waits('Draft of 2 floors. Pick the hole size.');
   await tap(/^Sleeve drawing\./);
   await waits('How big should the holes be?');
-  await waits('Nothing in the way was found on this floor. The engineer still has to check the whole drawing.');
+  await waits(`${SLEEVES.no_rule.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
   await page.waitForFunction(() => !!document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"] img'), null, { timeout: 20000 }).catch(() => null);
   const before = await page.evaluate(() => {
     const pic = document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"]');

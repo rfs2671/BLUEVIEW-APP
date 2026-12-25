@@ -61,30 +61,20 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
             rows.append([d["floor"]["label"], s["no"], H.service_word(s["service"]), s.get("tag") or "", H.pipe_words(s), H.hole_words(s),
                          H.dim_words(x, s["tolerance_in"], datum) or "no dimension", H.dim_words(y, s["tolerance_in"], datum) or "no dimension",
                          s["pipe_size"].get("inches"), s["hole"].get("d_in"), _in(x, s), _in(y, s), round(s["tolerance_in"], 2), H.KNOWN.get(s["passes"]["basis"], s["passes"]["basis"]),
-                         ", ".join(map(str, s["trouble"]))])
-    sheet("Sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Left and right, to the centre", 26), ("Up and down, to the centre", 26),
-                      ("Pipe, inches", 10), ("Hole, inches", 10), ("Left and right, inches", 13), ("Up and down, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16)],
+                         ", ".join(map(str, s["trouble"])), "; ".join(s.get("confirm") or ())])
+    sheet("Sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26),
+                      ("Pipe, inches", 10), ("Hole, inches", 10), ("Across, inches", 13), ("Up, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16), ("To confirm", 70)],
           rows, lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[14]), (15, r[14])) if v])
     sheet("Engineer must decide", [("Floor", 14), ("Line", 7), ("Sleeves", 26), ("What stands in the way", 90)],
           [[d["floor"]["label"], t["no"], ", ".join(map(str, t["sleeve_nos"])), t["text"]] for d in docs for t in d["trouble"]], lambda r: (2,))
     sheet("Not placed", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why it has no sleeve here", 90)],
           [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d)])
-    if any(d.get("comparison") for d in docs):
-        out = []
-        for d in docs:
-            c = d.get("comparison")
-            if not c:
-                continue
-            by = {s["no"]: s for s in d["sleeves"]}
-            lab = d["floor"]["label"]
-            out += [[lab, n, H.service_word(by[n]["service"]), "same place", "", ""] for n in c["same"]]
-            out += [[lab, m["no"], H.service_word(by[m["no"]]["service"]), "moved", H.feet(m["by_in"]), m.get("text") or ""] for m in c["moved"]]
-            out += [[lab, n, H.service_word(by[n]["service"]), "not on the job's sheet", "", ""] for n in c["extra"]]
-            out += [[lab, "", H.service_word(m.get("service") or "hole"), "only on the job's sheet", "", m.get("size_text") or ""] for m in c["missing"]]
-        sheet("Beside the job's sheet", [("Floor", 14), ("No.", 7), ("Service", 20), ("Result", 26), ("How far", 12), ("More", 60)], out)
+    if any(H.not_placed_groups(d, True) for d in docs):
+        sheet("Not through this slab", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why this slab has no hole for it", 90)],
+              [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d, True)])
     notes = []
     for d in docs:
-        notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
+        notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Checked against", H.clear_words(d)[0]]] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
         notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"
                    + (f": {s['lineup']['why_not']}" if s["lineup"].get("why_not") else "")] for s in d["sheets_used"]]
         notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]]
@@ -101,7 +91,7 @@ def _in(d: Optional[dict], s: dict) -> Optional[float]:
 
 def _safe(v: Any) -> Any:
     """Words from a drawing are words, never a formula."""
-    return "'" + v if isinstance(v, str) and v[:1] in "=+@" else v
+    return "'" + v if isinstance(v, str) and v.startswith(("=", "+", "@")) else v
 
 
 __all__ = ["workbook"]

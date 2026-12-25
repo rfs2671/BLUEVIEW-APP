@@ -288,7 +288,8 @@ def test_the_jobs_own_sleeve_sheet_is_laid_beside_a_finished_sheet_and_changes_n
     plain = next(d for d in S.floors(held, {"rule": RULE}) if d["floor"]["key"] == "2")
     both = next(d for d in S.floors(held, {"rule": RULE}, M.sleeve_rows(plain, move=9.0)) if d["floor"]["key"] == "2")
     a, b = H.sheets(plain, {}, META), H.sheets(both, {}, META)
-    assert both["comparison"] and b["titles"][-1] == "BESIDE THE JOB'S SLEEVE SHEET" and a["notes"]["tags"] and repr(a["notes"]) == repr(b["notes"])
+    assert both["comparison"] and a["titles"] == b["titles"] and a["notes"]["tags"] and repr(a["notes"]) == repr(b["notes"])
+    assert H.beside_page(plain, {}, META) is None and H.beside_page(both, {}, META) is not None      # its own picture, on the screen only
 
 
 def test_the_job_keeps_the_sleeve_sheet_apart_from_what_the_drawing_is_made_of():

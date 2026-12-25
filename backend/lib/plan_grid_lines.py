@@ -414,13 +414,34 @@ def to_datum(at: Sequence[float], zero: Sequence[float], y_up: bool, ppi: float)
 PAST_END_PT = 120.0
 
 
+def twice(lines: Sequence[dict]) -> List[str]:
+    """The names more than one line has (two wings of a building may each have a line 1): a dimension to such a name says no place."""
+    names = [ln["name"] for ln in lines]
+    return sorted({n for n in names if names.count(n) > 1})
+
+
+def _meet(a: dict, b: dict) -> bool:
+    """Whether two lines cross where both are drawn, or a little past their ends: the lines of one wing do."""
+    (x0, y0), (x1, y1), (u0, v0), (u1, v1) = a["p1_pt"], a["p2_pt"], b["p1_pt"], b["p2_pt"]
+    d = (x1 - x0) * (v1 - v0) - (y1 - y0) * (u1 - u0)
+    if abs(d) < 1e-9:
+        return False
+    s = ((u0 - x0) * (v1 - v0) - (v0 - y0) * (u1 - u0)) / d
+    t = ((u0 - x0) * (y1 - y0) - (v0 - y0) * (x1 - x0)) / d
+    past = [PAST_END_PT / max(math.dist(q["p1_pt"], q["p2_pt"]), 1e-6) for q in (a, b)]
+    return -past[0] <= s <= 1 + past[0] and -past[1] <= t <= 1 + past[1]
+
+
 def to_grid(at: Sequence[float], grids: Dict[str, Any], ppi: float) -> Optional[Dict[str, Dict[str, Any]]]:
     """{"x": {grid, side, distance_in}, "y": ...}: from a point to the nearest proven line of each of the two directions, square to the line. "x" is the
     direction whose lines run more up the page. None when a direction has no line beside the point."""
     if grids.get("status") != "proven":
         return None
     near: Dict[int, Tuple[float, dict, float]] = {}
+    twins = set(twice(grids["lines"]))
     for ln in grids["lines"]:
+        if ln["name"] in twins:
+            continue
         (x0, y0), (x1, y1) = ln["p1_pt"], ln["p2_pt"]
         L = math.dist((x0, y0), (x1, y1))
         if L <= 0:
@@ -434,11 +455,11 @@ def to_grid(at: Sequence[float], grids: Dict[str, Any], ppi: float) -> Optional[
             near[ln["family"]] = (d, ln, s)
     if len(near) < 2:
         return None
-    best = min(near.values(), key=lambda v: abs(v[0]))
-    others = [v for v in near.values() if _cross(v[1]["angle_deg"], best[1]["angle_deg"]) >= CROSS_DEG]
-    if not others:
+    pairs = [(max(abs(v[0]), abs(w[0])), abs(v[0]) + abs(w[0]), i, v, w) for i, v in enumerate(near.values()) for w in list(near.values())[i + 1:]
+             if _cross(v[1]["angle_deg"], w[1]["angle_deg"]) >= CROSS_DEG and _meet(v[1], w[1])]
+    if not pairs:
         return None
-    other = min(others, key=lambda v: abs(v[0]))
+    best, other = min(pairs, key=lambda p: p[:3])[3:]
     a, b = (best, other) if abs(_cross(best[1]["angle_deg"], 90.0)) <= abs(_cross(other[1]["angle_deg"], 90.0)) else (other, best)
 
     def said(v, upright):
@@ -451,4 +472,4 @@ def to_grid(at: Sequence[float], grids: Dict[str, Any], ppi: float) -> Optional[
     return {"x": said(a, True), "y": said(b, False)}
 
 
-__all__ = ["read_grids", "printed_lengths", "moved", "to_grid", "read_datum", "to_datum", "NAME"]
+__all__ = ["read_grids", "printed_lengths", "moved", "to_grid", "twice", "read_datum", "to_datum", "NAME"]

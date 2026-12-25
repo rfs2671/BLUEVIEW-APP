@@ -28,7 +28,7 @@ export function sleeveCard({ load, data, running, now }) {
   return {
     tone: data.rule && data.rule.needed ? 'warn' : 'info',
     badge: data.rule && data.rule.needed ? `Draft of ${n(drawn.length, 'floor')}. Pick the hole size.` : `Draft of ${n(drawn.length, 'floor')} for the engineer`,
-    note: [decide ? `${n(decide, 'thing')} an engineer must decide.` : '', when ? `Updated ${when}` : ''].filter(Boolean).join(' '),
+    note: ['Plumbing only: no ducts, no sprinkler.', decide ? `${n(decide, 'thing')} an engineer must decide.` : '', when ? `Updated ${when}` : ''].filter(Boolean).join(' '),
     canOpen: true,
   };
 }
@@ -51,7 +51,8 @@ export function wantedSet(data, picked) {
 export function floorLine(f) {
   if (!f) return '';
   if (!f.drawn) return 'No plan could be drawn.';
-  return [n(f.placed, 'sleeve'), f.decide ? `${n(f.decide, 'thing')} for the engineer` : 'nothing for the engineer', f.not_placed ? `${f.not_placed} not placed` : ''].filter(Boolean).join(', ') + '.';
+  return [n(f.placed, 'sleeve'), f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
+    f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
 }
 
 // ── the size of the holes ────────────────────────────────────────────────────
@@ -64,15 +65,29 @@ export function inchWords(v) {
   return `${whole || ''}${whole && part ? ' ' : ''}${part} ${x <= 1 ? 'inch' : 'inches'}`;
 }
 export const RULE_TITLE = 'How big should the holes be?';
-export const RULE_WHY = 'The drawings do not say. Pick once for the whole job. You can change it later. The engineer still has to agree.';
+const PICK_ONCE = 'Pick once for the whole job. You can change it later. The engineer still has to agree.';
+/** What the drawings themselves say, before anybody picks: their own rule, a note that is no rule for every pipe, or that none was read. */
+export function ruleWhy(rule) {
+  const own = rule && rule.project_note;
+  if (own) return `The drawings have their own rule (${own.sheet}): "${own.quote}" You can use it, or pick another. The engineer still has to agree.`;
+  const some = ((rule && rule.notes) || [])[0];
+  if (some) return `A note on ${some.sheet || 'a sheet'} speaks of it, but gives no size for every pipe: "${some.quote}" ${PICK_ONCE}`;
+  return `No note that could be read says it. ${PICK_ONCE}`;
+}
 export function ruleChoices(rule) {
   const own = Number(rule && rule.suggested_add_in) || 2;
   const all = [...new Set([1, 1.5, own, 3])].sort((a, b) => a - b);
-  return all.map((v) => ({ add_in: v, suggested: v === own, label: `Pipe + ${inchWords(v)}`, hint: `The hole is ${inchWords(v)} bigger than the pipe${v === own ? ". The app's suggestion, not the engineer's" : ''}` }));
+  const note = rule && rule.project_note;
+  const first = note ? [{ add_in: null, suggested: false, label: 'As the drawings say', hint: `${cap(note.text)}, from ${note.sheet}` }] : [];
+  return first.concat(all.map((v) => ({ add_in: v, suggested: v === own, label: `Pipe + ${inchWords(v)}`, hint: `The hole is ${inchWords(v)} bigger than the pipe${v === own ? ". The app's suggestion, not the engineer's" : ''}` })));
+}
+/** Whether a choice is the rule in use. */
+export function ruleIs(rule, addIn) {
+  return addIn == null ? rule.source === 'project_note' : rule.source === 'user_choice' && Number(rule.add_in) === addIn;
 }
 export function ruleLine(rule) {
   if (!rule || rule.source === 'none' || !rule.source) return '';
-  if (rule.source === 'project_note') return `Hole size: ${rule.words}`;
+  if (rule.source === 'project_note') return `Hole size: ${String(rule.words).replace(/^Hole = /, '')}`;
   const by = rule.by ? ` Picked by ${rule.by}.` : '';
   return `Hole size: the pipe size plus ${inchWords(rule.add_in)}, up to the next standard hole.${by}${Number(rule.add_in) === Number(rule.suggested_add_in) ? " It is the app's suggestion, not the engineer's." : ''}`;
 }
@@ -92,7 +107,7 @@ export function answeredLine(a) {
 
 export function comparisonLine(c) {
   if (!c) return '';
-  return [n(c.same, 'sleeve is', 'sleeves are') + ' in the same place', `${c.moved} moved`, `${c.missing} only on the job's sheet`, `${c.extra} only on this draft`, c.wrong_size ? `${c.wrong_size} with another size` : ''].filter(Boolean).join(', ') + '.';
+  return [n(c.same, 'sleeve is', 'sleeves are') + ' in the same place', c.place_only ? `${c.place_only} at a place where we could not tell which pipe it is` : '', `${c.moved} moved`, `${c.missing} only on the job's sheet`, `${c.extra} only on this draft`, c.wrong_size ? `${c.wrong_size} with another size` : ''].filter(Boolean).join(', ') + '.';
 }
 
 // ── the files ────────────────────────────────────────────────────────────────

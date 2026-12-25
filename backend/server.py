@@ -90620,7 +90620,9 @@ async def get_sleeve_sheets_pdf(project_id: str, set: Optional[str] = None, curr
     got = await _sleeve_floors(project_id, set)
     if got["status"] != "ready":
         raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
-    files = [(await _sleeve_sheet(got, d))["pdf"] for d in got["docs"]]
+    empty = [d for d in got["docs"] if _slv.nothing_to_draw(d)]
+    files = [await asyncio.to_thread(_slv.cover, empty, got["meta"])] if empty else []
+    files += [(await _sleeve_sheet(got, d))["pdf"] for d in got["docs"] if d not in empty]
     return _sleeve_file(await asyncio.to_thread(_slv.joined, files), "application/pdf", got, "all_floors", "pdf")
 
 
@@ -90645,10 +90647,10 @@ async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = Non
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no)$"), page: int = Query(1, ge=1, le=40),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|beside)$"), page: int = Query(1, ge=1, le=40),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`). base64 in JSON like the clash list's pictures."""
+    `yes_no`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
@@ -90666,6 +90668,12 @@ async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("pla
         def _render():
             pg = _sheet.ends_page(doc, under, places)
             return (*_sheet.picture(_write([pg], "Question", _sheet.DRAFT), 0, wide), 1, "Question") if pg else None
+    elif view == "beside":
+        under = await _sleeve_under(got, doc)
+
+        def _render():
+            pg = _sheet.beside_page(doc, under, got["meta"])
+            return (*_sheet.picture(_write([pg], "Beside the job's sleeve sheet", _sheet.DRAFT), 0, wide), 1, "Beside the job's sleeve sheet") if pg else None
     else:
         made = await _sleeve_sheet(got, doc)
         n = len(made["titles"])

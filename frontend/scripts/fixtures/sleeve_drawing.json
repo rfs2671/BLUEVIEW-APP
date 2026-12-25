@@ -13,9 +13,12 @@
 ],
 "set": "filed",
 "rule": {
+"project_note": null,
+"notes": [],
+"why": "no note of the set that could be read says how large a floor's hole is",
 "source": "none",
 "add_in": null,
-"words": "TO CONFIRM. No note of the set says how large a floor's hole is. Nobody has picked a rule yet, so no hole size is given on this sheet.",
+"words": "TO CONFIRM. No note of the set that could be read says how large a floor's hole is. Nobody has picked a rule yet, so no hole size is given on this sheet.",
 "suggested_add_in": 2.0,
 "needed": true,
 "by": null,
@@ -27,8 +30,10 @@
 "label": "1st floor",
 "number": "SL-01",
 "placed": 1,
-"not_placed": 34,
+"not_placed": 18,
 "decide": 0,
+"confirm": 0,
+"checked": true,
 "questions": 3,
 "dimensions": true,
 "drawn": true
@@ -40,6 +45,8 @@
 "placed": 31,
 "not_placed": 7,
 "decide": 2,
+"confirm": 0,
+"checked": true,
 "questions": 5,
 "dimensions": true,
 "drawn": true
@@ -50,44 +57,40 @@
 "1": {
 "key": "1",
 "label": "1st floor",
-"title": "1ST FLOOR SLEEVE PLAN",
+"title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
-"decide": [],
-"not_placed": [
+"checked": {
+"framing": true,
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+},
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [
 {
-"count": 31,
+"count": 16,
 "names": [
-"T-0",
-"T-1",
-"T-10",
-"T-11",
 "T-12",
-"T-13",
 "T-14",
-"T-15",
 "T-16",
 "T-17",
-"T-18",
-"T-19",
-"T-2",
 "T-20",
-"T-21",
 "T-23",
 "T-24",
-"T-25",
 "T-26",
-"T-27",
 "T-28",
 "T-3",
 "T-30",
-"T-32",
-"T-33",
 "T-4",
-"T-5",
 "T-6",
 "T-7",
 "T-8",
@@ -95,6 +98,31 @@
 ],
 "sheet": "P-101",
 "reason": "P-101 says UP: it starts on this floor and goes through the slab above, not this one"
+}
+],
+"decide": [],
+"not_placed": [
+{
+"count": 15,
+"names": [
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-13",
+"T-15",
+"T-18",
+"T-19",
+"T-2",
+"T-21",
+"T-25",
+"T-27",
+"T-32",
+"T-33",
+"T-5"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor, on the lowest slab. A drain stack runs down to a main: if the main lies under the slab this one needs a hole, and no plan that could be used shows it"
 },
 {
 "count": 3,
@@ -144,7 +172,8 @@
 "hole": "to confirm",
 "x": "8'-4\" right of 2",
 "y": "1'-8\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 }
 ],
 "comparison": null
@@ -152,12 +181,25 @@
 "2": {
 "key": "2",
 "label": "2nd floor",
-"title": "2ND FLOOR SLEEVE PLAN",
+"title": "2ND FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"checked": {
+"framing": true,
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+},
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
 "decide": [
 {
 "no": 1,
@@ -281,7 +323,8 @@
 "y": "3'-2\" below A",
 "decide": [
 1
-]
+],
+"confirm": []
 },
 {
 "no": 2,
@@ -294,7 +337,8 @@
 "y": "3'-2\" below A",
 "decide": [
 1
-]
+],
+"confirm": []
 },
 {
 "no": 3,
@@ -307,7 +351,8 @@
 "y": "4'-7 1/4\" below A",
 "decide": [
 2
-]
+],
+"confirm": []
 },
 {
 "no": 4,
@@ -320,7 +365,8 @@
 "y": "1'-3 1/4\" below A",
 "decide": [
 2
-]
+],
+"confirm": []
 },
 {
 "no": 5,
@@ -333,7 +379,8 @@
 "y": "1'-3 1/4\" below A",
 "decide": [
 2
-]
+],
+"confirm": []
 },
 {
 "no": 6,
@@ -346,7 +393,8 @@
 "y": "4'-7 1/4\" below A",
 "decide": [
 2
-]
+],
+"confirm": []
 },
 {
 "no": 7,
@@ -359,7 +407,8 @@
 "y": "4'-7 1/4\" below A",
 "decide": [
 2
-]
+],
+"confirm": []
 },
 {
 "no": 8,
@@ -370,7 +419,8 @@
 "hole": "to confirm",
 "x": "1'-8 1/4\" right of 3",
 "y": "4'-7 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 9,
@@ -381,7 +431,8 @@
 "hole": "to confirm",
 "x": "1'-7 3/4\" left of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 10,
@@ -392,7 +443,8 @@
 "hole": "to confirm",
 "x": "0'-9 3/4\" left of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 11,
@@ -403,7 +455,8 @@
 "hole": "to confirm",
 "x": "0'-1 3/4\" left of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 12,
@@ -414,7 +467,8 @@
 "hole": "to confirm",
 "x": "0'-11\" right of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 13,
@@ -425,7 +479,8 @@
 "hole": "to confirm",
 "x": "2'-2 1/2\" right of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 14,
@@ -436,7 +491,8 @@
 "hole": "to confirm",
 "x": "2'-8 1/2\" right of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 15,
@@ -447,7 +503,8 @@
 "hole": "to confirm",
 "x": "4'-6 3/4\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 16,
@@ -458,7 +515,8 @@
 "hole": "to confirm",
 "x": "5'-10 1/2\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 17,
@@ -469,7 +527,8 @@
 "hole": "to confirm",
 "x": "6'-11 1/2\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 18,
@@ -480,7 +539,8 @@
 "hole": "to confirm",
 "x": "7'-7 1/2\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 19,
@@ -491,7 +551,8 @@
 "hole": "to confirm",
 "x": "7'-0\" right of 1",
 "y": "3'-7 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 20,
@@ -502,7 +563,8 @@
 "hole": "to confirm",
 "x": "7'-11\" left of 2",
 "y": "3'-7 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 21,
@@ -513,7 +575,8 @@
 "hole": "to confirm",
 "x": "6'-9 1/2\" left of 2",
 "y": "3'-7 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 22,
@@ -524,7 +587,8 @@
 "hole": "to confirm",
 "x": "on 2",
 "y": "5'-8\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 23,
@@ -535,7 +599,8 @@
 "hole": "to confirm",
 "x": "7'-4 1/4\" right of 1",
 "y": "1'-5\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 24,
@@ -546,7 +611,8 @@
 "hole": "to confirm",
 "x": "8'-0\" left of 2",
 "y": "1'-5\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 25,
@@ -557,7 +623,8 @@
 "hole": "to confirm",
 "x": "7'-6\" left of 2",
 "y": "0'-1 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 26,
@@ -568,7 +635,8 @@
 "hole": "to confirm",
 "x": "11'-8 1/2\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 27,
@@ -579,7 +647,8 @@
 "hole": "to confirm",
 "x": "12'-11 1/2\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 28,
@@ -590,7 +659,8 @@
 "hole": "to confirm",
 "x": "14'-0 1/4\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 29,
@@ -601,7 +671,8 @@
 "hole": "to confirm",
 "x": "15'-1 1/2\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 30,
@@ -612,7 +683,8 @@
 "hole": "to confirm",
 "x": "15'-8 3/4\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 31,
@@ -623,7 +695,8 @@
 "hole": "to confirm",
 "x": "16'-9 1/4\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 }
 ],
 "comparison": null
@@ -644,13 +717,16 @@
 ],
 "set": "filed",
 "rule": {
+"project_note": null,
+"notes": [],
+"why": null,
 "source": "user_choice",
 "add_in": 2.0,
-"words": "Hole = pipe size + 2\", made up to the next size a hole is formed in, picked by Pat Smith on 2026-12-05. It is the app's suggestion, not the engineer's.",
+"words": "Hole = pipe size + 2\", made up to the next size a hole is formed in, picked by Pat Smith on December 5, 2026. It is the app's suggestion, not the engineer's.",
 "suggested_add_in": 2.0,
 "needed": false,
 "by": "Pat Smith",
-"at": "2026-12-05T10:00:00"
+"at": "December 5, 2026"
 },
 "floors": [
 {
@@ -658,8 +734,10 @@
 "label": "1st floor",
 "number": "SL-01",
 "placed": 1,
-"not_placed": 34,
+"not_placed": 18,
 "decide": 0,
+"confirm": 0,
+"checked": true,
 "questions": 3,
 "dimensions": true,
 "drawn": true
@@ -671,6 +749,8 @@
 "placed": 31,
 "not_placed": 7,
 "decide": 4,
+"confirm": 0,
+"checked": true,
 "questions": 5,
 "dimensions": true,
 "drawn": true
@@ -681,44 +761,40 @@
 "1": {
 "key": "1",
 "label": "1st floor",
-"title": "1ST FLOOR SLEEVE PLAN",
+"title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
-"decide": [],
-"not_placed": [
+"checked": {
+"framing": true,
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+},
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [
 {
-"count": 31,
+"count": 16,
 "names": [
-"T-0",
-"T-1",
-"T-10",
-"T-11",
 "T-12",
-"T-13",
 "T-14",
-"T-15",
 "T-16",
 "T-17",
-"T-18",
-"T-19",
-"T-2",
 "T-20",
-"T-21",
 "T-23",
 "T-24",
-"T-25",
 "T-26",
-"T-27",
 "T-28",
 "T-3",
 "T-30",
-"T-32",
-"T-33",
 "T-4",
-"T-5",
 "T-6",
 "T-7",
 "T-8",
@@ -726,6 +802,31 @@
 ],
 "sheet": "P-101",
 "reason": "P-101 says UP: it starts on this floor and goes through the slab above, not this one"
+}
+],
+"decide": [],
+"not_placed": [
+{
+"count": 15,
+"names": [
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-13",
+"T-15",
+"T-18",
+"T-19",
+"T-2",
+"T-21",
+"T-25",
+"T-27",
+"T-32",
+"T-33",
+"T-5"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor, on the lowest slab. A drain stack runs down to a main: if the main lies under the slab this one needs a hole, and no plan that could be used shows it"
 },
 {
 "count": 3,
@@ -775,7 +876,8 @@
 "hole": "6\"",
 "x": "8'-4\" right of 2",
 "y": "1'-8\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 }
 ],
 "comparison": null
@@ -783,12 +885,25 @@
 "2": {
 "key": "2",
 "label": "2nd floor",
-"title": "2ND FLOOR SLEEVE PLAN",
+"title": "2ND FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 0'-0 3/4\".",
+"checked": {
+"framing": true,
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there. What was not read is in the notes."
+},
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
 "decide": [
 {
 "no": 1,
@@ -931,7 +1046,8 @@
 "y": "3'-2\" below A",
 "decide": [
 3
-]
+],
+"confirm": []
 },
 {
 "no": 2,
@@ -944,7 +1060,8 @@
 "y": "3'-2\" below A",
 "decide": [
 3
-]
+],
+"confirm": []
 },
 {
 "no": 3,
@@ -957,7 +1074,8 @@
 "y": "4'-7 1/4\" below A",
 "decide": [
 4
-]
+],
+"confirm": []
 },
 {
 "no": 4,
@@ -970,7 +1088,8 @@
 "y": "1'-3 1/4\" below A",
 "decide": [
 4
-]
+],
+"confirm": []
 },
 {
 "no": 5,
@@ -983,7 +1102,8 @@
 "y": "1'-3 1/4\" below A",
 "decide": [
 4
-]
+],
+"confirm": []
 },
 {
 "no": 6,
@@ -997,7 +1117,8 @@
 "decide": [
 1,
 4
-]
+],
+"confirm": []
 },
 {
 "no": 7,
@@ -1011,7 +1132,8 @@
 "decide": [
 1,
 4
-]
+],
+"confirm": []
 },
 {
 "no": 8,
@@ -1024,7 +1146,8 @@
 "y": "4'-7 1/4\" below A",
 "decide": [
 4
-]
+],
+"confirm": []
 },
 {
 "no": 9,
@@ -1035,7 +1158,8 @@
 "hole": "4\"",
 "x": "1'-7 3/4\" left of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 10,
@@ -1046,7 +1170,8 @@
 "hole": "6\"",
 "x": "0'-9 3/4\" left of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 11,
@@ -1057,7 +1182,8 @@
 "hole": "6\"",
 "x": "0'-1 3/4\" left of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 12,
@@ -1068,7 +1194,8 @@
 "hole": "3\"",
 "x": "0'-11\" right of 3",
 "y": "7'-3 1/4\" below A",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 13,
@@ -1081,7 +1208,8 @@
 "y": "7'-3 1/4\" below A",
 "decide": [
 2
-]
+],
+"confirm": []
 },
 {
 "no": 14,
@@ -1094,7 +1222,8 @@
 "y": "7'-3 1/4\" below A",
 "decide": [
 2
-]
+],
+"confirm": []
 },
 {
 "no": 15,
@@ -1105,7 +1234,8 @@
 "hole": "6\"",
 "x": "4'-6 3/4\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 16,
@@ -1116,7 +1246,8 @@
 "hole": "6\"",
 "x": "5'-10 1/2\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 17,
@@ -1127,7 +1258,8 @@
 "hole": "5\"",
 "x": "6'-11 1/2\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 18,
@@ -1138,7 +1270,8 @@
 "hole": "5\"",
 "x": "7'-7 1/2\" right of 2",
 "y": "10'-2 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 19,
@@ -1149,7 +1282,8 @@
 "hole": "3\"",
 "x": "7'-0\" right of 1",
 "y": "3'-7 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 20,
@@ -1160,7 +1294,8 @@
 "hole": "5\"",
 "x": "7'-11\" left of 2",
 "y": "3'-7 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 21,
@@ -1171,7 +1306,8 @@
 "hole": "4\"",
 "x": "6'-9 1/2\" left of 2",
 "y": "3'-7 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 22,
@@ -1182,7 +1318,8 @@
 "hole": "5\"",
 "x": "on 2",
 "y": "5'-8\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 23,
@@ -1193,7 +1330,8 @@
 "hole": "5\"",
 "x": "7'-4 1/4\" right of 1",
 "y": "1'-5\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 24,
@@ -1204,7 +1342,8 @@
 "hole": "6\"",
 "x": "8'-0\" left of 2",
 "y": "1'-5\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 25,
@@ -1215,7 +1354,8 @@
 "hole": "4\"",
 "x": "7'-6\" left of 2",
 "y": "0'-1 1/4\" above B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 26,
@@ -1226,7 +1366,8 @@
 "hole": "6\"",
 "x": "11'-8 1/2\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 27,
@@ -1237,7 +1378,8 @@
 "hole": "5\"",
 "x": "12'-11 1/2\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 28,
@@ -1248,7 +1390,8 @@
 "hole": "6\"",
 "x": "14'-0 1/4\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 29,
@@ -1259,7 +1402,8 @@
 "hole": "3\"",
 "x": "15'-1 1/2\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 30,
@@ -1270,7 +1414,8 @@
 "hole": "5\"",
 "x": "15'-8 3/4\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 },
 {
 "no": 31,
@@ -1281,7 +1426,8 @@
 "hole": "3\"",
 "x": "16'-9 1/4\" right of 3",
 "y": "1'-0 1/2\" below B",
-"decide": []
+"decide": [],
+"confirm": []
 }
 ],
 "comparison": null
@@ -1292,7 +1438,7 @@
 "width": 1199,
 "height": 706,
 "pages": 1,
-"title": "2ND FLOOR SLEEVE PLAN",
+"title": "2ND FLOOR PLUMBING SLEEVE PLAN",
 "draft": "DRAFT FOR ENGINEER REVIEW"
 }
 }

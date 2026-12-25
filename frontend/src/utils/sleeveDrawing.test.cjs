@@ -25,25 +25,35 @@ ok(card({ status: 'ready', floors: [{ key: '1', drawn: false }], rule: {} }).ton
 
 ok(S.firstFloor([{ key: 'cellar', drawn: true, dimensions: false }, { key: '1', drawn: false }, { key: '2', drawn: true, dimensions: true }]) === '2', 'the first floor with a measured drawing opens');
 ok(S.firstFloor([{ key: '1', drawn: false }]) === '1' && S.firstFloor([]) === null, 'none drawn: the first floor; no floors: none');
-ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, nothing for the engineer, 2 not placed.', 'a floor says its counts');
+ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, 2 not placed.', 'a floor says its counts');
+ok(!/nothing for the engineer/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })) && /not checked against columns and walls/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })), 'a floor that was not checked never says all clear');
+ok(/2 to confirm/.test(S.floorLine({ drawn: true, placed: 5, decide: 0, confirm: 2 })), 'a floor says how many sleeves are not sure');
+ok(/Plumbing only/.test(card(FIX.ready.list).note), 'the card says that it is plumbing only');
 ok(S.wantedSet({ sets: [{ track: 'filed' }] }, 'post_co') === null && S.wantedSet({ sets: [{ track: 'filed' }] }, 'filed') === 'filed', 'a set the drawing does not have is never asked for');
 
 ok(S.inchWords(2) === '2 inches' && S.inchWords(1) === '1 inch' && S.inchWords(1.5) === '1 1/2 inches' && S.inchWords(0.5) === '1/2 inch' && S.inchWords(0) === '', 'inches in words');
 const ch = S.ruleChoices({ suggested_add_in: 2 });
 ok(ch.filter((c) => c.suggested).length === 1 && ch.find((c) => c.suggested).add_in === 2 && /not the engineer/.test(ch.find((c) => c.suggested).hint), 'one choice is the app\'s suggestion, and is called the app\'s');
+const NOTE = { suggested_add_in: 2, source: 'user_choice', add_in: 3, project_note: { sheet: 'P-001', quote: 'SLEEVES 1" LARGER', text: 'hole = the pipe size + 1"' } };
+ok(S.ruleChoices(NOTE)[0].add_in === null && /drawings say/.test(S.ruleChoices(NOTE)[0].label) && S.ruleChoices({}).every((c) => c.add_in !== null), 'the way back to the drawings\' own rule is a choice when there is one');
+ok(/P-001/.test(S.ruleWhy(NOTE)) && !/No note/.test(S.ruleWhy(NOTE)) && /No note that could be read/.test(S.ruleWhy({})) && /TWICE/.test(S.ruleWhy({ notes: [{ sheet: 'S-001', quote: 'TWICE' }] })), 'why we ask: what the drawings say, or that no note could be read');
+ok(S.ruleIs(NOTE, 3) && !S.ruleIs(NOTE, null) && S.ruleIs({ source: 'project_note', add_in: 1 }, null) && !S.ruleIs({ source: 'project_note', add_in: 1 }, 1), 'the choice in use is marked');
 ok(S.ruleLine({ source: 'none' }) === '' && /Picked by Pat Smith/.test(S.ruleLine(FIX.ready.list.rule)) && /next standard hole/.test(S.ruleLine(FIX.ready.list.rule)), 'the rule says who picked it and that it goes up to a standard hole');
+ok(S.ruleLine({ source: 'project_note', words: 'Hole = pipe size + 1"' }) === 'Hole size: pipe size + 1"', 'the drawings\' own rule is said once');
 ok(!/app's suggestion/.test(S.ruleLine({ source: 'user_choice', add_in: 3, suggested_add_in: 2 })), 'another size is not called the app\'s');
 
 const c3 = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
 ok(S.endsAnswer(c3, new Set(['b'])).join() === 'b' && S.endsAnswer(c3, new Set(['a', 'b', 'c'])) === 'all' && S.endsAnswer(c3, new Set()) === 'none', 'picked numbers become ids, all or none');
 ok(S.answeredLine({ text: 'Which?', value: ['a', 'b'], of: 5, by: 'Pat' }) === 'Which? 2 of 5 picked, said Pat.', 'an answer is shown with who gave it');
 ok(S.comparisonLine({ same: 16, moved: 51, missing: 179, extra: 28, wrong_size: 0 }) === "16 sleeves are in the same place, 51 moved, 179 only on the job's sheet, 28 only on this draft.", 'the comparison in one line');
+ok(/7 at a place where we could not tell/.test(S.comparisonLine({ same: 1, place_only: 7, moved: 0, missing: 0, extra: 0 })), 'a match by place alone is not called the same');
+ok(!/last sheet of the PDF|Nothing in the way/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.checked\.framing/.test(read('src/components/SleeveDrawing.jsx')), 'the screen gives no all-clear of its own and sends nobody to the PDF for the comparison');
 
 ok(S.filePath('2', 'sheet.pdf', 'filed') === 'sleeve-drawings/2/sheet.pdf?set=filed' && S.filePath(null, 'sheet.pdf') === 'sleeve-drawings/all/sheets.pdf' && S.filePath(null, 'schedule.xlsx') === 'sleeve-drawings/all/schedule.xlsx', 'the files\' addresses');
 ok(S.fileNameOf('sleeve-drawings/2/drawing.dxf?set=filed', '2026-12-24') === 'Levelog_sleeves_DRAFT_floor_2_2026-12-24.dxf' && S.fileNameOf('sleeve-drawings/all/sheets.pdf', 'd') === 'Levelog_sleeves_DRAFT_all_floors_d.pdf', 'DRAFT is in every file name');
 ok(S.saveErrorText({ response: { status: 409, data: { detail: 'Somebody else just changed this.' } } }) === 'Somebody else just changed this.' && S.saveErrorText({ response: { status: 500 } }) === 'It was not saved. Try again.', 'a refused save says why');
 
-const own = [S.DRAFT_LINE, S.RULE_TITLE, S.RULE_WHY, card(FIX.ready.list).badge, S.ruleLine(FIX.ready.list.rule), read('src/components/SleeveDrawing.jsx').replace(/\/\/.*$/gm, '')].join(' ');
+const own = [S.DRAFT_LINE, S.RULE_TITLE, S.ruleWhy({}), card(FIX.ready.list).badge, S.ruleLine(FIX.ready.list.rule), read('src/components/SleeveDrawing.jsx').replace(/\/\/.*$/gm, '')].join(' ');
 ok(!/\bapproved\b|\bfinal\b|for construction/i.test(own), 'never "approved", "final" or "for construction"');
 const screen = read('app/projects/[id]/plan-tools.jsx');
 ok(/title="Sleeve drawing"/.test(screen) && /<SleeveDrawing /.test(screen) && /reloadSleeves\(\); \}/.test(screen), 'Takeoff & Model has the card and fetches it again after a reading');

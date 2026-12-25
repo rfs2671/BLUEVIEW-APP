@@ -67,11 +67,14 @@ class Taken:
         self.inside = inside
         self.boxes: List[Tuple[Any, Box]] = []           # writing and sleeves
         self.solid: List[Box] = []                       # columns: better left clear
+        self.open: set = set()                           # who may be crossed by a line, though never written over
         self.segs: List[Tuple[Any, Seg]] = []            # lines
         self._made: Optional[tuple] = None
         self.looked = 0                                  # places tried so far
 
-    def add(self, who: Any, boxes: Sequence[Box] = (), segs: Sequence[Seg] = ()):
+    def add(self, who: Any, boxes: Sequence[Box] = (), segs: Sequence[Seg] = (), open: bool = False):
+        if open:
+            self.open.add(who)
         self.boxes += [(who, b) for b in boxes]
         self.segs += [(who, s) for s in segs]
         self._made = None
@@ -84,13 +87,13 @@ class Taken:
     def _arrays(self):
         if self._made is None:
             f = lambda v: np.array(v, float).reshape(-1, 4)
-            self._made = f([b for _w, b in self.boxes]), f([s for _w, s in self.segs]), f(self.solid)
+            self._made = f([b for _w, b in self.boxes]), f([s for _w, s in self.segs]), f(self.solid), np.array([w in self.open for w, _b in self.boxes], bool)
         return self._made
 
     def cost(self, boxes: Sequence[Box], segs: Sequence[Seg], own: Sequence[Box] = (), stop: float = math.inf) -> float:
         """`own`: boxes this thing's lines are meant to touch (its sleeves)."""
         self.looked += 1
-        B, S, C = self._arrays()
+        B, S, C, free = self._arrays()
         x0, y0, x1, y1 = self.inside
         c = 0.0
         for b in boxes:
@@ -106,7 +109,7 @@ class Taken:
                 return c
         for s in segs:
             if len(B):
-                hit = _segment_hits(B, s)
+                hit = _segment_hits(B, s) & ~free
                 if own and hit.any():
                     for o in own:
                         hit &= ~np.all(np.abs(B - np.array(o)) < 1e-6, axis=1)
