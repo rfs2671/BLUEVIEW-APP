@@ -290,7 +290,7 @@ class Slabs:
     it joins nothing. A line, a leader, a dimension or a ring never joins two parts."""
 
     def __init__(self, pieces: Sequence[Sequence[tuple]], width: float, height: float, columns: Sequence[tuple], titles: Sequence[tuple] = (),
-                 heads: Sequence[tuple] = ()):
+                 heads: Sequence[tuple] = (), kept: Optional[list] = None):
         """`pieces`: the sheet's strokes as points. `columns`: their boxes. `titles`: the boxes of printed titles; a space with one in it
         is the paper round a drawing, not a slab. `heads`: the boxes of any other words printed large."""
         from PIL import Image, ImageDraw
@@ -307,8 +307,10 @@ class Slabs:
                 pen.line([(x, y) for x, y in pts], fill=1, width=1)
                 self.edges += [(*p, *q) for p, q in zip(pts, pts[1:])]
         straight = np.array(straight, dtype=float).reshape(-1, 4)
-        loose = _passes(straight, [p for p in pieces if len(p) > 2])
-        for (s, through), over, side in zip(_through(straight, at), loose, _sides(straight)):
+        if kept is None or not kept:
+            kept = [] if kept is None else kept
+            kept.append((_through(straight, at), _passes(straight, [p for p in pieces if len(p) > 2]), _sides(straight)))
+        for (s, through), over, side in zip(*kept[0]):
             if through and not side:                                   # the edge of a slab may run through the middles of its columns
                 self.grid.append(tuple(s))
             elif not over:
@@ -321,6 +323,10 @@ class Slabs:
         self.lone: List[Set[int]] = []                                 # the columns that stand free in one slab, slab by slab
         self.touch: List[Set[int]] = []                                # the columns in or at the edge of one slab
         self.held: List[Tuple[Set[int], Set[int]]] = []                # both, for each slab
+        self.boxes = [tuple(b) for b in columns]
+        self.near: List[Dict[int, float]] = [{} for _ in columns]      # round each column: the spaces right at it, by their share of its outline
+        self.paper: Set[int] = set()                                   # the spaces that are paper
+        self.round: Set[int] = set()                                   # those that go round a drawing with columns of its own
         self.dividers = _dividers(np.array([e for e in self.edges + self.grid if math.dist(e[:2], e[2:]) > 1.0], dtype=float).reshape(-1, 4), width, height)
         faces, n = ndimage.label(~ink)
         if n:
@@ -420,6 +426,8 @@ class Slabs:
             if whole and not free and not edge and (len(whole) > 1 or len(whole[0]) < len(columns)):
                 out[i] = True                                          # it goes round whole drawings and holds no column itself
                 continue
+            if whole:
+                self.round.add(i)
             # round one group that is every column of the sheet, slab or paper alike, nothing is added across it
             lone[i], touch[i], own_of[i] = free, free | edge | {c for cs in whole for c in cs}, free | edge
             if free or whole and (len(whole) > 1 or len(whole[0]) < len(columns)):
@@ -472,6 +480,13 @@ class Slabs:
         self.lone = [v for i, v in lone.items() if slab[i] and v]
         self.touch = [v for i, v in touch.items() if slab[i] and v]
         self.held = [(lone[i], v) for i, v in touch.items() if slab[i] and lone.get(i)]
+        self.paper = set(np.flatnonzero(out).tolist())
+        for c, b in enumerate(columns):
+            x0, y0, x1, y1 = max(int(b[0]) - 3, 0), max(int(b[1]) - 3, 0), min(int(b[2]) + 4, W - 1), min(int(b[3]) + 4, H - 1)
+            if x1 > x0 and y1 > y0:
+                line = np.concatenate([faces[y0, x0:x1 + 1], faces[y1, x0:x1 + 1], faces[y0:y1 + 1, x0], faces[y0:y1 + 1, x1]])
+                got, k = np.unique(line[line > 0], return_counts=True)
+                self.near[c] = dict(zip(got.tolist(), (k / max(k.sum(), 1)).tolist()))
 
     def _ruled_off(self, x0: float, y0: float, x1: float, y1: float) -> bool:
         """All four sides of a space lie on the sheet's border or on lines that divide the sheet."""
@@ -489,14 +504,55 @@ class Slabs:
         a, b = set(a), set(b)
         return any(free & a and v & b or free & b and v & a for free, v in self.held)
 
-    def by_themselves(self, at: Sequence[int]) -> List[int]:
-        """Of the columns in one slab with four and more: those that share no space of it with another. One alone in a space stands in a bay
-        only where the slab is seen to be cut into bays: two more of them hold columns that stand free. Else it may be the open corner of a
-        plan, closed by a beam or a lot line."""
-        n = Counter(at)
-        bays = lambda i, k: sum(i not in v and any(at[j] == k for j in v) for v in self.lone)            # noqa: E731
-        return [i for i, k in enumerate(at) if k > 0 and n[k] >= 4 and not any(i in t and any(j != i and at[j] == k for j in t) for t in self.touch)
-                and not (any(i in v for v in self.lone) and bays(i, k) >= 2)]
+    def by_themselves(self, at: Sequence[int], marks: Sequence[str] = ()) -> List[int]:
+        """Of the columns in one slab, those that nothing shows to stand in it. That a space closed by lines lies at a slab shows nothing: it
+        may be the open corner of the plan, a yard or a court with a detail in it. A column on its rim proves nothing about what stands in it,
+        and two things in one such space do not prove each other. A space that goes round a drawing is the one where they stand as far as they
+        stand free in it, as in a slab round a court, and not at it, as in a yard round a building. A column is shown
+          by the slab       it stands in the space, or at the edge of the space, where more than half of the columns stand
+          by the frame      two spaces and more, the main one aside, meet at it, and none goes most of the way round it: beams run into it. What only leans on the
+                            rim of a space has that space on three sides
+          by the lines      it stands on the crossing of the lines of two others, across and down, that do not stand in its own space; or a row
+                            of its own space does, each of it on the line of another outside
+          by its bay        two others that are shown stand free in the same space
+          by its mark       the mark stands nowhere else among several that all do so: a set that names its columns one by one"""
+        n = Counter(marks)
+        out: List[int] = []
+        for k, many in Counter(at).items():
+            ids = [i for i, q in enumerate(at) if q == k]
+            if k <= 0 or many < 2:
+                continue
+            of: Dict[int, int] = Counter(f for i in ids for f, v in self.near[i].items() if v >= (0.9 if f in self.round else 0.42) and f not in self.paper)
+            main = max(of, key=lambda f: (of[f], -f)) if of else 0
+            if 2 * of.get(main, 0) <= many or of[main] < 2:
+                main = 0
+            home = {i: max(self.near[i], key=lambda f: self.near[i][f]) if self.near[i] else 0 for i in ids}
+
+            def framed(i) -> bool:
+                return sum(v >= 0.15 and f not in self.paper and f != main for f, v in self.near[i].items()) >= 2 and max(self.near[i].values()) <= 0.6
+            shown = {i for i in ids if main and self.near[i].get(main, 0.0) >= 0.5 or framed(i) or n and n[marks[i]] == 1}
+            # in line with one that stands elsewhere, each way
+            by = {i: [any(self._in_line(i, j, ax) for j in ids if j != i and (j in shown or home[j] != home[i])) for ax in (0, 1)] for i in ids}
+            lined = {i for i in ids if all(by[i]) or
+                     any(by[i][ax] and any(j != i and by[j][ax] and self._in_line(i, j, 1 - ax) for j in ids) for ax in (0, 1))}
+            # in the corner of the slab two of its four sides face it: with one of those on another's line that is a column of it
+            # (the beams that run into it take their part of those two)
+            faces = lambda i: self.near[i].get(main, 0.0) >= (0.3 if all(f == main or f in self.paper or f in self.round for f in self.near[i]) else 0.42)         # noqa: E731
+            lined |= {i for i in ids if main and faces(i) and any(self._in_line(i, j, ax) for j in shown - {i} for ax in (0, 1))}
+            shown |= lined
+            # a space in which two shown ones stand free is a bay of the slab: a column on the rim of a yard or of a court has one side to it, or two
+            bays = {f for f, v in Counter(f for i in shown for f, v in self.near[i].items() if v >= 0.75).items() if v >= 2} - self.paper - self.round
+            shown |= {i for i in ids if any(self.near[i].get(f, 0.0) >= 0.5 for f in bays)}
+            out += [i for i in ids if i not in shown]
+        return sorted(out)
+
+    def _in_line(self, i: int, j: int, ax: int) -> bool:
+        """Two columns stand on one line: their middles, or the same faces of both; or the face that one at an edge turns to it and the
+        middle of the other: the edge runs on along the line."""
+        a, b = self.boxes[i], self.boxes[j]
+        if self.near[i] and max(self.near[i].values()) <= 0.6 and min(abs(a[ax] - (b[ax] + b[ax + 2]) / 2), abs(a[ax + 2] - (b[ax] + b[ax + 2]) / 2)) <= 0.6:
+            return True
+        return abs(a[ax] + a[ax + 2] - b[ax] - b[ax + 2]) <= 2.0 or abs(a[ax] - b[ax]) <= 0.6 or abs(a[ax + 2] - b[ax + 2]) <= 0.6
 
     def large(self, k: int, boxes: Sequence[tuple]) -> bool:
         """More than a column and what touches it."""
@@ -577,8 +633,15 @@ def _passes(seg: np.ndarray, bent: Sequence[Sequence[tuple]], least: float = 60.
     n = np.hypot(seg[:, 2] - seg[:, 0], seg[:, 3] - seg[:, 1])
     more = [(*a, *b) for p in bent for a, b in zip(p, p[1:])]
     every = np.concatenate([seg, np.array(more, dtype=float).reshape(-1, 4)])
+    lo, hi, whole = np.minimum(every[:, :2], every[:, 2:]), np.maximum(every[:, :2], every[:, 2:]), every
+    r = 1.5 * free + 3.0
     for i in np.nonzero(n >= least)[0]:
         x, y = seg[i, 0], seg[i, 1]
+        near = np.zeros(len(whole), dtype=bool)
+        for px, py in (seg[i, :2], seg[i, 2:]):                        # what meets an end lies at it
+            near |= (lo[:, 0] <= px + r) & (hi[:, 0] >= px - r) & (lo[:, 1] <= py + r) & (hi[:, 1] >= py - r)
+        ids = np.nonzero(near)[0]
+        every = whole[ids]
         u = (seg[i, 2:] - seg[i, :2]) / n[i]
         # the other strokes, along this one and across it
         a, b = ((every[:, k] - x) * u[0] + (every[:, k + 1] - y) * u[1] for k in (0, 2))
@@ -589,7 +652,7 @@ def _passes(seg: np.ndarray, bent: Sequence[Sequence[tuple]], least: float = 60.
             steep = np.abs(d - c) > 1e-6
             at = np.where(steep, a + (b - a) * np.clip(-c / np.where(steep, d - c, 1.0), 0.0, 1.0), np.clip(t, np.minimum(a, b), np.maximum(a, b)))
             meets &= np.abs(at - t) <= free
-            meets[i] = False
+            meets[ids == i] = False
             ends.append(bool(meets.any()))
         out[i] = not any(ends)
     return out
@@ -807,6 +870,7 @@ class Reading:
         self.past: List[int] = []                           # columns beyond the labelled grid lines, on a sheet with no slab edge
         self.again: List[int] = []                          # columns whose mark stands twice where every mark names one place
         self.at: List[int] = []
+        self.alone: List[int] = []                          # columns in a space that nothing shows to be the plan's slab
         self.under: List[Tuple[str, tuple]] = []           # titles of other plans: a column right over one may be that plan's
         self.drawings: Optional[Drawings] = None
 
@@ -832,9 +896,10 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
     if whole:
         r.drawings = slabs
         # a column that shares no space of the slab with another one, off the labelled lines, is joined to the plan by strokes alone
-        for i in slabs.by_themselves(at):
+        for i in slabs.by_themselves(at, [c["mark"] for c in columns]):
             if not _on_lines(grid, [columns[i]]):
                 at[i] = -(i + 1)
+                r.alone.append(i)
     else:                                                              # no slab edge: the ink that hangs together, and that proves nothing
         r.drawings, at = draw, _linked_parts(page, draw, boxes, columns)
         r.drawings = at.pop()
@@ -939,6 +1004,10 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
     one_floor = len(levels) <= 1
     if len(tied) == 1 and not (not one_floor and len(fit) > 1):
         main = tied[0]
+        plan = _most(fit, n_of)
+        if one_floor and n_of(main) <= 2 and plan and plan != main and n_of(plan) >= 4 and plan not in r.titles:
+            main = plan                                                # a detail that stands nearer to the title than the plan does
+            r.why.append("the title of the floor stands nearer to a drawing of one or two columns than to the plan")
     elif len(tied) > 1 and one_floor:                                  # each is titled for the floor, so each is a part of its number or all of it
         main = max(tied, key=lambda k: (n_of(k), -k))
         r.why.append("two drawings on this sheet are titled for the same floor")
@@ -1038,9 +1107,9 @@ def _slabs_of(page, pieces, boxes, heads) -> Tuple[Optional["Slabs"], List[int],
         return None, [], False, False
     sure = [h["box"] for h in heads if h["strong"] and (h["sure"] or h["role"] != "other")]
     large = [h["box"] for h in heads if h["strong"] and h["role"] == "other"]
-    best = None
+    best, kept = None, []
     for titles in ([sure, []] if sure else [[]]):
-        got = Slabs(pieces, page.width, page.height, boxes, titles, large)
+        got = Slabs(pieces, page.width, page.height, boxes, titles, large, kept)
         at = [got.of(b) for b in boxes]
         n = Counter(at)
         held = sum(v for k, v in n.items() if k and (v >= 2 or got.large(k, boxes)))

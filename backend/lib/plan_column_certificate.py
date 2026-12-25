@@ -58,6 +58,9 @@ FACTS: Dict[str, Tuple[str, str]] = {
     # ── what it is instead ──
     "runs_on": ("line", "a space between lines of other things: every side of it runs on past it"),
     "treads": ("row", "one of a row of like spaces side by side, as the treads of a stair or the cells of a table are"),
+    "flights": ("line", "the space between two flights of a stair: the treads of both end on its two long sides"),
+    "landing": ("row", "at the end of a flight of treads, as the landing of a stair is"),
+    "wall_ends": ("joined", "a length of wall from one wall to another: at both its ends it meets one"),
     "hatch_space": ("line", "the space between two lines of a hatch"),
     "bar_side": ("line", "a space beside a reinforcing bar: one of its sides is a bar"),
     "layer": ("layer", "drawn with the lines of something else: on the drawing's own layers for the slab's edge, bars, beams and footings, dimensions, labels, grid or what is "
@@ -69,6 +72,14 @@ FACTS: Dict[str, Tuple[str, str]] = {
     "arrow": ("line", "the arrow head at the end of a line"),
     "opening": ("sign", "an opening: crossed from corner to corner and larger than any column"),
     "opening_words": ("text", "with the words of an opening or a stair in it"),
+    "opening_named": ("text", "with the words of an opening right at it, or on a leader to it"),
+    "half": ("form", "one half of the circle of a sign, cut across its middle"),
+    "rooms": ("form", "a wall round a room: it is drawn in one piece with a space of two feet and more left out of it"),
+    "wall_tag": ("text", "with the mark of a wall in it"),
+    "north_part": ("sign", "on the circle of a north arrow, which has the letter N at it"),
+    "pointed": ("form", "pointed, as the needle of a compass is"),
+    "legend": ("row", "under the heading of the legend, with words beside it that explain it"),
+    "stair_way": ("text", "with the way of a stair, UP or DN, in it"),
     "leader_side": ("line", "a space beside a leader or dimension line: one of its sides is that line, with its arrow head on it"),
     "holds": ("joined", "a counted column of its own mark stands whole inside it, so it is a beam, a cap or a pier under that column"),
     "within": ("joined", "inside the outline of a counted column, where no second one stands"),
@@ -100,7 +111,7 @@ FACTS: Dict[str, Tuple[str, str]] = {
     "schedule_ends": ("schedule", "the schedule ends it at this floor"),
 }
 #: the facts that say what a thing is instead of a column of this floor
-IS_ELSE = frozenset(("leader_side holds within in_sign bar_side layer between wall_run step goes_under runs_on treads hatch_space arrow opening opening_words sheet_ref grid_label note_number wall_mark elsewhere in_table "
+IS_ELSE = frozenset(("leader_side holds within in_sign bar_side layer between wall_run step goes_under runs_on treads flights landing stair_way wall_ends opening_named rooms wall_tag north_part legend hatch_space arrow opening opening_words sheet_ref grid_label note_number wall_mark elsewhere in_table "
                      "other_table title_sign north needle circles_alike dots_alike tags_alike tag_of letter lettering bar leader pointer panel sentence text_size bar_count schedule_ends").split())
 #: named, and counted all the same: only its size is a question
 COUNTED_KINDS = ("size_contradiction", "size_gap")
@@ -110,7 +121,7 @@ _LOOKS = ("size", "unfilled", "other_fill", "shape", "broken")
 #: what a thing is -> the differences that may stand as its second fact. Closed. A word in it, a sign, a wall in line with it, a place: none
 PAIRS: Dict[str, Tuple[str, ...]] = {
     # the lines of the sheet show what it is: a space they leave, with no outline of its own
-    "runs_on": _LOOKS, "treads": _LOOKS, "hatch_space": _LOOKS, "bar_side": _LOOKS + ("long",), "leader_side": _LOOKS, "between": _LOOKS,
+    "runs_on": _LOOKS, "treads": _LOOKS + ("long",), "flights": _LOOKS, "hatch_space": _LOOKS, "bar_side": _LOOKS + ("long",), "leader_side": _LOOKS, "between": _LOOKS,
     "step": ("other_fill", "small", "thin"), "goes_under": ("unfilled", "other_fill", "size"),
     # the drawing's own layers name it: that it has an odd size says nothing more, a post may have one
     "layer": ("unfilled", "other_fill", "broken", "shape", "small", "thin"),
@@ -120,10 +131,10 @@ PAIRS: Dict[str, Tuple[str, ...]] = {
     "panel": ("unfilled", "other_fill", "size"), "overlaps": ("unfilled", "other_fill", "broken"),
     "holds": _LOOKS, "within": _LOOKS + ("small", "thin"),
     # signs with a form of their own on the paper
-    "grid_label": ("line_out",), "arrow": ("sign_size",), "north": ("needle",), "sheet_ref": ("halved",), "letter": ("thin", "small"), "lettering": ("thin", "small", "other_text"),
-    "in_sign": ("small", "thin", "loose"),
+    "opening_words": ("crossed",), "north_part": ("pointed",), "legend": ("outside", "apart"), "wall_tag": ("long",), "rooms": ("long",), "grid_label": ("line_out",), "arrow": ("sign_size",), "north": ("needle",), "sheet_ref": ("halved",), "letter": ("thin", "small"), "lettering": ("thin", "small", "other_text"),
+    "in_sign": ("small", "thin", "loose", "half"),
     # a wall by the mark of the wall schedule, longer than any column can be; and what is written on something so long
-    "wall_mark": ("long",), "wall_run": ("long", "no_end"), "bar_words": ("long",),
+    "wall_mark": ("long",), "wall_run": ("long", "no_end"), "wall_ends": ("long",), "bar_words": ("long",),
     # a mark of the schedule, not an outline
     "sentence": ("no_outline",), "text_size": ("no_outline",), "bar_count": ("no_outline",),
     "schedule_ends": ("drawn_broken_here", "drawn_empty_here", "broken", "unfilled", "not_shown", "nothing_open"),

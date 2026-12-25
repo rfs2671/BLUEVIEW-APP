@@ -1476,7 +1476,8 @@ def _corroborate_below(staged: List[tuple]) -> None:
 
 
 def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
-              track: Optional[str] = None, borrowed_from: Optional[str] = None) -> Dict[str, Any]:
+              track: Optional[str] = None, borrowed_from: Optional[str] = None,
+              tick: Optional[Callable[[int, int], None]] = None) -> Dict[str, Any]:
     """Every structural element of one drawing track, as rows. `pages` are
     the track's index rows (sheet_number, sheet_title, page_id, ...) and
     `open_page(row)` a PlanPage - plan_glyph_pass.run_pass's contract.
@@ -1515,7 +1516,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     # whether or not the sheet pairs, and put among a paired sheet's elements below
     from lib import plan_columns_by_mark as CM
     try:
-        columns = CM.read_set(pages, open_page)
+        columns = CM.read_set(pages, open_page, tick)
         if columns:
             summary["columns_by_mark"] = CM.report(columns)
     except Exception as e:                                                # noqa: BLE001 - recorded, and said by the takeoff
@@ -1641,23 +1642,35 @@ def _structural_pages(pages: Sequence[dict]) -> List[dict]:
 
 
 def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],
-               *, source: str = "filed") -> Dict[str, Dict[str, Any]]:
+               *, source: str = "filed", tick: Optional[Callable[[int, int], None]] = None) -> Dict[str, Dict[str, Any]]:
     """run_track per drawing track (server._glyph_pages' (track, pages)).
 
     A TRACK WITH NO STRUCTURAL SHEETS USES `source`'S (operator 2026-10-28):
     the owner's post-CO set prints no S sheet, so its plans are read against
     the filed set's S-1xx - and every row says "structure per filed set
-    S-1xx; the owner's set has no structural sheets"."""
+    S-1xx; the owner's set has no structural sheets". `tick(sheets read, sheets in all)` runs over every track."""
     by = {t: list(ps) for t, ps in tracks}
     out = {}
-    for t, ps in tracks:
+    sheets = [len(_structural_pages(ps)) or len(_structural_pages(by.get(source, ()))) for _t, ps in tracks]
+    before = [0]
+
+    def told(i: int) -> Optional[Callable[[int, int], None]]:
+        if not tick:
+            return None
+        start = before[0]
+
+        def one(done: int, total: int) -> None:
+            before[0] = start + done
+            tick(start + done, start + total + sum(sheets[i + 1:]))
+        return one
+    for i, (t, ps) in enumerate(tracks):
         own = _structural_pages(ps)
         if own or t == source or source not in by:
-            out[t] = run_track(ps, open_page, track=t)
+            out[t] = run_track(ps, open_page, track=t, tick=told(i))
         else:
             borrowed = [p for p in _structural_pages(by[source])
                         if str(p.get("page_id")) not in {str(q.get("page_id")) for q in ps}]
-            out[t] = run_track(list(ps) + borrowed, open_page, track=t, borrowed_from=source)
+            out[t] = run_track(list(ps) + borrowed, open_page, track=t, borrowed_from=source, tick=told(i))
     return out
 
 

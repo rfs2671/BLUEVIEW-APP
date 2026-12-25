@@ -2146,13 +2146,13 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
 
 
 def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], *,
-                   project_id: str, company_id: Optional[str]) -> Dict[str, Any]:
+                   project_id: str, company_id: Optional[str], tick: Optional[Callable[[int, int], None]] = None) -> Dict[str, Any]:
     """plan_structural.pass_rows, run once, that ALSO hands back the rows with their S->A residuals.
     The stored structure rows and track rows are exactly pass_rows'; `clash_input` is the same
     rows through with_s_residuals (the run's summary pairs hold the rms_in / max_in that no stored
     row carries), for check_gated. One structure run serves both."""
     from lib import plan_structural as S
-    out = S.run_tracks(tracks, open_page)
+    out = S.run_tracks(tracks, open_page, **({"tick": tick} if tick else {}))
     rows: List[dict] = []
     clash_in: List[dict] = []
     for t, _pages in tracks:
