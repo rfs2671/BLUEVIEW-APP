@@ -226,7 +226,8 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     tags = _natural(str(s["tag_id"]) for v in stacks.values() for s in v if s.get("tag_id"))
     kinds = [k for k in dict.fromkeys([_kind_of(f.get("system")) for f in g] + [_kind_of(x) for v in stacks.values() for s in v for x in s.get("pipe_systems") or []]) if k]
     ends = [fl for fl in floors if any((f.get("of_kind") or f["kind"]) == "pipe_in_hold_down_zone" or any(s.get("hold_down_end") for s in f.get("stacks") or []) for f in by[fl])]
-    upright = [fl for fl in floors if stacks[fl]]
+    rounds = {fl: list(dict.fromkeys(_kind_of(f.get("system")) or "" for f in by[fl] for p in f.get("pieces") or [] if p.get("piece") == "upright")) for fl in floors}
+    upright = [fl for fl in floors if stacks[fl] or rounds[fl]]
     a = g[0].get("a_sheet") or {}
     page = {fl: (by[fl][0].get("a_sheet") or {}) for fl in floors}
     ppi = _scale(ctx, page[pic].get("page_id"))
@@ -259,11 +260,13 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     for fl in floors:
         fs = by[fl]
         t = _natural(str(s["tag_id"]) for s in stacks[fl] if s.get("tag_id"))
-        k = [v for v in dict.fromkeys(_kind_of(f.get("system")) for f in fs) if v]
+        k = [v for v in dict.fromkeys(_kind_of(f.get("system")) for f in fs if not f.get("pieces") or any(p.get("piece") != "upright" for p in f["pieces"])) if v]
+        up = [v for v in rounds[fl] if not t]              # a tagged pipe is named by its tag
         n = _no_list([str((f.get("plumbing") or {}).get("sheet_number") or "") for f in fs])
         deep = max((f.get("overlap_in") or 0.0) for f in fs) > 0
         inches = round(max((f.get("overlap_in") or 0.0) for f in fs) * REG_PT_PER_IN / ppi, 1) if ppi else 0.0
-        bits = [f"{_list(t)} stand{'s' if len(t) == 1 else ''} in it" if t else "", f"{_list(k)} lines are drawn {'in' if deep else 'at the face of'} it" if k else "",
+        bits = [f"{_list(t)} stand{'s' if len(t) == 1 else ''} in it" if t else "",
+                (f"an upright {(up[0] + ' ') if up[0] else ''}pipe stands in it" if len(up) == 1 else f"upright {_list([v for v in up if v])} pipes stand in it") if up else "", f"{_list(k)} lines are drawn {'in' if deep else 'at the face of'} it" if k else "",
                 "some at an end post" if fl in ends else ""]
         detail.append((_cap(_said([fl])), f"{n}: " + "; ".join(v for v in bits if v) + (f"; up to {inches:.1f} in into it" if inches else "")))
     if ends:

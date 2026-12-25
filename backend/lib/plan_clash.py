@@ -508,11 +508,21 @@ def within_tolerance(overlap_in: float, residual: Optional[dict]) -> bool:
 # ══════════════════════════════════════════════════════════════════════════
 
 def _pieces(prow: dict):
-    """(kind, index, points, system) for every piece a pipe_segments row draws."""
-    for i, s in enumerate(prow.get("segments") or []):
-        yield "straight", i, [[s[0], s[1]], [s[2], s[3]]], (s[4] if len(s) > 4 else None)
-    for i, c in enumerate(prow.get("curves") or []):
-        yield "curved", i, [list(p) for p in c[0]], (c[1] if len(c) > 1 else None)
+    """(kind, index, points, system) for every pipe a pipe_segments row draws: "straight" or "curved" for a pipe that runs, its dashes joined, and
+    "upright" for one seen from its end (its circle). The letters and ticks of the line are no pipe and are not in it (lib.plan_pipe_strokes)."""
+    from lib import plan_pipe_strokes as S
+    segs, curves = prow.get("segments") or [], prow.get("curves") or []
+    key = (id(prow), id(segs), len(segs), len(curves), str(segs[0]) if segs else None, str(segs[-1]) if segs else None)
+    if key not in _SPLIT:
+        if len(_SPLIT) >= 64:
+            _SPLIT.clear()
+        _SPLIT[key] = (prow, S.split(segs, curves))        # the row is kept with it, so that its id stays its own
+    for p in _SPLIT[key][1]:
+        yield p["what"], p["index"], [list(q) for q in p["points"]], p["name"]
+
+
+#: the pipes of the rows read last, each worked out once
+_SPLIT: Dict[Tuple, Tuple[dict, List[dict]]] = {}
 
 
 def _flag_id(*parts) -> str:
@@ -1018,6 +1028,8 @@ def components(pieces: Sequence[dict], join_pt: float = JOIN_PT) -> List[List[di
 
 
 def is_riser(comp: Sequence[dict], max_in: float = RISER_MAX_IN) -> bool:
+    if len(comp) == 1 and comp[0]["piece"] == "upright":
+        return True
     if any(p["piece"] != "curved" for p in comp):
         return False
     xs = [q[0] for p in comp for q in p["points"]]
@@ -1028,7 +1040,7 @@ def is_riser(comp: Sequence[dict], max_in: float = RISER_MAX_IN) -> bool:
 def run_riser_counts(pieces: Sequence[dict]) -> Dict[str, int]:
     """{"runs", "risers"}: connected horizontal runs of pipe and riser circles among the pieces,
     beside the piece count (8 curved pieces round one riser are 1 riser, not 8 pipes)."""
-    comps = components(pieces)
+    comps = [[p] for p in pieces if p["piece"] == "upright"] + components([p for p in pieces if p["piece"] != "upright"])
     risers = sum(1 for c in comps if is_riser(c))
     return {"runs": len(comps) - risers, "risers": risers}
 
@@ -1036,7 +1048,7 @@ def run_riser_counts(pieces: Sequence[dict]) -> Dict[str, int]:
 def _counts(pieces: Sequence[dict], tol_in: float) -> dict:
     return {**run_riser_counts(pieces), "pieces": len(pieces),
             "straight": sum(1 for p in pieces if p["piece"] == "straight"),
-            "curved": sum(1 for p in pieces if p["piece"] == "curved"),
+            "curved": sum(1 for p in pieces if p["piece"] != "straight"),
             "in_hold_down_zone": sum(1 for p in pieces if p["hold_down_end"]),
             "touching_end_post": sum(1 for p in pieces if p["hold_down_in"] == 0)}
 

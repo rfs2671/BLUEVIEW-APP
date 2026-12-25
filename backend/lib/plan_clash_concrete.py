@@ -960,6 +960,30 @@ def _once(risers: List[dict], ppi: Optional[float]) -> List[dict]:
     return out
 
 
+def _loose_uprights(pipe_rows: Sequence[dict], risers: Sequence[dict], plumbing: Sequence[dict], ppi: float) -> List[dict]:
+    """The upright pipes drawn on the pipe lines (a circle made of separate strokes) that no other reading has: neither a tagged pipe nor one of the
+    symbols without a tag, which have their own places. Each is a pipe like any other to the concrete."""
+    out: List[dict] = []
+    for row in pipe_rows:
+        rounds = [p for p in C._pieces(row) if p[0] == "upright"]
+        if not rounds:
+            continue
+        pid = str(row.get("plumbing_page_id"))
+        have = [(t["footprint_arch"]["x"], t["footprint_arch"]["y"]) for t in risers]
+        have += [tuple(s["at_arch"][:2]) for r in plumbing if r.get("record_type") == "pipe_symbols" and str(r.get("plumbing_page_id")) == pid
+                 for k in ("symbols", "unread", "unproven", "other") if isinstance(r.get(k), list) for s in r[k] if isinstance(s, dict) and s.get("at_arch")]
+        for _k, _i, pts, system in rounds:
+            x, y = sum(q[0] for q in pts[:-1]) / (len(pts) - 1), sum(q[1] for q in pts[:-1]) / (len(pts) - 1)
+            r_ = math.dist((x, y), pts[0])
+            if any(math.dist((x, y), h) <= max(r_, 2.0 * ppi) for h in have):
+                continue
+            have.append((x, y))
+            out.append({"source": "riser", "footprint_arch": {"type": "circle", "x": x, "y": y, "r": r_, "frame": "arch_page_pt", "size_confirmed": False}, "system": system,
+                        "systems": [system] if system else [], "tag_id": None, "plumbing_sheet": row.get("plumbing_sheet"), "pipe": True, "lettered_size": None,
+                        "registration": C._margin_view(row.get("registration")), "row": row})
+    return out
+
+
 def _risers(prows: Sequence[dict], ppi: Optional[float] = None) -> List[dict]:
     out = []
     for r in prows:
@@ -1443,6 +1467,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
         typical = floors if (len(floors) > 1 and all(f.isdigit() for f in floors)) else []
         risers = _risers(prow_by.get(key, []), ppi)
         pipe_rows = [r for r in prow_by.get(key, []) if r.get("record_type") == "pipe_segments"]
+        loose = _loose_uprights(pipe_rows, risers, plumbing, ppi)
         for fl in floors:
             # a floor reads the structural sheets when one is placed on its plan; only otherwise the redraw ON THAT
             # FLOOR'S OWN sleeve sheet (a typical plan has one redraw per floor, each from its own sheet)
@@ -1527,7 +1552,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     s_view = e.get("registration")
                     e_box = [f_(q[a_] for q in e["polygon_a"]) for f_ in (min, max) for a_ in (0, 1)]
                     # vertical: risers, then sleeves
-                    for source, things in (("riser", risers), ("sleeve", my_sleeves)):
+                    for source, things in (("riser", risers + loose), ("sleeve", my_sleeves)):
                         keep, within = [], []
                         for t in things:
                             if id(t) not in reach:
@@ -1583,7 +1608,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                         if not pieces:
                             continue
                         riser_ids = set()
-                        for comp in C.components(pieces):
+                        riser_ids.update(id(p_) for p_ in pieces if p_["piece"] == "upright")          # whatever line touches it, it is no ceiling pipe
+                        for comp in C.components([p_ for p_ in pieces if p_["piece"] != "upright"]):
                             if C.is_riser(comp):
                                 riser_ids.update(id(p_) for p_ in comp)
                         runs = [p_ for p_ in pieces if id(p_) not in riser_ids]

@@ -312,7 +312,7 @@ class CombinedBaily(unittest.TestCase):
 
     def test_a_ceiling_run_hits_no_beam_and_the_floor_says_beam_depth_is_not_checked(self):
         pr = {"record_type": "pipe_segments", "track": "t", "plumbing_page_id": "p3", "plumbing_sheet": "P-103", "a_sheet": dict(A3),
-              "segments": [[[90, 110], [130, 110]]], "segments_p": [], "runs": [{"points": [[90, 110], [130, 110]]}],
+              "segments": [[90, 110, 130, 110, None]], "segments_p": [], "runs": [{"points": [[90, 110], [130, 110]]}],
               "systems": {}, "registration": dict(REG)}
         r = run([struct("beam", box(100, 100, 20, 20))], [pr])
         self.assertEqual(r["flags"] + r["within_tolerance"], [])
