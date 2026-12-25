@@ -153,3 +153,22 @@ def test_the_scale_is_read_before_anything_is_measured(monkeypatch):
     assert said(RUN.compare(job, lambda p: Pg())) == []
     monkeypatch.setattr(SL, "page_scale", lambda pg: (None, "none printed"))
     assert len(said(RUN.compare(job, lambda p: Pg()))) == 1             # and a plan that prints none is still named
+
+
+@pytest.mark.parametrize("shape", [False, True])
+def test_a_shape_nobody_could_read_does_not_undo_a_steel_floors_check(shape):
+    """One unread shape on a steel plan is named; the frame that was read and compared stays compared."""
+    from lib import plan_clash as C
+    from tests import test_clash_steel_buildings as T
+    st, pl = T.base()
+    for f in "123":
+        st += [T.member("beam", f, (100, 100, 300, 108)), T.member("shear_wall", f, (500, 100, 506, 200), "SW 1")]
+        pl += [T.pipe(f, 200, 104, "S-3"), T.pipe(f, 503, 150, "S-4")]
+    pages = [dict(r(f), file_id="x", page_number=1, file_name="x.pdf") for f in "123" for r in (T.a_ref, T.p_ref, T.s_ref)]
+    reg = next(r["registration"] for r in st if r.get("registration"))
+    skips = [{"track": "filed", "a_sheet": T.a_ref(f), "s_sheet": T.s_ref(f), "levels": [f"FLOOR_{f}"], "registration": reg, "elements": 4,
+              "areas": [{"box": [800, 800, 830, 830], "cells": [[800, 800, 830, 830]], "style": "dots"}]} for f in "123"] if shape else []
+    res = C.check_gated(st, pl, pages, scales={T.a_ref(f)["page_id"]: 1.5 for f in "123"}, skips=skips, page_tracks={p["page_id"]: "filed" for p in pages})
+    rows = [r for r in res["floors"] if r["floor"] in "123"]
+    assert len(rows) == 3 and all(r["status"] != "not_checked" and "against the structural walls and frames" in r["text"] for r in rows), [r["text"] for r in rows]
+    assert not [c for c in res.get("coverage") or [] if "nothing is compared with structure" in str(c)]

@@ -1705,6 +1705,11 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
     for sr in sleeve_sheets:
         unread_kinds.setdefault(sr.get("track"), set()).update([None] if sr.get("status") != "read" else [o.get("system") for o in sr.get("left_out") or []])
     cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=dict(facts or {}, holes_left_out=marks_left, hole_marks_unread=unread_kinds), skips=skips)
+    # a plan of a steel or wood frame reaches the concrete rules only for a shape nobody could read: with no concrete and no hole on it there is no
+    # concrete reading to report, and the frame's own reading is what the floor's line goes by
+    members = ("columns", "shear_walls", "beams", "sleeves", "openings")
+    cx["coverage"] = [c for c in cx["coverage"] if (c.get("track"), str((c.get("a_sheet") or {}).get("page_id"))) not in steel_keys
+                      or any((c.get("counts") or {}).get(k) for k in members)]
     #: the rows whose sheets are shown to be one floor (never stored): what more_checks reads
     res["gated"] = {k: _both(res["gated"][k], cx["gate"][k]) for k in ("structure", "plumbing", "sleeves")}
     nc = list(res["not_checked"]) + list(cx["not_checked"])
