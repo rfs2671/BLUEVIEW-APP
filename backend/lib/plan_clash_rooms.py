@@ -2611,7 +2611,8 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         f = min(g, key=lambda q: q["left_in"])
         proven = all(M.lined_up(ctx, track, q["floor"]) for q in g)
         sure = proven and all(q["takes_in"] > q["err"] for q in g)
-        items.append(width_item(f, f["sheet"]["page"], track, [q["floor"] for q in g], M.FLAG if sure else M.SITE, f["err"], proven))
+        items.append(dict(width_item(f, f["sheet"]["page"], track, sorted((q["floor"] for q in g), key=FO.rank), M.FLAG if sure else M.SITE, f["err"], proven),
+                          _spot=(f["sheet"]["arch"], *f["spot"])))
     slight = 0
     widths = list(zip(items, [{id(r) for q in g for r in [q["row"], *(m["row"] for m in q["mates"])]} for g in groups]))
     for g in _doors_over_floors(in_doors, beside, track):
@@ -2620,7 +2621,8 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         if all(q["takes_in"] <= min(q["err"], DOOR_STOP_IN) for q in g):
             slight += len(g)                                       # less than a door's own frame, and less than the sheets can be off
             continue
-        it = door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] for q in g) else M.SITE, worst, proven)
+        it = dict(door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] for q in g) else M.SITE, worst, proven),
+                  _spot=(g[0]["sheet"]["arch"], *g[0]["spot"]))
         near = next((w for w, rows in widths if {id(r) for q in g for r in q["rows"]} <= rows and set(it["floors"]) <= set(w["floors"])), None)
         if near is None:
             items.append(it)

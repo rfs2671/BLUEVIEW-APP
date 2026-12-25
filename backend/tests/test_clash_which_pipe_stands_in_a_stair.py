@@ -4,7 +4,6 @@ import json
 import pytest
 
 from lib import plan_clash as C
-from lib import plan_clash_boxes as B
 from tests import test_a_missing_hole_is_said_truly as A
 from tests import test_pipes_and_holes_are_matched_one_to_one as T
 
@@ -42,7 +41,7 @@ def test_a_kind_nobody_could_read_is_asked_about_on_site(tag, name):
     assert "engineer" not in said.lower() and "no place" not in said
 
 
-@pytest.mark.parametrize("kind", sorted(B.MAY_STAND))
+@pytest.mark.parametrize("kind", ["fire", "fire protection", "fire standpipe", "sprinkler", "standpipe"])
 def test_a_pipe_that_serves_the_stair_is_no_place(kind):
     assert _list((kind,), "SP-1", "STAIR B") == []
 

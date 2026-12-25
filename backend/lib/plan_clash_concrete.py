@@ -1535,12 +1535,14 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                         for system, ps in sorted(bysys.items()):
                             keep = [p_ for p_ in ps if not C.within_tolerance(p_["overlap_in"], res)]
                             tolp = [p_ for p_ in ps if C.within_tolerance(p_["overlap_in"], res)]
-                            for part, out_list, tl in ((keep, flags, False), (tolp, tol_items, True)):
+                            # ALL the pieces of the run at this member are ONE item, and its deepest true overlap says what it is: a dash of it that
+                            # only just reaches the concrete is not a second place, and never a milder one
+                            for part, out_list, tl in ((keep + tolp, flags, False),) if keep else ((tolp, tol_items, True),):
                                 if not part:
                                     continue
                                 ents = [dict(p_, what="pipe run", relation="drawn across it in plan", centre_inside=None,
                                              centre_depth_in=None, gap_in=None, size_confirmed=True,
-                                             plumbing_sheet=prow.get("plumbing_sheet")) for p_ in part]
+                                             within=bool(keep) and any(p_ is q_ for q_ in tolp), plumbing_sheet=prow.get("plumbing_sheet")) for p_ in part]
                                 it = _flag_item(KIND_H, e, ents, fl, typical, a_ref, track, "pipe",
                                                 res, ppi, str(prow.get("plumbing_sheet")), note, drawn_as, tl,
                                                 g["basis"].get((track, a_pid)))
@@ -2226,7 +2228,7 @@ def _geo_of(it: dict) -> dict:
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"),
-            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in")}
+            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within")}
                          for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
@@ -2463,7 +2465,8 @@ def site_sentence(members: Sequence[dict]) -> str:
     deep = max(ov, dp)
     if deep >= 0.05:
         what = "overlapping the concrete" if ov >= dp else "with the middle of the circle inside the concrete"
-        return (f"Drawn {what} by up to {deep:.1f} in, which is within the drawing's own placement error. {SITE_TAIL}")
+        err = line_up_error(members)
+        return (f"Drawn {what} by up to {deep:.1f} in, which is within the drawing's own placement error{f' ({err:.1f} in)' if err is not None else ''}. {SITE_TAIL}")
     touching, away, sym = gap_summary(ents)
     line = max((float(e["line_in"]) for e in ents if e.get("line_in") is not None), default=None)
     if away is not None:
@@ -2478,6 +2481,34 @@ def site_sentence(members: Sequence[dict]) -> str:
                 f"Drawn with the pipe circle reaching up to {sym:.1f} in into the concrete (a pipe symbol, not the pipe). {SITE_TAIL}")
     return ("Drawn touching the concrete" + (f", with a gap under one drawn line ({line:.1f} in at this scale)" if line else "")
             + f". {SITE_TAIL}")
+
+
+def line_up_error(members: Sequence[dict]) -> Optional[float]:
+    """The line-up error (in) of the two drawings at these members: the largest, None when none is known."""
+    return max((float(m["residual_in"]) for m in members if m.get("residual_in") is not None), default=None)
+
+
+def engineer_numbers(members: Sequence[dict], noun: str) -> str:
+    """"Up to 7.7 in into the column on floor 3; the two drawings line up within 2.0 in there. On floors 9 and 10 it is up to 0.1 in, within that error (1.9 in): check
+    on site there." Only the floors whose OWN overlap is more than their line-up error are the engineer's; the two numbers always stand together."""
+    by: Dict[str, List[dict]] = defaultdict(list)
+    for m in members:
+        by[str(m.get("floor"))].append(m)
+    sure = {f: [m for m in ms if m["status"] != "within_tolerance"] for f, ms in by.items()}
+    up = sorted((f for f, ms in sure.items() if ms), key=_floor_rank)
+    less = sorted((f for f in by if f not in up), key=_floor_rank)
+    ents = lambda ms: [e for m in ms for e in (m.get("_geo") or {}).get("measures") or []]
+    top = [m for f in up for m in sure[f]]
+    deep, err = _deepest(ents(top)), line_up_error(top)
+    out = []
+    on = f" on {C.floors_words(up)}" if less else ""
+    if deep >= 0.05:
+        out.append(f"{'Up to ' + format(deep, '.1f') + ' in into the ' + noun}{on}" + (f"; the two drawings line up within {err:.1f} in" if err is not None else "") + ".")
+    if less:
+        low = [m for f in less for m in by[f]]
+        d, e2 = _deepest(ents(low)), line_up_error(low)
+        out.append(f"On {C.floors_words(less)} " + (f"it is up to {d:.1f} in, within the line-up error{f' ({e2:.1f} in)' if e2 is not None else ''}" if d >= 0.05 else "it only touches as drawn") + ": check on site there.")
+    return " ".join(out)
 
 
 def _touch_words(ents: Sequence[dict], noun: str) -> str:
@@ -2546,6 +2577,50 @@ def _typical_first(members: Sequence[dict]) -> List[dict]:
     return typ + [m for m in ranked if m not in typ]
 
 
+#: along one wall, a pipe this near another (in) stands at the same place of it
+ONE_PLACE_IN = 36.0
+
+
+def _near_on_member(f: dict, g: dict) -> bool:
+    """Two items of ONE member at one place of it: anywhere at a column or a beam's crossing, within ONE_PLACE_IN of each other along a wall."""
+    if not f.get("member_c") or not g.get("member_c"):
+        return False                                       # neither says which member it is: nothing shows that it is one
+    if f["element"] == "column":
+        return True
+    P, Q = [list(x["riser_pts"]) + list(x["run_pts"]) for x in (f, g)]
+    if not P or not Q:
+        return bool(f["c"] and g["c"]) and _real_dist(f, g, f["c"], g["c"]) <= ONE_PLACE_IN
+
+    def span(v):
+        return min(q[0] for q in v), min(q[1] for q in v), max(q[0] for q in v), max(q[1] for q in v)
+    u, w = span(P), span(Q)
+    return _real_dist(f, g, (0.0, 0.0), (max(u[0] - w[2], w[0] - u[2], 0.0), max(u[1] - w[3], w[1] - u[3], 0.0))) <= ONE_PLACE_IN
+
+
+def _one_member_once(clusters: List[List[dict]]) -> List[List[dict]]:
+    """Clusters of ONE member at one place of it, on a floor they share, are one place whatever is drawn there (a pipe that goes up, a pipe hung under
+    the ceiling, of one drawing or two): the worst status leads (`_one_place`). Holes of the sleeve drawing stay a place of their own here."""
+    out: List[List[dict]] = []
+    for cl in clusters:
+        home = None
+        if cl[0]["_geo"]["source"] != "sleeve":
+            for o in out:
+                if o[0]["_geo"]["source"] == "sleeve" or o[0]["_geo"]["element"] != cl[0]["_geo"]["element"] or o[0].get("track") != cl[0].get("track"):
+                    continue
+                # a pipe group and a pipe group on one floor are two things to settle; a run beside either is not
+                if any(a["_geo"]["source"] != "run" for a in o) and any(b["_geo"]["source"] != "run" for b in cl):
+                    continue
+                if any(str(a.get("floor")) == str(b.get("floor")) and a["_geo"].get("member_c") and _same_member(a["_geo"], b["_geo"]) and _near_on_member(a["_geo"], b["_geo"])
+                       for a in o for b in cl):
+                    home = o
+                    break
+        if home is None:
+            out.append(list(cl))
+        else:
+            home.extend(cl)
+    return out
+
+
 def merge_places(items: List[dict], floors_words) -> List[dict]:
     """Concrete items of the same place (same structural member in plan, same group, within PLACE_MERGE_PT) over all
     floors become ONE item; per-floor facts go to `per_floor`. Any floor a flag makes the item a flag; the detail says which
@@ -2587,7 +2662,7 @@ def merge_places(items: List[dict], floors_words) -> List[dict]:
         if home is None:
             clusters.append([it])
     out = list(keep)
-    for cl, also in _one_thing_once(clusters):
+    for cl, also in _one_thing_once(_one_member_once(clusters)):
         it = _one_place(cl, floors_words)
         if also:
             it["detail"].append({"label": "Also", "value": also})
@@ -2722,16 +2797,22 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     n_lo = min(m["_geo"]["n"] for m in base)
     n_hi = max(m["_geo"]["n"] for m in base)
     kinds = sorted({k for m in base for k in m["_geo"]["kinds"]})
-    inside = status == "flag"
+    inside = bool(flag_m)
     per_floor = []
+
+    def drawn(m):                                          # the pieces that are really in it, and those that only just reach it
+        ms = m["_geo"].get("measures") or []
+        return [e for e in ms if not e.get("within")] or ms, [e for e in ms if e.get("within")]
     for m in base:
         mf = m["status"] != "within_tolerance"
         per_floor.append({"floor": str(m.get("floor")), "sheet": re.sub(r"\.00$", "", str(m.get("a_sheet_no") or "")),
                           "text": (f"{m['_geo']['n']} drawn with the middle of the circle inside the {noun}" if mf else
                                    f"{m['_geo']['n']} drawn {_into_words(m['_geo'].get('measures') or [], noun)}, within drawing tolerance") if g["source"] == "riser" else
-                          (f"{m['_geo']['n']} drawn inside the {noun}" + _up_to(m["_geo"].get("measures") or []) if mf else
+                          (f"{len(drawn(m)[0]) or m['_geo']['n']} drawn inside the {noun}" + _up_to(m["_geo"].get("measures") or [])
+                           + (f"; {len(drawn(m)[1])} more {_into_words(drawn(m)[1], noun)}" if drawn(m)[1] and len(drawn(m)[1]) < m["_geo"]["n"] else "") if mf else
                            f"{m['_geo']['n']} drawn {_into_words((m.get('_geo') or {}).get('measures') or [], noun)}")})
-    less = sorted({str(m.get("floor")) for m in base if m["status"] == "within_tolerance"}, key=_floor_rank) if flag_m else []
+    sure_on = {str(m.get("floor")) for m in base + runs if m["status"] != "within_tolerance"}
+    less = [f for f in floors if f not in sure_on] if sure_on else []
     ev = dict(rep.get("evidence") or {})
     ev["sleeve_dates"] = sorted({d for m in base for d in ((m.get("evidence") or {}).get("sleeve_dates") or [])})
     ev["plumbing_dates"] = sorted({d for m in base for d in ((m.get("evidence") or {}).get("plumbing_dates") or [])})
@@ -2793,12 +2874,12 @@ def _one_place(cl: List[dict], floors_words) -> dict:
             rflag = rm["status"] != "within_tolerance"
             ments = rm.get("entries") or (rm.get("_geo") or {}).get("measures") or []
             into = max((float(e.get("overlap_in") or 0) for e in ments), default=0.0)
-            key_ = "through" if rflag else "into" if into >= 0.05 else "is " + _touch_words(ments, "wall") + "."
+            key_ = "through" if rflag else "into" if into >= 0.05 else "is " + _touch_words(ments, noun) + "."
             hung.setdefault(key_, []).append((str(rm.get("floor")), into))
         for key_, on_ in hung.items():
             detail.append({"label": "Pipe under the ceiling", "value": f"On {floors_words(sorted({f for f, _v in on_}, key=_floor_rank))} a pipe hung under the ceiling "
-                           "starts at these same pipes and " + ("is drawn through the wall too (flagged on its own result)." if key_ == "through" else
-                                                                f"is drawn {max(v for _f, v in on_):.1f} in into the wall, within the drawing's own placement error." if key_ == "into" else key_)})
+                           "starts at these same pipes and " + (f"is drawn through the {noun} too" + (f", up to {max(v for _f, v in on_):.1f} in into it." if max(v for _f, v in on_) >= 0.05 else ".") if key_ == "through" else
+                                                                f"is drawn {max(v for _f, v in on_):.1f} in into the {noun}, within the drawing's own placement error." if key_ == "into" else key_)})
         for rm in runs:
             rflag = rm["status"] != "within_tolerance"
             per_floor.append({"floor": str(rm.get("floor")), "sheet": re.sub(r"\.00$", "", str(rm.get("a_sheet_no") or "")),
@@ -2829,6 +2910,14 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         title = f"A pipe hung under the ceiling drawn {'across' if inside else 'right at'} {thing}"
         story = ["A pipe cannot pass through concrete without a hole made through it (a sleeve) or a different route. Ask the engineer."] if inside \
             else [site_sentence(cl)]
+    if status == "flag" and not inside:                    # the pipe that goes up is within the error, the ceiling pipe at the same place is not
+        title = f"A pipe hung under the ceiling drawn across {thing}"
+        story = ["A pipe cannot pass through concrete without a hole made through it (a sleeve) or a different route. Ask the engineer."]
+        detail.append({"label": "Also here", "value": site_sentence(base)})
+    if status == "flag":
+        said = engineer_numbers(base + runs, noun)
+        if said:
+            story = [f"{story[0]} {said}".strip()] + story[1:]
     ap = rep.get("approval")
     if inside and ap and approval_sentence(ap):
         # the engineer's own printed rule is the second sentence; the old "ask" line moves behind More detail
@@ -2859,7 +2948,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         or next((m.get("crop") for m in first if m.get("crop")), None)
     it = dict(rep)
     # an overlap that is small beside the line-up error of the two drawings is most likely no overlap at all: it comes last
-    err = max((float(m["residual_in"]) for m in base if m.get("residual_in") is not None), default=0.0)
+    err = line_up_error(base) or 0.0
     slight = status != "flag" and _deepest([e for m in base for e in (m["_geo"].get("measures") or [])]) <= err / 2
     it.update({"rank": plan_clash_more.OTHER if slight else plan_clash_more.STRUCTURE, "status": status, "floors": floors, "floors_text": ft, "title": title, "place": place, "story": story,
                "detail": detail, "per_floor": per_floor, "less_certain_floors": less, "crop": crop,

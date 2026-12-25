@@ -617,7 +617,7 @@ class CodexFindings(unittest.TestCase):
         out = X.merge_places([self._riser("3", "flag"), self._run("3", "flag")], C.floors_words)
         self.assertEqual(len(out), 1)
         d = " ".join(x["value"] for x in out[0]["detail"] if x["label"] == "Pipe under the ceiling")
-        self.assertIn("flagged on its own result", d)
+        self.assertIn("is drawn through the", d)
         self.assertNotIn("does not cross", d)
         out = X.merge_places([self._riser("3", "within_tolerance"), self._run("3", "within_tolerance")], C.floors_words)
         self.assertEqual(len(out), 1)

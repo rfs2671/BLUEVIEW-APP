@@ -2531,6 +2531,15 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
                 doors=list(doors), gated=dict(result.get("gated") or {}), result=result, structure_results=dict(structure_results or {}),
                 by_track=by_track, open_page=open_page)
     rows = M.gather(ctx)
+    # the same thing at one spot of the building on several floors is one line, whichever check found it
+    from lib import plan_clash_one_line as L1
+    frame = L1.Frame(ctx.structure, ctx.scales)
+    ours = [r for r in rows if r.get("record_type") == "clash_more_item"]
+    rows = [r for r in rows if r.get("record_type") != "clash_more_item"] + L1.join_over_floors(ours, frame, floors_words)
+    pd_ = result.get("plan_differences") or []
+    if pd_:
+        shown = [r for r in pd_ if r.get("status") in (STATUS_FLAG, STATUS_WITHIN, STATUS_DIFF)]
+        result["plan_differences"] = L1.join_over_floors(shown, frame, floors_words) + [r for r in pd_ if r not in shown]
     from lib import plan_clash_floors as F
     for r in rows:
         if r.get("crop"):

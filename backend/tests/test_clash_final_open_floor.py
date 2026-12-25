@@ -136,7 +136,7 @@ def test_a_column_whose_passage_nobody_could_measure_is_named():
 
 # ── a door opening is a passage ────────────────────────────────────────────
 
-@pytest.mark.parametrize("x0, x1, left", [(96, 120, "1 ft 4 in"), (116, 140, "1 ft 3 in"), (100, 134, None), (98, 140, None)])
+@pytest.mark.parametrize("x0, x1, left", [(96, 120, "1 ft 4 in"), (116, 140, "1 ft 4 in"), (100, 134, "about 2 in"), (98, 140, None)])
 @pytest.mark.parametrize("turn", [0.0, 90.0])
 def test_a_column_in_a_door_opening_is_listed_with_the_width_left(x0, x1, left, turn):
     p = plan(turn=turn)
