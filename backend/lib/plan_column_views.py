@@ -326,9 +326,14 @@ class Slabs:
         self.boxes = [tuple(b) for b in columns]
         self.near: List[Dict[int, float]] = [{} for _ in columns]      # round each column: the spaces right at it, by their share of its outline
         self.paper: Set[int] = set()                                   # the spaces that are paper
+        self.own: Dict[int, Set[int]] = {}                             # a space -> its columns, not those of a whole drawing in it
+        self.one: Set[int] = set()                                     # columns that beams and bays tie into one frame
+        self.loose = False                                             # the columns are tied to one another, and no edge of their slab is found
+        self.pair: Set[int] = set()                                    # columns that two lines run to, which nothing shows to be a beam
         self.round: Set[int] = set()                                   # those that go round a drawing with columns of its own
         self.dividers = _dividers(np.array([e for e in self.edges + self.grid if math.dist(e[:2], e[2:]) > 1.0], dtype=float).reshape(-1, 4), width, height)
         faces, n = ndimage.label(~ink)
+        self.faces, self.slices = faces, ndimage.find_objects(faces)
         if n:
             self._parts(ink, faces, n, columns, titles, heads, ndimage)
 
@@ -363,7 +368,7 @@ class Slabs:
     def _parts(self, ink, faces, n, columns, titles, heads, ndimage) -> None:
         H, W = ink.shape
         at = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in columns]
-        slices = ndimage.find_objects(faces)
+        slices = self.slices
         out = np.zeros(n + 1, dtype=bool)                              # the faces that are paper, not slab
         for edge in (faces[0], faces[-1], faces[:, 0], faces[:, -1]):
             out[np.unique(edge)] = True
@@ -481,6 +486,7 @@ class Slabs:
         self.touch = [v for i, v in touch.items() if slab[i] and v]
         self.held = [(lone[i], v) for i, v in touch.items() if slab[i] and lone.get(i)]
         self.paper = set(np.flatnonzero(out).tolist())
+        self.own = own_of
         for c, b in enumerate(columns):
             x0, y0, x1, y1 = max(int(b[0]) - 3, 0), max(int(b[1]) - 3, 0), min(int(b[2]) + 4, W - 1), min(int(b[3]) + 4, H - 1)
             if x1 > x0 and y1 > y0:
@@ -504,47 +510,447 @@ class Slabs:
         a, b = set(a), set(b)
         return any(free & a and v & b or free & b and v & a for free, v in self.held)
 
-    def by_themselves(self, at: Sequence[int], marks: Sequence[str] = ()) -> List[int]:
-        """Of the columns in one slab, those that nothing shows to stand in it. That a space closed by lines lies at a slab shows nothing: it
-        may be the open corner of the plan, a yard or a court with a detail in it. A column on its rim proves nothing about what stands in it,
-        and two things in one such space do not prove each other. A space that goes round a drawing is the one where they stand as far as they
-        stand free in it, as in a slab round a court, and not at it, as in a yard round a building. A column is shown
-          by the slab       it stands in the space, or at the edge of the space, where more than half of the columns stand
-          by the frame      two spaces and more, the main one aside, meet at it, and none goes most of the way round it: beams run into it. What only leans on the
-                            rim of a space has that space on three sides
-          by the lines      it stands on the crossing of the lines of two others, across and down, that do not stand in its own space; or a row
-                            of its own space does, each of it on the line of another outside
-          by its bay        two others that are shown stand free in the same space
-          by its mark       the mark stands nowhere else among several that all do so: a set that names its columns one by one"""
-        n = Counter(marks)
-        out: List[int] = []
+    def by_themselves(self, at: Sequence[int], marks: Sequence[str] = (), loops: Sequence[Sequence[tuple]] = (), notes: Sequence[dict] = ()) -> Dict[int, str]:
+        """{column: why} for those in one slab that nothing shows to stand in it. That a space closed by lines lies at a slab shows nothing: it may
+        be the open corner of the plan, a yard or a court with a detail in it. Nor does a line that runs through a column, or its standing in line
+        with others: both show how it was drawn. A column is shown
+          by the slab       the space where more than half of the columns stand has half of its outline, or its corner of the slab
+          by the frame      a beam runs from it to a shown one: two lines that both end at both columns
+          by its bay        it stands in or at a bay (`_bay`) that has a shown one at it, or bays that run on to shown ones meet at it (`_corner`): on all four of its
+                            sides, or on three where the slab's edge goes round it
+          by its mark       each mark of the plan names one place, and it has one of them
+        `loops`: the closed lines of the sheet; `notes`: its words, {"text", "box", "sure"}, those that say nothing against a column left out; "sure":
+        they say that the space is no part of the slab. What only its mark shows is asked where such words stand with it in a closed space, and what
+        only its bay shows where any do."""
+        out: Dict[int, str] = {}
+        many_marks = Counter(marks)
+        one_by_one = len(many_marks) >= 2 and all(v == 1 for v in many_marks.values()) or \
+            len(many_marks) >= 10 and 8 * sum(v > 1 for v in many_marks.values()) <= len(many_marks)
+        self._look_through()
         for k, many in Counter(at).items():
             ids = [i for i, q in enumerate(at) if q == k]
             if k <= 0 or many < 2:
                 continue
-            of: Dict[int, int] = Counter(f for i in ids for f, v in self.near[i].items() if v >= (0.9 if f in self.round else 0.42) and f not in self.paper)
+            of: Dict[int, int] = Counter(f for i in ids for f, v in self.near[i].items() if v >= 0.42 and f not in self.paper and (f not in self.round or i in self.own.get(f, ())))
             main = max(of, key=lambda f: (of[f], -f)) if of else 0
-            if 2 * of.get(main, 0) <= many or of[main] < 2:
+            if 2 * of.get(main, 0) <= many and not (2 * of.get(main, 0) == many >= 12) or of[main] < 2:       # two prints of a floor have half each
                 main = 0
-            home = {i: max(self.near[i], key=lambda f: self.near[i][f]) if self.near[i] else 0 for i in ids}
+            # in the corner of the slab two of its four sides face it, less what the beams that run into it take: with one of those on another's line
+            faces = lambda i: self.near[i].get(main, 0.0) >= (0.3 if all(f == main or v < 0.05 or f in self.paper or f in self.round for f, v in self.near[i].items()) else 0.42)         # noqa: E731
+            sure = {i for i in ids if main and self.near[i].get(main, 0.0) >= 0.5}
+            sure |= {i for i in ids if main and faces(i) and any(self._in_line(i, j, ax) for j in sure - {i} for ax in (0, 1))}
+            named = {i for i in ids if one_by_one and many_marks[marks[i]] == 1}
+            shown, by_bay = sure | named, {}
+            if len(shown) < len(ids):
+                by_bay = self._framed(ids, sure, main, loops)
+                shown |= set(by_bay)
+            for i in ids:
+                f = max(self.near[i], key=lambda f: self.near[i][f]) if self.near[i] else 0
+                free = f and self.near[i][f] >= 0.75
+                if i not in shown:
+                    out[i] = ("stands in a closed space that nothing shows to be a part of this floor's slab: a detail, or a column" if free else
+                              "nothing shows that it stands in this floor's slab: two lines run to it from another column, a beam or only drawn over from that one" if i in self.pair else
+                              "nothing shows that it stands in this floor's slab: no beam runs from it to a counted column, and the space at it may lie outside the slab")
+                elif i not in sure and free and f != main:
+                    said = next((p["text"] for p in notes if (p.get("sure") or i not in named and by_bay.get(i, f) == f) and self._face((p["box"][0] + p["box"][2]) / 2, (p["box"][1] + p["box"][3]) / 2) == f), None)
+                    if said:
+                        out[i] = f"stands in a closed space with the words {said[:40]!r} in it: a detail, or a column"
+        return out
 
-            def framed(i) -> bool:
-                return sum(v >= 0.15 and f not in self.paper and f != main for f, v in self.near[i].items()) >= 2 and max(self.near[i].values()) <= 0.6
-            shown = {i for i in ids if main and self.near[i].get(main, 0.0) >= 0.5 or framed(i) or n and n[marks[i]] == 1}
-            # in line with one that stands elsewhere, each way
-            by = {i: [any(self._in_line(i, j, ax) for j in ids if j != i and (j in shown or home[j] != home[i])) for ax in (0, 1)] for i in ids}
-            lined = {i for i in ids if all(by[i]) or
-                     any(by[i][ax] and any(j != i and by[j][ax] and self._in_line(i, j, 1 - ax) for j in ids) for ax in (0, 1))}
-            # in the corner of the slab two of its four sides face it: with one of those on another's line that is a column of it
-            # (the beams that run into it take their part of those two)
-            faces = lambda i: self.near[i].get(main, 0.0) >= (0.3 if all(f == main or f in self.paper or f in self.round for f in self.near[i]) else 0.42)         # noqa: E731
-            lined |= {i for i in ids if main and faces(i) and any(self._in_line(i, j, ax) for j in shown - {i} for ax in (0, 1))}
-            shown |= lined
-            # a space in which two shown ones stand free is a bay of the slab: a column on the rim of a yard or of a court has one side to it, or two
-            bays = {f for f, v in Counter(f for i in shown for f, v in self.near[i].items() if v >= 0.75).items() if v >= 2} - self.paper - self.round
-            shown |= {i for i in ids if any(self.near[i].get(f, 0.0) >= 0.5 for f in bays)}
-            out += [i for i in ids if i not in shown]
-        return sorted(out)
+    def _look_through(self) -> None:
+        """Where half of the columns and more stand each in an outline of its own, a little larger than the column, it is a drop panel, a capital or a footing:
+        what counts is the space round it. The outline round a detail, that few have, stays."""
+        at: Dict[int, List[int]] = {}
+        for i, q in enumerate(self.near):
+            for f, v in q.items():
+                if v >= 0.05:
+                    at.setdefault(f, []).append(i)
+        size = max((max(b[2] - b[0], b[3] - b[1]) for b in self.boxes), default=0.0)
+        panel: Dict[int, List[int]] = {}
+        for f, cs in at.items():
+            if len(cs) != 1 or f in self.paper or f > len(self.slices):
+                continue
+            y, x = self.slices[f - 1]
+            b = self.boxes[cs[0]]
+            if max(y.stop - y.start, x.stop - x.start) <= 4.0 * size and x.start <= b[2] + 2 and x.stop >= b[0] - 2 and y.start <= b[3] + 2 and y.stop >= b[1] - 2 \
+                    and self.near[cs[0]][f] >= 0.4:
+                panel.setdefault(cs[0], []).append(f)
+        if not panel or 2 * len(panel) < len(self.boxes):
+            return
+        H, W = self.faces.shape
+        for i, fs in panel.items():
+            f = max(fs, key=lambda f: self.near[i][f])
+            y, x = self.slices[f - 1]
+            y0, y1, x0, x1 = max(y.start - 4, 0), min(y.stop + 3, H - 1), max(x.start - 4, 0), min(x.stop + 3, W - 1)
+            line = np.concatenate([self.faces[y0, x0:x1 + 1], self.faces[y1, x0:x1 + 1], self.faces[y0:y1 + 1, x0], self.faces[y0:y1 + 1, x1]])
+            got = Counter(g for g in line[line > 0].tolist() if g not in self.paper and g != f)
+            share, n = self.near[i].pop(f), sum(got.values())
+            for g, v in got.items():
+                self.near[i][g] = self.near[i].get(g, 0.0) + share * v / n
+                if share * v / n >= 0.05:
+                    self.own.setdefault(g, set()).add(i)
+
+    def _face(self, x: float, y: float) -> int:
+        """The space these words stand in."""
+        H, W = self.faces.shape
+        got = self.faces[max(int(y) - 2, 0):min(int(y) + 3, H), max(int(x) - 2, 0):min(int(x) + 3, W)]
+        got = got[got > 0]
+        return int(np.bincount(got).argmax()) if len(got) else 0
+
+    def _framed(self, ids: Sequence[int], sure: Set[int], main: int, loops: Sequence[Sequence[tuple]]) -> Dict[int, int]:
+        """{column: the bay it stands in, 0 where a beam holds it} for the columns that beams and bays tie to the sure ones, or, where there is none, to
+        the most of the others, half of the columns or more."""
+        found = self._beams(ids)
+        edge, beams = self._edge(ids, loops, found)
+        self.loose = False
+        if edge is None:
+            beams = self._net(ids, sure, beams, self._closest(ids, loops))
+        kept = {id(q) for _cs, q in beams}
+        self.pair = {i for cs, q in found if id(q) not in kept for i in cs}
+        tie = {i: i for i in ids}
+
+        def root(i: int) -> int:
+            while tie[i] != i:
+                i = tie[i]
+            return i
+        for cs, _box in beams:
+            for i in cs[1:]:
+                tie[root(i)] = root(cs[0])
+        for i in sure:
+            tie[root(i)] = root(min(sure))
+        bay_of: Dict[int, int] = {}
+        if edge is not None:
+            fine, round_all, strips, holes, full = self._sound(edge, ids, beams)
+            within = {int(f) for f in np.unique(self.faces[_shrunk(edge, 3)])}
+            for i in ids if main and sure else ():                     # in the edge, and all of the slab that is at it is the space of the others
+                if self._inside(edge, i) and self.near[i].get(main, 0.0) >= 0.2 and all(f == main or v < 0.05 or f not in within for f, v in self.near[i].items()):
+                    tie[root(i)] = root(min(sure))
+            large: List[int] = []                                      # one column of each bay with four or more: slab, as the others are
+            for f in sorted({f for i in ids for f, v in self.near[i].items() if v >= 0.1} - self.paper - holes):
+                cs = [i for i in ids if self.near[i].get(f, 0.0) >= 0.1 and self._inside(edge, i)]
+                if cs and self._bay(f, edge, fine if f in full else round_all, strips):
+                    for i in cs:
+                        tie[root(i)] = root(cs[0])
+                        if self.near[i][f] >= 0.75:
+                            bay_of[i] = f
+                    if len(cs) >= 4:
+                        large.append(cs[0])
+            for i in large[1:]:
+                tie[root(i)] = root(large[0])
+        def held() -> Set[int]:
+            n = Counter(root(i) for i in ids)
+            big = {root(i) for i in sure} or {k for k, v in n.most_common(1) if 2 * v >= len(ids)}
+            return {i for i in ids if root(i) in big}
+        shown = held()
+        if not shown or edge is None:
+            net = self._lattice(ids, loops, shown)
+            self.loose |= edge is None and bool(net - shown)
+            shown = shown | net if not shown or net & shown else shown
+        # the corners where bays meet, all that hold one another: whatever hangs on a side that ends elsewhere falls away
+        met = {i for i in ids if i not in shown and self.near[i] and max(self.near[i].values()) <= 0.6} if shown else set()
+        runs = [self._runs(ax) for ax in (0, 1)] if met else []
+        self.one = set() if sure else set(shown)               # tied to one another by beams and bays, with nothing else to it
+        while met:
+            off = {i for i in met if self._corner(i, shown | met, runs) < (3 if edge is not None and self._inside(edge, i) else 4)}
+            if not off:
+                break
+            met -= off
+        self.one |= met if self.one else set()
+        return {i: bay_of.get(i, 0) for i in shown | met}
+
+    def _closest(self, ids: Sequence[int], loops: Sequence[Sequence[tuple]]) -> Set[int]:
+        """Those of the columns that the closest closed line round more than half of them holds."""
+        from PIL import Image, ImageDraw
+        H, W = self.faces.shape
+        for loop in sorted(loops, key=SC.area):
+            img = Image.new("1", (W, H), 0)
+            ImageDraw.Draw(img).polygon([tuple(q) for q in loop], fill=1, outline=1)
+            held = np.asarray(img, dtype=bool)
+            inn = {i for i in ids if self._inside(held, i)}
+            if 2 * len(inn) > len(ids):
+                return inn
+        return set()
+
+    def _net(self, ids: Sequence[int], sure: Set[int], beams: Sequence[Tuple[List[int], tuple]], inn: Set[int]) -> Sequence[Tuple[List[int], tuple]]:
+        """The beams, where no edge of the slab is found. One that is all that ties one to three columns to the others may be two lines drawn over from a
+        column of the plan to its detail beside it: it is a beam where the closest line round the plan holds those too (`inn`), and it does not set out
+        through a line that columns stand against, as the edge of a slab is. That makes them the plan's, and not the plan one that is all found."""
+        out = []
+        lines = [self._runs(ax) for ax in (0, 1)]
+
+        def through_an_edge(q: tuple, i: int) -> bool:
+            ax = 0 if q[2] - q[0] >= q[3] - q[1] else 1                # the way the beam runs
+            b, mid = self.boxes[i], (q[1 - ax] + q[3 - ax]) / 2
+            face = b[ax] if (q[ax] + q[ax + 2]) / 2 < (b[ax] + b[ax + 2]) / 2 else b[ax + 2]
+            side = ax if face == b[ax] else ax + 2
+            return any(abs(c - face) <= 2.0 and any(p <= mid <= v and v - p >= DRAWING_PT and
+                                                    sum(abs(d[side] - c) <= 2.0 and d[3 - ax] > p and d[1 - ax] < v for d in self.boxes) >= 2 for p, v in runs)
+                       for c, runs in lines[1 - ax].items())
+        for k, (cs, q) in enumerate(beams):
+            tie = {i: i for i in ids}
+
+            def root(i: int) -> int:
+                while tie[i] != i:
+                    i = tie[i]
+                return i
+            for group in [sorted(sure), *(c for n, (c, _q) in enumerate(beams) if n != k)]:
+                for i in group[1:]:
+                    tie[root(i)] = root(group[0])
+            n = Counter(root(i) for i in ids)
+            ends = {root(i) for i in cs}
+            if len(ends) == 1 or min(n[e] for e in ends) >= 4:
+                out.append((cs, q))
+            elif inn >= set(cs) and not any(through_an_edge(q, i) for i in cs):
+                out.append((cs, q))
+                self.loose = True
+        return out
+
+    def _lattice(self, ids: Sequence[int], loops: Sequence[Sequence[tuple]], shown: Set[int]) -> Set[int]:
+        """Where no space holds the columns, as every one stands where lines of the grid cross: more than half of them, tied to one another by those lines
+        (`_links`) with each on a line both ways, or `shown` before, all in the closest closed line that holds so many. What stands beyond that line is none of them."""
+        inn = self._closest(ids, loops)
+        runs = [self._runs(ax) for ax in (0, 1)]
+        to = {i: self._links(i, inn, runs) for i in inn}
+        while True:
+            off = {i for i, js in to.items() if i not in shown and {ax for ax, j in js if j in to} != {0, 1}}
+            if not off:
+                break
+            to = {i: js for i, js in to.items() if i not in off}
+        best: Set[int] = set()
+        left = set(to)
+        while left:
+            got, new = set(), shown & left or {min(left)}
+            while new:
+                got |= new
+                new = {j for i in new for _ax, j in to[i] if j in to} - got
+            left -= got
+            best = max(best, got, key=len)
+        return best if 2 * len(best) > len(ids) else set()
+
+    def _runs(self, ax: int, beams: float = 0.0) -> Dict[int, List[Tuple[float, float]]]:
+        """{where: the stretches drawn there} for the level (0) or the upright (1) lines. `beams`: with the lines through the middles of columns that both
+        begin and end at a column, no further than this from its sides: the side of a beam does, a line of the grid runs on."""
+        by: Dict[int, List[tuple]] = {}
+        at = lambda c, p: any(b[1 - ax] - beams <= c <= b[3 - ax] + beams and b[ax] - 12.0 <= p <= b[ax + 2] + 12.0 for b in self.boxes)      # noqa: E731
+        long = [e for e in self.grid if beams and abs(e[1 - ax] - e[3 - ax]) <= 0.6 and at(e[1 - ax], e[ax]) and at(e[1 - ax], e[ax + 2])]
+        for e in list(self.edges) + long:
+            lo, hi = sorted((e[ax], e[ax + 2]))
+            if abs(e[1 - ax] - e[3 - ax]) <= 0.6 and hi - lo > 1.0:
+                by.setdefault(int(round((e[1 - ax] + e[3 - ax]) / 2)), []).append((lo, hi))
+        return {c: _merged(sorted(v), 8.0) for c, v in by.items()}
+
+    def _corner(self, i: int, shown: Set[int], runs: Sequence[Dict[int, List[Tuple[float, float]]]]) -> int:
+        """On how many of its four sides it is tied to one of these (`_links`)."""
+        return len(self._links(i, shown, runs))
+
+    def _links(self, i: int, shown: Set[int], runs: Sequence[Dict[int, List[Tuple[float, float]]]]) -> List[Tuple[int, int]]:
+        """(which way, the other column) for each of its four sides on which a line runs from the column to one of these, with the spaces to the left and to the right of the line at the
+        one also at the other, each round a corner of it: there two bays meet. In a court or a yard of its own the spaces at it end before they reach
+        a column, or at the face of one."""
+        a = self.boxes[i]
+        got: List[Tuple[int, int]] = []
+        for ax in (0, 1):
+            o = 1 - ax
+            for way in (-1, 1):
+                far = [j for j in range(len(self.boxes)) if j != i and min(a[o + 2], self.boxes[j][o + 2]) - max(a[o], self.boxes[j][o]) >= 2.0
+                       and (self.boxes[j][ax] - a[ax]) * way > 0]
+                if not far:
+                    continue
+                j = min(far, key=lambda j: abs(self.boxes[j][ax] - a[ax]))
+                b = self.boxes[j]
+                lo, hi = (a[ax + 2], b[ax]) if way > 0 else (b[ax + 2], a[ax])
+                if j not in shown or hi - lo < DRAWING_PT / 2:
+                    continue
+                on = any(max(a[o], b[o]) - 1.0 <= c <= min(a[o + 2], b[o + 2]) + 1.0 and sum(max(min(q, hi) - max(p, lo), 0.0) for p, q in v) >= 0.9 * (hi - lo)
+                         for c, v in runs[ax].items())
+                both = [f for f, v in self.near[i].items() if v >= 0.18 and self.near[j].get(f, 0.0) >= 0.18]
+                if on and len(both) >= 2:
+                    got.append((ax, j))
+        return got
+
+    def _beams(self, ids: Sequence[int]) -> List[Tuple[List[int], tuple]]:
+        """(its columns, its box) for each beam or wall drawn as two lines side by side from one column to the next, each over most of the way; and for
+        each that runs from both sides of a column to beams found so."""
+        size = max(max(self.boxes[i][2] - self.boxes[i][0], self.boxes[i][3] - self.boxes[i][1]) for i in ids)
+        wide = max(1.25 * size, 30.0)
+        out: List[Tuple[List[int], tuple]] = []
+        rows = [self._runs(ax, wide / 2) for ax in (0, 1)]             # by the way they run
+
+        def lines(ax, lo, hi):
+            return [(c, runs) for c, runs in rows[ax].items() if lo <= c <= hi]
+        for ax in (0, 1):
+            o = 1 - ax
+            order = sorted(ids, key=lambda i: self.boxes[i][ax])
+            for n, i in enumerate(order):
+                a = self.boxes[i]
+                for j in order[n + 1:]:
+                    b = self.boxes[j]
+                    lo, hi = max(a[o], b[o]), min(a[o + 2], b[o + 2])
+                    if hi - lo < 2.0 or b[ax] <= a[ax + 2]:
+                        continue
+                    way = b[ax] - a[ax + 2]
+                    if way > 4.0:
+                        on = [c for c, runs in lines(ax, lo - wide / 2, hi + wide / 2) if sum(max(min(q, b[ax]) - max(p, a[ax + 2]), 0.0) for p, q in runs) >= 0.7 * way]
+                        got = [(d - c, c, d) for c in on for d in on if 2.0 < d - c <= wide and lo <= (c + d) / 2 <= hi]
+                        if got:
+                            _w, c, d = min(got)
+                            out.append(([i, j], _box(ax, (a[ax] + a[ax + 2]) / 2, (b[ax] + b[ax + 2]) / 2, c, d)))
+                    break
+        held = {i for cs, _b in out for i in cs}
+        first = list(out)
+        for i in ids:
+            a = self.boxes[i]
+            for ax in (0, 1) if i not in held else ():
+                o = 1 - ax
+                ends: List[Tuple[List[int], tuple]] = []
+                for way in (-1, 1):
+                    face = a[ax] if way < 0 else a[ax + 2]
+                    run = {}
+                    for c, runs in lines(ax, a[o] - wide / 2, a[o + 2] + wide / 2):
+                        for p, q in runs:
+                            u, v = (q, p) if way < 0 else (p, q)       # from the column out
+                            if (u - face) * way <= 12.0 < (v - face) * way:
+                                run[c] = v
+                    got = [(d - c, c, d) for c in run for d in run if 2.0 < d - c <= wide and a[o] <= (c + d) / 2 <= a[o + 2]]
+                    for _w, c, d in sorted(got):
+                        hit = next((cs for cs, q in first if q[o] <= (c + d) / 2 <= q[o + 2] and all(q[ax] - 4.0 <= run[k] <= q[ax + 2] + 4.0 for k in (c, d))), None)
+                        if hit:
+                            ends.append((hit, _box(ax, *sorted(((a[ax] + a[ax + 2]) / 2, run[c])), c, d)))
+                            break
+                if len(ends) == 2:
+                    out += [([i, *cs], q) for cs, q in ends]
+        return out
+
+    def _edge(self, ids: Sequence[int], loops: Sequence[Sequence[tuple]], beams: Sequence[Tuple[List[int], tuple]]) -> Tuple[Optional[np.ndarray], Sequence[Tuple[List[int], tuple]]]:
+        """The slab's edge, as a picture of what it holds: the closest closed line round more than half of the columns that has columns along every side of
+        it, near it, and that no beam crosses. The line of a lot runs on where the slab has no columns, and none is looked for beyond the closest. Where beams cross every such line, the widest of
+        them is the edge and those are no beams: two lines from a column to its detail outside are projected from it. With the edge, the beams."""
+        from PIL import Image, ImageDraw
+        at = np.array([((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in (self.boxes[i] for i in ids)])
+        apart = np.hypot(at[:, None, 0] - at[None, :, 0], at[:, None, 1] - at[None, :, 1]) + np.eye(len(at)) * 1e9
+        step = float(np.median(apart.min(axis=1)))
+        half = max(max(b[2] - b[0], b[3] - b[1]) for b in (self.boxes[i] for i in ids)) / 2
+        H, W = self.faces.shape
+        crossed: Tuple[Optional[np.ndarray], Sequence[Tuple[List[int], tuple]]] = (None, beams)
+        for loop in sorted(loops, key=SC.area):
+            p = np.array(loop, dtype=float)
+            if (p[:, 0].max() - p[:, 0].min()) * (p[:, 1].max() - p[:, 1].min()) < 0.25 * np.prod(np.maximum(at.max(axis=0) - at.min(axis=0), 1.0)):
+                continue
+            img = Image.new("1", (W, H), 0)
+            ImageDraw.Draw(img).polygon([tuple(q) for q in p], fill=1, outline=1)
+            held = np.asarray(img, dtype=bool)
+            inn = {i for i in ids if self._inside(held, i)}
+            if 2 * len(inn) <= len(ids):
+                continue
+            mine = np.array([q for i, q in zip(ids, at) if i in inn])
+            sides = [(q, r, math.dist(q, r)) for q, r in zip(p, np.roll(p, -1, axis=0))]
+            whole, good = sum(n for _q, _r, n in sides), 0.0
+            for q, r, n in sides:
+                if n < 0.5 * step:                                     # a jog in the edge
+                    good += n
+                    continue
+                u = (r - q) / n
+                t, d = (mine - q) @ u, np.abs((mine - q) @ np.array([-u[1], u[0]]))
+                on = t[(d <= half + 0.5 * step) & (t >= -half - 0.5 * step) & (t <= n + half + 0.5 * step)]
+                if len(on) and on.min() <= half + 0.5 * step and on.max() >= n - half - 0.5 * step:
+                    good += n
+            if good < 0.98 * whole:                                    # a line further out is the lot's, or another floor's
+                break
+            within = [(cs, q) for cs, q in beams if not 0 < sum(i in inn for i in cs) < len(cs)]
+            if len(within) == len(beams):
+                return held, beams
+            crossed = held, within
+        return crossed
+
+    def _inside(self, held: np.ndarray, i: int) -> bool:
+        """The middle of the column lies in the edge, or on it."""
+        b = self.boxes[i]
+        x, y = int((b[0] + b[2]) / 2), int((b[1] + b[3]) / 2)
+        return bool(held[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3].any())
+
+    def _parting(self, edge: np.ndarray) -> np.ndarray:
+        """A picture of the single straight lines that part the slab from one of its edges to another. One that two columns or more stand flush against is
+        an edge itself: a joint or the end of a pour keeps clear of the columns, or goes through them."""
+        from PIL import Image, ImageDraw
+        H, W = edge.shape
+        img = Image.new("1", (W, H), 0)
+        pen = ImageDraw.Draw(img)
+        core = _shrunk(edge, 4)
+        for x0, y0, x1, y1 in _carried(self.edges):
+            n = math.hypot(x1 - x0, y1 - y0)
+            if n < 2 * DRAWING_PT:
+                continue
+            t = np.arange(0.0, n + 1.0, 2.0)
+            xs, ys = np.clip(np.rint(x0 + (x1 - x0) / n * t).astype(int), 0, W - 1), np.clip(np.rint(y0 + (y1 - y0) / n * t).astype(int), 0, H - 1)
+            on = core[ys, xs]
+            ax = 0 if abs(y1 - y0) <= 0.6 else 1 if abs(x1 - x0) <= 0.6 else None
+            c, lo, hi = ((y0, *sorted((x0, x1))), (x0, *sorted((y0, y1))))[ax or 0]
+            if ax is not None and sum(min(abs(b[1 - ax] - c), abs(b[3 - ax] - c)) <= 1.5 and b[ax + 2] > lo and b[ax] < hi for b in self.boxes) >= 2:
+                continue
+            # it runs in the slab from end to end, and ends at the edge
+            if on[6:-6].all() and not on[:2].all() and not on[-2:].all():
+                pen.line([(x0, y0), (x1, y1)], fill=1, width=9)
+        return np.asarray(img, dtype=bool)
+
+    def _sound(self, edge: np.ndarray, ids: Sequence[int], beams: Sequence[Tuple[List[int], tuple]]) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Set[int], Set[int]]:
+        """A picture of all that may bound a bay, the beams, the columns, the openings, the slab's edge and the lines that part it; the same for a bay with no
+        column in it; one of the beams alone; the openings; and the spaces with a column in them. Where beams run along the edge, the edge without one
+        bounds none. An opening is a space that lies in the slab and nowhere at its edge, at four columns or fewer and with none in it: whatever it is,
+        the slab goes round it. That goes for one with a column in it too, but it is not shown by its own sides."""
+        from PIL import Image, ImageDraw
+        from scipy import ndimage
+        H, W = edge.shape
+        img = Image.new("1", (W, H), 0)
+        pen = ImageDraw.Draw(img)
+        for _cs, q in beams:
+            pen.rectangle((q[0] - 3, q[1] - 3, q[2] + 3, q[3] + 3), fill=1)
+        strips = np.asarray(img, dtype=bool).copy()
+        half = max(max(self.boxes[i][2] - self.boxes[i][0], self.boxes[i][3] - self.boxes[i][1]) for i in ids)
+        core = _shrunk(edge, int(half) + 4)
+        along = False
+        for _cs, q in beams:
+            t = np.linspace(0.25, 0.75, 9)
+            x, y = (q[0] + q[2]) / 2, (q[1] + q[3]) / 2
+            at = [(int(q[0] + (q[2] - q[0]) * u), int(y)) if q[2] - q[0] > q[3] - q[1] else (int(x), int(q[1] + (q[3] - q[1]) * u)) for u in t]
+            along |= not any(core[min(max(v, 0), H - 1), min(max(u, 0), W - 1)] for u, v in at)
+        for b in self.boxes:
+            pen.rectangle((b[0] - 5, b[1] - 5, b[2] + 5, b[3] + 5), fill=1)
+        fine = np.asarray(img, dtype=bool) | self._parting(edge)
+        far = self.paper | {int(f) for f in np.unique(self.faces[~_shrunk(edge, 8)])}
+        n = Counter(f for q in self.near for f, v in q.items() if v >= 0.05)
+        full = {f for q in self.near for f, v in q.items() if v >= 0.75}
+        holes = {f for f in n if f not in far and f not in full and n[f] <= 4}
+        some = np.ones(len(self.slices) + 1, dtype=bool)
+        some[0] = False
+        some[[f for f in far | full | {f for f in n if f not in holes} if f]] = False
+        fine |= ndimage.binary_dilation(some[self.faces], np.ones((3, 3), dtype=bool), iterations=6)
+        if not along:
+            fine |= ~_shrunk(edge, 4)
+        some[:] = False
+        some[[f for f in full if f and f not in far and n[f] <= 5]] = True
+        round_all = fine | ndimage.binary_dilation(some[self.faces], np.ones((3, 3), dtype=bool), iterations=6) if some.any() else fine
+        return fine, round_all, strips, {f for f in holes if strips[self.faces == f].mean() <= 0.5}, full
+
+    def _bay(self, f: int, edge: np.ndarray, fine: np.ndarray, strips: np.ndarray) -> bool:
+        """The space is a bay of the slab: every side of it is a beam between two columns, the slab's edge, a column, or a line that parts the slab
+        from edge to edge. The sides of a court, of a shaft or of a stair are lines of its own."""
+        from scipy import ndimage
+        y, x = self.slices[f - 1]
+        H, W = self.faces.shape
+        y0, y1, x0, x1 = max(y.start - 8, 0), min(y.stop + 8, H), max(x.start - 8, 0), min(x.stop + 8, W)
+        if min(y.stop - y.start, x.stop - x.start) < DRAWING_PT / 2:
+            return False
+        near = self.faces[y0:y1, x0:x1] == f
+        if strips[y0:y1, x0:x1][near].mean() > 0.5:                    # the inside of a beam
+            return False
+        body = ndimage.binary_fill_holes(near)
+        if (body & ~edge[y0:y1, x0:x1]).sum() > 0.02 * body.sum():
+            return False
+        square = np.ones((3, 3), dtype=bool)
+        ring = ndimage.binary_dilation(body, square, iterations=3) & ~body
+        # a mark or a tag printed at a side takes a bite of it no larger than itself
+        lab, _n = ndimage.label(ring & ~fine[y0:y1, x0:x1], square)
+        return all(max(q[0].stop - q[0].start, q[1].stop - q[1].start) < 0.75 * DRAWING_PT for q in ndimage.find_objects(lab))
 
     def _in_line(self, i: int, j: int, ax: int) -> bool:
         """Two columns stand on one line: their middles, or the same faces of both; or the face that one at an edge turns to it and the
@@ -609,6 +1015,28 @@ def _dividers(seg: np.ndarray, width: float, height: float) -> List[Tuple[int, f
         out += more
         todo = [q for q in todo if q not in more]
     return out
+
+
+def _merged(runs: Sequence[Tuple[float, float]], gap: float) -> List[Tuple[float, float]]:
+    """Stretches of one line, in order, joined where they are no farther apart than a gap between dashes."""
+    out: List[Tuple[float, float]] = []
+    for lo, hi in runs:
+        if out and lo <= out[-1][1] + gap:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _box(ax: int, lo: float, hi: float, c: float, d: float) -> tuple:
+    """The box of a strip that runs from lo to hi along one axis, c to d across it."""
+    return (lo, c, hi, d) if ax == 0 else (c, lo, d, hi)
+
+
+def _shrunk(mask: np.ndarray, n: int) -> np.ndarray:
+    """The mask without a rim of n."""
+    from scipy import ndimage
+    return ndimage.binary_erosion(mask, np.ones((3, 3), dtype=bool), iterations=n)
 
 
 def _opened(mask: np.ndarray, n: int = 7) -> np.ndarray:
@@ -746,6 +1174,54 @@ def _through(seg: np.ndarray, at: np.ndarray, tol: float = 2.5) -> List[Tuple[tu
     return [(tuple(s), bool(h)) for s, h in zip(seg, hit)]
 
 
+def closed_lines(drawings: Sequence[dict], least: float) -> List[List[tuple]]:
+    """The closed lines of a sheet no smaller than `least` either way, as their corners: drawn in one go, or stroke by stroke with one pen, each stroke
+    beginning where one other ends."""
+    out: List[List[tuple]] = []
+    pens: Dict[tuple, List[tuple]] = {}
+    for d in drawings:
+        if d.get("width") is None or SC._lum(d.get("colour")) >= SC.UNDERLAY_MIN:
+            continue
+        run: List[tuple] = []
+        for it in [q for q in d["items"] if q[0] in ("l", "c")] + [None]:
+            if it and run and math.dist(run[-1], it[1]) <= 0.5:
+                run += it[2:]
+                continue
+            if len(run) > 3 and math.dist(run[0], run[-1]) <= 1.2:
+                out.append(run[:-1])
+            elif len(run) > 1 and max(math.dist(run[0], q) for q in run[1:]) >= 12.0:
+                pens.setdefault((round(float(d["width"] or 0.0), 2), str(d.get("colour"))), []).append(tuple(run))
+            run = list(it[1:]) if it else []
+    for runs in pens.values():
+        at: Dict[tuple, List[Tuple[int, int]]] = {}
+        cell = lambda p: (int(round(p[0])), int(round(p[1])))                                       # noqa: E731
+        for i, r in enumerate(runs):
+            for e in (0, -1):
+                at.setdefault(cell(r[e]), []).append((i, e))
+
+        def next_of(i: int, e: int) -> Optional[Tuple[int, int]]:
+            x, y = cell(runs[i][e])
+            got = {q for u in (-1, 0, 1) for v in (-1, 0, 1) for q in at.get((x + u, y + v), ()) if q != (i, e) and math.dist(runs[q[0]][q[1]], runs[i][e]) <= 1.2}
+            return next(iter(got)) if len(got) == 1 else None
+        seen: Set[int] = set()
+        for first in range(len(runs)):
+            if first in seen:
+                continue
+            path, i, e = [], first, 0
+            while i not in seen:
+                seen.add(i)
+                path += list(runs[i] if e == 0 else runs[i][::-1])[:-1]
+                step = next_of(i, -1 if e == 0 else 0)
+                if step is None:
+                    break
+                i, e = step
+            else:
+                if i == first and e == 0 and len(path) >= 3:
+                    out.append(path)
+    big = lambda p: min(max(q[k] for q in p) - min(q[k] for q in p) for k in (0, 1)) >= least         # noqa: E731
+    return [p for p in out if big(p)]
+
+
 def grid_labels(rounds: Sequence[Tuple[float, float, float]], words: Sequence[Tuple[str, Tuple[float, float]]], seg: np.ndarray
                 ) -> Dict[tuple, List[float]]:
     """The labels of the grid lines: {(direction in tens of degrees, label): where its lines run, across that direction}. A label stands
@@ -870,16 +1346,17 @@ class Reading:
         self.past: List[int] = []                           # columns beyond the labelled grid lines, on a sheet with no slab edge
         self.again: List[int] = []                          # columns whose mark stands twice where every mark names one place
         self.at: List[int] = []
-        self.alone: List[int] = []                          # columns in a space that nothing shows to be the plan's slab
+        self.alone: Dict[int, str] = {}                     # columns that nothing shows to stand in the plan's slab, and why
         self.under: List[Tuple[str, tuple]] = []           # titles of other plans: a column right over one may be that plan's
         self.drawings: Optional[Drawings] = None
 
 
 def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[dict], levels: Sequence[str], words: Callable[[str], str],
          pieces: Sequence[Sequence[tuple]] = (), grid: Optional[Dict[tuple, List[float]]] = None, title: Any = "",
-         block: Optional[tuple] = None, says: Sequence[dict] = ()) -> Reading:
+         block: Optional[tuple] = None, says: Sequence[dict] = (), loops: Sequence[Sequence[tuple]] = (), notes: Sequence[dict] = ()) -> Reading:
     """Which drawing is each floor's. `columns` {"mark", "at", "box"} are what would be counted, `others` what is drawn like a column and
-    is not. `pieces`: the sheet's strokes; `grid`: its grid labels (grid_labels); `block`: its title block; `says`: its phrases."""
+    is not. `pieces`: the sheet's strokes; `grid`: its grid labels (grid_labels); `block`: its title block; `says`: its phrases; `loops`: its large closed
+    lines; `notes`: those of its phrases that may speak against a column."""
     r = Reading()
     boxes = [c["box"] for c in columns]
     grid = grid or {}
@@ -895,11 +1372,16 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
     draw = Drawings(page)
     if whole:
         r.drawings = slabs
-        # a column that shares no space of the slab with another one, off the labelled lines, is joined to the plan by strokes alone
-        for i in slabs.by_themselves(at, [c["mark"] for c in columns]):
-            if not _on_lines(grid, [columns[i]]):
-                at[i] = -(i + 1)
-                r.alone.append(i)
+        most = Counter(at)
+        # a column that nothing but strokes, or its place in line with others, joins to the plan
+        for i, why in slabs.by_themselves(at, [c["mark"] for c in columns], loops, notes).items():
+            at[i] = -(i + 1)
+            r.alone[i] = why
+        if slabs.loose:
+            r.why.append("the lines between the columns tie them to one another, and nothing shows which line on the sheet is the slab's edge")
+        if any(k > 0 and 2 * n > len(columns) and k not in at for k, n in most.items()):
+            r.at, r.no_count = at, "nothing shows which of the columns drawn on this sheet stand in the floor's own slab"
+            return r
     else:                                                              # no slab edge: the ink that hangs together, and that proves nothing
         r.drawings, at = draw, _linked_parts(page, draw, boxes, columns)
         r.drawings = at.pop()
@@ -948,7 +1430,7 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
         ids = [i for i, q in enumerate(at) if q == k]
         # its columns all within one set of labels, and no other title that is this drawing's or nobody's
         second = [] if one_set and len(ways) < 2 and len(full) < 2 else copies(ids)
-        if second and not (whole and len(ways) < 2 and not twice and not untitled and slabs.shown_one(second, [i for i in ids if i not in second])):
+        if second and not (whole and len(ways) < 2 and not twice and not untitled and (set(ids) <= slabs.one or slabs.shown_one(second, [i for i in ids if i not in second]))):
             r.copies += second
     if r.copies:
         r.why.append("the same marks stand twice on this sheet in one arrangement: the floor may be drawn twice")
@@ -1027,8 +1509,17 @@ def read(page, columns: Sequence[dict], others: Sequence[dict], heads: Sequence[
         if not fit and titled:
             r.no_count = "its columns stand in drawings titled " + " and ".join(dict.fromkeys(titled)) + ", and none is titled for this floor"
         return r
-    if len(set(at)) > 1:
+    # one, two or three in a space of their own within the plan, a court or its open corner, are no second drawing
+    if whole and main in slabs.box:
+        b = slabs.box[main]
+        for i, k in enumerate(at):
+            x, y = columns[i]["at"]
+            if k != main and i not in r.alone and n_of(k) <= 3 and k not in r.titles and b[0] < x < b[2] and b[1] < y < b[3]:
+                r.alone[i] = "stands in a closed space of its own, not in the slab that the other columns stand in: a detail, or a column"
+    if any(k != main and i not in r.alone for i, k in enumerate(at)):
         r.why.append("columns are drawn in more than one place on this sheet")
+    if r.alone:
+        r.why.append(f"{len(r.alone)} column{'s' if len(r.alone) > 1 else ''} drawn at the plan {'are' if len(r.alone) > 1 else 'is'} not shown to stand in its slab")
     if len(twice) >= 2 and len(parts) == 1 and not r.copies:
         r.no_count = "grid lines " + ", ".join(twice[:6]) + " are labelled twice on this sheet, and the drawings could not be told apart"
         return r
@@ -1250,4 +1741,4 @@ def _once(r: Reading, columns: Sequence[dict], main: int) -> None:
         r.again += [i for m in again for i in ids[m][1:]]
 
 
-__all__ = ["headings", "continues", "Drawings", "Slabs", "grid_labels", "copy_of", "same_arrangement", "tags_of", "piece_words", "read", "Reading"]
+__all__ = ["headings", "continues", "Drawings", "Slabs", "closed_lines", "grid_labels", "copy_of", "same_arrangement", "tags_of", "piece_words", "read", "Reading"]

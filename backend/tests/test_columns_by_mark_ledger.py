@@ -155,7 +155,8 @@ def test_a_mark_that_touches_a_note_does_not_drop_its_column(tmp_path, note):
     res = build(tmp_path, [("S-102", "2ND FLOOR FRAMING PLAN", draw)])
     floor = res["floors"]["FLOOR_2"]
     assert floor["count"] + sum(open_kinds(res).values()) >= 7
-    assert floor["by_mark"]["C2"] == 2
+    # what note 3 says is not known here: it may put the column on another floor, so the one it stands at is asked
+    assert floor["by_mark"]["C2"] == (1 if "NOTE" in note else 2) and ("noted_elsewhere" in open_kinds(res)) == ("NOTE" in note)
 
 
 @pytest.mark.parametrize("closed", [True, False])

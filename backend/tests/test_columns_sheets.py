@@ -22,11 +22,90 @@ from lib.plan_page import open_page  # noqa: E402
 
 @pytest.mark.parametrize("text, level", [
     ("T.O. 2ND FLOOR", "FLOOR_2"), ("TOP OF 2ND FLOOR", "FLOOR_2"), ("T.O.S. 3RD FLOOR", "FLOOR_3"), ("T/SLAB 2ND FLOOR", "FLOOR_2"), ("T.O. ROOF", "ROOF"),
-    ("2ND STORY", "FLOOR_2"), ("1ST FLOOR TO 2ND FLOOR", "FLOOR_1"), ("4TH FLOOR TO ROOF", "FLOOR_4"), ("2ND FLOOR (+10'-4\")", "FLOOR_2"),
+    ("2ND STORY", "FLOOR_2"), ("1ST FLOOR TO 2ND FLOOR", "FLOOR_1"), ("2ND FLOOR (+10'-4\")", "FLOOR_2"),
     ("2ND FLOOR ELEV. +10.33'", "FLOOR_2"), ("2ND FLOOR", "FLOOR_2"),
-    ("1ST FLOOR TO 3RD FLOOR", None), ("TOP OF FOOTING", None), ("TOP OF SLAB", None), ("ELEV.: 10'-4\"", None), ("UP TO 2ND FLOOR", None), ("TO", None)])
+    ("1ST FLOOR TO 3RD FLOOR", None), ("2ND FLOOR TO ROOF", None), ("4TH FLOOR TO ROOF", None), ("TOP OF FOOTING", None), ("TOP OF SLAB", None), ("ELEV.: 10'-4\"", None), ("UP TO 2ND FLOOR", None), ("TO", None)])
 def test_the_name_of_a_story_is_read_as_offices_write_it(text, level):
     assert CM.floor_label(text) == level
+
+
+@pytest.mark.parametrize("text, row", [
+    ("2ND FLOOR TO ROOF", "FLOOR_2>ROOF"), ("4TH FLOOR TO ROOF", "FLOOR_4>ROOF"), ("1ST FLOOR TO 3RD FLOOR", "FLOOR_1>FLOOR_3"), ("2ND FLOOR THRU 5TH FLOOR", "FLOOR_2>FLOOR_5"),
+    ("2ND - 4TH FLOOR", "FLOOR_2>FLOOR_4"), ("CELLAR TO 2ND FLOOR", "CELLAR>FLOOR_2"), ("1ST FLOOR TO 2ND FLOOR", "FLOOR_1"), ("2ND FLOOR", "FLOOR_2"), ("T.O. 2ND FLOOR", "FLOOR_2"),
+    ("2ND FLOOR EL. +12'-0\"", "FLOOR_2"), ("ROOF TO MECH. FLOOR", None), ("SIZE", None)])
+def test_a_row_that_runs_over_several_stories_is_never_read_as_one(text, row):
+    assert CM.row_label(text) == row
+
+
+def rows(path, names, sizes, two_lines=False, blank=None):
+    """A schedule ruled in rows with these names, from the top, and `sizes[k][i]` in row k under mark i; None: a blank, or the word `blank`."""
+    doc = fitz.open()
+    sh = A.Sh(doc)
+    x0, y0, cw, rh, n = 460, 200, 80, 90, len(sizes[0])
+    sh.text(800, 90, "COLUMN SCHEDULE", 16)
+    for k in range(len(names) + 1):
+        sh.line((x0 - 180, y0 + rh * k), (x0 + cw * n, y0 + rh * k), 0.6)
+    for x in [x0 - 180] + [x0 + cw * i for i in range(n + 1)]:
+        sh.line((x, y0 - 40), (x, y0 + rh * len(names)), 0.6)
+    for i in range(n):
+        sh.text(x0 + cw * (i + 0.5), y0 - 20, f"C{i + 1}", 9)
+    for k, name in enumerate(names):
+        y = y0 + rh * (k + 0.5)
+        for d, t in zip((-6, 6), name.split(" TO ")) if two_lines and " TO " in name else ((0, name),):
+            sh.text(x0 - 90, y + d, t if d <= 0 else f"TO {t}", 8)
+        for i in range(n):
+            if sizes[k][i]:
+                sh.text(x0 + cw * (i + 0.5), y - 7, sizes[k][i], 8)
+                sh.text(x0 + cw * (i + 0.5), y + 8, "8-#8", 8)
+            elif blank:
+                sh.text(x0 + cw * (i + 0.5), y, blank, 8)
+    doc.save(str(path))
+
+
+KNOWN = ["FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4", "FLOOR_5", "ROOF"]
+
+
+@pytest.mark.parametrize("two_lines", [False, True])
+def test_a_row_over_several_stories_gives_its_size_to_each_of_them(tmp_path, two_lines):
+    rows(tmp_path / "s.pdf", ["2ND FLOOR TO ROOF", "1ST FLOOR"], [["24X12"] * 6, ["30X20"] * 6], two_lines)
+    got, _cells_ = _cells(tmp_path / "s.pdf")
+    whole = CM.merge_schedules([("S-301", got)], KNOWN)
+    assert not whole["gaps"] and not got["gaps"]
+    for i in range(1, 7):
+        assert whole["cells"][f"C{i}"] == {"FLOOR_1": SIZES["30X20"], **{f"FLOOR_{k}": SIZES["24X12"] for k in range(2, 6)}}
+        assert CM.stories_at(whole, "FLOOR_4") and not any(CM.ends_at(whole, f"C{i}", lv) for lv in KNOWN[1:5])
+
+
+def test_a_row_whose_stories_are_not_read_is_told_and_ends_nothing(tmp_path):
+    rows(tmp_path / "s.pdf", ["MECH. FLOOR TO ROOF", "2ND FLOOR", "1ST FLOOR"], [["24X12"] * 6, ["24X12"] * 6, ["30X20"] * 6])
+    got, _cells_ = _cells(tmp_path / "s.pdf")
+    whole = CM.merge_schedules([("S-301", got)], KNOWN)
+    assert {g["mark"] for g in whole["gaps"] if g["level"] is None} == {f"C{i}" for i in range(1, 7)}
+    assert all("MECH. FLOOR TO ROOF" in g["why"] for g in whole["gaps"])
+    assert not any(CM.ends_at(whole, f"C{i}", "FLOOR_3") for i in range(1, 7))
+
+
+def test_rows_that_overlap_are_asked(tmp_path):
+    rows(tmp_path / "s.pdf", ["4TH FLOOR", "2ND FLOOR TO 5TH FLOOR", "1ST FLOOR"], [["24X12"] * 6, ["24X16"] * 6, ["30X20"] * 6])
+    got, _cells_ = _cells(tmp_path / "s.pdf")
+    whole = CM.merge_schedules([("S-301", got)], KNOWN)
+    assert whole["cells"]["C1"]["FLOOR_2"] is None and any(g["level"] == "FLOOR_2" and "does not fit" in g["why"] for g in whole["gaps"])
+
+
+@pytest.mark.parametrize("word, asked", [(None, True), ("-", False)])
+def test_a_table_left_blank_over_each_size_is_asked_unless_it_says_none(tmp_path, word, asked):
+    """one size at the foot of each column and nothing in the stories over it: the size may be for all of them"""
+    rows(tmp_path / "s.pdf", ["5TH FLOOR", "4TH FLOOR", "3RD FLOOR", "2ND FLOOR", "1ST FLOOR"], [[None] * 6] * 4 + [["24X12"] * 6], blank=word)
+    got, _cells_ = _cells(tmp_path / "s.pdf")
+    assert bool(got["gaps"]) == asked and CM.ends_at(got, "C1", "FLOOR_2") == (not asked)
+
+
+def test_one_size_on_a_line_with_no_heads_at_every_column_is_asked(tmp_path):
+    """the same line at each column is no rule of the table where it has the one size of the column on it"""
+    table(tmp_path / "s.pdf", lambda i: [(5, 0)], "{}", False, heads=False)
+    got, cells = _cells(tmp_path / "s.pdf")
+    assert got["gaps"] and all(cells.get((f"C{i}", f"FLOOR_{k}")) is None and (f"C{i}", f"FLOOR_{k}") in cells for i in range(1, 9) for k in range(2, 6))
+    assert not any(CM.ends_at(got, f"C{i}", lv) for i in range(1, 9) for lv in ("FLOOR_2", "FLOOR_3", "FLOOR_4", "FLOOR_5"))
 
 
 LEVELS = ["ROOF", "5TH FLOOR", "4TH FLOOR", "3RD FLOOR", "2ND FLOOR", "1ST FLOOR"]
@@ -102,7 +181,7 @@ def test_a_line_with_no_head_is_asked_and_a_rule_of_the_table_says_nothing(tmp_p
     got, cells = _cells(tmp_path / "s.pdf")
     assert {k for k, z in cells.items() if z is None} == {("C3", f"FLOOR_{k}") for k in range(2, 6)} and len(got["gaps"]) == 4
     assert all(cells[k] in (z, None) for k, z in truth.items())
-    truth = table(tmp_path / "t.pdf", lambda i: [(5, 0)], "{}", False, rule=True)
+    truth = table(tmp_path / "t.pdf", lambda i: [(k + 1, k) for k in range(5)], "{}", False, rule=True)
     got, cells = _cells(tmp_path / "t.pdf")
     assert cells == truth and not got["gaps"]
 
