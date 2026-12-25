@@ -161,6 +161,9 @@ def test_the_words_say_upright_pipe_not_lines_in_the_steel_wall():
     wall_ = B.member("shear_wall", "3", (150, 200, 250, 206), "SW 1")
     said = str(B.payload([wall_], [B.line_run("3", *ring)]))
     assert "an upright drain pipe stands in it" in said and "lines are drawn in it" not in said
+    beside = [[(x / B.PPI, y / B.PPI), (u / B.PPI, v / B.PPI)] for x, y, u, v, _k in circle_of(300, 298.5, 2.0)]     # reaches less far than the drawings line up
+    said = str(B.payload([wall_], [B.line_run("3", *beside)]))
+    assert "Drain pipes drawn at steel braced wall SW 1" in said and "an upright drain pipe stands at it" in said and "in this wall" not in said
     said = str(B.payload([wall_], [B.line_run("3", ((200, 150), (200, 250)))]))
     assert "drain lines are drawn in it" in said and "upright drain" not in said
 

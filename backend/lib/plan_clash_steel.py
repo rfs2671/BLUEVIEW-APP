@@ -227,7 +227,7 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     kinds = [k for k in dict.fromkeys([_kind_of(f.get("system")) for f in g] + [_kind_of(x) for v in stacks.values() for s in v for x in s.get("pipe_systems") or []]) if k]
     ends = [fl for fl in floors if any((f.get("of_kind") or f["kind"]) == "pipe_in_hold_down_zone" or any(s.get("hold_down_end") for s in f.get("stacks") or []) for f in by[fl])]
     rounds = {fl: list(dict.fromkeys(_kind_of(f.get("system")) or "" for f in by[fl] for p in f.get("pieces") or [] if p.get("piece") == "upright")) for fl in floors}
-    upright = [fl for fl in floors if stacks[fl] or rounds[fl]]
+    upright = [fl for fl in floors if stacks[fl] or rounds[fl] and fl in sure]        # a circle under the line-up error is "at" the wall, not in it
     a = g[0].get("a_sheet") or {}
     page = {fl: (by[fl][0].get("a_sheet") or {}) for fl in floors}
     ppi = _scale(ctx, page[pic].get("page_id"))
@@ -266,7 +266,8 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
         deep = max((f.get("overlap_in") or 0.0) for f in fs) > 0
         inches = round(max((f.get("overlap_in") or 0.0) for f in fs) * REG_PT_PER_IN / ppi, 1) if ppi else 0.0
         bits = [f"{_list(t)} stand{'s' if len(t) == 1 else ''} in it" if t else "",
-                (f"an upright {(up[0] + ' ') if up[0] else ''}pipe stands in it" if len(up) == 1 else f"upright {_list([v for v in up if v])} pipes stand in it") if up else "", f"{_list(k)} lines are drawn {'in' if deep else 'at the face of'} it" if k else "",
+                (f"an upright {(up[0] + ' ') if up[0] else ''}pipe stands {'in' if fl in sure else 'at'} it" if len(up) == 1 else
+                 f"upright {_list([v for v in up if v])} pipes stand {'in' if fl in sure else 'at'} it") if up else "", f"{_list(k)} lines are drawn {'in' if deep else 'at the face of'} it" if k else "",
                 "some at an end post" if fl in ends else ""]
         detail.append((_cap(_said([fl])), f"{n}: " + "; ".join(v for v in bits if v) + (f"; up to {inches:.1f} in into it" if inches else "")))
     if ends:
@@ -280,7 +281,7 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
         detail.append(("Drawn in two places", f"{_list([str(v) for v in off if v])}: see the drawing differences"))
     if len(floors) > 1:
         detail.append(("Picture", f"the picture shows {_said([pic])}"))
-    title = f"{'Pipes' if upright or len(kinds) != 1 else kinds[0].capitalize() + ' pipes'} drawn {how} {'a ' if not tag else ''}{name}"
+    title = f"{'Pipes' if tags or len(kinds) != 1 else kinds[0].capitalize() + ' pipes'} drawn {how} {'a ' if not tag else ''}{name}"
     c = _mid(fr0["polygon_a"])
     it = M.item(kind=KIND_FRAME, key=(tag or "", _a_floorless(fr0), round(c[0] / 36), round(c[1] / 36)), track=track, floors=floors,
                 sheets=[*p_sheets, *s_sheets, *(page[fl].get("sheet_number") for fl in floors)], tag=", ".join(tags) or None, title=title,
