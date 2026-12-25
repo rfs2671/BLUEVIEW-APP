@@ -538,6 +538,39 @@ def _measure(fp: dict, poly, ppi: float, drawn: bool, confirmed: bool) -> Option
             "touch_only": touch_only, "out_gap": out_gap, "symbol_overlap_in": sym_overlap, "centre_gap_in": centre_gap}
 
 
+#: the outside diameter (in) of a pipe by the size it is called by (iron and plastic pipe; copper is a little less)
+PIPE_OD_IN = {0.5: 0.84, 0.75: 1.05, 1.0: 1.315, 1.25: 1.66, 1.5: 1.9, 2.0: 2.375, 2.5: 2.875, 3.0: 3.5, 4.0: 4.5, 5.0: 5.563, 6.0: 6.625, 8.0: 8.625, 10.0: 10.75, 12.0: 12.75}
+#: the largest size (in, by name) a pipe of a kind usually has where it goes up through a building's floors
+_LARGEST = ((r"storm|leader|roof|rain", 8.0), (r"vent", 4.0), (r"water|return|^[chd]w", 4.0), (r"gas", 4.0))
+LARGEST_OTHER = 6.0
+#: a line-up error over this (in) is no measure of "beside the concrete" any more
+NEAR_ERR_MAX_IN = 3.0
+
+
+def largest_usual(thing: dict) -> float:
+    """The largest usual size (in, by name) of this pipe's kind; of a tag that serves several kinds, the largest of them."""
+    names = [str(s).lower() for s in (thing.get("systems") or [thing.get("system")]) if s]
+    return max((next((v for rx, v in _LARGEST if re.search(rx, n)), LARGEST_OTHER) for n in names), default=LARGEST_OTHER)
+
+
+def _nominal(text: Any) -> Optional[float]:
+    """4.0 of '4"', 1.5 of '1-1/2"' or '1 1/2"'; None for what is no pipe size."""
+    m = re.fullmatch(r"\s*(?:(\d+)(?:[-\s]+(?=\d+/))?)?(?:(\d)/(\d))?\s*\"?\s*", str(text or ""))
+    if not m or not (m.group(1) or m.group(2)):
+        return None
+    v = float(m.group(1) or 0) + (float(m.group(2)) / float(m.group(3)) if m.group(2) and float(m.group(3)) else 0.0)
+    return v if v in PIPE_OD_IN else None
+
+
+def pipe_radius_in(thing: dict) -> Tuple[Optional[float], bool]:
+    """(outside radius in inches, whether it is this pipe's own): from the size lettered for it, else of the largest usual pipe of its kind. The
+    circle on the drawing is a symbol and tells neither. (None, False) for what is no pipe."""
+    if not thing.get("pipe"):
+        return None, False
+    own = _nominal(thing.get("lettered_size"))
+    return PIPE_OD_IN[own or largest_usual(thing)] / 2.0, own is not None
+
+
 def reach_of(thing: dict, ppi: float) -> float:
     """How far (display pt) from its centre `vertical_entry` can find this thing in a member, whichever of its shapes it measures: a little too
     far, never too near."""
@@ -545,6 +578,7 @@ def reach_of(thing: dict, ppi: float) -> float:
     far = [float(fp.get("r") or 0.0)] + [math.dist((fp["x"], fp["y"]), (q[0], q[1])) for q in fp.get("polygon") or []]
     far += [math.hypot(float(v or 0), float(w or 0)) / 2 * ppi for v in (fp.get("w"),) for w in (fp.get("h"),)] if fp["type"] != "circle" else []
     far += [sum(d) * ppi for d in (_printed_dims(thing.get("printed_size_in"), circle) for circle in (True, False)) if d] if thing.get("printed_size_in") else []
+    far += [((pipe_radius_in(thing)[0] or 0.0) + NEAR_ERR_MAX_IN) * ppi] if thing.get("pipe") else []
     return max(far) + DRAWN_LINE_PT + 1.0
 
 
@@ -575,6 +609,28 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
     # its circle is a pipe symbol, and it is placed by its centre.
     drawn = confirmed or thing.get("source") == "sleeve"
     m = _measure(fp, poly, ppi, drawn, confirmed)
+    if thing.get("pipe") and fp["type"] == "circle" and not drawn:
+        real, own = pipe_radius_in(thing)
+        if own:                                            # the size is lettered: the pipe itself, at the drawn centre, and the symbol says nothing
+            m = _measure(dict(fp, r=real * ppi), poly, ppi, True, True)
+            if m is not None and m["as_drawn"]:
+                m = None                                   # it stands clear of the concrete, by however little
+            if m is None:
+                return None
+            return _entry_of(m, dict(fp, r=real * ppi), ppi, residual, drawn=True, confirmed=True, geometry="lettered pipe size at the drawn centre", disagree=None)
+        if m is None or m["touch_only"]:
+            cx, cy = fp["x"], fp["y"]
+            gap = C.boundary_dist((cx, cy), poly)
+            err = min(float((residual or {}).get("residual_in") or 0.0), NEAR_ERR_MAX_IN)
+            if m is None and gap > (real + err) * ppi:
+                return None
+            if m is None:
+                m = {"cx": cx, "cy": cy, "inside": False, "overlap": None, "depth": 0.0, "relation": "beside it, its size not read", "as_drawn": False, "touch_only": True,
+                     "out_gap": round(_in(max(gap - fp["r"], 0.0), ppi), 2), "symbol_overlap_in": None, "centre_gap_in": round(_in(gap, ppi), 2)}
+            got = _entry_of(m, fp, ppi, residual, drawn=False, confirmed=False, geometry="drawn symbol", disagree=None)
+            return dict(got, size_unread=True, usual_size_in=largest_usual(thing), tolerance_basis=(
+                f"the middle of the pipe is drawn {m['centre_gap_in']:g} in from the concrete and its size could not be read: the largest usual pipe of its kind "
+                f"({largest_usual(thing):g} in) would reach into it"))
     disagree = None
     geometry = "drawn symbol"
     printed = thing.get("printed_size_in")
@@ -600,6 +656,11 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
         return None
     if disagree and "{member}" in disagree:
         disagree = disagree.replace("{member}", "member")
+    return _entry_of(m, fp, ppi, residual, drawn=drawn, confirmed=confirmed, geometry=geometry, disagree=disagree)
+
+
+def _entry_of(m: dict, fp: dict, ppi: float, residual: Optional[dict], *, drawn: bool, confirmed: bool, geometry: str, disagree: Optional[str]) -> dict:
+    """The entry of one measure: what it is held to, and whether it is under the line-up error."""
     cx, cy = m["cx"], m["cy"]
     inside, overlap, depth, relation, as_drawn = m["inside"], m["overlap"], m["depth"], m["relation"], m["as_drawn"]
     touch_only, out_gap = m["touch_only"], m["out_gap"]
@@ -909,7 +970,8 @@ def _risers(prows: Sequence[dict], ppi: Optional[float] = None) -> List[dict]:
                                    else (r.get("tag_system") if not sysl else None))
         out.append({"source": "riser", "footprint_arch": dict(r["footprint_arch"], size_confirmed=False),
                     "system": sysn, "systems": list(sysl) if isinstance(sysl, (list, tuple)) else ([sysn] if sysn else []),
-                    "tag_id": r.get("tag_id"), "plumbing_sheet": r.get("plumbing_sheet"),
+                    "tag_id": r.get("tag_id"), "plumbing_sheet": r.get("plumbing_sheet"), "pipe": True,
+                    "lettered_size": r.get("printed_size") if r.get("radius_kind") == "printed_size" else None,
                     "registration": C._margin_view(r.get("registration")), "row": r})
     return _once(out, ppi)
 
@@ -2228,7 +2290,7 @@ def _geo_of(it: dict) -> dict:
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"),
-            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within")}
+            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in")}
                          for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
@@ -2469,6 +2531,8 @@ def site_sentence(members: Sequence[dict]) -> str:
         return (f"Drawn {what} by up to {deep:.1f} in, which is within the drawing's own placement error{f' ({err:.1f} in)' if err is not None else ''}. {SITE_TAIL}")
     touching, away, sym = gap_summary(ents)
     line = max((float(e["line_in"]) for e in ents if e.get("line_in") is not None), default=None)
+    if any(e.get("size_unread") for e in ents):
+        return size_unread_words([e for e in ents if e.get("size_unread")], line_up_error(members)) + " " + SITE_TAIL
     if away is not None:
         if touching:
             return (f"Drawn touching the concrete in some places and about {away:.1f} in from it at the nearest of the others, which is "
@@ -2481,6 +2545,17 @@ def site_sentence(members: Sequence[dict]) -> str:
                 f"Drawn with the pipe circle reaching up to {sym:.1f} in into the concrete (a pipe symbol, not the pipe). {SITE_TAIL}")
     return ("Drawn touching the concrete" + (f", with a gap under one drawn line ({line:.1f} in at this scale)" if line else "")
             + f". {SITE_TAIL}")
+
+
+def size_unread_words(ents: Sequence[dict], err: Optional[float]) -> str:
+    """"The middle of the pipe is drawn 2.1 in from the concrete and its size could not be read: a 6 in pipe there would reach into it." """
+    gaps = sorted(float(e["centre_gap_in"]) for e in ents if e.get("centre_gap_in") is not None)
+    size = max((float(e.get("usual_size_in") or 0) for e in ents), default=0.0) or LARGEST_OTHER
+    near = gaps[0] if gaps else 0.0
+    one = len(gaps) <= 1
+    sure = near < PIPE_OD_IN[size] / 2.0
+    return (f"The middle of the {'pipe is' if one else 'nearest pipe is'} drawn {near:.1f} in from the concrete and its size could not be read. A {size:g} in pipe there would "
+            + ("reach into the concrete." if sure else f"reach into the concrete when the drawings are off by their line-up error{f' ({err:.1f} in)' if err else ''}."))
 
 
 def line_up_error(members: Sequence[dict]) -> Optional[float]:
@@ -2607,8 +2682,8 @@ def _one_member_once(clusters: List[List[dict]]) -> List[List[dict]]:
             for o in out:
                 if o[0]["_geo"]["source"] == "sleeve" or o[0]["_geo"]["element"] != cl[0]["_geo"]["element"] or o[0].get("track") != cl[0].get("track"):
                     continue
-                # a pipe group and a pipe group on one floor are two things to settle; a run beside either is not
-                if any(a["_geo"]["source"] != "run" for a in o) and any(b["_geo"]["source"] != "run" for b in cl):
+                # along a wall a pipe group and a pipe group are two things to settle; at one column they are one, and so is a run beside either
+                if o[0]["_geo"]["element"] != "column" and any(a["_geo"]["source"] != "run" for a in o) and any(b["_geo"]["source"] != "run" for b in cl):
                     continue
                 if any(str(a.get("floor")) == str(b.get("floor")) and a["_geo"].get("member_c") and _same_member(a["_geo"], b["_geo"]) and _near_on_member(a["_geo"], b["_geo"])
                        for a in o for b in cl):
@@ -2831,7 +2906,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         if some:
             who = ("A pipe" if n_hi == 1 else "Pipes") + (", possibly gas," if any("gas" in str(k).lower() for k in kinds) else "")
         in_ = _deepest([e for m in base for e in (m["_geo"].get("measures") or [])])
-        title = f"{who} drawn " + ("inside" if inside else f"up to {in_:.1f} in into" if in_ >= 0.05 else "right against") + f" {thing}"
+        title = f"{who} drawn " + ("inside" if inside else f"up to {in_:.1f} in into" if in_ >= 0.05 else "close beside" if all(
+            e.get("size_unread") and e.get("gap_in") for m in base for e in m["_geo"].get("measures") or [{}]) else "right against") + f" {thing}"
         count, extra = _pipe_count_words(base)
         have = [m for m in base if (m.get("evidence") or {}).get("sleeves_on_floor", 1) and (m.get("evidence") or {}).get("none_within_match")]
         nosheet = [str(m.get("floor")) for m in base if not (m.get("evidence") or {}).get("sleeves_on_floor", 1)]
@@ -2878,7 +2954,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
             hung.setdefault(key_, []).append((str(rm.get("floor")), into))
         for key_, on_ in hung.items():
             detail.append({"label": "Pipe under the ceiling", "value": f"On {floors_words(sorted({f for f, _v in on_}, key=_floor_rank))} a pipe hung under the ceiling "
-                           "starts at these same pipes and " + (f"is drawn through the {noun} too" + (f", up to {max(v for _f, v in on_):.1f} in into it." if max(v for _f, v in on_) >= 0.05 else ".") if key_ == "through" else
+                           + ("starts at these same pipes and " if any(_real_dist(m["_geo"], rm["_geo"], a, p_) <= RUN_END_IN for rm in runs for m in base for a in m["_geo"]["riser_pts"]
+                                                                          for p_ in rm["_geo"]["run_pts"]) else "at the same place ") + (f"is drawn through the {noun} too" + (f", up to {max(v for _f, v in on_):.1f} in into it." if max(v for _f, v in on_) >= 0.05 else ".") if key_ == "through" else
                                                                 f"is drawn {max(v for _f, v in on_):.1f} in into the {noun}, within the drawing's own placement error." if key_ == "into" else key_)})
         for rm in runs:
             rflag = rm["status"] != "within_tolerance"

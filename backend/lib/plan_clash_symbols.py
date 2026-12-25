@@ -379,7 +379,7 @@ def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
     for e in _elements(sh.ctx, sh.track, sh.a_pid, floor):
         hit = []
         for s in [*sh.through, *sh.loose]:
-            t = {"source": "riser", "registration": view,
+            t = {"source": "riser", "registration": view, "pipe": s["kind"] == Y.PIPE, "system": s.get("system"), "lettered_size": s.get("size"),
                  "footprint_arch": {"type": "circle", "x": s["at_arch"][0], "y": s["at_arch"][1], "r": s["r"], "size_confirmed": False}}
             ent = X.vertical_entry(t, e["polygon_a"], sh.ppi, X._pair_residual(t, e, e.get("registration"), sh.ppi))
             if ent and not (s["kind"] == Y.PIPE and _on_a_run(sh.ctx, sh, e, s)):
@@ -395,6 +395,7 @@ def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
         crop["member"] = [[round(q[0], 1), round(q[1], 1)] for q in e["polygon_a"]]
         s_no = _no((e.get("s_sheet") or {}).get("sheet_number"))
         inside = any(ent["centre_inside"] for _s2, ent in hit)
+        unread = [ent for _s2, ent in hit if ent.get("size_unread")] if not sure and not inside else []
         # the same pipe at a column and at the beam that meets it is one place: both are named
         same = next((p for p in out if {id(s) for s in p["symbols"]} == {id(s) for s in symbols}), None)
         if same is not None:
@@ -406,9 +407,10 @@ def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
             continue
         out.append({"kind": what, "with": "concrete", "x": x, "y": y, "sheet": sh, "floors": [floor], "symbols": symbols, "member": member, "args": dict(
             title=f"{what[0].upper()}{what[1:]} {'in' if inside else 'against'} a concrete {X._STRUCT_WORD[e['element']]}",
-            story=[f"{sh.p_no} draws {_a(what)} {'inside' if inside else 'at the edge of'} a concrete {member}.",
+            story=[f"{sh.p_no} draws {_a(what)} {'inside' if inside else 'close beside' if unread else 'at the edge of'} a concrete {member}."
+                   + (" " + X.size_unread_words(unread, None) if unread else ""),
                    "Flag for engineer review before pouring." if sure and sh.lined else "Check on site before pouring"
-                   + ("." if sure else f": the overlap is {SMALL_OVERLAP}")],
+                   + ("." if sure or unread else f": the overlap is {SMALL_OVERLAP}")],
             status=sh.status if sure else M.SITE, rank=M.STRUCTURE, crop=crop, sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet"), s_no],
             detail=[("Concrete", member), ("Printed on the plumbing plan", ", ".join(str(s["label"]) for s in symbols if s.get("label")) or (
                 "nothing the app could read: the layer says what it is" if any(s["kind"] == Y.PIPE for s in symbols) else what))]
