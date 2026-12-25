@@ -958,6 +958,48 @@ def _in_shape(s, x, y) -> bool:
     return bool(SC.inside(s["polygon"], np.array([[x, y]]))[0]) or s["shape"] == "rect" and len(s["polygon"]) != 4
 
 
+def _fills_its_box(s) -> bool:
+    """The outline is as good as the box round it: no turned one, none with an arm or a notch."""
+    p = s["polygon"]
+    if s["shape"] == "round" or len(p) < 3 or s["shape"] == "rect" and len(p) != 4:
+        return True
+    return abs(sum(p[i - 1][0] * p[i][1] - p[i][0] * p[i - 1][1] for i in range(len(p)))) / 2.0 >= 0.95 * _box_area(s["box"])
+
+
+def _box_area(b) -> float:
+    return max(b[2] - b[0], 0.0) * max(b[3] - b[1], 0.0)
+
+
+def _stands_in(a, b) -> bool:
+    """The outline a lies whole inside the outline b, within a point, and not only inside the box round b."""
+    if not INK._in_box(a["box"], b["box"], 1.0):
+        return False
+    if _fills_its_box(b):
+        return True
+    x0, y0, x1, y1 = a["box"]
+    pts = np.array(a["polygon"] if not _fills_its_box(a) else [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], dtype=float)
+    mid = np.array(_centre(a["box"]))
+    away = np.maximum(np.hypot(*(pts - mid).T), 1e-6)[:, None]
+    return bool(SC.inside(b["polygon"], pts - (pts - mid) * np.minimum(1.5 / away, 1.0)).all())
+
+
+def _lie_over(a, b) -> bool:
+    """The outlines a and b have a part in common, two points and more each way, and not only the boxes round them."""
+    p, q = a["box"], b["box"]
+    x0, y0, x1, y1 = max(p[0], q[0]), max(p[1], q[1]), min(p[2], q[2]), min(p[3], q[3])
+    if x1 - x0 < 2.0 or y1 - y0 < 2.0:
+        return False
+    if _fills_its_box(a) and _fills_its_box(b):
+        return True
+    xs, ys = np.meshgrid(np.arange(x0 + 0.5, x1, 1.0), np.arange(y0 + 0.5, y1, 1.0))
+    pts = np.stack([xs.ravel(), ys.ravel()], axis=1)
+    both = np.ones(len(pts), dtype=bool)
+    for s in (a, b):
+        if not _fills_its_box(s):
+            both &= SC.inside(s["polygon"], pts)
+    return int(both.sum()) >= 4
+
+
 def _leader_out(segs, s) -> bool:
     """A grid bubble: a line leaves the circle outward, far longer than its radius."""
     cx, cy = _centre(s["box"])
@@ -1401,9 +1443,9 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                 facts.append("hatch_space")
             if _signs_in(sh, raw, ink.triangles):
                 facts.append("signs_in")
-            over = [shapes[j]["box"] for j, st in shape_state.items() if st[0] == "counted"]
-            if any(min(sh["box"][2], q[2]) - max(sh["box"][0], q[0]) >= 2.0 and min(sh["box"][3], q[3]) - max(sh["box"][1], q[1]) >= 2.0
-                   and not INK._in_box(q, sh["box"], 1.0) for q in over):
+            whole = [shapes[j] for j, st in shape_state.items() if st[0] == "counted"]
+            over = [q["box"] for q in whole]
+            if any(_lie_over(sh, q) and not _stands_in(q, sh) for q in whole):
                 facts.append("overlaps")
             elif any(_one_side_on(sh["box"], q) for q in over):
                 facts.append("against")
@@ -1412,10 +1454,10 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                 facts.append("panel")
             if sh["shape"] == "round" and _solid_form(sh, ppi, sizes) == ["small"]:
                 facts += [f for f in _dots(sh, shapes, on_line, letter_h) if f in ("bar", "dots_alike")] if "bar" in on_line(sh) else []
-        stands = [q for q in (shapes[j]["box"] for j, st in shape_state.items() if st[0] == "counted") if _box_gap(q, sh["box"]) <= 0]
-        if any(INK._in_box(q, sh["box"], 1.0) and not _same_box(q, sh["box"]) for q in stands):
+        stands = [q for q in (shapes[j] for j, st in shape_state.items() if st[0] == "counted") if _box_gap(q["box"], sh["box"]) <= 0]
+        if any(_stands_in(q, sh) and not _same_box(q["box"], sh["box"]) for q in stands):
             facts.append("holds")
-        elif any(INK._in_box(sh["box"], q, 1.0) for q in stands):
+        elif any(_stands_in(sh, q) for q in stands):
             facts.append("within")
         if INK.inked(sh) and ppi and not scheduled_size(sh) and set(facts) & {"holds", "within"} and "size" not in facts:
             facts.append("size")
@@ -1573,7 +1615,7 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     def column_in(k: int) -> Optional[int]:
         if k not in round_:
             q = shapes[k]
-            within = [j for j, s in enumerate(shapes) if j != k and evidence(s) and INK._in_box(s["box"], q["box"], 1.0) and area(s["box"]) <= 0.95 * area(q["box"])]
+            within = [j for j, s in enumerate(shapes) if j != k and evidence(s) and _stands_in(s, q) and area(s["box"]) <= 0.95 * area(q["box"])]
             # what ink there is in it is the column's
             round_[k] = within[0] if len(within) == 1 and (not evidence(q) or ink.share(q["box"]) * area(q["box"]) <= 1.15 * area(shapes[within[0]]["box"])) else None
         return round_[k]

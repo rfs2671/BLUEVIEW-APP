@@ -4,6 +4,7 @@ test_columns_shown."""
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 pytest.importorskip("fitz")
@@ -11,6 +12,7 @@ pytest.importorskip("fitz")
 from tests import test_columns_by_mark_any as A  # noqa: E402
 from tests import test_columns_shown as S  # noqa: E402
 from lib import plan_column_views as V  # noqa: E402
+from lib import plan_structural_concrete as SC  # noqa: E402
 
 CASES = {}
 XS, YS = (300, 500, 700, 900, 1080), (300, 480, 690, 860)
@@ -55,7 +57,7 @@ def flush(s, sh, corner=False, beams=False, style=None):
     return boxes
 
 
-A_FILL = {"dark": (0.15,) * 3, "plain": None}
+A_FILL = {"dark": (0.15,) * 3, "plain": None, "grey": (0.7,) * 3}
 
 
 def base(s, **kw):
@@ -152,6 +154,46 @@ def lines_that_part_the_slab_into_pours(s):
     for x in (400, 800, 1000):
         sh.line((x, YS[0]), (x, YS[-1]), 0.5)
     return {"count": 20, "exact": True}
+
+
+def _box_of_it_takes_in_a_column(kind, fill):
+    def f(s, kind=kind, fill=fill):
+        """an outline that lies clear of a counted column: only the box round it goes round that column"""
+        sh, got = base(s)
+        m = min(s.marks, key=lambda q: max(s.size[q]))
+        x, y, t = 600, 585, 14 * s.ppi                                   # in a bay, clear of the grid of columns
+        a, b = (v * s.ppi / 2 for v in (s.size[m] * 2)[:2])
+        k = 2 * max(a, b) + 3
+        v = A.poly("rect", x, y, t, 2 ** 0.5 * 2 * k, 45) if kind == "turned" else A.poly("L", x, y, t, t + k)
+        half = max(abs(p[0] - x) for p in v)
+        free = [(cx, cy) for cx in (x - half + a + 1, x + half - a - 1) for cy in (y - half + b + 1, y + half - b - 1) if not SC.inside(
+            v, np.array([[cx + i * a / 5, cy + j * b / 5] for i in range(-5, 6) for j in range(-5, 6)])).any()]
+        cx, cy = free[0]
+        sh.path([v], fill=A_FILL[fill], w=0.6)
+        sh.path([S.rect(cx - a, cy - b, cx + a, cy + b)], fill=A_FILL["dark"])
+        sh.text(cx, cy - b - 7, m, 8)
+        return {"count": 21, "exact": False}
+    return f
+
+
+@case
+def a_post_in_the_box_of_a_turned_column(s):
+    """the post stands clear of the turned column, and inside the box round it"""
+    s.size["C2"] = (12, 36)
+    sh, got = base(s)
+    x, y, t, n = 600, 585, 12 * s.ppi, 36 * s.ppi
+    v = A.poly("rect", x, y, t, n, 45)
+    half, a = max(abs(p[0] - x) for p in v), 4 * s.ppi
+    (cx, cy), *_ = [(x + i * (half - a - 0.5), y + j * (half - a - 0.5)) for i in (-1, 1) for j in (-1, 1) if not SC.inside(v, np.array([[x + i * half * 0.8, y + j * half * 0.8]]))[0]]
+    sh.path([v], fill=A_FILL["dark"])
+    sh.text(x, y - half - 8, "C2", 8)
+    sh.path([S.rect(cx - a, cy - a, cx + a, cy + a)], fill=A_FILL["grey"], w=0.5)
+    return {"count": 21, "exact": False}
+
+
+for _k in ("turned", "bent"):
+    for _f in ("grey", "plain"):
+        CASES[f"the_box_of_a_{_k}_{_f}_outline_takes_in_a_column"] = _box_of_it_takes_in_a_column(_k, _f)
 
 
 # ── what a mark says of its column ────────────────────────────────────────
