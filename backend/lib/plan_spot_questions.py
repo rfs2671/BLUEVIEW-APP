@@ -1013,6 +1013,15 @@ def superseded_groups(groups: Sequence[Dict[str, Any]], health: Iterable[Dict[st
     return [g for g in groups if g.get("status") == READY and not refusal_current(g, raw)]
 
 
+def on_the_picture(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]], health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The groups of one sheet whose tags its floor picture circles. A CIRCLE IS A COUNTED TAG: a question whose refusal is gone
+    counts nothing any more, and what the last reading counts is on the sheet's own check."""
+    if check is None or not groups:
+        return list(groups)
+    gone = {g["_id"] for g in superseded_groups(groups, health)}
+    return [g for g in groups if g["_id"] not in gone]
+
+
 def unparseable_refusals(health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Refusals that exist but whose numbers cannot be read: nothing can be asked about them, and the screen says so."""
     ok = {id(h) for h in refusal_items(health)}
@@ -1924,7 +1933,7 @@ def floor_marks(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]
         if p_.get("answer") == YES and p_.get("mark"):
             if any(abs(p_["x"] - x) < 2 and abs(p_["y"] - y) < 2 for x, y, _n in counted):
                 continue
-            counted.append((float(p_["x"]), float(p_["y"]), noun((check.get("marks") or {}).get(p_["mark"]))))
+            counted.append((float(p_["x"]), float(p_["y"]), noun((check.get("marks") or {}).get(p_["mark"]) or p_.get("mark_family"))))
         elif p_.get("answer") != NO:
             other.append((float(p_["x"]), float(p_["y"])))
     return counted, other

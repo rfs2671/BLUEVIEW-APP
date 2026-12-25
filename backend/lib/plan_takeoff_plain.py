@@ -237,6 +237,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the app could not read the marks of the (.+), so it is not counted$", raw)
     if m:
         return f"{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, but the app could not read the marks of the {m.group(2).lower()}, so it is not counted"
+    m = re.match(r'((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the (.+) lists it only together with others \("(.+)"\), so it is not counted$', raw)
+    if m:
+        return (f'{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, and the {m.group(2).lower()} lists it only together with '
+                f'others ("{m.group(3)}"), so it is not counted')
     m = re.match(r"(\S+) \((.+)\): in the schedule, but not counted - its mark is written another way", raw)
     if m:
         return f"{m.group(1)}: in the {m.group(2).lower()}, but its mark is written another way than the others there, so it is not counted"
@@ -412,10 +416,10 @@ def _at_least_why(lns) -> str:
     drawn = [m.group(0) for c in checks[::-1] for m in [re.search(r"\d+ (?:is|are) drawn in this set with no tag the app can read(?: \(sheets? [^)]*\))?", c)] if m]
     if drawn:
         return f"At least this many - {drawn[0]}"
-    named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*|.* is printed on the plan and is not in the schedule: .*)", c)] if m]
+    named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*|.* is printed on the plan(?: and is not in the schedule|, and the app could not read the marks of the .*?): .*)", c)] if m]
     if named:
         return f"At least this many - {named[0]}"
-    twice = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many, (unless some are drawn twice: .*)", c)] if m]
+    twice = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many, (unless some are (?:drawn twice|not on every floor of the sheet): .*)", c)] if m]
     if twice:
         return f"At least this many, {twice[0]}"
     parts = []
@@ -598,8 +602,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
         # A TAG THE SCHEDULE DOES NOT LIST, counted from the plans (lib.plan_takeoff_export._unlisted_counted)
-        unl = list(dict.fromkeys(m.lower() for ln in lns for m in re.findall(
-            r"Not in the (?:door|window) schedule: ask the architect for the type\.", str(getattr(ln, "check", "") or ""))))
+        unl = list(dict.fromkeys(m[:1].lower() + m[1:] for ln in lns for m in re.findall(
+            r"Not in the (?:door|window) schedule: ask the architect for the type\.|The app could not read the marks of the [^:;]+: look there for the type\."
+            r'|Listed in the [^;(]+ only together with others \("[^;]+"\): see that row for the type\.', str(getattr(ln, "check", "") or ""))))
         if unl:
             cav = "; ".join(x for x in [cav] + [u.rstrip(".") for u in unl] if x)
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)

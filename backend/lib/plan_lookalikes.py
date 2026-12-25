@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_openings as op
 
@@ -106,10 +106,40 @@ _SECOND = re.compile(r"^(?:[\dA-Z]{1,2}[.)]?\s+)?(?:(?=.*\bENLARGED\b|.*\bBLOW-?
 _POINTS_AWAY = re.compile(r"\b(?:SEE|REFER|PER|FOR|AS|TO|NOTE|NOTES|ON|OF|SHOWN|TYP)\b")
 #: a title that names a floor is that floor's own plan, whatever else stands on the sheet
 _FLOOR_PLAN = re.compile(r"(?=.*\bPLANS?\b).*\b(?:FLOORS?|FLR|CELLAR|SUB-?CELLAR|BASEMENT|ROOF|BULKHEAD|PENTHOUSE|MEZZANINE|MEZZ|GROUND|LEVELS?|STOR(?:E?Y|IES)|ATTIC|GARAGE|SITE|PLOT)\b")
+#: the words of a title that says a floor and nothing else ("1ST FLOOR", "5TH, 6TH, 7TH FLOOR", "ROOF"): the sheet's own plan
+_FLOOR_WORDS = re.compile(r"(?:(?:PROPOSED|EXISTING|TYPICAL|TYP\.?|NEW|UPPER|LOWER|AND|TO|THRU|\d{1,2}(?:ST|ND|RD|TH)?|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH"
+                          r"|EIGHTH|NINTH|TENTH)[\s,&-]+)*(?:FLOORS?|FLR|LEVELS?|CELLAR|SUB-?CELLAR|BASEMENT|ROOF|PENTHOUSE|MEZZANINE|ATTIC|GARAGE)(?:\s\d{1,2})?")
+
+
+def _own_plan(title: str) -> bool:
+    return bool(_FLOOR_PLAN.search(title) or _FLOOR_WORDS.fullmatch(title))
+
+
 #: beside the SCALE of a title block, and of no drawing on the sheet
 _TITLE_BLOCK = re.compile(r"(?:DATE|DRAWN|DWN|CHECKED|CHK'?D|APPROVED|JOB)[.:#]*$")
 #: a drawing this near above its title is that title's (the width counts to either side of it)
 DRAWING_W_PT, DRAWING_H_PT = 300.0, 450.0
+#: a line that is nothing but a drawing's scale, with or without the word: 1/2" = 1'-0", SC. 1" = 20', N.T.S.
+_SCALE_LINE = re.compile(r"""(?:SC(?:ALE)?[.:]*\s*)?(?:N\.?\s?T\.?\s?S\.?|(?:\d+[\s-])?\d+(?:/\d+)?\s?(?:"|''|IN\.?)\s?=\s?\d+\s?(?:'|FT\.?)(?:\s?-?\s?\d+\s?(?:"|''|IN\.?)?)?)""")
+#: a title that is only the drawing's number and its sheet's ("2/A-501")
+_NUMBER_TITLE = re.compile(r"\d{1,2}\s?/\s?[A-Z]{1,2}-?\d{1,3}(?:\.\d+)?")
+#: a second drawing's title with no scale under it is known by its lettering, this much taller than the sheet's usual words
+TITLE_TALLER = 1.3
+
+
+def _scales(words, rows) -> List[Tuple[float, float, float]]:
+    """[(x, middle y, height)] of the places a scale is printed: the word SCALE, or a line that is only a scale"""
+    out = []
+    for w in words:
+        t, y, h = str(w[0]).upper(), (w[2] + w[4]) / 2, max(4.0, w[4] - w[2])
+        if t.startswith("SCALE"):
+            out.append((w[1], y, h))
+        elif "=" in t or re.match(r"N\.?T\.?S", t):
+            line = _line(rows.get(int(y // 40), []), (w[1] + w[3]) / 2, y)
+            said = " ".join(str(v[0]) for v in line).upper().strip().translate({0x201C: '"', 0x201D: '"', 0x2019: "'", 0x2032: "'", 0x2033: '"'})
+            if line and _SCALE_LINE.fullmatch(said) and not any(abs(x - line[0][1]) < 1 and abs(b - y) < 1 for x, b, _h in out):
+                out.append((line[0][1], y, h))
+    return out
 
 
 def _captions(words) -> List[Any]:
@@ -122,9 +152,11 @@ def _captions(words) -> List[Any]:
     block = [(w[1], w[2]) for w in words if _TITLE_BLOCK.match(str(w[0]).upper())]
     in_block = lambda x, y: any(abs(bx - x) <= 250 and abs(by - y) <= 120 for bx, by in block)  # noqa: E731
     out, seen = [], set()
+    scales = _scales(words, rows)
+    tall = TITLE_TALLER * (sorted(w[4] - w[2] for w in words)[len(words) // 2] if words else 0.0)
     for w in words:
         t = str(w[0]).upper().strip(".:,")
-        if not re.fullmatch(r"PLANS?|ELEVATIONS?|DETAILS?|SECTIONS?", t):
+        if not re.fullmatch(r"PLANS?|ELEVATIONS?|DETAILS?|SECTIONS?|ENLARGED|BLOW-?UP", t):
             continue
         x, y, h = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2, max(4.0, w[4] - w[2])
         line = _line(rows.get(int(y // 40), []), x, y)
@@ -133,20 +165,17 @@ def _captions(words) -> List[Any]:
             continue
         seen.add((title, round(y)))
         x0, x1 = line[0][1], line[-1][3]
-        scale = any(str(v[0]).upper().startswith("SCALE") and 0 < (v[2] + v[4]) / 2 - y <= 4 * h and x0 - 60 <= v[1] <= x1 + 60
-                    for k in range(int(y // 40), int((y + 4 * h) // 40) + 1) for v in rows.get(k, ()))
-        second = bool(_SECOND.match(title))
-        if not second and not _FLOOR_PLAN.search(title) and in_block(x, y):
+        scale = any(0 < b - y <= 4 * h and x0 - 60 <= a <= x1 + 60 for a, b, _h in scales)
+        second = bool(_SECOND.match(title) or re.match(r"(?:ENLARGED|BLOW-?UP)\s+[A-Z]", title))
+        if not second and not _own_plan(title) and in_block(x, y):
             continue
-        if scale or second and re.match(r"\d{1,2}[.)]?\s", title):
-            out.append((title, (x0 + x1) / 2, min(v[2] for v in line), second or (None if not _FLOOR_PLAN.search(title) else False)))
+        if scale or second and (re.match(r"\d{1,2}[.)]?\s", title) or len(line) > 1 and h >= tall):
+            out.append((title, (x0 + x1) / 2, min(v[2] for v in line), second or (None if not _own_plan(title) else False)))
     # A DRAWING IS KNOWN BY ITS SCALE LINE, whatever its title says ("STREET FACADE", "TYPICAL BATHROOM", "WINDOW TYPES")
-    for w in words:
-        if not str(w[0]).upper().startswith("SCALE"):
-            continue
-        x, y, h = w[1], (w[2] + w[4]) / 2, max(4.0, w[4] - w[2])
-        over = [v for k in range(int((y - 5 * h) // 40), int(y // 40) + 1) for v in rows.get(k, ())
-                if 0.6 * h < y - (v[2] + v[4]) / 2 <= 4 * h and v[1] - 60 <= x <= v[3] + 60 and re.search(r"[A-Za-z]{2}", str(v[0]))]
+    for x, y, h in scales:
+        above = [v for k in range(int((y - 5 * h) // 40), int(y // 40) + 1) for v in rows.get(k, ())
+                 if 0.6 * h < y - (v[2] + v[4]) / 2 <= 4 * h and v[1] - 60 <= x <= v[3] + 60]
+        over = [v for v in above if re.search(r"[A-Za-z]{2}", str(v[0]))] or [v for v in above if _NUMBER_TITLE.fullmatch(str(v[0]).upper())]
         if not over or in_block(x, y):
             continue
         v = max(over, key=lambda v: (round((v[2] + v[4]) / 2), -abs(v[1] - x)))
@@ -156,7 +185,7 @@ def _captions(words) -> List[Any]:
         if not line or len(line) > 8 or ":" in title or re.match(r"(?:SCALE|DATE|DRAWN|CHECKED|JOB|PROJECT|SHEET|DWG)\b", title) or any(
                 abs(c[2] - top) < 6 and line[0][1] - 6 <= c[1] <= line[-1][3] + 6 for c in out):
             continue
-        out.append((title, (line[0][1] + line[-1][3]) / 2, top, bool(_SECOND.match(title)) or (False if _FLOOR_PLAN.search(title) else None)))
+        out.append((title, (line[0][1] + line[-1][3]) / 2, top, bool(_SECOND.match(title)) or (False if _own_plan(title) else None)))
     return out
 
 

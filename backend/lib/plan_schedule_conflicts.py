@@ -397,6 +397,8 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
     for (track, tag), hs in sorted(by.items()):
         if any(not (h.get("proven") and h["proven"].get("count")) for h in hs):
             continue
+        if any(h.get("written_in") or h.get("unread_schedule") for h in hs):
+            continue                   # a schedule does list it, or may: the drawings do not disagree
         ok, size = pun.one_size([h["proven"] for h in hs])
         if not ok:
             continue

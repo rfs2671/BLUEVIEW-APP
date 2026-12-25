@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_spot_questions as psq
@@ -31,7 +32,7 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                 reach: Optional[Dict[str, float]] = None, mark_shapes: Optional[Dict[str, str]] = None,
                 doubted: Sequence[Dict[str, Any]] = (),
                 drawing: str = "", tagged: Sequence[Dict[str, Any]] = (), unlisted: Optional[Dict[str, str]] = None,
-                doubts: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+                doubts: Sequence[Dict[str, Any]] = (), not_counted: Sequence[str] = ()) -> Dict[str, Any]:
     n = len(places)
     detail = (f"{sheet} ({track} set): {n} tag outline{'s' if n != 1 else ''} hold{'' if n != 1 else 's'} no readable tag; "
               f"the door and window counts on this sheet are not confirmed until a person has looked"
@@ -45,7 +46,7 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
             "excused": [{"x": round(float(p["x"]), 2), "y": round(float(p["y"]), 2), "families": [p["family"]],
                          "words": p["mark"], "plain": False, "excused": p["why"], "proof": p["kind"], "mark_read": p["mark"]}
                         for p in excused],
-            "reach": dict(reach or {}), "drawing": drawing,
+            "reach": dict(reach or {}), "drawing": drawing, "kinds_not_counted": sorted(not_counted),
             "doubts": [dict(d) for d in doubts],       # what no answer settles: those marks stay "at least" (mark_open)
             "tag_legend": [{"kind": t["kind"], "shape": {k: (list(v) if isinstance(v, (list, tuple)) else v)
                                                           for k, v in t["shape"].items()}} for t in tagged],
@@ -151,7 +152,7 @@ def _place_id(cid: str, p: Dict[str, Any]) -> Dict[str, str]:
 
 def _answer_of(prev: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     keys = ("answer", "mark", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "tapped", "read_then",
-            "beside", "box", "apart", "said_before")
+            "beside", "box", "apart", "said_before", "mark_family")
     return {k: prev[k] for k in keys if prev and prev.get(k) is not None}
 
 
@@ -195,6 +196,19 @@ def said_of(places: Sequence[Dict[str, Any]], sp: Dict[str, Any], tag: str) -> O
                 **({"named": p["mark"]} if p["answer"] == psq.YES and p.get("mark") and not yes else {}))
 
 
+def said_in(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """the sheet's places, each named one with the schedule its mark is of here (`mark_family`): the same page in another set may
+    not know the mark, and what was said of the place holds there too"""
+    marks = doc.get("marks") or {}
+    return [dict(p, mark_family=marks[p["mark"]]) if p.get("answer") == psq.YES and p.get("mark") in marks else
+            {k: v for k, v in p.items() if k != "mark_family"} for p in doc.get("places") or []]
+
+
+def family_named(doc: Dict[str, Any], p: Dict[str, Any]) -> Optional[str]:
+    """the schedule the mark a person gave a place is of: this set's, or the other set's it was given in; None when no list has it"""
+    return (doc.get("marks") or {}).get(p.get("mark")) or p.get("mark_family")
+
+
 def carry(doc: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
     """the sheet's places with the last word given on the same places of its copy in another set (an answer taken back
     included), or None when it changes none"""
@@ -202,7 +216,8 @@ def carry(doc: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> Optional[Lis
     out, n = [], 0
     for h in doc.get("places") or []:
         p = next((p for p in given if _apart(p, h) < 2 and p.get("mark_read") == h.get("mark_read")), None)
-        p = p if psq.newer(p, h) else None
+        untold = p and p.get("mark_family") and p.get("mark") == h.get("mark") and p["answer"] == h.get("answer") and family_named(doc, h) is None
+        p = p if psq.newer(p, h) or untold else None
         n += p is not None
         out.append(dict({k: v for k, v in h.items() if k not in _ANSWER_KEYS}, **_answer_of(p)) if p else h)
     for p in given:                                      # tapped there: a place this copy does not list
@@ -269,7 +284,8 @@ def one_tag(p: Dict[str, Any], q: Dict[str, Any]) -> bool:
     return _apart(p, q) < SAME_TAP_PT
 
 
-_ANSWER_KEYS = ("answer", "mark", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "verdict", "read_then")
+_ANSWER_KEYS = ("answer", "mark", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "verdict", "read_then",
+                "mark_family")
 
 
 def _apart(a, b) -> float:
@@ -301,7 +317,12 @@ def disputed(doc: Dict[str, Any], p: Dict[str, Any], reads: Optional[Sequence[Di
 def open_places(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Places still waiting for a person. A place proven not to be a tag waits for nobody (not_counted)."""
     return [p for p in doc.get("places") or [] if (p.get("answer") not in (psq.YES, psq.NO) and not p.get("excused"))
-            or disputed(doc, p) or (p.get("answer") == psq.YES and p.get("mark") not in (doc.get("marks") or {}))]
+            or disputed(doc, p) or _unlisted_now(doc, p)]
+
+
+def _unlisted_now(doc: Dict[str, Any], p: Dict[str, Any]) -> bool:
+    """a place named a mark no list has any more: it waits for another answer"""
+    return p.get("answer") == psq.YES and family_named(doc, p) is None
 
 
 def place_words(p: Dict[str, Any]) -> str:
@@ -347,7 +368,7 @@ def not_counted(docs: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]]
                    "counted": p.get("answer") == psq.YES,
                    "seen": stamp(d, p["id"]), "shown": psq.shown_hash("outline", [(d["_id"], p["id"])])}
             if named:
-                row.update(person=True, mark=p.get("mark"), noun=psq.noun((d.get("marks") or {}).get(p.get("mark"))),
+                row.update(person=True, mark=p.get("mark"), noun=psq.noun(family_named(d, p)),
                            why=_said(p, f"It is a tag: {p.get('mark')}"))
             elif person:
                 read = ", ".join(p.get("read_then") or [])
@@ -413,6 +434,8 @@ def single_question(doc: Dict[str, Any], p: Dict[str, Any]) -> Dict[str, Any]:
          "buttons": {"yes": "It is a tag", "no": "Not a tag", "not_sure": "Not sure"},
          "answer": p.get("answer"), "seen": stamp(doc, p["id"]),
          "finishes": f"A sheet is not confirmed until every one of these is answered.", "building_blocked_by": []}
+    if _unlisted_now(doc, p):
+        q["answer"] = None
     return psq._stamp(q if not disputed(doc, p) else dict(q, dispute=True, answer=None), "outline", [(doc["_id"], p["id"])])
 
 
@@ -614,7 +637,28 @@ def once_per_drawing(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dict[s
     return [q for i, q in enumerate(questions) if i in keep]
 
 
-def ask_what_is_circled(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dict[str, Any]], checks: Sequence[Dict[str, Any]]) -> None:
+def kinds_with_no_marks(fams: Dict[str, Dict[str, Any]]) -> List[str]:
+    """the kinds of tag with a schedule none of whose marks the app counts (bare numbers, or marks it could not read)"""
+    return sorted({k for n, f in fams.items() if not f.get("tags") for k in kinds_counted([n])})
+
+
+def one_kind_counted(checks: Sequence[Dict[str, Any]], items: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """the one kind of tag the app counts on these sheets, else None. A schedule's title alone does not say it (a door schedule may list
+    W1): every mark must be of that kind by its letter ("D-3"), or the set have a schedule of the other kind whose marks are not
+    counted (the reading's items say so) and no mark speak of it."""
+    marks = {m: f for c in checks for m, f in (c.get("marks") or {}).items()}
+    kinds = kinds_counted(list(marks.values()))
+    if len(kinds) != 1:
+        return None
+    kind = next(iter(kinds))
+    other = "window" if kind == "door" else "door"
+    of_kind = lambda k, m: bool(re.match(k[0].upper() + r"[-. ]?\d", str(m).upper()))  # noqa: E731
+    apart = all(other in ((item_for(items, c.get("track"), c.get("sheet_number")) or {}).get("kinds_not_counted") or ()) for c in checks)
+    return kind if all(of_kind(kind, m) for m in marks) or apart and not any(of_kind(other, m) for m in marks) else None
+
+
+def ask_what_is_circled(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dict[str, Any]], checks: Sequence[Dict[str, Any]],
+                        items: Sequence[Dict[str, Any]] = ()) -> None:
     """THE LOOK AT A FLOOR ASKS ONLY ABOUT THE KIND THE APP COUNTS. Where the door marks are bare numbers the app does not count, no
     door tag ever has a circle: "are all the door and window tags circled?" has no honest Yes, and the windows would never be
     confirmed. `docs`: every question's own document by its id; `checks` hold what is counted on each sheet. Changes the words
@@ -628,10 +672,9 @@ def ask_what_is_circled(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dic
             return
         on = [of.get((str(d.get("track") or "filed"), str(d.get("sheet_number"))))
               for d in (docs.get(str(m["group_id"])) or {} for m in q.get("members") or [q])]
-        kinds = kinds_counted([f for c in on if c for f in (c.get("marks") or {}).values()])
-        if len(kinds) != 1 or not all(on):
+        kind = one_kind_counted(on, items) if all(on) else None
+        if kind is None:
             return
-        kind = kinds.pop()
         q["tags"] = kind
         q["question"] = q["question"].replace("door and window tags", f"{kind} tags")
         q["help"] = str(q.get("help") or "").replace("Every door tag that is counted has a green circle and every window tag a blue one.", (
@@ -820,7 +863,7 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                 # a tag the app read, and a person who was shown that reading says is not that one: its row is taken out
                 if r["mark"] != (p.get("mark") if p["answer"] == psq.YES else None) and _near(r, p):
                     recs, _n = psq.withdraw_row(recs, str(doc.get("track")), str(doc.get("sheet_number")), r["mark"], r)
-            if p["answer"] != psq.YES or p.get("mark") not in (doc.get("marks") or {}):
+            if p["answer"] != psq.YES or family_named(doc, p) is None:
                 continue
             here += [r for r in asked if r["mark"] in reads_at(asked, p) and _apart(r, p) < FINGER_PT]
             same = next((r for r in sorted(here, key=lambda r: _apart(r, p)) if r["mark"] == p["mark"]
@@ -838,7 +881,7 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                         "why": f": a tag {p.get('answered_by_name') or 'a person'} tapped stands close to one the app read later, and is counted as the same one"}])
             elif not any(one_tag(p, q) for q in named.get(p["mark"], [])):
                 named.setdefault(p["mark"], []).append(p)
-        for mark in [m for m in sorted(named) if m in (doc.get("unlisted") or [])]:
+        for mark in [m for m in sorted(named) if m in (doc.get("unlisted") or []) or m not in (doc.get("marks") or {})]:
             recs = _more_unlisted(recs, doc, mark, named.pop(mark))
         for mark, ps in sorted(named.items()):
             detail = f"{mark} on {doc['sheet_number']}: {len(ps)} added from outlines a person named"
@@ -916,7 +959,7 @@ def _more_unlisted(recs: List[Dict[str, Any]], doc: Dict[str, Any], mark: str, p
     if at is not None:
         return [dict(h, proven=proven) if i in mine else h for i, h in enumerate(recs)]
     return recs + [{"record_type": "set_health", "kind": UNLISTED, "sheet": doc.get("sheet_number"), "subject": mark,
-                    "track": doc.get("track") or "filed", "family": (doc.get("marks") or {}).get(mark), "project_id": doc.get("project_id"),
+                    "track": doc.get("track") or "filed", "family": (doc.get("marks") or {}).get(mark) or places[0].get("mark_family"), "project_id": doc.get("project_id"),
                     "detail": f"{mark} was named by a person on {doc.get('sheet_number')}; no door or window schedule lists it", "proven": proven}]
 
 
@@ -961,7 +1004,7 @@ def settle_unread(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, An
                     drop.add(id(r))
             if p["answer"] != psq.YES:
                 continue
-            fam = (d.get("marks") or {}).get(p.get("mark")) or d.get("family")
+            fam = family_named(d, p) or d.get("family")
             near = sorted((op._dist_to_box(p["x"], p["y"], r["payload"]["symbol_bbox"]), tuple(r["payload"]["symbol_bbox"]))
                           for r in here if id(r) not in drop and r["payload"].get("symbol_bbox") and not r["payload"].get("label_at")
                           and r["payload"].get("family") == fam)

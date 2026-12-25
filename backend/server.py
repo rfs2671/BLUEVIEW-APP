@@ -88996,8 +88996,9 @@ async def _spot_carry_floors(pid: str, health: List[dict]) -> None:
             if c is not None and c.get("unlearned") and c.get("reads"):
                 s_["looks"].append((sc.COLLECTION, c, (c.get("completeness") or {}) if sc.floor_answer(c) else {}))
             s_["open"] = any(psq.open_spots(g) for g in s_["groups"] if g["_id"] not in gone) or bool(c is not None and sc.open_places(c))
-            s_["shows"] = (psq.circles(s_["groups"], c), tuple(sorted(sc.kinds_counted(
-                [g.get("family") for g in s_["groups"]] + list(((c or {}).get("marks") or {}).values())))))
+            s_["shows"] = (psq.circles(psq.on_the_picture(s_["groups"], c, health), c), tuple(sorted(sc.kinds_counted(
+                [g.get("family") for g in s_["groups"]] + list(((c or {}).get("marks") or {}).values())))),
+                sc.one_kind_counted([c], sc.items_of(health)) if c else None)
             s_["yes"] = not s_["open"] and bool(s_["looks"]) and all(x.get("answer") == psq.YES for _k, _d, x in s_["looks"])
         for t_, s_ in by_set.items():
             others = [o for x, o in by_set.items() if x != t_]
@@ -89018,7 +89019,7 @@ async def _spot_carry_floors(pid: str, health: List[dict]) -> None:
                     logger.warning("spot questions: the look at a floor was not put on %s: %r", d["_id"], e)
 
 
-async def _spot_once_per_drawing(pid: str, questions: List[dict], docs: Dict[str, dict]) -> List[dict]:
+async def _spot_once_per_drawing(pid: str, questions: List[dict], docs: Dict[str, dict], health: Optional[List[dict]] = None) -> List[dict]:
     """The questions without the ones another drawing set already asks on the same page of the same file
     (plan_sheet_check.once_per_drawing)."""
     from lib import plan_sheet_check as sc
@@ -89030,7 +89031,7 @@ async def _spot_once_per_drawing(pid: str, questions: List[dict], docs: Dict[str
                 sets_.setdefault(d["page_hash"], {})[str(d.get("track") or "filed")] = d
     if not any(len(by) > 1 for by in sets_.values()):
         return questions
-    shown = {(t_, h_): await _spot_circles(pid, d) for h_, by in sets_.items() if len(by) > 1 for t_, d in by.items()}
+    shown = {(t_, h_): await _spot_circles(pid, d, health) for h_, by in sets_.items() if len(by) > 1 for t_, d in by.items()}
     return sc.once_per_drawing(questions, docs, shown)
 
 
@@ -89052,7 +89053,7 @@ async def _spot_carry_answers(pid: str, health: List[dict], holding: bool = True
     said_: Dict[str, list] = {}
     for c in checks:
         others = [p for x in checks if x is not c and x.get("page_hash") == c.get("page_hash") and x.get("track") != c.get("track")
-                  for p in x.get("places") or []]
+                  for p in sc.said_in(x)]
         said_[str(c["_id"])] = sc.carry(c, others) or stored[str(c["_id"])]
     checks = [dict(c, places=said_[str(c["_id"])]) for c in checks]
     named: Dict[Any, List[dict]] = {}
@@ -89164,13 +89165,13 @@ def _spot_moments_ago(at: Any, now: datetime, minutes: float = 5.0) -> bool:
     return (now - (at if at.tzinfo else at.replace(tzinfo=timezone.utc))).total_seconds() < 60.0 * minutes
 
 
-async def _spot_circles(pid: str, doc: dict) -> str:
+async def _spot_circles(pid: str, doc: dict, health: Optional[List[dict]] = None) -> str:
     """the circles the picture of this document's floor shows now (psq.circles)"""
     from lib import plan_spot_questions as psq
-    return psq.circles(*(await _floor_parts(pid, doc)))
+    return psq.circles(*(await _floor_parts(pid, doc, health)))
 
 
-async def _spot_say_circles(pid: str, questions: List[dict], docs: Dict[str, dict]) -> None:
+async def _spot_say_circles(pid: str, questions: List[dict], docs: Dict[str, dict], health: Optional[List[dict]] = None) -> None:
     """A floor question's `seen` also says which circles its picture shows, so an answer given on an older picture is told."""
     from lib import plan_spot_questions as psq
     known: Dict[Tuple[Any, Any, Any], str] = {}
@@ -89182,7 +89183,7 @@ async def _spot_say_circles(pid: str, questions: List[dict], docs: Dict[str, dic
                 continue
             key = (doc.get("track") or "filed", doc.get("sheet_number"), doc.get("page_hash"))
             if key not in known:
-                known[key] = await _spot_circles(pid, doc)
+                known[key] = await _spot_circles(pid, doc, health)
             one["seen"] = f"{one.get('seen')}~{known[key]}"
 
 
@@ -89339,7 +89340,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     track_by = {str(d["_id"]): str(d.get("track") or "filed") for d in list(by_id.values()) + list(checks)}
     track_of = lambda gid: track_by.get(str(gid), "filed")
     questions = sc.one_floor_question(questions, track_of)
-    sc.ask_what_is_circled(questions, {str(k_): d_ for k_, d_ in {**by_id, **{d["_id"]: d for d in checks}}.items()}, of_every_set)
+    sc.ask_what_is_circled(questions, {str(k_): d_ for k_, d_ in {**by_id, **{d["_id"]: d for d in checks}}.items()}, of_every_set,
+                           sc.items_of(health_now))
     ledger_ids = {t: f"{pid}|{t}|" + hashlib.sha1("|".join(sorted(
         h for (t_, _s), h in cur_hash.items() if t_ == t)).encode()).hexdigest()[:20]
         for t in {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions}}
@@ -89359,8 +89361,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     questions, left_over = await _spot_within_cap(pid, questions, ledger_ids, track_of, lambda g_, s_: place_of[(str(g_), str(s_))],
                                                   later, whole, waits)
     chosen_ = questions
-    questions = await _spot_once_per_drawing(pid, questions, {**{str(k_): d_ for k_, d_ in by_id.items()}, **{str(d["_id"]): d for d in checks}})
-    await _spot_say_circles(pid, questions, {**by_id, **{d["_id"]: d for d in checks}})
+    questions = await _spot_once_per_drawing(pid, questions, {**{str(k_): d_ for k_, d_ in by_id.items()}, **{str(d["_id"]): d for d in checks}}, health_now)
+    await _spot_say_circles(pid, questions, {**by_id, **{d["_id"]: d for d in checks}}, health_now)
     for q_ in left_over if whole else ():
         for m_ in (q_.get("members") or [q_]):
             row_ = {"sheet": m_.get("sheet") or q_.get("sheet"), "tag": q_.get("tag") or "", "track": track_of(m_["group_id"]),
@@ -89652,8 +89654,8 @@ async def _spot_groups_now(pid: str) -> List[dict]:
                            if now_.get((str(g.get("track") or "filed"), str(g.get("sheet_number")))) == g.get("page_hash")])
 
 
-async def _floor_parts(pid: str, group: dict) -> Tuple[List[dict], Optional[dict]]:
-    """every group and the sheet check of the sheet a floor picture shows"""
+async def _floor_parts(pid: str, group: dict, health: Optional[List[dict]] = None) -> Tuple[List[dict], Optional[dict]]:
+    """every group that still counts (psq.on_the_picture) and the sheet check of the sheet a floor picture shows"""
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
     by = {"project_id": pid, "sheet_number": group.get("sheet_number")}
@@ -89661,6 +89663,8 @@ async def _floor_parts(pid: str, group: dict) -> Tuple[List[dict], Optional[dict
         and d.get("page_hash") == group.get("page_hash")
     groups = [d for d in await db[psq.COLLECTION].find(dict(by, status=psq.READY)).to_list(500) if mine(d)]
     check = next((d for d in await db[sc.COLLECTION].find(by).to_list(20) if mine(d)), None)
+    if groups and check is not None:
+        groups = psq.on_the_picture(groups, check, await _spot_health_docs(pid) if health is None else health)
     return groups, check
 
 
@@ -89742,6 +89746,7 @@ async def _sheet_check_answers(pid: str, members: List[Dict[str, Any]], current_
         # what the app read there when this was said: a later reading that says something else is put to a person again
         stamped["read_then"] = sc.reads_at(d.get("reads") or [], place)
         place.pop("mark", None)
+        place.pop("mark_family", None)
         place.update(stamped)
     return {"docs": docs, "was": was, "now": now, "members": members, "who": who}
 

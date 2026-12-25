@@ -757,6 +757,18 @@ def _plain_floor(lv: str) -> str:
 
 
 UNLISTED_NOTE = "Not in the {kind} schedule: ask the architect for the type."
+#: a tag a schedule lists together with others in one row ("D08/D05E", "D05A-D05F"), or may list where the app could not read
+WRITTEN_NOTE = 'Listed in the {name} only together with others ("{cell}"): see that row for the type.'
+UNREAD_NOTE = "The app could not read the marks of the {name}: look there for the type."
+
+
+def _unlisted_note(items: Sequence[Dict[str, Any]], kind: str) -> str:
+    """what is true of the schedules and a tag none of them lists by itself (lib.plan_openings._not_listed)"""
+    w = next((h for h in items if h.get("written_in")), None)
+    if w:
+        return WRITTEN_NOTE.format(name=w["written_in"], cell=w.get("written_as"))
+    u = next((h["unread_schedule"] for h in items if h.get("unread_schedule")), None)
+    return UNREAD_NOTE.format(name=u) if u else UNLISTED_NOTE.format(kind=kind)
 
 
 def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks, t: str, tag: str,
@@ -806,8 +818,8 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     total = _pun.building_total(per_sheet, {sh: _pun.sheet_levels(rs, book.titles.get(S._row_floor(rs[0])) or "" if rs else "") for sh, rs in rows_of.items()})   # the item's number too
     if total != sum(n for _l, n, _r, _w in floors):
         return False
-    item = f"{kind.capitalize()}s left out of the list"
-    note = UNLISTED_NOTE.format(kind=kind)
+    note = _unlisted_note(items, kind)
+    item = f"{kind.capitalize()}s " + ("left out of the list" if note == UNLISTED_NOTE.format(kind=kind) else "counted from the plans")
     who = f"{sum(int(h['proven'].get('named') or 0) for h in items)} of them named by {', '.join(named)}" if named else ""
     shown = f"{S._type_name(tag)} ({size} in)" if printed_size else f"{S._type_name(tag)} ({size})"
     for lvl, n, rows, why in floors:
@@ -957,9 +969,17 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         if _unlisted_counted(ctx, records, ob, t, tag, items_of.get((t, tag), []), kind, label):
             continue
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
+        written = next((h for h in items_of.get((t, tag), []) if h.get("written_in")), None)
+        if written:
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}), and the {written['written_in']} lists it only together with others "
+                f"(\"{written.get('written_as')}\"), so it is not counted"))
+            continue
         # A SCHEDULE WHOSE MARKS COULD NOT BE READ may well list it: the app does not know, and says so
-        unread = next((str(h.get("subject")) for h in records if not sib and h.get("record_type") == "set_health"
-                       and h.get("kind") == "family_not_reconciled" and re.search(r"DOOR|WINDOW", str(h.get("subject") or ""), re.I)), None)
+        unread = next((h["unread_schedule"] for h in items_of.get((t, tag), []) if h.get("unread_schedule")), None) or next((
+            str(h.get("subject")) for h in records if not sib and h.get("record_type") == "set_health"
+            and h.get("kind") == "family_not_reconciled" and re.search(r"DOOR|WINDOW", str(h.get("subject") or ""), re.I)), None)
         if unread:
             ctx.refused.append(Line(
                 DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
