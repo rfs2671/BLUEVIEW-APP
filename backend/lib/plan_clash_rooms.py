@@ -88,6 +88,8 @@ NAMES_NEAR_IN = 144.0
 #: a door leaf, and how near its opening a pipe is "at the door"
 DOOR_IN = (22.0, 50.0)
 AT_DOOR_DEEP_IN, AT_DOOR_SIDE_IN = 18.0, 6.0
+#: a pipe this near the line the shut leaf stands in is IN the opening (a wall and half a pipe); further out it stands in front of it
+IN_OPENING_IN = 8.0
 #: a bathtub's outline
 TUB_SHORT_IN, TUB_LONG_IN = (26.0, 38.0), (52.0, 74.0)
 #: the flat rim between a tub's outline and its basin is no wider than this
@@ -944,12 +946,22 @@ def passage_at(S: np.ndarray, x: float, y: float, ppi: float, most_in: float = P
         if any(abs((ang[q] - along + 90.0) % 180.0 - 90.0) > 6.0 for q in b):
             return None
         return float(a.sum()) / ppi, float(a[0] - a[1]) / 2.0
+    walled = [False, False]
+
+    def look_behind(px, py):
+        """A side of a passage is a wall: a second line runs along it a wall's thickness behind the first. A line painted on the floor has none."""
+        for i, deg in enumerate((across, across + 180.0)):
+            if not walled[i]:
+                t = cast(S, px, py, np.array([deg]), all_hits=True)[0] / ppi
+                behind = t - t.min()
+                walled[i] = bool(((np.abs((ang - along + 90.0) % 180.0 - 90.0) <= 6.0) & (behind >= WALL_THIN_IN) & (behind <= WALL_THICK_IN + 2.0)).any())
     w0 = width(x, y)
     if w0 is None or not PASSAGE_MIN_IN <= w0[0] <= most_in:
         return None
     # walk its middle both ways while the sides keep their distance; a doorway or a recess may break it once in a while
     nx, ny = math.cos(math.radians(across)), math.sin(math.radians(across))
     mx, my = x + nx * w0[1], y + ny * w0[1]
+    look_behind(mx, my)
     run = [0.0, 0.0]
     widths = [w0[0]]
     for s, sg in enumerate((1.0, -1.0)):
@@ -969,7 +981,8 @@ def passage_at(S: np.ndarray, x: float, y: float, ppi: float, most_in: float = P
             miss = 0
             run[s] = t
             widths.append(w[0])
-    if sum(run) < max(PASSAGE_LONG_IN, 1.5 * w0[0]):
+            look_behind(qx, qy)
+    if sum(run) < max(PASSAGE_LONG_IN, 1.5 * w0[0]) or not all(walled):
         return None
     return {"width_in": w0[0], "deg": along, "long_in": sum(run)}
 
@@ -1337,7 +1350,7 @@ def without_doors(S: np.ndarray, doors: Sequence[dict], ppi: float) -> np.ndarra
 
 def at_door(doors: Sequence[dict], x: float, y: float, ppi: float) -> Optional[Dict[str, Any]]:
     """The door the point is at: inside its swing, or in front of its opening on either side (AT_DOOR_DEEP_IN deep, AT_DOOR_SIDE_IN past
-    the jambs). {"door", "how": "swing" | "opening" | "beside", "beside_in"}."""
+    the jambs). {"door", "how": "swing" | "opening" (within the wall) | "front" | "beside", "beside_in", "front_in" (from the door's line)}."""
     best = None
     for d in doors:
         hx, hy = d["hinge"]
@@ -1351,9 +1364,10 @@ def at_door(doors: Sequence[dict], x: float, y: float, ppi: float) -> Optional[D
         if r <= R and 0.0 <= th <= 90.0:
             cand = (0, {"door": d, "how": "swing", "beside_in": 0.0})
         elif abs(b) <= AT_DOOR_DEEP_IN * ppi and 0.0 <= a <= R:
-            cand = (1, {"door": d, "how": "opening", "beside_in": 0.0})
+            front = abs(b) / ppi
+            cand = (1, {"door": d, "how": "opening", "beside_in": 0.0}) if front <= IN_OPENING_IN else (2, {"door": d, "how": "front", "beside_in": 0.0, "front_in": front})
         elif abs(b) <= AT_DOOR_DEEP_IN * ppi and -AT_DOOR_SIDE_IN * ppi <= a <= R + AT_DOOR_SIDE_IN * ppi:
-            cand = (2, {"door": d, "how": "beside", "beside_in": max(-a, a - R) / ppi})
+            cand = (3, {"door": d, "how": "beside", "beside_in": max(-a, a - R) / ppi})
         else:
             continue
         if best is None or cand[0] < best[0]:
@@ -1765,14 +1779,14 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
     # a name is not read through an open doorway: every door near the pipe is shut first
     hits = [(r, at_door(doors, *r["_xy"], ppi)) for r in opened]
     hits = [(r, h) for r, h in hits if h]
-    order = {"swing": 0, "opening": 1, "beside": 2}
+    order = {"swing": 0, "opening": 1, "front": 2, "beside": 3}
     if len(names) == 1 and EXIT_NAME.search(names[0]):
         out["room"] = names[0]
     if under and not under["both_ways"] and TREAD_IN[0] <= under["pitch_in"] <= TREAD_IN[1]:
         out["kind"] = "stair"
         return out
     if hits:
-        r, h = min(hits, key=lambda q: (order[q[1]["how"]], q[1]["beside_in"]))
+        r, h = min(hits, key=lambda q: (order[q[1]["how"]], q[1]["beside_in"], q[1].get("front_in", 0.0)))
         out.update(kind="door", door=h, door_rows=[q for q, _h in hits], door_all=len(opened) == sum(q["how"] == h["how"] for _r, q in hits), stair=not names and sees_stair(S, *mid["_xy"], ppi))
         return out
     sealed = next(p.get("closed_sf") for r, p in pl if r is mid) is not None
@@ -1787,7 +1801,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
     else:
         out["kind"] = "room"
         w = [against_wall(S, *r["_xy"], ppi) for r in opened]
-        out["beside"] = all(v is not None for v in w)
+        out["beside_in"] = max(w) if all(v is not None for v in w) else None
         out["stair"] = (not names or any(re.search(r"\bSTAIRS?\b", n) for n in names)) and sees_stair(S, *mid["_xy"], ppi)
     return out
 
@@ -1894,13 +1908,15 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
         h = g["door"]
         d = h["door"]
         near = len(g["door_rows"])
-        where = {"swing": "in the swing of a door", "opening": "in a door opening", "beside": "right beside a door opening"}[h["how"]]
+        where = {"swing": "in the swing of a door", "opening": "in a door opening", "front": "right in front of a door opening", "beside": "right beside a door opening"}[h["how"]]
         if h["how"] != "beside" and not all(q["g"].get("door_all", True) for q in grp):
             where += " or beside it"                              # one of a row stands there, not every one
         title = f"{word} drawn {where}"
         place = f"In the {room}, at a door" if room else "At a door" + (" in sight of a stair" if g.get("stair") else "") + by
         if h["how"] == "beside":
             detail.append(("From the door opening", f"about {max(1, round(h['beside_in']))} in"))
+        if h["how"] == "front":
+            detail.append(("From the line of the door", f"about {round(h['front_in'])} in out"))
         if near < len(g["open_rows"]):
             detail.append(("At the door", _n(near)))
         detail.append(("Door drawn", f"about {round(d['leaf_in'])} in wide"))
@@ -1928,8 +1944,10 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
         title, place = f"{word} drawn in the open", by.lstrip(", ").capitalize() or nowhere
         if not exit_:
             rank = M.OTHER if g.get("names") else M.FIXTURE        # without a name it may be the way out as well as a room
-        if g.get("beside"):
-            place += ", close beside a wall"
+        if g.get("beside_in") is not None:
+            at = f"{max(1, round(g['beside_in']))} in from a wall"
+            place += f", about {at}"
+            spot = f"about {at}, outside it, with no shaft found around {'it' if n == 1 else 'them'}"
     if part and not room and not by and " of sheet " not in place:
         place += f", {part} of sheet {_sheet_of(page)}"            # a door or a tub without a room name: where on the sheet to look
     if psg:
@@ -2753,6 +2771,8 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
             continue
         room = room_of(L, *w["mid"], sh["labels"], sh["ppi"]) if w.get("mid") else None
         if "left_in" not in w:
+            if hit:
+                continue                                           # it stands in a door: that is its place, and it is not also harmless
             named = bool(room and EXIT_NAME.search(room))
             wide += w["how"] == "wide" and named
             roomy += w["how"] == "wide" and not named

@@ -5,6 +5,7 @@ walls are drawn in a light pen, the pipes in black, as a plumbing sheet does."""
 import math
 import os
 import random
+import re
 import sys
 
 import pytest
@@ -204,7 +205,7 @@ def test_a_pipe_close_beside_a_wall_is_a_place_with_its_sheet_and_distance():
     p = plan()
     items, _ = run(p, rows_for(p, [(420, 73), (60, -14)]))
     assert [i["title"] for i in items] == ["1 pipe drawn in the open"] * 2
-    assert all(i["sheets"] == ["P-1"] and "close beside a wall" in i["where"] and "in from the middle" in i["note"] for i in items)
+    assert all(i["sheets"] == ["P-1"] and re.search(r"about \d+ in from a wall", i["where"]) and "in from the middle" in i["note"] and "no wall or shaft found" not in i["note"] for i in items)
 
 
 # ── what only looks like a wall or a shaft ───────────────────────────────
@@ -214,7 +215,7 @@ def test_a_counter_or_a_box_standing_free_is_no_wall_to_box_a_pipe_in(box, at):
     p = plan()
     p.box(*box)
     items, _ = run(p, rows_for(p, [at]))
-    assert len(items) == 1 and "close beside a wall" not in items[0]["where"]
+    assert len(items) == 1 and "from a wall" not in items[0]["where"]
 
 
 @pytest.mark.parametrize("box,at", [((200, 46, 284, 62), (240, 54)), ((200, 50, 224, 60), (212, 55)), ((60, -90, 68, -40), (64, -60))])

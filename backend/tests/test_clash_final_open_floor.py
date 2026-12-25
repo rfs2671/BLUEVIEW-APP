@@ -248,11 +248,13 @@ def test_a_door_drawn_half_open_across_a_stair_shuts_along_the_stair_edge(tilt, 
 
 
 @pytest.mark.parametrize("turn", [0.0, 90.0])
-@pytest.mark.parametrize("xs, title", [((112, 118, 124), "3 pipes drawn in a door opening"), ((130, 139, 148), "3 pipes drawn in a door opening or beside it"),
-                                       ((139, 145), "2 pipes drawn right beside a door opening")])
-def test_a_row_of_pipes_that_reaches_past_the_door_is_not_called_all_in_the_opening(xs, title, turn):
-    p = plan(turn=turn)                                             # the door's opening runs from 100 to 136
-    found, _unsure = pipes(run(p, rows_for(p, [(x, 6) for x in xs]), [CORR(p)]))
+@pytest.mark.parametrize("xs, y, title", [((112, 118, 124), -2.5, "3 pipes drawn in a door opening"), ((112, 118, 124), 6, "3 pipes drawn right in front of a door opening"),
+                                          ((130, 139, 148), 6, "3 pipes drawn right in front of a door opening or beside it"), ((139, 145), 6, "2 pipes drawn right beside a door opening")])
+def test_a_row_of_pipes_that_reaches_past_the_door_is_not_called_all_in_the_opening(xs, y, title, turn):
+    p = plan(turn=turn)                                             # the door's opening runs from 100 to 136, in a wall from -5 to 0
+    found, _unsure = pipes(run(p, rows_for(p, [(x, y) for x in xs]), [CORR(p)]))
+    if y > 0 and "front" in title:
+        assert any(d["label"] == "From the line of the door" and d["value"] == "about 11 in out" for d in found[0]["detail"])
     assert [i["title"] for i in found] == [title]
 
 
@@ -327,3 +329,32 @@ def test_a_door_with_a_sill_shuts_in_its_wall(turn, leaf, wall, mirror):
         assert R.in_door(R.clash_doors(S, ink, *np.array(b).mean(0), ppi), b, ppi) is None
     b = box(-10, 8, -1, wall + 1)
     assert R.in_door(R.clash_doors(S, ink, *np.array(b).mean(0), ppi), b, ppi)["takes_in"] == pytest.approx(8.0, abs=0.6)
+
+
+# ── a passage has two walls, and a column in a door is not also harmless ──────────────────────────────────
+
+@pytest.mark.parametrize("turn", [0.0, 90.0])
+@pytest.mark.parametrize("walls", [True, False])
+def test_a_line_painted_on_a_garage_floor_is_no_side_of_a_passage(walls, turn):
+    """The back wall of the elevators and, 6 ft 3 in off, a wall or the painted edge of a row of parking spaces."""
+    p = Page(turn=turn)
+    p.wall_x(-8, 0, 480, t=8)
+    if walls:
+        p.wall_x(75, 0, 480, t=8)
+    else:
+        p.line((0, 75), (480, 75))
+        for x in range(0, 481, 108):
+            p.line((x, 75), (x, 291))
+    p.wall_x(500, 0, 480, t=8)
+    (i,), _unsure = pipes(run(p, rows_for(p, [(240, 40)]), []))
+    assert ("in a passage 6 ft 3 in wide" in i["title"]) is walls, i["title"]
+    assert walls or i["title"] == "1 pipe drawn in the open" and i["rank"] == M.FIXTURE       # still listed, as what it is
+
+
+@pytest.mark.parametrize("deep", [0, 3])
+def test_a_column_in_a_door_is_not_counted_as_harmless_too(deep):
+    p = plan()
+    items, lines = width(p, [column(p, 96, -20, 120, deep)], [CORR(p)])
+    assert len(items) == 1 and "narrows a door opening" in items[0]["title"]
+    said = " ".join(str(l.get("text") or "") for l in lines)
+    assert "standing in a wide space" not in said and "here)" not in said, said

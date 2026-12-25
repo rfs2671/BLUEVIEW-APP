@@ -688,6 +688,32 @@ def _fewer_drains(sh: _Sheet, floor: str, places: Sequence[Sequence[dict]], own:
         detail=[("In the picture", "circles are the drains of the plumbing plan")] + sh.why_site())}]
 
 
+def _one_count(sh: _Sheet, floor: str, out: List[dict], every: Sequence[Sequence[dict]], others: Sequence[Sequence[dict]], arch: Sequence[dict]) -> List[dict]:
+    """Roof drains that stand at several places away from the architect's, on a roof where the two plans do not even draw the same number of them: that
+    is one difference, said with the two numbers and every place, not one line for each place."""
+    roof = (Y.ROOF_DRAIN, Y.OVERFLOW)
+    away = [f for f in out if f["with"] == "architect" and all(s["kind"] in roof for s in f["_g"])]
+    fewer = [f for f in out if f["with"] == "architect's number"]
+    symbols = [s for g in [*every, *others] for s in g if s["kind"] in roof]
+    words = [a for a in arch if a["kind"] in roof]
+    if len(away) + len(fewer) < 2 or not away or len(symbols) == len(words):
+        return out
+    marks = [s for f in away for s in f["_g"]]
+    x, y = _middle(marks)
+    far = [f["_a"]["d"] for f in away if f["_a"]]
+    what = "roof drains" if all(s["kind"] == Y.ROOF_DRAIN for s in symbols) and all(a["kind"] == Y.ROOF_DRAIN for a in words) else "roof and overflow drains"
+    n = len(away)
+    near = "" if not far else f"; the nearest one stands {_feet(min(far))} away" if len(far) == 1 else f"; the nearest ones stand {_feet(min(far))} to {_feet(max(far))} away" if _feet(min(far)) != _feet(max(far)) else f"; the nearest ones stand {_feet(min(far))} away"
+    one = {"kind": "roof drains", "with": "architect's count", "x": x, "y": y, "sheet": sh, "floors": [floor], "place": f"At {n} places of {sh.a_no}" if n > 1 else away[0]["place"], "args": dict(
+        title=f"The two plans show a different number of {what}",
+        story=[f"{sh.p_no} draws {len(symbols)} {what} here and {sh.a_no} prints {len(words)}. At {_s(n, 'place')} of {sh.p_no} the architect prints none within {ARCH_WORD_IN / 12:g} ft{near}.",
+               "Flag for engineer review: which plan is right?" if sh.lined else "Check on site and ask the engineer which plan is right."],
+        status=sh.status, rank=M.FIXTURE, crop=sh.picture(marks), sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet")],
+        detail=[("Places", "; ".join(f"{len(f['_g'])} at {f['place'][0].lower()}{f['place'][1:]}" + (f" ({_feet(f['_a']['d'])} from \"{f['_a']['text']}\")" if f["_a"] else "") for f in away))]
+        + [("Side by side", f["args"]["story"][0]) for f in fewer] + [("In the picture", "circles are the drains of the plumbing plan")] + sh.why_site())}
+    return [one] + [f for f in out if not any(f is q for q in away + fewer)]
+
+
 def _architect_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], told: Sequence[dict], unknown: Optional[List[dict]] = None,
                      nosort: Optional[List[Tuple[dict, str]]] = None) -> List[dict]:
     """Drains that stand far from every drain the architect prints, where the sleeve plan did not already make the place an item. A printed drain that is
@@ -724,21 +750,21 @@ def _architect_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], told: S
                 if unknown is not None:
                     unknown += g
                 continue
-            out.append({"kind": what, "with": "architect", "x": x, "y": y, "sheet": sh, "floors": [floor], "place": sh.where_seen(x, y), "args": dict(
+            out.append({"kind": what, "with": "architect", "_g": g, "_a": None, "x": x, "y": y, "sheet": sh, "floors": [floor], "place": sh.where_seen(x, y), "args": dict(
                 title=f"{what[0].upper()}{what[1:]}: the architect shows none here",
                 story=[f"{sh.p_no} draws {_a(what)} here; every drain of that sort {sh.a_no} prints stands at another drain of the plumbing plans.",
                        "Flag for engineer review: which plan is right?" if sh.lined else "Check on site and ask the engineer which plan is right."],
                 status=sh.status, rank=M.FIXTURE, crop=sh.picture(g), sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet")],
                 detail=[("Printed on the plumbing plan", ", ".join(str(s["label"]) for s in g if s.get("label")) or what)] + sh.why_site())})
             continue
-        out.append({"kind": what, "with": "architect", "x": x, "y": y, "sheet": sh, "floors": [floor], "place": sh.where_seen(x, y), "args": dict(
+        out.append({"kind": what, "with": "architect", "_g": g, "_a": a, "x": x, "y": y, "sheet": sh, "floors": [floor], "place": sh.where_seen(x, y), "args": dict(
             title=f"{what[0].upper()}{what[1:]}: the architect shows another place",
             story=[f"{sh.p_no} draws {_a(what)} here; the nearest drain {sh.a_no} prints is \"{a['text']}\", {_feet(a['d'])} away.",
                    "Flag for engineer review: which plan is right?" if sh.lined else "Check on site and ask the engineer which plan is right."],
             status=sh.status, rank=M.FIXTURE, crop=sh.picture(g, (), [(a["x"], a["y"])] if a["d"] <= PICTURE_IN * 2 else []),
             sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet")],
             detail=[("Printed on the plumbing plan", ", ".join(str(s["label"]) for s in g if s.get("label")) or what)] + sh.why_site())})
-    return out
+    return _one_count(sh, floor, out, every, others, arch)
 
 
 def _one_per_plan(found: List[dict]) -> List[dict]:
