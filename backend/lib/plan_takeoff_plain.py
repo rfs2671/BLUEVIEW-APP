@@ -412,7 +412,7 @@ def _at_least_why(lns) -> str:
     drawn = [m.group(0) for c in checks[::-1] for m in [re.search(r"\d+ (?:is|are) drawn in this set with no tag the app can read(?: \(sheets? [^)]*\))?", c)] if m]
     if drawn:
         return f"At least this many - {drawn[0]}"
-    named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*)", c)] if m]
+    named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*|.* is printed on the plan and is not in the schedule: .*)", c)] if m]
     if named:
         return f"At least this many - {named[0]}"
     twice = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many, (unless some are drawn twice: .*)", c)] if m]

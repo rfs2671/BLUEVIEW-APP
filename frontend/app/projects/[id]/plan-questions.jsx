@@ -28,7 +28,7 @@ import {
   newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
   isWallQuestion, mergeWalls, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
-  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
+  TAG_TAP_TITLE, tagTapHelp, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
@@ -985,7 +985,7 @@ export default function PlanQuestionsScreen() {
   const tapWordsBlock = following ? (
     <View>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{follow.floor ? TAG_TAP_TITLE : TAP_TITLE}</Text>
-      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.floor ? TAG_TAP_HELP : TAP_HELP}</Text>
+      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.floor ? tagTapHelp(q) : TAP_HELP}</Text>
       <Text style={[styles.where, phone && styles.wherePhone, text]}>{tapWords(follow.taps.length)}</Text>
       {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
     </View>) : null;

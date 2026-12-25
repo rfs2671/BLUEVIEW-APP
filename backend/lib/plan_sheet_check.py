@@ -191,7 +191,8 @@ def said_of(places: Sequence[Dict[str, Any]], sp: Dict[str, Any], tag: str) -> O
         return None
     yes = p["answer"] == psq.YES and p.get("mark") == tag
     return dict({k: p[k] for k in ("answered_by", "answered_by_name", "answered_by_role", "answered_at") if p.get(k)},
-                answer=psq.YES if yes else psq.NO, verdict=psq.V_TAG if yes else psq.V_NOT_TAG)
+                answer=psq.YES if yes else psq.NO, verdict=psq.V_TAG if yes else psq.V_NOT_TAG,
+                **({"named": p["mark"]} if p["answer"] == psq.YES and p.get("mark") and not yes else {}))
 
 
 def carry(doc: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
@@ -356,14 +357,23 @@ def not_counted(docs: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]]
         if g.get("status") != psq.READY:
             continue
         added = psq._counted_yes(g)
+        own = [q for d in docs if (d.get("page_hash"), str(d.get("track") or "filed")) == (g.get("page_hash"), str(g.get("track") or "filed"))
+               for q in d.get("places") or []]
         for p in g.get("spots") or []:
             counted = any(p is a for a in added)
             if psq.is_disputed(g, p) or not (counted or p.get("answer") == psq.NO):
                 continue
+            # A PERSON WHO NAMED THE PLACE F1 DID NOT ANSWER "NOT A D36 TAG": it is said once, on the sheet's own check, in their
+            # words; once taken back there it is being asked again, and nothing is said of it here
+            there = [q for q in own if _stands_at(q, p)]
+            named = p.get("named") or next((q.get("mark") for q in there if q.get("answer") == psq.YES and not counted and q.get("mark") != g.get("tag")
+                                            and psq.said_when(q) == psq.said_when(p)), None)
+            if named and there:
+                continue
             (yes if counted else out).append({
                 "group_id": g["_id"], "spot_id": p["id"], "sheet": g.get("sheet_number"), "floor": _where(g),
                 "track": str(g.get("track") or "filed"), "place": place_words(p), "mark": g.get("tag"), "noun": g.get("noun"),
-                "why": _said(p, f"It is a {g.get('tag')} {g.get('noun') or 'tag'}" if counted else f"Not a {g.get('tag')} tag"),
+                "why": _said(p, f"It is a {g.get('tag')} {g.get('noun') or 'tag'}" if counted else f"It is a tag: {named}" if named else f"Not a {g.get('tag')} tag"),
                 "counted": counted, "person": True, "seen": psq.answer_stamp(g, p["id"]),
                 "shown": psq.shown_hash(psq.single_kind(p), [(g["_id"], p["id"])])})
     return out + yes
@@ -550,6 +560,87 @@ def one_floor_question(questions: Sequence[Dict[str, Any]], track_of: Callable[[
     return out
 
 
+def kinds_counted(fams: Sequence[Any]) -> set:
+    """the kinds of tag these families are ("DOOR AND WINDOW SCHEDULE" is both); empty when one of them says neither"""
+    fams = [str(f or "").upper() for f in fams]
+    kinds = {k for k in ("door", "window") if any(k.upper() in f for f in fams)}
+    return kinds if all(any(k.upper() in f for k in kinds) for f in fams) else set()
+
+
+def once_per_drawing(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dict[str, Any]], circles: Dict[Tuple[str, Any], str]
+                     ) -> List[Dict[str, Any]]:
+    """THE SAME PICTURE OF THE SAME SHEET IS ASKED ONCE, whichever drawing sets hold it. The same page of the same file
+    (`page_hash`) IS one drawing: a question of a later set, all of whose places (the same tag, the same spot) are in an open
+    question of an earlier one, is not shown. The answer is written on both (server._spot_carry_answers). So is the look at a
+    floor whose picture shows the same circles, and it waits while a place on that page is still being asked in the earlier set.
+    `docs`: the document of every place by its id; `circles`: {(set, page_hash): the circles its picture shows}. Anything else is
+    another drawing, or another question, and is asked as before."""
+    open_: List[Tuple[Any, ...]] = []             # (set, page, what is asked, x, y) of the open questions shown so far
+
+    def places(q):
+        for m in q.get("members") or [q]:
+            d = docs.get(str(m["group_id"])) or {}
+            head = (str(d.get("track") or "filed"), d.get("page_hash"))
+            if m["spot_id"] == psq.COMPLETE:
+                yield head + (("floor", q.get("tags")), 0.0, 0.0)
+                continue
+            p = next((p for k in ("spots", "places") for p in d.get(k) or [] if str(p.get("id")) == str(m["spot_id"])), None)
+            yield head + ((("tag", d.get("tag")) if d.get("tag") else ("outline", p.get("mark_read"))) if p else None,
+                          float((p or {}).get("x") or 0), float((p or {}).get("y") or 0))
+
+    def asked(at):
+        t, page, what, x, y = at
+        if not page or what is None:
+            return False
+        for t2, page2, what2, x2, y2 in open_:
+            if t2 == t or page2 != page:
+                continue
+            if what[0] == "floor":
+                if (what2 == what or what2[0] != "floor") and circles.get((t, page)) == circles.get((t2, page), ""):
+                    return True
+            elif what2 == what and abs(x2 - x) < 2 and abs(y2 - y) < 2:
+                return True
+        return False
+    order = sorted(range(len(questions)), key=lambda i: (str((docs.get(str(_first(questions[i]))) or {}).get("track") or "filed") != "filed", i))
+    keep = set()
+    for i in order:
+        q = questions[i]
+        at = list(places(q))
+        if q.get("answer") is None and at and all(asked(a) for a in at):
+            continue
+        keep.add(i)
+        if q.get("answer") is None:
+            open_ += [a for a in at if a[1] and a[2] is not None]
+    return [q for i, q in enumerate(questions) if i in keep]
+
+
+def ask_what_is_circled(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dict[str, Any]], checks: Sequence[Dict[str, Any]]) -> None:
+    """THE LOOK AT A FLOOR ASKS ONLY ABOUT THE KIND THE APP COUNTS. Where the door marks are bare numbers the app does not count, no
+    door tag ever has a circle: "are all the door and window tags circled?" has no honest Yes, and the windows would never be
+    confirmed. `docs`: every question's own document by its id; `checks` hold what is counted on each sheet. Changes the words
+    (never what is asked about: the ids and the answer are the same)."""
+    of = {(str(c.get("track") or "filed"), str(c.get("sheet_number"))): c for c in checks}
+
+    def say(q):
+        for s in q.get("singles") or []:
+            say(s)
+        if q.get("kind") not in _FLOOR_KINDS:
+            return
+        on = [of.get((str(d.get("track") or "filed"), str(d.get("sheet_number"))))
+              for d in (docs.get(str(m["group_id"])) or {} for m in q.get("members") or [q])]
+        kinds = kinds_counted([f for c in on if c for f in (c.get("marks") or {}).values()])
+        if len(kinds) != 1 or not all(on):
+            return
+        kind = kinds.pop()
+        q["tags"] = kind
+        q["question"] = q["question"].replace("door and window tags", f"{kind} tags")
+        q["help"] = str(q.get("help") or "").replace("Every door tag that is counted has a green circle and every window tag a blue one.", (
+            f"Every {kind} tag that is counted has a circle. This is only about the {kind} tags: the app does not count "
+            f"{'window' if kind == 'door' else 'door'} tags on these drawings.")).replace("If a door or window tag has", f"If a {kind} tag has")
+    for q in questions:
+        say(q)
+
+
 def _unanswered(q: Dict[str, Any]) -> bool:
     return not q.get("followup") and q.get("answer") not in (psq.YES, psq.NO)
 
@@ -684,10 +775,19 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
     by_key = {(d.get("track") or "filed", d.get("sheet_number")): d for d in docs
               if current(d, psq.page_of(pages, d))}
     pseudo, markers = [], []
-    for i, h in enumerate(recs):
+    for key in {(str(h.get("track") or "filed"), str(h.get("sheet"))) for h in recs if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED}:
+        recs = _named_otherwise(recs, key, _said_on(key, by_key.get(key), groups))
+    for h in list(recs):
         if h.get("record_type") != "set_health" or h.get("kind") != HEALTH:
             continue
-        doc = by_key.get((str(h.get("track") or "filed"), str(h.get("sheet"))))
+        i = next(j for j, r in enumerate(recs) if r is h)        # where it is NOW: a sheet before it may have lost a row
+        key = (str(h.get("track") or "filed"), str(h.get("sheet")))
+        doc = by_key.get(key)
+        if any(d.get("tag") for d in h.get("doubts") or []):      # what a person says a tag no schedule lists is, it is
+            said = _said_on(key, doc, groups)
+            h = dict(h, doubts=[d for d in h["doubts"] if not d.get("tag") or not any(
+                _speaks_of(p, d) and (m is not None or p.get("mark_no") in (None, d["mark"])) for p, m in said)])
+            recs[i] = h
         if doc is None:
             recs[i] = dict(h, open=len(h.get("places") or []), unlooked=bool(h.get("unlearned")))
             continue
@@ -698,7 +798,7 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
             here_no = [p for p in doc.get("places") or [] if p.get("answer") == psq.NO]
             here_yes = [p for p in doc.get("places") or [] if p.get("answer") == psq.YES]
             h = dict(h, doubts=[d for d in h["doubts"] if not any(m == d["mark"] and _near(sp, d) for m, sp in said_no)
-                                and not any(_near(p, d) for p in here_no)
+                                and (d.get("tag") or not any(_near(p, d) for p in here_no))
                                 and not (d.get("one") and any(p.get("mark") == d["mark"] and _near(p, d) for p in here_yes))])
         unlooked = bool(h.get("unlearned") or doc.get("unlearned")) and floor_answer(doc) != psq.YES
         # a check made from another reading of the sheet hides nothing: the sheet is open until it is built again
@@ -762,6 +862,38 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                         and str(r.get("sheet")) == g["sheet_number"] and str(r.get("track") or "filed") == g["track"] else r
                         for r in recs]
     return settle_unread(recs, docs, groups, pages)
+
+
+def _speaks_of(p: Dict[str, Any], at: Dict[str, Any]) -> bool:
+    """is the place a person spoke about the printed tag at `at`"""
+    return _near(p, at) or (_in(p["box"], at) if p.get("box") else bool(p.get("tapped")) and _apart(p, at) < SAME_TAP_PT)
+
+
+def _said_on(key: Tuple[str, str], doc: Optional[Dict[str, Any]], groups: Sequence[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], Optional[str]]]:
+    """[(place, the mark a person gave it, None: no)] of one sheet, from its check and its tag questions. A No to a tag question
+    is a No to that question's mark alone (`mark_no`)."""
+    out = [(p, p.get("mark") if p["answer"] == psq.YES else None) for p in (doc or {}).get("places") or [] if p.get("answer") in (psq.YES, psq.NO)]
+    return out + [(sp if sp["answer"] == psq.YES else dict(sp, mark_no=str(g.get("tag"))), str(g.get("tag")) if sp["answer"] == psq.YES else None)
+                  for g in groups if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) == key
+                  for sp in g.get("spots") or [] if sp.get("answer") in (psq.YES, psq.NO)]
+
+
+def _named_otherwise(recs: List[Dict[str, Any]], key: Tuple[str, str], said: Sequence[Tuple[Dict[str, Any], Optional[str]]]) -> List[Dict[str, Any]]:
+    """ONE TAG IS ONE DOOR: a tag no schedule lists that a person said is another mark (or no tag) leaves the unlisted mark's own
+    count. A mark with none left has no line."""
+    out = []
+    for h in recs:
+        if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED \
+                and (str(h.get("track") or "filed"), str(h.get("sheet"))) == key:
+            mine = str(h.get("subject"))
+            places = h["proven"].get("places") or [] if h.get("proven") else [{"x": x, "y": y} for x, y in h.get("printed_at") or []]
+            left = [q for q in places if not any(m != mine and not p.get("mark_no") and _speaks_of(p, q) for p, m in said)]
+            if places and not left:
+                continue
+            if h.get("proven") and len(left) < len(places):
+                h = dict(h, proven=dict(h["proven"], count=int(h["proven"]["count"]) - (len(places) - len(left)), places=left))
+        out.append(h)
+    return out
 
 
 def _more_unlisted(recs: List[Dict[str, Any]], doc: Dict[str, Any], mark: str, places: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

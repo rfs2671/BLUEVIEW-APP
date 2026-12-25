@@ -132,7 +132,7 @@ def test_plain_rectangles_are_asked_about_together():
 def test_a_floor_with_no_learnable_shape_is_asked_about_and_unconfirmed_until_yes():
     w = World(_item(places=(), unlearned=(T.FAMILY,), reads=((100.0, 100.0, "D36"),)))
     q = next(q for q in w.questions() if q["group_id"] == w.doc()["_id"])
-    assert q["question"] == "Are all the door and window tags on this floor circled?" and q["tap"] is True
+    assert q["question"] == "Are all the door tags on this floor circled?" and q["tap"] is True
     w.answer(q, "all_marked")
     assert not [q for q in w.questions() if q["group_id"] == w.doc()["_id"] and q["answer"] is None]
 

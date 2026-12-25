@@ -88952,11 +88952,94 @@ async def _spot_prepare(pid: str) -> dict:
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 
-async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
+async def _spot_answer_every_set(pid: str) -> None:
+    """THE SAME PAGE OF THE SAME FILE IN TWO DRAWING SETS IS ONE DRAWING: what was just said on it is written on its copy at once
+    (_spot_carry_answers, by the page's own hash), so it is not asked there again. The answer itself is already saved: a failure
+    here is logged, and the next look at the drawings writes it."""
+    from lib import plan_sheet_check as sc
+    from lib import plan_spot_questions as psq
+    try:
+        sets_: Dict[Any, set] = {}
+        for coll in (psq.COLLECTION, sc.COLLECTION):
+            for d in await db[coll].find({"project_id": pid}, {"_id": 1, "page_hash": 1, "track": 1, "status": 1}).to_list(5000):
+                if d.get("page_hash") and d.get("status") != psq.VOID:
+                    sets_.setdefault(d["page_hash"], set()).add(str(d.get("track") or "filed"))
+        if any(len(t_) > 1 for t_ in sets_.values()):
+            await _spot_carry_answers(pid, await _spot_health_docs(pid), holding=False)
+    except Exception as e:
+        logger.exception("spot answers: not written on the same drawing in another set, %s: %r", pid, e)
+
+
+async def _spot_carry_floors(pid: str, health: List[dict]) -> None:
+    """The look at a floor ("is every tag circled?") holds for the same page of the same file in another set when its picture
+    shows exactly the same circles and asks about the same kinds of tag. A look carried so is taken back with the one it came
+    from."""
+    from lib import plan_sheet_check as sc
+    from lib import plan_spot_questions as psq
+    groups = await db[psq.COLLECTION].find({"project_id": pid, "status": psq.READY}).to_list(5000)
+    gone = {g["_id"] for g in psq.superseded_groups(groups, health)}
+    sides: Dict[Any, Dict[str, dict]] = {}
+    for kind_, docs in (("groups", groups), ("check", await db[sc.COLLECTION].find({"project_id": pid}).to_list(2000))):
+        for d in docs:
+            if d.get("page_hash"):
+                s_ = sides.setdefault(d["page_hash"], {}).setdefault(str(d.get("track") or "filed"), {"groups": [], "check": None})
+                if kind_ == "groups":
+                    s_["groups"].append(d)
+                else:
+                    s_["check"] = d
+    for by_set in sides.values():
+        if len(by_set) < 2:
+            continue
+        for s_ in by_set.values():
+            c = s_["check"]
+            s_["looks"] = [(psq.COLLECTION, g, g.get("completeness") or {}) for g in s_["groups"] if g["_id"] not in gone and psq.needs_completeness(g)]
+            if c is not None and c.get("unlearned") and c.get("reads"):
+                s_["looks"].append((sc.COLLECTION, c, (c.get("completeness") or {}) if sc.floor_answer(c) else {}))
+            s_["open"] = any(psq.open_spots(g) for g in s_["groups"] if g["_id"] not in gone) or bool(c is not None and sc.open_places(c))
+            s_["shows"] = (psq.circles(s_["groups"], c), tuple(sorted(sc.kinds_counted(
+                [g.get("family") for g in s_["groups"]] + list(((c or {}).get("marks") or {}).values())))))
+            s_["yes"] = not s_["open"] and bool(s_["looks"]) and all(x.get("answer") == psq.YES for _k, _d, x in s_["looks"])
+        for t_, s_ in by_set.items():
+            others = [o for x, o in by_set.items() if x != t_]
+            own = lambda o: [x for _k, _d, x in o["looks"] if not x.get("carried")]  # noqa: E731
+            given = max((x for o in others if o["yes"] and o["shows"] == s_["shows"] for x in own(o)), key=psq.said_when, default=None)
+            for coll, d, had in s_["looks"]:
+                if given is not None and not s_["open"] and had.get("answer") != psq.YES and psq.said_when(given) >= psq.said_when(had):
+                    new = dict({k: v for k, v in given.items() if k != "tags"}, carried=True,
+                               **({"tags": sc.signature(d)} if coll == sc.COLLECTION else {}))
+                elif had.get("carried") and any(own(o) and not o["yes"] for o in others) and given is None:
+                    new = None
+                else:
+                    continue
+                try:
+                    await db[coll].update_one({"_id": d["_id"], "project_id": pid, "updated_at": d.get("updated_at")},
+                                              {"$set": {"completeness": new, "updated_at": datetime.now(timezone.utc)}})
+                except Exception as e:
+                    logger.warning("spot questions: the look at a floor was not put on %s: %r", d["_id"], e)
+
+
+async def _spot_once_per_drawing(pid: str, questions: List[dict], docs: Dict[str, dict]) -> List[dict]:
+    """The questions without the ones another drawing set already asks on the same page of the same file
+    (plan_sheet_check.once_per_drawing)."""
+    from lib import plan_sheet_check as sc
+    sets_: Dict[Any, Dict[str, dict]] = {}
+    for q in questions:
+        for m in q.get("members") or [q]:
+            d = docs.get(str(m["group_id"]))
+            if d and d.get("page_hash"):
+                sets_.setdefault(d["page_hash"], {})[str(d.get("track") or "filed")] = d
+    if not any(len(by) > 1 for by in sets_.values()):
+        return questions
+    shown = {(t_, h_): await _spot_circles(pid, d) for h_, by in sets_.items() if len(by) > 1 for t_, d in by.items()}
+    return sc.once_per_drawing(questions, docs, shown)
+
+
+async def _spot_carry_answers(pid: str, health: List[dict], holding: bool = True) -> None:
     """A PLACE IS NEVER ASKED ABOUT TWICE: what a person said last about the same place of the same drawing - in the copy of
     it in another set, or on the sheet's own check (a tag they tapped and named before a new reading listed it) - stands in
     every document that holds the place (plan_spot_questions.newer), each written only while it is the one that was read.
-    A place one of the sheet's tag questions now holds is that question's alone (plan_sheet_check.held_by)."""
+    A place one of the sheet's tag questions now holds is that question's alone (plan_sheet_check.held_by; not `holding`: that is
+    left for the next look at the drawings, so a question on somebody's screen keeps its place)."""
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
@@ -89003,9 +89086,11 @@ async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
             asked.setdefault((g.get("page_hash"), str(g.get("track") or "filed")), []).append(new)
     for c in checks:
         key = str(c.get("track") or "filed")
-        places = sc.held_by(c, asked.get((c.get("page_hash"), key)) or (), sc.item_for(sc.items_of(health), key, c.get("sheet_number")))
+        places = sc.held_by(c, asked.get((c.get("page_hash"), key)) or (),
+                            sc.item_for(sc.items_of(health), key, c.get("sheet_number"))) if holding else c["places"]
         if places != stored[str(c["_id"])]:
             await put(sc.COLLECTION, c, {"places": places})
+    await _spot_carry_floors(pid, health)
 
 
 def _spot_run(pid: str) -> bool:
@@ -89237,7 +89322,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     finish = psq.would_finish(live, blockers, raw)
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     checks, unbuilt = await _sheet_checks_now(pid, health_now)
-    copies = set(sc.twins(checks))
+    copies, of_every_set = set(sc.twins(checks)), checks
     checks = [d for d in checks if str(d["_id"]) not in copies]
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)
@@ -89254,6 +89339,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     track_by = {str(d["_id"]): str(d.get("track") or "filed") for d in list(by_id.values()) + list(checks)}
     track_of = lambda gid: track_by.get(str(gid), "filed")
     questions = sc.one_floor_question(questions, track_of)
+    sc.ask_what_is_circled(questions, {str(k_): d_ for k_, d_ in {**by_id, **{d["_id"]: d for d in checks}}.items()}, of_every_set)
     ledger_ids = {t: f"{pid}|{t}|" + hashlib.sha1("|".join(sorted(
         h for (t_, _s), h in cur_hash.items() if t_ == t)).encode()).hexdigest()[:20]
         for t in {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions}}
@@ -89272,6 +89358,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         s_.get("answer") not in psq.ANSWERS for s_ in g.get("spots") or [])} | {t_ for t_, _s in held}
     questions, left_over = await _spot_within_cap(pid, questions, ledger_ids, track_of, lambda g_, s_: place_of[(str(g_), str(s_))],
                                                   later, whole, waits)
+    chosen_ = questions
+    questions = await _spot_once_per_drawing(pid, questions, {**{str(k_): d_ for k_, d_ in by_id.items()}, **{str(d["_id"]): d for d in checks}})
     await _spot_say_circles(pid, questions, {**by_id, **{d["_id"]: d for d in checks}})
     for q_ in left_over if whole else ():
         for m_ in (q_.get("members") or [q_]):
@@ -89302,7 +89390,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     looks_on = {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions if q_.get("kind") in ("complete", "complete_group")}
     # a count is finished only if nothing on its floors is left unasked: a set with more places than three questions can hold
     # is not promised what the answers will not give
-    in_a_question = {str(m_["group_id"]) for q_ in questions for m_ in q_.get("members") or [q_]}
+    in_a_question = {str(m_["group_id"]) for q_ in chosen_ for m_ in q_.get("members") or [q_]}
     unasked_on = {(str(n_.get("track") or "filed"), str(n_["sheet"])) for n_ in not_asked if n_["why"] == sc.NOT_ASKED_WHY} | {
         (str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
         if g.get("status") == psq.READY and str(g["_id"]) not in in_a_question
@@ -89324,7 +89412,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                         "left": open_n,
                         "places_open": ranked["open_spots"],
                         "read_by_app": [{"group_id": g["_id"], "sheet": g.get("sheet_number"), "tag": g.get("tag"),
-                                         "says": psq.read_by_app_sentence(g)}
+                                         "noun": g.get("noun"), "answered": psq.was_answered(g), "says": psq.read_by_app_sentence(g)}
                                         for g in sorted(superseded_ok, key=lambda x: psq.floor_order_key(psq.floor_name(x.get("sheet_title"), x.get("sheet_number"))))],
                         # the places the app could not read and nobody has answered yet (asked or not): the number the
                         # screen may say, and the takeoff lists them
@@ -89952,6 +90040,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
         docs = await _sheet_write_answers(pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen,
                                                  "verdict": body.verdict, "mark": body.mark}], current_user,
                                           shown=body.shown, many=False)
+        await _spot_answer_every_set(pid)
         return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict,
                 "seen": await _spot_seen(pid, docs[group_id], spot_id, sc.stamp(docs[group_id], spot_id)),
                 "answer": (psq.FLOOR_ANSWER if spot_id == psq.COMPLETE else psq.PLACE_ANSWER)[body.verdict],
@@ -89959,6 +90048,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
     news, before = await _spot_write_answers(
         pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen, "verdict": body.verdict}], current_user,
         shown=body.shown, many=False)
+    await _spot_answer_every_set(pid)
     new = news[group_id]
     return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict,
             "answer": (psq.FLOOR_ANSWER if spot_id == psq.COMPLETE else psq.PLACE_ANSWER)[body.verdict],
@@ -90017,12 +90107,15 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
                 raise
         if plan:
             await _sheet_audit(pid, plan)
+        await _spot_answer_every_set(pid)
         return {"answered": len(members), "groups": {gid: psq.state(new) for gid, new in news.items()}}
     if all(str(m["group_id"]).startswith(sc.PREFIX) for m in members):
         await _sheet_write_answers(pid, members, current_user, shown=body.shown, many=True)
+        await _spot_answer_every_set(pid)
         return {"answered": len(members), "groups": {}}
     news, _before = await _spot_write_answers(pid, members, current_user, shown=body.shown, many=True,
                                               via=psq.VIA_GROUP)
+    await _spot_answer_every_set(pid)
     return {"answered": len(members),
             "groups": {gid: psq.state(new) for gid, new in news.items()}}
 
