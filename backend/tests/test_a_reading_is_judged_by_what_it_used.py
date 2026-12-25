@@ -339,7 +339,27 @@ class TheCountsAreRefusedByTheReadingsOwnTest(unittest.TestCase):
         return (plan_derive.looks_like_a_mechanical_plan(page)
                 or plan_sheet_roles.classify_sheet(page)["discipline"] in ("A", "M")
                 or n.startswith(("A", "M-"))        # the schedules' sheets
+                or self.opened_for_its_marks(page)
                 or any(plan_only.is_family_plan(page, name) for name in plan_only.PLAN_ONLY))
+
+    def opened_for_its_marks(self, page):
+        """The door and window schedules are read off the sheet itself, whatever its number: that step, asked."""
+        opened = []
+
+        def open_page(p):
+            opened.append(p)
+            raise ValueError("only whether it is opened is asked")
+
+        with patch.object(plan_openings, "log"):
+            plan_openings.page_schedules([page], open_page)
+        return bool(opened)
+
+    def test_a_door_schedule_on_any_sheet_is_one_the_counts_stand_on(self):
+        for n in (None, "ID-600", "S-101.00", "102", "A-400.00"):
+            page = {"sheet_number": n, "sheet_title": "DOOR SCHEDULE", "page_number": 1, "file_hash": "h"}
+            self.assertTrue(self.opened_for_its_marks(page), n)
+            self.assertTrue(server._symbol_sheets([("filed", [page])]), n)
+        self.assertFalse(self.opened_for_its_marks({"sheet_number": "S-101.00", "sheet_title": "COLUMN SCHEDULE"}))
 
     def test_they_never_part(self):
         apart = []

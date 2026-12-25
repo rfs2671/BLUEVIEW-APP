@@ -91512,8 +91512,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live_all}
     more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
                for i in items)
-    if not raw and not live and not not_asked and not questions and not unbuilt and not preparing and not answered_sizes:
-        st = "none"
+    if not (raw or live or not_asked or questions or unbuilt or preparing or answered_sizes or pending):
+        st = "none"                                 # (a row still pending is never "none": it needs its button)
     elif preparing:
         st = "preparing"
     elif unbuilt or pending:                       # a sheet was read again since its check was made: build it before asking

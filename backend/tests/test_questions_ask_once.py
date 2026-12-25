@@ -199,7 +199,7 @@ FLOORS = {3: ("A-103.00", "PROPOSED 3RD FLOOR PLAN", 16), 4: ("A-104.00", "PROPO
 
 def _group(level, tag="D36", places=((900.0, 300.0), (1200.0, 300.0)), looks=None, hidden=None):
     sheet, title, n = FLOORS[level]
-    page = {"file_id": "f", "file_hash": "h", "file_name": "AR.pdf", "page_number": n, "sheet_title": title}
+    page = {"file_id": "f-ar", "file_hash": FILE_HASH, "file_name": "AR.pdf", "page_number": n, "sheet_title": title}
     detail = {"track": "filed", "kind": "tag_count_refused", "sheet": sheet, "subject": tag,
               "detail": f"{tag} on {sheet} (filed set): not counted - the text layer prints it {len(places)} more time(s) "
                         f"than a tag symbol was read for (0 tag symbol(s) read, {len(places)} printed outside tables; "
@@ -300,7 +300,7 @@ class PlacesThatLookTheSameAreOneQuestion(unittest.TestCase):
 # ── the route: one answer for many, and a refusal that is gone ───────────────
 
 from test_a_person_confirms_what_the_drawing_read_cannot_settle import (  # noqa: E402
-    PID, _evidence, _groups, _noop, _no_blockers, REFUSED, _health)
+    FILE_HASH, PID, _evidence, _groups, _noop, _no_blockers, REFUSED, _health)
 import server  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
