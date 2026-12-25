@@ -278,6 +278,8 @@ const ROUTES = [
   '/projects/p1/files?pt=changed',
   '/projects/p1/plan-tools?pt=changed',
   '/projects/p1/plan-questions?pt=changed',
+  // The walls with no tag: the pictured walls, the legend's types as buttons, "They are different types".
+  '/projects/p1/plan-questions?pt=walltype',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -1162,6 +1164,7 @@ function apiHandler(req, res) {
   else if (/\/plan-clash\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
+  else if (current.pt === 'walltype' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/wall-questions/.test(url) ? PLAN_TOOLS.wall_type_questions : { state: 'none', questions: [], summary: {} };
   // a SET-ASIDE question with dozens of places ("these look like wall-type marks, not window tags")
   else if (/\/spot-questions(\?|$)/.test(url) && seen.aside) {
     const members = Array.from({ length: 41 }, (_, i) => ({ group_id: `am${i}`, spot_id: `as${i}`, floor: `floor ${1 + (i % 6)}`,
@@ -1211,7 +1214,9 @@ function apiHandler(req, res) {
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
   else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) {
     body = process.env.SMOKE_WALL_IMAGE
-      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1322, geometry_hash: 'abc123' }
+      // the size the server would say: the picture's own, read from the PNG's header
+      ? (() => { const png = fs.readFileSync(process.env.SMOKE_WALL_IMAGE);
+        return { image: 'data:image/png;base64,' + png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20), geometry_hash: 'abc123' }; })()
       : { image: WALL_PNG, width: 800, height: 960, geometry_hash: 'abc123' };
   }
   else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) {
@@ -1313,7 +1318,7 @@ function apiHandler(req, res) {
     const open = body.questions.filter((q) => !q.answer);
     body = { ...body, no_slab: [], questions: /wall-questions/.test(url) ? open : open.slice(0, 1) };
   }
-  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall)-questions(\?|$)/.test(url)) {
+  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall|column)-questions(\?|$)/.test(url)) {
     body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
   }
   res.end(JSON.stringify(body));
@@ -1572,6 +1577,53 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await firstVisible('real 7th floor');
           await grab('real-confirm-7th-floor');
           }
+        } else if (route === '/projects/p1/plan-questions?pt=walltype') {
+          const ASKED = '4 in walls with no tag: 1,059 ft on 3 floor plans. What type are they?';
+          await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
+            && [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40),
+            ASKED, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(700);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of [ASKED, 'All of them are P2: PROPOSED 4" UNRATED', 'All of them are P3: PROPOSED 4" UNRATED - MOLD RESIST.', 'Plan 1 of 3: A-102, 2nd floor', 'They are different types', 'Not sure']) {
+            if (!t.includes(w)) errors.push(`wall type question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`wall type question shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          const m = await page.evaluate(() => {
+            const vw = window.innerWidth; const vh = window.innerHeight;
+            const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+            const r = img ? img.getBoundingClientRect() : null;
+            const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(All of them are|They are different|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim()))
+              .map((b) => b.getBoundingClientRect());
+            // the box the picture sits in (its button), and the picture's own shape: a box taller than the picture is a grey band
+            const holder = img && img.closest('[role="button"]');
+            const h = holder ? holder.getBoundingClientRect() : null;
+            const nat = img && img.naturalWidth ? img.naturalWidth / img.naturalHeight : 0;
+            return { vw, vh, scrollW: document.documentElement.scrollWidth, picW: r ? r.width : 0, picH: r ? r.height : 0,
+                     top: h ? h.top : -1, bottom: h ? h.bottom : -1, boxRatio: h && h.height ? h.width / h.height : 0, nat,
+                     answersTop: btns.length ? Math.min(...btns.map((b) => b.top)) : 0,
+                     bigger: !!document.querySelector('[aria-label="Make the picture bigger"]'),
+                     buttons: btns.length, onScreen: btns.filter((b) => b.top >= 0 && b.bottom <= vh && b.height >= 44).length };
+          });
+          if (m.scrollW > m.vw + 1) errors.push(`wall type question: the page scrolls sideways (${m.scrollW} > ${m.vw})`);
+          if (m.vw < 768) {
+            // the WHOLE plan is on screen above the answers, as big as that space allows, with no band around it
+            if (!(m.top >= 0 && m.bottom <= m.answersTop)) errors.push(`wall type question: part of the picture is behind the answers (${JSON.stringify(m)})`);
+            if (!(m.nat && Math.abs(m.boxRatio / m.nat - 1) < 0.03)) errors.push(`wall type question: a band beside or above the picture (${JSON.stringify(m)})`);
+            if (!(m.picW >= 0.9 * m.vw || m.answersTop - m.bottom <= 48)) errors.push(`wall type question: the picture does not use the height left (${JSON.stringify(m)})`);
+            if (!m.bigger) errors.push('wall type question: no Bigger button');
+            if (!(m.buttons === 4 && m.onScreen === 4)) errors.push(`wall type question: the four answers are not all on the phone screen (${JSON.stringify(m)})`);
+            if (!(m.picH >= 0.3 * m.vh)) errors.push(`wall type question: the picture is under three tenths of the phone screen (${JSON.stringify(m)})`);
+          }
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-type-${theme}.png`), fullPage: false });
+          // the pictures of the other plans turn under the same question
+          await page.getByText('Next plan', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes('Plan 2 of 3: A-103')) errors.push('wall type question: Next plan did not turn the picture');
+          seen.wallPosts = [];
+          await page.getByText('All of them are P3: PROPOSED 4" UNRATED - MOLD RESIST.', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const p = (seen.wallPosts || [])[0];
+          if (!(p && p.answer === 'yes' && p.choice === 'P3')) errors.push(`wall type question: the pick was not sent: ${JSON.stringify(p)}`);
         } else if (route === '/projects/p1/plan-questions') {
           // wait for the PICTURE too: the question's words are on screen before its picture arrives, and "Make the picture bigger"
           // is drawn only once it has (waiting for the words alone failed now and then on a loaded machine)

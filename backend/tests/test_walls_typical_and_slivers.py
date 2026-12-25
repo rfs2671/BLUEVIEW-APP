@@ -75,11 +75,12 @@ class FurringAndTheConcreteUnderItAreTwoLinesAndNoTotalAddsThem(unittest.TestCas
         rs[1]["payload"]["wall_kind"] = "furring"
         t = TX.build([], wall_rows=rs, sources={})
         gross = {l.item: l.qty for l in t.trades.lines if l.basis.startswith("Gross")}
-        self.assertEqual(gross, {"Wall type W2": 50.0, "Wall type furring": 50.0})
+        # (ruling 2026-12-23: a wall filled as concrete is the concrete trade's, not a framing type)
+        self.assertEqual(gross, {"Concrete walls, 10 in": 50.0, "Wall type furring": 50.0})
         tot = {(x.item, x.basis): x.qty for x in t.trades.totals if x.basis.startswith("Gross")}
-        self.assertEqual(sorted(tot.values()), [50.0, 50.0])                       # no total of 100
+        self.assertEqual(sorted(tot.values()), [50.0])                             # no total of 100
         rows_ = {r.what: r.qty for r in PL.plain(t).rows}
-        self.assertEqual((rows_["Wall type W2 (length)"], rows_["Wall type furring (length)"]), (50.0, 50.0))
+        self.assertEqual((rows_["Concrete walls, 10 in (length)"], rows_["Wall type furring (length)"]), (50.0, 50.0))
         self.assertNotIn(100.0, rows_.values())
 
 

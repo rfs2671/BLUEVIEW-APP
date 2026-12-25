@@ -91899,7 +91899,7 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     """The places the drawings contradict themselves, as the last reading stored them. `state`:
     `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
     `none` (compared, and nothing disagreed). `compared` says what was compared. `slab_unread`: the slab thickness
-    comparison could not be made just now; the stored findings are still listed."""
+    comparison or the wall one could not be made just now (the words say which); the other findings are still listed."""
     from lib import plan_disagree as pd
     docs = await _spot_health_docs(str(project_id), strict=True)
     found = [d for d in docs if d.get("kind") in _finding_kinds(pd)]
@@ -91912,12 +91912,14 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
         slab = await _slab_contradictions(str(project_id))     # computed from the stored text rows, not stored
     except DeckReadFailed as e:                                # only the slab part is "try again"
         slab, slab_unread = [], str(e.detail)
-    found = slab + found
+    legend, wall_unread = await _wall_contradictions(str(project_id))
+    found = slab + legend + found
+    slab_unread = " ".join(x for x in (slab_unread, wall_unread) if x)   # every part that could not be checked is said
     if slab_unread:                                            # never "nothing differs" over an unchecked part
         state = "found" if found else "unread"
-    elif not docs and not slab:
+    elif not docs and not slab and not legend:
         state = "not_read"
-    elif failed and not slab:
+    elif failed and not slab and not legend:
         state = "unread"
     elif found:
         state = "found"
@@ -91935,6 +91937,32 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
                                       "page_number": pl.get("page_number")}
                                      for i, pl in enumerate(d.get("places") or [])]}
                          for d in found]}
+
+
+WALL_DIFF_UNREAD = "The app could not check the walls for differences just now. Try again in a few minutes."
+
+
+async def _wall_contradictions(pid: str) -> Tuple[List[dict], str]:
+    """What the walls add to the list of disagreements: the legend's (lib.plan_wall_evidence.legend_findings) and two
+    thicknesses in one place (thickness_findings). -> (findings, "" or WALL_DIFF_UNREAD): a part that cannot be worked
+    out is said, never left off in silence."""
+    from lib import plan_wall_confirm as wc
+    from lib import plan_wall_evidence as _wev
+    from lib.plan_walls import COLLECTION as _WALLS
+    out: List[dict] = []
+    try:
+        rows = await _takeoff_pass_rows(pid, _WALLS, strict=True)
+        out += _wev.legend_findings(rows)
+        mine = [r for r in rows if (r.get("payload") or {}).get("source") == "unlayered"
+                or (r.get("payload") or {}).get("kind") == "oracle_proof"]
+        if mine:
+            answers = await _wall_answers(pid, strict=True)
+            structure = await _wall_structure(pid, strict=True)
+            out += _wev.thickness_findings(await asyncio.to_thread(wc.takeoff, rows, answers, structure))
+    except Exception as e:
+        logger.exception("wall contradictions failed for %s: %s", pid, type(e).__name__)
+        return out, WALL_DIFF_UNREAD
+    return out, ""
 
 
 async def _slab_contradictions(pid: str) -> List[dict]:
@@ -93273,6 +93301,7 @@ class WallTap(BaseModel):
 
 class WallAnswer(BaseModel):
     answer: Literal["yes", "no", "not_sure"]
+    choice: Optional[str] = Field(default=None, max_length=24)     # the type picked, for a "walls with no tag" question
     geometry_hash: str          # the hash of the walls the picture showed: a stale one is refused (409)
     # ONE DOCUMENT PER PLACE (ruling 2026-12-22, P1-8): the place's answer revision the screen saw (0: none) and the
     # question's evidence hash; a missing or stale one is 409 naming who answered
@@ -93344,7 +93373,15 @@ async def _wall_inputs(pid: str, *, strict: bool = False) -> dict:
             if (r.get("payload") or {}).get("source") == "unlayered"
             or (r.get("payload") or {}).get("kind") in ("oracle_proof", "refused_viewport", "refused_sheet")]
     answers = await _wall_answers(pid, **how)
-    return {"rows": rows, "answers": answers, "built": wc.questions(rows, answers)}
+    structure = await _wall_structure(pid, **how)
+    return {"rows": rows, "answers": answers, "structure": structure, "built": wc.questions(rows, answers)}
+
+
+async def _wall_structure(pid: str, *, strict: bool = False) -> list:
+    """The stored structural rows (lib.plan_structural): where the architect's tag and fill disagree, a shear wall the
+    structural plan draws in the same place settles it (lib.plan_wall_confirm.takeoff)."""
+    from lib.plan_structural import COLLECTION as _STRUCT
+    return await _takeoff_pass_rows(str(pid), _STRUCT, **({"strict": True} if strict else {}))
 
 
 async def _wall_answers(pid: str, *, strict: bool = False) -> Dict[str, dict]:
@@ -93369,7 +93406,7 @@ async def _wall_result(pid: str, wall_rows: list) -> Optional[dict]:
     except Exception:
         logger.exception("wall answers could not be read for %s; walls built without them", pid)
         answers = {}
-    return await asyncio.to_thread(wc.takeoff, wall_rows, answers)
+    return await asyncio.to_thread(wc.takeoff, wall_rows, answers, await _wall_structure(pid))
 
 
 @api_router.get("/projects/{project_id}/wall-questions",
@@ -93382,7 +93419,7 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     qs = inp["built"]["questions"]
     # an id made from the drawing's words goes out as a name that is safe in a link (lib.question_links)
     out = question_links.linked(wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1))
-    t = wc.takeoff(inp["rows"], inp["answers"])
+    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
     return {"state": "ready" if out else "none", "questions": out, "summary": {
                 "apartments": t["apartments"], "settled": t["apartments_settled"], "by_drawings": t["by_drawings"],
                 "by_person": t["by_person"], "questions": len(out),
@@ -93394,23 +93431,30 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
 # list handed out link names still sends it. Nothing but this picture and this answer sits under wall-questions/.
 @api_router.get("/projects/{project_id}/wall-questions/{question_id:printed}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def wall_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
+async def wall_question_crop(project_id: str, question_id: str, plan: int = 0,
+                             current_user=Depends(get_project_admin_user)):
     """The picture of one question: the walls of the apartment (or the core) in ONE blue over the faded drawing,
-    the neighbours grey, the name large. Base64 in JSON like the other question crops."""
+    the neighbours grey, the name large. Base64 in JSON like the other question crops. `plan`: a type question is for
+    walls on several floor plans; each plan is one picture (the question's `plans`, by `n`)."""
     from lib import plan_wall_confirm as wc
     pid = str(project_id)
     inp = await _wall_inputs(pid)
-    u = question_links.find(inp["built"]["units"], question_id)
+    pool = inp["built"]["units"] + inp["built"]["floor_questions"] + inp["built"]["type_questions"]
+    u = question_links.find(pool, question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     question_id = u["id"]                 # from here on the stored id, whichever of the two was sent
-    ck = (pid, question_id, u["geometry_hash"], wc.picture_hash(u))
+    if u["kind"] == wc.WALL_TYPE:
+        if not 0 <= plan < len(u["plans"]):
+            raise HTTPException(status_code=404, detail="no such plan in this question")
+        u = {**u, **u["plans"][plan]}
+    ck = (pid, question_id, u["geometry_hash"], wc.picture_hash(u), plan)
     if ck in _WALL_CROPS:
         _WALL_CROPS.move_to_end(ck)
         return _WALL_CROPS[ck]
     _items, _page_of, files = await _spot_current_items(pid)
     # A YES COVERS EXACTLY WHAT IS DRAWN BLUE: one panel for every place this question covers
-    shown = wc.panels(u, inp["built"]["units"])
+    shown = [u] if u["kind"] == wc.WALL_TYPE else wc.panels(u, pool)
     paths = {}
     try:
         for p_ in shown:
@@ -93461,6 +93505,24 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
                                                                     "question"))
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    if u["kind"] == wc.WALL_TYPE:
+        if body.answer == wc.YES and body.choice not in u["options"]:
+            raise HTTPException(status_code=422, detail="pick one of the legend types shown")
+        doc = wc.make_type_answer(pid, await _project_company_id(pid), u, body.answer, body.choice, user_id=who, name=name,
+                                  role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                                  previous=inp["answers"].get(question_id))
+        ok, cur = await _store_answer(db[wc.COLLECTION], wc.answer_doc_id(pid, question_id), int(u.get("rev") or 0), doc)
+        if not ok:
+            raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+        await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
+                        {"project_id": pid, "answer": body.answer, "choice": cur.get("choice"),
+                         "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
+                         "pieces": len(u["covered"])})
+        after = wc.questions(inp["rows"], {**inp["answers"], question_id: cur})["questions"]
+        u2 = next((x for x in after if x["id"] == question_id), None)
+        return {"id": question_links.link_id(question_id), "answer": body.answer, "choice": cur.get("choice"), "provenance": wc.provenance(cur),
+                "reason": "", "rev": int(cur.get("rev") or 1), "evidence_hash": wc.evidence_hash(u2) if u2 else "",
+                "places_not_written": []}
     # ONE ANSWER PER PLACE: a question that covers identical apartments stores an answer for each (marked as from a group)
     docs = wc.make_group_answers(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
                                  role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
@@ -93498,7 +93560,7 @@ async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_u
     apartment and core is proven or confirmed; full-height wall SF from the existing deck-height answers."""
     from lib import plan_wall_confirm as wc
     inp = await _wall_inputs(str(project_id))
-    t = wc.takeoff(inp["rows"], inp["answers"])
+    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
     return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
             "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
 
@@ -93509,7 +93571,8 @@ def _wall_summary(t: Optional[dict]) -> Optional[dict]:
     if not t or not t["floors"]:
         return None
     two = len({f["track"] for f in t["floors"]}) > 1
-    return {"floors": [{"name": f["name"], "track": f["track"], "status": f["status"], "lf_total": f["lf_total"],
+    return {"building": {k: {"lf": b["lf"], "finished": b["finished"]} for k, b in (t.get("building") or {}).items()},
+            "floors": [{"name": f["name"], "track": f["track"], "status": f["status"], "lf_total": f["lf_total"],
                         "line": (f"{'City-filed drawings' if f['track'] == 'filed' else 'Latest drawings'}, " if two else "")
                                 + wc.floor_line(f),
                         "left_out": wc.left_out_line(f), "check": wc.check_line(f),
@@ -93522,11 +93585,11 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     from lib import plan_wall_confirm as wc
     try:
         inp = await _wall_inputs(str(project_id))
-        t = wc.takeoff(inp["rows"], inp["answers"])
+        t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
     except Exception:
         logger.exception("wall confirmation progress failed for %s", project_id)
         return None
-    return {"trade": "Walls", "text": wc.headline(t) + ".", "counted": t["apartments_settled"], "of": t["apartments"],
+    return {"trade": "Walls", "text": wc.headline(t).rstrip(".") + ".", "counted": t["apartments_settled"], "of": t["apartments"],
             "unit": "apartments"} if t["apartments"] else None
 
 
@@ -93599,7 +93662,7 @@ async def column_question_crop(project_id: str, question_id: str, current_user=D
     u = question_links.find(inp["units"], question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
-    ck = (pid, u["id"], u["geometry_hash"])
+    ck = (pid, u["id"], u["geometry_hash"], repr(cq.drawings_of(u)))     # which drawings it is cut from, too
     if ck in _COLUMN_CROPS:
         _COLUMN_CROPS.move_to_end(ck)
         return _COLUMN_CROPS[ck]
@@ -94135,7 +94198,7 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     t = await _wall_result(pid, inp["walls"])
     if t:
         from lib import plan_wall_confirm as _wc
-        inp["walls"] = _wc.takeoff_rows(inp["walls"], t)
+        inp["walls"] = _wc.takeoff_rows(inp["walls"], t, drop_left_out=True)
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],

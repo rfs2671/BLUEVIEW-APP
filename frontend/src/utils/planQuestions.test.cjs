@@ -102,8 +102,11 @@ const said = (code, detail) => M.failWords({ response: { status: 409, data: { co
 ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_other', 'Someone else just answered this. Ann.') === 'Someone else just answered this. Ann.'
   && said('refresh', 'Please close and reopen.') === 'Please close and reopen.' && said(undefined, 'x').startsWith('This question is no longer open'),
   'each refusal has its own words');
-ok(M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e1' }) !== M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e2' }) && /const k = pictureKey\(q\);/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
+ok(M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e1' }) !== M.pictureKey({ group_id: 'g', spot_id: 's', evidence: 'e2' }) && /const k = imageKey\(q\);/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
   'a picture is kept for the evidence it was fetched with');
+ok(/const imageKey = \(q\) => `\$\{pictureKey\(q\)\}\$\{q\.plan_n \?/.test(read('app/projects/[id]/plan-questions.jsx'))
+  && M.pictureKey({ group_id: 'columns', spot_id: 'c', geometry_hash: 'g', picture_hash: 'd1' }) !== M.pictureKey({ group_id: 'columns', spot_id: 'c', geometry_hash: 'g', picture_hash: 'd2' }),
+  'a picture is kept for the plan and the drawings it was cut from (the column question says which by its picture hash)');
 
 // ── no floor is "already worked out": a person always confirms, so the screen has no such card ──
 ok(!/SettledHeights|settledRows|SETTLED_/.test(read('app/projects/[id]/plan-questions.jsx')) && !M.settledRows && !M.SETTLED_TITLE, 'the card and its words are gone');
@@ -131,7 +134,7 @@ const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1,
 ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
 ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
 ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
-ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash, null, versionOf\(q\)\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
+ok(/wallAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, null, versionOf\(q\), sent\.choice\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id, q\.plan_n \|\| 0\)/.test(scr),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
@@ -186,7 +189,7 @@ const apiSrc = read('src/utils/api.js');
 ok(/missing_taps/.test(apiSrc) && /answer === 'no' && Array\.isArray\(missingTaps\)/.test(apiSrc), 'the taps ride only on a No');
 ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps, \{ rev: f\.rev, evidence_hash: f\.evidence_hash \}\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
   'the screen saves the No first, then offers the taps with a Skip');
-ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
+ok(/if \(value === 'no' && wallNoAsksWhere\(q\)\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
 ok(require('./esmHarness.cjs').loadEsm('src/utils/planQuestions.js').preparingWords({ waiting: 'Your drawings are next.' }) === 'Your drawings are next. This starts by itself.', 'queued questions say where they are in line');
 // ── ASK ONCE: places that look the same are one question ────────────────────
@@ -488,6 +491,16 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   ok(log.indexOf('no sent') > log.indexOf('yes back') && log.indexOf('other sent') < log.indexOf('yes back'), 'a corrected answer never overtakes the slow one before it; another question does not wait');
   await wait(0);
   ok(queue.size === 0, 'nothing is kept');
+const typeQ = { kind: 'wall_confirm', unit: 'wall_type', answer: null, prefill: 'P2', choices: [{ value: 'P2', text: 'Type P2' }] };
+ok(M.wallSend('type:P2').answer === 'yes' && M.wallSend('type:P2').choice === 'P2', 'a type button is a yes with the type');
+ok(M.wallSend('no').answer === 'no' && M.wallSend('no').choice === null, 'the other buttons carry no type');
+ok(M.typeButtons(typeQ)[0].selected && M.typeButtons(typeQ)[0].value === 'type:P2', 'the only type comes highlighted and still needs the tap');
+ok(M.typeButtons({ kind: 'wall_confirm' }).length === 0, 'an apartment question has no type buttons');
+ok(/P2/.test(M.typeAnswerNote({ ...typeQ, answer: 'yes', choice: 'P2' })), 'what was picked is said');
+ok(!M.wallNoAsksWhere(typeQ) && !M.wallNoAsksWhere({ kind: 'wall_confirm', unit: 'floors' }) && M.wallNoAsksWhere({ kind: 'wall_confirm', unit: 'apartment' }),
+  'where a wall is missing is asked only after a No that says so');
+ok(M.holdsAnswer({ ...typeQ, answer: 'yes', choice: 'P2' }, { choice: 'type:P2' }) && !M.holdsAnswer({ ...typeQ, answer: 'yes', choice: 'P2' }, { choice: 'type:P9' }),
+  'a picked type the server holds is not said to be lost');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 })();

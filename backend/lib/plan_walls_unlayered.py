@@ -1109,7 +1109,8 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
                          "text": " ".join(c[0] for c in say), "describes": desc,
                          "exterior": bool(re.search(r"\bEXT\b|EXTERIOR|STUCCO|OUTSIDE", up)) and "INTERIOR" not in up})
     by_tag = {k: sorted(set(v)) for k, v in by_tag.items()}
-    return {"by_tag": dict(sorted(by_tag.items())),
+    from lib.plan_wall_evidence import legend_words
+    return {**legend_words(boxes, rows), "by_tag": dict(sorted(by_tag.items())),
             "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words, "rows": rows}
 
 

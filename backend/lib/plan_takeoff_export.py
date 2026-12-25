@@ -103,6 +103,8 @@ class Takeoff(NamedTuple):
     title_only: Sequence[tuple] = ()
     #: THE wall result of a layerless set (lib.plan_wall_confirm.takeoff) or None
     walls: Any = None
+    #: what a person's or the structural plans' slab gives per floor (server._deck_height_for_takeoff) or None
+    deck: Any = None
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -1535,7 +1537,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                            schedules=schedules, deck_height=deck_height, column_answers=column_answers,
                            project_id=project_id, layer_answers=layer_answers, wall_result=wall_result)
     from lib import plan_project_settings as _pps2
-    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()), wall_result)
+    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()), wall_result,
+                   deck_height)
 
 
 # ── the workbook ───────────────────────────────────────────────────────────
@@ -1632,6 +1635,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                     ws.cell(row=ws.max_row, column=4).alignment = Alignment(wrap_text=True, vertical="top")
                 elif r.caveat:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="7A4A00")
+                if r.caveat:
                     ws.append([f"{_pl.CAVEAT_TITLE}: {r.what} - {r.caveat}."])
                     for col in range(1, 5):
                         ws.cell(row=ws.max_row, column=col).fill = amber_fill
@@ -1651,7 +1655,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 for col in range(1, 5):
                     ws.cell(row=ws.max_row, column=col).fill = amber_fill
     ws.append([])
-    ws.append([_pl.FOOTNOTE])
+    ws.append([_pl.footnote(p)])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
     for k in [k for k in sets if any(r.set_key == k for r in p.areas)]:
         cols, arows, atot, notes = _pl.area_table(p, k)
@@ -1690,13 +1694,15 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     wf.append(["By floor"])
     wf["A1"].font = Font(bold=True, size=16)
     wf.append([_pl.BY_FLOOR_INTRO])
-    for k in [k for k in sets if any(r.set_key == k for r in p.rows)]:
+    if not floors:
+        wf.append([_pl.no_floors(p)])
+    for k in [k for k in sets if floors and any(r.set_key == k for r in p.rows)]:
         wf.append([])
         banner(wf, _pl.SET_NAME[k])
         head(wf, ["Item"] + [p.floor_heading(f) for f in floors] + ["Whole building"])
         for r in p.rows:
             if r.set_key == k and (r.floors or r.not_counted):
-                wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({_pl.shown_unit(r.unit)})")] + _pl.floor_cells(r, floors))
+                wf.append([_pl.floor_name_cell(r)] + _pl.floor_cells(r, floors))
                 for col in range(2, len(floors) + 3):
                     if wf.cell(row=wf.max_row, column=col).value == _pl.NOT_COUNTED_CELL:
                         wf.cell(row=wf.max_row, column=col).font = Font(bold=True, color="8A1C1C")
@@ -1756,10 +1762,13 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
     ws.append(["Walls, floor by floor"])
     ws["A1"].font = Font(bold=True, size=16)
     ws.append([_pl.WALLS_INTRO])
-    head(ws, ["Floor", "Sheet", "Wall length (feet)", "Counted", "Still open", "Left out", "What this is"])
+    head(ws, ["Floor", "Sheet", "Wall length (feet)", "Counted", "Still open", "Left out", "What this is",
+              "Furring (in Counted, not in wall length)"])
     for label, f in floors:
         ws.append([label, f["sheet"], f["lf_total"], round(f["counted_lf"], 2), round(f["open_lf"], 2),
-                   round(f["excluded_lf"], 2), _pl.wall_words(f)])
+                   round(f["excluded_lf"], 2), _pl.wall_words(f),
+                   # furring is counted and is not wall length: its own column, so Counted = wall length + furring
+                   round(sum(e["lf"] for e in f["counted"] if e.get("type") == "furring" and e.get("material") == "framed"), 2)])
         ws.cell(row=ws.max_row, column=7).alignment = Alignment(wrap_text=True, vertical="top")
     ws.append([])
     head(ws, list(_WALL_PIECE_COLUMNS))
@@ -1769,8 +1778,12 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
                 why = e.get("why") or (f"confirmed by {e['by']}" if e.get("by") else "read from the drawings")
                 if e.get("check"):
                     why += "; " + e["check"]
+                made = {"concrete": "concrete wall", "block": "block wall (CMU)",
+                        "conflict": "the drawing and the legend disagree"}.get(e.get("material"))
+                if made:
+                    why = "; ".join(x for x in (made, e.get("note"), why) if x)
                 ws.append([label, f["sheet"], what, round(e["lf"], 2), why, e["type"], f"{e['at'][0]}, {e['at'][1]}"])
-    for col, w in zip("ABCDEFG", (30, 14, 18, 16, 60, 14, 80)):
+    for col, w in zip("ABCDEFGH", (30, 14, 18, 16, 60, 14, 80, 36)):
         ws.column_dimensions[col].width = w
 
 

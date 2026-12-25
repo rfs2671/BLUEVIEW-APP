@@ -291,6 +291,31 @@ export function dropReadByApp(questions, summary) {
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
 export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
 
+/** A button's value as what is sent: 'type:P2' is a yes with the type P2 (a "these walls have no tag" question). */
+export const wallSend = (value) => (String(value).startsWith('type:')
+  ? { answer: 'yes', choice: String(value).slice(5) } : { answer: value, choice: null });
+
+/** What a "these walls have no tag" answer leaves behind, in plain words. */
+export const typeAnswerNote = (q) => {
+  if (q.answer === 'yes') {
+    const c = (q.choices || []).find((x) => x.value === q.choice);
+    return `These walls are counted as ${c && /\|/.test(c.value) ? c.text : `type ${q.choice}`}.`;
+  }
+  if (q.answer === 'no') return 'They are different types: they stay under "type not shown".';
+  return 'Not sure: they stay under "type not shown". It is asked again.';
+};
+
+/** After a No on a wall question: may the person show where a wall is missing? Only where No says so. Of walls with no tag it says "they
+ * are different types", and of a plan for several floors it picks the other floors. */
+export const wallNoAsksWhere = (q) => isWallQuestion(q) && !q.choices && q.unit !== 'floors';
+
+/** The buttons of a "these walls have no tag" question, one per legend type of that thickness; [] for any other. The
+ * only type there is comes highlighted, and still needs the tap. */
+export const typeButtons = (q) => ((q && q.choices) || []).map((c) => ({
+  value: `type:${c.value}`, text: c.text,
+  selected: q.answer === 'yes' ? q.choice === c.value : !q.answer && q.prefill === c.value,
+}));
+
 /** The list with the wall questions (biggest first, as the server sent them) after it. The earlier questions keep their
  * own "Question 1 of 5": the walls count on their own ("12 of 64 answered"). A wall list that failed or is empty
  * changes nothing. */
@@ -682,6 +707,7 @@ export const skippedLine = (maybe, kept) => (maybe ? 'Skipped. Your answer may b
  * numbers, which every save raises: a typed thickness is no option of the list. */
 export function holdsAnswer(q, sent) {
   if (isSizeQuestion(q)) return q.picked === sent.choice;
+  if (isWallQuestion(q) && q.choices) return (q.answer === 'yes' ? `type:${q.choice}` : q.answer) === sent.choice;
   if (!isDeckQuestion(q)) return q.answer === sent.choice;
   if (q.answer === 'yes' && !!q.picked_option && q.picked_option === sent.choice) return true;
   const revs = (r) => JSON.stringify(Object.entries(r || {}).sort());

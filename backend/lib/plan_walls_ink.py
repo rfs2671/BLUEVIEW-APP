@@ -1555,6 +1555,11 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     from shapely.strtree import STRtree
     from shapely.geometry import Polygon
     pats = sample_patterns(paint)
+    for row_ in legend.get("rows") or []:          # each legend row says its swatch's fill (lib.plan_walls.wall_rows)
+        kinds = {p_["kind"] == "concrete" for p_ in pats
+                 if p_["tag"] == row_["tag"] and p_["thickness_in"] == row_["thickness_in"]}
+        if len(kinds) == 1:
+            row_["fill"] = "concrete" if kinds.pop() else "framed"
     ents = []                      # (row dict, run, polygons)
     for r in cl["walls"]:
         body, full = _run_thick_pt(r)
@@ -1624,7 +1629,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                                           f"it reaches measures {got:.1f}\""})
                 if rows[i]["kind"] == "concrete":
                     # a leader that lands on a CONCRETE wall and names another thickness: said on the wall, and nothing is chosen from it
-                    kinds = sorted({p_["kind"] for p_ in pats if p_["tag"] == t["text"]}) or ["framed"]
+                    kinds = sorted({p_["kind"] for p_ in pats if p_["tag"] == t["text"]},
+                                   key=lambda k: (k != "concrete", k)) or ["framed"]      # (drawn concrete at any size)
                     rows[i]["tag_conflict"] = {"tag": t["text"], "legend_in": sorted(want), "legend_kind": kinds[0], "measured_in": round(got, 1)}
                     rows[i]["tag_note"] = conflict_words(rows[i]["tag_conflict"])
                 continue

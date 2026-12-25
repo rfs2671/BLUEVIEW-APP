@@ -259,13 +259,13 @@ def test_wall_square_feet_are_never_a_number_and_never_from_the_floor_height():
     t = _takeoff()
     rows = [r for r in PL.plain(t, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
     assert len(rows) == len({r.set_key for r in rows}) and all(
-        r.what == "Wall square feet" and r.qty is None for r in rows) and rows[0].why == "Not given – the ceiling height is not on the drawings"   # one row, no number
+        r.what == "Wall square feet" and r.qty is None for r in rows) and rows[0].why.startswith("Not given – the ceiling height is not on the drawings (")   # one row, no number
     # and if one ever does, it is shown only as not checked, with no number and no floor cells
     bad = t.trades.lines[0]._replace(basis="Gross SF (floor height x run)", unit="SF", qty=99.0)
     t2 = t._replace(trades=t.trades._replace(lines=list(t.trades.lines) + [bad]))
     rows = [r for r in PL.plain(t2, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
     assert rows and all(r.qty is None and not r.checked and r.floors == ()
-                        and r.why == PL.WALL_HEIGHT_WHY for r in rows)
+                        and r.why.startswith(PL.WALL_HEIGHT_WHY + " (") for r in rows)
     wb = _wb(t)
     assert not [k for k in _grid(wb)[0] if "Wall area" in k[1]]
     text = " ".join(str(c) for ws in (wb[X.PLAIN_SHEET], wb[X.FLOOR_SHEET]) for r in ws.iter_rows(values_only=True) for c in r if c)

@@ -401,8 +401,12 @@ def skip(x, y, size=(14.0, 14.0), why="not rectilinear in any one rotation", dx=
 
 
 def answer(u, value, h=None):
-    return {u["id"]: {"question_id": u["id"], "answer": value, "geometry_hash": h or u["geometry_hash"],
-                      "answered_by_name": "A Person", "answered_by_role": "pm"}}
+    # (the document as the answer route stores it: with the places it was given about, and their set of drawings)
+    from lib import plan_column_questions as cq_
+    doc = cq_.make_answer("P", "c", u, value, user_id="u", name="A Person", role="pm", now=None)
+    if h:                                              # given about another picture: the outlines read otherwise then
+        doc = {**doc, "geometry_hash": h, "places": [{**pl, "why": "read otherwise"} for pl in doc["places"]]}
+    return {u["id"]: doc}
 
 
 class IsThisAColumn(unittest.TestCase):
@@ -548,7 +552,13 @@ class TheStructuralPlanDecides(unittest.TestCase):
 
     def test_formwork_is_the_structural_perimeter_times_the_picked_height(self):
         import test_deck_height as DH
-        types, qs, answers = DH._pick("2nd floor")
+        # a person's pick as the drawings' slab options store it: the slab; the height is worked out from it
+        types = DH.dh.full_height_types(DH.LEGEND)
+        qs = list(DH._qs().values())
+        q2 = DH._qs()["2nd floor"]
+        a = DH.dh.make_answer("p", "c", q2, "o1", user_id="u", name="Ann", role="pm",
+                              now=DH.datetime(2026, 12, 18, tzinfo=DH.timezone.utc))
+        answers = {a["_id"]: a}
         r = build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500, size=(16.0, 24.0))],
                      deck_height={"questions": qs, "answers": answers, "types": types})
         fw = [l for l in r.lines if l.basis == "Formwork SF (around x height)"]

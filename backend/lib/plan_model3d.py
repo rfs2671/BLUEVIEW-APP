@@ -1018,7 +1018,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         wall_el = {"row": w, "kind": "column" if is_col else "wall", "shapes": shapes, "z0": z0, "z1": z1,
                    "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
                    "height_status": hs, "wall_type": p.get("wall_type"),
-                   "label": "column" if is_col else f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
+                   "label": "column" if is_col else "concrete wall" if p.get("material") == "concrete"
+                   else f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
         note = WALL_STATUS_NOTE.get(w.get("status"))
         extra = {"read_text": note} if note else {}
         if p.get("confirmed_by"):

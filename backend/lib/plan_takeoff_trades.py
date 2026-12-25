@@ -62,8 +62,9 @@ STRUCTURE = "Structure"
 #: the columns of a painted plan, by the trade that builds round them: the concrete trade forms them, the sheetrock trade
 #: wraps their exposed faces (proven_column_lines)
 CONCRETE = "Concrete"
+MASONRY = "Masonry"            # block walls (the legend says CMU)
 SHEETROCK = "Sheetrock"
-TRADE_SHEETS = (WALLS, STACKS, STRUCTURE, CONCRETE, SHEETROCK)
+TRADE_SHEETS = (WALLS, STACKS, STRUCTURE, CONCRETE, MASONRY, SHEETROCK)
 
 VERIFIED, REFUSED = "Verified", "Refused"
 #: a line about something that IS in the numbers and worth a person's look: never among what was left out
@@ -77,6 +78,11 @@ CONFIRMED = "Operator-confirmed height"
 SF_REFUSED = ("Square feet not given: the wall height comes from the ceiling height on the drawings, "
               "which is not read yet")
 SF_REFUSED_NOTE = SF_REFUSED[0].lower() + SF_REFUSED[1:]
+#: beside square feet made from the wall result's lengths (lib.plan_wall_confirm)
+SF_OPENINGS_IN = "door and window openings not taken out"
+SF_FROM_WHOLE = ("openings are taken off this length; the square feet beside it are made from the whole length, "
+                 "openings not taken out")
+SF_NO_HEIGHT_HERE = "Square feet not given: no wall height for this floor yet"
 #: the printed level table and the confirmed height may differ by this (inches)
 LEVEL_TABLE_TOL_IN = 0.12
 FILED_LABEL = "the filed set"
@@ -85,6 +91,7 @@ FILED_LABEL = "the filed set"
 #: constants, not a copy, so a change there moves this standard too
 from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN  # noqa: E402
 from lib import plan_walls as _pw  # noqa: E402  (THE wall length: _pw.wall_lf)
+from lib import plan_wall_confirm as _wc  # noqa: E402  (THE wall material: _wc.material_of)
 #: A registration row written before the anchor fraction was recorded:
 #: every verified level of the calibration had margin >= 1.618, every known
 #: wrong peak <= 1.158 (plan_registration_confidence docstring).
@@ -131,6 +138,7 @@ class TLine(NamedTuple):
     note: str = ""         # beside-figure / caveat on a verified line
     reason: str = ""       # why refused ("" on a verified line)
     typical: Tuple[str, ...] = ()   # the floors a TYPICAL-FLOOR sheet is counted for (plan_search.typical_levels), else ()
+    header_lf: float = 0.0   # on a wall's gross line: the feet of it that is header over doorways, not wall
 
 
 class Total(NamedTuple):
@@ -344,11 +352,17 @@ def _typical_floor_name(n: str) -> str:
     return f"{k}{suffix} FLOOR (typical floor plan)"
 
 
+def _floors_said(floors: Sequence[str]) -> str:
+    fl = [str(x) for x in floors]
+    return ("floor " + fl[0]) if len(fl) == 1 else "floors " + ", ".join(fl[:-1]) + " and " + fl[-1]
+
+
 def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                sources: Dict[str, dict], height: Optional[dict] = None,
                level_table_in: Sequence[float] = (),
                sizes: Optional[Dict[str, Tuple[float, float]]] = None,
-               deck_height: Optional[dict] = None, layer_answers: Optional[Dict[str, dict]] = None) -> Result:
+               deck_height: Optional[dict] = None, layer_answers: Optional[Dict[str, dict]] = None,
+               wall_result: Optional[dict] = None) -> Result:
     from lib import plan_layer_questions as _lq
     layer_says = _lq.lookup(layer_answers or {})
     legend_says = _lq.legend_says(layer_answers or {})
@@ -388,6 +402,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
 
     # per (track, sheet, level, type): sums
     agg: Dict[tuple, Dict[str, Any]] = {}
+    made_of: Dict[tuple, Dict[str, Any]] = {}          # concrete walls and disagreeing walls, by sheet
     not_shown: Dict[tuple, Dict[str, Any]] = {}
     conflicts: Dict[tuple, Dict[str, Any]] = {}      # a tag that points at a concrete wall the legend draws otherwise: ONE entry per building
     thin: Dict[tuple, Dict[str, Any]] = {}           # painted pieces under MIN_WALL_IN: never a line of their own
@@ -624,7 +639,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 if sheet not in c_["sheets"]:
                     c_["sheets"].append(sheet)
             if (p.get("source") == "unlayered" and p.get("proof_by") and lf and lf > 0
-                    and float(p.get("thick_in") or 0) < MIN_WALL_IN):
+                    and float(p.get("thick_in") or 0) < MIN_WALL_IN and p.get("wall_type") != "furring"):    # (furring is thin)
                 # A PAINTED PIECE THINNER THAN ANY WALL (a sliver of shading between two faces, a hatch edge): its length is
                 # shown in the detail, never as a line to order from and never in a type's figure
                 tn = thin.setdefault((label, track, sheet, level), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
@@ -634,6 +649,33 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 continue
             wt = p.get("wall_type")
             ppi = pt_per_inch(p.get("scale_text"))
+            # WHAT THE WALL IS MADE OF, as the wall result says it (lib.plan_wall_confirm.material_of): concrete is the
+            # concrete trade's, and a tag and a fill that disagree are in neither trade's figure
+            material, said_type, said_note = ("framed", "", "")
+            if p.get("source") == "unlayered":
+                material, said_type, said_note = _wc.material_of(p)
+                if p.get("material"):
+                    material, said_note = p["material"], p.get("material_note") or ""
+                    said_type = p.get("wall_type") or said_type
+            if material != "framed" and lf and lf > 0 and ppi and r.get("status") != "unproven":
+                if material == "concrete":
+                    key = (label, track, sheet, level, f"Concrete walls, {_wc.thickness_group(p.get('thick_in'))} in")
+                elif material == "block":
+                    key = (label, track, sheet, level, f"Block walls (CMU), {_wc.thickness_group(p.get('thick_in'))} in")
+                else:
+                    key = (label, track, sheet, level, f"Wall type {said_type}, drawings disagree")
+                if p.get("split_floors"):
+                    # one plan of several floors that reads differently on some: each group is its own line
+                    said_ = p["split_floors"]
+                    key = (label, track, sheet, f"{level} ({_floors_said(said_)})", key[4])
+                    typ_of[(label, sheet, key[3])] = tuple(said_)
+                m_ = made_of.setdefault(key, {"lf": 0.0, "n": 0, "notes": {}, "file": first.get("file_name"),
+                                              "page": first.get("page_number"), "material": material})
+                m_["lf"] += lf
+                m_["n"] += 1
+                if said_note:
+                    m_["notes"][said_note] = None
+                continue
             why = None
             layered = p.get("source") != "unlayered"
             status = r.get("status")
@@ -698,6 +740,16 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     ns["opts"].setdefault(o_["tag"], o_.get("says") or "")
                 beside[(label, sheet)]["untyped"] += lf
                 continue
+            if why and p.get("source") == "unlayered" and r.get("status") not in ("typed", "unproven") and lf and lf > 0 and ppi:
+                # a counted wall of a drawing with no CAD layers that has no type and no legend entry to quote: listed, as
+                # the order page counts it
+                kk = (label, track, sheet, level, p.get("wall_kind") or "partition", round(float(p.get("thick_in") or 0) * 2) / 2.0)
+                ns = not_shown.setdefault(kk, {"lf": 0.0, "n": 0, "opts": {}, "file": first.get("file_name"), "page": first.get("page_number"),
+                                              "scale": p.get("scale_text")})
+                ns["lf"] += lf
+                ns["n"] += 1
+                beside[(label, sheet)]["untyped"] += lf
+                continue
             if why:
                 beside[(label, sheet)]["untyped" if r.get("status") != "typed" else "other"] += lf or 0.0
                 track_missing[label][(sheet, f"{r.get('status') or 'refused'} wall length (LF)")] += lf or 0.0
@@ -716,6 +768,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                                        "file": first.get("file_name"), "page": first.get("page_number"),
                                        "scale": p.get("scale_text"), "tags": 0})
                 a["gross"] += gross
+                a["header"] = a.get("header", 0.0) + (gross - lf)
                 a["net"] += net
                 a["col_faces"] = a.get("col_faces", 0.0) + on_cols
                 a["matched"] += matched
@@ -751,6 +804,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            _src(sheet_, dg["file"], dg["page"]), f"{dg['n']} wall run(s) tagged {wt_}", REFUSED,
                            "the length is measured; the material is not settled: in no trade's figure", ""))
     kind_words = {"partition": "partitions", "concrete": "concrete walls", "chase": "chases", "furring": "furring"}
+    for (label_, track_, sheet_, level_, item_), m_ in sorted(made_of.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
+        trade_, how_, basis_ = {
+            "concrete": (CONCRETE, "drawn as concrete on the plan", "Gross LF (concrete wall)"),
+            "block": (MASONRY, "the legend names it block (CMU)", "Gross LF (block wall)"),
+        }.get(m_["material"], (WALLS, "the tag and the fill on the drawing disagree", "LF, drawings disagree"))
+        lines.append(TLine(trade_, item_, how_, basis_, level_, sheet_, label_,
+                           _r2(m_["lf"]), "LF", "wall fill read against the legend + verified viewport scale",
+                           _src(sheet_, m_["file"], m_["page"]), f"{m_['n']} wall run(s)", VERIFIED, "; ".join(m_["notes"]), ""))
     for (label_, track_, sheet_, level_, kind_, t_), ns in sorted(not_shown.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):
         tags_ = sorted(ns["opts"])
         item_ = f"{t_:g} inch {kind_words.get(kind_, kind_)}, " + (f"type {' or '.join(tags_)}" if len(tags_) > 1 else
@@ -819,7 +880,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             gross_basis, gnote = "Gross LF (framing, plus headers)", []
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
-                           basis=gross_basis, qty=_r2(a["gross"]),
+                           basis=gross_basis, qty=_r2(a["gross"]), header_lf=_r2(a.get("header", 0.0)),
                            note="; ".join(note + gnote + [SF_REFUSED_NOTE]), **common))
         nn = list(note)
         if a["unm_gap"]:
@@ -847,10 +908,13 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         if unm:
             track_missing[label][(sheet, f"type {wt}: header span of unmatched opening(s) {unm}")] += 0.0
 
-    _square_feet(agg, lines, refused, height, level_table_in, sizes or {}, deck_height)
+    sf_short = _square_feet(agg, lines, refused, height, level_table_in, sizes or {}, deck_height, wall_result)
     # a TYPICAL-FLOOR sheet (one plan titled for floors 5, 6, 7) is counted once per floor it names: every line of it stands on ONE of them
     # (a floor has its own deck height) and says which (`typical`: that floor)
-    on_floor = {(tr, sh, _typical_floor_name(n)): (lv, n) for (tr, sh, lv), ns in typ_of.items() for n in ns}
+    on_floor: Dict[tuple, Tuple[str, str]] = {}
+    for (tr, sh, lv), ns in typ_of.items():         # (the sheet's own title first: a group of its floors, "split_floors", comes after it)
+        for n in ns:
+            on_floor.setdefault((tr, sh, _typical_floor_name(n)), (lv, n))
     each: List[TLine] = []
     for l in lines:
         lv, n = on_floor.get((l.track, l.sheet, l.level), (l.level, None))
@@ -866,7 +930,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             each.append(l)
     lines = each
     refused = [l._replace(typical=typ_of[(l.track, l.sheet, l.level)]) if typ_of.get((l.track, l.sheet, l.level)) else l for l in refused]
-    totals = _wall_totals(lines, refused, track_missing)
+    totals = _wall_totals(lines, refused, track_missing, sf_short)
     return Result(lines, refused, totals, openings)
 
 
@@ -882,7 +946,80 @@ def _tag_counts(items: Sequence[str]) -> str:
     return ", ".join(f"{k} x{n}" for k, n in sorted(c.items()))
 
 
-def _square_feet(agg, lines, refused, height, level_table_in, sizes, deck_height=None) -> None:
+def _say(line: "TLine", more: Optional[str], **over) -> "TLine":
+    """A takeoff line with one more sentence on its note."""
+    if more:
+        over["note"] = "; ".join(x for x in (over.get("note", line.note), more) if x)
+    return line._replace(**over)
+
+
+def _result_square_feet(agg, lines, refused, deck_height: dict, wall_result: dict) -> Tuple[set, Dict[tuple, str]]:
+    """THE SQUARE FEET OF A WALL THE WALL RESULT HOLDS (lib.plan_wall_confirm.takeoff): for every NAMED floor of every
+    drawing, that floor's length x that floor's own height - the same figures What to order adds up. A plan titled for
+    floors 5, 6 and 7 has three lines, never one floor's height three times. -> (the agg keys these speak for,
+    {(track label, item): why the total is only "at least"})."""
+    from lib import plan_deck_height as _dh
+    from lib import plan_wall_confirm as wc
+    full = {str(tag) for t in deck_height.get("types") or [] for tag in t.get("tags") or []}
+    floors = wall_result.get("floors") or []
+    labels = {(k[1], k[2]): k[0] for k in agg}
+    spoken: set = set()
+    short: Dict[tuple, str] = {}
+    types_open = bool(wall_result.get("types_open"))
+    for track, sheet, wt in sorted({(f["track"], str(f["sheet"]), t) for f in floors
+                                    for t in f.get("now_by_type") or {} if t in full}):
+        keys = [k for k in agg if (k[1], k[2], k[4]) == (track, sheet, wt)]
+        if not keys:
+            continue
+        label, a = labels[(track, sheet)], agg[keys[0]]
+        made: List[TLine] = []
+        missing: List[int] = []
+        for f in floors:
+            lf = (f.get("now_by_type") or {}).get(wt)
+            if f["track"] != track or str(f["sheet"]) != sheet or not lf or f.get("floors_none"):
+                continue
+            for fl in (f["floors"] or [None]):
+                level = wc._level_title(fl, f)
+                got = _deck_lines(deck_height, (label, track, sheet, level, wt),
+                                  {**a, "gross": lf, "net": lf})
+                made += got
+                if not got:
+                    missing.append(fl)
+        if not any(m.qty is not None for m in made) and not any(
+                _deck_lines(deck_height, (label, t2, s2, wc._level_title(fl, g), wt), {**a, "gross": 1.0, "net": 1.0})
+                for g in floors for t2, s2 in [(g["track"], str(g["sheet"]))] for fl in (g["floors"] or [None])
+                if t2 == track and wt in (g.get("now_by_type") or {})):
+            continue                                        # no floor of the set has a height: the refused lines stand
+        spoken.update(keys)
+        made = [_say(m, SF_OPENINGS_IN) for m in made]
+        # THE ROWS BESIDE THEM say nothing that contradicts them: not "square feet not given", and the net length says
+        # that the square feet are not made from it
+        for i, ln in enumerate(lines):
+            if ln.item == f"Wall type {wt}" and ln.track == label and ln.sheet == sheet and ln.unit == "LF":
+                note = str(ln.note or "").replace("; " + SF_REFUSED_NOTE, "").replace(SF_REFUSED_NOTE, "")
+                ln = _say(ln, None, note=note)
+                lines[i] = _say(ln, SF_FROM_WHOLE) if ln.basis.startswith("Net LF") else ln
+        lines.extend(made)
+        common = dict(trade=WALLS, item=f"Wall type {wt}", sheet=sheet, track=label, unit="SF",
+                      source=_src(sheet, a["file"], a["page"]),
+                      evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
+        for fl in missing:
+            level = wc._level_title(fl, next(f for f in floors if str(f["sheet"]) == sheet and f["track"] == track))
+            why = (_dh.no_slab_reason(deck_height, level, wt) or SF_NO_HEIGHT_HERE)
+            for basis in ("Gross SF (framing, plus headers)", "Net SF (sheetrock)"):
+                refused.append(TLine(detail="", basis=basis, qty=None, level=level, method="not made: wall height is not read",
+                                     status=REFUSED, note="", reason=why, **common))
+        said = (["no wall height yet for floor " + ", ".join(str(x) for x in missing if x)] if missing else []) + \
+               [f"{f['name']} not finished" for f in floors
+                if f["track"] == track and str(f["sheet"]) == sheet and f["status"] == wc.NOT_FINISHED] + \
+               (["walls with no tag are still to be answered"] if types_open else [])
+        if said:
+            short[(label, f"Wall type {wt}")] = "; ".join(x for x in (short.get((label, f"Wall type {wt}")),
+                                                                     "; ".join(said)) if x)
+    return spoken, short
+
+
+def _square_feet(agg, lines, refused, height, level_table_in, sizes, deck_height=None, wall_result=None) -> Dict[tuple, str]:
     """Wall square feet are NEVER made here (operator ruling, Roy, 2026-12-15).
     A wall's square feet need the wall's own height: for sheetrock, the
     ceiling height after the MEP runs in the ceiling (and, for full-height or
@@ -896,8 +1033,12 @@ def _square_feet(agg, lines, refused, height, level_table_in, sizes, deck_height
     OF DECK, on a floor where a person PICKED one of the drawings' own deck heights. `deck_height` is
     {"questions", "answers", "types"} (None: nothing is asked, nothing changes). Only then are the refused
     lines for that (floor, wall type) replaced by lines that say who picked the height."""
+    spoken, short = (_result_square_feet(agg, lines, refused, deck_height, wall_result)
+                     if deck_height and wall_result else (set(), {}))
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         _lab, track, sheet, level, wt = k
+        if k in spoken:
+            continue
         if deck_height:
             made = _deck_lines(deck_height, k, a)
             if made:
@@ -951,18 +1092,24 @@ def _deck_lines(deck_height: dict, k, a) -> List[TLine]:
     return out
 
 
-def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[str, Dict[Tuple[str, str], float]]) -> List[Total]:
+def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[str, Dict[Tuple[str, str], float]],
+                 sf_short: Optional[Dict[tuple, str]] = None) -> List[Total]:
     out = []
     by: Dict[Tuple[str, str, str], List[TLine]] = defaultdict(list)
     for ln in lines:
-        by[(ln.track, ln.item, ln.basis)].append(ln)
+        if ln.trade == WALLS:
+            by[(ln.track, ln.item, ln.basis)].append(ln)
     for (track, item, basis), ls in sorted(by.items()):
         parts = []
         for (sheet, what), lf in sorted(track_missing.get(track, {}).items()):
             parts.append(f"{sheet} {what}" + (f" {_r2(lf)}" if lf else ""))
+        note = ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""
+        short = (sf_short or {}).get((track, item)) if ls[0].unit == "SF" else None
+        if short:
+            note = "; ".join(x for x in (f"at least - {short}", note) if x)
         # a typical-floor sheet counts once per floor it is titled for
         out.append(Total(WALLS, item, basis, track, _r2(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)), ls[0].unit, len(ls),
-                         ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""))
+                         note))
     return out
 
 
@@ -1771,10 +1918,14 @@ def _deck_pick(deck_height: Optional[dict], level: str) -> Optional[Dict[str, An
         return None
     from lib import plan_deck_height as _dh
     tok = _dh.floor_token_of(level)
-    q = next((q for q in deck_height.get("questions") or [] if tok and q.get("level_token") == tok), None)
-    a = _dh.applied(q, deck_height.get("answers") or {}) if q else None
-    if a is None or a.get("height_in") is None:
+    # the same rule the walls' square feet use (plan_deck_height.wall_square_feet): every question of this floor has an
+    # applied answer and they give one height, else there is no height
+    same = [q for q in deck_height.get("questions") or [] if tok and q.get("level_token") == tok]
+    got = [_dh.applied(q, deck_height.get("answers") or {}) for q in same]
+    if not got or any(not g or g.get("height_in") is None for g in got) \
+            or not all(abs(float(g["height_in"]) - float(got[0]["height_in"])) < 0.01 for g in got):
         return None
+    a = got[0]
     from fractions import Fraction
     return {"inches": float(Fraction(a["height_in"]).limit_denominator(64)), "text": a["height_text"],
             "provenance": _dh.provenance(a)}
@@ -2202,7 +2353,9 @@ def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
             from lib import plan_wall_confirm as _wc
             walls_read = _wc.takeoff_rows(wall_rows, wall_result)
         parts.append(wall_lines(walls_read, opening_rows, sources, height, level_table_in,
-                                opening_sizes(schedules), deck_height, layer_answers=layer_answers))
+                                opening_sizes(schedules), deck_height, layer_answers=layer_answers, wall_result=wall_result))
+        if wall_result:
+            wall_rows = _wc.stamp_floors(wall_rows, wall_result)
         parts.append(proven_column_lines(wall_rows, sources, deck_height, structure_rows, column_answers, project_id, proof=proof))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))
