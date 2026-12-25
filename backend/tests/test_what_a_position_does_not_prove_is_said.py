@@ -251,12 +251,15 @@ def test_a_stack_in_a_column_is_not_passed_over_in_silence():
     assert "V-1" not in C.members_not_compared(rows, [stack("V-1", 15, 15, floors=["FLOOR_2"])])[0]["reason"]
 
 
-def test_a_riser_that_steps_is_said_to_run_through_the_wall():
+def test_a_riser_two_neighbouring_floors_hold_elsewhere_stays_a_flag_and_is_asked_about():
     rows = [stack("V-4", 100.0 if n < 4 else 140.0, 50.0, plumbing_sheet=f"P-20{n}", a_sheet=sheet_ref(f"A-10{n}"), plumbing_page_id=f"P-20{n}")
             for n in range(1, 6)]
     wall = structure("shear_wall", [[130, 0], [150, 0], [150, 100], [130, 100]], level="FLOOR_4")
-    got = C.check([dict(wall, a_sheet=sheet_ref("A-104"))], rows)["inconsistencies"]
-    assert got and "drawn there on 2 floors: if the riser is meant to step, it runs through" in got[0]["detail"], got
+    res = C.check([dict(wall, a_sheet=sheet_ref("A-104"))], rows)
+    assert not res["inconsistencies"] and [s["tag_id"] for f in res["flags"] for s in f["stacks"]] == ["V-4"], res
+    C.say_two_places(res["flags"], rows)
+    assert res["flags"][0]["riser_says"] == ["V-4 is drawn at one place on P-201, P-202, P-203 and 27 in away on P-204, P-205: "
+                                             "ask which is right, or whether it steps."], res["flags"][0]
 
 
 def test_the_limits_name_no_sheet_and_no_material_of_one_project():

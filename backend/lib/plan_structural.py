@@ -20,6 +20,10 @@ and a page opener (the contract plan_glyph_pass.run_pass takes).
     every sheet in that series; a sheet that breaks the offset or whose
     title doesn't parse REFUSES rather than pairs."
 
+Since 2026-12-25 the offset is no gate of its own: sets skip numbers, save
+sheets with typical plans and slip in alternates. A sheet number refuses a pair
+where it contradicts a title (plan_sheet_kind.number_contradicts).
+
 Measured (bv-worktrees/pairing_matrix.json, 2026-10-26): every wrong-floor
 S/A pair registers "usable", and A-103.00 holds MORE anchors against S-105
 (271) than against its own floor's S-104 (209). So registration here is used
@@ -74,7 +78,7 @@ EMIT_VERSION = 3
 COLLECTION = "plan_structural"
 
 # ══════════════════════════════════════════════════════════════════════════
-# 1. Pairing: title level + set-wide series offset
+# 1. Pairing: the printed title, and a number that does not contradict it
 # ══════════════════════════════════════════════════════════════════════════
 
 #: an NCS sheet number: discipline, type digit (1 = plans; plumbing draws its
@@ -137,10 +141,11 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
       - a sheet's level is its title's (`title_level`); unparsed -> refused
       - its partner is THE architectural plan titled the same level; none,
         or more than one -> refused (never picked between)
-      - the set-wide offset k (S index = A index + k) is the one MORE THAN
-        HALF of the level-matched sheets agree on; a sheet whose partner sits
-        at another offset breaks it -> refused. No majority -> every sheet
-        refuses: the set does not state one series rule.
+      - the printed title names the floor; a sheet number refuses the pair only
+        when it CONTRADICTS a title on either side (plan_sheet_kind
+        .number_contradicts, crossed_pairs), never because the set skips numbers,
+        saves sheets with typical plans or adds one (2026-12-25). "offset" is the
+        one more than half of the pairs hold, or None: information, no gate.
     Two pages of one sheet number in the track (two revisions) -> refused.
     `series` is the `disc` sheets' type digit (T4 pairs plumbing's P-2xx sanitary plans with
     series="2"; a concrete set's S-2xx framing plans likewise) and `arch_series` the A side's.
@@ -219,22 +224,15 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
     offs, _in_floors = _K.series_offsets([(s.get("sheet_number"), s.get("sheet_title"), a.get("sheet_number"), a.get("sheet_title"), lvs[0])
                                           for s, a, lvs in matched], _K.saved_sheets(whole_a, arch), _K.saved_sheets(all_sheets, disc))
     offset, _n, _of = _K.majority([id(s) for s, _a, _l in matched], offs)
-    votes = defaultdict(int)
-    for k in offs:
-        votes[k] += 1
+    wrong = {**_K.number_contradicts(whole_a), **_K.number_contradicts(all_sheets)}
+    crossed = _K.crossed_pairs([(s.get("sheet_number"), s.get("sheet_title"), a.get("sheet_number"), a.get("sheet_title"), lvs) for s, a, lvs in matched])
+    was = _K.existing_beside(all_sheets)
     pairs = []
-    said = set()
-    for k, (s, a, lvs) in zip(offs, matched):
+    for x, (s, a, lvs) in zip(crossed, matched):
         lv = level_text(lvs)
-        if offset is None:
-            if id(s) not in said:
-                refused.append({"page": s, "reason": "the set states no series offset: "
-                                                     + ", ".join(f"{v} sheet(s) at {k:+d}" for k, v in sorted(votes.items()))})
-            said.add(id(s))
-        elif k != offset:
-            refused.append({"page": s, "reason": f"{s.get('sheet_number')} ({lv}) would pair with "
-                                                 f"{a.get('sheet_number')}, {k:+d} in the series; the set's "
-                                                 f"offset is {offset:+d}",
+        why = was.get(id(s)) or wrong.get(id(s)) or wrong.get(id(a)) or x
+        if why:
+            refused.append({"page": s, "reason": f"{s.get('sheet_number')} ({lv}) would pair with {a.get('sheet_number')}, but {why}",
                             **({"levels": list(lvs)} if sum(1 for q, _a, _l in matched if q is s) > 1 else {})})
         else:
             pairs.append({"s": s, "a": a, "level": lv, "levels": list(lvs), "typical": _K.is_typical_levels(lvs),

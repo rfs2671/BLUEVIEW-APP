@@ -1787,7 +1787,7 @@ def title_level(title: Optional[str]) -> Tuple[Optional[str], str]:
     if st == "named" and len(lv) == 1:
         return lv[0], "parsed"
     if st == "named" and K.is_typical_levels(lv):
-        nums = [l[6:] for l in lv if l.startswith("FLOOR_")]
+        nums = [l[6:] for l in lv]
         return None, (f"title {title!r} does not name one floor: it is one plan drawn for floors {', '.join(nums)} (a typical floor)")
     if st == "named":
         return None, f"title {title!r} names {len(lv)} levels ({', '.join(sorted(lv))})"
@@ -1801,7 +1801,7 @@ def typical_floors_of(title: Optional[str]) -> Optional[List[str]]:
     else None. Read through lib.plan_sheet_kind."""
     from lib import plan_sheet_kind as K
     st, lv, _why = K.floors_status(title)
-    return [l[6:] for l in lv] if st == "named" and len(lv) >= 2 and all(l.startswith("FLOOR_") for l in lv) else None
+    return [l[6:] for l in lv] if st == "named" and len(lv) >= 2 and K.is_typical_levels(lv) else None
 
 
 def _series(num: str) -> Optional[Tuple[str, str, int]]:
@@ -1869,12 +1869,13 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     never floor 4's or 6's. A TYPICAL sheet pairs, floor by floor, with the
     plan of each floor its title names (operator rulings 2026-12-14 and
     2026-12-17: counts once per floor its title names, and only those).
-    And only if the sheet-number offset of the pair (other sequence - arch
-    sequence) is the offset a strict majority of its series' level-matched
-    sheets hold. Refused, each with why: a number out of the plan series, a
-    title naming no level or several that are no typical floors, no
-    architectural plan at that level or two of them, an offset that breaks
-    the series', and every sheet of a series with no majority offset. A typical
+    The printed title names the floor. A sheet number refuses a pair only when
+    it CONTRADICTS a title (plan_sheet_kind.number_contradicts, crossed_pairs):
+    never because the set skips numbers, saves sheets or adds one. "series" says
+    the offset most pairs hold, for information. Refused, each with why: a number
+    out of the plan series, a title naming no level or several that are no
+    typical floors, no architectural plan at that level or two of them, a number
+    that contradicts its title on either side. A typical
     sheet that loses only some of its floors keeps the others; the lost ones
     are in "floors_refused".
 
@@ -1883,10 +1884,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     ONE architectural plan of the storey whose slab its title names (_slab_of), and where
     it names none with the lowest storey the set draws: the first floor (FLOOR_1), or
     the one storey under it. It is refused when there is not exactly one. It never
-    enters a series' majority.
-
-    THE SERIES' OFFSET: a discipline that draws one sheet a floor runs away from an architect who draws floors 4 to 6 on
-    one sheet; plan_sheet_kind.series_offsets reads both sides' numbers for that."""
+    enters a series' order."""
     from lib import plan_sheet_kind as K
     arch_excluded: List[Tuple[dict, str]] = []
     whole: List[dict] = []
@@ -1931,7 +1929,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
                 below.append((p, first[0]))
             continue
         lvl, why = title_level(p.get("sheet_title"))
-        typical = [] if lvl else [f"FLOOR_{n}" for n in typical_floors_of(p.get("sheet_title")) or ()]
+        typical = [] if lvl else list(K.floors_of(p.get("sheet_title"))) if typical_floors_of(p.get("sheet_title")) else []
         if not lvl and not typical:
             refused.append((p, f"{num}: {why}"))
             continue
@@ -1950,6 +1948,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
         floors_refused += [(p, lv, f"{num}, {K.level_words((lv,))}: {w}") for lv, w in whys]
         cand[f"{s[0]}-{s[1]}"] += [(p, a, lvs) for a, lvs in got]
     saved, own = K.saved_sheets(whole), K.saved_sheets(others, "P") or K.saved_sheets(others, "S")
+    wrong = {**K.number_contradicts(whole), **K.number_contradicts(others), **K.existing_beside(others)}
     pairs: List[Tuple[dict, dict, int]] = []
     floors: Dict[Tuple[int, int], List[str]] = {}
     series: Dict[str, Dict[str, Any]] = {}
@@ -1957,22 +1956,17 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
         offs, counted = K.series_offsets([(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs[0])
                                           for p, a, lvs in rows], saved, own)
         off, n, of = K.majority([id(p) for p, _a, _l in rows], offs)
-        if off is None:
-            c = dict(Counter(offs))
-            series[key] = {"offset": None, "held_by": n, "of": of, "offsets": c}
-            for p in {id(p): p for p, _a, _l in rows}.values():
-                refused.append((p, f"{p['sheet_number']}: series {key}xx has no majority "
-                                   f"offset ({c}); not paired"))
-            continue
-        series[key] = {"offset": off, "held_by": n, "of": of, **({"counted": "floors"} if counted else {})}
-        kept = {id(p) for (p, _a, _l), o in zip(rows, offs) if o == off}
-        for (p, a, lvs), o in zip(rows, offs):
-            if o == off:
+        series[key] = {"offset": off, "held_by": n, "of": of, **({"offsets": dict(Counter(offs))} if off is None else {}),
+                       **({"counted": "floors"} if counted and off is not None else {})}
+        whys = [wrong.get(id(p)) or wrong.get(id(a)) or w for (p, a, _l), w in zip(rows, K.crossed_pairs(
+            [(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs) for p, a, lvs in rows]))]
+        kept = {id(p) for (p, _a, _l), w in zip(rows, whys) if not w}
+        for (p, a, lvs), w in zip(rows, whys):
+            if not w:
                 pairs.append((p, a, _series(p["sheet_number"])[2] - _series(a["sheet_number"])[2]))
                 floors[(id(p), id(a))] = lvs
                 continue
-            why = (f"titled at the level of {a['sheet_number']}, but that is offset {o:+d} and "
-                   f"series {key}xx runs {off:+d}; not paired")
+            why = f"titled at the level of {a['sheet_number']}, but {w}; not paired"
             if id(p) in kept:
                 floors_refused += [(p, lv, f"{p['sheet_number']}, {K.level_words((lv,))}: {why}") for lv in lvs]
             else:

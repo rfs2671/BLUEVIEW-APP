@@ -288,7 +288,8 @@ class EachFloorIsItsOwn(unittest.TestCase):
             return {"record_type": "stack", "track": "filed", "plumbing_sheet": f"P-20{n}.00", "tag_id": "ST-3", "arch_page_id": f"a{n}",
                     "footprint_arch": {"x": x, "y": 0.0, "r": 2.0}}
         apart = [st(1, 0.0), st(2, 0.0)] + [st(n, 400.0) for n in (4, 5, 6, 7)]
-        self.assertEqual({k[1] for k in C.stack_inconsistencies(apart)}, {"P-201.00", "P-202.00"})
+        self.assertEqual(C.stack_inconsistencies(apart), {})
+        self.assertEqual({k[1] for k in C.riser_places(apart)[1]}, {f"P-20{n}.00" for n in (1, 2, 4, 5, 6, 7)})
         self.assertEqual(C.stack_inconsistencies(apart + [st(3, 0.0), st(3, 400.0)]), {})
 
     def test_concrete_members_of_floor_5_meet_the_risers_and_sleeves_of_floor_5(self):

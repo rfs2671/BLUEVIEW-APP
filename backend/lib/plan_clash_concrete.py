@@ -193,13 +193,6 @@ def _a_key(row: dict) -> Tuple[Any, Optional[str]]:
 # 2. The gate: which sheets are the same floor
 # ══════════════════════════════════════════════════════════════════════════
 
-def _seq(sheet_number: Optional[str]) -> Optional[Tuple[str, int, int]]:
-    """("", series digit, sequence) of a plan sheet number in any lettering (plan_sheet_kind.plan_number)."""
-    from lib import plan_sheet_kind as K
-    pn = K.plan_number(sheet_number)
-    return ("", int(pn[0]), pn[1]) if pn else None
-
-
 def _title(ref: Optional[dict], idx: Dict[str, dict]) -> Optional[str]:
     t = (ref or {}).get("sheet_title")
     return t if t else (idx.get(str((ref or {}).get("page_id"))) or {}).get("sheet_title")
@@ -234,14 +227,14 @@ def _sleeve_key(r: dict) -> Tuple:
 def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
          pages: Iterable[dict]) -> Dict[str, Any]:
     """{"structure", "plumbing", "sleeves", "refused", "basis"}: the concrete rows whose pair is shown by the
-    printed floors of its titles and its series offset, plus a not_checked entry for every pair that is not.
+    printed floors of its titles, where no sheet number contradicts them, plus a not_checked entry for every pair that is not.
 
     THE RULE is plan_clash.pair_gate's, floors and all (meeting_levels: two sheets meet on the floors both titles name, a plan of one
-    floor before a typical one), with one change for a concrete set: the series digit is the sheet's own (S-2xx plans). The registration must
+    floor before a typical one), The registration must
     meet the shared confidence floors (re-read from the row); an S pair must also pass its wall check. A sleeve
     sheet's pair is decided in plan_sleeves (title floor, one plan); here its registration is re-read."""
     idx = C._index_by_page(pages)
-    saved, plans_of = C._saved(idx), C._plans_of(idx)
+    contradicts, plans_of = C._contradicts(idx), C._plans_of(idx)
     refused: List[dict] = []
     basis: Dict[Tuple, dict] = {}
 
@@ -284,25 +277,11 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
                    f"{a.get('sheet_number')} prints {', '.join(af)} ({_title(a, idx)!r}): not the same floor(s), "
                    "whatever the registration says")
         d.update(floors=sf, why=why, on=on, less=less, al=_tokens(af))
-    by_track_series: Dict[Tuple, List] = defaultdict(list)
-    for k, d in spairs.items():
-        if d["why"] is None:
-            si = _seq(d["s"].get("sheet_number"))
-            by_track_series[(k[0], si[1] if si else None)].append((k, d))
-    for (track, ser), ok in by_track_series.items():
-        for (_k, d), v in zip(ok, C._K.series_offsets([(d["s"].get("sheet_number"), _title(d["s"], idx), d["a"].get("sheet_number"), _title(d["a"], idx), d["on"][0])
-                                                       for _k, d in ok], saved(track), saved(track, "S"))[0]):
-            d["off"] = v
-        maj = C._K.majority([k[1] for k, _d in ok], [d["off"] for _k, d in ok])[0]
-        for k, d in ok:
-            if d["off"] is None:
-                d["why"] = (f"{d['s'].get('sheet_number')} or {d['a'].get('sheet_number')} is not a numbered plan "
-                            "sheet: the series offset cannot be read")
-            elif maj is None:
-                d["why"] = "the track's S/A pairs state no one series offset"
-            elif d["off"] != maj:
-                d["why"] = (f"{d['s'].get('sheet_number')} pairs with {d['a'].get('sheet_number')} at "
-                            f"{d['off']:+d} in the series; the track's offset is {maj:+d}")
+    for track in {k[0] for k in spairs}:
+        ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
+        for (k, d), w in zip(ok, contradicts(track, "S", [(k[1], d["s"].get("sheet_number"), _title(d["s"], idx), k[2], d["a"].get("sheet_number"),
+                                                           _title(d["a"], idx), d["on"]) for k, d in ok])):
+            d["why"] = w
     for k, d in spairs.items():
         if d["why"] is None:
             d["why"] = C._floors_problem(d["reg"]) or C._wall_problem(d["reg"])
@@ -373,25 +352,11 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
                    f"{', '.join(af)}: not the same floor(s), whatever the registration says")
         several = C._K.is_typical_levels(_tokens(pf)) or C._K.is_typical_levels(_tokens(af))
         d.update(floors=pf, why=why, p_title=pp.get("sheet_title"), on=on, less=less, al=_tokens(af), several=several)
-    by_track_series = defaultdict(list)
-    for k, d in ppairs.items():
-        if d["why"] is None:
-            pi = _seq(d["p_sheet"])
-            by_track_series[(k[0], pi[1] if pi else None)].append((k, d))
-    for (track, ser), ok in by_track_series.items():
-        for (_k, d), v in zip(ok, C._K.series_offsets([(d["p_sheet"], d["p_title"], d["a"].get("sheet_number"), _title(d["a"], idx), d["on"][0]) for _k, d in ok],
-                                                      saved(track), saved(track, "P"))[0]):
-            d["off"] = v
-        maj = C._K.majority([k[1] for k, _d in ok], [d["off"] for _k, d in ok])[0]
-        for k, d in ok:
-            if d["off"] is None:
-                d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
-                            "the series offset cannot be read")
-            elif maj is None:
-                d["why"] = "the track's P/A pairs state no one series offset"
-            elif d["off"] != maj:
-                d["why"] = (f"{d['p_sheet']} pairs with {d['a'].get('sheet_number')} at {d['off']:+d} in the "
-                            f"series; the track's offset is {maj:+d}")
+    for track in {k[0] for k in ppairs}:
+        ok = [(k, d) for k, d in ppairs.items() if k[0] == track and d["why"] is None]
+        for (k, d), w in zip(ok, contradicts(track, "P", [(k[1], d["p_sheet"], d["p_title"], k[2], d["a"].get("sheet_number"), _title(d["a"], idx), d["on"])
+                                                          for k, d in ok])):
+            d["why"] = w
     for k, d in ppairs.items():
         if d["why"] is None:
             d["why"] = C._floors_problem(d["reg"])
@@ -2198,6 +2163,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         title = f"A pipe hung under the ceiling drawn {'across' if inside else 'right at'} {thing}"
         story = ["A pipe cannot pass through concrete without a hole made through it (a sleeve) or a different route. Ask the engineer."] if inside \
             else [site_sentence(cl)]
+    for says in dict.fromkeys(x for m in cl for x in m.get("riser_says") or ()):
+        detail.append({"label": "Riser drawn in two places", "value": says})
     ap = rep.get("approval")
     if inside and ap and approval_sentence(ap):
         # the engineer's own printed rule is the second sentence; the old "ask" line moves behind More detail

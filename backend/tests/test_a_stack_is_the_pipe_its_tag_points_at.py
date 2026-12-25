@@ -329,14 +329,14 @@ class PairByTitleLevel(unittest.TestCase):
         self.assertEqual(got["series"]["P-2"]["offset"], 1)
         self.assertEqual(len(pairs), 5)
 
-    def test_a_sheet_that_breaks_the_series_offset_refuses(self):
+    def test_a_sheet_that_repeats_a_floor_at_the_number_of_another_refuses(self):
         PS = _ps("pair_by_title_level")
         odd = P2[:3] + [_pg("P-204.00", "THIRD FLOOR SANITARY & STORM PLAN")] + P2[4:]
         got = PS.pair_by_title_level(odd[:3] + odd[4:] + [odd[3]], ARCH)
         refused = dict((p["sheet_number"], w) for p, w in got["refused"])
-        # P-203 and P-204 both claim the third floor: P-203 holds +1, P-204 is +2
+        # P-203 and P-204 both claim the third floor: P-204 has the number of the fourth, which no sheet draws
         self.assertIn("P-204.00", refused)
-        self.assertIn("+2", refused["P-204.00"])
+        self.assertIn("its number contradicts its title", refused["P-204.00"])
         self.assertNotIn("P-204.00", [p["sheet_number"] for p, _a, _o in got["pairs"]])
 
     def test_a_title_naming_no_level_refuses_and_one_naming_two_floors_is_read_for_the_floor_no_other_sheet_draws(self):
@@ -366,12 +366,12 @@ class PairByTitleLevel(unittest.TestCase):
         got = PS.pair_by_title_level(P2 + [_pg("P-206.00", "BULKHEAD SANITARY & STORM PLAN")], ARCH)
         self.assertIn(("P-206.00", "A-105.01"), [(p["sheet_number"], a["sheet_number"]) for p, a, *_ in got["pairs"]])
 
-    def test_a_series_with_no_majority_offset_refuses_every_sheet(self):
+    def test_a_series_that_skips_a_number_is_paired_by_its_titles(self):
         PS = _ps("pair_by_title_level")
         two = [_pg("P-201.00", "FIRST FLOOR SANITARY PLAN"), _pg("P-203.00", "SECOND FLOOR SANITARY PLAN")]
         got = PS.pair_by_title_level(two, ARCH)
-        self.assertEqual(got["pairs"], [])
-        self.assertEqual(len(got["refused"]), 2)
+        self.assertEqual([(p["sheet_number"], a["sheet_number"]) for p, a, _o in got["pairs"]], [("P-201.00", "A-100.01"), ("P-203.00", "A-101.00")])
+        self.assertEqual(got["refused"], [])
 
     def test_registration_fit_never_enters_the_pairing(self):
         PS = _ps("pair_by_title_level")

@@ -109,10 +109,10 @@ class AFloorIsItsTitleNeverItsFit(unittest.TestCase):
                                         "S-105.00": "A-104.00", "S-106.00": "A-105.01"})
         self.assertEqual(out["refused"], [])
 
-    def test_a_sheet_that_breaks_the_offset_refuses(self):
-        """Renumber the FOURTH FLOOR plan to A-104: S-104 still pairs with it
-        by title, but at +0 against the set's +1 - so it refuses, and the
-        sheet now numbered A-103 is never taken for it either."""
+    def test_two_pairs_that_cross_in_the_numbers_refuse(self):
+        """Renumber the FOURTH FLOOR plan to A-104 and the MEZZANINE to A-103: S-104 still
+        pairs with A-104 by title and S-105 with A-103, but the two series climb one
+        building - so both refuse, and nothing else is taken for them either."""
         _present()
         rows = [(n, t) for n, t in BOYLAND_FILED if n not in ("A-103.00", "A-104.00")]
         rows += [("A-104.00", "FOURTH FLOOR PLAN"), ("A-103.00", "MEZZANINE PLAN")]
@@ -122,8 +122,8 @@ class AFloorIsItsTitleNeverItsFit(unittest.TestCase):
         self.assertNotIn("S-104.00", got)
         self.assertNotIn("S-105.00", got)
         why = {r["page"]["sheet_number"]: r["reason"] for r in out["refused"]}
-        self.assertIn("offset is +1", why["S-104.00"])
-        self.assertIn("offset is +1", why["S-105.00"])
+        self.assertIn("the two numbers cross in the series", why["S-104.00"])
+        self.assertIn("the two numbers cross in the series", why["S-105.00"])
 
     def test_an_unparsed_title_refuses_with_its_reason(self):
         _present()
@@ -161,14 +161,15 @@ class AFloorIsItsTitleNeverItsFit(unittest.TestCase):
         out = T.pair_by_level(_pages(BOYLAND_FILED + [("A-106.00", "FOURTH FLOOR PLAN")]))
         self.assertNotIn("S-104.00", _paired(out))
 
-    def test_no_majority_offset_refuses_every_sheet(self):
+    def test_a_set_that_skips_a_number_is_paired_by_its_titles(self):
+        """A number refuses only where it contradicts a title (2026-12-25): a gap contradicts nothing."""
         _present()
         rows = [("A-100.00", "FIRST FLOOR PLAN"), ("A-102.00", "SECOND FLOOR PLAN"),
                 ("S-101.00", "1ST FLOOR FRAMING PLAN"), ("S-102.00", "2ND FLOOR FRAMING PLAN")]
         out = T.pair_by_level(_pages(rows))
         self.assertIsNone(out["offset"])
-        self.assertEqual(out["pairs"], [])
-        self.assertEqual(len(out["refused"]), 2)
+        self.assertEqual(_paired(out), {"S-101.00": "A-100.00", "S-102.00": "A-102.00"})
+        self.assertEqual(out["refused"], [])
 
 
 # ══════════════════════════════════════════════════════════════════════════
