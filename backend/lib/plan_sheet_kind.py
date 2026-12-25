@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_sheet_roles as R
 
@@ -117,6 +117,10 @@ _LIST_SEP = re.compile(r"^\s*(?:,|&|AND|,\s*AND|,\s*&)\s*$", re.I)
 TYPICAL_MAX_FLOORS = 20
 
 
+_AN_ORDINAL_LEVEL = re.compile(r"(?:\b\d{1,2}(?:ST|ND|RD|TH)|\b[A-Z]+(?:ST|ND|RD|TH))\s+LEVELS?\b", re.I)
+_A_FLOOR_WORD = re.compile(r"\bFL(?:OO)?R?S?\b", re.I)
+
+
 def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[str]]:
     """(status, levels, why) for a title, from lib.plan_title_floors (the ONE title parser, shared with the slab and deck readers):
     status named | other | typical | unparsed | none. `levels` are level tokens ("FLOOR_4", "ROOF", "BULKHEAD"); `why` says in words why a
@@ -133,8 +137,14 @@ def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[
     if st == "named" and r.get("other_levels"):
         return "other", (), (f"it names {', '.join(toks).lower()} together with {', '.join(r['other_levels']).lower()}, a level the title "
                              "parser does not model: not read")
-    if st == "unparsed" and TF.levels_said(title):
-        return "named", TF.levels_said(title), None         # a word the closed parser has no meaning for hides no clean floor
+    said = TF.levels_said(title) if st == "unparsed" else ()
+    if said and _AN_ORDINAL_LEVEL.search(str(title)) and not str(title).endswith(TF.COUNTS_IN_LEVELS):
+        # "2ND & 3RD LEVEL PLAN": levels, which are floors only in a set that counts in levels (one_numbering); beside a FLOOR nobody can tell
+        if _A_FLOOR_WORD.search(str(title)):
+            return "unparsed", (), "it names a floor together with a level, and a level's number may not be the floor's"
+        said = tuple(re.sub(r"^FLOOR_", "LEVEL_", t) for t in said)
+    if said:
+        return "named", said, None         # a word the closed parser has no meaning for hides no clean floor
     if st in ("other", "unparsed"):
         why = (f"it names a level the title parser does not model ({', '.join(r.get('other_levels') or [])})" if st == "other"
                else "the words cannot be read into floors" + (f" ({r['unparsed']})" if r.get("unparsed") else ""))
@@ -325,8 +335,9 @@ def preferred(plans: Sequence[dict]) -> List[dict]:
     ("EXISTING", "AMENDED"): nothing says which one."""
     plans = list(plans)
     own = [p for p in plans if not not_the_floor_plan_why(p.get("sheet_number"), p.get("sheet_title"))]
-    if own:
-        return own
+    if own:                                # (a CONSTRUCTION plan is the floor's own plan too, after the one titled with the floor alone)
+        first = min(work_rank(p.get("sheet_title")) for p in own)
+        return [p for p in own if work_rank(p.get("sheet_title")) == first]
     left = [p for p in plans if not never_the_floor_plan(p.get("sheet_title"))]
     ranks = [work_rank(p.get("sheet_title")) for p in left]
     return [p for p, r in zip(left, ranks) if r == min(ranks)] if left and all(ranks) else plans
@@ -345,8 +356,6 @@ def one_numbering(job: Any, titles: Iterable[Any]) -> Any:
     fams = {t.split("_")[0] for x in titles for t in floors_of(x) if t.split("_")[0] in ("FLOOR", "LEVEL")}
     if fams != {"LEVEL"}:
         return job
-    seen: Dict[int, Any] = {}
-    keep: List[Any] = []                   # the originals stay alive while their ids are used
 
     def word(k: Any, v: str) -> str:
         if k in ("sheet_title", "title"):
@@ -354,6 +363,23 @@ def one_numbering(job: Any, titles: Iterable[Any]) -> Any:
         if len(v) > 200 or "EVEL_" not in v and "evel_" not in v:
             return v
         return re.sub(r"\blevel_(\d+)\b", r"\1", re.sub(r"\bLEVEL_(\d+)\b", r"FLOOR_\1", v))
+    return _words_changed(job, word)
+
+
+def as_printed(result: Any) -> Any:
+    """A result of a job from `one_numbering`, with the internal mark taken out of every sentence in it. The titles themselves keep it."""
+    from lib import plan_title_floors as TF
+    mark, shown = TF.COUNTS_IN_LEVELS, repr(TF.COUNTS_IN_LEVELS)[1:-1]
+
+    def word(k: Any, v: str) -> str:
+        return v if k in ("sheet_title", "title") and v.count(mark) == 1 and v.endswith(mark) else v.replace(mark, "").replace(shown, "")
+    return _words_changed(result, word)
+
+
+def _words_changed(job: Any, word: Callable[[Any, str], str]) -> Any:
+    """A copy of plain data with every text v under the key k as word(k, v); what was one object stays one."""
+    seen: Dict[int, Any] = {}
+    keep: List[Any] = []                   # the originals stay alive while their ids are used
 
     def walk(x: Any, k: Any = None) -> Any:
         if isinstance(x, str):

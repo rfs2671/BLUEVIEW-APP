@@ -48,7 +48,7 @@ import numpy as np
 
 from lib import plan_fill_styles
 from lib import plan_unread
-from lib.plan_member_marks import census as member_census
+from lib.plan_member_marks import census as member_census, parse_mark, _dist_to
 
 #: a stroke/fill is ink when its mean channel is at most this (0-255)
 DARK_MAX = 90.0
@@ -1153,6 +1153,42 @@ def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) 
     return {"elements": out, "skipped": skipped}
 
 
+#: a box with its two diagonals is a column, not a hole, when a column's mark names it: the sides of a column (in), and how far from it its mark stands
+CROSSED_COLUMN_IN = (8.0, 48.0)
+CROSSED_MARK_IN = 14.0
+
+
+def _crossed_columns(page, ink: dict, openings: Sequence[dict], members: Sequence[dict], ppi: Optional[float]) -> List[Tuple[dict, str]]:
+    """[(the opening's row, the mark)]: the crossed boxes a column's mark names. A cross in a box is a hole's sign on one office's plans and a column's on
+    another's: the mark beside it says which. A mark names a box when nothing else that is drawn closed stands nearer to it, and it is a column's when its
+    letters are those of the marks beside the columns that were read, or the plain C."""
+    lo, hi = CROSSED_COLUMN_IN
+    size = lambda e: ((e["attrs"].get("thickness_in") or 0.0), (e["attrs"].get("length_in") or 0.0))
+    boxes = [e for e in openings if len(e["polygon"]) == 4 and lo <= size(e)[0] and size(e)[1] <= hi]
+    if not boxes or not ppi:
+        return []
+    words = [{"text": t, "x": float(x), "y": float(y)} for t, x, y in (getattr(page, "words", None) or [])]
+    families = {f["family"] for f in member_census(words, [e for e in members if e.get("element") == "column"], ppi)["tied"]} | {"C"}
+    marks = [(p, w["x"], w["y"]) for w in words for p in [parse_mark(w["text"])] if p and p[0] in families]
+    if not marks:
+        return []
+    boxed = [_bbox_of(e["polygon"]) for e in boxes]
+    other = [q for q in [e["polygon"] for e in members] + [poly for poly, _w, _r in ink["outlines"] if len(poly) >= 4]
+             if not any(all(abs(a - b) <= 1.5 for a, b in zip(_bbox_of(q), bb)) for bb in boxed)]
+    out: Dict[int, str] = {}
+    for (_family, mark), x, y in marks:
+        d, k = min((_dist_to(e["polygon"], x, y), k) for k, e in enumerate(boxes))
+        if d > CROSSED_MARK_IN * ppi or k in out:
+            continue
+        # (a tag's own bubble or frame round the mark is no rival: it holds the lettering and is no column's size)
+        rivals = [q for q in other if _dist_to(q, x, y) < d and max(np.ptp(np.array(q, dtype=float), axis=0)) >= lo * ppi
+                  and not (_dist_to(q, x, y) == 0.0 and _dist_to(q, *np.mean(np.array(boxes[k]["polygon"], dtype=float), axis=0)) > 0.0
+                           and max(np.ptp(np.array(q, dtype=float), axis=0)) <= 40.0)]
+        if not [q for q in rivals if _dist_to(q, *np.mean(np.array(boxes[k]["polygon"], dtype=float), axis=0)) > 0.0]:       # what stands round both is a room or the slab
+            out[k] = mark
+    return [(boxes[k], m) for k, m in sorted(out.items())]
+
+
 #: a stepped opening needs this many long diagonal strokes inside it, with both slopes present
 STEP_DIAG_MIN = 3
 STEP_DIAG_LEN_PT = 25.0
@@ -1704,6 +1740,11 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
     ink = _ink(page, by_layer)
     mem = read_members(page, ink)
     opn = read_openings(page, ink, mem["elements"])
+    for e, mark in _crossed_columns(page, ink, opn["elements"], mem["elements"], mem.get("ppi")):
+        opn["elements"] = [o for o in opn["elements"] if o is not e]
+        th = float(e["attrs"].get("skew_deg") or 0.0) % 90.0
+        mem["elements"].append(_member_row("column", e["polygon"], th, mem["ppi"], speckle=0, hatch=0, width=e["evidence"]["outline_pen_pt"],
+                                           extra={"crossed_box": True, "mark_beside": mark}))
     blw = read_below(page, ink, mem["elements"])
     # a beam may bear on a member read solid OR on one that stops under this slab (a roof beam
     # lands on the columns below it)

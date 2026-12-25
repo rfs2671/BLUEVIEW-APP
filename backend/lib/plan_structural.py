@@ -1000,7 +1000,7 @@ def plan_extent(page) -> Optional[Tuple[float, float, float, float]]:
         span[o] = (float(np.median([lo for lo, _ in longs])), float(np.median([hi for _, hi in longs])))
     (x0, x1), (y0, y1) = span["h"], span["v"]
     from lib import plan_cells as pc
-    tb = pc.title_block_edge(PS.display_segments(page), page.width, page.height)
+    tb = pc.drawing_edge(PS.display_segments(page), page.width, page.height)      # a long grid line is no edge of the plan
     under = [y for t, x, y, *_r in page.directed_words
              if t.upper() == "FRAMING" and x < tb and y > y0]
     if under:

@@ -50,7 +50,8 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     failure of the others is said in the list and in `trouble` [(what, error)] and never sinks it."""
     from lib import plan_clash as C
     trouble: List[Tuple[str, str]] = []
-    job = _one_numbering(job)
+    given, job = job, _one_numbering(job)
+    in_levels = job is not given
     res = gated(job, job["skips"])
     # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list
     try:
@@ -74,6 +75,9 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
         logger.exception("plan clash coverage failed: %r", e)
         trouble.append(("coverage", repr(e)))
         res["more"] = C.more_failed([t for t, _ps in job["by_track"]])
+    if in_levels:
+        from lib import plan_sheet_kind as K
+        res = K.as_printed(res)                          # no sentence carries the internal mark of a set that counts in levels
     return {"result": res, "trouble": trouble}
 
 

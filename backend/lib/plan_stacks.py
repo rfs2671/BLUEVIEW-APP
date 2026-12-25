@@ -416,11 +416,11 @@ class Sheet:
     """The plumbing sheet's own drawing, read once: segments with their
     layer, every closed circle (tag candidates), every pipe circle, every
     own-layer stroke as a polyline, every arrowhead - inside the drawing
-    area only (left of the title block's rule, plan_cells.title_block_edge:
+    area only (left of the title block's rule, plan_cells.drawing_edge, which no grid line or match line is taken for:
     the title block's logo is a circle with a line through it)."""
 
     def __init__(self, page):
-        from lib.plan_cells import title_block_edge
+        from lib.plan_cells import drawing_edge
         self.segs: List[Tuple[Tuple[float, float], Tuple[float, float], str]] = []
         self.circles: List[Dict[str, Any]] = []
         self.pipes: List[Dict[str, Any]] = []
@@ -445,7 +445,7 @@ class Sheet:
         self.symbols: List[Dict[str, Any]] = []
         allsegs = [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in page.drawings
                    for it in d["items"] if it[0] == "l"]
-        self.edge = title_block_edge(allsegs, page.width, page.height)
+        self.edge = drawing_edge(allsegs, page.width, page.height)
         arcs = []
         for pid, d in enumerate(page.drawings):
             layer = d.get("layer") or ""

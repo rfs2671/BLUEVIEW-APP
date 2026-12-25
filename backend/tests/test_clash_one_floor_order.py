@@ -21,7 +21,14 @@ def test_every_way_to_print_a_level_names_it(form, n):
     assert K.floors_of(form.format(n=n, w=w, W=W, o=o)) == (f"LEVEL_{n}",)
 
 
-@pytest.mark.parametrize("title", ["2ND FLOOR & 3RD LEVEL PLAN", "2ND LEVEL 3 PLAN", "LEVEL 2 - 3RD FLOOR PLAN"])
+def test_a_plan_of_several_levels_names_levels_and_in_a_set_of_levels_their_floors():
+    from lib import plan_title_floors as TF
+    for t in ("2ND & 3RD LEVEL PLAN", "2ND LEVEL AND 3RD LEVEL PLAN", "SECOND AND THIRD LEVEL PLAN"):
+        assert K.floors_of(t) == ("LEVEL_2", "LEVEL_3"), t
+        assert K.floors_of(t + TF.COUNTS_IN_LEVELS) == ("FLOOR_2", "FLOOR_3"), t
+
+
+@pytest.mark.parametrize("title", ["2ND FLOOR & 3RD LEVEL PLAN", "2ND LEVEL & 3RD FLOOR PLAN", "2ND LEVEL 3 PLAN", "LEVEL 2 - 3RD FLOOR PLAN"])
 def test_two_names_in_one_title_are_not_read_as_one_floor(title):
     assert K.floors_of(title) == ()
 
@@ -54,6 +61,19 @@ def test_a_set_that_uses_both_keeps_them_apart():
 def test_a_set_of_floors_is_handed_on_as_it_is():
     j = _job(lambda n, d: f"FLOOR {n} PLAN")
     assert R._one_numbering(j) is j
+
+
+def test_no_sentence_carries_the_internal_mark_of_such_a_set():
+    """A reason quotes the title it is about; the mark that says "this set counts in levels" is the program's own."""
+    from lib import plan_title_floors as TF
+    j = R._one_numbering(_job(lambda n, d: f"LEVEL {n} PLUMBING PLAN"))
+    t = j["pages"][1]["sheet_title"]
+    res = K.as_printed({"not_checked": [{"why": K.not_the_floor_plan_why("A-101", t), "line": f"{t}: not compared"}], "pages": [{"sheet_title": t}],
+                        "at": [(1.5, 2.0)]})
+    said = res["not_checked"][0]
+    assert "('LEVEL 2 PLUMBING PLAN')" in said["why"] and said["line"] == "LEVEL 2 PLUMBING PLAN: not compared"
+    assert TF.COUNTS_IN_LEVELS not in said["why"] + said["line"]
+    assert K.floors_of(res["pages"][0]["sheet_title"]) == ("FLOOR_2",) and res["at"] == [(1.5, 2.0)]
 
 
 def test_floors_are_said_one_way_and_never_as_a_program_key():
