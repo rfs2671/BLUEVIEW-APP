@@ -1873,6 +1873,8 @@ def item_view(it: dict) -> Dict[str, Any]:
         extra = {"typical_floors": it.get("typical_floors") or [], "size_confirmed": all(
             e.get("size_confirmed") for e in it.get("entries") or [] if e.get("what") != "pipe run"),
             "structure_note": it.get("structure_note")}
+        if it.get("plans_differ"):
+            extra["plans_differ"] = it["plans_differ"]
     if it.get("concrete"):
         extra["same_place_key"] = repr((it.get("track"), d["b"], _status_of(it), kind, it.get("system"), tuple(sorted(
             (e.get("what"), str(e.get("system")), str(e.get("size")), round(float(e.get("x", 0)) / 12.0), round(float(e.get("y", 0)) / 12.0))
@@ -2261,7 +2263,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
           for r in rows if r.get("record_type") == "clash_plan_difference"]
     notes_ = [i for i in pd if i["status"] == "plan_note"]      # under the drawing's own size limit: a summary line, not an item
     gaps_ = [i for i in pd if i["status"] == "plan_not_checked"]
-    pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared")]
+    pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared", "plan_ledger")]
     items = _order_items(items + pd)
     from lib.plan_clash_concrete import picture_words
     for it in items:
@@ -2286,7 +2288,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
             "items": items,
             "inconsistencies": _inconsistency_lines(inc) + [
                 {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
-                 "plain": " ".join(n_["story"][:1]), "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: the architect's column cannot be separated from the wall, so no size was compared."
+                 "plain": " ".join(n_["story"][:1]), "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: another symbol is drawn over the architect's column, so no size was compared."
                                                                       if n_.get("joined") else
                                                                       " This is within the drawings' own size limit, so it is counted here and not listed above.")}
                 for n_ in notes_],
@@ -2633,6 +2635,7 @@ def plan_differences(results: Dict[str, Any], tracks: Sequence[Tuple[str, List[d
                 "the structure of this set is framed in steel studs, not poured concrete, so there are no concrete columns or walls to compare with the architect's"
                 if T.material_of(res.get("rows") or []) == T.STEEL_STUDS else
                 "the app could not tell what the columns and walls are made of, so they were not compared with the architect's")}]}, t)
+            views += X.plan_ledger(V.close_ledger({}, res["rows"], {}), t)
             continue
         by_no = {str(p.get("sheet_number") or ""): p for p in pages}
         secs = wall_section_pages(pages)
@@ -2640,11 +2643,12 @@ def plan_differences(results: Dict[str, Any], tracks: Sequence[Tuple[str, List[d
         mine = X.opening_for(facts, t)
         try:                                                       # one set that fails is said, and never takes the other set with it
             out = V.check(res, open_page, sections_pages=secs, notes_pages=npg, notes=mine.get("notes"), index_rows=pages)
-            views += (X.plan_difference_views(out, t, mine.get("small_opening")) + X.plan_difference_gaps(out, t)
+            views += (X.plan_ledger(out, t) + X.plan_difference_views(out, t, mine.get("small_opening")) + X.plan_difference_gaps(out, t)
                       + X.plan_compared(out, res.get("rows") or [], t))
         except Exception as e:
             logging.getLogger(__name__).exception("structure against the architect failed on track %s: %r", t, e)
             views += X.plan_difference_gaps({"not_checked": [{"why": "the step that compares them failed, so nothing is said about columns, walls and doors"}]}, t)
+            views += X.plan_ledger(V.close_ledger({}, res["rows"], {}, why="the step that compares them failed"), t)
     return views
 
 
@@ -2669,6 +2673,7 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
     from lib import plan_clash_one_line as L1
     frame = L1.Frame(ctx.structure, ctx.scales)
     L1.lay_floors([i for i in list(result.get("flags") or []) + list(result.get("within_tolerance") or []) if i.get("concrete")], frame)
+    _plans_differ_there(result, rows, ctx)
     ours = [r for r in rows if r.get("record_type") == "clash_more_item"]
     rows = [r for r in rows if r.get("record_type") != "clash_more_item"] + L1.join_over_floors(ours, frame, floors_words)
     pd_ = result.get("plan_differences") or []
@@ -2693,6 +2698,36 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
     for t in tracks:
         rows.append({"record_type": "clash_comparisons", "track": t, "done": _kinds_done(result, rows, t), "not_done": M.missing_kinds(rows, t)})
     return rows
+
+
+def _plans_differ_there(result: Dict[str, Any], rows: Sequence[dict], ctx: Any) -> None:
+    """A pipe or a hole in a column or a wall that the two plans do not draw alike: the place says so, because which plan is right about the concrete is
+    the engineer's first question there."""
+    from lib import plan_clash_concrete as X
+    where = {r.get("track"): X.plans_differ(r.get("entries") or []) for r in result.get("plan_differences") or [] if r.get("status") == "plan_ledger"}
+    if not any(where.values()):
+        return
+    for i in list(result.get("flags") or []) + list(result.get("within_tolerance") or []):
+        pid, poly = (i.get("a_sheet") or {}).get("page_id"), (i.get("frame") or {}).get("polygon_a")
+        e = X.differs_here(where.get(i.get("track")) or {}, pid, i.get("floor"), [poly], i.get("scale_pt_per_in") or ctx.scales.get(str(pid))) if poly else None
+        if e:
+            i["plans_differ"] = X.differ_words(e)
+    for r in rows:
+        c = r.get("crop") or {}
+        polys = [p for p in [c.get("member"), *(c.get("members") or [])] if p]
+        if r.get("record_type") != "clash_more_item" or not polys:
+            continue
+        said: Dict[str, List[str]] = {}
+        for f in r.get("floors") or []:
+            e = X.differs_here(where.get(r.get("track")) or {}, c.get("page_id"), f, polys, ctx.scales.get(str(c.get("page_id"))))
+            if e:
+                said.setdefault(X.differ_words(e), []).append(str(f))
+        for w, fl in said.items():
+            r["detail"] = list(r.get("detail") or []) + [{"label": "The two plans", "value": (f"On {floors_words(fl)}: " if fl != [str(f) for f in r["floors"]] else "") + w}]
+        if said:
+            r["story"] = list(r.get("story") or [""])
+            r["story"][-1] = f"{r['story'][-1]} {next(iter(said))}".strip()
+            r["note"] = f"{r.get('note') or ''} {next(iter(said))}".strip()
 
 
 def unplaced_marks(results: Dict[str, Any]) -> List[dict]:
@@ -2750,7 +2785,8 @@ def _kinds_done(result: Dict[str, Any], more: Sequence[dict], track: Any) -> Lis
     if any(r.get("difference") == "summary" and r.get("track") == track for r in result.get("inconsistencies") or []):
         out.append("pipes against the holes drawn for them")
     if any(r.get("status") == "plan_compared" and r.get("track") == track for r in result.get("plan_differences") or []):
-        out.append("columns and concrete walls on the structural plans against the architect's plans")
+        told = next((r for r in result.get("plan_differences") or [] if r.get("status") == "plan_ledger" and r.get("track") == track), None)
+        out.append("columns and concrete walls on the structural plans against the architect's plans" + (f" ({told['line']})" if told else ""))
     g = result.get("gated") or {}
     steel = {_a_page_id(r) for r in g.get("structure") or [] if r.get("track") == track and (r.get("attrs") or {}).get("material") != "concrete"
              and r.get("polygon_a")}

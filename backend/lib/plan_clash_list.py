@@ -39,6 +39,8 @@ SORTS: Dict[str, Tuple[str, str]] = {
     "in_opening": ("{n} places where pipes stand in an opening made for something else", "Find out whether both fit."),
     "line_up": ("{n} places where the holes do not line up from one floor to the next", "Where a hole does not go on, the pipe has to turn or the next hole is missing."),
     "floor_openings": ("{n} places with a floor opening that is not settled", "The structural plan has to show every big opening before the floor is poured."),
+    "moved": ("{n} places where the two plans put a column or a concrete wall in a different place or turn it", "It can only stand in one of them, so this is settled before the forms are set. The biggest difference comes first."),
+    "walls": ("{n} concrete walls drawn differently on the two plans", "The structural plan and the architect's plan have to show the same wall."),
     "columns": ("{n} places where a column is drawn differently on the two plans", "The structural plan and the architect's plan have to show the same column."),
     "steel_wall": ("{n} steel walls or frames with pipes drawn in them", "They keep the building from swaying, and a hole can cut their steel."),
     "steel_member": ("{n} places where pipes are drawn in steel beams, posts or bearing walls", "The hole for a pipe there would cut steel that carries the building."),
@@ -53,6 +55,8 @@ _DO_STEEL = {FLAG: "Flag for engineer review before framing.", SITE: "Check each
 
 def _sort_of(i: dict) -> Optional[str]:
     k, rank, title = i.get("kind"), i.get("rank"), str(i.get("title") or "")
+    if i.get("sort") in SORTS:
+        return i["sort"]
     if k in ("exit_width",) or k == "pipes_in_open_floor" and rank == 0:
         return "way_out"
     if k == "pipes_in_open_floor" and i.get("goes_up"):
@@ -278,12 +282,31 @@ def _line(sort: str, places: List[dict], floors_words: Callable[[Sequence[str]],
             "less_certain_floors": [], "label": first.get("label"), "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": None, "places": places}
 
 
+def _one_question(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str]) -> List[dict]:
+    """The columns and walls the two plans put in different places are one question to the engineer and one line of any list, long or short: the
+    places inside it, the biggest difference first. So are the walls they draw of another thickness or length."""
+    out, by = [], defaultdict(list)
+    for i in items:
+        if i.get("sort") in ("moved", "walls"):
+            by[(i["sort"], i.get("status"))].append(i)
+    said = set()
+    for i in items:
+        k = (i.get("sort"), i.get("status"))
+        same = by.get(k)
+        if not same or len(same) < 2:
+            out.append(i)
+        elif k not in said:
+            said.add(k)
+            out.append(_line(i["sort"], sorted(same, key=lambda p: -float(p.get("off_in") or 0.0)), floors_words))
+    return out
+
+
 def fold(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str], limit: int = LINES_FIRST) -> List[dict]:
     """A list of more than `limit` places, per set of drawings: the places of one sort with one answer (engineer, site, plans differ) become one line
     that holds them. Sorts with FOLD_AT or more first, then those with two if the list is still too long. The order inside a line is the list's."""
     out: List[dict] = []
     for track in dict.fromkeys(i.get("track") for i in items):
-        mine = [i for i in items if i.get("track") == track]
+        mine = _one_question([i for i in items if i.get("track") == track], floors_words)
         for least in (FOLD_AT, 2):
             if len(mine) <= limit:
                 break

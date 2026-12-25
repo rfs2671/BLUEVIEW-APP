@@ -696,22 +696,21 @@ def _joined_page():
     return Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(1, 4)] + [poly_shape(pts, CONC)], w)
 
 
-def test_a_column_the_architect_draws_joined_into_a_wall_strip_gets_no_size_claim():
-    """The architect's column cannot be told from the wall it touches, so no size is measured: it is not "larger", it is a note."""
+def test_a_column_that_reaches_past_the_end_of_the_architects_wall_is_a_difference_with_its_distance():
+    """The architect's column cannot be told from the wall it is drawn in, so no size is claimed; what stands out of his concrete is measured."""
     out = run(four(), _joined_page())
-    assert [i for i in out["items"] if i["element"] == "column"] == []
-    assert [m for m in out["members"] if "larger" in m["differences"]] == []
-    note = [m for m in out["minor"]]
-    assert len(note) == 1 and "joined into a wall strip" in note[0]["sentence"] and "not compared" in note[0]["sentence"]
-    assert any(s_.startswith("Behind the detail, not compared: ") and "joined into a wall strip" in s_ for s_ in out["summary"])
+    it = [i for i in out["items"] if i["element"] == "column"]
+    assert len(it) == 1 and out["minor"] == [] and it[0]["differences"] == ["stands_out"] and it[0]["arch_in"] is None
+    assert it[0]["out_in"] == pytest.approx(3.5, abs=0.6) and "reaches about 3.5 inches out of the concrete" in it[0]["sentence"] and "down on the drawing" in it[0]["sentence"]
+    assert not any("not compared" in s_ for s_ in out["summary"])
 
 
-def test_a_joined_column_that_reaches_a_door_stays_an_item_that_makes_no_size_claim(monkeypatch):
+def test_a_column_out_of_the_architects_wall_that_reaches_a_door_makes_no_size_claim(monkeypatch):
     monkeypatch.setattr(V, "hits_of", lambda c, a, p: [{"what": "door", "label": "D1", "width_in": 36.0, "clear_opening_overlap_in": 5.0,
                                                        "frame_overlap_sqin": 1.0, "swing_overlap_sqin": 1.0, "polygon": None}])
     out = run(four(), _joined_page())
     it = [i for i in out["items"] if i["element"] == "column"]
-    assert len(it) == 1 and "joined into a wall strip" in it[0]["sentence"] and "not compared" in it[0]["sentence"]
+    assert len(it) == 1 and "by door D1" in it[0]["sentence"] and "out of the concrete" in it[0]["sentence"]
     assert "larger" not in it[0]["differences"]
 
 

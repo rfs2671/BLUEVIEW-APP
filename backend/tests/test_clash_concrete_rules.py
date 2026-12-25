@@ -999,14 +999,14 @@ class CodexJoinedColumn(unittest.TestCase):
 
     def test_the_joined_note_says_nothing_was_compared_and_two_notes_do_not_share_an_id(self):
         from lib import plan_clash_concrete as X
-        joined = {"sentence": "3rd floor, by KITCHENETTE (22 SF): a 12x24 column that the architect draws joined into a wall strip: its size cannot "
-                              "be told from the wall, so it is not compared. Check on site if its size matters.",
+        joined = {"sentence": "3rd floor, by KITCHENETTE (22 SF): a 12x24 column of which the architect's plan shows only pieces of concrete (another "
+                              "symbol may be drawn over it): it is not compared. Check on site if its size matters.",
                   "floors": ["FLOOR_3"], "picture": None, "detail": []}
         small = dict(joined, sentence="1st floor: 12x24 against 11x24. The two plans differ: ask the engineer and the architect.")
         v = X.plan_difference_views({"applicable": True, "items": [], "minor": [joined, small]}, "filed", None)
         self.assertEqual(len(v), 2)
         self.assertEqual(len({x["id"] for x in v}), 2)
-        self.assertEqual(v[0]["title"], "Column the architect draws joined into a wall: size not compared")
+        self.assertEqual(v[0]["title"], "Column the architect's plan shows only in part: not compared")
         self.assertEqual(v[1]["title"], "Column drawn a little differently on the two plans")
         import datetime as dt
         rows = [{"record_type": "clash_summary", "status": "ready", "emit_version": C.EMIT_VERSION, "computed_at": dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)}] + \

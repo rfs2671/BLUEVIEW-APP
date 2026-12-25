@@ -2644,6 +2644,11 @@ def draw_crop(img, crop: dict, dpi: float):
             d.polygon([px(q) for q in m_], fill=(255, 140, 0, 120))
     out = Image.alpha_composite(base, lay)
     d = ImageDraw.Draw(out)
+    if crop.get("plans"):                              # two plans of one thing: the other plan's outline is drawn too, and each is named
+        for poly in crop.get("tint") or []:
+            if len(poly) >= 3:
+                pts_ = [px(q) for q in poly]
+                d.line(pts_ + [pts_[0]], fill=(225, 110, 0, 255), width=max(3, int(sc * 1.6)))
     for m_ in mems:
         pts_ = [px(q) for q in m_]
         d.line(pts_ + [pts_[0]], fill=(214, 40, 40, 255), width=max(3, int(sc * 1.6)))
@@ -2666,7 +2671,26 @@ def draw_crop(img, crop: dict, dpi: float):
         cx, cy = px((x, y))
         rr = r * sc
         d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=(230, 0, 230, 255), width=max(3, int(sc * 1.5)))
+    if crop.get("plans"):
+        _name_plans(d, crop["plans"], sc)
     return out.convert("RGB")
+
+
+def _name_plans(d, plans: Sequence[str], sc: float) -> None:
+    """In the corner of the picture: the red outline and the orange one, each with the plan that draws it."""
+    from PIL import ImageFont
+    size = max(11, int(6.5 * sc))
+    try:
+        font = ImageFont.load_default(size)
+    except TypeError:                                  # an older Pillow has one size only
+        font = ImageFont.load_default()
+    rows = list(zip([(214, 40, 40, 255), (225, 110, 0, 255)], [str(p) for p in plans]))
+    wide = max(d.textlength(t, font=font) for _c, t in rows)
+    d.rectangle([0, 0, wide + 3.2 * size, (1.5 * len(rows) + 0.5) * size], fill=(255, 255, 255, 255), outline=(120, 120, 120, 255))
+    for n, (colour, text) in enumerate(rows):
+        y = (0.4 + 1.5 * n) * size
+        d.rectangle([0.6 * size, y + 0.15 * size, 1.9 * size, y + 1.05 * size], outline=colour, width=max(2, size // 6))
+        d.text((2.5 * size, y), text, fill=(20, 20, 20, 255), font=font)
 
 
 def _list_words(xs: Sequence[str]) -> str:
@@ -3164,6 +3188,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         said = engineer_numbers(base + runs, noun)
         if said:
             story = [f"{story[0]} {said}".strip()] + story[1:]
+    for w, f_ in _differ_floors(base + runs).items():
+        detail.append({"label": "The two plans", "value": (f"On {floors_words(f_)}: " if f_ != floors else "") + w})
     ap = rep.get("approval")
     if inside and ap and approval_sentence(ap):
         # the engineer's own printed rule is the second sentence; the old "ask" line moves behind More detail
@@ -3172,6 +3198,9 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         if ask:
             detail.append({"label": "What to do", "value": " ".join(ask)})
         detail.append(approval_detail(ap))
+    said_ = _differ_floors(base + runs)
+    if said_:                                              # which plan is right about the concrete itself comes before the pipe in it
+        story = story[:-1] + [f"{story[-1]} {next(iter(said_))}".strip()]
     # where: the typical floors speak for the place (the ground floor names rooms that only it has)
     first = _typical_first(base)
     sd = first[0]["_geo"].get("sides")
@@ -3206,6 +3235,15 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     for k in ("_geo",):
         it.pop(k, None)
     return it
+
+
+def _differ_floors(members: Sequence[dict]) -> Dict[str, List[str]]:
+    """{what the two plans say of the concrete of a place: its floors}, the most floors first."""
+    by: Dict[str, List[str]] = defaultdict(list)
+    for m in members:
+        if m.get("plans_differ") and str(m.get("floor")) not in by[m["plans_differ"]]:
+            by[m["plans_differ"]].append(str(m.get("floor")))
+    return {w: sorted(f, key=_floor_rank) for w, f in sorted(by.items(), key=lambda kv: -len(kv[1])) if f}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -3376,11 +3414,63 @@ _PLAIN_VS = (("no legend shows which fill", "no legend shows which fill is concr
 
 
 def plan_compared(out: Dict[str, Any], rows: Sequence[dict], track: Optional[str]) -> List[dict]:
-    """One row naming the pages the structure-against-architect check really compared ([] when none)."""
-    done = {str(s) for s in ((out or {}).get("limits") or {})}
+    """One row naming the pages the structure-against-architect check really compared ([] when none). A page with a column or a wall that nothing
+    accounts for (plan_member_ledger) is not one of them."""
+    done = {str(s) for s in ((out or {}).get("limits") or {})} - {str(s) for s in (out or {}).get("ledger_missing") or []}
     ids = {str((r.get(k) or {}).get("page_id")) for r in rows if str((r.get("a_sheet") or {}).get("sheet_number")) in done for k in ("a_sheet", "s_sheet")}
     ids -= {"None", ""}
     return [{"status": "plan_compared", "track": track, "page_ids": sorted(ids)}] if ids else []
+
+
+def plan_ledger(out: Dict[str, Any], track: Optional[str]) -> List[dict]:
+    """The ledger of the structural columns and walls (lib.plan_member_ledger) as one row to store: its counts, its line, and every member that is not
+    drawn alike on the two plans. [] when the structural plans draw none."""
+    from lib import plan_member_ledger as ML
+    es = (out or {}).get("ledger") or []
+    line = ML.words(es)
+    if not line:
+        return []
+    return [_plain_json({"status": "plan_ledger", "track": track, "counts": ML.counts(es), "drawn": sum(1 for e in es if e["state"] != ML.ONLY_ARCH),
+                         "only_architect": sum(1 for e in es if e["state"] == ML.ONLY_ARCH), "line": line,
+                         "entries": [{k: v for k, v in e.items() if v not in (None, "", [])} for e in es if e["state"] != ML.SAME]})]
+
+
+def plans_differ(ledger: Sequence[dict]) -> Dict[Tuple[str, str], List[dict]]:
+    """{(architect's page, floor): the columns and walls the two plans put in different places, or draw another size, turned or not at all}"""
+    from lib import plan_member_ledger as ML
+    out: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for e in ledger or ():
+        if e.get("state") in (ML.OFF, ML.TURNED, ML.NONE, ML.SIZE) and e.get("polygon_a"):
+            out[(str(e.get("a_page_id")), str(e.get("level") or "").replace("FLOOR_", "").lower())].append(e)
+    return out
+
+
+def differs_here(where: Dict[Tuple[str, str], List[dict]], page: Any, floor: Any, polys: Sequence[Sequence[Sequence[float]]], ppi: Optional[float]) -> Optional[dict]:
+    """The entry of the ledger for the member a place shows, when the two plans do not agree on it."""
+    mid = lambda p: ((min(q[0] for q in p) + max(q[0] for q in p)) / 2, (min(q[1] for q in p) + max(q[1] for q in p)) / 2)
+    for e in where.get((str(page), str(floor or "").replace("FLOOR_", "").lower())) or []:
+        if any(len(p) >= 3 and math.dist(mid(p), mid(e["polygon_a"])) <= 2.0 * (ppi or 1.0) for p in polys):
+            return e
+    return None
+
+
+def differ_words(e: dict) -> str:
+    """"The two plans put this column in different places: S-103 draws it about 8.6 in to the left of where A-004 does. Ask the engineer which is right first." """
+    from lib import plan_member_ledger as ML
+    what, s_, a_ = e["element"], e.get("s_sheet") or "the structural plan", e.get("a_sheet") or "the architect's plan"
+    off = f"about {float(e['off_in']):g} in" if e.get("off_in") else ""
+    way = {"up": "above", "down": "below", "to the left": "to the left of", "to the right": "to the right of"}.get(str(e.get("way")), "away from")
+    if e["state"] == ML.OFF and "reaches out" in str(e.get("reason")):
+        said = f"{s_} draws it reaching {off} out of the concrete that {a_} draws there"
+    elif e["state"] == ML.OFF:
+        said = f"{s_} draws it {off} {way} where {a_} draws it"
+    elif e["state"] == ML.TURNED:
+        said = f"{s_} draws it turned another way than {a_}" + (f", {off} away" if off else "")
+    elif e["state"] == ML.NONE:
+        return f"Only {s_} draws this {what}; {a_} draws no concrete there. The engineer has to say first whether it stands there."
+    else:
+        return f"The two plans do not draw this {what} alike: {e.get('reason')} ({s_} and {a_}). Ask the engineer which size is right."
+    return f"The two plans put this {what} in different places: {said}. The engineer has to say first which is right."
 
 
 def plan_difference_gaps(out: Dict[str, Any], track: Optional[str]) -> List[dict]:
@@ -3404,7 +3494,9 @@ def plan_difference_gaps(out: Dict[str, Any], track: Optional[str]) -> List[dict
         rows.append(_plain_json({"status": "plan_not_checked", "track": track, "kind": V.KIND, "sheet": sheet or None, "levels": lv,
                                  "what": "structure against the architect" + (f" {sheet}" if sheet else ""), "why": why,
                                  "line": f"Structural plan against the architect's plan{', ' + head if head else ''}: columns and concrete walls not "
-                                         + ("all compared (" + str(n["count"]) + " left out)" if n.get("count") else "compared") + f", because {why}."}))
+                                         + ("all compared (" + str(n["count"]) + " left out)" if n.get("count") else "compared") + f", because {why}."
+                                         + (f" {n['do']}" if n.get("do") else ""),
+                                 **({"members": n["members"]} if n.get("members") else {})}))
     return rows
 
 
@@ -3467,18 +3559,28 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             body = first.split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
             body = body[:1].upper() + body[1:]
             sents = re.split(r"(?<=\.)\s+", body)
-            if door:
+            who_ = f"Column {it['mark']}" if it.get("mark") else "Column"
+            if door and not {"shifted", "stands_out", "turned"} & set(it["differences"]):
                 nm = door["what"] if door.get("label") in (None, door["what"]) else f"{door['what']} {door['label']}"
                 title = f"Column drawn bigger than the architect shows, at {nm}"
-            elif "turned" in it["differences"] or it["differences"] == ["shifted"]:
-                title = "Column drawn in another place or turned"
+            elif "shifted" in it["differences"] or "stands_out" in it["differences"]:
+                title = f"{who_} drawn in another place than the architect shows" if "shifted" in it["differences"] else f"{who_} drawn reaching out of the architect's concrete"
+            elif "turned" in it["differences"]:
+                title = f"{who_} drawn turned another way than the architect shows"
             elif "not_drawn" in it["differences"]:
-                title = "Column the architect does not draw"
+                title = f"{who_} is not on the architect's plan" if it.get("mark") else "Column the architect does not draw"
             elif it["differences"] == ["joined"]:
-                title = "Column the architect's plan shows only in part: not compared" if it.get("part_drawn") else "Column the architect draws joined into a wall: size not compared"
+                title = "Column the architect's plan shows only in part: not compared"
             else:
                 title = "Column drawn a different size"
-            story = (sents[:2] if len(sents) >= 2 else sents + [_ASK_BOTH])[:2]
+            story = [it["said"], _ASK_BOTH] if it.get("said") else (sents[:2] if len(sents) >= 2 else sents + [_ASK_BOTH])[:2]
+        elif el == "wall":
+            core_where = "Concrete wall"
+            d_ = it["differences"]
+            title = ("Concrete wall drawn in another place than the architect shows" if "shifted" in d_ else "Concrete wall the architect does not draw" if "not_drawn" in d_ else
+                     "Concrete wall drawn another thickness" if "thickness" in d_ else "Concrete wall longer than the architect shows")
+            body = V._wall_first(it).split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
+            story = [it.get("said") or body[:1].upper() + body[1:], _ASK_BOTH]
         elif el == "architect_column":
             core_where = "Column"
             title = "Column the structural plan does not draw"
@@ -3519,26 +3621,34 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             core_where = "Column"
             title, story = "Plans differ", [V._col_first(it), _ASK_BOTH][:2]
         detail.append({"label": "Floors", "value": cap + "."})
-        if el in ("column", "column_group", "shear_wall_core", "architect_column"):
+        if el in ("column", "wall", "column_group", "shear_wall_core", "architect_column"):
             if it.get("detail"):
                 detail.append({"label": "Plans", "value": "; ".join(it["detail"][:12])})
         elif el == "parking":
             detail.append({"label": "Plans differ", "value": _ASK_BOTH})
-        detail.append({"label": "In the picture", "value": "The structural plan's concrete is outlined in red; the architect's concrete is tinted orange."})
         pic = it.get("picture") or (it.get("pictures") or [None])[0]
+        crop = _crop_of_picture(pic)
+        s_no, a_no = (it.get("sheets") or {}).get("structural"), ((pic or {}).get("a_sheet") or {}).get("sheet_number") or (it.get("sheets") or {}).get("architectural")
+        if crop and s_no and a_no and el in ("column", "wall", "architect_column"):
+            crop["plans"] = [f"{_sheet_plain(s_no)}, the structural plan", f"{_sheet_plain(a_no)}, the architect's plan"]
+        detail.append({"label": "In the picture", "value": f"The structural plan{' ' + _sheet_plain(s_no) if s_no else ''} draws the red outline; the architect's plan"
+                       f"{' ' + _sheet_plain(a_no) if a_no else ''} draws the concrete tinted orange."})
+        moved = {"shifted", "stands_out", "turned"} & set(it.get("differences") or []) and el in ("column", "wall")
         place = (f"{core_where} {place_core}" if place_core and place_core not in ("parking", "marked on the picture") else
                  (core_where if not place_core else f"{core_where}, marked on the picture")) + f". {cap}."
         place = re.sub(r"\b[A-Z]{4,}\b", lambda m_: m_.group(0).capitalize(), place)
         views.append(_plain_json({"rank": _plan_rank(it, place), "id": f"plandiff-{track}-{n}", "level": None, "track": track, "a": title, "b": place, "where": place,
                                   "status": status, "kind": V.KIND, "note": " ".join(story + [d_["value"] for d_ in detail]),
                                   "title": title, "place": place, "story": story[:2], "detail": detail, "per_floor": [], "less_certain_floors": [],
-                                  "floors": fl, "floors_text": ft, "crop": _crop_of_picture(pic), "sheets": it.get("sheets_all") or [it["sheets"]["architectural"]],
+                                  "floors": fl, "floors_text": ft, "crop": crop, "sheets": it.get("sheets_all") or [s for s in ((it["sheets"].get("structural") if moved else None), it["sheets"]["architectural"]) if s],
+                                  **({"sort": "moved", "off_in": it.get("shift_in") or it.get("out_in")} if moved else
+                                     {"sort": "walls", "off_in": it.get("bare_in") or (abs(it["arch_in"][0] - it["struct_in"][0]) if it.get("arch_in") else 0)} if el == "wall" else {}),
                                   "label": None, "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": "structure against architect"}))
     for n_, m in enumerate(out.get("minor") or []):
         ft = V._floors_text(m["floors"])
         sent = m["sentence"].split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
         joined = "not compared" in m["sentence"]
-        ttl = "Column the architect's plan shows only in part: not compared" if "only pieces of concrete" in m["sentence"] else "Column the architect draws joined into a wall: size not compared" if joined else "Column drawn a little differently on the two plans"
+        ttl = "Column the architect's plan shows only in part: not compared" if joined else "Column drawn a little differently on the two plans"
         views.append(_plain_json({"id": f"plandiff-{track}-minor" + (f"-{n_ + 1}" if n_ else ""), "level": None, "track": track, "status": "plan_note", "kind": V.KIND,
                                   "title": ttl, "a": ttl, "joined": joined,
                                   "place": f"Column. {ft[:1].upper() + ft[1:]}.", "where": f"Column. {ft}", "b": "",
