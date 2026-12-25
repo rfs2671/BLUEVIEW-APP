@@ -1799,6 +1799,7 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
         here = everywhere.get(str(pid), [])
         cols_ = [r for r in here if r["element"] == "column" and r.get("placement") == "placed"]
         hull = _hull([q for r in here for q in r["polygon_a"]], 12.0 * ppi) if len({repr(r["polygon_a"]) for r in cols_}) >= PAINT_MIN - 2 else None
+        around = _hull([q for r in here for q in r["polygon_a"]], 12.0 * ppi) if here else []
         for r in here:
             if r.get("placement") == "placed":
                 zones.append(_expanded(min_rect(r["polygon_a"]), 12.0 * ppi))
@@ -1819,6 +1820,8 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
                 drawn_only.append({"kind": "architect_only", "centre": tuple(b["rect"]["centre"]), "floors": lvs, "sheet": sheet, "body": b, "arch": arch, "a_sheet": every[0]["a_sheet"],
                                    "s_sheet": every[0].get("s_sheet") or {}, "lim": lim})
                 continue
+            if b.get("word") and here and not _in_poly(around, tuple(b["rect"]["centre"])):
+                continue                                             # a filled heading or a box of notes beside the plan
             n_other += 1
             thick.append(b["short_in"])
         if n_other:

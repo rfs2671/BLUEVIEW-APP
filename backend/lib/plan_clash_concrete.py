@@ -1566,7 +1566,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                             ent = dict(ent, **_thing_label(t), plumbing_sheet=t.get("plumbing_sheet") or t.get("sheet"),
                                        residual=res)
                             ent["_thing"] = t
-                            if source == "riser":
+                            # only a pipe drawn in or on the concrete is told there; one that merely stands near it still needs its hole
+                            if source == "riser" and not (ent.get("size_unread") and not ent.get("symbol_overlap_in") and not ent.get("centre_inside")):
                                 in_struct.append(t)
                             if t.get("source") == "sleeve":
                                 ent["printed_text"] = t.get("printed_text")

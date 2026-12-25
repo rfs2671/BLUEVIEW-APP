@@ -59,3 +59,18 @@ def test_one_line_a_member_over_the_floors_and_the_sentence_says_what_was_not_re
     said = " ".join(out["story"])
     assert out["status"] == "within_tolerance" and out["floors"] == ["2", "3", "4"]
     assert re.search(r"2\.1 in from the concrete", said) and "size could not be read" in said and X.SITE_TAIL in said
+
+
+@pytest.mark.parametrize("off", [2.5, 60.0])
+def test_a_pipe_near_the_concrete_still_misses_its_hole(off):
+    """The site check at the column does not stand for the hole nobody drew: both are said."""
+    from tests import test_clash_concrete_rules as B
+    p = B.PPI if hasattr(B, "PPI") else 1.125
+    col = B.struct("column", B.box(100, 100, 20, 20))
+    near = B.stack(110, 120 + off * p, r=1.0 * p, tag="S-1")
+    far = [B.stack(400 + 80 * k, 400, tag=f"S-{k + 2}") for k in range(4)]
+    holes = [B.sleeve(400 + 80 * k, 400) for k in range(4)]
+    res = B.run([col], [near, *far], holes)
+    missing = [i for i in res["inconsistencies"] if i.get("difference") == "no_sleeve" and i.get("listed")]
+    assert [i["tag_id"] for i in missing] == ["S-1"]
+    assert bool(res["within_tolerance"]) == (off < 10) and not res["flags"]

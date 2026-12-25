@@ -56,6 +56,23 @@ def test_a_dashed_swing_ends_at_the_far_jamb_too(thick):
     assert math.dist(d["shut"], at(36, 0)) <= 1.5 * 1.5
 
 
+@pytest.mark.parametrize("ppi", PPI.values())
+@pytest.mark.parametrize("dashes", [((0, 4.3), (10.4, 16.6), (23.5, 27.3)), ((1, 7), (12, 18), (22, 28)), ((3, 6), (15, 18), (24, 27))])
+@pytest.mark.parametrize("hinge_off", [0.0, 0.6, 1.2])
+def test_a_door_drawn_half_open_with_a_few_dashes_is_still_a_door(ppi, dashes, hinge_off):
+    """The leaf stands at 30 degrees, three short dashes of its swing are drawn, and the leaf's corner is not quite the middle of the swing."""
+    at = lambda x, y: (500 + x * ppi, 500 + y * ppi)
+    on = lambda deg, r: (r * math.cos(math.radians(deg)), 6 + r * math.sin(math.radians(deg)))
+    out = [(*at(-120, y), *at(0, y)) for y in (0, 6)] + [(*at(36, y), *at(156, y)) for y in (0, 6)] + [(*at(x, 0), *at(x, 6)) for x in (0, 36)]
+    far, off = on(30, 36), (-0.9, 1.5)
+    a, b = (hinge_off * 0.7, 6 + hinge_off * 0.7), far
+    out += [(*at(*a), *at(*b)), (*at(a[0] + off[0], a[1] + off[1]), *at(b[0] + off[0], b[1] + off[1])), (*at(*b), *at(b[0] + off[0], b[1] + off[1]))]
+    out += [(*at(*on(p, 36)), *at(*on(q, 36))) for p, q in dashes]
+    S = np.array(out)
+    (d,) = R.door_swings(S, S, *at(33, -4), ppi)
+    assert R.at_door([d], *at(33, -4), ppi)
+
+
 # ── the scale of the architect's plan ──
 class Page:
     def __init__(self, segs, note):

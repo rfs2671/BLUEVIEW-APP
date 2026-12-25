@@ -1150,7 +1150,7 @@ def door_swings(plan: np.ndarray, ink: np.ndarray, x: float, y: float, ppi: floa
             # a straight line that leaves the circle where it starts (a jamb across the wall at the end of the swing, a stop) runs square to the radius
             # at its own end; a piece of the swing runs square to the radius at its middle
             ends = np.stack([np.abs((ba - np.degrees(np.arctan2(bits[:, i + 1] - hy, bits[:, i] - hx))) % 180.0 - 90.0) for i in (0, 2)]).min(0)
-            straight = (blen >= 1.5 * ppi) & (ends < off)
+            straight = (blen >= 1.5 * ppi) & (ends < 0.35 * off)
             tangent = (off <= 8.0) & ~straight
             on = tangent & (np.abs(r - R) <= max(1.6, 2.5 * ppi))
             if on.sum() < 3:

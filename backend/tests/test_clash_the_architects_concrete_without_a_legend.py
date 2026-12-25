@@ -165,6 +165,14 @@ def test_a_member_of_any_material_or_level_there_means_the_structure_draws_it():
         assert of_kind(out, "architect_column") == [], change
 
 
+def test_a_filled_heading_beside_the_plan_is_no_concrete():
+    rows = columns(9)
+    d, w = legend()
+    heading = [shape(100, 900, 380, 925, CONC)]
+    out = check(rows, {"A14": Page(d + painted(rows) + heading, w + [("DESCRIPTION", 110, 905, 160, 918, "ltr")])})
+    assert out["not_checked"] == [] and out["items"] == []
+
+
 def test_the_other_concrete_is_counted_in_one_plain_line():
     rows = columns(9)
     d, w = legend()
