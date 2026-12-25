@@ -191,7 +191,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers={a["id"]: a["value"] for a in person.get("answers") or ()}, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
-                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), **base)
+                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"), **base)
     if holes:
         from lib import plan_sleeve_compare as C
         for d in docs:
@@ -218,7 +218,8 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
                      "needed": bool(needs and rule.get("source") == "none"), "by": rule.get("chosen_by"), "at": H.day_words(rule["chosen_at"]) if rule.get("chosen_at") else None},
             "floors": [{"key": d["floor"]["key"], "label": d["floor"]["label"], "number": H.number_of(d["floor"]), "placed": len(d["sleeves"]), **missing_of(d), "not_placed": d["counts"]["not_placed"],
                         "decide": len(d["trouble"]), "confirm": sum(1 for s in d["sleeves"] if s.get("doubt")), "checked": bool((d.get("checked") or {}).get("framing")) and bool(d["sleeves"]), "questions": sum(q["id"] != "hole_rule" for q in d["questions"]), "dimensions": d["grids"]["status"] == "proven" and bool(d["sleeves"]),
-                        "drawn": bool(d["frame"].get("ppi") and d["sleeves"])} for d in docs],
+                        "outlets": len(d.get("outlets") or ()), "outlets_not_placed": (d.get("outlet_counts") or {}).get("not_placed", 0),
+                        "drawn": bool(d["frame"].get("ppi") and (d["sleeves"] or d.get("outlets")))} for d in docs],
             "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" for u in unnamed]}
 
 
@@ -234,7 +235,7 @@ def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
 
 
 def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
-    from lib import plan_sleeve_sheet as H
+    from lib import plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H
     datum = doc["grids"].get("datum")
     c = doc.get("comparison")
     key = doc["floor"]["key"]
@@ -254,6 +255,7 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
             "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "hole": H.hole_words(s),
                          "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
                          "decide": s["trouble"], "confirm": s.get("doubt") or []} for s in doc["sleeves"]],
+            **O.screen(doc),
             "comparison": None if not c else {"text": c["text"], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
                                                       "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ())}}
 
@@ -271,7 +273,7 @@ def _one_place(doc: dict) -> List[dict]:
 
 def nothing_to_draw(doc: dict) -> bool:
     """A floor whose sheet would be empty: no sleeve, and no mark that could be shown on a plan of it. It is a line on the cover list instead."""
-    return bool(doc.get("no_plan")) or not doc["sleeves"] and not (doc["frame"].get("ppi") and any(n.get("at_pt") and n.get("mark") for n in doc["not_placed"]))
+    return bool(doc.get("no_plan")) or not doc["sleeves"] and not doc.get("outlets") and not (doc["frame"].get("ppi") and any(n.get("at_pt") and n.get("mark") for n in doc["not_placed"]))
 
 
 def cover(docs: Sequence[dict], meta: dict) -> bytes:

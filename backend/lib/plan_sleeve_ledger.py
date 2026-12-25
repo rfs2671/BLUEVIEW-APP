@@ -1,5 +1,5 @@
 """THE LEDGER OF A FLOOR'S PIPE MARKS: every round mark, ring with a tag, tag and drain mark the plumbing plans draw is written in once, and has exactly
-one end for a slab: a hole, a question, or a name in the lists with one reason.
+one end for a slab: a hole, the outlet of a fixture, a question, or a name in the lists with one reason.
 
 A sheet draws one pipe as one mark, whatever the reading called it: a ring read by its tag and read again by its shape is ONE entry, because it stands at
 one place of one sheet. So nothing is counted twice, nothing is a hole and "not placed" at once, and what no rule took up is still there at the end and is
@@ -14,8 +14,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 #: two marks of one sheet nearer than this (points) are one mark
 ONE_MARK_PT = 1.5
-HOLE, ASKED, NAMED = "hole", "asked", "named"
-_FIRST = {HOLE: 0, ASKED: 1, NAMED: 2}
+HOLE, OUTLET, ASKED, NAMED = "hole", "outlet", "asked", "named"
+_FIRST = {HOLE: 0, OUTLET: 1, ASKED: 2, NAMED: 3}
 NO_END = "this mark was read and nothing could be said of it: check it on the plan"
 
 
@@ -65,15 +65,27 @@ class Ends:
         return [i for i in self.due if i not in self.end]
 
     def closed(self) -> Dict[str, Any]:
-        """{"marks", "holes", "asked", "named", "rows": [{sheet, at_sheet_pt, what, tag, end, ref}]}; marks = holes + asked + named, always."""
-        n = {HOLE: 0, ASKED: 0, NAMED: 0}
+        """{"marks", "holes", "outlets", "asked", "named", "rows": [{sheet, at_sheet_pt, what, tag, end, ref}]}; marks = holes + outlets + asked + named, always."""
         rows = []
         for i in self.due:
             end, ref = self.end[i]
-            n[end] += 1
             m = self.book.marks[i]
             rows.append({"sheet": m["sheet"], "at_sheet_pt": [round(v, 1) for v in m["at"]] if m["at"] else None, "what": "+".join(m["what"]), "tag": m["tag"], "end": end, "ref": ref})
-        return {"marks": len(self.due), "holes": n[HOLE], "asked": n[ASKED], "named": n[NAMED], "rows": rows}
+        return summed(rows)
+
+
+def summed(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    n = {k: sum(r["end"] == k for r in rows) for k in _FIRST}
+    return {"marks": len(rows), "holes": n[HOLE], "outlets": n[OUTLET], "asked": n[ASKED], "named": n[NAMED], "rows": rows}
+
+
+def with_outlets(ledger: Dict[str, Any], outlets: Sequence[dict], listed: Sequence[dict]) -> Dict[str, Any]:
+    """The ledger once the fixtures' outlets are placed: a pipe end a fixture took ends as that outlet, by its number, or with the reason its outlet has no
+    place. `ref` was the end's own mark until now; an outlet and a listed fixture carry the marks they stand on (`marks`)."""
+    put = {k: o["no"] for o in outlets for k in o.get("marks") or ()}
+    why = {k: n["reason"] for n in listed for k in n.get("marks") or ()}
+    rows = [r if r["end"] != OUTLET else dict(r, ref=put[r["ref"]]) if r["ref"] in put else dict(r, end=NAMED, ref=why.get(r["ref"], NO_END)) for r in ledger["rows"]]
+    return summed(rows)
 
 
 def once(marks: Sequence[Any], loose: Sequence[dict]) -> List[dict]:
@@ -111,10 +123,11 @@ def words(ledger: Dict[str, Any]) -> str:
     """The sum of a floor in one sentence for the notes of its sheet."""
     n = ledger["marks"]
     parts = [f"{ledger['holes']} {'are' if ledger['holes'] != 1 else 'is'} drawn as sleeves" if ledger["holes"] else "none is drawn as a sleeve"]
+    parts += [f"{ledger['outlets']} {'are' if ledger['outlets'] != 1 else 'is'} drawn as {'outlets of fixtures' if ledger['outlets'] != 1 else 'the outlet of a fixture'}"] if ledger.get("outlets") else []
     parts += [f"{ledger['asked']} wait{'s' if ledger['asked'] == 1 else ''} for an answer"] if ledger["asked"] else []
     parts += [f"{ledger['named']} {'are' if ledger['named'] != 1 else 'is'} listed or counted in these notes with the reason"] if ledger["named"] else []
     return (f"The plumbing plans draw {n} mark{'s' if n != 1 else ''} that a hole of this slab could belong to (pipes, tags and drains of this floor, and pipes that go up from the floor below): "
             + ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1] + ".")
 
 
-__all__ = ["Book", "Ends", "once", "one_place", "words", "HOLE", "ASKED", "NAMED", "NO_END", "ONE_MARK_PT"]
+__all__ = ["Book", "Ends", "once", "one_place", "words", "summed", "with_outlets", "HOLE", "OUTLET", "ASKED", "NAMED", "NO_END", "ONE_MARK_PT"]

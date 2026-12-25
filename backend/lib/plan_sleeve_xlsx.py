@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, List, Optional, Sequence, Tuple
 
+from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
 
 DRAFT = H.DRAFT
@@ -72,13 +73,14 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
     if any(H.not_placed_groups(d, True) for d in docs):
         sheet("Not through this slab", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why this slab has no hole for it", 90)],
               [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d, True)])
+    O.sheets_xlsx(sheet, docs)
     notes = []
     for d in docs:
         notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Checked against", H.clear_words(d)[0]]] + [[d["floor"]["label"], "Not checked", t] for t in H.not_held(d)] \
             + [[d["floor"]["label"], f"{x['sheet']} on openings", x["text"]] for x in d.get("opening_notes") or ()] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
         notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"
                    + (f": {s['lineup']['why_not']}" if s["lineup"].get("why_not") else "")] for s in d["sheets_used"]]
-        notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]]
+        notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]] + O.notes_xlsx(d)
     sheet("Notes", [("Floor", 14), ("What", 26), ("Text", 110)], notes)
     return wb
 

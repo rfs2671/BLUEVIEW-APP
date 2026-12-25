@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
 
 DRAFT = H.DRAFT
@@ -166,6 +167,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
             x, y = on(n["at_pt"])
             f.circle(name, (x, y), 5.0 / k)
             f.text(name, (x, y - 2.4 / k), 5.6 / k, "?", side=1)
+    O.dxf(f, doc, notes, on, at, k)
     f.layer("SLEEVE-TAGS", 7)
     f.layer("SLEEVE-DIMENSIONS", 7)
     for s, x, foot, _w, p, e in notes["tags"]:
@@ -187,7 +189,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     high = 9.0 / k
     say = head + [H.clear_words(doc)[0], *H.not_held(doc), *(f"{x['sheet']} says of openings: \"{x['text']}\"" for x in doc.get("opening_notes") or ()), *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
                   f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
-        [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"])]
+        [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"]), *O.text_lines(doc)]
     f.text("DRAFT-NOTE", (x0, y0 + 2 * high), 2 * high, DRAFT)
     from lib.plan_sleeve_pdf import wrap
     rows = [(ln, "DRAFT-NOTE") for t in say for ln in wrap(t, 1.0, 100.0 * 0.5)]

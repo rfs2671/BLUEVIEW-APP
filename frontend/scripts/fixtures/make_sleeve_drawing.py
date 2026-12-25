@@ -8,6 +8,7 @@ HERE = Path(__file__).resolve().parent
 BACK = HERE.parents[2] / "backend"
 sys.path[:0] = [str(BACK), str(BACK / "tests")]
 
+import test_sleeve_fixture_outlets as F  # noqa: E402
 import test_sleeve_shop_drawing_places as M  # noqa: E402
 import test_sleeve_shop_drawing_sheets as T  # noqa: E402
 from lib import plan_sleeve_sheet as H  # noqa: E402
@@ -16,9 +17,12 @@ from lib import plan_sleeve_store as S  # noqa: E402
 META = {"project": "Smoke Site", "date": "December 5, 2026"}
 rows = T.crowded(9) + [M.ends("2", (120, 130, "sanitary", {}), (180, 130, "vent", {}), (240, 60, "sanitary", {})),
                        M.riser("1", "S-90", "sanitary", 300, 250, '4" DN'), M.riser("2", "S-90", "sanitary", 300, 250, '4" UP')]
+bath = F.Plan()
+bath.room(230, 180).bathroom(tags=True)
+bath.room(330, 180).bathroom(tags=True, drain=False)                # a tub without a drain mark: listed, not drawn
 out = {}
 for name, person in (("no_rule", {}), ("ready", {"rule": {"add_in": 2.0, "by": "Pat Smith", "at": "2026-12-05T10:00:00", "suggested_by_app": True}})):
-    docs = [H.in_plain_words(d) for d in M.build(rows, rule=person.get("rule")).values()]
+    docs = [H.in_plain_words(d) for d in M.build(rows, rule=person.get("rule"), fixtures=F.held({"P-102": bath})).values()]
     out[name] = {"list": S.list_payload(docs, person, sets=[{"track": "filed", "label": "Filed set"}], track="filed", made_at="2026-12-05T10:00:00Z", date=META["date"]),
                  "floors": {d["floor"]["key"]: S.floor_payload(d, person) for d in docs}}
 made = S.drawn(next(d for d in docs if d["floor"]["key"] == "2"), {}, META)

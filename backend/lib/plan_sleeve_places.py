@@ -27,6 +27,7 @@ from lib import plan_open_rings as OR
 from lib import plan_sheet_kind as K
 from lib import plan_sleeve_ledger as L
 from lib import plan_sleeve_open as OF
+from lib import plan_sleeve_outlets as O
 from lib import plan_sleeve_rows as R
 from lib import plan_sleeve_rule_words as W
 from lib import plan_sleeve_sizes as Z
@@ -822,7 +823,11 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
             stays(m, f"no UP or DN could be read beside it on {m.sheet}")
         else:
             question(m, q, f"no UP or DN could be read beside it on {m.sheet}" + (f", nor on {q.sheet} below" if q else ""), m.at)
-    _ends(ends, answers, floor, add, stays, ask)
+    left = O.claim(S, floor, frame, ppi, ends)
+    for m in ends:                                             # a fixture's own: its end is written in when the outlets are placed
+        if not any(m is q for q in left):
+            book.give(m.ids, L.OUTLET, _id(floor, m, m.at))
+    _ends(left, answers, floor, add, stays, ask, "sinks, branches in walls" if len(left) < len(ends) else "toilet outlets, branches in walls")
     for i, j in pair.items():                                  # the pipe below is the pipe of this floor it stands under: one end for both
         for e in [book.end.get(k) for k in here[i].ids[:1]]:
             book.give(lows[j].ids, *(e or (L.NAMED, L.NO_END)))
@@ -1043,7 +1048,7 @@ def _loose_rows(S: _Set, floor: str, told: Sequence[dict] = ()) -> List[dict]:
     return out
 
 
-def _ends(ends: List[_Mark], answers: dict, floor: str, add, stays, ask) -> None:
+def _ends(ends: List[_Mark], answers: dict, floor: str, add, stays, ask, what: str = "toilet outlets, branches in walls") -> None:
     """The pipe ends a plan draws without a tag: a toilet's outlet, a branch that turns up in a wall. The drawing does not say which go through the slab,
     so one question holds them all, each with its place; the answer is "all", "none" or the ids of those that do."""
     if not ends:
@@ -1053,7 +1058,7 @@ def _ends(ends: List[_Mark], answers: dict, floor: str, add, stays, ask) -> None
     ids = [_id(floor, m, m.at) for m in ends]
     said = None if a is None else set(ids) if str(a).lower() in ("all", "yes") else set() if str(a).lower() in ("none", "no") else set(a) if isinstance(a, (list, tuple, set)) else None
     if said is None:
-        ask.append({"id": "ends:" + floor, "text": f"The plan marks {len(ends)} pipe end{'s' if len(ends) > 1 else ''} without a tag (toilet outlets, branches in walls). Which of them go through the {_slab(floor)}?",
+        ask.append({"id": "ends:" + floor, "text": f"The plan marks {len(ends)} pipe end{'s' if len(ends) > 1 else ''} without a tag ({what}). Which of them go through the {_slab(floor)}?",
                     "why": "the plan does not say whether they go up or down", "sleeve_nos": [], "answer": None,
                     "choices": [{"id": i, "service": m.service, "at_pt": [round(v, 2) for v in m.at]} for i, m in zip(ids, ends)]})
     for i, m in zip(ids, ends):
@@ -1359,7 +1364,7 @@ def _not_in(others: Optional[dict], floor: str, joists: Optional[dict] = None) -
 def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), scales: Dict[str, float], titles: Optional[Dict[str, str]] = None, grids: Optional[Dict[str, dict]] = None, shifts: Optional[Dict[Tuple[str, str], dict]] = None,
                  rules: Sequence[dict] = (), rule: Optional[dict] = None, answers: Optional[Dict[str, Any]] = None, page_sizes: Optional[Dict[str, Any]] = None,
                  proofs: Optional[Dict[str, List[dict]]] = None, others: Optional[Dict[str, Any]] = None, named: Sequence[str] = (), unnamed: Sequence[dict] = (), beams: Optional[Dict[str, dict]] = None,
-                 opening_notes: Optional[Dict[str, List[str]]] = None, scale_notes: Optional[Dict[str, dict]] = None, more_marks: Optional[Dict[str, dict]] = None, crossed: Optional[Dict[str, list]] = None, project_id: Any = None, company_id: Any = None, track: str = "filed", made_at: Any = None) -> List[Dict[str, Any]]:
+                 opening_notes: Optional[Dict[str, List[str]]] = None, scale_notes: Optional[Dict[str, dict]] = None, more_marks: Optional[Dict[str, dict]] = None, crossed: Optional[Dict[str, list]] = None, fixtures: Optional[Dict[str, dict]] = None, project_id: Any = None, company_id: Any = None, track: str = "filed", made_at: Any = None) -> List[Dict[str, Any]]:
     """One `sleeve_floor` document for each floor the plumbing plans name, lowest first.
 
     `plumbing`: the stack pass's rows. `structure`: the structural pass's. `scales`: {architect's page id: points per real inch}. `titles`: {plumbing page id:
@@ -1368,11 +1373,13 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     picked. `answers`: {question id: answer}. `proofs`: {plumbing page id: [{by, ok, text}]} a second look at each line-up. `others`: `other_sheets` of the set. `named`: `named_floors` of the set, and `unnamed`: `unnamed_sheets`. `beams`, `opening_notes`: {framing page id:
     lib.plan_sleeve_beams.read_beams / opening_notes}. `scale_notes`: {architect's page id: {"ok", "text"}} where the printed scale and the lined-up sheets differ. `more_marks`: {plumbing page id:
     lib.plan_open_rings.read}, the pipes the stored reading has no place for. `crossed`: {framing page id: lib.plan_sleeve_open.crossed}.
+    `fixtures`: {page id: lib.plan_sleeve_outlets.look}; None when the reading did not look for them.
     A floor without a plumbing plan of its own is in the list too, without a drawing, with the reason. A row of a sleeve sheet is dropped."""
     S = _Set(list(plumbing), list(structure), scales, dict(titles or {}), shifts, proofs, named, unnamed, beams, more_marks)
     S.opening_notes, S.scale_notes = dict(opening_notes or {}), dict(scale_notes or {})
     S.crossed = None if crossed is None else dict(crossed)
     answers = dict(answers or {})
+    S.fixtures, S.fixture_floors, S.answers = fixtures, {}, answers
     S.order_said = str(answers.get("row_order") or "").lower() in ("yes", "no")
     shown = _order_shown(S)
     S.order_against = sorted((k for k, ok in shown.items() if not ok), key=str)
@@ -1426,7 +1433,7 @@ def _nothing(S: _Set, floor: str, others: Optional[dict]) -> Dict[str, Any]:
     joists = _joists(S, floor)
     return {"tolerance": None, "grids": {"status": "not_proven", "why": None, "lines": [], "checks": [], "datum": None}, "sleeves": [], "frame_members": [], "openings": [], "trouble": [],
             "not_placed": [], "not_read": _not_in(others, floor, joists), "other_sheets": ((others or {}).get("floors") or {}).get(floor) or [], "questions": [], "notes": [],
-            "checked": _checked(S, floor, None, []), "joists": joists, "opening_notes": _said_of_openings(S, floor), "unnamed_sheets": S.unnamed}
+            **O.nothing(), "checked": _checked(S, floor, None, []), "joists": joists, "opening_notes": _said_of_openings(S, floor), "unnamed_sheets": S.unnamed}
 
 
 def _said_of_openings(S: _Set, floor: str) -> List[Dict[str, str]]:
@@ -1518,6 +1525,10 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         for n in t["sleeve_nos"]:
             by_no[n]["trouble"].append(t["no"])
     ask = _questions(ask, sleeves, rule, S, floor)
+    outlets = O.rows(S, floor, frame, ppi, rule, grid, _up_eighth(math.sqrt((3 * max((_lineup_in(s["reg"], ppi)[0] or 1.0 for s in S.sheets[floor].values() if not s["why_not"]), default=1.0)) ** 2 + (3 * (g_rms or 0.0)) ** 2 + (3 * DRAWN_PT / ppi) ** 2)),
+                     sleeves, members, openings)
+    ask += outlets.pop("questions")
+    ledger = L.with_outlets(ledger, outlets["outlets"], outlets["outlets_not_placed"])
     notes += _unlooked(S, floor)
     if sleeves and void is not None and not openings and not any(areas for _s, areas in void):
         notes.append("NO OPENING IN THIS SLAB WAS READ" + (f" on {', '.join(s for s, _a in void)}" if void else ": no framing plan of this floor could be used") + ". A sleeve may stand where the floor is open: hold the stairs, shafts and open areas "
@@ -1536,7 +1547,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
                                   + " with the architect's plan, and what the scale of the plan can show" + (", and how far the plumbing plans of two floors stand apart" if S.step_in.get(floor) else "") + ", added as squares",
                                   "text": f"Places are read from the drawings to within {Z.said(worst[1])}."}
     refused = [s for s in S.sheets[floor].values() if s["why_not"]]
-    status = "refused" if not sleeves and refused else "ready" if sleeves and not refused and grid["status"] == "proven" and not ask and all(s["hole"]["d_in"] for s in sleeves) else "partial"
+    status = "refused" if not sleeves and refused else "ready" if sleeves and not refused and grid["status"] == "proven" and not ask and not outlets["outlet_counts"]["not_placed"] and all(s["hole"]["d_in"] for s in sleeves) else "partial"
     why = []
     if refused:
         why.append("; ".join(f"{s['sheet']} was not used: " + str(s['why_not']).removeprefix(f"{s['sheet']}: ") for s in refused))
@@ -1549,8 +1560,8 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         notes.append("This is the lowest slab the plans draw: pipes through it go into the ground or the space below, and it is taken as the floor these plans call "
                      f"the {N.said(floor)}.")
     return _counted(dict(doc, status=status, reason=". ".join(w[0].upper() + w[1:] for w in why) + "." if why else None, tolerance=tol, grids=grid, sleeves=sleeves, frame_members=members, openings=openings,
-                         trouble=trouble, not_read=empty["not_read"], other_sheets=empty["other_sheets"], checked=_checked(S, floor, frame, members, no_lines, held), joists=empty["joists"], opening_notes=empty["opening_notes"],
-                         unnamed_sheets=S.unnamed, questions=ask, notes=notes + [L.words(ledger)] * bool(ledger["marks"]), ledger=ledger), no)
+                         trouble=trouble, not_read=[t for t in empty["not_read"] if t not in NOT_READ[2:]] if outlets["outlet_counts"]["looked"] else empty["not_read"], other_sheets=empty["other_sheets"], checked=_checked(S, floor, frame, members, no_lines, held), joists=empty["joists"], opening_notes=empty["opening_notes"],
+                         unnamed_sheets=S.unnamed, questions=ask, notes=notes + [L.words(ledger)] * bool(ledger["marks"]), ledger=ledger, **outlets), no)
 
 
 def _crossed(S: _Set, floor: str, frame: str) -> Optional[List[Tuple[str, List[List[float]]]]]:
@@ -1651,7 +1662,7 @@ def _unlooked(S: _Set, floor: str) -> List[str]:
     n = S.round_marks[floor] + len(S.others[floor])
     if n:
         out.append(f"{n} more round mark{'s' if n > 1 else ''} of the plumbing plans of this floor {'are' if n > 1 else 'is'} no pipe the app could tell (a valve, a meter, a fixture's outlet, or a mark it does not know). No tag that was read points "
-                   f"at {'them' if n > 1 else 'it'}, and {'they are' if n > 1 else 'it is'} not drawn: look the plan over for {'them' if n > 1 else 'it'}.")
+                   f"at {'them' if n > 1 else 'it'}, and {'they are' if n > 1 else 'it is'} not drawn as {'pipes' if n > 1 else 'a pipe'}: look the plan over for {'them' if n > 1 else 'it'}.")
     return out
 
 
@@ -1801,7 +1812,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
     titles = {k: str(p.get("sheet_title") or "") for k, p in refs.items()}
     S = _Set(list(plumbing), list(structure), scales, titles)
     out: Dict[str, Any] = {"scales": dict(S.scales), "titles": {}, "grids": {}, "rules": [], "proofs": {}, "shifts": {}, "page_sizes": {}, "others": other_sheets(pages),
-                           "named": named_floors(pages), "unnamed": unnamed_sheets(pages), "beams": {}, "opening_notes": {}, "scale_notes": {}, "more_marks": {}, "crossed": {}}
+                           "named": named_floors(pages), "unnamed": unnamed_sheets(pages), "beams": {}, "opening_notes": {}, "scale_notes": {}, "more_marks": {}, "crossed": {}, "fixtures": {}}
     frames = {pid: ref for pid, ref in S.pages.items()}
     framing = {str(r["s_sheet"]["page_id"]): r["s_sheet"] for r in S.structure if (r.get("s_sheet") or {}).get("page_id")}
     p_sheets = {pid: (f, sh) for f in S.sheets for pid, sh in S.sheets[f].items()}
@@ -1831,6 +1842,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                         else:
                             printed[pid] = _all_scales(pg)
                     a_words[pid] = [tuple(w[:3]) for w in pg.words]
+                    O.look_into(out, pid, pg, out["scales"].get(pid), False)
                     out["page_sizes"][pid] = {"page_w_pt": round(float(pg.width), 2), "page_h_pt": round(float(pg.height), 2), "rotation": int(getattr(pg, "rotation", 0) or 0)}
                 elif kind == "s":
                     g = G.read_grids(pg, sorted(printed_scales(pg)))
@@ -1857,6 +1869,8 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                         out["titles"][pid] = titles[pid]
                     k_ = _one_scale(pg)
                     _by_lineup(out["scales"], [k_] if k_ else _all_scales(pg), [(sh["a_page"], sh["reg"])], printed)
+                    if (sh["reg"] or {}).get("usable") and out["scales"].get(sh["a_page"]):
+                        O.look_into(out, pid, pg, out["scales"][sh["a_page"]] / float(sh["reg"].get("scale") or 1.0), True)
                     if k_ and sh["a_page"] and (sh["reg"] or {}).get("usable"):
                         by_print[sh["a_page"]].append((k_ * float(sh["reg"].get("scale") or 1.0), str(ref.get("sheet_number"))))
                     marks = next((r for r in S.plumbing if r.get("record_type") == "pipe_symbols" and str(r.get("plumbing_page_id")) == pid), None)
@@ -1884,6 +1898,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
         if progress:
             progress(i + 1, len(todo), f"{ref.get('sheet_number') or 'sheet'} read")
     _settle_scales(out, by_grid, by_print, refs)
+    O.look_again(S, out, refs, open_page)
     out["shifts"] = _plan_shifts(S, out["scales"], refs, open_page, printed)
     return out
 
