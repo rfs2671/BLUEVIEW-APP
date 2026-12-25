@@ -2110,6 +2110,24 @@ def claim(found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: 
     return [t for j, t in enumerate(tags) if j not in done]
 
 
+def out_of_place(o: Dict[str, Any], ppi: float) -> bool:
+    """The door's one tag stands a door's width (36" at least) and a quarter more from its doorway, and past the end of it:
+    neither before the doorway nor where the door swings. It may name another door, one that could not be read."""
+    if o["n"] != 1 or o["sliding"] or o.get("unread") or len(o["tags"]) != 1 or o["tags"][0].get("led") or o.get("size_tag"):
+        return False
+    lf, t = o["leaves"][0], o["tags"][0]
+    ways = [w for w in o.get("doorways") or [] if _fits(lf, w, ppi)] or [w for w in [_closed_line(lf)] if w]
+    if not ways:
+        return False
+    p, far = (t["x"], t["y"]), 1.25 * max(36.0 * ppi, lf["len"])
+
+    def past(a: Point, b: Point) -> bool:
+        n = math.dist(a, b)
+        along = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / n
+        return _seg_dist(p, a, b) > far and not -12.0 * ppi <= along <= n + 12.0 * ppi
+    return all(past(*w) for w in ways)
+
+
 #: a mark and a width are written this close together (inches) when they are two parts of one door's label
 ONE_LABEL_IN = 40.0
 #: a leader starts this close to its tag's outline (points) and ends this close to its door (inches)

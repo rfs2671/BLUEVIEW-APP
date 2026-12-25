@@ -40,7 +40,7 @@ import {
 import {
   isSizeQuestion, sizeRows, savedNote, withPicked, isWaiting as withArchitect, waitingOf, answeredSizes, sizeUnsureWords, sizeDoneWords, reopened,
   isAnsweredSize, SIZE_NOT_SURE, CHANGING, WITH_ARCHITECT, sizeFailWords, sameQuestion,
-  isLostReply, storedSize, afterLost, lostWords, UNCONFIRMED, ANOTHER, givenInches, savedWords, staysAsked,
+  isLostReply, storedSize, afterLost, lostWords, UNCONFIRMED, ANOTHER, givenInches, asPrinted, savedWords, staysAsked,
 } from '../../../src/utils/planSizeQuestion';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -1348,8 +1348,8 @@ export default function PlanQuestionsScreen() {
   const splitButton = deck && q.split ? (
     <View><PlanButton big variant="plain" title={q.split.label} busy={saving && savingKey === 'split'} disabled={saving || !settled} onPress={() => answer('split')} />{said('split')}</View>) : null;
   const picker = withArchitect(q) ? (
-    <OtherSizePicker visible={giving === q.group_id} name={q.name || ''} saving={saving} onClose={() => setGiving('')}
-                     onUse={(given) => { setGiving(''); answer(given); }} />) : deck && q.other ? (
+    <OtherSizePicker visible={giving === q.group_id} name={q.name || ''} about={q.about || ''} saving={saving} onClose={() => setGiving('')}
+                     onUse={(given) => { setGiving(''); answer(asPrinted(q, given)); }} />) : deck && q.other ? (
     <ThicknessPicker visible={picking === q.id} floor={q.floor ? `${q.floor[0].toUpperCase()}${q.floor.slice(1)}` : ''}
                      floorToFloorIn={q.other.floor_to_floor_in} heights={q.other.heights}
                      prefill={q.other.prefill} note={q.other.note} saving={saving} onClose={() => setPicking('')}

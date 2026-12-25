@@ -90,6 +90,9 @@ export function givenSize(feet, inches, part = 0) {
   return v < NARROWEST || v > WIDEST ? null : { value: `other:${v}`, text: feetInches(v) };
 }
 
+/** A size that is a button already is that button's answer, not "a size neither sheet prints". */
+export const asPrinted = (q, value) => (q.choices.find((c) => c.width_in && c.width_in === givenInches(value)) || { value }).value;
+
 /** A question put to the architect stays on the list, and says so, until somebody gives what the architect said. */
 export const isWaiting = (q) => isSizeQuestion(q) && q.picked === 'architect';
 export const WAITING_TITLE = 'You asked the architect. What did the architect say?';

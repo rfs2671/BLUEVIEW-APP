@@ -187,7 +187,11 @@ def read_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
     found += doors_to_remove(page, boxes, ppi)
     for o in found:
         o["ppi"] = ppi
-    missed = dl.follow_leaders(page, found, dl.claim(found, named, ppi, walls, dl.led(page, found, named, ppi)), ppi)
+    loose = dl.claim(found, named, ppi, walls, dl.led(page, found, named, ppi))
+    for o in found:         # the nearest door is not the one it names: a leader may say which, else the mark is counted alone
+        if o["tags"] and width_of(o["tags"][0]["text"]) is None and dl.out_of_place(o, ppi):
+            loose, o["tags"] = [*loose, *o["tags"]], []
+    missed = dl.follow_leaders(page, found, loose, ppi)
     # A MARK KNOWN ONLY BY ITS PRINTED TEXT, with no tag outline read round it: it may name a door no tag names (where
     # the text could be nothing else: a bare number is also a room number and a bare letter a grid line), and is never
     # said to be a tag with no door. On a plan with tag layers the tags are read off those layers, so such a text is a
@@ -203,7 +207,7 @@ def read_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
             dl.claim(open_, extra, ppi, walls)
     _may_be(found, [t for t in missed if width_of(t["text"]) is None], ppi)
     _perhaps(found, [t for t in missed if width_of(t["text"]) is None and not t.get("asked")], ppi, walls)
-    page.size_doors = found                         # read once more by lib.plan_size_questions, from the same page
+    page.size_doors, page.size_loose = found, missed     # read once more by lib.plan_size_questions, from the same page
     return dict(out, found=found, missed=missed, hold=hold, ppi=ppi)
 
 
