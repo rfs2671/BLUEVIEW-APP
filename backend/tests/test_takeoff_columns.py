@@ -102,7 +102,8 @@ def test_formwork_and_wrap_square_feet_use_the_picked_deck_height_and_only_the_f
     h_ft = 9 + 8 / 12                                                    # the pick DH._pick makes (o1: 9'-8")
     fw = lines_of(r, T.CONCRETE, "Formwork SF (around x height)")
     assert len(fw) == 1 and fw[0].qty == round(3 * 72 / 12 * h_ft, 2) and fw[0].status == T.VERIFIED
-    assert "picked by Ann" in fw[0].note
+    # the slab is the structural plan's and Ann confirmed it: the note says where the height comes from, and names her and the day
+    assert fw[0].note.startswith("height worked out from the drawings:") and "that Ann picked on Dec 22, 2026" in fw[0].note, fw[0].note
     wr = lines_of(r, T.SHEETROCK, "Wrap SF (faces shown wrapped x height)")
     assert len(wr) == 1 and wr[0].qty == round(3 * 24 / 12 * h_ft, 2)
     assert lines_of(r, T.SHEETROCK, "Faces left exposed (LF)")[0].note == "board shown on 6 ft of these faces"
