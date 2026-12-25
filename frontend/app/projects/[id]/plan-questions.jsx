@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, useWindowDimensions,
+  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, useWindowDimensions,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -414,6 +414,12 @@ export default function PlanQuestionsScreen() {
   const scrolledTo = useRef(0);
   const backAt = useRef(0);
   const onScroll = (e) => { scrolledTo.current = e.nativeEvent.contentOffset.y; };
+  // where the page stands at this moment. In a browser the list tells it a tenth of a second late, and a quick tap is sooner.
+  const standsAt = () => {
+    const list = scrollRef.current;
+    const box = Platform.OS === 'web' && list && list.getScrollableNode ? list.getScrollableNode() : null;
+    return box && typeof box.scrollTop === 'number' ? box.scrollTop : scrolledTo.current;
+  };
   useEffect(() => {
     const y = backAt.current;
     backAt.current = 0; scrolledTo.current = y;
@@ -599,7 +605,7 @@ export default function PlanQuestionsScreen() {
     const list = listNow.current.questions;
     const seenBefore = visit.seen.get(key);
     const want = { choice: value };
-    const mine = { key, value, before: list[at].answer, y: scrolledTo.current };
+    const mine = { key, value, before: list[at].answer, y: standsAt() };
     early.current = mine;
     visit.sent.set(key, turn); visit.want.set(key, want); visit.seen.set(key, value);
     setSaved(null); setSaving(false); setSavingKey('');
@@ -629,7 +635,12 @@ export default function PlanQuestionsScreen() {
       const back = (sending.current += 1);
       setSaving(false); setSavingKey(''); setPicking(''); setFollow(null); setSaved(null);
       const i = qs.findIndex((x) => nameOf(x) === nameOf(was));
-      if (i >= 0) { if (nameOf(was) !== onScreen.current) backAt.current = mine.y; setIndex(i); }
+      if (i >= 0) {
+        if (nameOf(was) !== onScreen.current) backAt.current = mine.y;
+        setIndex(i);
+        const its = pictureHere(qs[i]);
+        if (its) setImage(its);                        // with its question, in one drawing: a page without it is too short to stand there
+      }
       refused(e, was, value, back);
       return false;
     });

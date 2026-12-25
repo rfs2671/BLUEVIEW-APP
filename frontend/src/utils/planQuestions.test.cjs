@@ -128,6 +128,8 @@ ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
 ok(/const y = backAt\.current;\s*backAt\.current = 0;[^}]*scrollTo\(\{ y, animated: false \}\);\s*\}, \[q && nameOf\(q\)\]/.test(screen) && (screen.match(/backAt\.current = mine\.y/g) || []).length === 1, 'a new question starts at the top of the page; only one whose answer was not saved comes back where it stood');
+ok(/y: standsAt\(\) \}/.test(screen) && /box && typeof box\.scrollTop === 'number' \? box\.scrollTop : scrolledTo\.current/.test(screen), 'where the page stood is read at the tap: the list tells it a moment late');
+ok(/backAt\.current = mine\.y;\s*setIndex\(i\);\s*const its = pictureHere\(qs\[i\]\);\s*if \(its\) setImage\(its\);/.test(screen), 'a question that comes back brings its picture in the same drawing, so the page is tall enough to stand there');
 ok(/const side = wall && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
 ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
 ok(/onPress=\{\(\) => ready && setOpen\(true\)\}/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
