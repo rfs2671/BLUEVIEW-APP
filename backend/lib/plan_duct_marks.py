@@ -447,7 +447,10 @@ def _back(b: Box, way: str) -> Box:
 def _in_tag(b: Box, tags) -> Optional[int]:
     """The tag whose ring lettering stands in."""
     x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-    return next((k for k, c in enumerate(tags) if math.dist((x, y), (c["x"], c["y"])) < c["r"]), None)
+    got = next((k for k, c in enumerate(tags) if math.dist((x, y), (c["x"], c["y"])) < c["r"]), None)
+    if got is None:                                 # the first or last figure of a long name stands on the ring itself, but never beside it as a note does
+        got = next((k for k, c in enumerate(tags) if math.dist((x, y), (c["x"], c["y"])) < 1.15 * c["r"] and abs(b[0] - c["x"]) <= c["r"] + 0.1 and abs(b[2] - c["x"]) <= c["r"] + 0.1), None)
+    return got
 
 
 def _word_lines(page, tags=()) -> List[Dict[str, Any]]:
@@ -558,7 +561,7 @@ def _read_heap(heap, way, always=False) -> List[Dict[str, Any]]:
             t = T.read_line(col).strip()
             if sum(ch.isalnum() for ch in t) >= 2:
                 q = T.box([pl for p in col for pl in p])
-                out.append({"box": q, "text": t, "way": way})
+                out.append({"box": q, "text": t, "way": way, "strokes": True})
                 hit |= bool(re.search(r"(?<![A-Z])(?:UP|DN|DOWN)(?![A-Z])", norm(t).replace("Ø", " ")))
     return out if hit or always else []
 
@@ -922,6 +925,8 @@ def _once(rows):
 
 def _tag_text(c, lines) -> Optional[str]:
     ins = [q for q in lines for b in [_back(q["box"], q["way"])] if math.dist(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), (c["x"], c["y"])) <= c["r"] and b[2] - b[0] <= 2.6 * c["r"]]
+    if any(q.get("strokes") for q in ins):           # a tag is lettered one way: a word of the background under it is no part of its name
+        ins = [q for q in ins if q.get("strokes")]
     ins.sort(key=lambda q: _back(q["box"], q["way"])[1])
     return " ".join(q["text"] for q in ins) or None
 

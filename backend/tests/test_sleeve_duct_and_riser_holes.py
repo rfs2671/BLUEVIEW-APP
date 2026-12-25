@@ -197,6 +197,8 @@ def _stroked(pg, text, x, y, h=6.0):
         k, polys = h / 21.0, []
         if ch == '"':
             polys = [[(0, -1.0), (0.4, 0.4)], [(1.4, -1.0), (1.8, 0.4)]]
+        elif ch == "-":
+            polys = [[(0.05 * h, 0.57 * h), (0.55 * h, 0.57 * h)]]
         elif ch == "x":
             polys = [[(0, 0.35 * h), (0.5 * h, h)], [(0.5 * h, 0.35 * h), (0, h)]]
         elif ch == "Ø":
@@ -238,6 +240,21 @@ def test_a_size_printed_wrong_is_not_filled_in_from_the_other_direction():
     low = sheet("1", [mark(300, 60, "12X8 UP", 12, 8)])
     r, = floors([low, sheet("2", [mark(300, 60, "14X8 UP / 12'X8\" DN", 14, 8)])])["2"]["ducts"]
     assert r["size"]["text"] == "12 x 8 in" and any("could not be read in full" in c for c in r["confirm"])       # the plan below prints it, and the sheet says to check
+
+
+def test_the_name_in_a_tag_is_read_whole_and_without_the_background():
+    pg = Page()
+    pg.box(300, 340, 24, 15, cross=2)
+    pg.ring(380, 303, 12)
+    pg.line((368, 303), (392, 303))
+    _stroked(pg, "TE", 376, 294, h=6)
+    _stroked(pg, "10-125", 368.2, 305.6, h=5)                       # its first figure stands on the ring
+    pg.note(371, 297, ["S"])                                        # a room's letter under it
+    _stroked(pg, '12"X8"DN', 396, 300)
+    pg.line((368, 303), (344, 303))
+    pg.note(346, 300, [], to=((300, 340), 10))
+    m, = D.read(pg, True)["marks"]
+    assert m["tag"] == "TE 10-125" and m["says"][0]["size"] == (12, 8)
 
 
 def test_a_tagged_duct_without_a_note_that_can_be_read_is_named():
@@ -291,7 +308,7 @@ def reasons(d, settled=False):
 
 def test_a_duct_crosses_the_slab_it_comes_up_through_and_not_the_one_it_starts_on():
     d = floors([sheet("1", [mark(300, 60, "12X8 UP", 12, 8)]), sheet("2", [mark(300.5, 60, "10X8 UP / 12X8 DN", 12, 8)]), sheet("3", [mark(300, 60, "10X8 DN", 10, 8)])])
-    assert not d["1"]["ducts"] and "starts on this floor" in reasons(d["1"], True)[0]
+    assert not d["1"]["ducts"] and "goes only up from here" in reasons(d["1"], True)[0]
     two, = d["2"]["ducts"]
     three, = d["3"]["ducts"]
     assert (two["no"], two["size"]["text"], two["basis"]) == ("D-1", "12 x 8 in", "both_floors") and three["size"]["text"] == "10 x 8 in"
@@ -380,6 +397,14 @@ def test_the_part_of_a_sheet_a_line_up_speaks_of():
     two = np.vstack([A + (0, 1400), _corners(random.Random(9), 24)])
     x0, y0, x1, y1 = DU._area({"corners": A}, {"corners": two}, {"dx": 0.0, "dy": 1400.0})
     assert y0 > 1500 and y1 < 2600 and x0 < 500 and x1 > 1100
+
+
+@pytest.mark.parametrize("tags, open_", [(("KE 1", "KE 1"), 0), (("KE 1", "KE 2"), 1), ((None, None), 1)])
+def test_a_duct_below_that_cannot_be_placed_is_the_one_of_its_name_and_size_on_this_floor(tags, open_, monkeypatch):
+    monkeypatch.setattr(P._Set, "shift", lambda self, a, b: None)                 # nothing proves how the one plan lies under the other
+    d = floors([sheet("1", [mark(300, 60, "12X8 UP", 12, 8, tag=tags[0])]), sheet("2", [mark(300, 60, "12X8 DN", 12, 8, tag=tags[1])])])["2"]
+    assert len(d["ducts"]) == 1 and len(reasons(d)) == open_
+    assert any(("could not be laid under" if open_ else "draws the one of that name and size") in t for t in reasons(d, not open_))
 
 
 def test_a_duct_in_an_opening_the_framing_plan_draws_is_no_new_hole():

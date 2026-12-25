@@ -487,7 +487,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         elif q is not None:
             go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}, and {m.sheet} draws it at the same place", "sh": sh, "doubt": []})
         elif low_used and sh or not i:
-            out(m.tag, what(m), m.sheet, m.sheet_at, m.at, f"{m.sheet} says {_ways(m.says)}: it starts on this floor and goes through the slab above, not this one", True)
+            out(m.tag, what(m), m.sheet, m.sheet_at, m.at, f"{m.sheet} says {_ways(m.says)}: it goes only up from here, through the slab above, not this one", True)
         else:
             out(m.tag, what(m), m.sheet, m.sheet_at, m.at, f"{m.sheet} says {_ways(m.says)} here, and no {trade} plan of the floor below could be used: whether it comes up through this slab, the drawings do not show")
         if m.alike and D.DOWN in m.says:
@@ -508,6 +508,11 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         if j in taken:
             continue
         if at is None:
+            up = q.says.get(D.UP)
+            twin = [g for g in go if g["m"] is not None and g["q"] is None and q.tag and up and g["m"].tag == q.tag and g["m"].trade == trade and g["m"].says.get(D.DOWN) == up]
+            if len(twin) == 1 and sum(o.tag == q.tag and o.says.get(D.UP) == up for o in lows) == 1:       # this floor's own plan draws the one duct of that tag and size
+                out(q.tag, what(q), q.sheet, q.sheet_at, None, f"{q.sheet}, the floor below, says {_ways(q.says)}: {twin[0]['m'].sheet} draws the one of that name and size coming up, and its hole is drawn there", True)
+                continue
             out(q.tag, what(q), q.sheet, q.sheet_at, None, f"{q.sheet}, the floor below, says {_ways(q.says)}, and " + ("its plan could not be laid under this one" if ppi else "no plan of this floor could be used") + ": its place on this slab is not known")
             continue
         spot = None
