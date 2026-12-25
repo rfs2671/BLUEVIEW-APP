@@ -403,9 +403,11 @@ class Typical(unittest.TestCase):
         self.assertEqual(typ["levels"], ["FLOOR_5", "FLOOR_6", "FLOOR_7"])
         self.assertEqual(typ["a"]["sheet_number"], "A-105.00")
 
-    def test_the_default_series_still_finds_nothing_in_a_2xx_set(self):
+    def test_a_set_in_another_hundred_series_than_asked_for_is_used_not_dropped(self):
         pages = self._pages(self.BAILEY_S, self.BAILEY_A)
-        self.assertEqual(ST.pair_by_level(pages)["pairs"], [])
+        of = lambda got: [(p["s"]["sheet_number"], p["a"]["sheet_number"], p["levels"]) for p in got["pairs"]]              # noqa: E731
+        self.assertEqual(of(ST.pair_by_level(pages)), of(ST.pair_by_level(pages, series="2")))
+        self.assertTrue(of(ST.pair_by_level(pages)))
 
     def test_a_typical_framing_plan_pairs_for_the_floors_the_architects_plan_names_and_the_rest_are_refused_by_name(self):
         a = list(self.BAILEY_A)

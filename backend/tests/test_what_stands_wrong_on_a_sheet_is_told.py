@@ -77,7 +77,7 @@ def test_what_is_said_beside_a_part_that_proves_nothing_is_true_of_any_sheet():
     rg = {"parts": {"rows": ["x."], "origin": [0.0, 0.0], "cell": 10.0, "elsewhere": []}}
     other, none = PARTS.beside(rg, 5.0, 5.0, "P-1"), PARTS.beside(rg, 15.0, 5.0, "P-1")
     assert "draws walls" not in other and "its own pipes and labels" in other
-    assert "draws no walls" not in none and "too few straight inside walls" in none
+    assert "draws no walls" not in none and "draws too little that the plan has too" in none
     row = lambda sheet, x: {"record_type": "stack", "plumbing_sheet": sheet, "track": "t", "a_sheet": {"sheet_number": "A-1"}, "registration": rg,      # noqa: E731
                             "footprint_arch": {"x": x, "y": 5.0, "r": 1.0}}
     out = CP.not_held([row("P-1", 5.0), row("P-1", 15.0), row("P-2", 5.0)])

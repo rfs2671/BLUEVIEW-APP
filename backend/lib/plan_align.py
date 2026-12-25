@@ -515,6 +515,7 @@ class Features:
         if rotation:
             segs = np.hstack([quarter(segs[:, :2], rotation), quarter(segs[:, 2:], rotation)])
             corners = quarter(corners, rotation)
+        self.ink = segs / ppi                             # every line it draws, straight or slanting (plan_shift)
         H, V = _axis_segments(segs)
         self.corners = corners / ppi
         H, V = H / ppi, V / ppi

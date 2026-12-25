@@ -4,7 +4,10 @@ One offset places a whole sheet, and one number said how well it fits. But an en
 it may be drawn 2.7 ft from where the architect has it now, turned or in the opposite hand, on a sheet that otherwise lies on the
 plan to the inch. So once a sheet is laid (plan_align), every part of it is held against the plan's own walls there, and each ends as
 
-    agrees within N in / drawn elsewhere by N in and which way, turned or mirrored / nothing there to compare with
+    agrees within N in / drawn elsewhere by N in and which way, turned or mirrored / its place cannot be told / nothing there to compare with
+
+It agrees within N only where a move of more than N, or a mirror, would show (plan_shift): that a part lies well is no news where it would lie as
+well a foot to the left.
 
 The building is read in cells of CELL_IN, each by the walls within WINDOW cells round it: a size that asks for no room names. The
 answer is the `parts` of the registration, and every reader of a position (clash, sleeves, takeoff, 3D) asks it here (part_at).
@@ -16,15 +19,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy import ndimage as ND
 
+from lib import plan_shift
+
 #: the grid a building is read in, and how many cells wide the look round each is (7.5 ft: a bathroom)
 CELL_IN, WINDOW = 30.0, 3
 #: least wall face in a window that says anything, and how near a wall of the plan runs that may be the same wall: its other
 #: face, a finish. AGREES_SHARE of the faces decide what a window agrees within
 FACES_IN, NEAR_IN, AGREES_SHARE = 120.0, 6.0, 0.6
-#: a room moved along its own side walls shows it by its other walls alone: SLID_LINES of them, moved straight across by SLID_IN at most
-#: ROOM_IN from the next: as wide as a bath
-SLID_LINES, SLID_IN, ROOM_IN = 3, 40.0, 72.0
-#: ... and this much of them with no wall of the plan near it is a wall of its own, whatever the walls round it agree on
+#: this much wall face with no wall of the plan near it is a wall of its own, whatever the walls round it agree on
 BARE_IN = 96.0
 #: "agrees within" from here on is more than a finish and is said beside what stands there (in)
 SAID_IN = 3
@@ -53,7 +55,13 @@ OF_THE_PLAN, REACHES, CLOSE_IN = 0.40, 0.60, 2
 BEAM_AT_IN, BEAM_IN, BEAM_END_IN = 6.0, 96.0, 12.0
 
 WAYS = {"": (1, 1), "mirrored left to right": (-1, 1), "mirrored top to bottom": (1, -1), "turned half round": (-1, -1)}
-NOTHING, UNLIKE = ".", "x"
+NOTHING, UNLIKE, UNTOLD = ".", "x", "?"
+#: a part that all its ink says stands a few inches to 2 ft off, or in a mirror of its own (plan_shift.better), reaches over SHIFTED_CELLS cells next to
+#: each other, SHIFTED_CELLS of them with inside walls; SHIFTED_IN of its ink (MIRRORED_IN in a mirror, of which many more are tried) stand on the
+#: plan only so moved, and SHIFTED_SHARE of all it draws there
+SHIFTED_CELLS, SHIFTED_IN, MIRRORED_IN, SHIFTED_SHARE = 2, 240.0, 360.0, 0.5
+#: a part that fits as well moved as in a mirror is moved; and one of parts alike in a row (treads) is moved farther where that lays FARTHER more of it
+AS_WELL, FARTHER, FARTHER_IN = 0.9, 1.1, 60
 
 
 def _al():
@@ -181,27 +189,6 @@ def _votes(Q, P, way: Tuple[int, int]):
     return (V, W, who, room) if len(V) else None
 
 
-def _slid(Q, P):
-    """Lines of the sheet that lie on nothing and would lie, moved straight across, on lines of the plan that nothing lies on - whatever the
-    ends of either: a wall between two others keeps its ends when a bath is moved along them. [(axis, how far, which lines, how much of them
-    stands so on the next best place)]: a row of treads stands on itself at every step."""
-    AL = _al()
-    out = []
-    for i, ax in enumerate("xy"):
-        q, p = Q[ax], P[ax]
-        if len(q) < SLID_LINES or not len(p):
-            continue
-        n = np.maximum(((q[:, 2] - q[:, 1]) / AL.SAMPLE_IN).astype(int), 1)
-        line = np.repeat(np.arange(len(q)), n)
-        along = q[line, 1] + (np.arange(len(line)) - np.repeat(np.cumsum(n) - n, n) + 0.5) * AL.SAMPLE_IN
-        steps = np.arange(-SLID_IN, SLID_IN + 0.5)
-        on = np.array([np.bincount(line, weights=np.isfinite(_runs_on(p, q[line, 0] - s, along, AL.LINE_MATCH_IN)), minlength=len(q)) >= 0.7 * n for s in steps])
-        for s, k in zip(steps, on):
-            if abs(s) > AL.DISTINCT_IN and k.sum() >= SLID_LINES:
-                out.append((i, float(s), np.flatnonzero(k), on[np.abs(steps - s) > SAID_IN][:, k]))
-    return out
-
-
 def _hang_together(B: np.ndarray, room: float) -> np.ndarray:
     """A number for each box: one for all that lie `room` from the next."""
     gap = (np.maximum(B[:, None, :2], B[None, :, :2]) - np.minimum(B[:, None, 2:], B[None, :, 2:])).max(-1) <= room
@@ -309,21 +296,6 @@ def drawn_elsewhere(a, o, t, turned: bool = True) -> List[Dict[str, Any]]:
                 so, here = _weigh(so_moved, box)
                 if so >= ONLY_SO_IN and so >= (1.0 if whole else ONLY_TIMES) * here and lines.no_slip(so_moved, box):
                     found.append({"way": name, "at": at, "box": box, "so": so, "here": here})
-    for i, s, k, else_ in _slid(Q, P):
-        q = Q["xy"[i]][k]
-        B = q[:, [0, 1, 0, 2]] if i == 0 else q[:, [1, 0, 2, 0]]
-        lab, at = _hang_together(B, ROOM_IN), np.array([s, 0.0] if i == 0 else [0.0, s])
-        so_moved = None
-        for g in np.unique(lab):
-            m = lab == g
-            size = np.minimum(q[m, 2] - q[m, 1], AL.WALL_SAYS_IN)
-            if m.sum() < SLID_LINES or np.ptp(q[m, 0]) < CELL_IN or size.sum() < PART_IN or (else_[:, m] @ size).max() >= 0.6 * size.sum():
-                continue
-            box = np.r_[B[m][:, :2].min(0), B[m][:, 2:].max(0)]
-            so_moved = so_moved or list(lines.moved((1, 1), at))
-            so, here = _weigh(so_moved, box)
-            if so >= ONLY_SO_IN and so >= ONLY_TIMES * here and lines.no_slip(so_moved, box):
-                found.append({"way": "", "at": at, "box": box, "so": so, "here": here})
     found.sort(key=lambda g: g["here"] - g["so"])
     out: List[Dict[str, Any]] = []
     for g in found:
@@ -385,6 +357,51 @@ def _beams(o) -> Dict[str, np.ndarray]:
     return out
 
 
+def _how_far(laid, k: int, box: np.ndarray) -> np.ndarray:
+    """The move of the ink in the box that lays it best, as far as FARTHER_IN: a stair moved by three treads and a bit fits after a bit too."""
+    near, far = laid.stands("", None, box, [laid.moves[k]]), laid.farther(box, FARTHER_IN)
+    return far[0] if far[1] >= FARTHER * max(near, 1) else laid.moves[k]
+
+
+def _shifted(laid, told, walls: np.ndarray) -> List[Dict[str, Any]]:
+    """The parts of the sheet that all its ink there says stand a few inches to 2 ft off, or in a mirror of their own: [{way, at, cells, box, so, here}]."""
+    wide, n, out = plan_shift.WIDES[0], laid.cells[0] * laid.cells[1], []
+    count = lambda m: plan_shift.window(np.bincount(laid.of[m], minlength=n).reshape(1, *laid.cells) * 2.0, wide)[0]       # noqa: E731
+    all_, here = np.maximum(count(np.ones(len(laid.of), dtype=bool)), 1), count(laid.here)
+    won, so = laid.weigh()
+
+    def take(cells, way, at, weigh):
+        for c in ([_l == k for _l, n_ in (ND.label(cells, np.ones((3, 3))),) for k in range(1, n_ + 1)]):
+            if c.sum() < SHIFTED_CELLS or (c & walls).sum() < SHIFTED_CELLS:
+                continue
+            w, s = weigh(c)
+            if s[c].max() < (MIRRORED_IN if way else SHIFTED_IN) or ((here - w + s) / all_)[c].max() < SHIFTED_SHARE:
+                continue
+            q = np.argwhere(c)
+            box = np.r_[q.min(0), q.max(0) + 1] * CELL_IN + np.r_[laid.lo, laid.lo]
+            if way and laid.farther(box, FARTHER_IN)[1] >= AS_WELL * laid.stands(way, at(box), box):
+                continue                                # a row of things alike lies on the next row in a mirror and moved: neither is said
+            out.append({"way": way, "at": at(box), "cells": c, "so": float(s[c].max()), "here": float(w[c][s[c].argmax()]),
+                        "box": box})
+    best, left = told["better"], told["better"] >= 0
+    while left.any():
+        i, j = np.indices(laid.cells)
+        gain = np.where(left, told["so"][best, i, j] - told["won"][best, i, j], -np.inf)
+        k = int(best[np.unravel_index(gain.argmax(), gain.shape)])
+        near = left & (np.abs(laid.moves[best] - laid.moves[k]).max(-1) <= 2)
+        take(near, "", lambda box, k=k: -np.asarray(_how_far(laid, k, box), dtype=float), lambda c, k=k: (told["won"][k], told["so"][k]))
+        left &= ~near
+    for name, (ok, where, w, s) in told["mirror"].items():
+        ax = 0 if name == "mirrored left to right" else 1
+        left = ok & ~np.any([p["cells"] for p in out] or [np.zeros(laid.cells, dtype=bool)], axis=0)
+        while left.any():
+            c0 = float(where[left][(s - w)[left].argmax()])
+            near = left & (np.abs(where - c0) <= 2)
+            take(near, name, lambda box, c0=c0, ax=ax: np.array([-2 * c0, 0.0] if ax == 0 else [0.0, -2 * c0]), lambda c, w=w, s=s: (w, s))
+            left &= ~near
+    return sorted(out, key=lambda p: p["here"] - p["so"])
+
+
 def held(a, o, t, turned: bool = True) -> Optional[Dict[str, Any]]:
     """Every part of the sheet against the plan's walls there, at offset t (other = plan + t): {"rows", "origin", "cell",
     "elsewhere", "agree", "reach", "within"} in inches; None where the sheet draws no walls to hold."""
@@ -428,8 +445,13 @@ def held(a, o, t, turned: bool = True) -> Optional[Dict[str, Any]]:
     for d in range(SAID_IN - 1, int(NEAR_IN) + 1):      # ... how well a part agrees by its walls one by one
         worse = says & (cell != UNLIKE) & (_grid(pts, lo, shape, (wall > d + 0.5) & np.isfinite(wall)) * AL.SAMPLE_IN >= WALL_IN)
         cell[worse & (cell.astype("U1") <= str(d))] = str(d + 1) if d < NEAR_IN else UNLIKE
+    said = cell != NOTHING
+    laid = plan_shift.Laid(a.ink, o.ink - np.r_[t, t], lo, shape, CELL_IN)
+    told = plan_shift.told(laid)
     parts = []
     for g in drawn_elsewhere(a, o, t, turned)[:26]:
+        if g["way"] and laid.stands("", None, g["box"]) >= AS_WELL * laid.stands(g["way"], g["at"], g["box"]):
+            continue                                    # a part alike on both sides, moved: what follows says how far
         so, here = (sum(_grid(p, lo, shape, w) for p, _l, *both, _n in g["moved"] for w in (both[k],)) for k in (0, 1))
         seed = np.zeros(shape, dtype=bool)
         i0, i1 = ((g["box"][:2] - lo) / CELL_IN).astype(int), ((g["box"][2:] - lo) / CELL_IN).astype(int) + 1
@@ -449,13 +471,38 @@ def held(a, o, t, turned: bool = True) -> Optional[Dict[str, Any]]:
         cell[mine] = whose[mine] = chr(ord("A") + len(parts))
         # how the sheet has it, seen from the plan's: the plan's own place is way * mid - at
         parts.append({"way": g["way"], "by_in": [round(float(v), 1) for v in mid - (way * mid - g["at"])], "box": box, "lines_in": round(g["so"])})
+    for g in _shifted(laid, told, np.char.isdigit(cell) | (cell == UNLIKE)):
+        mine = g["cells"] & ~np.char.isupper(cell)
+        if g["way"] and not turned or mine.sum() < SHIFTED_CELLS:
+            continue
+        way, mid = np.array(WAYS[g["way"]]), (g["box"][:2] + g["box"][2:]) / 2
+        by = mid - (way * mid - g["at"])
+        same = next((k for k, p in enumerate(parts) if p["way"] == g["way"] and np.abs(np.array(p["by_in"]) - by).max() <= SAID_IN
+                     and (ND.binary_dilation(cell == chr(ord("A") + k), np.ones((3, 3))) & mine).any()), None)
+        if same is None and len(parts) >= 26:
+            break
+        cell[mine] = whose[mine] = chr(ord("A") + (len(parts) if same is None else same))
+        if same is None:
+            parts.append({"way": g["way"], "by_in": [round(float(v), 1) for v in by], "box": g["box"], "lines_in": round(g["so"])})
+        else:
+            box = parts[same]["box"]
+            parts[same]["box"] = np.r_[np.minimum(box[:2], g["box"][:2]), np.maximum(box[2:], g["box"][2:])]
+    # agrees within N only where a move of more than N would show
+    was, within = np.char.isdigit(cell), told["within"]
+    for d in range(1, plan_shift.WITHIN_IN + 1):
+        cell[(np.char.isdigit(cell) | (cell == NOTHING)) & (np.maximum(within, 1) == d) & ((cell == NOTHING) | (cell < str(d)))] = str(d)
+    cell[was & (within > plan_shift.WITHIN_IN)] = UNTOLD
+    # beside a part drawn elsewhere what agrees may be the walls round it: whose a thing there is, the part's or theirs, the drawing does not tell
+    beside_ = ND.binary_dilation(np.char.isupper(cell), np.ones((3, 3))) & np.char.isdigit(cell)
+    cell[beside_] = UNTOLD
     agree = np.isin(whose, [str(d) for d in range(1, CLOSE_IN + 1)])
-    said = cell != NOTHING
+    said |= np.char.isupper(cell)
     reach = [0.0, 0.0]
     if agree.any() and said.any():
         w, all_ = np.argwhere(agree), np.argwhere(said & ~np.char.isupper(cell))        # a part known to stand elsewhere is no corner left out
         reach = [float((w[:, i].max() - w[:, i].min() + 1) / (all_[:, i].max() - all_[:, i].min() + 1)) for i in (0, 1)]
-    return {"rows": ["".join(r) for r in cell.T], "origin": lo, "cell": CELL_IN, "elsewhere": parts,
+    least = np.where(cell == UNTOLD, np.where(beside_, plan_shift.NO_MOVE, np.minimum(told["least"], plan_shift.NO_MOVE)), 0)
+    return {"rows": ["".join(r) for r in cell.T], "least": {f"{i},{j}": int(least[i, j]) for i, j in np.argwhere(least)}, "origin": lo, "cell": CELL_IN, "elsewhere": parts,
             "agree": float(agree.sum() / max(said.sum(), 1)), "reach": reach, "cells": int(said.sum()), "faces_in": len(pts) * AL.SAMPLE_IN, "behind": behind,
             "within": max((int(c) for c in cell[np.char.isdigit(cell)]), default=None)}
 
@@ -475,7 +522,7 @@ def stored(got: Optional[Dict[str, Any]], ppi: float) -> Optional[Dict[str, Any]
     """`held`'s answer as a registration keeps it: plain numbers, in the plan's display pt."""
     if not got:
         return None
-    return {"rows": got["rows"], **({"behind": [round(got["behind"][0], 3), round(got["behind"][1])]} if got.get("behind") else {}), "origin": [round(float(v) * ppi, 2) for v in got["origin"]], "cell": round(got["cell"] * ppi, 4),
+    return {"rows": got["rows"], **({"least": got["least"]} if got.get("least") else {}), **({"behind": [round(got["behind"][0], 3), round(got["behind"][1])]} if got.get("behind") else {}), "origin": [round(float(v) * ppi, 2) for v in got["origin"]], "cell": round(got["cell"] * ppi, 4),
             "agree": round(got["agree"], 3), "within_in": got["within"],
             "elsewhere": [{"way": g["way"], "by_in": g["by_in"], "lines_in": g["lines_in"],
                            "box": [round(float(v) * ppi, 1) for v in g["box"]]} for g in got["elsewhere"]]}
@@ -483,13 +530,14 @@ def stored(got: Optional[Dict[str, Any]], ppi: float) -> Optional[Dict[str, Any]
 
 # ── what a reader asks ──────────────────────────────────────────────────────
 
-AGREES, ELSEWHERE, NOT_THE_PLANS, NOTHING_THERE = "agrees", "elsewhere", "not the plan's", "nothing there"
+AGREES, ELSEWHERE, NOT_THE_PLANS, NOTHING_THERE, NOT_TOLD = "agrees", "elsewhere", "not the plan's", "nothing there", "not told"
 
 
 def part_at(registration: Optional[dict], x: float, y: float) -> Optional[Tuple[str, Any]]:
     """What the part of the sheet at this point of the plan (display pt) is: (AGREES, within in) / (ELSEWHERE, its number in
     `elsewhere`) / (NOT_THE_PLANS, None): lines stand there that are no walls of the plan's (a wall, or the sheet's own pipes: its ink does not
-    say which) / (NOTHING_THERE, None): too few straight inside walls, pairs of lines, to say anything.
+    say which) / (NOT_TOLD, inches): it lies well, and moved by less than so many inches it would lie as well (None: by any move that was tried, or in a
+    mirror) / (NOTHING_THERE, None): too little is drawn there to say anything.
     None for a registration that keeps no parts: what was not looked at is not said to agree."""
     parts = (registration or {}).get("parts")
     if not parts:
@@ -501,7 +549,15 @@ def part_at(registration: Optional[dict], x: float, y: float) -> Optional[Tuple[
         return AGREES, int(c)
     if c.isupper():
         return ELSEWHERE, ord(c) - ord("A")
+    if c == UNTOLD:
+        n = (parts.get("least") or {}).get(f"{i},{j}")
+        return NOT_TOLD, n if n and n <= plan_shift.REACH_IN else None
     return (NOT_THE_PLANS if c == UNLIKE else NOTHING_THERE), None
+
+
+def not_told_words(least: Optional[int]) -> str:
+    return ("its place could not be told from the drawing by itself: " + (f"a move of less than {least} in would not show" if least else
+            "a move of up to 2 ft, or the opposite hand, might not show"))
 
 
 def length_words(inches: float) -> str:
@@ -553,11 +609,13 @@ def beside(registration: Optional[dict], x: float, y: float, sheet: str) -> Opti
         return None
     if got[0] == AGREES:
         return f"in this part {sheet} and the architect's plan agree only within {got[1]} in" if got[1] >= SAID_IN else None
+    if got[0] == NOT_TOLD:
+        return f"in this part of {sheet} {not_told_words(got[1])}"
     if got[0] == NOT_THE_PLANS:
         return (f"in this part lines of {sheet} (walls, or its own pipes and labels) have none of the architect's walls under them: nothing there "
                 "proves where this stands")
-    return f"in this part {sheet} shows too few straight inside walls to be checked by itself: this stands where the sheet as a whole puts it"
+    return f"in this part {sheet} draws too little that the plan has too to be checked by itself: this stands where the sheet as a whole puts it"
 
 
 __all__ = ["held", "stored", "of_the_plan", "part_at", "says", "beside", "elsewhere_why", "way_words", "wall_words", "length_words", "drawn_elsewhere",
-           "AGREES", "ELSEWHERE", "NOT_THE_PLANS", "NOTHING_THERE"]
+           "not_told_words", "AGREES", "ELSEWHERE", "NOT_THE_PLANS", "NOTHING_THERE", "NOT_TOLD"]

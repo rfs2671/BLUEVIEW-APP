@@ -273,6 +273,7 @@ def not_held(rows: Iterable[dict]) -> List[dict]:
     """One line for each set of drawings: on which sheets, and how many of the pipes and holes of each, stand where that part of the sheet
     cannot be checked by itself."""
     n: Dict[Tuple, Counter] = defaultdict(Counter)
+    least: Dict[Tuple, List[Optional[int]]] = defaultdict(list)
     for r in rows:
         reg = r.get("registration") or {}
         if not reg.get("parts"):
@@ -281,19 +282,34 @@ def not_held(rows: Iterable[dict]) -> List[dict]:
         at = _spot(r.get("footprint_arch"))
         spots = [at] if at else [((s[0] + s[2]) / 2, (s[1] + s[3]) / 2) for s in r.get("segments") or ()]
         for x, y in spots:
-            state = P.part_at(reg, x, y)[0]
+            state, size = P.part_at(reg, x, y)
             n[key]["all"] += 1
             n[key][state] += 1
+            if state == P.NOT_TOLD:
+                least[key].append(size)
     by: Dict[Any, List[Tuple[str, str, Counter]]] = defaultdict(list)
     for (track, sheet, arch), c in sorted(n.items(), key=lambda kv: tuple(map(str, kv[0]))):
-        if c[P.NOT_THE_PLANS] or c[P.NOTHING_THERE]:
+        if c[P.NOT_THE_PLANS] or c[P.NOTHING_THERE]:          # (NOT_TOLD has a line of its own)
             by[track].append((sheet, arch, c))
-    return [{"what": "parts of a sheet with nothing to compare with", "track": track, "sheets": list(dict.fromkeys(s for sheet, arch, _c in got for s in (sheet, arch))),
-             "why": "Some risers, pieces of pipe and holes stand in a part of their sheet that cannot be checked by itself: it shows too few straight inside "
-                    "walls there, or lines (walls, or its own pipes and labels) with none of the architect's walls under them. They are compared where the "
+    out = [{"what": "parts of a sheet with nothing to compare with", "track": track, "sheets": list(dict.fromkeys(s for sheet, arch, _c in got for s in (sheet, arch))),
+             "why": "Some risers, pieces of pipe and holes stand in a part of their sheet that cannot be checked by itself: it draws too little there "
+                    "that the plan has too, or lines (walls, or its own pipes and labels) with none of the architect's walls under them. They are compared where the "
                     "sheet as a whole puts them: " + "; ".join(f"{_number(sheet)} on {_number(arch)}, {c[P.NOTHING_THERE] + c[P.NOT_THE_PLANS]} of {c['all']}"
                                                                for sheet, arch, c in got)}
             for track, got in by.items()]
+    told: Dict[Any, List[Tuple]] = defaultdict(list)
+    for key in sorted(least, key=lambda k: tuple(map(str, k))):
+        told[key[0]].append(key)
+    for track, keys in told.items():
+        sizes = {k: None if None in least[k] else max(least[k]) for k in keys}
+        out.append({"what": "parts of a sheet whose place the drawing does not tell", "track": track,
+                    "sheets": list(dict.fromkeys(s for _t, sheet, arch in keys for s in (sheet, arch))),
+                    "why": "The place of some risers, pieces of pipe and holes could not be told from the drawing by itself: that part of the sheet lies on the "
+                           "plan, and moved it would lie there as well. " + "; ".join(
+                               f"{_number(sheet)} on {_number(arch)}, {n[(t, sheet, arch)][P.NOT_TOLD]} of {n[(t, sheet, arch)]['all']}: "
+                               + (f"a move of less than {sizes[(t, sheet, arch)]} in would not show" if sizes[(t, sheet, arch)] else
+                                  "a move of up to 2 ft, or the opposite hand, might not show") for t, sheet, arch in keys) + "."})
+    return out
 
 
 __all__ = ["hold_apart", "walls_apart", "say_beside", "not_held", "KIND"]

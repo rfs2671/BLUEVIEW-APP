@@ -347,9 +347,18 @@ BEHIND_IN, LONE_GAP_IN = 240.0, 12.0
 #: ... and where less than this share of the background agrees, that the structure stands in the plan's walls does not say whose it is (a core,
 #: a corridor and a party wall lie alike in two buildings of one block): a floor next to it that stands by itself must vouch for the sheet
 BEHIND_AGREES = 0.50
-#: a wall is held along its length by a wall of the plan or, where the reader has none, by two lines of the plan of HELD_LINE_IN or more, one
-#: beside each face; NAMED_BARE_IN of it in neither is said, whatever holds the rest
-HELD_LINE_IN, NAMED_BARE_IN = 12.0, 48.0
+#: a wall is held along its length by a wall of the plan or, where the reader has none, by a wall drawn in lines: two lines of the plan of
+#: HELD_LINE_IN or more on its two faces (ON_FACE_IN), closed across at an end of them (CLOSED_IN). Two loose lines beside it are no wall:
+#: moved a few inches it would find two others. What stands between such lines only is said to be of no known place, neither right nor
+#: wrong. NAMED_BARE_IN of it in nothing is said, whatever holds the rest
+HELD_LINE_IN, NAMED_BARE_IN, ON_FACE_IN, CLOSED_IN = 12.0, 48.0, 2.0, 3.0
+#: so many columns or walls are named in a sheet's line, and the rest counted
+COLUMNS_SAID = 4
+#: two walls of the plan on one line with no more than this between them (a post, a sleeve) may be the one wall of the structure
+JOINED_IN = 12.0
+#: along its own line a wall is where the plan's wall, or a line across it, ends with it (AT_END_IN); a copy moved by more than TOLD_IN, up
+#: to SLID_IN, must not end as well. In a wall of the plan of its own length whose two ends are both off by the same, it is drawn elsewhere
+AT_END_IN, TOLD_IN, SLID_IN = 1.5, 5, 24
 #: where the structure is the same both ways, this many samples of the sheet's other lines say which (plan_align.seen_otherwise)
 TWIN_LEAST = 30
 
@@ -594,9 +603,17 @@ def _steps(m: tuple) -> np.ndarray:
     return ((np.arange(n) + 0.5) / n - 0.5) * m[2]
 
 
-def _held_along(m: tuple, boxes: Sequence[tuple], lines: Optional[np.ndarray] = None) -> np.ndarray:
-    """Which steps of a wall lie in a wall of the plan, the plan's finish either way; or, where the plan's reader has no wall, between two
-    lines of the plan that run along it, one beside each face (`lines` [x0, y0, x1, y1] in inches: a wall at a slant has a box, no body)."""
+def _along_across(m: tuple, lines: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Both ends of every line of the plan ([x0, y0, x1, y1] in inches) along a wall from its middle, and across it."""
+    u, n = m[1], np.array([-m[1][1], m[1][0]])
+    P, Q = lines[:, :2] - m[0], lines[:, 2:] - m[0]
+    return np.stack([P @ u, Q @ u], 1), np.stack([P @ n, Q @ n], 1)
+
+
+def _held_along(m: tuple, boxes: Sequence[tuple], lines: Optional[np.ndarray] = None, loose: bool = False) -> np.ndarray:
+    """Which steps of a wall lie in a wall of the plan, the plan's finish either way; or, where the plan's reader has no wall (one at a slant
+    has a box, no body), in one drawn by two of its `lines` on the wall's faces and closed across at an end. `loose`: between any two that
+    run along it, one beside each face: that is no wall, and says only that the plan is not bare there."""
     s, u = _steps(m), m[1]
     n = np.array([-u[1], u[0]])
     out = np.zeros(len(s), dtype=bool)
@@ -608,8 +625,9 @@ def _held_along(m: tuple, boxes: Sequence[tuple], lines: Optional[np.ndarray] = 
         out |= np.abs(d @ b[1] + s * (u @ b[1])) <= b[2] / 2 + BODY_TOL_IN
     if out.all() or lines is None or not len(lines):
         return out
-    P, Q = lines[:, :2] - m[0], lines[:, 2:] - m[0]
-    a, c = np.stack([P @ u, Q @ u], 1), np.stack([P @ n, Q @ n], 1)
+    a, c = _along_across(m, lines)
+    over = (np.ptp(a, 1) <= 0.035 * np.ptp(c, 1) + 0.05) & (np.abs(c).min(1) <= m[3] / 2 + ON_FACE_IN) & (np.ptp(c, 1) >= m[3] / 2)
+    over = np.c_[a[over].mean(1), c[over].min(1), c[over].max(1)]
     keep = (np.ptp(c, 1) <= 0.035 * np.ptp(a, 1)) & (np.ptp(a, 1) >= HELD_LINE_IN) & (a.min(1) <= m[2] / 2) & (a.max(1) >= -m[2] / 2)
     lo, hi, c = a[keep].min(1), a[keep].max(1), c[keep].mean(1)
     near = np.abs(c) <= m[3] / 2 + 60
@@ -617,12 +635,61 @@ def _held_along(m: tuple, boxes: Sequence[tuple], lines: Optional[np.ndarray] = 
     alone = ~AL.patterned(np.stack([c, lo, hi], 1))             # the treads of a stair are no wall
     lo, hi, c = lo[alone], hi[alone], c[alone]
     runs = (lo[:, None] - 1 <= s) & (hi[:, None] + 1 >= s)
-    face = [np.flatnonzero((side * c - m[3] / 2 >= -BODY_TOL_IN) & (side * c - m[3] / 2 <= FINISH_IN + 0.5)) for side in (-1, 1)]
+    out_by = (-BODY_TOL_IN, FINISH_IN + 0.5) if loose else (-ON_FACE_IN, ON_FACE_IN)
+    face = [np.flatnonzero((side * c - m[3] / 2 >= out_by[0]) & (side * c - m[3] / 2 <= out_by[1])) for side in (-1, 1)]
     for i in face[0]:
         for j in face[1]:
             gap = c[j] - c[i]
+            both = np.array([max(lo[i], lo[j]), min(hi[i], hi[j])])
+            if not loose and not (len(over) and ((np.abs(over[:, :1] - both).min(1) <= CLOSED_IN) & (over[:, 1] <= c[i] + BODY_TOL_IN)
+                                                 & (over[:, 2] >= c[j] - BODY_TOL_IN)).any()):
+                continue
             next_ = (np.abs(c - (c[i] - gap)) <= 0.5) | (np.abs(c - (c[j] + gap)) <= 0.5)        # ... nor is one step of a row
             out |= runs[i] & runs[j] & ~runs[next_].any(0)
+    return out
+
+
+def _own_line(m: tuple, boxes: Sequence[tuple], lines: Optional[np.ndarray]) -> Tuple[Optional[float], bool]:
+    """A wall that stands on the plan, along its own line: (how far it is drawn from the plan's wall of its own length, or None;
+    whether the plan shows where it begins and ends: a copy moved along by more than TOLD_IN would not end as well)."""
+    n = np.array([-m[1][1], m[1][0]])
+    ends, own = [], []
+    for b in boxes:
+        d = b[0] - m[0]
+        if abs(m[1] @ b[1]) < 0.99 or not -BODY_FIT_IN <= b[3] - m[3] <= FINISHED_IN or abs(d @ m[1]) > (b[2] + m[2]) / 2 or \
+                abs(d @ n) > max((b[3] - m[3]) / 2 + 2 * BODY_TOL_IN, FINISH_IN + 0.5):
+            continue
+        ends += [float(d @ m[1]) - b[2] / 2, float(d @ m[1]) + b[2] / 2]
+        own += [float(d @ m[1])] if abs(b[2] - m[2]) <= 2 * BODY_TOL_IN else []
+    body, cross = np.array(ends), np.zeros(0)
+    if lines is not None and len(lines):
+        a, c = _along_across(m, lines)
+        on = ((np.ptp(a, 1) <= 0.035 * np.ptp(c, 1) + 0.05) & (np.ptp(c, 1) >= 0.8 * m[3]) & (c.min(1) <= m[3] / 2 - 1) & (c.max(1) >= 1 - m[3] / 2)
+              & (np.abs(c).max(1) <= m[3] / 2 + 30))
+        cross = a[on].mean(1)
+    by = np.arange(-SLID_IN, SLID_IN + 1.0)
+    fits, met = np.zeros(len(by)), np.zeros(len(by), dtype=int)
+    for e in (-m[2] / 2, m[2] / 2):         # an end of the plan's own wall says more than a line that crosses it
+        near = lambda at: (np.abs(at[:, None] - (e + by)).min(0) <= AT_END_IN if len(at) else np.zeros(len(by), dtype=bool))      # noqa: E731
+        fits += np.where(near(body), 2, np.where(near(cross), 1, 0))
+        met += near(body) | near(cross)
+    here = np.where(met == 2, fits, 0)[np.abs(by) <= TOLD_IN].max()         # one end that meets something says little: any wall slid along does
+    told = bool(here > 0 and here > fits[np.abs(by) > TOLD_IN].max())
+    slid = -min(own, key=abs) if own else None
+    return (slid if slid is not None and abs(slid) >= APART_IN else None), told
+
+
+def _end_to_end(boxes: Sequence[tuple]) -> List[tuple]:
+    """Every two walls of the plan on one line, as thick, with no more than JOINED_IN between them, as the one wall they make."""
+    out = []
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            d = b[0] - a[0]
+            s, gap = float(d @ a[1]), abs(d @ a[1]) - (a[2] + b[2]) / 2
+            if abs(a[1] @ b[1]) > 0.99 and abs(d @ np.array([-a[1][1], a[1][0]])) <= BODY_TOL_IN and abs(a[3] - b[3]) <= BODY_TOL_IN \
+                    and -BODY_TOL_IN <= gap <= JOINED_IN:
+                lo, hi = min(-a[2] / 2, s - b[2] / 2), max(a[2] / 2, s + b[2] / 2)
+                out.append((a[0] + (lo + hi) / 2 * a[1], a[1], hi - lo, max(a[3], b[3])))
     return out
 
 
@@ -630,15 +697,29 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
     """The structure's walls held against the plan's one by one: {"apart": [{"at": member, "to": its box, "by": [x, y] in, "way"}] - drawn
     elsewhere, "bare": {member: inches of it in no wall of the plan} - all others of which the plan does not have that much, "rooms":
     [member] - inside the building and in no wall of the plan, "stand_in": inches of the walls inside that stand, "lone_in": of those that
-    touch no other, "weak": [member] - of all that touch no other, those that stand in none or only in one thinner than they are}."""
+    touch no other, "weak": [member] - of all that touch no other, those that stand in none or only in one thinner than they are,
+    "untold": [member] - between loose lines of the plan only, "ends": [member] - in a wall of the plan that does not show where along
+    it they begin and end}."""
     walls = [k for k, m in enumerate(members) if not _is_post(m)]
     B = [b for b in boxes if not _is_post(b)]
-    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0, "weak": []}
+    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0, "weak": [], "untold": [], "ends": []}
     if not walls or not B:
         return out
     in_ = {k: [b for b in B if _stand_in(members[k], b)] for k in walls}
     held = {k: _held_along(members[k], B, lines) for k in walls}
     up = {k: stands[k] >= 0.5 or bool(in_[k]) or held[k].mean() >= 0.5 for k in walls}
+    # one that only lines hold gives way to a wall the plan's reader has, straight across, that holds it as well and that nothing stands in
+    free = [b for b in B if not any(up[q] and _stand_in(members[q], b) for q in walls)]
+    for k in walls:
+        if up[k] and stands[k] < 0.5 and not in_[k] and members[k][2] >= APART_LEAST_IN:
+            c, u, long_, thick_ = members[k]
+            n = np.array([-u[1], u[0]])
+            if _held_along(members[k], B).mean() < 0.5 and any(
+                    abs(b[1] @ u) > 0.99 and APART_IN <= abs((b[0] - c) @ n) <= SLID_IN
+                    and _held_along((c + ((b[0] - c) @ n) * n, u, long_, thick_), [b]).mean() >= held[k].mean() for b in free):
+                up[k] = False
+    beside = {k: held[k] | _held_along(members[k], B, lines, loose=True) for k in walls}
+    untold = {k for k in walls if not up[k] and beside[k].mean() >= 0.5}
     # one that lies in a thinner wall only may have its own beside it: a partition is no concrete wall
     thin = {k for k in walls if up[k] and in_[k] and all(b[3] < members[k][3] - BODY_TOL_IN for b in in_[k])}
     ends = np.array([b[0] + s * b[1] * b[2] / 2 for b in B for s in (-1, 1)])
@@ -652,9 +733,9 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
     apart = (np.maximum(end[:, None, :2], end[None, :, :2]) - np.minimum(end[:, None, 2:], end[None, :, 2:])).max(-1) - LONE_GAP_IN
     lone = [k for i, k in enumerate(walls) if inside(members[k]) and (np.delete(apart[i], i) > 0).all()]
     out["lone_in"] = float(sum(members[k][2] for k in lone if up[k]))
-    out["weak"] = [k for k in lone if (not up[k] or k in thin) and members[k][2] >= ROOM_WALL_IN]
+    out["weak"] = [k for k in lone if (not up[k] or k in thin) and k not in untold and members[k][2] >= ROOM_WALL_IN]
     loose = [k for k in walls if (not up[k] or k in thin) and members[k][2] >= APART_LEAST_IN]
-    out["rooms"] = [k for k in loose if k not in thin and inside(members[k]) and members[k][2] >= ROOM_WALL_IN]
+    out["rooms"] = [k for k in loose if k not in thin and k not in untold and inside(members[k]) and members[k][2] >= ROOM_WALL_IN]
     # a wall of the plan is taken when the structure stands in half of it: a short piece does not take a long wall
     bare = [b for b in B if sum(members[k][2] for k in walls if up[k] and k not in thin and _stand_in(members[k], b)) < 0.5 * b[2]
             and not any(up[k] and k not in thin and _stand_in(b, members[k]) for k in walls)]
@@ -687,20 +768,20 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
                 near = [b for b in of_size(k, B) if k not in taken and np.abs(members[k][0] - b[0] - at).max() <= 2 * MOVED_LIKE_IN]
                 if near:
                     taken[k] = (None, min(near, key=lambda b: float(np.abs(members[k][0] - b[0] - at).max())))
+    whole = B + _end_to_end(free)
     for k in loose:
         if k in taken:
             continue
         c, u, _l, _t = members[k]
         n = np.array([-u[1], u[0]])
         # straight across, any free wall of the plan that would hold it whole may be it: only where that is one, of its own length, is it said
-        near = [b for b in B if abs(b[1] @ u) > 0.99 and -(BODY_TOL_IN if k in thin else BODY_FIT_IN) <= b[3] - _t <= FINISHED_IN
+        near = [b for b in whole if abs(b[1] @ u) > 0.99 and -(BODY_TOL_IN if k in thin else BODY_FIT_IN) <= b[3] - _t <= FINISHED_IN
                 and abs((c - b[0]) @ n) <= LONE_REACH_IN and abs((c - b[0]) @ b[1]) <= max((b[2] - _l) / 2, 0.0) + 2 * FINISH_IN
                 and b[2] >= _l - 2 * FINISH_IN and not _stand_in(members[k], b) and not any(b is t for _w, t in taken.values())
                 and not any(_stand_in(members[q], b) and abs((members[q][0] - (c - ((c - b[0]) @ n) * n)) @ u) < (members[q][2] + _l) / 2 - 2 * FINISH_IN
                             for q in walls if up[q] and q not in thin)]
         off = [float((c - b[0]) @ n) for b in near]
         b = near[int(np.argmin(np.abs(off)))] if near and max(off) - min(off) <= APART_IN else None
-        free = [x for x in B if not any(up[q] and _stand_in(members[q], x) for q in walls)] if b is not None else []
         if b is not None and any(                           # ... nor walls of the plan end to end, or one its reader has not read
                 abs(d) >= APART_IN and min(abs(d - v) for v in off) > APART_IN and _held_along((c - d * n, u, _l, _t), free, lines).mean() >= 0.9
                 for d in np.arange(-LONE_REACH_IN, LONE_REACH_IN + 1, 2 * BODY_TOL_IN)):
@@ -713,8 +794,21 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
             out["apart"].append({"at": k, "to": b, "by": [round(float(v), 1) for v in by], "way": way})
     said = {g["at"] for g in out["apart"]}
     for k in walls:
-        bare = members[k][2] * (1.0 - float(held[k].mean()))
-        if k not in said and members[k][2] >= APART_LEAST_IN and bare >= (NAMED_BARE_IN if up[k] else 0.0):
+        if k in said or members[k][2] < APART_LEAST_IN:
+            continue
+        if k in untold:
+            out["untold"].append(k)
+        elif up[k]:
+            c, u, long_, _t = members[k]
+            slid, told = _own_line(members[k], B, lines)
+            if slid is not None:
+                out["apart"].append({"at": k, "to": (c - slid * u, u, long_, _t), "by": [round(float(v), 1) for v in slid * u], "way": None})
+                said.add(k)
+            elif not told:
+                out["ends"].append(k)
+    for k in walls:
+        bare = members[k][2] * (1.0 - float(beside[k].mean()))          # where the plan has lines, it is not said to have no wall
+        if k not in said and k not in untold and members[k][2] >= APART_LEAST_IN and bare >= (NAMED_BARE_IN if up[k] else 0.0):
             out["bare"][k] = bare
     return out
 
@@ -808,6 +902,12 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
               **{k: wc[k] for k in WITNESS_KEYS if wc.get(k) and registration.get("witness") != AL.SISTER})
     if wc["ok"] and wc.get("remarks"):
         rg["remarks"] = list(registration.get("remarks") or ()) + list(wc["remarks"])
+    if wc["ok"] and wc.get("columns_apart"):
+        # the columns are said to agree by none that reads this pair: some of them stand in no column of the plan
+        rg["columns_apart"] = wc["columns_apart"]
+        n, m = len(wc["columns_apart"]), wc["columns_of"]
+        for key in ("confirmation", "wall_check_kind"):
+            rg[key] = re.sub(r"^(the )?column(s| bodies)|(?<=and )column(s| bodies)", f"{m - n} of {m} columns", rg[key]) if rg.get(key) else rg.get(key)
     if wc["ok"] and wc.get("walls_apart"):
         rg["walls_apart"] = wc["walls_apart"]
         rg["remarks"] = list(rg.get("remarks") or ()) + [
@@ -1061,7 +1161,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         # a wall drawn as the storey's under this floor is not looked for on this floor's plan (plan_clash says that it is not compared)
         under = {k for k in range(len(placed)) if (whose[k].get("attrs") or {}).get("drawn_as") == "below"}
         each.update(rooms=[q for q in each["rooms"] if q not in under], weak=[q for q in each["weak"] if q not in under],
-                    bare={k: v for k, v in each["bare"].items() if k not in under})
+                    bare={k: v for k, v in each["bare"].items() if k not in under}, untold=[q for q in each["untold"] if q not in under])
         behind_it, agrees, own = registration.get("parts"), None, 2 * sum(m[2] for m in placed if not _is_post(m))
         faint = False
         if behind_it:
@@ -1128,13 +1228,29 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
             if ours is False and vouched:
                 out["whose"] = (f"only {agrees:.0%} of the parts of the building drawn behind the structure agree with the plan's; it stands "
                                 f"in the plan's walls, and {vouched}")
-            # the walls are named one by one; the columns are counted
-            cols = [q for q, m in enumerate(placed) if _is_post(m)]
-            loose = sum(1 for q in cols if stands[q] < 0.5 and _held_along(placed[q], [], lines).mean() < 0.5
-                        and not any(_in_body(placed[q][0], b) for b in boxes))
             out["remarks"] = [out["whose"]] if out.get("whose") else []
+            # a column stands in a column of the plan or it is named: in a wall, a partition or a room it is no agreement
+            cols = [q for q, m in enumerate(placed) if _is_post(m) and q not in under]
+            loose = [q for q in cols if not any(_in_body(placed[q][0], b) for b in boxes if _is_post(b))]
             if loose:
-                out["remarks"] += [f"{loose} of the structure's {len(cols)} columns stand{'s' if loose == 1 else ''} in no column or wall that the architect's plan draws"]
+                lo = np.min([m[0] for m in placed] + [b[0] for b in boxes], axis=0)
+                name = lambda q: (f"{tags[q]}, " if tags[q] else "") + (                                               # noqa: E731
+                    f"{placed[q][2]:.0f} x {placed[q][3]:.0f} in at {PARTS.length_words(placed[q][0][0] - lo[0])} across and "
+                    f"{PARTS.length_words(placed[q][0][1] - lo[1])} down")
+                out["columns_apart"] = [{"tag": tags[q], "name": name(q),
+                                         "drawn": _corners(placed[q], ppi)} for q in loose]
+                out["columns_of"] = len(cols)
+                more = len(loose) - COLUMNS_SAID
+                out["remarks"] += [f"{len(loose)} of the structure's {len(cols)} columns stand{'s' if len(loose) == 1 else ''} in no column that the architect's "
+                                   "plan draws (from the building's upper left corner): " + "; ".join(name(q) for q in loose[:COLUMNS_SAID]) + (f"; and {more} more" if more > 0 else "")]
+            n = sum(1 for m in placed if not _is_post(m) and m[2] >= APART_LEAST_IN)
+            out["walls_of"], out["walls_untold"], out["walls_ends"] = n, len(each["untold"]), len(each["ends"])
+            if each["untold"]:
+                out["remarks"] += [f"the place of {len(each['untold'])} of the structure's {n} walls could not be told: the architect's plan draws only loose "
+                                   "lines there (" + "; ".join(_wall_name(whose[q], placed[q]) for q in each["untold"][:COLUMNS_SAID]) + ")"]
+            if each["ends"]:
+                out["remarks"] += [f"where {len(each['ends'])} of the structure's {n} walls begin and end along their line could not be told: the "
+                                   f"architect's plan does not show both ends, and a slide of {TOLD_IN + 1} in or more might not be seen"]
     if out["ok"]:           # does it stand better the other way round?
         why = _stands_better_otherwise(placed, {"pts": np.asarray(pts), "thick": np.asarray(thick), "along": np.asarray(along),
                                                 "whole": np.asarray(whole)}, boxes, mine,
@@ -2473,7 +2589,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
                 reg_row.update({k: rg[k] for k in ("wall_check", "wall_check_kind", "frame_only", "independently_confirmed", "doubt_in", "lined_up",
-                                                   "remarks", "walls_apart", *WITNESS_KEYS)
+                                                   "remarks", "walls_apart", "columns_apart", *WITNESS_KEYS)
                                 if rg.get(k) is not None})
                 if rg.get("proven_by"):
                     reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS if k != "parts"})      # the background's, not the structure's: its remarks say it

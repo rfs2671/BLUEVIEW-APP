@@ -118,8 +118,8 @@ scripts/clash_report.py from these flags.
 """
 from __future__ import annotations
 
-import itertools
 import hashlib
+import itertools
 import math
 import re
 from collections import defaultdict
@@ -579,8 +579,19 @@ def _series(sheet: Any) -> str:
 
 
 #: ruling 116 was made on one real riser that two neighbouring floors draw at the second place; as built it runs straight up. The rule below
-#: would now ask about it again, so what was ruled stays ruled: (tag, the sheets at the second place, how far off, in).
-RULED_DRAFTING = (("V-4", ("P-204.00", "P-205.00"), 23.8),)
+#: would now ask about it again, so what was ruled stays ruled, on the drawing file it was ruled on and on no other: (digest of that file's
+#: hash, tag, the sheets at the second place, how far off, in). Rows that do not say what file they are of are asked about like any.
+RULED_DRAFTING = (("cfe43473509a9d90d3585be1", "V-4", ("P-204.00", "P-205.00"), 23.8),)
+
+
+def file_digest(file_hash: Any) -> Optional[str]:
+    return hashlib.sha256(str(file_hash).encode("utf-8")).hexdigest()[:24] if file_hash else None
+
+
+def of_their_files(plumbing: Iterable[dict], pages: Iterable[dict]) -> List[dict]:
+    """The plumbing rows, each with the digest of the file its sheet is of (its page says it)."""
+    digest = {str(p.get("page_id")): file_digest(p.get("file_hash")) for p in pages}
+    return [dict(r, file_digest=digest.get(str(r.get("plumbing_page_id")))) for r in plumbing]
 
 
 def _climb(level: str) -> Tuple[float, str]:
@@ -608,7 +619,7 @@ def _riser_readings(plumbing: Iterable[dict], tol: float) -> Dict[Tuple, List[di
             if len(rs) != 1 and not (len({_a_page_id(r) for r in rs}) == len(rs) and all(_K.row_levels(r) for r in rs)):
                 continue
             fl = sorted({l for r in rs for l in _K.row_levels(r)} or set(_K.floors_of((rs[0].get("a_sheet") or {}).get("sheet_title"))), key=_climb)
-            got.append({"sheet": sh, "at": rs[0]["footprint_arch"], "floors": fl})
+            got.append({"sheet": sh, "at": rs[0]["footprint_arch"], "floors": fl, "file": rs[0].get("file_digest")})
         out[key] = sorted(got, key=lambda g: (
             _climb(g["floors"][0]) if all(x["floors"] for x in got) else (0.0, ""), _K.plan_number(g["sheet"]) or ("", 0), g["sheet"]))
     return out
@@ -644,7 +655,8 @@ def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN, ruled:
             idx = [got.index(g) for g in h]
             beside = any(b - a == 1 for a, b in itertools.combinations(sorted(idx), 2)) or any(len(g["floors"]) > 1 for g in h)
             off = round(inches(math.dist((h[0]["at"]["x"], h[0]["at"]["y"]), (cx, cy))), 1)
-            named = any(tag == t and tuple(sorted(g["sheet"] for g in h)) == sh and abs(off - o) <= 0.5 for t, sh, o in RULED_DRAFTING)
+            named = any({g["file"] for g in h} == {f} and tag == t and tuple(sorted(g["sheet"] for g in h)) == sh and abs(off - o) <= 0.5
+                        for f, t, sh, o in RULED_DRAFTING)
             if ruled and clear and off > agree_in and (named or not beside):
                 for g in h:
                     outvoted[(track, g["sheet"], tag)] = {
@@ -1737,7 +1749,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     from lib import plan_clash_parts as PT
     pages, structure = list(pages), list(structure)
     # a part of a sheet that stands elsewhere on the plan is not compared as if it stood right: it is one difference between the plans
-    plumbing, sleeves, redraw, apart = PT.hold_apart(plumbing, sleeves, redraw)
+    plumbing, sleeves, redraw, apart = PT.hold_apart(of_their_files(plumbing, pages), sleeves, redraw)
     res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
                             redraw=redraw, facts=facts, skips=list(skips or ()))
     PT.say_beside(res["flags"] + res["within_tolerance"], plumbing + sleeves, structure)
@@ -1745,7 +1757,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     if apart:
         res["part_differences"] = apart
         res["summary"]["part_differences"] = len(apart)
-    res["limits"] = list(res.get("limits") or []) + plans_set_aside(pages) + PT.not_held(plumbing + sleeves)
+    res["limits"] = list(res.get("limits") or []) + plans_set_aside(pages) + PT.not_held(plumbing + sleeves) + no_pipes_there(structure, plumbing + sleeves)
     extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
                           "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
              for r in pair_refusals or ()]
@@ -1754,6 +1766,18 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
         res["summary"]["not_checked"] = len(res["not_checked"])
         res["summary"]["pairs_refused"] = res["summary"].get("pairs_refused", 0) + len(extra)
     return res
+
+
+def no_pipes_there(structure: Iterable[dict], plumbing: Iterable[dict]) -> List[dict]:
+    """One line a track, with the limits: the framing sheets that lie on a plan no plumbing sheet lies on."""
+    piped = {(r.get("track"), _a_page_id(r)) for r in plumbing}
+    by: Dict[Any, Dict[str, str]] = defaultdict(dict)
+    for r in structure:
+        if r.get("s_sheet") and r.get("a_sheet") and (r.get("track"), _a_page_id(r)) not in piped:
+            by[r.get("track")][str(r["s_sheet"].get("sheet_number"))] = str(r["a_sheet"].get("sheet_number"))
+    return [{"what": "floors with no plumbing sheet", "track": t, "sheets": sorted(got),
+             "why": "No plumbing sheet lies on the floor of " + ", ".join(f"{s} ({a})" for s, a in sorted(got.items())) + ": nothing was compared there."}
+            for t, got in sorted(by.items(), key=lambda kv: str(kv[0]))]
 
 
 def plans_set_aside(pages: Iterable[dict]) -> List[dict]:

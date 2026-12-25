@@ -173,7 +173,7 @@ def test_what_of_the_structure_stands_in_no_wall_is_said_with_the_position():
     reg = W.fit()
     got = W.check(W.elements(W.WALLS + more), {"bodies": W.bodies(W.WALLS)}, reg)
     rg = ST.with_wall_check(reg, got)
-    assert got["ok"] and rg["remarks"] and "the rest in none that was read there" in AL.position_basis(rg), got
+    assert got["ok"] and rg["remarks"] and AL.position_basis(rg).count("where the architect's plan has no wall") == 3, got
 
 
 def test_a_lot_that_lies_elsewhere_is_said_or_refuses():
