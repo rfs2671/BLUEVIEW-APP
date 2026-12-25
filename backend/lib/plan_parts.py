@@ -33,8 +33,8 @@ SAID_IN = 3
 SHIFT_IN, FLAT_IN, PART_IN, PART_LINES, PART_GAP_IN, CORE_GAP_IN = 132.0, 480.0, 100.0, 4, 48.0, 240.0
 ONLY_SO_IN, ONLY_TIMES = 120.0, 2.0
 #: a sheet drawn over the plan (`traces`) is of it when this share of its parts agrees within CLOSE_IN, and what agrees reaches over
-#: this much of the building each way
-OF_THE_PLAN, REACHES, CLOSE_IN = 0.40, 0.35, 2
+#: this much of the building each way (right sheets 0.85 and up; the core alone of another building's 0.43)
+OF_THE_PLAN, REACHES, CLOSE_IN = 0.40, 0.60, 2
 
 WAYS = {"": (1, 1), "mirrored left to right": (-1, 1), "mirrored top to bottom": (1, -1), "turned half round": (-1, -1)}
 NOTHING, UNLIKE = ".", "x"
@@ -276,7 +276,7 @@ def held(a, o, t, turned: bool = True) -> Optional[Dict[str, Any]]:
     said = cell != NOTHING
     reach = [0.0, 0.0]
     if agree.any() and said.any():
-        w, all_ = np.argwhere(agree), np.argwhere(said)
+        w, all_ = np.argwhere(agree), np.argwhere(said & ~np.char.isupper(cell))        # a part known to stand elsewhere is no corner left out
         reach = [float((w[:, i].max() - w[:, i].min() + 1) / (all_[:, i].max() - all_[:, i].min() + 1)) for i in (0, 1)]
     return {"rows": ["".join(r) for r in cell.T], "origin": lo, "cell": CELL_IN, "elsewhere": parts,
             "agree": float(agree.sum() / max(said.sum(), 1)), "reach": reach, "cells": int(said.sum()),
@@ -353,6 +353,16 @@ def says(sheet: str, kind: str, part: dict, what: str = "part") -> str:
     return f"The {kind} plan {sheet} draws this {what} {way_words(part)}. It may be drawn on an older plan. Ask which is right."
 
 
+def elsewhere_why(registration: Optional[dict], x: float, y: float, sheet: str) -> Optional[str]:
+    """Why a thing that this sheet places here belongs to no room of the plan and is drawn at no place on it; None where its part is not
+    one that stands elsewhere."""
+    got = part_at(registration, x, y)
+    if got is None or got[0] != ELSEWHERE:
+        return None
+    return (f"{sheet} draws this part {way_words(registration['parts']['elsewhere'][got[1]])}: where it stands on the plan is not known until "
+            "one of the two is corrected")
+
+
 def beside(registration: Optional[dict], x: float, y: float, sheet: str) -> Optional[str]:
     """What is said beside a thing that stands at this point; None where its part agrees."""
     got = part_at(registration, x, y)
@@ -365,5 +375,5 @@ def beside(registration: Optional[dict], x: float, y: float, sheet: str) -> Opti
     return f"{sheet} draws no walls here to hold against the architect's plan: this part of its position is not checked by itself"
 
 
-__all__ = ["held", "stored", "of_the_plan", "of_the_plan_kept", "part_at", "says", "beside", "way_words", "wall_words", "length_words", "drawn_elsewhere",
+__all__ = ["held", "stored", "of_the_plan", "of_the_plan_kept", "part_at", "says", "beside", "elsewhere_why", "way_words", "wall_words", "length_words", "drawn_elsewhere",
            "AGREES", "ELSEWHERE", "NOT_THE_PLANS", "NOTHING_THERE"]

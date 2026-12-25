@@ -1415,7 +1415,7 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
 
 def _wall_problem(rg: Optional[dict]) -> Optional[str]:
     """The S pair's independent check, from the numbers its row stores."""
-    from lib.plan_align import LOT, NEIGHBOUR, PROOF_NOT_RECORDED
+    from lib.plan_align import LOT, NEIGHBOUR, PROOF_NOT_RECORDED, SISTER
     rg = rg or {}
     best, second = rg.get("wall_share_best"), rg.get("wall_share_second")
     if rg.get("wall_check") is False:
@@ -1426,7 +1426,7 @@ def _wall_problem(rg: Optional[dict]) -> Optional[str]:
         return "the wall check is not on the row (its independent check cannot be shown)"
     if rg.get("wall_check") is not True:
         return PROOF_NOT_RECORDED
-    if not second < best and rg.get("witness") != NEIGHBOUR:
+    if not second < best and rg.get("witness") not in (NEIGHBOUR, SISTER):
         return (f"the wall check does not choose the offset: {best:.1%} of the S wall length on A walls "
                 f"at it, {second:.1%} at the runner-up peak")
     return None

@@ -667,21 +667,24 @@ WITNESS_KEYS = ("witness", "witness_text")
 NEIGHBOURS_ASKED = 2
 
 
-def neighbour_position(i: int, staged: Sequence[tuple], checks: Sequence[dict], load: Callable[[dict], dict]) -> Optional[dict]:
+def neighbour_position(i: int, staged: Sequence[tuple], checks: Sequence[dict], load: Callable[[dict], dict], *, sister: bool = False) -> Optional[dict]:
     """Where the floors next to pair `i` put its structural sheet, read without comparing that sheet with its own plan:
     the two structural sheets are laid on each other, the two plans are laid on each other, and the neighbour's own
     walls choose its place. {"at": (dx, dy), "text"}, or None.
 
     Every link must be proven by the drawings (plan_align.checked_shift). The neighbour must have passed its wall check by
-    itself, with no doubt and MIN_MARGIN times the share of its best rival: a borrowed place is never lent on."""
+    itself, with no doubt and MIN_MARGIN times the share of its best rival: a borrowed place is never lent on.
+    `sister`: the place is only held against the one the sheet's own drawing names (plan_align.by_sisters), so the lender's own proof
+    will do, whatever proved it but another floor."""
     _pr, s, a, _lv, _l, _t, rg, _g, asheet = staged[i]
     turn = lambda r: (float(r.get("ratio") or 1.0), int(r.get("rotation") or 0))
     page = lambda p: (p.get("file_id") or p.get("file_name"), p.get("page_number"), p.get("page_id"))
     near = []
     for j, (_p, sj, aj, _lj, _ll, _tt, rj, _gj, _aj) in enumerate(staged):
         c = checks[j]
-        if (j != i and c["ok"] and not c.get("doubt_in") and not c.get("witness") and rj.get("usable")
-                and c["wall_share_best"] >= AL.MIN_MARGIN * c["wall_share_second"]
+        if (j != i and c["ok"] and rj.get("usable") and (
+                c.get("witness") not in (AL.NEIGHBOUR, AL.SISTER) and rj.get("witness") != AL.SISTER if sister else
+                not c.get("doubt_in") and not c.get("witness") and c["wall_share_best"] >= AL.MIN_MARGIN * c["wall_share_second"])
                 and turn(rj) == turn(rg) and page(sj) != page(s) and page(aj) != page(a)):
             near.append(j)
     mine = None
@@ -696,10 +699,24 @@ def neighbour_position(i: int, staged: Sequence[tuple], checks: Sequence[dict], 
             continue
         k, rot = turn(rg)
         fx, fy = AL.quarter(np.array([[frames["dx"], frames["dy"]]]), rot)[0] * k
-        return {"at": (rj["dx"] + plans["dx"] - fx, rj["dy"] + plans["dy"] - fy),
+        return {"at": (rj["dx"] + plans["dx"] - fx, rj["dy"] + plans["dy"] - fy), "name": str(sj.get("sheet_number")),
                 "text": (f"{sj.get('sheet_number')} stands in the walls of {aj.get('sheet_number')}, and through it this "
                          "sheet comes to the same place")}
     return None
+
+
+def by_sister(i: int, staged: Sequence[tuple], checks: Sequence[dict], load: Callable[[dict], dict]) -> Optional[Tuple[dict, dict]]:
+    """(registration, where the sister puts it) of a sheet whose own drawing names a place and cannot tell it from one near it, when the
+    sheet of the next floor, laid on this one and on its own plan, comes to the same (plan_align.by_sisters); None else. Its walls are
+    checked after it as any sheet's are."""
+    rg = staged[i][6]
+    if rg.get("usable") or not rg.get("open"):
+        return None
+    at = neighbour_position(i, staged, checks, load, sister=True)
+    if not at:
+        return None
+    out = AL.by_sisters(rg, [dict(rg, name=at["name"], dx=at["at"][0], dy=at["at"][1])], at["text"])
+    return (out, at) if out.get("usable") else None
 
 
 def with_wall_check(registration: dict, wc: dict) -> dict:
@@ -709,7 +726,7 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
     rg = dict(registration, wall_share_best=wc["wall_share_best"],
               wall_share_second=wc["wall_share_second"], wall_length_pt=wc["wall_length_pt"],
               wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"),
-              **{k: wc[k] for k in WITNESS_KEYS if wc.get(k)})
+              **{k: wc[k] for k in WITNESS_KEYS if wc.get(k) and registration.get("witness") != AL.SISTER})
     if wc["ok"] and wc.get("remarks"):
         rg["remarks"] = list(registration.get("remarks") or ()) + list(wc["remarks"])
     if wc["ok"] and wc.get("walls_apart"):
@@ -786,7 +803,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
     k = float(registration.get("ratio") or 1.0)
     rot = int(registration.get("rotation") or 0)
     lot = None
-    if "walls" in fit and registration.get("lot"):
+    if ("walls" in fit or registration.get("witness") == AL.SISTER) and registration.get("lot"):
         # the walls that gave the offset cannot vouch for it: the lot can, and with it they may be compared with its rivals
         real = float(registration["lot"]["ppi"])
         d_in = np.array([registration["dx"], registration["dy"]], dtype=float) / real
@@ -2249,6 +2266,18 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         finally:
             pg.close()
 
+    def bodies_of(row):
+        pg = open_page(row)
+        try:
+            return arch_bodies(pg, set_legend(), str(row.get("sheet_title") or ""))
+        finally:
+            pg.close()
+
+    for i, st in enumerate(list(staged)):
+        got = by_sister(i, staged, checks, load)
+        if got:
+            staged[i] = (*st[:6], got[0], st[7], dict(st[8], bodies=bodies_of(st[2])), *st[9:])
+            checks[i] = wall_check(st[7]["elements"], dict(staged[i][8], neighbour=got[1]), got[0])
     asked = {}
     for i, c in enumerate(checks):
         if not c["ok"] and c.get("unresolved") and staged[i][6].get("usable"):

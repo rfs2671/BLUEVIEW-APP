@@ -64,7 +64,11 @@ def _spot(fp: Optional[dict]) -> Optional[Tuple[float, float]]:
 
 
 def _floors(row: dict) -> Tuple[str, ...]:
-    got = row.get("floors") or row.get("levels") or [row.get("level") or row.get("floor")]
+    from lib import plan_sheet_kind as K
+    level = row.get("level") or row.get("floor")
+    got = row.get("floors") or row.get("levels") or ([level] if level and level != "BELOW_SLAB" else [])
+    if not got and level != "BELOW_SLAB":           # an ordinary plan's row names no floor: its plan's title does
+        got = K.floors_of((row.get("a_sheet") or {}).get("sheet_title")) or ()
     return tuple(re.sub(r"^(FLOOR|LEVEL)_", "", str(f)) for f in got if f)
 
 
@@ -279,7 +283,7 @@ def not_held(rows: Iterable[dict]) -> List[dict]:
         words = [f"{c[k]} where {w}" for k, w in ((P.NOT_THE_PLANS, "it draws walls the architect's plan does not have"), (P.NOTHING_THERE, "it draws no walls")) if c[k]]
         if words:
             out.append({"what": "parts of a sheet with nothing to compare with", "track": track, "sheets": [sheet, arch],
-                        "why": f"{_number(sheet)} on {_number(arch)}: of its {c['all']} risers, pipes and holes, {' and '.join(words)}. They are compared where the sheet "
+                        "why": f"{_number(sheet)} on {_number(arch)}: of its {c['all']} risers, pieces of pipe and holes, {' and '.join(words)}. They are compared where the sheet "
                                "as a whole puts them; nothing of the architect's proves that part by itself"})
     return out
 

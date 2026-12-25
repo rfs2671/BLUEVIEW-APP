@@ -61,6 +61,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import numpy as np
 
+from lib import plan_parts as PARTS
+
 log = logging.getLogger(__name__)
 
 #: where the pass writes its registration rows
@@ -991,6 +993,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         elements.append({"row": s, "kind": kind, "shapes": shapes, "z0": z0, "z1": z1,
                          "level": level, "sheet": _sheet_of(s), "status": s.get("placement"),
                          "height_status": hs, "tag": s.get("tag"), "size": (s.get("attrs") or {}).get("size"),
+                         **({"extra": {"typical_note": f"{_sheet_of(s)} draws this wall {PARTS.wall_words(s['attrs']['drawn_elsewhere'])}. Ask which is right."}}
+                            if (s.get("attrs") or {}).get("drawn_elsewhere") else {}),
                          "label": s.get("label") or kind, "ppf": ppf})
     # stacks ---------------------------------------------------------------
     for s in stacks:
@@ -1006,6 +1010,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if not fp:
             refused.add("stack", _rid(s), _sheet_of(s), _level_of(s),
                         "not placed on the architectural plan: " + str(s.get("placement_refused") or "no footprint"), "stack")
+            continue
+        if s.get("drawn_elsewhere"):
+            refused.add("stack", _rid(s), _sheet_of(s), _level_of(s), str(s["drawn_elsewhere"]), "stack")
             continue
         for lvl in _levels_of(s):
             got = place(s, "stack", level=lvl)

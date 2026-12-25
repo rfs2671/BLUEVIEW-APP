@@ -80,6 +80,8 @@ import re
 from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib import plan_parts as PARTS
+
 logger = logging.getLogger(__name__)
 
 #: the collection C1 reads (design: one document per stack, per track; see
@@ -2051,7 +2053,7 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             # False: the offset stands on the shift-only rule alone (lib.plan_align.confirm found the drawings too thin)
             **({"independently_confirmed": reg["independently_confirmed"]} if "independently_confirmed" in reg else {}),
             **({"confirmation": reg.get("confirmation")} if reg.get("independently_confirmed") is False else {}),
-            **({k: reg[k] for k in ("remarks", "parts") if reg.get(k)}),
+            **({k: reg[k] for k in ("remarks", "parts", "witness", "witness_text") if reg.get(k)}),
             **({k: reg.get(k) for k in _row_keys()} if reg.get("proven_by") else {})}
 
 
@@ -2282,8 +2284,11 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                                            "r": round(st["r"] * float(reg.get("ratio") or 1.0), 2),
                                            "frame": "arch_page_pt"},
                            placement_refused=None)
+                apart = PARTS.elsewhere_why(reg, ax, ay, str(p_page.get("sheet_number") or "the sheet"))
+                if apart:
+                    row["drawn_elsewhere"] = apart
                 if placed is not None and not level:
-                    where, how = placed(ax, ay)
+                    where, how = (None, apart) if apart else placed(ax, ay)
                     row.update(space=where, space_how=how)
             rows.append(row)
     return rows
@@ -2358,8 +2363,11 @@ def _circle_rows(tbase: dict, t: dict, ld: dict, st: dict, reg, usable, why_not,
                                        "r": round(c["r"] * float(reg.get("ratio") or 1.0), 2),
                                        "frame": "arch_page_pt"},
                        placement_refused=None)
+            apart = PARTS.elsewhere_why(reg, ax, ay, str(tbase.get("plumbing_sheet") or "the sheet"))
+            if apart:
+                row["drawn_elsewhere"] = apart
             if placed is not None and not level:
-                where_, how = placed(ax, ay)
+                where_, how = (None, apart) if apart else placed(ax, ay)
                 row.update(space=where_, space_how=how)
         out.append(row)
     return out
@@ -2557,7 +2565,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     stack is a row; a tag or leader that reaches no stack is a row; a sheet
     with no tags is a row; a sheet that cannot be paired keeps its stacks as
     rows with placement refused - nothing is dropped silently."""
-    from lib import plan_derive as derive
+    from lib import plan_align as AL, plan_derive as derive
     from lib.plan_sheet import load_sheet
     tracks = list(tracks)
     open_page = _page_opened_once(open_page)
@@ -2629,13 +2637,17 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         typ = {(id(p), id(a)): fl for p, a, fl in pr["typical"]}
         rows += [dict(sheet_row(track, p, "floor_not_placed", why), floors=[lv]) for p, lv, why in pr["floors_refused"]]
         tagless = set()
-        for p, a, off in list(pr["pairs"]) + [(p, a, None) for p, a in pr["below_slab"]]:
+        # a sheet whose place only its sisters can settle waits until every pair on its plan is read (plan_align.by_sisters)
+        todo = [(p, a, off, None) for p, a, off in list(pr["pairs"]) + [(p, a, None) for p, a in pr["below_slab"]]]
+        on_plan: Dict[str, List[dict]] = {}
+        for p, a, off, reg in todo:
+            waited = reg is not None
             got_p = located[str(p["page_id"])]
             tags, segs = got_p["tags"], got_p.get("pipe_segments") or []
             curves = got_p.get("pipe_curves") or []
             lv = BELOW_SLAB if off is None else None
             of = {"floors": pr["floors"].get((id(p), id(a))), "typical": typ.get((id(p), id(a)))}
-            if not tags and id(p) not in tagless:
+            if not tags and not waited and id(p) not in tagless:
                 tagless.add(id(p))
                 rows.append(sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag"))
             try:
@@ -2651,7 +2663,16 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 for sh, pg, row in ((A, arch_pg, a), (O, other_pg, p)):
                     if isinstance(sh, dict):
                         sh.update(name=str(row.get("sheet_number") or "a sheet"), pt_per_in=_scale_of(pg))
-                reg, ok, why = register_pair(A, O)
+                if waited:
+                    reg = AL.by_sisters(reg, on_plan.get(str(a.get("page_id")), ()))
+                    ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
+                else:
+                    reg, ok, why = register_pair(A, O)
+                    if not ok and reg.get("open"):
+                        todo.append((p, a, off, reg))
+                        continue
+                    if ok and not lv and AL.not_proven(reg) is None:
+                        on_plan.setdefault(str(a.get("page_id")), []).append(dict(reg, name=str(p.get("sheet_number"))))
                 # WHY A LEGEND FIX SURFACES REGISTRATIONS (Baily, PR #1101): `reg` above
                 # reads only the two sheets' CORNERS - it never touched the wall legend and
                 # was always computable. `_membership` below does (build_space ->

@@ -1029,6 +1029,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
                                "arch": r.get("arch_sheet"), "sys": r.get("tag_system"),
                                "drawn": set(), "aim": 0.0})
         a["n"] += 1
+        a["apart"] = a.get("apart") or r.get("drawn_elsewhere")
         a["drawn"].add(r.get("pipe_drawn") or "?")
         a["aim"] = max(a["aim"], r.get("aim_off_pt") or 0.0)
     for (label, track, psheet, tag, on), a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], _tagkey(kv[0][3]), kv[0][4])):
@@ -1040,7 +1041,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
                            "split-circle tag voted OCR + leader to pipe circle; placed on "
                            f"{a['arch']}{', the ' + a['on'] + ',' if a['on'] and on else ''} by title-level pairing and registration",
                            a["source"], f"{rtxt}; registration: {_reg_text(a['reg'])}; "
-                           f"pipe circle {'/'.join(sorted(a['drawn']))}; leader tip {a['aim']}pt from circle",
+                           f"pipe circle {'/'.join(sorted(a['drawn']))}; leader tip {a['aim']}pt from circle" + (f"; {a['apart']}" if a.get("apart") else ""),
                            VERIFIED, "one riser passes every floor: do not add floors to get a stack count", typical=many))
     totals = []
     by: Dict[str, List[TLine]] = defaultdict(list)

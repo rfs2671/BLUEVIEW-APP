@@ -1382,7 +1382,7 @@ def _traced_why(share: Optional[float], inches: float, parts: Optional[dict]) ->
     """Why a sheet drawn over an architect's plan is not of this one: too few of its parts agree, or they are all in one corner."""
     if inches < TRACED_LEAST_IN or parts is None or PARTS.of_the_plan(parts):
         return None
-    at = f"only {parts['agree']:.0%} of the parts of the building" if parts["agree"] < PARTS.OF_THE_PLAN else "only one end of the building"
+    at = f"only {parts['agree']:.0%} of the parts of the building" if parts["agree"] < PARTS.OF_THE_PLAN else "only one side of the building"
     return (f"{at} that the sheet draws walls in agree with the plan's ({share:.0%} of its walls stand on the plan's), and a sheet drawn over this "
             "plan has most of them there: it is of another building or of an earlier plan, and nothing here says which")
 
@@ -1806,6 +1806,9 @@ def _dominated(q: dict, best: dict) -> bool:
             and not any(b >= MIN_ONLY[k] and b >= MIN_MARGIN * a for k, (a, b) in pairs))
 
 
+TOO_FEW_KINDS = "two kinds of evidence do not agree on one placement"
+
+
 def decide(reads: Sequence[dict], o_of: Dict[int, Features], floors: bool = False, a: Optional[Features] = None) -> Dict[str, Any]:
     """The one placement the evidence agrees on, or why none. With the plan `a`, inner walls that beat every other place by
     their ratio and not by their length (few of them run one way, and a rival a foot along the others keeps those) are
@@ -1860,7 +1863,7 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features], floors: bool = Fals
     if against:
         why.append("the " + " and ".join(against) + " evidence points to another placement")
     if not enough_kinds(support, floors):
-        why.append("two kinds of evidence do not agree on one placement (clear: "
+        why.append(TOO_FEW_KINDS + " (clear: "
                    + (", ".join(support) or "none") + "; margins over the next different placement: "
                    + ", ".join(f"{k} {margins[k]}" for k in KINDS if margins[k] is not None) + ")")
     runner = max(others, key=rank, default=None)
@@ -1998,6 +2001,9 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
                         repeated_part(a, o_of, best, reads, d.get("support")),
                         # laid at a place the evidence does not decide on, its lines say nothing of the sheet's scale
                         _drift_why(away) if d["ok"] else None) if w] + inside
+    # nothing speaks against the place, and the sheet by itself does not tell it from one near it: what is its own there, for by_sisters
+    unsure = [w for w in why if w.startswith(TOO_FEW_KINDS)] + (inside if inside == [_walls_why(walls_hold(a, o, best["t"], d.get("support")))] else [])
+    left = len(why) - len(unsure)
     skew = _skew(arch, other, ppi_a, ppi_o)
     if ho is None:
         why.append("too few matched columns and walls to hold any out and test the placement")
@@ -2010,6 +2016,10 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
         why.append(f"the matches cover only {sp:.0%} of the plan in one direction")
     if _skew_why(skew):
         why.append(_skew_why(skew))
+    if unsure and len(why) == len(unsure) and not left and not beside["why"] and not _drift_why(away):
+        p_ = beside["parts"]
+        out["open"] = {"ppi": ppi_a, "hand": _otherwise_why(seen or seen_otherwise(a, o, best, MIRRORED)), "lot_in": lot["off_in"] if lot else None,
+                       "agree": round(p_["agree"], 3) if p_ else 0.0, "reach": round(float(min(p_["reach"])), 3) if p_ else 0.0}
     res = [abs(v) for v in best["column_res"].ravel()]
     res += [abs(v) for ax in ("x", "y") for v in best["lines"][ax]["res"]]
     res += [abs(v) for v in best["grid_res"]]
@@ -2310,6 +2320,39 @@ def proven_shift(arch: dict, other: dict, *, census: Callable[..., dict], **cens
     return got
 
 
+#: SHEETS OF ONE OFFICE LIE ON ONE PAGE ALIKE. A sheet whose own walls stand at a place, and which cannot tell that place from one a foot
+#: along by itself, is settled by its sisters: SISTERS_ASKED of them that are proven by themselves lie on this same plan at this same
+#: place, to SISTER_IN. They never prove it alone: the sheet's walls must be the plan's there (SISTER_AGREE of its parts, all over the
+#: building). Laid on a sister itself (`through`), its lot falling on the plan's within SISTER_LOT_IN does with LOT_AGREE of its parts:
+#: another building on this lot and core has had 0.44 to 0.49 of them agree, a right first-floor framing 0.58
+SISTERS_ASKED, SISTER_IN, SISTER_AGREE, SISTER_REACH, SISTER_LOT_IN, LOT_AGREE = 2, 1.5, 0.60, 0.75, 0.5, 0.52
+SISTER = "sister sheets"
+
+
+def by_sisters(registration: dict, places: Sequence[dict], through: Optional[str] = None) -> dict:
+    """The registration again where only its place was open and `places` - {"name", "dx", "dy", "ratio", "rotation"} of sheets proven by
+    themselves - are the one it came nearest to itself; else as it was. Nothing is moved: the place is the sheet's own.
+    `through`: the place is of one sister this sheet itself was laid on (the words for it). That says its hand as well, which a sheet
+    that fits the plan both ways round does not."""
+    rg, own = registration, registration.get("open")
+    if rg.get("usable") or not own or rg.get("dx") is None:
+        return rg
+    turned = lambda r: (round(float(r.get("ratio") or 1.0), 3), int(r.get("rotation") or 0))                    # noqa: E731
+    far = lambda r: max(abs(float(r["dx"]) - rg["dx"]), abs(float(r["dy"]) - rg["dy"])) / own["ppi"]             # noqa: E731
+    same = {r["name"]: r for r in places if turned(r) == turned(rg) and far(r) <= SISTER_IN}
+    lot = through and own["lot_in"] is not None and own["lot_in"] <= SISTER_LOT_IN and own["agree"] >= LOT_AGREE and own["reach"] >= SISTER_REACH
+    if len(same) < (1 if through else SISTERS_ASKED) or (own["hand"] and not through) or not (lot or (own["agree"] >= SISTER_AGREE and own["reach"] >= SISTER_REACH)):
+        return rg
+    off = max(far(r) for r in same.values())
+    names = sorted(same)
+    how = (f"{own['agree']:.0%} of its parts agree with the plan here" + (", its lot falls on the plan's" if lot else "") + ", and "
+           + (through or f"{' and '.join(names[:3])}{' and others' if len(names) > 3 else ''}, proven by themselves, lie on this plan at the same place"))
+    out = {k: v for k, v in rg.items() if k not in ("open", "independently_confirmed", "confirmation", "against")}
+    out.update(usable=True, refused=None, proven_by="evidence", witness=SISTER, witness_text=how,
+               max_in=max(float(rg["max_in"]), off * own["ppi"] / PT_PER_INCH))
+    return out
+
+
 def not_proven(registration: Optional[dict]) -> Optional[str]:
     """Why a usable registration's position is not proven, in words for the result that rests on it; None when a second,
     independent proof stands behind it: the drawings' evidence, or the structure standing in the architect's walls. A row
@@ -2346,6 +2389,8 @@ def position_basis(registration: Optional[dict]) -> str:
         how = f"proven through the next floor: {rg.get('witness_text') or 'its walls stand in the plan and the two sheets agree'}"
     elif rg.get("witness") == LOT:
         how = f"proven by the walls and by the lot, each by itself: {rg.get('witness_text')}"
+    elif rg.get("witness") == SISTER:
+        how = f"proven by the sheet's own lines and its sister sheets together: {rg.get('witness_text')}"
     elif rg.get("wall_check") is True:
         how = f"proven by the structure's {kind} standing in the architect's here and at no other place as well"
     elif rg.get("proven_by") == "evidence":
@@ -2401,6 +2446,7 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     old.update(usable=False, ratio=new.get("ratio", 1.0), evidence=new.get("evidence"))
     if near and new.get("dx") is not None:          # the place that came nearest is the drawings', not the corner count's: one place, one reason
         old.update({k: new.get(k) for k in ("dx", "dy", "rotation", "max_in", "rms_in")})
+        old.update({k: new[k] for k in ("open", "parts", "lot", "remarks", "ratio_from", "drift") if new.get(k)})
         if abs(float(new.get("ratio") or 1) - 1) > MAX_SCALE_DEV:
             # the count of corners knows one scale only: what it found at its own place is no word about this sheet
             old["refused"] = f"{why}; the count of corners only knows two sheets of one scale, and says nothing here"
@@ -2411,5 +2457,5 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     return old
 
 
-__all__ = ["align", "register_sheets", "checked_shift", "proven_shift", "describe", "not_proven", "position_basis", "ppi_of", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
+__all__ = ["align", "register_sheets", "checked_shift", "proven_shift", "by_sisters", "describe", "not_proven", "position_basis", "ppi_of", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
            "decide", "holdout", "fitted_scale", "MAX_SCALE_DEV", "MAX_HOLDOUT_IN", "DISTINCT_IN", "STANDARD_PPI"]
