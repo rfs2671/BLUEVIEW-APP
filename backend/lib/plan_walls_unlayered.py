@@ -32,7 +32,7 @@ import copy
 import math
 import re
 from collections import Counter, defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -62,6 +62,11 @@ WALL_TAG = re.compile(r"^(?:[WPSC]|CMU|FW)-?\d{1,2}[A-Z]?$")
 
 def is_wall_tag(text: str) -> bool:
     return bool(WALL_TAG.match(re.sub(r"\s+", "", text.upper())))
+
+
+#: what a set may name a wall type (E1, A3, 2, 12A): taken for a tag only where the legend prints it in the wall-type
+#: diamond on a row of its own with a thickness (legend_types)
+MARK_WORD = re.compile(r"^(?:[A-Z]{1,3}-?)?\d{1,2}[A-Z]?$")
 
 
 def norm_tag(text: str) -> str:
@@ -310,6 +315,19 @@ def split_concrete(bodies: Sequence[Tuple[float, float, float, float]], ppi: flo
                 break
         else:
             merged.append([ax, s_, e_, a_, b_])
+    # A SHORT BODY FLUSH WITH BOTH FACES OF A WALL AND TOUCHING ITS END IS THAT WALL (2026-12-25): the painted reading does the same
+    # (plan_walls_ink._continue_wall); taken for a column its feet were in no figure and under no name
+    more = True
+    while more:
+        more = False
+        for c in list(columns):
+            for m in merged:
+                (s0, e0), (a0, b0) = ((c[1], c[3]), (c[0], c[2])) if m[0] == "h" else ((c[0], c[2]), (c[1], c[3]))
+                if abs(m[1] - s0) <= 1.0 and abs(m[2] - e0) <= 1.0 and (-1.0 <= a0 - m[4] <= 2.0 or -1.0 <= m[3] - b0 <= 2.0):
+                    m[3], m[4] = min(m[3], a0), max(m[4], b0)
+                    columns.remove(c)
+                    more = True
+                    break
     for ax, s_, e_, a_, b_ in merged:
         walls.append(Piece(ax, s_, e_, a_, b_))
     return walls, columns
@@ -375,6 +393,27 @@ def concrete_first(pieces: Sequence[Any], cwalls: Sequence[Any]) -> List[Any]:
         if not gone:
             out.append(p)
     return out + list(cwalls)
+
+
+SHORT_CONCRETE_WHY = ("a concrete body as thick as a wall of the legend and too short to be known for a wall: a column, a pier or a "
+                      "wall's end")
+
+
+def short_concrete(columns: Sequence[Dict[str, Any]], walls: Sequence[Dict[str, Any]], legend_in: Sequence[float], ppi: float,
+                   title: Optional[str]) -> List[Dict[str, Any]]:
+    """A SHORT CONCRETE BODY AS THICK AS A WALL IS NAMED WITH ITS FEET (2026-12-25): the painted reading lists every column as a row
+    of its own, here they stood on the proof only, and a pier of a 10" wall was in no row at all."""
+    got: List[Tuple[float, List[float]]] = []
+    for c in columns:
+        r = c["rect"]
+        w, h = r[2] - r[0], r[3] - r[1]
+        if not any(abs(min(w, h) / ppi - t) <= THICK_SNAP_IN for t in legend_in):
+            continue
+        in_wall = sum(max(0.0, min(r[2], q[2]) - max(r[0], q[0])) * max(0.0, min(r[3], q[3]) - max(r[1], q[1])) for x in walls for q in x["pieces"])
+        if in_wall < 0.5 * w * h:
+            got.append((max(w, h) / ppi / 12, list(r)))
+    return [{"what": "short concrete body", "why": SHORT_CONCRETE_WHY, "lf": round(sum(f for f, _r in got), 2), "n": len(got),
+             "places": [r for _f, r in got], "viewport": title}] if got else []
 
 
 def drop_columns(pieces: Sequence[Any], columns: Sequence[Tuple[float, float, float, float]]):
@@ -1063,7 +1102,7 @@ LEGEND_REACH_PT = 170.0
 _RATING = re.compile(r"^(?:\d(?:\.\d)?HRS?\.?|UNRATED|STUD|STUDS|CONCRETE|CMU|MASONRY|BRICK|BLOCK|METAL|MTL)$", re.I)
 
 
-def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] = ()) -> Dict[str, Any]:
+def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] = (), in_diamond=None) -> Dict[str, Any]:
     """{"by_tag": {tag: [inches]}, "thicknesses": [inches], "words": [(x, y)]}
     from the sheet's legend: a thickness word (NN") that a rating or a
     material follows on its row (`10" 3HRS`, `PROPOSED 4" UNRATED`, `6" STUD` -
@@ -1072,7 +1111,9 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
     row. A tag listed more than once with different thicknesses (Baily's
     P1D: 10", 8" and 6", three assemblies) has all of them: its thickness is
     then not one number. `words` are the legend's own tag words, which are no
-    wall on the plan."""
+    wall on the plan.
+    A SET NAMES ITS WALL TYPES AS IT LIKES (2026-12-24): a word of any name (MARK_WORD) on such a row is a type when it is
+    printed in the wall-type diamond. `in_diamond(words) -> the word boxes that are`; None: only the usual names."""
     ltr = [b for b in boxes if b[5] == "ltr"]
     thick = []
     for b in ltr:
@@ -1087,12 +1128,21 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
     by_tag: Dict[str, List[float]] = defaultdict(list)
     words = []
     rows = []
+
+    def beside(b):
+        y = (b[2] + b[4]) / 2
+        return sorted((abs(ty - y), t) for t, ty, tl in thick
+                      if abs(ty - y) <= LEGEND_ROW_DY and 0 < tl - b[3] <= LEGEND_REACH_PT)
+    odd = [b for b in ltr if in_diamond is not None and not is_wall_tag(b[0]) and MARK_WORD.match(norm_tag(b[0])) and beside(b)]
+    odd = list(in_diamond(odd)) if odd else []
+
+    def is_tag(b):
+        return is_wall_tag(b[0]) or b in odd
     for b in ltr:
-        if not is_wall_tag(b[0]):
+        if not is_tag(b):
             continue
         x, y = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
-        cand = sorted((abs(ty - y), t) for t, ty, tl in thick
-                      if abs(ty - y) <= LEGEND_ROW_DY and 0 < tl - b[3] <= LEGEND_REACH_PT)
+        cand = beside(b)
         if cand:
             by_tag[norm_tag(b[0])].append(cand[0][1])
             words.append((round(x, 1), round(y, 1)))
@@ -1101,7 +1151,7 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
                          key=lambda c: c[1])
             # (the legend's own description of the type: the words of its column from the tag down to the next tag word, which say
             # "EXT. WALL", "STUCCO" for an outside wall and "INTERIOR WALL" for an inside one)
-            nxt_y = min([(c[2] + c[4]) / 2 for c in ltr if is_wall_tag(c[0]) and abs((c[1] + c[3]) / 2 - x) <= 12 and (c[2] + c[4]) / 2 > y + 6] or [y + 40.0])
+            nxt_y = min([(c[2] + c[4]) / 2 for c in ltr if is_tag(c) and abs((c[1] + c[3]) / 2 - x) <= 12 and (c[2] + c[4]) / 2 > y + 6] or [y + 40.0])
             desc = " ".join(c[0] for c in sorted((c for c in ltr if y - 6 <= (c[2] + c[4]) / 2 < nxt_y - 4 and x + 10 <= c[1] <= x + 170),
                                                   key=lambda c: ((c[2] + c[4]) // 6, c[1])))
             up = desc.upper()
@@ -1395,23 +1445,103 @@ def diamond_box(group: Sequence[Tuple[float, ...]], fallback: Tuple[float, float
     return b
 
 
-def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
+#: a leader turns at most this many times, and its next stroke starts within this many points of where the last one ends
+ELBOW_STROKES_MAX, ELBOW_JOIN_PT = 3, 0.6
+
+
+def elbow(ld: Sequence[float], turns: Dict[Tuple[int, int], List[Tuple[float, float, float, float]]]
+          ) -> List[Tuple[float, float, float, float]]:
+    """A LEADER WITH AN ELBOW (2026-12-24): the strokes it goes on in past its first, each starting where the last ended and
+    not turning back (an arrowhead's do). On a drawing with no layers a wall's line may start at that same place, so it is
+    followed only while exactly ONE stroke goes on, and lib.plan_walls_ink.walls_its_leaders_reach takes it only for a
+    leader whose first stroke reaches no wall."""
+    out: List[Tuple[float, float, float, float]] = []
+    last = tuple(ld)
+    for _n in range(ELBOW_STROKES_MAX):
+        bx, by = last[2], last[3]
+        on = set()
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for q in turns.get((round(bx) + i, round(by) + j), ()):
+                    a, b = (q[:2], q[2:]) if math.dist(q[:2], (bx, by)) <= math.dist(q[2:], (bx, by)) else (q[2:], q[:2])
+                    n0, n1 = math.dist(last[:2], last[2:]), math.dist(a, b)
+                    if math.dist(a, (bx, by)) > ELBOW_JOIN_PT or n1 < 1.0 or n0 <= 0:
+                        continue
+                    if ((bx - last[0]) * (b[0] - a[0]) + (by - last[1]) * (b[1] - a[1])) / (n0 * n1) < -0.25:
+                        continue
+                    on.add((*a, *b))
+        if len(on) != 1:
+            break
+        last = on.pop()
+        out.append(last)
+    return out
+
+
+def _drawing_of(boxes: Sequence[Sequence[float]]):
+    """tag -> the number of the drawing it belongs to: the first whose bounds hold it, else the first one of its leaders ends
+    in (2026-12-24: a tag printed in the margin beside a plan stands outside the drawing's bounds, and names its wall all
+    the same). None: no drawing's."""
+    def at(x: float, y: float) -> Optional[int]:
+        return next((k for k, b in enumerate(boxes) if b[0] <= x <= b[2] and b[1] <= y <= b[3]), None)
+
+    def of(t: Dict[str, Any]) -> Optional[int]:
+        k = at(t["x"], t["y"])
+        lds = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+        for ld in lds if k is None else ():
+            for s in [ld, *(t.get("elbows") or {}).get(tuple(ld), ())]:
+                k = at(s[2], s[3]) if k is None else k
+        return k
+    return of
+
+
+#: a curve this long (points, end to end) is no rounded corner of a diamond
+SWING_MIN_PT = 8.0
+
+
+def is_swing(ld: Sequence[float], more: Sequence[Sequence[float]]) -> bool:
+    """Is a line and what follows it a curve drawn as short strokes: each about as long as the last and turning the same
+    way by less than 45 degrees, three times running."""
+    chain = [tuple(ld)] + [tuple(m) for m in more]
+    if len(chain) < 4:
+        return False
+    turn = []
+    for a, b in zip(chain, chain[1:]):
+        u, w = (a[2] - a[0], a[3] - a[1]), (b[2] - b[0], b[3] - b[1])
+        n0, n1 = math.hypot(*u), math.hypot(*w)
+        if not 0.5 <= n1 / n0 <= 2.0:
+            return False
+        turn.append(math.degrees(math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1])))
+    return all(1.0 < abs(t) < 45.0 for t in turn) and len({t > 0 for t in turn}) == 1
+
+
+def in_diamonds(page, words: Sequence[tuple]) -> List[tuple]:
+    """The words of `words` that stand in the wall-type diamond."""
+    at = read_tags(page, words, {norm_tag(b[0]) for b in words})
+    return [b for b in words if any(t["box"][0] <= (b[1] + b[3]) / 2 <= t["box"][2] and t["box"][1] <= (b[2] + b[4]) / 2 <= t["box"][3]
+                                    for t in at)]
+
+
+def read_tags(page, boxes: Sequence[tuple], known: Iterable[str] = ()) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] as plan_walls.read_tags
     gives them, from geometry alone: a wall-type word with four black
     diagonal strokes round it (the diamond), and the leader - the longest
-    black axis-aligned stroke that starts at one of the diamond's corners and
+    black straight stroke, at any angle, that starts at one of the diamond's corners and
     ends outside it. A word with no diamond (the oval window tag W1) is no
-    wall tag."""
-    words = [b for b in boxes if b[5] == "ltr" and is_wall_tag(b[0])]
+    wall tag. `known`: the names the sheet's own legend gives its wall types, whatever they are."""
+    known = set(known)
+    words = [b for b in boxes if b[5] == "ltr" and (is_wall_tag(b[0]) or norm_tag(b[0]) in known)]
     if not words:
         return []
     from scipy.spatial import cKDTree
     diag, axial = [], []
+    curve_ends: List[Tuple[float, float]] = []
     for d in page.drawings:
         c = d.get("colour")
         if d.get("filled") or not c or max(c) > DARK:
             continue
         for it in d["items"]:
+            if it[0] == "c" and math.dist(it[1], it[-1]) > SWING_MIN_PT:
+                curve_ends += [tuple(it[1]), tuple(it[-1])]
             if it[0] != "l":
                 continue
             (x1, y1), (x2, y2) = it[1], it[2]
@@ -1422,8 +1552,17 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
                 diag.append((x1, y1, x2, y2, 0))        # a rounded corner's arc piece: joins the diagonals
             elif (dx < 0.1) != (dy < 0.1) and max(dx, dy) > 1:
                 axial.append((x1, y1, x2, y2))
+            # A LEADER IS READ AT ANY ANGLE (2026-12-24): any line leaving a corner of the diamond (its own sides end inside
+            # its box and are none)
+            if dx >= 0.1 and dy >= 0.1 and max(dx, dy) > 6:
+                axial.append((x1, y1, x2, y2))
     if not diag:
         return []
+    # what a leader may turn into past its first stroke (its own strokes only: read by its ends)
+    turns: Dict[Tuple[int, int], List[Tuple[float, float, float, float]]] = defaultdict(list)
+    for q in sorted(set(axial) | {q[:4] for q in diag}):
+        for pt in {(round(q[0]), round(q[1])), (round(q[2]), round(q[3]))}:
+            turns[pt].append(q)
     D = np.array(diag, dtype=float)
     mid = np.c_[(D[:, 0] + D[:, 2]) / 2, (D[:, 1] + D[:, 3]) / 2]
     dtree = cKDTree(mid)
@@ -1472,23 +1611,42 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
         mx, my = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         corners = [(mx, box[1]), (mx, box[3]), (box[0], my), (box[2], my)]
         leader = end = None
-        top = 0.0
+        ranked = []
         if etree is not None:
             hit = set()
             for vx, vy in corners:
                 for k in etree.query_ball_point([vx, vy], 1.0, p=np.inf):
                     hit.add(k)
             n = len(A)
+            # EVERY LEADER (2026-12-23): the longest line leaving the diamond in each direction from each corner, longest
+            # first, ties by place - never by the order they are drawn in (lib.plan_walls_ink.walls_its_leaders_reach names every
+            # wall a leader reaches)
+            per: Dict[Tuple[int, int, int], Tuple[float, Tuple[float, float, float, float]]] = {}
             for k in hit:
                 i, first = (k, True) if k < n else (k - n, False)
-                x1, y1, x2, y2 = A[i]
+                x1, y1, x2, y2 = (float(z) for z in A[i])
                 (px, py), (qx, qy) = ((x1, y1), (x2, y2)) if first else ((x2, y2), (x1, y1))
                 if box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1:
                     continue
+                c_ = min(range(4), key=lambda j: (abs(px - corners[j][0]) + abs(py - corners[j][1]), j))
+                key = (c_, (qx > px) - (qx < px) if abs(qx - px) >= 0.1 else 0,
+                       (qy > py) - (qy < py) if abs(qy - py) >= 0.1 else 0)
                 ln = abs(qx - px) + abs(qy - py)
-                if ln > top:
-                    top, leader, end = ln, (px, py, qx, qy), (qx, qy)
-        out.append({"text": norm_tag(b[0]), "x": mx, "y": my, "box": box, "leader": leader, "end": end})
+                ld = (px, py, qx, qy)
+                pl = tuple(round(z, 2) for z in ld)
+                if key not in per or (ln, pl) > (per[key][0], tuple(round(z, 2) for z in per[key][1])):
+                    per[key] = (ln, ld)
+            ranked = [ld for _ln, ld in sorted(per.values(), key=lambda v: (-round(v[0], 3), tuple(round(z, 2) for z in v[1])))]
+            # A DOOR'S LEAF IS NO LEADER (2026-12-24): a line that leaves the diamond where a door's swing also ends (a curve, or
+            # one drawn as a chain of short strokes) is the leaf, however exactly it meets the diamond's corner
+            swing = [ld[:2] for ld in ranked if is_swing(ld, elbow(ld, turns))] + [
+                p for p in curve_ends if any(math.dist(p, ld[:2]) <= 1.0 for ld in ranked)]
+            ranked = [ld for ld in ranked if not any(math.dist(ld[:2], p) <= 1.0 for p in swing)]
+            if ranked:
+                leader, end = ranked[0], (ranked[0][2], ranked[0][3])
+        elbows = {ld: more for ld in ranked for more in [elbow(ld, turns)] if more}
+        out.append({"text": norm_tag(b[0]), "x": mx, "y": my, "box": box, "leader": leader, "end": end,
+                    "others": ranked[1:], **({"elbows": elbows} if elbows else {})})
     out.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
     return out
 
@@ -1672,6 +1830,212 @@ def retotal(out: Dict[str, Any]) -> None:
                                 "is a wall of its own length and is inside every total above; it is only never asked about"}
 
 
+#: a pair of lines drawn at a legend thickness is a wall's two faces only when it runs at least this many thicknesses
+DOUBLE_LINE_RATIO = 3.0
+
+
+def double_lines_lf(lines: Dict[str, Sequence[Tuple[float, float, float]]], ppi: float, legend_in: Sequence[float]) -> float:
+    """The feet of plain DOUBLE LINES as far apart as a legend's wall is thick, with nothing drawn between them: what a
+    drawing whose walls are not filled shows. Each line is one face of one pair (nearest first). It is said beside a
+    refusal, "about": never a wall's length."""
+    lf = 0.0
+    for ax in ("h", "v"):
+        runs: List[List[float]] = []
+        for c, a, b in sorted(lines.get(ax) or [], key=lambda q: (round(q[0], 1), q[1])):
+            if runs and abs(runs[-1][0] - c) < 0.15 and a <= runs[-1][2] + 0.5:
+                runs[-1][2] = max(runs[-1][2], b)
+            else:
+                runs.append([c, a, b])
+        taken: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
+        cand = []
+        for i, (c, a, b) in enumerate(runs):
+            for j in range(i + 1, len(runs)):
+                t = runs[j][0] - c
+                if t > (max(legend_in) + 0.5) * ppi:
+                    break
+                ov = min(b, runs[j][2]) - max(a, runs[j][1])
+                if t > 0 and ov >= DOUBLE_LINE_RATIO * t and any(abs(t / ppi - x) <= 0.5 for x in legend_in):
+                    cand.append((t, i, j, max(a, runs[j][1]), min(b, runs[j][2])))
+        for t, i, j, lo, hi in sorted(cand):
+            free = [(lo, hi)]
+            for x0, x1 in taken[i] + taken[j]:
+                free = [(p, q) for f0, f1 in free for p, q in ((f0, min(f1, x0)), (max(f0, x1), f1)) if q > p]
+            for p, q in free:
+                if q - p >= DOUBLE_LINE_RATIO * t:
+                    taken[i].append((p, q))
+                    taken[j].append((p, q))
+                    lf += (q - p) / ppi / 12
+    return round(lf, 1)
+
+
+def concrete_not_read(page, bbox: Sequence[float], ppi: float, walls: Sequence[Dict[str, Any]],
+                      columns: Sequence[Dict[str, Any]], thick_max_in: float) -> List[Any]:
+    """The concrete bodies (a grey fill carrying the dots) of a wall's form that no wall and no column of this drawing holds:
+    a ring of concrete painted as one shape. What is left of each once the counted walls and columns are taken off."""
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+    from lib import plan_walls_ink as pink
+    marks = pink.stipple_marks(page)
+    if not len(marks):
+        return []
+    grey = [s["poly"] for s in pink.fill_shapes(page, bbox)
+            if s["colour"][0] == s["colour"][1] == s["colour"][2] and 150 <= s["colour"][0] <= 235
+            and bbox[0] <= (s["rect"][0] + s["rect"][2]) / 2 <= bbox[2] and bbox[1] <= (s["rect"][1] + s["rect"][3]) / 2 <= bbox[3]
+            and pink._stippled(s["poly"], marks)]
+    if not grey:
+        return []
+    have = [Polygon(q) for w in walls for q in w.get("quads") or []]
+    have += [box(*q) for w in walls if not w.get("quads") for q in w["pieces"]] + [box(*c["rect"]) for c in columns if c.get("rect")]
+    left = [g.difference(unary_union(have).buffer(1.0)) for g in grey] if have else grey
+    left = [p for g in left for p in (g.geoms if hasattr(g, "geoms") else [g]) if p.geom_type == "Polygon" and not p.is_empty]
+    return pink.wall_form_bodies(left, ppi, thick_max_in)
+
+
+CONCRETE_WHY = "a concrete body (grey with the concrete's dots) drawn as one shape that is not a plain rectangle: not measured"
+
+
+#: A TAG THAT POINTS AT A SOLID STRIP NO ROW HOLDS (2026-12-25: a parapet drawn in solid dark strips) names it with its feet
+SOLID_WHY = "drawn as a solid strip that was not read as a wall: in no figure"
+#: a strip's thickness (inches) runs from STRIP_IN to this much over the legend's thickest wall, and two strips of one body touch
+SOLID_OVER_IN, SOLID_TOUCH_PT, SOLID_WHITE = 6.0, 1.0, 235
+
+
+FIGURE_WHY = ("its band runs through a printed room-area figure, where a rail or a fixture is drawn too: tagged, but not measured as a "
+              "wall")
+
+
+def _shares(a: Sequence[float], b: Sequence[float]) -> bool:
+    """Do two boxes cover half of the first?"""
+    x, y = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    return x > 0 and y > 0 and x * y >= 0.5 * (a[2] - a[0]) * (a[3] - a[1])
+
+
+def _goes_on(q: Sequence[float], b: Sequence[float], axis: str) -> bool:
+    """Is a strip `b` drawn along inside the band of the wall piece `q`, over it or up to its end?"""
+    i, j = (0, 1) if axis == "h" else (1, 0)
+    return b[j] >= q[j] - 1.0 and b[j + 2] <= q[j + 2] + 1.0 and b[i] <= q[i + 2] + 3.0 and b[i + 2] >= q[i] - 3.0 \
+        and b[i + 2] - b[i] > b[j + 2] - b[j]
+
+
+def tagged_solids(page, bbox: Sequence[float], ppi: float, walls: Sequence[Dict[str, Any]], left: Sequence[tuple],
+                  legend_in: Sequence[float]) -> List[Tuple[List[Any], float, List[Any]]]:
+    """[(the strips, their feet, the tags' entries)]: every solid filled strip as thick as a wall that a leader of a tag which
+    reaches no wall ends in, with the strips of its colour and thickness that touch it. `left`: (the tag's entry, its leaders'
+    ends). What a wall's row holds of it is not told again, nor a strip that lies along a row's face (a layer of that wall)."""
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+    from lib.plan_walls_ink import fill_shapes, _thickness_pt
+    if not left:
+        return []
+    held = unary_union([box(*q) for w in walls for q in w["pieces"]]) if walls else None
+    near = held.buffer(SOLID_TOUCH_PT, cap_style=3, join_style=2) if walls else None
+    strips, seen = [], set()
+    for s in fill_shapes(page, bbox):
+        g = s["poly"]
+        k = (s["colour"], tuple(round(z) for z in g.bounds), round(g.area))
+        if k in seen or min(s["colour"]) >= SOLID_WHITE:
+            continue
+        seen.add(k)
+        h = g.length / 2
+        t = _thickness_pt(g) if len(g.interiors) else (h - math.sqrt(max(0.0, h * h - 4 * g.area))) / 2
+        if t <= 0 or not 3.0 <= t / ppi <= max(legend_in) + SOLID_OVER_IN or g.area / t < 2 * t:
+            continue
+        free = g.area
+        if held is not None:
+            free = g.difference(held).area
+            if free < 0.5 * g.area or g.boundary.intersection(near).length > 0.5 * g.area / t:
+                continue
+        strips.append((g, t, s["colour"], free))
+    out, used = [], {}
+    for u, ends in left:
+        hit = [i for i, (g, _t, _c, _f) in enumerate(strips) if any(g.distance(Point(*e)) <= 1.5 for e in ends)]
+        if not hit:
+            continue
+        n = next((used[i] for i in hit if i in used), None)
+        if n is None:
+            n, body, todo = len(out), [], list(hit[:1])
+            while todo:
+                i = todo.pop()
+                if i in used:
+                    continue
+                used[i] = n
+                body.append(i)
+                todo += [j for j, (g, t, c, _f) in enumerate(strips) if j not in used and c == strips[i][2]
+                         and abs(t - strips[i][1]) <= 1.0 * ppi and g.distance(strips[i][0]) <= SOLID_TOUCH_PT]
+            out.append((body, []))
+        out[n][1].append(u)
+    return [([strips[i][0] for i in body], sum(strips[i][3] / strips[i][1] for i in body) / ppi / 12, us) for body, us in out]
+
+
+def name_what_is_left(page, out: Dict[str, Any], v, ppi: float, legend_in: Sequence[float], tags: Sequence[Dict[str, Any]]) -> None:
+    """EVERY WALL BODY RECOGNISED IS COUNTED OR NAMED (2026-12-24), on one drawing with no layers: concrete no wall holds is a
+    line with its feet, and a tag whose leader ends in it says so; a drawing with no wall at all is refused by name, with
+    the feet of its double lines and its concrete and the tags drawn in it."""
+    from shapely.geometry import Point
+    bbox = v.drawing_bbox
+    mine = [w for w in out["walls"] if _inside(w["pieces"][0], bbox)]
+    bodies = concrete_not_read(page, bbox, ppi, mine, [c for c in out["columns"] if c.get("rect") and _inside(c["rect"], bbox)],
+                               max(legend_in) + 2.0)
+    lfs = []
+    for g in bodies:
+        h, a = g.length / 2, g.area
+        lfs.append(a / max((h - math.sqrt(max(0.0, h * h - 4 * a))) / 2, 1e-6) / ppi / 12)
+    if bodies:
+        out.setdefault("not_measured", []).append({
+            "what": "concrete, not measured", "why": CONCRETE_WHY, "lf": round(sum(lfs), 2), "n": len(bodies),
+            "places": [[round(float(z), 1) for z in g.bounds] for g in bodies], "viewport": v.title})
+        for u in out["unattached"]:
+            t = next((t for t in tags if t["text"] == u["text"] and round(t["x"], 1) == u["x"] and round(t["y"], 1) == u["y"]), None)
+            lds = ([t["leader"]] if t and t.get("leader") else []) + list((t or {}).get("others") or [])
+            if any(g.distance(Point(float(ld[2]), float(ld[3]))) <= 1.5 for ld in lds for g in bodies):
+                u["why"] = "the wall it reaches is " + CONCRETE_WHY
+    ends = []
+    for u in out["unattached"]:
+        t = next((t for t in tags if t["text"] == u["text"] and round(t["x"], 1) == u["x"] and round(t["y"], 1) == u["y"]), None)
+        if t and "reaches no wall" in str(u.get("why")) and bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]:
+            lds = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+            ends.append((u, [(float(z[2]), float(z[3])) for z in lds + [e for ld in lds for e in (t.get("elbows") or {}).get(tuple(ld), ())]]))
+    solids = tagged_solids(page, bbox, ppi, mine, ends, legend_in)
+    for gs, ft_, us in solids:
+        said_, bx = sorted({u["text"] for u in us}), [tuple(float(z) for z in g.bounds) for g in gs]
+        # (a wall read there and left out because a room's figure stands in its band is said to be that, never "a solid strip")
+        thru = all(any("room-area figure" in str(n.get("why")) and n.get("viewport") == v.title and _shares(b, n["rect"]) for n in out["not_walls"])
+                   for b in bx)
+        what, why = ("tagged, a room's figure in it", FIGURE_WHY) if thru else ("tagged, drawn solid", SOLID_WHY)
+        out.setdefault("not_measured", []).append({
+            "what": what, "why": why, "lf": round(ft_, 2), "n": len(gs), "tags": said_,
+            "places": [[round(z, 1) for z in b] for b in bx], "viewport": v.title})
+        for u in us:
+            u["why"] = f"the wall it reaches is not measured: {why}" if thru else "the wall it reaches is " + why
+        for w in mine:
+            # the end of it that WAS read: a tag does reach this wall
+            if w["status"] == "untyped" and not w.get("tags") and len(gs) == 1 and any(_goes_on(q, bx[0], w["axis"]) for q in w["pieces"]):
+                w["why"] = f"a tag {' or '.join(said_)} names the wall it is an end of, and the rest of that wall is not measured: type not chosen"
+    if mine or any(_same_box(r["bbox"], bbox) for r in out["refused_viewports"]):
+        return
+    lines, _skew = dark_lines(page, bbox)
+    ft = double_lines_lf(lines, ppi, legend_in) if (out.get("legend") or {}).get("source") == "legend" else 0.0
+    said = []
+    if ft:
+        said.append(f"its walls are drawn as unfilled double lines (about {ft:g} ft of line pairs as far apart as a wall of the legend is thick)")
+    if solids:
+        said.append(f"{sum(f for _g, f, _u in solids):.1f} ft of tagged wall is drawn as solid strips that were not read as walls")
+    if bodies:
+        said.append(f"{sum(lfs):.1f} ft of concrete is drawn as one shape that is not a plain rectangle")
+    out["refused_viewports"].append({
+        "title": v.title, "bbox": [round(float(z), 1) for z in bbox], "wall_line_paper_pt": 0.0, "lf": round(ft, 1),
+        "why": ("; ".join(said) + ": not measured") if said else
+               "no wall could be read in this drawing: no filled wall body, and no two lines as far apart as a wall of the legend is thick"})
+
+
+def _inside(r: Sequence[float], bbox: Sequence[float]) -> bool:
+    return bbox[0] <= (r[0] + r[2]) / 2 <= bbox[2] and bbox[1] <= (r[1] + r[3]) / 2 <= bbox[3]
+
+
+def _same_box(a: Sequence[float], b: Sequence[float]) -> bool:
+    return all(abs(x - y) < 1.0 for x, y in zip(a, b))
+
+
 def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[float] = None,
                 legend_thickest_in: Optional[float] = None, _debug: Optional[dict] = None) -> Dict[str, Any]:
     """plan_walls.floor_walls' answer for a plan with no wall layer (see the
@@ -1693,7 +2057,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out["shaft_marks"] = [{"name": b[0], "x": round((b[1] + b[3]) / 2, 1), "y": round((b[2] + b[4]) / 2, 1)}
                           for b in boxes if b[5] == "ltr" and SHAFT_WORD.match(str(b[0]))]
     plan_boxes = [v.drawing_bbox for v in sheet.viewports]
-    legend = legend_types(boxes, plan_boxes)
+    legend = legend_types(boxes, plan_boxes, lambda words: in_diamonds(page, words))
     if legend["thicknesses"]:
         legend["source"] = "legend"
         legend_in = legend["thicknesses"]
@@ -1709,10 +2073,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         legend_in = [x / 2 for x in range(int(DRAWN_RANGE_IN[0] * 2), int(DRAWN_RANGE_IN[1] * 2) + 1)]
     out["legend"] = legend
     legend_at = legend["words"]
-    tags = [t for t in read_tags(page, boxes)
+    tags = [t for t in read_tags(page, boxes, legend["by_tag"])
             if not any(abs(t["x"] - lx) < 6 and abs(t["y"] - ly) < 6 for lx, ly in legend_at)]
     out["tags"] = [{"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1)} for t in tags]
     claimed = set()
+    in_drawing = _drawing_of([v.drawing_bbox for v in sheet.viewports])
     all_lines = None
     for k, v in enumerate(sheet.viewports):
         bbox = v.drawing_bbox
@@ -1771,7 +2136,20 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["viewports"].append({"title": v.title, "scale": v.scale_text, "verified": bool(v.verified),
                                  "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1),
                                  "bbox": [round(float(z), 1) for z in bbox]})
-        if not pieces:
+        ink = None
+        if INK:
+            # WALLS PAINTED IN ANY COLOUR (2026-12-24): read by their paint whether or not the bands above found one
+            from lib import plan_walls_ink as pink
+            ink = pink.read_viewport(page, bbox, ppi, legend, boxes,
+                                     [t for ti, t in enumerate(tags) if ti not in claimed and in_drawing(t) == k],
+                                     v.title, legend_in)
+        if not pieces and ink is None:
+            # nothing read here: its tags are listed, and name_what_is_left refuses the drawing by name below
+            for ti, t in enumerate(tags):
+                if ti not in claimed and in_drawing(t) == k:
+                    claimed.add(ti)
+                    out["unattached"].append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
+                                              "why": "no wall could be read in this drawing"})
             continue
         grid = rooms.Grid(bbox)
         for p in pieces:
@@ -1829,22 +2207,14 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["short_pieces"] += [{"axis": q.axis, "rect": [round(z, 1) for z in q.rect()],
                                  "length_in": round(q.length / ppi, 1)} for q in short]
         tags_on: Dict[int, List[str]] = defaultdict(list)
-        ink = None
-        if INK:
-            from lib import plan_walls_ink as pink
-            ink = pink.read_viewport(page, bbox, ppi, legend, boxes,
-                                     [t for ti, t in enumerate(tags) if ti not in claimed
-                                      and bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]],
-                                     v.title, legend_in)
         for ti, t in enumerate(tags):
             if ink is not None:
-                if bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]:
+                if in_drawing(t) == k:
                     claimed.add(ti)
                 continue
             if ti in claimed:
                 continue
-            x0, y0, x1, y1 = bbox
-            if not (x0 <= t["x"] <= x1 and y0 <= t["y"] <= y1):
+            if in_drawing(t) != k:
                 continue
             claimed.add(ti)
             i, how = pw.attach(t, pieces)
@@ -1888,6 +2258,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 if c_ in out["columns"]:
                     out["columns"].remove(c_)
             out["columns"] += ink["columns"]
+        else:
+            out.setdefault("not_measured", []).extend(short_concrete(old_cols_k, walls, legend_in, ppi, v.title))
         # the proof: printed rooms closed by these walls
         # the fill itself closes a room too (a window's jamb, a skewed wall's body): added AFTER the
         # doorways are found, so a jamb cap beside a gap does not hide the gap
@@ -2016,8 +2388,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if ink is not None:
             from lib import plan_walls_ink as pink
             pink.finalize(walls, ink["leftovers"], ppi)
-            pink.infer_same_line(walls, ppi, near_tags=[(norm_tag(t_["text"]), t_["x"], t_["y"]) for t_ in out["tags"] if is_wall_tag(t_["text"])])
-            out.setdefault("types_taken_back", []).extend(pink.enforce_inference_rules(walls, legend))
+            out.setdefault("not_measured", []).extend(ink["not_measured"])
+            pink.infer_same_line(walls, ppi, near_tags=[(norm_tag(t_["text"]), t_["x"], t_["y"]) for t_ in out["tags"]
+                                                        if is_wall_tag(t_["text"]) or norm_tag(t_["text"]) in legend["by_tag"]],
+                                 legend_in=legend["by_tag"])
+            out.setdefault("types_taken_back", []).extend(pink.guess_among_the_tagged([walls]))
+            out["types_taken_back"].extend(pink.enforce_inference_rules(walls, legend))
             acc = pink.accounting(ink, walls, ppi)
             out["touching_overlap_ft"] = round(out.get("touching_overlap_ft", 0.0) + pink.touching_overlap_ft(walls, ppi), 2)
             out.setdefault("paint", []).append({"viewport": v.title, "account": acc,
@@ -2047,8 +2423,24 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                          "or dimension proves: a counter, a fixture or a chase edge, not a wall"}
                                  for w_ in fixtures]
         out["walls"] += walls
+    for v in sheet.viewports:
+        if v.verified and v.pt_per_in:
+            name_what_is_left(page, out, v, v.pt_per_in, legend_in, tags)
     retotal(out)
     out["types_on_plan"] = sorted({t["text"] for t in tags if t["text"]})
     for i, w in enumerate(out["walls"], 1):
         w["id"] = i
+    # where each tag's leaders run (lib.plan_wall_gate.facts)
+    undone = {(u["text"], u["x"], u["y"]) for u in out["unattached"]}
+    by_tag = legend.get("by_tag") or {}
+    from lib.plan_walls_ink import norm_tag_text
+    out["leaders"] = []
+    for t in tags:
+        me = {"tag": t["text"], "x": t["x"], "y": t["y"], "state":
+              "unattached" if (t["text"], round(t["x"], 1), round(t["y"], 1)) in undone else
+              "unknown" if by_tag and t["text"] not in by_tag and norm_tag_text(t["text"]) not in by_tag else "named"}
+        lds = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+        out["leaders"] += [dict(me, segs=[tuple(ld)] + [tuple(z) for z in (t.get("elbows") or {}).get(tuple(ld), ())]) for ld in lds]
+        if not lds:
+            out["leaders"].append(dict(me, segs=[], box=tuple(t["box"])))
     return out

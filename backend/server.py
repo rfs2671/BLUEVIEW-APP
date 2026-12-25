@@ -93369,12 +93369,12 @@ async def _wall_inputs(pid: str, *, strict: bool = False) -> dict:
     from lib.plan_walls import COLLECTION as _WALLS
     pid = str(pid)
     how = {"strict": True} if strict else {}
-    rows = [r for r in await _takeoff_pass_rows(pid, _WALLS, **how)
-            if (r.get("payload") or {}).get("source") == "unlayered"
-            or (r.get("payload") or {}).get("kind") in ("oracle_proof", "refused_viewport", "refused_sheet")]
-    answers = await _wall_answers(pid, **how)
+    rows = [r for r in await _takeoff_pass_rows(pid, _WALLS, **how) if r.get("payload")]
+    # (every wall row, not only the layerless ones: a set is asked eight wall questions at most, those of its layers among them)
+    answers, layer_answers = await _wall_answers(pid, **how), await _layer_answers(pid)
     structure = await _wall_structure(pid, **how)
-    return {"rows": rows, "answers": answers, "structure": structure, "built": wc.questions(rows, answers)}
+    return {"rows": rows, "answers": answers, "structure": structure, "layer_answers": layer_answers,
+            "built": wc.questions(rows, answers, layer_answers)}
 
 
 async def _wall_structure(pid: str, *, strict: bool = False) -> list:
@@ -93406,7 +93406,7 @@ async def _wall_result(pid: str, wall_rows: list) -> Optional[dict]:
     except Exception:
         logger.exception("wall answers could not be read for %s; walls built without them", pid)
         answers = {}
-    return await asyncio.to_thread(wc.takeoff, wall_rows, answers, await _wall_structure(pid))
+    return await asyncio.to_thread(wc.takeoff, wall_rows, answers, await _wall_structure(pid), await _layer_answers(pid))
 
 
 @api_router.get("/projects/{project_id}/wall-questions",
@@ -93419,8 +93419,10 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     qs = inp["built"]["questions"]
     # an id made from the drawing's words goes out as a name that is safe in a link (lib.question_links)
     out = question_links.linked(wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1))
-    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
-    return {"state": "ready" if out else "none", "questions": out, "summary": {
+    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
+    return {"state": "ready" if out else "none", "questions": out,
+            # (a set is asked eight wall questions at most: the others, by name and feet)
+            "not_asked": question_links.linked(inp["built"]["not_asked"]), "summary": {
                 "apartments": t["apartments"], "settled": t["apartments_settled"], "by_drawings": t["by_drawings"],
                 "by_person": t["by_person"], "questions": len(out),
                 "answered": sum(1 for q in out if q["state"] in (wc.CONFIRMED, wc.MISSING) or q["answer"] == wc.NOT_SURE),
@@ -93518,7 +93520,7 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
                         {"project_id": pid, "answer": body.answer, "choice": cur.get("choice"),
                          "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
                          "pieces": len(u["covered"])})
-        after = wc.questions(inp["rows"], {**inp["answers"], question_id: cur})["questions"]
+        after = wc.questions(inp["rows"], {**inp["answers"], question_id: cur}, inp["layer_answers"])["questions"]
         u2 = next((x for x in after if x["id"] == question_id), None)
         return {"id": question_links.link_id(question_id), "answer": body.answer, "choice": cur.get("choice"), "provenance": wc.provenance(cur),
                 "reason": "", "rev": int(cur.get("rev") or 1), "evidence_hash": wc.evidence_hash(u2) if u2 else "",
@@ -93545,7 +93547,7 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
     await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
                     {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
                      "places": [d["question_id"] for d in docs]})
-    after = wc.questions(inp["rows"], {**inp["answers"], **stored})["questions"]
+    after = wc.questions(inp["rows"], {**inp["answers"], **stored}, inp["layer_answers"])["questions"]
     u2 = next((x for x in after if x["id"] == question_id), None)
     return {"id": question_links.link_id(question_id), "answer": body.answer, "provenance": wc.provenance(doc) if body.answer == wc.YES else "",
             "reason": "" if body.answer == wc.YES else wc.REASON[wc.MISSING if body.answer == wc.NO else wc.NOT_CONFIRMED],
@@ -93560,7 +93562,7 @@ async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_u
     apartment and core is proven or confirmed; full-height wall SF from the existing deck-height answers."""
     from lib import plan_wall_confirm as wc
     inp = await _wall_inputs(str(project_id))
-    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
+    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
             "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
 
@@ -93585,7 +93587,7 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     from lib import plan_wall_confirm as wc
     try:
         inp = await _wall_inputs(str(project_id))
-        t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
+        t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     except Exception:
         logger.exception("wall confirmation progress failed for %s", project_id)
         return None
@@ -93741,6 +93743,8 @@ class LayerAnswer(BaseModel):
     geometry_hash: str          # the layer's paired faces the picture showed: a stale one is refused (409)
     rev: Optional[int] = None
     evidence_hash: Optional[str] = None
+    # a question per thickness (lib.plan_layer_questions.THICK): the type picked with a yes, one of those offered
+    choice: Optional[str] = None
 
 
 _LAYER_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -93763,7 +93767,11 @@ async def _layer_inputs(pid: str) -> dict:
     from lib.plan_walls import COLLECTION as _WALLS
     pid = str(pid)
     walls = await _takeoff_pass_rows(pid, _WALLS)
-    return {"answers": await _layer_answers(pid), "units": lq.units(walls)}
+    # at most lq.MAX_PER_SET questions per set, most feet first; the rest are named with their feet, never asked
+    answers = await _layer_answers(pid)
+    # (an answered question stays listed and changeable while its answer decides any wall)
+    got = lq.asked(walls, answers)
+    return {"answers": answers, "units": got["units"], "not_asked": got["not_asked"]}
 
 
 @api_router.get("/projects/{project_id}/layer-questions",
@@ -93775,8 +93783,9 @@ async def list_layer_questions(project_id: str, current_user=Depends(get_project
     inp = await _layer_inputs(str(project_id))
     us = inp["units"]
     out = question_links.linked(lq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1))
-    return {"state": "ready" if out else "none", "questions": out,
-            "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO))}}
+    return {"state": "ready" if out else "none", "questions": out, "not_asked": inp["not_asked"],
+            "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO)),
+                        "not_asked": len(inp["not_asked"])}}
 
 
 @api_router.get("/projects/{project_id}/layer-questions/{question_id:printed}/crop",
@@ -93830,6 +93839,8 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     pid = str(project_id)
     inp = await _layer_inputs(pid)
     u = question_links.find(inp["units"], question_id)
+    if u is None and question_links.find(inp["not_asked"], question_id) is not None:
+        raise HTTPException(status_code=404, detail=f"that question is not asked: {lq.ASKED_RULE}. Its walls are named type not known")
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or the drawing changed since the picture was made")
     question_id = u["id"]                 # the answer is filed under the stored id, whichever of the two was sent
@@ -93840,15 +93851,23 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
             lq.answer_of(u, inp["answers"]) if body.rev is not None and int(body.rev) != cur_rev else None, "question"))
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
-    doc = lq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
-                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    try:
+        doc = lq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
+                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                             choice=body.choice, prior=lq.answer_of(u, inp["answers"]))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     ok, cur = await _store_answer(db[lq.COLLECTION], lq.answer_doc_id(pid, question_id), cur_rev, doc)
     if not ok:
         raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
     await audit_log("plan_layer_confirmed", who, lq.COLLECTION, question_id,
                     {"project_id": pid, "answer": body.answer, "layer": u["layer"], "track": u["track"],
-                     "geometry_hash": u["geometry_hash"], "rev": cur["rev"]})
-    return {"id": question_links.link_id(question_id), "answer": body.answer, "provenance": lq.provenance(doc), "rev": cur["rev"],
+                     "geometry_hash": u["geometry_hash"], "rev": cur["rev"],
+                     **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") in (lq.THICK, lq.TAG_Q, lq.BETWEEN_Q, lq.MISMATCH_Q) else {})})
+    said = lq.state_of(u, {**inp["answers"], question_id: cur})
+    return {"id": question_links.link_id(question_id), "answer": body.answer, "rev": cur["rev"],
+            # who the standing answer is by: a "Not sure" never renames another person's
+            "provenance": lq.provenance(said["event"] or doc),
             "evidence_hash": lq.evidence_hash(u, {**inp["answers"], question_id: cur})}
 
 
@@ -94203,7 +94222,9 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
         wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
-        stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [])
+        stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [],
+        # the people's answers about walls: the model states a wall's type exactly as the takeoff does
+        layer_answers=await _layer_answers(pid))
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",

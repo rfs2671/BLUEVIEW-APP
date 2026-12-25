@@ -184,9 +184,11 @@ class TheVocabularyIsClosed(unittest.TestCase):
             self.assertFalse(sl.is_known_not_wall(n), n)
 
     def test_the_other_readings_keep_the_ncs_role(self):
-        # the room outlines, the registration extent and the structural wall check read the NCS role as before
+        # the room outlines, the registration extent and the structural wall check read the NCS role as before - and,
+        # A LAYER'S ROLE IS DECIDED ONCE (ruled 2026-12-23), a plainly named layer the role its name says, as the wall
+        # count reads it (was: None for PARTITION, so set A's rooms saw no wall layer at all)
         sl = _mod("lib.plan_space_layers", "ncs_role_of")
-        self.assertIsNone(sl.ncs_role_of("PARTITION"))
+        self.assertEqual(sl.ncs_role_of("PARTITION"), "wall")
         self.assertEqual(sl.ncs_role_of("A-Wall-Hidden"), "wall")
         self.assertEqual(sl.ncs_role_of("XR FLOOR PLANS|A-Wall"), "wall")
 

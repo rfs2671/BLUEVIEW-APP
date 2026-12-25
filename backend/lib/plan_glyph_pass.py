@@ -438,6 +438,10 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             summary["wall_legend"] = {"entries": len(found), "pages": sorted({e.page for e, _p in found})}
         except Exception as e:                   # noqa: BLE001 - never sinks the pass
             summary["wall_legend"] = {"error": repr(e)[:200]}
+    # THE LAST GATE EVERY WALL ROW PASSES (lib.plan_wall_gate, 2026-12-24): a type is stated only when every tag that reaches
+    # the wall, its drawn thickness and the legend agree
+    from lib import plan_wall_gate
+    walls = plan_wall_gate.check(found, walls, track=track, pages=pages, open_page=open_page)
     # STAIRS (lib.plan_stairs, 2026-12-16): each plan's stairs read from the drawing itself - outline, tread
     # lines, label. Read-only of every structure above and below (it adds rows, it moves none), its own
     # collection, and off entirely under STAIRS_ENABLED=0.
@@ -1042,6 +1046,8 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
             return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} floor"
         as_read = [copy.deepcopy({k: r.get(k) for k in r if k != "space"}) for r in painted]
         try:
+            # what the legend's look gives is a guess only while no plan of the set tags another type of that look
+            painted[0].setdefault("types_taken_back", []).extend(plan_walls_ink.guess_among_the_tagged([r["walls"] for r in painted]))
             plan_walls_ink.infer_across_floors([r["walls"] for r in painted], legends=[r.get("legend") for r in painted],
                                                labels=[_floor_words(pg) for pg, _r in painted_pg])
             plan_walls_ink.infer_by_room([r["walls"] for r in painted])

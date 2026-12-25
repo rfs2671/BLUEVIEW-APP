@@ -433,8 +433,15 @@ def _layer_strokes(S: np.ndarray, lay: np.ndarray, layer, horiz: bool, pieces: d
 
 def measure_dimension(box: tuple, S: np.ndarray, lay: np.ndarray,
                       pieces: Dict[bool, np.ndarray]) -> Tuple[Optional[float], str]:
-    """The drawn length of the dimension whose text is `box`, in points, or
-    (None, why).
+    """The drawn length of the dimension whose text is `box`, in points, or (None, why): dimension_span's ends apart."""
+    span, why = dimension_span(box, S, lay, pieces)
+    return (float(span[1] - span[0]), "") if span else (None, why)
+
+
+def dimension_span(box: tuple, S: np.ndarray, lay: np.ndarray, pieces: Dict[bool, np.ndarray]
+                   ) -> Tuple[Optional[Tuple[float, float, float, bool]], str]:
+    """((left, right, line, horizontal), "") - the two ends of the dimension whose text is `box`, along its line, and
+    the line's position across - or (None, why).
 
     THE LINE. A dimension's text sits on its line: above it (most CAD), or
     in a gap the line breaks around (Revit). The line is a piece parallel to
@@ -514,7 +521,7 @@ def measure_dimension(box: tuple, S: np.ndarray, lay: np.ndarray,
         return None, "terminator missing on one side"
     left = _terminator_at(marks[lm], ang[lm], outer=float(marks[lm].min()))
     right = _terminator_at(marks[rm], ang[rm], outer=float(marks[rm].max()))
-    return float(right - left), ""
+    return (float(left), float(right), float(cc), horiz), ""
 
 
 def _terminator_at(marks: np.ndarray, ang: np.ndarray, outer: float) -> float:

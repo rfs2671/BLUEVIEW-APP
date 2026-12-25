@@ -280,6 +280,7 @@ const ROUTES = [
   '/projects/p1/plan-questions?pt=changed',
   // The walls with no tag: the pictured walls, the legend's types as buttons, "They are different types".
   '/projects/p1/plan-questions?pt=walltype',
+  '/projects/p1/plan-questions?pt=layerpick',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -1164,6 +1165,7 @@ function apiHandler(req, res) {
   else if (/\/plan-clash\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
+  else if (current.pt === 'layerpick' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/layer-questions/.test(url) ? PLAN_TOOLS.layer_pick_questions : { state: 'none', questions: [], summary: {} };
   else if (current.pt === 'walltype' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/wall-questions/.test(url) ? PLAN_TOOLS.wall_type_questions : { state: 'none', questions: [], summary: {} };
   // a SET-ASIDE question with dozens of places ("these look like wall-type marks, not window tags")
   else if (/\/spot-questions(\?|$)/.test(url) && seen.aside) {
@@ -1238,11 +1240,16 @@ function apiHandler(req, res) {
     if (seen.flow) seen.flow.columns = true;
     body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
   }
-  else if (/\/column-questions(\?|$)/.test(url)) body = (current.pt === 'noslab' || (seen.flow && seen.flow.columns) ? null : PLAN_TOOLS.column_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  else if (/\/column-questions(\?|$)/.test(url)) body = (/^noslab/.test(current.pt || '') || (seen.flow && seen.flow.columns) ? null : PLAN_TOOLS.column_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   // ARE THESE WALLS (backend lib/plan_layer_questions.py): one question per layer per set; none on the fixture projects
   else if (/\/layer-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'l1h' };
-  else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
-  else if (/\/layer-questions(\?|$)/.test(url)) body = PLAN_TOOLS.layer_questions || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => { try { (seen.layerPosts = seen.layerPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
+  }
+  else if (/\/layer-questions(\?|$)/.test(url)) body = (!/^noslab/.test(current.pt || '') && PLAN_TOOLS.layer_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
   // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
   else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
@@ -1318,7 +1325,8 @@ function apiHandler(req, res) {
     const open = body.questions.filter((q) => !q.answer);
     body = { ...body, no_slab: [], questions: /wall-questions/.test(url) ? open : open.slice(0, 1) };
   }
-  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall|column)-questions(\?|$)/.test(url)) {
+  // every list of questions reads back answered, the column and layer questions too (the server's do after "Not sure")
+  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall|column|layer)-questions(\?|$)/.test(url)) {
     body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
   }
   res.end(JSON.stringify(body));
@@ -1577,6 +1585,27 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await firstVisible('real 7th floor');
           await grab('real-confirm-7th-floor');
           }
+        } else if (route === '/projects/p1/plan-questions?pt=layerpick') {
+          // layered walls with no tag (lib/plan_layer_questions.py): the type is picked; what is sent is a Yes with that type
+          const ASKED = '4" walls with no tag: 212 ft on 2 floor plans. What type are they?';
+          await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
+            && [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40),
+            ASKED, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(700);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of [ASKED, 'All of them are type 2: one-hour partition, one layer of board each side', 'All of them are type 3: same with moisture resistant board',
+            'On A-103 a wall at the same place is tagged 3.', 'None of these, or not all one type', 'Not sure', 'Skip this one']) {
+            if (!t.includes(w)) errors.push(`layer pick question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`layer pick question shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          if (wide > 1) errors.push(`layer pick question: the page scrolls sideways by ${wide}`);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `layer-pick-${theme}.png`), fullPage: false });
+          seen.layerPosts = [];
+          await page.getByText('All of them are type 3: same with moisture resistant board', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const p = (seen.layerPosts || [])[0];
+          if (!(p && p.answer === 'yes' && p.choice === '3')) errors.push(`layer pick question: the pick was not sent: ${JSON.stringify(p)}`);
         } else if (route === '/projects/p1/plan-questions?pt=walltype') {
           const ASKED = '4 in walls with no tag: 1,059 ft on 3 floor plans. What type are they?';
           await page.waitForFunction((q) => (document.body.innerText || '').includes(q)

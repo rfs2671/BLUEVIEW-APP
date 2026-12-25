@@ -180,9 +180,12 @@ class OverlappingBandsAreOneWall(unittest.TestCase):
     def test_two_walls_side_by_side_are_two(self):
         # a 4" partition and a 6" one 1 1/2" apart (a chase between them): their bands do not overlap, two walls
         dr = h_band(400, 100, 400, 4.0) + h_band(400 + 5.5 * Q, 100, 400, 6.0)
-        res = read(dr, legend_thicknesses=[4.0, 6.0, 11.5])
+        res = read(dr, legend_thicknesses=[4.0, 6.0])
         self.assertEqual(sorted(round(w["thick_in"], 1) for w in res["walls"]), [4.0, 6.0])
         self.assertAlmostEqual(total(res), 2 * 300 / Q / 12, places=1)
+        # (2026-12-25, changed on purpose: a legend with an 11 1/2" wall too, and no tag: one wall or two is not known; held)
+        res = read(dr, legend_thicknesses=[4.0, 6.0, 11.5])
+        self.assertEqual((res["walls"], [(m["what"], round(m["lf"], 1)) for m in res["not_measured"]]), ([], [("one wall or two", 16.7)]))
 
     def test_random_layouts_never_count_a_point_twice(self):
         rng = random.Random(20261223)
@@ -388,12 +391,19 @@ class CornersAreTakenOnce(unittest.TestCase):
         # layered set A's exterior wall between two windows: a 10" wall 18 3/4" long, closed at both ends. Its two
         # ends read as a perpendicular "wall" 18 3/4" thick over the same box; each lies inside the other's band.
         # It is one wall, along its length (the thinner reading) - before, both readings were dropped as strokes
-        # across each other and the stub was in no figure.
-        x0, y0, t, L = 600.0, 300.0, 10.0, 18.75
+        # across each other and the stub was in no figure. (The same box standing free, no window at it and no wall in
+        # line, is a column-like box: 2026-12-24, never a wall.)
+        x0, y0, t, L, win = 600.0, 300.0, 10.0, 18.75, 36.0 * Q
         x1, y1 = x0 + t * Q, y0 + L * Q
-        res = read([vl(x0, y0, y1), vl(x1, y0, y1), hl(y0, x0, x1), hl(y1, x0, x1)], legend_thickest_in=20.0)
-        self.assertEqual([(w["axis"], w["thick_in"]) for w in res["walls"]], [("v", 10.0)])
-        self.assertAlmostEqual(res["walls"][0]["lf"], L / 12, delta=0.02)
+        ring = [vl(x0, y0, y1), vl(x1, y0, y1), hl(y0, x0, x1), hl(y1, x0, x1)]
+        far = [vl(x, *s) for x in (x0, x1) for s in ((y0 - win - 300, y0 - win), (y1 + win, y1 + win + 300))]
+        glass = [vl(x, a, a + win, "A-GLAZ") for x in (x0, x1) for a in (y0 - win, y1)]
+        res = read(ring + far + glass, legend_thickest_in=20.0)
+        self.assertEqual({(w["axis"], w["thick_in"]) for w in res["walls"]}, {("v", 10.0)})
+        self.assertAlmostEqual(total(res), (L + 2 * 300 / Q) / 12, delta=0.03)
+        alone = read(ring, legend_thickest_in=20.0)
+        self.assertEqual(alone["walls"], [])
+        self.assertTrue(alone.get("not_counted"), "the box is named, never dropped without a word")
 
     def test_a_corner_whose_other_leg_is_a_stub_is_the_walls(self):
         # layered set A's north-east corner: the other leg is a stub between the corner and a window, shorter than it

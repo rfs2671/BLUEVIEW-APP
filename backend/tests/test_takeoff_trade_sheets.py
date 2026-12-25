@@ -26,6 +26,8 @@ def wall(rid, wt, lf, *, opening=0.0, status="typed", pieces=None, sheet="A-101.
                         "drawn_lf": lf, "joint_lf": 0.0, "opening_lf": opening, "axis": axis,
                         "rect": rect or [min(xs), min(ys), max(xs), max(ys)], "pieces": pieces,
                         "tags": [wt] if wt else [], "scale_text": scale, "viewport": "PLAN",
+                        # the legend entry its trades come from (2026-12-24): with none, a length and no trade
+                        **({"legend": {"sheet": "A-400.00", "materials": ["studs", "gypsum"], "boards": []}} if wt else {}),
                         "why": "" if status == "typed" else "no wall-type tag reaches this wall"}}
 
 

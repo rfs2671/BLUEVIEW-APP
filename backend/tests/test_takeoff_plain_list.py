@@ -523,6 +523,7 @@ def test_a_wall_length_with_a_measured_basis_part_says_door_headers_are_missing_
 
 # the plain rows' numbers, captured from the fixture BEFORE the first-time-reader wording pass. One row added 2026-12-23
 # by a RULE change, not a wording change: the 5 LF wall no tag reaches is now counted as "Walls, type not shown"
+# ... and 2026-12-25: a length holds solid wall only (30 LF with a 3 LF door is 27, the door said in the row's name)
 _QTY_BEFORE = [
     ("latest", "Type A interior door", 2), ("latest", "Type B interior door", 4), ("latest", "Type E interior door", 4),
     ("latest", "Type F interior door", 1), ("latest", "Type G interior door", 4), ("latest", "PTAC-1 room AC unit", 3),
@@ -533,7 +534,7 @@ _QTY_BEFORE = [
     ("filed", "Type E interior door", 4), ("filed", "Type G interior door", 3), ("filed", "PTAC-1 room AC unit", 3),
     ("filed", "PTAC-2 room AC unit", 3), ("filed", "PTAC-3 room AC unit", 3), ("filed", "Apartment 2A net area", 482),
     ("filed", "Apartment 2C net area", 467), ("filed", "Bike room", 113), ("filed", "Walls, type not shown (length)", 5),
-    ("filed", "Wall type P2 (length)", 30),
+    ("filed", "Wall type P2 (length, 3 ft of openings left out)", 27),
     ("filed", "Wall square feet", None), ("filed", "Pipe stacks found (each numbered stack once)", 1),
     ("filed", "Pipe stack positions (every floor counted)", 1), ("filed", "Posts", 1),
 ]

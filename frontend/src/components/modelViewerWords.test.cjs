@@ -49,6 +49,13 @@ ok(W.orderFloors(lv588, null).join('|') === want588, 'without heights: building 
 ok(W.orderFloors(['BULKHEAD', 'ROOF', 'FLOOR_2', 'CELLAR', 'FLOOR_1'], new Map()).join('|') === 'CELLAR|FLOOR_1|FLOOR_2|ROOF|BULKHEAD', 'cellar, floors, roof, bulkhead');
 ok(W.orderFloors(['A', 'B'], new Map([['A', 20], ['B', 10]])).join('|') === 'B|A', 'heights beat names');
 
+// a wall whose tag is not settled says what the takeoff says of it, and is never named as that type
+const asked = W.tapSentence({ kind: 'wall', status: 'ambiguous', level: 'FLOOR_2', type_note: 'tagged 2, being asked: drawn thickness differs from the legend' }, 'w', null);
+ok(/Tagged 2, being asked: drawn thickness differs from the legend\./.test(asked) && !/Wall of type/.test(asked), 'a wall being asked about says so');
+const typed = W.tapSentence({ kind: 'wall', status: 'typed', wall_type: '2', level: 'FLOOR_2' }, 'w', null);
+ok(/^Wall of type 2/.test(typed) && !/being asked/.test(typed), 'a settled wall says its type');
+ok(/Its type is not stated\./.test(W.tapSentence({ kind: 'wall', status: 'untyped', level: 'FLOOR_2' }, 'w', null)), 'a wall with no tag says its type is not stated');
+
 // the viewers
 const web = read('src/components/ModelViewer.web.jsx');
 for (const w of ['All floors', 'Turn left', 'Turn right', 'Zoom in', 'Zoom out', 'Start over', 'What the colours mean', 'More detail', 'Try again', 'Loading the building']) {

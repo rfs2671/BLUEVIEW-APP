@@ -30,7 +30,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered, questionForFloors,
   withSaved, sheetWords, picCaption, leftUnsure,
   isWallQuestion, WALL_ANSWER_NOTES, wallSend, typeButtons, typeAnswerNote, wallNoAsksWhere,
-  isColumnQuestion, COLUMN_ANSWER_NOTES, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince, QUESTION_LISTS,
+  isColumnQuestion, COLUMN_ANSWER_NOTES, isPickQuestion, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince, QUESTION_LISTS,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
   TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
@@ -98,7 +98,7 @@ function AnswerWords({ text, color, size = 20 }) {
 // An answer button. Yes and No are built from this one part, so they cannot differ in size, weight or colour: nothing
 // on the screen leans toward Yes. A button that holds the question's saved answer is marked with a tick and a rim.
 // `note`: a second, smaller line under its words. `onHeight`: how tall it came out.
-function AnswerButton({ text, note, onPress, busy, disabled, selected, minHeight = 56, grow = 1, small, tight, name, fill, onHeight }) {
+function AnswerButton({ text, note, onPress, busy, disabled, selected, offered, minHeight = 56, grow = 1, small, tight, name, fill, onHeight }) {
   const { colors, isDark } = useTheme();
   const said = name || (note ? `${text}, ${note}` : text);
   const off = !!disabled && !busy;
@@ -110,8 +110,8 @@ function AnswerButton({ text, note, onPress, busy, disabled, selected, minHeight
       disabled={!!disabled || !!busy}
       accessibilityRole="button"
       onLayout={onHeight ? (e) => onHeight(e.nativeEvent.layout.height) : undefined}
-      accessibilityLabel={selected ? `${said}. This is your saved answer.` : said}
-      accessibilityState={{ disabled: !!disabled || !!busy, busy: !!busy, selected: !!selected }}
+      accessibilityLabel={selected && !offered ? `${said}. This is your saved answer.` : said}
+      accessibilityState={{ disabled: !!disabled || !!busy, busy: !!busy, selected: !!selected && !offered }}
       style={({ pressed }) => [styles.ans, tight && styles.ansTight, fill && styles.ansFill, { minHeight, flexGrow: fill ? 0 : grow, backgroundColor: bg,
         borderColor: selected ? colors.primary : colors.glass.border, borderWidth: selected ? 3 : 1.5 },
       pressed && !off ? { opacity: 0.8, transform: [{ scale: 0.98 }] } : null, off ? { opacity: 0.5 } : null]}
@@ -246,7 +246,7 @@ const versionOf = (q) => ({ rev: q.rev, evidence_hash: q.evidence_hash });
 // The picture on the screen: the question, and which of its plans.
 const imageKey = (q) => `${pictureKey(q)}${q.plan_n ? `#plan${q.plan_n}` : ''}`;
 // What is saved on a column or layer question, and who saved it.
-const versionedNote = (q) => `${(isColumnQuestion(q) ? COLUMN_ANSWER_NOTES[q.answer] : q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer]
+const versionedNote = (q) => `${(isPickQuestion(q) ? typeAnswerNote(q) : isColumnQuestion(q) ? COLUMN_ANSWER_NOTES[q.answer] : q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer]
   : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`) || ''}${q.provenance ? ` (${q.provenance})` : ''}`;
 
 export default function PlanQuestionsScreen() {
@@ -690,7 +690,7 @@ export default function PlanQuestionsScreen() {
     // the revision and evidence the screen saw go with it (one answer document per place: a stale one is refused, naming who answered)
     const send = (q) => (isWallQuestion(q) ? planToolsAPI.wallAnswer(projectId, q.id, sent.answer, q.geometry_hash, null, versionOf(q), sent.choice)
       : isColumnQuestion(q) ? planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, versionOf(q))
-      : isLayerQuestion(q) ? planToolsAPI.layerAnswer(projectId, q.id, value, q.geometry_hash, versionOf(q))
+      : isLayerQuestion(q) ? planToolsAPI.layerAnswer(projectId, q.id, sent.answer, q.geometry_hash, versionOf(q), sent.choice)
       : isDeckQuestion(q) ? planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
         // ASK ONCE: one answer, stored on every place of the group with who and when
         : answersMany(q) ? planToolsAPI.spotAnswerMany(projectId, q.members, verdict, q.shown)
@@ -706,7 +706,7 @@ export default function PlanQuestionsScreen() {
       if (visit.want.get(key) === want) visit.want.delete(key);
       if (isDeckQuestion(q) || size) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       if (mark) value = 'yes';
-      if (isWallQuestion(q)) value = sent.answer;
+      if (isWallQuestion(q) || isPickQuestion(q)) value = sent.answer;
       if (choice !== 'split') {
         // it is taken: from here on every list says so, also when the person has gone on and also one that was being read meanwhile
         const reset = !!(res && res.reset_completeness);
@@ -723,7 +723,7 @@ export default function PlanQuestionsScreen() {
             const next = withAnswer(qs, i, value, false, res && res.seen);
             return staysAsked(q, res, choice) ? next : withPicked(next, i, choice);      // (it keeps who asked)
           }
-          return withVersion(withAnswer(qs, i, value, reset, res && res.seen), i, res).map((x, k) => (k === i && isWallQuestion(x) && x.choices
+          return withVersion(withAnswer(qs, i, value, reset, res && res.seen), i, res).map((x, k) => (k === i && (isWallQuestion(x) || isPickQuestion(x)) && x.choices
             ? { ...x, choice: sent.choice } : k === i && isDeckQuestion(x) ? { ...withSaved(q, res), answer: value, picked_option: value === 'yes' && x.options.some((o) => o.id === choice) ? choice : null } : x));
         });
       }
@@ -1127,7 +1127,7 @@ export default function PlanQuestionsScreen() {
   const deck = isDeckQuestion(q);
   const wall = isWallQuestion(q);
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
-  const side = (wall || sizeQ) && isDesktop;   // on a laptop the picture stands beside the question, both on the first screen
+  const side = (wall || sizeQ || isPickQuestion(q)) && isDesktop;   // on a laptop the picture stands beside the question, both on the first screen
   const group = isGroupQuestion(q);
   const following = !!follow && image.state === 'ok' && follow.name === nameOf(q);
   // ONE number for every question of the flow (tags, floors, heights and walls): how many are still to be shown. Never also
@@ -1152,13 +1152,17 @@ export default function PlanQuestionsScreen() {
   // a tap was refused and these floors hold somebody else's answer: said right above the buttons, not under them
   const refusedOver = deck && !!q.answer && !!myNote && !!note.over;
   const onTop = !phone && myNote && note.id === '*' && !wall && !refusedOver;
-  const typeQ = wall && !!q.choices;      // walls with no tag: a button for each type of the legend
+  const thick = isPickQuestion(q);        // layered walls with no tag, a tag at a junction, a wall between two types: one of its choices is picked
+  const typeQ = !!q.choices && (wall || thick);     // a button for each choice; what is sent is a Yes with that choice (wallSend)
   const picAlt = wall && q.unit !== 'apartment' && q.unit !== 'core' && (typeQ || q.unit === 'floors') ? `The plan on ${plans.length > 1 ? plans[planN].sheet : q.sheet}, ${typeQ ? 'the walls asked about' : 'its walls'} drawn in blue.`
     : wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck && q.pictures && q.pictures.length ? `Sheet ${sheetWords(q.pictures[0])}. The yellow box is the slab thickness note.`
     : deck ? 'No picture of the slab note.'
     : sizeQ ? q.alt
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
+      : thick && q.kind === 'tag_wall' ? `The floor plan ${q.where || ''}: each picture shows in red one wall tag ${q.tag || ''}'s leader reaches, the tag boxed.`
+      : thick && q.kind === 'wall_between_types' ? `The floor plan ${q.where || ''}: each wall in red lies between walls of two different tags.`
+      : thick ? `The floor plans ${q.where || ''}, one under the other. Every wall in red is drawn ${q.title || ''}: no wall-type tag reaches it.`
       : isLayerQuestion(q) ? (q.kind === 'layer_confirm' ? `The floor plan ${q.where || ''}. Everything in red is drawn on the layer "${q.layer || ''}": are these walls?`
         : `The wall legend ${q.where || ''}: the red box is the entry for wall type ${q.tag || ''}.`)
       : isFloorQuestion(q) ? `The plan, sheet ${q.sheet}. Every counted door tag has a green circle and every window tag a blue one.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
@@ -1178,7 +1182,7 @@ export default function PlanQuestionsScreen() {
   const phoneH = typeQ ? Math.round(Math.max(win.height * 0.3, avail - pagerH - 6)) : deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : myNote ? 0.2 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
   // (a slab picture on a laptop leaves room for the first answer under it)
-  const picHeight = phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ || isColumnQuestion(q) || isLayerQuestion(q) ? Math.round(win.height * 0.4) : undefined;
+  const picHeight = phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall || thick ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ || isColumnQuestion(q) || isLayerQuestion(q) ? Math.round(win.height * 0.4) : undefined;
   const answeredNote = q.answer && yesNo ? (wall ? `${typeQ ? typeAnswerNote(q) : q.unit === 'floors' && q.answer !== 'not_sure' ? `Saved: counted for ${q.buttons[q.answer]}.` : WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isColumnQuestion(q) || isLayerQuestion(q) ? versionedNote(q) : withArchitect(q) ? '' : sizeQ ? savedNote(q) : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 
@@ -1249,6 +1253,11 @@ export default function PlanQuestionsScreen() {
       <AnswerButton small tight={phone} text={notSureWords} selected={sizeQ ? q.picked === 'not_sure' : q.answer === 'not_sure'} busy={saving && savingKey === 'not_sure'}
                     disabled={saving || !settled} onPress={() => answer('not_sure')} grow={phone ? 0.9 : 1} />
     </View>);
+  const pickButtons = typeQ ? typeButtons(q).map((b) => (
+    <View key={b.value} style={[styles.pairRow, low && styles.grow]}>
+      <AnswerButton small={phone} text={b.text} selected={b.selected} offered={b.selected && !b.saved} busy={saving && savingKey === b.value}
+                    disabled={saving || blind} onPress={() => answer(b.value)} />
+    </View>)) : null;
   const answerRow = sizeQ ? (
     <View style={styles.answers}>
       {!phone ? sizeAnswers.map(sizeRow) : free ? null : (
@@ -1270,11 +1279,7 @@ export default function PlanQuestionsScreen() {
       <AnswerButton small text={NO_MARK_THERE} fill disabled={saving} onPress={() => setMarkFor('')} />
     </View>) : (
     <View style={[styles.answers, low && styles.pairRow]}>
-      {typeQ ? typeButtons(q).map((b) => (
-        <View key={b.value} style={[styles.pairRow, low && styles.grow]}>
-          <AnswerButton small={phone} text={b.text} selected={b.selected} busy={saving && savingKey === b.value}
-                        disabled={saving || blind} onPress={() => answer(b.value)} />
-        </View>)) : null}
+      {pickButtons}
       <View style={[styles.pairRow, low && styles.grow]}>
         {typeQ ? null : <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
                       disabled={saving || (opens('yes') ? !settled : blind)} onPress={() => answer(q.marks ? 'which_mark' : 'yes')} />}
@@ -1560,6 +1565,15 @@ export default function PlanQuestionsScreen() {
       {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
     </View>) : null;
 
+  // ── a choice that is PICKED (a type for a thickness, a wall for a tag): what other floors' tags say of the same place, then, on
+  // a phone, the choices under the picture: their words are the legend's own, too long to stand in the row at the bottom ──
+  const pickWhy = thick ? (q.evidence || []).map((e, i) => <Text key={`ev${i}`} style={[styles.body2, text]}>{e}</Text>) : null;
+  const pickBlock = thick && phone ? (
+    <View style={styles.answers}>
+      {pickWhy}
+      {pickButtons}
+      <AnswerButton small fill text={q.buttons.no} selected={q.answer === 'no'} busy={saving && savingKey === 'no'} disabled={saving || blind} onPress={() => answer('no')} />
+    </View>) : null;
 
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
@@ -1625,8 +1639,8 @@ export default function PlanQuestionsScreen() {
                   {words}
                   <View style={styles.picGap} onLayout={(e) => { const l = e.nativeEvent.layout; picFoot.current = Math.round(l.y + l.height) + 12; }}>{captioned}</View>
                   {sizeRest}
-                  {leaveButton}{deckBlock}{proposalBlock}
-                  {deck && !noPic && !helpOpen ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
+                  {leaveButton}{deckBlock}{proposalBlock}{thick ? pickBlock : null}
+                  {(deck || thick) && !noPic && !helpOpen ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
                   {notCounted}
                 </View>
@@ -1635,7 +1649,7 @@ export default function PlanQuestionsScreen() {
           </View>
           <View onLayout={(e) => setDockH(Math.round(e.nativeEvent.layout.height))} style={[styles.dock, { backgroundColor: colors.glass.background, borderTopColor: colors.glass.border }]}>
             {myNote ? <Notice tone="error" style={styles.noticeDock}>{myNote}</Notice> : null}
-            {following ? tapButtons : yesNo ? answerRow : (
+            {following ? tapButtons : thick ? lastRow : yesNo ? answerRow : (
               <View style={styles.pairRow}>
                 <AnswerButton small tight text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.3} />
                 <AnswerButton small tight text={SKIP} onPress={skip} />
@@ -1669,6 +1683,7 @@ export default function PlanQuestionsScreen() {
       {words}
       {sizeQ || helpOpen ? null : <Text style={[styles.body2, sub]}>{helpWords}</Text>}
       {myNote && !onTop && !pressed && !refusedOver ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
+      {pickWhy}
       {yesNo ? <View style={styles.buttons}>{answerRow}</View> : <View>{leaveButton}{deckBlock}{proposalBlock}</View>}
       {picker}
       {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}

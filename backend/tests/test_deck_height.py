@@ -56,6 +56,16 @@ def _qs(slabs=SLABS, types=None):
     return {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(slabs), types or dh.full_height_types(LEGEND))["questions"]}
 
 
+def _pick(floor="2nd floor"):
+    """THE HEIGHT A PERSON CONFIRMED for `floor` (2026-12-22: a slab is always confirmed): the questions, the types and
+    the one answer - "o1" on the ask that covers that floor (its proposal, Yes). Shared by the column takeoff tests."""
+    types = dh.full_height_types(LEGEND)
+    qs = list(_qs().values())
+    ask = next(a for a in dh.plan_asks("p", qs, {})["asks"] if floor in (a.get("floors") or [a.get("floor")]))
+    a = dh.make_answer("p", "c", ask, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
+    return types, qs, {a["_id"]: a}
+
+
 def _pick_doc(q, inches, name="Roy", against=None, at=datetime(2026, 12, 20, 12, tzinfo=timezone.utc)):
     return {"_id": "old-" + q["id"], "answer": dh.PICK, "picked_inches": inches, "picked_text": dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)),
             "level_token": q["level_token"], "level": q["level"], "answered_by_name": name, "answered_by_role": "Admin",

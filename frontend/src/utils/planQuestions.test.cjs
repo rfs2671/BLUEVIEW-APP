@@ -157,14 +157,38 @@ ok(ml.state === 'ready' && ml.questions.length === 1, 'layer questions make a li
 ok(M.mergeLayers({ state: 'none' }, null).state === 'none' && M.mergeLayers({ state: 'none' }, { questions: [] }).state === 'none', 'no layer list changes nothing');
 ok(/read as walls/.test(M.LAYER_ANSWER_NOTES.yes) && /not asked about again/.test(M.LAYER_ANSWER_NOTES.no) && /unconfirmed/.test(M.LAYER_ANSWER_NOTES.not_sure),
   'each answer says what it does to the walls');
-ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(scr)
+ok(/layerAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, versionOf\(q\), sent\.choice\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(scr)
   && M.QUESTION_LISTS.layers === 'layerQuestions' && /layer-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a layer question through its own endpoints');
+
+// ── walls with no tag, ONE QUESTION PER THICKNESS PER SET (backend lib/plan_layer_questions.THICK): a type is PICKED ──
+const TQ = { kind: 'wall_thickness', id: 't1', prefill: null, buttons: { yes: '', no: 'They are different types', not_sure: 'Not sure' },
+  choices: [{ value: '2', text: 'All of them are type 2: ...' }, { value: '3', text: 'All of them are type 3: ...' }] };
+ok(M.isLayerQuestion(TQ) && M.isThicknessQuestion(TQ) && !M.isThicknessQuestion(LQ('l1')), 'a thickness question goes through the layer endpoints and is told by its kind');
+ok(M.thicknessChoices(TQ).map((c) => c.value).join() === '2,3' && M.thicknessChoices({ ...TQ, prefill: '3' }).map((c) => c.value).join() === '3,2',
+  'every type offered is a choice; a pre-filled one comes first, none is pre-filled when two share the thickness');
+// (one way of picking: the choices of a layer question and of a wall type question are the same buttons, sent by wallSend)
+ok(M.typeButtons({ ...TQ, prefill: '3' }).map((b) => b.value).join() === 'type:3,type:2' && M.wallSend('type:3').answer === 'yes' && M.wallSend('type:3').choice === '3'
+  && M.holdsAnswer({ ...TQ, answer: 'yes', choice: '3' }, { choice: 'type:3' }) && !M.holdsAnswer({ ...TQ, answer: 'yes', choice: '2' }, { choice: 'type:3' })
+  && /^You picked: All of them are type 3/.test(M.typeAnswerNote({ ...TQ, answer: 'yes', choice: '3' }))
+  && /layerAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, versionOf\(q\), sent\.choice\)/.test(scr) && /onPress=\{\(\) => answer\(b\.value\)\}/.test(scr)
+  && /answer\('no'\)/.test(scr) && /choice \? \{ choice \}/.test(read('src/utils/api.js')),
+  'a pick is sent as the choice with a yes; "They are different types" is a no');
+const TG = { kind: 'tag_wall', id: 'g1', prefill: null, choices: [{ value: 'a|1|h|1', text: 'The wall in red in picture 1' }, { value: 'a|1|v|2', text: 'The wall in red in picture 2' }] };
+ok(M.isLayerQuestion(TG) && M.isPickQuestion(TG) && M.isPickQuestion(TQ) && !M.isPickQuestion(LQ('l1')) && !M.isThicknessQuestion(TG),
+  'a tag at a junction goes through the layer endpoints and is answered by picking a wall, as a thickness is by a type');
+ok(/const thick = isPickQuestion\(q\)/.test(scr), 'the screen shows the choices for both');
+const TB = { kind: 'wall_between_types', id: 'b1', prefill: null, choices: [{ value: '8', text: 'Type 8' }, { value: '9', text: 'Type 9' }] };
+ok(M.isLayerQuestion(TB) && M.isPickQuestion(TB) && !M.isThicknessQuestion(TB),
+  'a wall between two tags is a layer question whose type is picked');
+ok(/\(q\.evidence \|\| \[\]\)\.map/.test(scr), 'what the other floors tag at the same place is said on the question (evidence, never a pick)');
+// (merged with the slab lane: a deck question's laptop choices are its height list and its proposal, in one View)
+ok(/typeQ = !!q\.choices && \(wall \|\| thick\)/.test(scr) && (scr.match(/\{pickButtons\}/g) || []).length === 2 && /\{thick \? pickBlock : null\}/.test(scr), 'the choices show on a laptop and on a phone');
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
 ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && nameOf\(q\), finished, !!asked\]/.test(screen), 'a new question starts at the top of the page');
-ok(/const side = \(wall \|\| sizeQ\) && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
+ok(/const side = \(wall \|\| sizeQ \|\| isPickQuestion\(q\)\) && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
 ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
 ok(/onPress=\{\(\) => ready && show\(\)\}/.test(zoomSrc) && /const show = [^\n]*setOpen\(true\)/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
 // ── "Tap where a wall is missing": optional, after a No, counts nothing ──

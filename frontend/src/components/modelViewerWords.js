@@ -289,7 +289,10 @@ export function tapSentence(ex, name, inches) {
   if (kind === 'wall') {
     if (status === 'unproven') return `Wall${where}. Lighter wall: read from the drawing, length not confirmed.${unconfirmed}${tail}`;
     const type = x.wall_type || (status === 'typed' && x.tag) || '';
-    const lead = type ? `Wall of type ${type}${where}.` : `Wall${where}. Its type is not stated.`;
+    // a wall whose tag is not settled says what the takeoff says of it ("tagged P2, being asked: ...")
+    const said = x.type_note ? cap1(String(x.type_note).trim().replace(/\.$/, '')) : '';
+    const lead = type ? `Wall of type ${type}${where}.${said ? ` ${said}.` : ''}`
+      : said ? `Wall${where}. ${said}.` : `Wall${where}. Its type is not stated.`;
     return `${lead}${unconfirmed}${tail}`;
   }
   return `${tappedLine(name || 'Part of the building', x.level, '')}.${tail}`;

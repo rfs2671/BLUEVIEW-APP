@@ -2287,11 +2287,12 @@ export const planToolsAPI = {
       `/api/projects/${projectId}/layer-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
     return response.data;
   },
-  // answer: 'yes' | 'no' | 'not_sure'; version: { rev, evidence_hash } as for wallAnswer
-  layerAnswer: async (projectId, id, answer, geometryHash, version) => {
+  // answer: 'yes' | 'no' | 'not_sure'; version: { rev, evidence_hash } as for wallAnswer; choice: the type picked on a
+  // question per thickness (kind 'wall_thickness'), sent with a yes
+  layerAnswer: async (projectId, id, answer, geometryHash, version, choice) => {
     const response = await apiClient.post(
       `/api/projects/${projectId}/layer-questions/${encodeURIComponent(id)}/answer`,
-      { answer, geometry_hash: geometryHash, ...answerVersion(version) });
+      { answer, geometry_hash: geometryHash, ...answerVersion(version), ...(choice ? { choice } : {}) });
     return response.data;
   },
   // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).

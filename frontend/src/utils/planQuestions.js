@@ -297,6 +297,10 @@ export const wallSend = (value) => (String(value).startsWith('type:')
 
 /** What a "these walls have no tag" answer leaves behind, in plain words. */
 export const typeAnswerNote = (q) => {
+  if (isPickQuestion(q)) {
+    const c = (q.choices || []).find((x) => x.value === q.choice);
+    return q.answer === 'yes' ? `You picked: ${(c && c.text) || q.choice || ''}.` : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`;
+  }
   if (q.answer === 'yes') {
     const c = (q.choices || []).find((x) => x.value === q.choice);
     return `These walls are counted as ${c && /\|/.test(c.value) ? c.text : `type ${q.choice}`}.`;
@@ -311,9 +315,10 @@ export const wallNoAsksWhere = (q) => isWallQuestion(q) && !q.choices && q.unit 
 
 /** The buttons of a "these walls have no tag" question, one per legend type of that thickness; [] for any other. The
  * only type there is comes highlighted, and still needs the tap. */
-export const typeButtons = (q) => ((q && q.choices) || []).map((c) => ({
+export const typeButtons = (q) => thicknessChoices(q).map((c) => ({
   value: `type:${c.value}`, text: c.text,
   selected: q.answer === 'yes' ? q.choice === c.value : !q.answer && q.prefill === c.value,
+  saved: q.answer === 'yes' && q.choice === c.value,
 }));
 
 /** The list with the wall questions (biggest first, as the server sent them) after it. The earlier questions keep their
@@ -350,8 +355,23 @@ export const COLUMN_ANSWER_NOTES = {
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
 // and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag
 // differently, a stud with no width, walls drawn off their legend's thickness
-export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch'];
+// and the walls no tag reaches, asked one question per thickness per set: a type is PICKED from the legend's types of that
+// thickness (q.choices, pre-filled when there is one: q.prefill), or "None of these, or not all one type" (no), or "Not sure"
+// and a tag whose leader ends where walls meet: the wall it names is PICKED from the walls it reaches (kind 'tag_wall')
+// and a wall between two walls tagged differently past doors or windows: its type is PICKED (kind 'wall_between_types')
+export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch', 'wall_thickness', 'tag_wall',
+  'wall_between_types'];
 export const isLayerQuestion = (q) => !!q && LAYER_KINDS.includes(q.kind);
+export const isThicknessQuestion = (q) => !!q && q.kind === 'wall_thickness';
+/** A question answered by picking one of its choices (a type for a thickness, a wall for a tag). */
+export const isPickQuestion = (q) => !!q && (q.kind === 'wall_thickness' || q.kind === 'tag_wall'
+  || q.kind === 'wall_between_types');
+/** The choices of a thickness question in the order shown: the pre-filled one first. */
+export function thicknessChoices(q) {
+  const cs = (q && Array.isArray(q.choices)) ? q.choices : [];
+  const pre = q && q.prefill;
+  return pre ? [...cs.filter((c) => c.value === pre), ...cs.filter((c) => c.value !== pre)] : cs;
+}
 
 /** The list with the layer questions after it: yes / no questions like the others. An empty or failed list changes nothing. */
 export function mergeLayers(spot, layers) {
@@ -707,7 +727,7 @@ export const skippedLine = (maybe, kept) => (maybe ? 'Skipped. Your answer may b
  * numbers, which every save raises: a typed thickness is no option of the list. */
 export function holdsAnswer(q, sent) {
   if (isSizeQuestion(q)) return q.picked === sent.choice;
-  if (isWallQuestion(q) && q.choices) return (q.answer === 'yes' ? `type:${q.choice}` : q.answer) === sent.choice;
+  if ((isWallQuestion(q) || isPickQuestion(q)) && q.choices) return (q.answer === 'yes' ? `type:${q.choice}` : q.answer) === sent.choice;
   if (!isDeckQuestion(q)) return q.answer === sent.choice;
   if (q.answer === 'yes' && !!q.picked_option && q.picked_option === sent.choice) return true;
   const revs = (r) => JSON.stringify(Object.entries(r || {}).sort());
