@@ -365,6 +365,38 @@ def test_a_sheet_that_cannot_be_used_is_named_and_its_ducts_are_listed_not_drawn
     assert not d["3"]["ducts"] and any("no leader could be followed" in t for t in reasons(d["3"]))
 
 
+@pytest.mark.parametrize("trade, note, what", [("mechanical", "12X8 UP", "mechanical"), ("sprinkler", '2" SPR RISER UP', "sprinkler")])
+@pytest.mark.parametrize("off", [0, 30, 57, 62, 240, 900])
+def test_a_hole_only_the_floor_below_shows_is_not_drawn_where_this_floor_does_not_reach(trade, note, what, off):
+    """A bulkhead over a part of the roof, or a floor that steps back: the riser goes up beside it."""
+    def small(f, x0, y0):
+        return [F.member(f, "column", x0 + x, y0 + y, x0 + x + 12, y0 + y + 12, tag=f"B{i}") for i, (x, y) in enumerate([(0, 0), (150, 5), (3, 140), (160, 150), (80, 2), (77, 148)])]
+    x = 0 if off == 0 else -off
+    at = 60 if off == 0 else x
+    up = mark(700 + at, 270, note, **({"w": 12, "h": 8} if trade == "mechanical" else {"d": 2}))
+    d = floors([sheet("1", [up], trade=trade)], structure=small("1", 700, 200) + small("2", 700, 200))["2"]
+    said = " ".join(d["not_read"])
+    if off <= 60:
+        r, = d["ducts"]
+        assert r["basis"] == "up_note" and any("outside the columns and walls" in c for c in r["doubt"]) == (off > 0)
+        assert f"No {what} plan of this floor was found. The 1 hole" in said and "any other must be added" in said and "are NOT in this drawing: no " + what not in said
+    else:
+        assert not d["ducts"] and any("outside the columns and walls of this floor" in t and "may not reach" in t for t in reasons(d))
+        assert f"are NOT in this drawing: no {what} plan" in said
+
+
+def test_a_floor_with_no_plumbing_sheet_takes_its_rooms_from_the_duct_or_sprinkler_plan():
+    from lib import plan_sleeve_under as U
+    d = floors([sheet("1", [mark(300, 60, "12X8 UP", 12, 8)]), sheet("2", [mark(300, 60, "12X8 DN", 12, 8)], scale=2.0)])["2"]
+    lines = U.pack([[(10.0, 10.0), (200.0, 10.0), (200.0, 150.0)]] * 3)
+    assert "M-102" in S.under_ids(d) and [s["page_id"] for s in S.backgrounds(d)] == ["M-102"]
+    none = dict(d, sheets_used=[s for s in d["sheets_used"] if s["role"] != "plumbing"])
+    plan = H._Plan(none, {"M-102": lines})
+    assert plan.background["rooms"] == "M-102" and plan.rooms and max(p[0] for r in plan.rooms for p in r) == pytest.approx(400.0, abs=0.2)
+    own = next(s for s in d["sheets_used"] if s["role"] == "plumbing")
+    assert H._Plan(d, {"M-102": lines, str(own["page_id"]): lines}).background["rooms"] == own["sheet_number"]
+
+
 def test_a_sheet_with_two_plans_is_refused_with_its_reason():
     d = floors([sheet(["1", "2"], [mark(300, 60, "12X8 UP/DN", 12, 8)], why_not="it draws 2 plans on one sheet")])
     assert not d["2"]["ducts"] and any("2 plans on one sheet" in t for t in d["2"]["not_read"]) and reasons(d["2"])

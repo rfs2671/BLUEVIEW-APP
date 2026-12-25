@@ -90542,7 +90542,7 @@ async def _sleeve_floor(project_id: str, floor: str, track: Optional[str]) -> Tu
 
 async def _sleeve_under(got: dict, doc: dict) -> Dict[str, bytes]:
     from lib import plan_sleeve_store as _slv
-    ids = [str(s["page_id"]) for s in doc["sheets_used"] if s.get("page_id")]
+    ids = _slv.under_ids(doc)
     rows = await db[_slv.COLLECTION].find({"project_id": got["key"][0], "record_type": _slv.R_UNDER, "track": got["track"], "run": got["run"], "page_id": {"$in": ids}}).to_list(60)
     return {r["page_id"]: bytes(r["data"]) for r in rows}
 

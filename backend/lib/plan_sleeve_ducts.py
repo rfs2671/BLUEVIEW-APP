@@ -410,7 +410,7 @@ def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
     no = sorted(no, key=lambda n: (n["settled"], str(n["reason"]), str(n["sheet"]), str(n["tag"]), n["at_sheet_pt"] or [0, 0]))
     sheets = []
     for trade in (MECHANICAL, SPRINKLER):
-        sheets += [{"sheet": sh["sheet"], "title": sh["title"], "trade": trade, "page_id": sh["page_id"], "used": True, "why_not": None, "rms_in": _rms(sh["regs"][S.page_of[f]], ppi)} for sh in T.used[(f, trade)]]
+        sheets += [{"sheet": sh["sheet"], "title": sh["title"], "trade": trade, "page_id": sh["page_id"], "used": True, "why_not": None, "rms_in": _rms(sh["regs"][S.page_of[f]], ppi), "lineup": sh["regs"][S.page_of[f]]} for sh in T.used[(f, trade)]]
         sheets += [{"sheet": sh["sheet"], "title": sh["title"], "trade": trade, "page_id": sh["page_id"], "used": False, "why_not": why, "rms_in": None} for sh, why in T.unused[(f, trade)]]
     info = {"sheets": sheets, "not_placed": no, "notes": notes, "unnamed": [{"sheet": sh["sheet"], "title": sh["title"], "why": sh["why_not"]} for sh in T.sheets if not sh["floors"]],
             "counts": {"placed": len(rows), "ducts": sum(1 for r in rows if r["kind"] == "duct"), "risers": sum(1 for r in rows if r["kind"] != "duct"), "sized": sum(1 for r in rows if r["hole"]["text"]),
@@ -435,6 +435,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
     low_used = bool(b and T.used.get((b, trade)))
     here_used = bool(T.used.get((f, trade)))
     sh = S.shift(S.page_of[f], S.page_of[b]) if b and S.page_of.get(f) and S.page_of.get(b) else None
+    outline = P._outline(doc["frame_members"])
     known = any(sh_["trade"] == trade for sh_ in T.sheets)
     if not known:
         return
@@ -542,8 +543,14 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         if spot:
             go.append({"m": None, "q": q, "at": at, "basis": "both_floors", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}, and {spot[2]} draws a {'riser' if trade == SPRINKLER else 'crossed'} mark at the same place, without a note", "sh": sh, "doubt": []})
         elif not here_used:
+            off = P._outside(outline, at, ppi)
+            if off > P.YARD_IN:                          # the slab of a bulkhead or of a floor that steps back does not reach there
+                out(q.tag, what(q), q.sheet, q.sheet_at, at, f"{q.sheet}, the floor below, says {_ways(q.says)} at a place {P.feet(off)} outside the columns and walls of this floor: this slab may not reach there, and no {trade} plan of this floor "
+                    "could be used to tell")
+                continue
             go.append({"m": None, "q": q, "at": at, "basis": "up_note", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}", "sh": sh,
-                       "doubt": [f"only {q.sheet}, the floor below, shows it: no {trade} plan of this floor could be used, and the {what(q)} may step aside above the ceiling"]})
+                       "doubt": [f"only {q.sheet}, the floor below, shows it: no {trade} plan of this floor could be used, and the {what(q)} may step aside above the ceiling"]
+                       + ([f"it stands {P.feet(off)} outside the columns and walls of this floor: see that this slab reaches there"] if off > 0 else [])})
         else:
             query(q, at, f"{q.sheet}, the floor below, says {_ways(q.says)}", f" at this place, and the {trade} plan of this floor draws nothing there", None, q, sh)
     for x in T.lost.get((f, trade), ()):
@@ -720,6 +727,8 @@ def _not_read(doc, f, T, rows, info) -> List[str]:
     said = []
     for trade, what in ((MECHANICAL, "Ducts"), (SPRINKLER, "Sprinkler and standpipe risers")):
         used, un = [str(s["sheet"]) for s in T.used.get((f, trade), ())], T.unused.get((f, trade), ())
+        n = 0 if used else info["counts"]["ducts" if trade == MECHANICAL else "risers"]          # known from the floor below alone
+        rest = f"The {n} hole{'' if n == 1 else 's'} of {'ducts' if trade == MECHANICAL else 'risers'} drawn here {'is' if n == 1 else 'are'} known from the plan of the floor below only: any other must be added."
         if used:
             n = info["counts"]["ducts" if trade == MECHANICAL else "risers"]
             said.append(f"{what} are read from {', '.join(used)}: " + (f"{n} hole{'' if n == 1 else 's'} of theirs {'is' if n == 1 else 'are'} drawn, numbered D and counted apart from the pipes." if n else
@@ -729,9 +738,9 @@ def _not_read(doc, f, T, rows, info) -> List[str]:
             if fit:
                 said.append(f"{sh['sheet']} {fit}.")
         for sh, why in un:
-            said.append(f"{sh['sheet']} ({trade}) WAS NOT USED: {str(why).removeprefix(str(sh['sheet']) + ': ')}. Its holes must be added.")
+            said.append(f"{sh['sheet']} ({trade}) WAS NOT USED: {str(why).removeprefix(str(sh['sheet']) + ': ')}. {'Its holes must be added.' if not n else rest}")
         if not used and not un:
-            said.append(f"{what} are NOT in this drawing: no {trade} plan of this floor was found. Their holes must be added.")
+            said.append(f"No {trade} plan of this floor was found. {rest}" if n else f"{what} are NOT in this drawing: no {trade} plan of this floor was found. Their holes must be added.")
     for u in info["unnamed"]:
         said.append(f"{u['sheet']} was not used on any floor: {u['why'] or 'its title names no floor that could be read'}.")
     said.append("Electrical and fire alarm are not in this drawing: their holes must be added.")

@@ -163,6 +163,13 @@ def in_plain_words(doc: dict) -> dict:
     out = dict(doc)
     out["not_placed"] = [dict(n, reason=reason(n["reason"])) for n in doc["not_placed"]]
     out["sheets_used"] = [dict(x, lineup=dict(x["lineup"], why_not=say(x["lineup"].get("why_not")))) for x in doc["sheets_used"]]
+    if (doc.get("checked") or {}).get("not_held"):
+        def inner(t):
+            m = re.fullmatch(r"(.*?: it could not be used \()(.*)(\))", str(t), re.S)
+            if not m or not program(m[2]):
+                return t
+            return m[1] + "; ".join(dict.fromkeys(say(x) for x in m[2].split("; "))) + m[3]
+        out["checked"] = dict(doc["checked"], not_held=[inner(t) for t in doc["checked"]["not_held"]])
     why = doc.get("reason")
     for x in doc["sheets_used"]:
         raw = x["lineup"].get("why_not")
@@ -308,6 +315,10 @@ class _Plan:
                 frame = (s["sheet_number"], U.placed(data, lu))
             elif s["role"] == "plumbing" and (best is None or len(data) > best[2]):
                 best = (s["sheet_number"], lu, len(data), data)
+        for s in (self.doc.get("duct_info") or {}).get("sheets") or () if best is None else ():     # no plumbing sheet drew the rooms: a duct or sprinkler plan did
+            data = under.get(str(s.get("page_id")))
+            if data and s.get("used") and s.get("lineup") and (best is None or len(data) > best[2]):
+                best = (s["sheet"], s["lineup"], len(data), data)
         rooms = U.placed(best[3], best[1]) if best else None
         note = {"rooms": best[0] if best else None, "frame": frame[0] if frame else None}
         return rooms, frame[1] if frame else None, note

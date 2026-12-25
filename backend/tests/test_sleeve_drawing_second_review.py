@@ -349,3 +349,21 @@ def test_the_list_of_floors_without_a_drawing_comes_last_and_another_job_does_no
         await asyncio.gather(*first)
         return order
     assert asyncio.run(go()) == ["start one", "start two", "end two", "end one"]
+
+
+def test_a_service_without_a_riser_name_is_said_without_a_computer_word():
+    from types import SimpleNamespace as N
+    for tag, said in ((None, "its tag says vent and its line is drawn as sanitary"), ("V-1", "its tag says vent (V-1) and its line is drawn as sanitary")):
+        m = N(rows=[{"tag_id": tag, "tag_system": "vent"}], service="sanitary", also=[], tags=[], sheet="P-101", page="p")
+        assert said in P._doubts(m, None, {})
+
+
+@pytest.mark.parametrize("why, said", [
+    ("the sheet is drawn mirrored against the architect's plan; registration not confident: margin 1.09 under 1.30 over the second peak", ["mirrored", "lined up"]),
+    ("the offset (1.0, 2.0) holds 9 anchors; registration not confident: margin 1.03 under 1.30; wall check: no", ["lined up"]), ("it is laid on another architect's plan", ["another architect"])])
+def test_a_framing_sheet_that_was_not_used_is_named_with_a_reason_a_builder_can_read(why, said):
+    rows = [riser("1", "S-1", "sanitary", 100, 100, '4" UP'), riser("2", "S-1", "sanitary", 100, 100, '4" DN')]
+    lost = member("2", "shear_wall", 0, 0, 90, 12, placement="refused", polygon_a=None, refused=why, s_sheet={"page_id": "S9", "sheet_number": "S-209", "sheet_title": "PART PLAN", "file_name": "s.pdf", "page_number": 9}, registration={"usable": False, "refused": why})
+    d = H.in_plain_words(build(rows, structure=columns("1") + columns("2") + [lost], rule=RULE)["2"])
+    t, = [t for t in H.not_held(d) if "S-209" in t]
+    assert all(w in t for w in said) and not any(w in t for w in ("registration", "margin", "peak", "anchor", "offset")) and t.count("lined up") <= 1

@@ -91,6 +91,10 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
             for s in d["sheets_used"]:
                 if s["lineup"].get("usable") and s.get("page_id"):
                     want[s["role"]][str(s["page_id"])] = refs.get(str(s["page_id"])) or dict(s, page_id=str(s["page_id"]))
+            if d["frame"].get("ppi") and not any(s["role"] == "plumbing" and s["lineup"].get("usable") for s in d["sheets_used"]):
+                for s in backgrounds(d):                 # no plumbing sheet to show the rooms: the duct or sprinkler plan draws them too
+                    if refs.get(str(s["page_id"])):
+                        want["plumbing"][str(s["page_id"])] = refs[str(s["page_id"])]
         for pid, data in U.read(list(want["plumbing"].values()), list(want["framing"].values()), open_page, progress).items():
             if len(data) <= MOST_BYTES:
                 out.append({"record_type": R_UNDER, "track": t["track"], "page_id": pid, "data": data})
@@ -285,6 +289,16 @@ def cover(docs: Sequence[dict], meta: dict) -> bytes:
     return write([H.cover_page(docs, meta)], f"Sleeve shop drawing, floors without a drawing, {meta.get('project') or 'project'}", H.DRAFT)
 
 
+def backgrounds(doc: dict) -> List[dict]:
+    """The duct and sprinkler sheets of a floor that lie on its plan: they draw the rooms in grey as a plumbing sheet does."""
+    return [s for s in (doc.get("duct_info") or {}).get("sheets") or () if s.get("used") and s.get("lineup") and s.get("page_id")]
+
+
+def under_ids(doc: dict) -> List[str]:
+    """The pages whose kept lines may lie under a floor's sleeves."""
+    return [str(s["page_id"]) for s in list(doc["sheets_used"]) + backgrounds(doc) if s.get("page_id")]
+
+
 def drawn(doc: dict, under: Dict[str, bytes], meta: dict) -> Dict[str, Any]:
     """One floor's sheets: {"pdf", "titles", "plan"} where `plan` is the box of the plan on the first sheet, None when it has none."""
     from lib import plan_sleeve_sheet as H
@@ -317,5 +331,5 @@ def joined(pdfs: Iterable[bytes]) -> bytes:
         out.close()
 
 
-__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "with_rule", "with_answer", "list_payload", "floor_payload",
+__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "list_payload", "floor_payload",
            "drawn", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]

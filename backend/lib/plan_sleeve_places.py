@@ -1489,8 +1489,8 @@ def _against(m: _Mark) -> List[Tuple[str, str]]:
     out = []
     for r in m.rows:
         t = r.get("tag_system")
-        if t and m.service and t != m.service and not {t, m.service} <= _HOT and (str(r.get("tag_id")), t) not in out:
-            out.append((str(r.get("tag_id")), t))
+        if t and m.service and t != m.service and not {t, m.service} <= _HOT and (str(r.get("tag_id") or ""), t) not in out:
+            out.append((str(r.get("tag_id") or ""), t))
     return out
 
 
@@ -1503,7 +1503,7 @@ def _doubts(m: _Mark, q: Optional[_Mark], x: dict) -> List[str]:
     """What is not sure of a sleeve that is drawn, beside its size: printed on the sheet, in the list and on the screen."""
     out = [x["doubt"]] if x.get("doubt") else []
     out += [f"a second mark at this place is drawn as {', '.join(m.also)}, and this one as {m.service}"] if m.also else []
-    out += [f"its tag says {t} ({tag}) and its line is drawn as {m.service}" for tag, t in _against(m)]
+    out += [f"its tag says {t}{f' ({tag})' if tag else ''} and its line is drawn as {m.service}" for tag, t in _against(m)]
     if _named_apart(m, q):
         out.append(f"{m.sheet} tags it {'/'.join(m.tags)}, and {q.sheet}, the floor below, tags the pipe at this place {'/'.join(q.tags)}")
     return out
