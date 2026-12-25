@@ -163,6 +163,7 @@ class PlansWithLayers(unittest.TestCase):
         for text, ok in (("SW4", True), ("HALL", False)):
             res = self.read([W.seg(L, (300, 500, 500, 500), (300, 515, 500, 515), (540, 500, 900, 500), (540, 515, 900, 515))], [(text, 520, 507.5)])
             self.assertAlmostEqual(E.feet(res), (600 if ok else 560) / 18, delta=0.05, msg=text)
+            self.assertEqual({w.get("struct_mark") for w in res["walls"]}, {text if ok else None})
 
     def test_a_partition_drawn_on_a_layer_of_things_below_is_named(self):
         dr = [W.seg(L, (300, 500, 900, 500), (300, 512, 900, 512)),

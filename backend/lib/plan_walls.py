@@ -4811,7 +4811,10 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     marks = [(_norm_word(w_[0]), float(w_[1]), float(w_[2])) for w_ in (getattr(page, "words", None) or ())
              if len(w_) >= 3 and STRUCT_MARK.match(_norm_word(w_[0]))]
     for w in out["walls"] if marks else ():
-        on = [t for t, x, y in marks if _walls_at((x, y), [w], STRUCT_MARK_TOL_PT)]
+        # (a mark printed in the stretch left out behind it stands between the pieces of its wall)
+        ps = w.get("pieces") if w.get("axis") in ("h", "v") and not w.get("quads") else None
+        on = [t for t, x, y in marks if _walls_at((x, y), [w], STRUCT_MARK_TOL_PT) or ps and (x, y) in struct_at
+              and min(q[0] for q in ps) <= x <= max(q[2] for q in ps) and min(q[1] for q in ps) <= y <= max(q[3] for q in ps)]
         if on:
             w["struct_mark"] = on[0]
     # A PARAPET IS NAMED BY ITS OWN PRINTED NOTE, never by its look (ruled 2026-12-23)
