@@ -139,6 +139,14 @@ def test_a_sheet_stretched_one_way_states_its_worst_point_or_is_refused(across, 
     assert used or "in one direction" in why, why
 
 
+def test_a_position_nothing_decides_says_nothing_of_the_scale(monkeypatch):
+    """Laid where the evidence does not choose, a sheet's lines run away from the plan's because the place is wrong."""
+    monkeypatch.setattr(AL, "_drift_why", lambda d: "OFF SCALE")
+    c = another(17, True, False)
+    rg = AL.align(c["A"], c["O"], ppi_arch=c["A"]["pt_per_in"], ppi_other=c["O"]["pt_per_in"])
+    assert not rg["usable"] and "do not agree on one placement" in rg["refused"] and "OFF SCALE" not in rg["refused"], rg["refused"]
+
+
 def test_a_sheet_whose_two_ends_meet_the_plan_is_not_called_off_scale():
     """A lot line at each side stays on the plan's: the pavers between, set out again, say nothing of the scale."""
     P = I.tower(17, 18, nx=5, flats=2, fix=0.0)
