@@ -2165,6 +2165,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
             else [site_sentence(cl)]
     for says in dict.fromkeys(x for m in cl for x in m.get("riser_says") or ()):
         detail.append({"label": "Riser drawn in two places", "value": says})
+    for says in dict.fromkeys(x for m in cl for x in m.get("part_says") or ()):
+        detail.append({"label": "This part of the sheet", "value": says[:1].upper() + says[1:] + "."})
     ap = rep.get("approval")
     if inside and ap and approval_sentence(ap):
         # the engineer's own printed rule is the second sentence; the old "ask" line moves behind More detail

@@ -466,7 +466,7 @@ def _reg_view(rg: Optional[dict]) -> Optional[dict]:
         return None
     return {k: rg.get(k) for k in ("dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                                    "rms_in", "max_in", "usable", "refused", "corners_arch", "corners_other",
-                                   "anchor_fraction")} | {k: rg[k] for k in ("independently_confirmed", "confirmation") if k in rg}
+                                   "anchor_fraction")} | {k: rg[k] for k in ("independently_confirmed", "confirmation", "remarks", "parts") if rg.get(k) is not None}
 
 
 SIZE_TOL = 0.08

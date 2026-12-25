@@ -54,6 +54,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.spatial import cKDTree
 
+from lib import plan_parts as PARTS
 from lib import plan_registration as reg
 from lib.plan_once import Once, digest
 from lib.plan_registration_confidence import MIN_MARGIN
@@ -173,10 +174,9 @@ REPEAT_SHARE, REPEAT_APART_IN, REPEAT_ROOM_IN = 0.50, 36.0, 12.0
 
 #: WHOSE WALLS A SHEET DRAWS (traced). A plumbing or mechanical sheet is drawn over the architect's plan of its floor, so the walls
 #: inside the building that it shows are that plan's. A wall is a line with another one TRACED_FACES_IN beside it. With at least
-#: TRACED_LEAST_IN of them, TRACED_SHARE must stand on the plan's lines. Measured: the sheets of four sets 0.60 and up (0.47 where the
-#: plan was revised since and a flat stands elsewhere); another building on the same outline, columns, lot and core mostly
-#: under 0.40 - not always, so what is under TRACED_SAID is said with the position
-TRACED_FACES_IN, TRACED_RUN_IN, TRACED_LEAST_IN, TRACED_SHARE, TRACED_SAID = (3.0, 16.0), 20.0, 720.0, 0.50, 0.65
+#: TRACED_LEAST_IN of them it is asked how many parts of the building agree (plan_parts.of_the_plan): one flat drawn on an
+#: earlier plan is that flat's, not the sheet's. A share of them on the plan's lines under TRACED_SAID is said with the position
+TRACED_FACES_IN, TRACED_RUN_IN, TRACED_LEAST_IN, TRACED_SAID = (3.0, 16.0), 20.0, 720.0, 0.65
 #: A PART THAT STANDS SOMEWHERE ELSE (moved_part): lines of the sheet that lie on nothing and are, whole and one for one, lines of
 #: the plan that nothing lies on, all moved alike by MOVED_REACH_IN at most: end on end within MOVED_ALONG_IN, and across within
 #: MOVED_ACROSS_IN, a finish either way - so a move within DISTINCT_IN is not told from a finish. MOVED_LEAST_IN of them in
@@ -1378,11 +1378,13 @@ def traced(o: Features, lines: Dict[str, Any]) -> Tuple[Optional[float], float]:
     return (hit / n if n * SAMPLE_IN >= TRACED_LEAST_IN else None), n * SAMPLE_IN
 
 
-def _traced_why(share: Optional[float]) -> Optional[str]:
-    if share is None or share >= TRACED_SHARE:
+def _traced_why(share: Optional[float], inches: float, parts: Optional[dict]) -> Optional[str]:
+    """Why a sheet drawn over an architect's plan is not of this one: too few of its parts agree, or they are all in one corner."""
+    if inches < TRACED_LEAST_IN or parts is None or PARTS.of_the_plan(parts):
         return None
-    return (f"only {share:.0%} of the walls the sheet draws inside the building stand on the plan's, and a sheet drawn over this plan has "
-            "most of them there: it is of another building or of an earlier plan, and nothing here says which")
+    at = f"only {parts['agree']:.0%} of the parts of the building" if parts["agree"] < PARTS.OF_THE_PLAN else "only one end of the building"
+    return (f"{at} that the sheet draws walls in agree with the plan's ({share:.0%} of its walls stand on the plan's), and a sheet drawn over this "
+            "plan has most of them there: it is of another building or of an earlier plan, and nothing here says which")
 
 
 def _building(f: Features) -> Dict[str, np.ndarray]:
@@ -1942,21 +1944,25 @@ def _score(arch: dict, other: dict, ppi_a: float, ppi_o: float) -> Tuple[int, fl
 
 def _said_beside(a: Features, o: Features, p: dict, lot: Optional[dict], support: Sequence[str], traces: bool,
                  walls_follow: bool = False, floors: bool = False) -> Dict[str, Any]:
-    """What speaks beside the matches of a place: {"why": [against it], "says": [said of it], "moved": moved_part's, "share": traced's}.
-    A part the plan has elsewhere is no news between two floors of a building. On a sheet whose structure is compared with the
-    plan's walls member by member (`walls_follow`) it is the background that is of an earlier plan, which is said: whether the
-    structure itself stands elsewhere is that check's to find (plan_structural._moved_members)."""
-    share, _n = traced(o, p["lines"])
-    moved = None if floors else moved_part(a, o, p)
+    """What speaks beside the matches of a place: {"why": [against it], "says": [said of it], "share": traced's, "parts": the sheet
+    held against the plan part by part (plan_parts.held)}. On a sheet drawn over the plan (`traces`) one flat that stands
+    elsewhere is that flat's, and is said there; the place itself is in doubt when too little of the building agrees. On a
+    sheet whose structure is compared with the plan's walls member by member (`walls_follow`) it is the background that is of an
+    earlier plan: whether the structure itself stands elsewhere is that check's to find (plan_structural._moved_members)."""
+    share, inches = traced(o, p["lines"])
+    parts = None if floors else PARTS.held(a, o, p["t"], turned=not walls_follow)
+    moved = None if floors or (parts and parts["elsewhere"]) else moved_part(a, o, p)
     against, says = _lot_apart(lot, p["rotation"], support)
-    why = [w for w in (_traced_why(share) if traces else None, None if walls_follow else _moved_why(moved), against) if w]
+    why = [w for w in (_traced_why(share, inches, parts) if traces else None, None if walls_follow or traces else _moved_why(moved), against) if w]
     said = [says] if says else []
-    if moved and walls_follow:
-        said.append(f"{moved[1] / 12:.0f} ft of the background the sheet is drawn over stand {_length(moved[0])} from where the plan draws the same "
-                    "part: that background is of an earlier plan there")
+    if parts and parts["elsewhere"]:
+        said += [f"{'the background the sheet is drawn over' if walls_follow else 'the sheet'} has one part {PARTS.way_words(g)}" for g in parts["elsewhere"]]
+    elif moved and (walls_follow or traces):
+        said.append(f"{moved[1] / 12:.0f} ft of the {'background the sheet is drawn over' if walls_follow else 'lines the sheet draws'} stand "
+                    f"{_length(moved[0])} from where the plan draws the same part: that part is of an earlier plan there")
     if traces and share is not None and share < TRACED_SAID:
         said.append(f"{share:.0%} of the walls the sheet draws inside the building stand on the plan's")
-    return {"why": why, "says": said, "moved": moved, "share": share}
+    return {"why": why, "says": said, "moved": moved, "share": share, "parts": parts}
 
 
 def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: str, walls_follow: bool = False, traces: bool = False) -> Dict[str, Any]:
@@ -2028,7 +2034,7 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
                      "outline_in": best["outline"] * SAMPLE_IN, "inner_wall_in": best["walls"] * SAMPLE_IN, "grid_names": max(best["grid"], 0),
                      "corners": best["corners"], "inner_share": round(_inner_share(best, o), 3),
                      "traced_share": None if beside["share"] is None else round(beside["share"], 3)},
-        "remarks": beside["says"], "other_way": list(seen) if seen and seen[0] else None,
+        "remarks": beside["says"], "parts": PARTS.stored(beside["parts"], ppi_a), "other_way": list(seen) if seen and seen[0] else None,
         "second_peak": None if runner is None else [float(runner["t"][0] * ppi_a), float(runner["t"][1] * ppi_a)],
         "usable": not why, "refused": "; ".join(why) or None})
     if frame and not why:
@@ -2041,7 +2047,7 @@ def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
     """The placement of `other` on `arch` from their evidence. `ppi_*` are the
     sheets' PROVEN pt per real inch, None when not proven. `walls_follow`: the caller checks the sheet's wall bodies
     next, so that its frame may lay it (`frame_only` on the answer). `traces`: the sheet is drawn over the architect's plan of
-    its floor (plumbing, mechanical), so the walls it shows must be that plan's (TRACED_SHARE)."""
+    its floor (plumbing, mechanical), so the walls it shows must be that plan's (plan_parts)."""
     if not arch.get("segs") or not other.get("segs"):
         return {"usable": False, "refused": "a sheet has no linework to take evidence from"}
     if ppi_arch and ppi_other:
@@ -2113,7 +2119,7 @@ def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
 
 def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
              corner_share: Optional[float] = None, floors: bool = False, traces: bool = False, walls_follow: bool = False) -> Tuple[str, str, Dict[str, float]]:
-    """(verdict, why, drift - with what is said beside it, `says`, `against` and `other_way`) of the evidence on the shift-only
+    """(verdict, why, drift - with what is said beside it, `says`, `against`, `other_way` and `parts`) of the evidence on the shift-only
     census' offset (A display pt), read at its own assumption of one scale.
 
     CONTRADICTED only on positive evidence: the drawings decide another placement; a different placement beats this one on
@@ -2173,7 +2179,7 @@ def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
     if why and seen[1] >= max(MIN_MARGIN * seen[2], OTHERWISE_SHARE * (o0.own["x"].sum() + o0.own["y"].sum())):
         return said(CONTRADICTED, why)
     beside = _said_beside(a, o0, p0, lot_agrees(a, o0, here), d.get("support") if _same(best, p0) else (), traces, walls_follow, floors)
-    away.update(says=beside["says"], against=beside["why"], other_way=list(seen) if seen[0] else None)
+    away.update(says=beside["says"], against=beside["why"], parts=PARTS.stored(beside["parts"], ppi), other_way=list(seen) if seen[0] else None)
     d["why"] += [w for w in (why, _walls_why(walls_hold(a, o0, here, d.get("support"))) if d["ok"] else None) if w] + beside["why"]
     share = f"{_inner_share(p0, o0):.0%} of the sheet's lines inside the building stand on the plan's"
     if not d["why"]:
@@ -2191,7 +2197,7 @@ def _elsewhere(q: dict, p: dict, who: str) -> str:
 #: what a stored row keeps of a placement the evidence decided, so the gates
 #: that re-read the row (plan_registration_confidence) can check it again
 ROW_KEYS = ("proven_by", "ratio", "ratio_from", "rotation", "skew_deg", "holdout_in", "scale_check",
-            "spread", "evidence", "rms_in", "max_in", "drift", "remarks")
+            "spread", "evidence", "rms_in", "max_in", "drift", "remarks", "parts")
 
 
 # ── the one entry point for a discipline pair ──────────────────────────────
@@ -2258,7 +2264,7 @@ def _checked(old: dict, arch: dict, other: dict, floors: bool = False, traces: b
         ppi = pa or po or DEFAULT_PPI
         verdict, why, away = confirm(arch, other, old["dx"], old["dy"], ppi, old.get("anchor_fraction"), floors, traces, walls_follow)
         away = dict(away)                           # the verdict is kept for the next stage that asks
-        for key, name in (("says", "remarks"), ("against", "against"), ("other_way", "other_way")):
+        for key, name in (("says", "remarks"), ("against", "against"), ("other_way", "other_way"), ("parts", "parts")):
             got = away.pop(key, None)
             if got:
                 old[name] = got
@@ -2381,7 +2387,7 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
     new = align(arch, other, ppi_arch=pa, ppi_other=po, walls_follow=walls_follow, traces=traces)
     if new.get("usable"):
-        said = ("independently_confirmed", "confirmation", "drift", "remarks", "against", "other_way")      # of the census' offset
+        said = ("independently_confirmed", "confirmation", "drift", "remarks", "against", "other_way", "parts")      # of the census' offset
         out = {k: v for k, v in old.items() if k not in said}
         # the census' own numbers describe a translation that is not this placement
         out.update({k: None for k in ("best_peak_anchors", "second_peak_anchors", "margin", "anchor_fraction",

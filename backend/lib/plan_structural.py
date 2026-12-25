@@ -329,6 +329,13 @@ LOT_HELD, COMMON_IN, COMMON_REACH_IN, ONE_SIDED = 0.60, 1.5, 14.0, 3.0
 #: a core one of the two drawings has elsewhere (_moved_members); the walls of it agree within MOVED_LIKE_IN, a finish either way
 #: - two of them at least that stand in nothing, MOVED_MEMBERS with those that run along the move
 MOVED_REACH_IN, MOVED_LIKE_IN, MOVED_MEMBERS = 132.0, 2.5, 3
+#: WALL BY WALL (_walls_apart). A wall stands when it lies in a wall of the plan up to FINISHED_IN thicker, for half its length. One that
+#: does not, of APART_LEAST_IN or more, is drawn elsewhere by the way to the wall of its own size that nothing stands in: LONE_REACH_IN at
+#: most straight across for one by itself, MOVED_REACH_IN, or MIRROR_REACH_IN in a mirror, where two or more go together
+APART_LEAST_IN, APART_IN, LONE_REACH_IN, FINISHED_IN, MIRROR_REACH_IN = 48.0, 6.0, 60.0, 9.0, 480.0
+#: another building's framing on the same lot and core: the walls behind it are not the plan's (plan_parts.OF_THE_PLAN), and this many of
+#: its walls inside the building, ROOM_WALL_IN long or more and this share of all there, stand in no wall of the plan. INSIDE_IN: inside
+IN_ROOMS, ROOM_WALL_IN, IN_ROOMS_SHARE, INSIDE_IN = 2, 60.0, 0.15, 36.0
 #: where the structure is the same both ways, this many samples of the sheet's other lines say which (plan_align.seen_otherwise)
 TWIN_LEAST = 30
 
@@ -553,6 +560,92 @@ def _moved_members(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence
     return float(np.hypot(*at)), got
 
 
+def _stand_in(m: tuple, b: tuple) -> bool:
+    """Whether a wall lies in this wall of the plan, the plan's finish either way, for half its length."""
+    if abs(m[1] @ b[1]) < 0.99 or not -BODY_FIT_IN <= b[3] - m[3] <= FINISHED_IN:
+        return False
+    d = m[0] - b[0]
+    along, across = d @ b[1], d @ np.array([-b[1][1], b[1][0]])
+    both = min(m[2] / 2, b[2] / 2 - along) - max(-m[2] / 2, -b[2] / 2 - along)
+    return both >= 0.5 * m[2] and abs(across) <= max((b[3] - m[3]) / 2 + 2 * BODY_TOL_IN, FINISH_IN + 0.5)
+
+
+def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[tuple]) -> Dict[str, Any]:
+    """The structure's walls held against the plan's one by one: {"apart": [{"at": member, "to": its box, "by": [x, y] in, "way"}] - drawn
+    elsewhere, "rooms": [member] - inside the building and in no wall of the plan, "stand_in": inches of the walls inside that stand}."""
+    walls = [k for k, m in enumerate(members) if not _is_post(m)]
+    B = [b for b in boxes if not _is_post(b)]
+    out: Dict[str, Any] = {"apart": [], "rooms": [], "stand_in": 0.0}
+    if not walls or not B:
+        return out
+    in_ = {k: [b for b in B if _stand_in(members[k], b)] for k in walls}
+    up = {k: stands[k] >= 0.5 or bool(in_[k]) for k in walls}
+    # one that lies in a thinner wall only may have its own beside it: a partition is no concrete wall
+    thin = {k for k in walls if up[k] and in_[k] and all(b[3] < members[k][3] - BODY_TOL_IN for b in in_[k])}
+    ends = np.array([b[0] + s * b[1] * b[2] / 2 for b in B for s in (-1, 1)])
+    lo, hi = np.percentile(ends, 1, 0), np.percentile(ends, 99, 0)
+
+    def inside(m):
+        i = int(abs(m[1][1]) < abs(m[1][0]))            # across a wall that runs along x is y
+        return min(m[0][i] - lo[i], hi[i] - m[0][i]) >= INSIDE_IN
+    out["stand_in"] = float(sum(members[k][2] for k in walls if up[k] and inside(members[k])))
+    loose = [k for k in walls if (not up[k] or k in thin) and members[k][2] >= APART_LEAST_IN]
+    out["rooms"] = [k for k in loose if k not in thin and inside(members[k]) and members[k][2] >= ROOM_WALL_IN]
+    # a wall of the plan is taken when the structure stands in half of it: a short piece does not take a long wall
+    bare = [b for b in B if sum(members[k][2] for k in walls if up[k] and k not in thin and _stand_in(members[k], b)) < 0.5 * b[2]
+            and not any(up[k] and k not in thin and _stand_in(b, members[k]) for k in walls)]
+
+    def of_size(k, among):
+        return [b for b in among if abs(b[1] @ members[k][1]) > 0.99 and abs(b[2] - members[k][2]) <= 2 * FINISH_IN
+                and -(BODY_TOL_IN if k in thin else BODY_FIT_IN) <= b[3] - members[k][3] <= FINISHED_IN]
+    like = {k: of_size(k, bare) for k in loose}
+    # together: one way for two or more of them - moved, or in the opposite hand - and the way that has most of them
+    ways = []
+    for way, S in ((None, (1, 1)), ("mirrored left to right", (-1, 1)), ("mirrored top to bottom", (1, -1)), ("turned half round", (-1, -1))):
+        S = np.array(S, dtype=float)
+        for k in loose:
+            for b in like[k]:
+                at = b[0] - S * members[k][0]
+                got = {}
+                for q in loose:
+                    near = [(float(np.abs(c[0] - S * members[q][0] - at).max()), i) for i, c in enumerate(like[q])]
+                    if near and min(near)[0] <= 2 * MOVED_LIKE_IN and np.abs(like[q][min(near)[1]][0] - members[q][0]).max() <= (MIRROR_REACH_IN if way else MOVED_REACH_IN):
+                        got[q] = like[q][min(near)[1]]
+                if len(got) >= 2 and len({tuple(np.round(c[0], 1)) for c in got.values()}) == len(got):
+                    ways.append((sum(members[q][2] for q in got), way is None, -float(np.hypot(*at)) if way is None else 0.0, way, got))
+    taken: Dict[int, Tuple[Optional[str], tuple]] = {}
+    if ways:
+        _in, _s, _d, way, got = max(ways, key=lambda g: g[:3])
+        taken = {q: (way, b) for q, b in got.items()}
+        if way is None:                         # the rest of a part that moved goes the same way, whatever else of it stands in its walls now
+            at = np.mean([members[q][0] - b[0] for q, b in got.items()], axis=0)
+            for k in loose:
+                near = [b for b in of_size(k, B) if k not in taken and np.abs(members[k][0] - b[0] - at).max() <= 2 * MOVED_LIKE_IN]
+                if near:
+                    taken[k] = (None, min(near, key=lambda b: float(np.abs(members[k][0] - b[0] - at).max())))
+    for k in loose:
+        if k in taken:
+            continue
+        c, u, _l, _t = members[k]
+        n = np.array([-u[1], u[0]])
+        near = sorted(((abs(float((c - b[0]) @ n)), i) for i, b in enumerate(like[k])
+                       if abs((c - b[0]) @ u) <= 2 * FINISH_IN and abs((c - b[0]) @ n) <= LONE_REACH_IN
+                       and not any(b is t for _w, t in taken.values())))
+        if near:
+            taken[k] = (None, like[k][near[0][1]])
+    for k, (way, b) in sorted(taken.items()):
+        by = members[k][0] - b[0]
+        if np.hypot(*by) >= APART_IN:
+            out["apart"].append({"at": k, "to": b, "by": [round(float(v), 1) for v in by], "way": way})
+    return out
+
+
+def _corners(size: tuple, ppi: float) -> List[List[float]]:
+    c, u, length, t = size
+    n = np.array([-u[1], u[0]])
+    return [[round(float(v) * ppi, 1) for v in c + a * u * length / 2 + b * n * t / 2] for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+
 def _lot_witness(registration: dict, members: Sequence[tuple]) -> Optional[str]:
     """What the lot says when both sheets draw it around the building and it lies on itself at this offset; None when it says
     nothing. The offset was read from the walls and the lot is no wall: it runs clear of them on a side by LOT_CLEAR_IN, and
@@ -612,12 +705,17 @@ def neighbour_position(i: int, staged: Sequence[tuple], checks: Sequence[dict], 
 def with_wall_check(registration: dict, wc: dict) -> dict:
     """The S pair's verdict: the shared offset rule AND the wall check.
     A copy; the shared function's own fields are kept as they were."""
+    from lib import plan_parts as PARTS
     rg = dict(registration, wall_share_best=wc["wall_share_best"],
               wall_share_second=wc["wall_share_second"], wall_length_pt=wc["wall_length_pt"],
               wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"),
               **{k: wc[k] for k in WITNESS_KEYS if wc.get(k)})
     if wc["ok"] and wc.get("remarks"):
         rg["remarks"] = list(registration.get("remarks") or ()) + list(wc["remarks"])
+    if wc["ok"] and wc.get("walls_apart"):
+        rg["walls_apart"] = wc["walls_apart"]
+        rg["remarks"] = list(rg.get("remarks") or ()) + [
+            f"the structure has {g['name']} {PARTS.wall_words(g)}" for g in wc["walls_apart"]]
     if wc["ok"] and wc.get("doubt_in"):
         doubt = wc["doubt_in"]
         rg.update(doubt_in=doubt, lined_up=f"lined up to within about {math.ceil(doubt - 0.05)} in")
@@ -649,7 +747,15 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     return out
 
 
+def _wall_name(e: dict, size: tuple) -> str:
+    """`SW 2, a 10 in wall 13 ft 7 in long`."""
+    from lib import plan_parts as PARTS
+    what = {"shear_wall": "shear wall", "bearing_wall": "bearing wall", "braced_frame": "braced frame"}.get(e.get("element"), "wall")
+    return f"{e['tag'] + ', ' if e.get('tag') else ''}a {size[3]:.0f} in {what} {PARTS.length_words(size[2])} long"
+
+
 def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, ask_lot: bool) -> dict:
+    from lib import plan_parts as PARTS
     out = {"wall_length_pt": 0.0, "wall_share_best": None, "wall_share_second": None, "wall_check_kind": None,
            "fit_kinds": None, "doubt_in": None, "ok": False, "why": None}
     if registration.get("dx") is None:
@@ -711,7 +817,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
     d0 = np.array([registration["dx"], registration["dy"]], dtype=float) / ppi
     pts, thick, along, whole, weight, used_kinds, total = [], [], [], [], [], [], 0.0
     n_wall, wall_in = 0, 0.0             # the walls' samples come first (groups), and their length
-    placed, owner, tags = [], [], []     # every member on the plan: (centre, along, length, thickness); each sample's; its tag
+    placed, owner, tags, whose = [], [], [], []     # every member on the plan: (centre, along, length, thickness); each sample's; its tag; it
     for name, els in free:
         n0 = len(pts)
         for e in els:
@@ -721,6 +827,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
             c, u, length, t = got
             placed.append((c - d0, u, length, t))
             tags.append(e.get("tag"))
+            whose.append(e)
             n = 1 if name == "column bodies" else max(int(length / BODY_STEP_IN), 1)
             s = (np.arange(n) + 0.5) / n - 0.5
             pts.extend(c - d0 + np.outer(s * length, u))
@@ -827,13 +934,26 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
     stands = np.bincount(owner, weights=close, minlength=len(placed)) / np.maximum(np.bincount(owner, minlength=len(placed)), 1)
     if out["ok"]:           # it stands here: does all of it, and as this plan has it?
         off = _moved_members(placed, stands, boxes)
+        each = _walls_apart(placed, stands, boxes)
+        ours = PARTS.of_the_plan_kept(registration.get("parts"))         # None: no wall behind the structure to say it by
+        apart_in = sum(placed[g["at"]][2] for g in each["apart"])
+        # what is elsewhere is said wall by wall where the rest says the place: the walls behind it, and as much of the structure
+        said = ours and each["apart"] and each["stand_in"] >= max(apart_in, WALLS_ALONE_IN)
+        rooms = sum(placed[q][2] for q in each["rooms"])
         slip = _common_shift(placed, boxes) if lot else 0.0
         why = "; ".join(registration.get("against") or ()) or None
         if why:
             pass
-        elif off and off[0] > AL.DISTINCT_IN:
+        elif off and off[0] > AL.DISTINCT_IN and not said:
             why = (f"{off[1] / 12:.0f} ft of the structure's walls stand in no wall of the plan here and in walls of their own size "
                    f"{AL._length(off[0])} away: one of the two drawings has that core elsewhere, and one offset cannot place both")
+        elif not ours and len(each["rooms"]) >= IN_ROOMS and rooms >= IN_ROOMS_SHARE * (rooms + each["stand_in"]):
+            behind = ("the sheet draws no walls of the architect's behind its structure" if ours is None else
+                      f"only {registration['parts']['agree']:.0%} of the parts of the building drawn behind the structure agree with the plan's")
+            named = sorted({str(tags[q]) for q in each["rooms"] if tags[q]})
+            why = (f"{behind}, and {len(each['rooms'])} of its walls, {rooms / 12:.0f} ft{' (' + ', '.join(named[:8]) + ')' if named else ''}, stand in the "
+                   "plan's rooms, in no wall of it: it may be another building's framing on the same lot and core, or of another plan of "
+                   "this one, and nothing on the two sheets says which")
         elif slip > bound + 0.05:
             why = (f"the structure's walls stand {slip:.0f} in from the architect's, all one way: that is no finish, the two drawings have "
                    "them in different places")
@@ -844,7 +964,11 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
             out.update(ok=False, why=why, doubt_in=None, apart=True)
             out.pop("doubt_paper_in", None)
         else:
-            doubt = max(out["doubt_in"] or 0.0, slip, off[0] if off else 0.0)
+            if each["apart"]:
+                out["walls_apart"] = [{"tag": tags[g["at"]], "name": _wall_name(whose[g["at"]], placed[g["at"]]), "by_in": g["by"], "way": g["way"],
+                                       "element": next(i for i, e in enumerate(elements) if e is whose[g["at"]]),
+                                       "drawn": _corners(placed[g["at"]], ppi), "plan": _corners(g["to"], ppi)} for g in each["apart"]]
+            doubt = max(out["doubt_in"] or 0.0, slip, off[0] if off and not said else 0.0)
             if doubt:
                 out.update(doubt_in=round(doubt, 3), doubt_paper_in=round(doubt * ppi / PS.PT_PER_INCH, 3))
             if w @ mine < 0.9 * w.sum():
@@ -2134,6 +2258,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     for i, (pr, s, a, lv, levels, typical, rg, got, asheet) in enumerate(staged):
         rg = with_wall_check(rg, asked.get(i) or checks[i])
         els = got["elements"]
+        for g in rg.get("walls_apart") or ():
+            els[g["element"]]["attrs"] = dict(els[g["element"]].get("attrs") or {}, drawn_elsewhere={"by_in": g["by_in"], "way": g["way"]})
         els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
                                      for h in hold_notes])
         for e in els:
@@ -2172,10 +2298,10 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
                 reg_row.update({k: rg[k] for k in ("wall_check", "wall_check_kind", "frame_only", "independently_confirmed", "doubt_in", "lined_up",
-                                                   "remarks", *WITNESS_KEYS)
+                                                   "remarks", "walls_apart", *WITNESS_KEYS)
                                 if rg.get(k) is not None})
                 if rg.get("proven_by"):
-                    reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS})
+                    reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS if k != "parts"})      # the background's, not the structure's: its remarks say it
                 if rg.get("basis"):
                     reg_row["basis"] = rg["basis"]
                 # the residual of THIS pair's registration, the A page it was registered to, and its verdict; None

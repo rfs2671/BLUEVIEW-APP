@@ -1283,7 +1283,7 @@ def rows_for_store(result: Dict[str, Any], *, project_id: str,
                   + list(result.get("not_checked") or [])
                   + list(result.get("coverage") or [])
                   + [dict(x, record_type="clash_sleeve_sheet") for x in result.get("sleeve_sheets") or []]
-                  + [dict(x, record_type="clash_plan_difference") for x in result.get("plan_differences") or []])]
+                  + [dict(x, record_type="clash_plan_difference") for x in [*(result.get("part_differences") or []), *(result.get("plan_differences") or [])]])]
 
 
 SIGMA_K = 3.0
@@ -1731,10 +1731,18 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     paper points per real inch} for every plan the concrete rules measure on (a 3/16" plan is not the 1/4"
     default); `sleeve_sheets` are plan_sleeves' sheet rows (what each sheet read, or why not); `redraw` the structure
     redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on."""
-    pages = list(pages)
+    from lib import plan_clash_parts as PT
+    pages, structure = list(pages), list(structure)
+    # a part of a sheet that stands elsewhere on the plan is not compared as if it stood right: it is one difference between the plans
+    plumbing, sleeves, redraw, apart = PT.hold_apart(plumbing, sleeves, redraw)
     res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
                             redraw=redraw, facts=facts, skips=list(skips or ()))
-    res["limits"] = list(res.get("limits") or []) + plans_set_aside(pages)
+    PT.say_beside(res["flags"] + res["within_tolerance"], plumbing + sleeves, structure)
+    apart = apart + PT.walls_apart(structure)
+    if apart:
+        res["part_differences"] = apart
+        res["summary"]["part_differences"] = len(apart)
+    res["limits"] = list(res.get("limits") or []) + plans_set_aside(pages) + PT.not_held(plumbing + sleeves)
     extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
                           "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
              for r in pair_refusals or ()]
@@ -2004,6 +2012,8 @@ def item_view(it: dict) -> Dict[str, Any]:
         note += f"; {c.get('runs')} horizontal run(s) and {c.get('risers')} riser(s)"
     if it.get("riser_says"):
         note += ". " + " ".join(it["riser_says"])
+    if it.get("part_says"):
+        note += ". " + ". ".join(w[:1].upper() + w[1:] for w in it["part_says"]) + "."
     extra = {}
     if it.get("concrete"):
         extra = {"typical_floors": it.get("typical_floors") or [], "size_confirmed": all(
@@ -2029,7 +2039,7 @@ def item_view(it: dict) -> Dict[str, Any]:
             "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
             "label": it.get("label"), "note": note, "kind": kind, "overlap_in": it.get("overlap_in"),
             "residual_in": it.get("residual_in"), "counts": c, "sheets": d["sheets"],
-            "pair_basis": it.get("pair_basis"), **({"riser_says": it["riser_says"]} if it.get("riser_says") else {})}
+            "pair_basis": it.get("pair_basis"), **{k: it[k] for k in ("riser_says", "part_says") if it.get(k)}}
 
 
 def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[str],

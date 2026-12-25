@@ -4,6 +4,7 @@ compared with. Each is refused with its own reason, or stands with what is not k
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,7 +40,7 @@ def another_inside(seed):
 def test_a_plumbing_sheet_over_another_buildings_walls_is_not_proven(seed):
     P, Q = another_inside(seed)
     rg, used, why = result(I.pack("P", P, Q, seed, truth="wrong", xa=lot(P), S=I.underlay(Q, seed, keep=1.0) + lot(Q)))
-    assert not used and "of the walls the sheet draws inside the building stand on the plan's" in why, why
+    assert not used and "of the parts of the building that the sheet draws walls in agree with the plan's" in why, why
 
 
 @pytest.mark.parametrize("seed", [101, 103, 105, 109])
@@ -62,17 +63,28 @@ def test_a_plan_of_the_ground_under_the_slab_draws_no_walls_of_the_floor():
 # ── a part of the building that stands elsewhere ───────────────────────────
 
 @pytest.mark.parametrize("seed,by", [(101, 18.0), (102, 36.0), (103, 60.0), (112, 8.0)])
-def test_a_core_the_plan_has_elsewhere_refuses_the_sheet_and_says_how_far(seed, by):
+def test_a_core_the_plan_has_elsewhere_is_said_with_its_distance_and_the_rest_of_the_sheet_stands(seed, by):
     P = I.tower(seed, seed + 1, nx=5 + seed % 2, ny=3)
     Q = P.copy()
     Q.conc, Q.stair = I.move(P.conc, by), I.move(P.stair, by)
-    _rg, used, why = result(I.pack("P", P, Q, seed, truth="core", keep=1.0))
-    assert not used and f"stand {AL._length(by)} from where the plan draws the same part" in why, why
+    c = I.pack("P", P, Q, seed, truth="core", keep=1.0)
+    rg, used, why = result(c)
+    assert used, why
+    parts = rg["parts"]["elsewhere"]
+    if by < 12.0:                   # near a finish: it is said by the distance the two agree within, or as a part
+        assert parts or "".join(rg["parts"]["rows"]).count("x") + rg["parts"]["within_in"] > 0
+        return
+    assert len(parts) == 1 and not parts[0]["way"] and abs(np.hypot(*parts[0]["by_in"]) - by) <= 2.0, parts
+    x0, y0, x1, y1 = parts[0]["box"]
+    core = np.asarray(P.core[0], dtype=float)
+    x, y = c["fa"](((core[:2] + core[2:]) / 2)[None])[0]
+    assert x0 < x < x1 and y0 < y < y1                                              # the box is round the core
+    assert "has one part about" in " ".join(rg["remarks"])
 
 
 def test_what_a_moved_part_means_depends_on_what_the_two_sheets_are():
-    """Between two floors flats differ: nothing. On a sheet whose structure is compared by itself it is the background: said. On a
-    plumbing sheet the pipes follow it: against the place."""
+    """Between two floors flats differ: nothing. On a sheet whose structure is compared by itself it is the background's, on a plumbing
+    sheet the sheet's: said there, and never against the place of the rest."""
     P = I.tower(103, 104, nx=6, ny=3)
     Q = P.copy()
     Q.conc, Q.stair = I.move(P.conc, 60.0), I.move(P.stair, 60.0)
@@ -81,9 +93,10 @@ def test_what_a_moved_part_means_depends_on_what_the_two_sheets_are():
     p = AL.read_placement(a, o, next(t for t, _q in AL.screened(a, o)))
     p["rotation"] = 0
     beside = lambda **kw: AL._said_beside(a, o, p, None, ("columns", "outline"), **kw)                # noqa: E731
-    assert "stand 5.0 ft from" in " ".join(beside(traces=True)["why"])
+    got = beside(traces=True)
+    assert not got["why"] and got["parts"]["elsewhere"] and "the sheet has one part about 5 ft" in got["says"][0], got["says"]
     got = beside(traces=False, walls_follow=True)
-    assert not got["why"] and "background" in got["says"][0] and "5.0 ft" in got["says"][0]
+    assert not got["why"] and "background" in got["says"][0] and "about 5 ft" in got["says"][0], got["says"]
     got = beside(traces=False, floors=True)
     assert not got["why"] and not got["says"]
 
@@ -101,9 +114,10 @@ def test_the_labels_of_the_flats_are_no_part_of_the_building(seed, rows, control
         monkeypatch.setattr(AL, "SYMBOL_IN", 0.0)
     P = I.tower(seed, seed + 1, nx=6, ny=3)
     at = [(P.W * f + 60.0, P.D * g + 40.0) for f, g in ((0.12, 0.1), (0.62, 0.1), (0.12, 0.6), (0.62, 0.6))]
-    _rg, used, why = result(I.pack("P", P, P, seed, S=I.underlay(P, seed) + [q for x, y in at for q in label(x, y, rows=rows)],
+    rg, used, why = result(I.pack("P", P, P, seed, S=I.underlay(P, seed) + [q for x, y in at for q in label(x, y, rows=rows)],
                                    xa=[q for x, y in at for q in label(x + 3.0, y + 86.0, rows=rows)]))
-    assert used is not control and ("stand 7.2 ft from where" in why) is control, why
+    assert used and not (rg.get("parts") or {}).get("elsewhere"), why
+    assert ("7.2 ft from where" in " ".join(rg.get("remarks") or ())) is control, rg.get("remarks")
 
 
 def members(polys, dx=0.0, dy=0.0):

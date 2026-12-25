@@ -2051,7 +2051,7 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             # False: the offset stands on the shift-only rule alone (lib.plan_align.confirm found the drawings too thin)
             **({"independently_confirmed": reg["independently_confirmed"]} if "independently_confirmed" in reg else {}),
             **({"confirmation": reg.get("confirmation")} if reg.get("independently_confirmed") is False else {}),
-            **({"remarks": reg["remarks"]} if reg.get("remarks") else {}),
+            **({k: reg[k] for k in ("remarks", "parts") if reg.get(k)}),
             **({k: reg.get(k) for k in _row_keys()} if reg.get("proven_by") else {})}
 
 
