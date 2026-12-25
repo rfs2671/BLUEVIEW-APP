@@ -25,6 +25,7 @@ from lib import plan_clash_holes as H
 from lib import plan_grid_lines as G
 from lib import plan_open_rings as OR
 from lib import plan_sheet_kind as K
+from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_ledger as L
 from lib import plan_sleeve_open as OF
 from lib import plan_sleeve_outlets as O
@@ -1119,103 +1120,6 @@ def _where(m: dict, grid: Optional[dict], ppi: float) -> str:
     return f" ({'; '.join(said)})"
 
 
-def _trouble(sleeves: List[dict], members: List[dict], ppi: float, grid: Optional[dict] = None) -> List[dict]:
-    """What an engineer must decide: a sleeve in or at a member, near a concrete column, or in another sleeve. One line for each member."""
-    found: List[dict] = []
-    beside: set = set()                                  # sleeves already named beside a column that stands on this floor
-    for m in sorted(members, key=lambda m: bool(m.get("under"))):
-        poly = np.array(m["polygon_pt"], float)
-        x0, y0, x1, y1 = poly[:, 0].min(), poly[:, 1].min(), poly[:, 0].max(), poly[:, 1].max()
-        word = _BLOCKING.get(m["kind"])
-        if not word:
-            continue
-        pad = NEAR_COLUMN_IN * ppi if word == "column" else 24.0 * ppi
-        at, near = [], []
-        for s in sleeves:
-            x, y = s["at_pt"]
-            r = _radius(s) or LEAST_HOLE_IN / 2
-            far = pad + r * ppi
-            if not (x0 - far <= x <= x1 + far and y0 - far <= y <= y1 + far):
-                continue
-            d, inside = _dist(poly, (x, y))
-            gap = (-d if inside else d) / ppi - r
-            tol = max(s["tolerance_in"], m["tolerance_in"] or 0.0)      # the sleeve's own holds the line-up of both sheets
-            if gap <= tol:
-                at.append((s["no"], gap, tol, abs(gap) > tol and gap < 0 and _radius(s) is not None or inside and d / ppi > tol))
-            elif word == "column" and m.get("material") == "concrete" and gap <= NEAR_COLUMN_IN and not (m.get("under") and s["no"] in beside):
-                near.append((s["no"], gap, tol, True))
-        beside |= {h[0] for h in near + at} if word == "column" and not m.get("under") else set()
-        tail = " under this slab" if m.get("under") else ""
-        name = (f"{word} {m['tag']}" if m.get("tag") else word) + tail
-        where = _where(m, grid, ppi)
-        for kind, hits in ((word, at), ("near_column", near)):
-            for sure in (True, False):
-                hs = [h for h in hits if h[3] is sure]
-                if not hs:
-                    continue
-                g = min(h[1] for h in hs)
-                nos = [h[0] for h in hs]
-                who = _nos(nos)
-                one = len(nos) == 1
-                a_name = name if m.get("tag") else f"a {name}"
-                if kind == "near_column":
-                    text = f"{who} {'is' if one else 'are'} within {NEAR_COLUMN_IN / 12:.0f} ft of a concrete {name} (nearest {feet(g)}): a hole there weakens the slab at the column"
-                elif sure:
-                    text = f"{who} {'is' if one else 'are'} in {a_name}"
-                else:
-                    text = f"{who} {'is' if one else 'are'} at the edge of {a_name}, nearer than the drawings can be read ({feet(max(0.0, g))} clear, read to within {feet(max(h[2] for h in hs))})"
-                text += where
-                found.append({"sleeve_nos": nos, "kind": kind, "member": m.get("id"), "overlap_in": round(-g, 2) if g < 0 else None, "gap_in": round(g, 2) if g >= 0 else None,
-                              "tolerance_in": round(max(h[2] for h in hs), 2), "certain": sure, "text": text + "."})
-    # sleeves in one another: a chain of them is one line
-    n = len(sleeves)
-    parent = list(range(n))
-
-    def find(i):
-        while parent[i] != i:
-            i = parent[i]
-        return i
-    worst: Dict[Tuple[int, int], float] = {}
-    for i in range(n):
-        for j in range(i + 1, n):
-            a, b = sleeves[i], sleeves[j]
-            ra, rb = _radius(a) or LEAST_HOLE_IN / 2, _radius(b) or LEAST_HOLE_IN / 2
-            gap = math.dist(a["at_pt"], b["at_pt"]) / ppi - ra - rb
-            if gap <= 1.0:
-                worst[(i, j)] = gap
-                parent[find(i)] = find(j)
-    groups: Dict[int, List[int]] = defaultdict(list)
-    for i in range(n):
-        groups[find(i)].append(i)
-    for g in groups.values():
-        if len(g) > 1:
-            gap = min(v for (i, j), v in worst.items() if i in g)
-            nos = [sleeves[i]["no"] for i in g]
-            blind = [n for n in nos if _radius(sleeves[n - 1]) is None]
-            text = (f"{_nos(nos)} overlap: one opening for all of them, or pipes moved apart" if gap < 0 else f"{_nos(nos)} stand less than 1 in apart: too little is left between the holes")
-            if blind:
-                text += f". The size of {', '.join(map(str, blind))} is not known: {'they were' if len(blind) > 1 else 'it was'} taken as the smallest hole that is formed, {Z.said(LEAST_HOLE_IN)}"
-            found.append({"sleeve_nos": nos, "kind": "sleeve", "member": None, "overlap_in": round(-gap, 2) if gap < 0 else None, "gap_in": round(gap, 2) if gap >= 0 else None,
-                          "tolerance_in": 0.0, "certain": not blind, "text": text + "."})
-    rank = {"column": 0, "beam": 1, "wall": 2, "post": 3, "hold-down": 3, "stair": 4, "sleeve": 5, "near_column": 6}
-    found.sort(key=lambda t: (not t["certain"], rank.get(t["kind"], 9), t["sleeve_nos"]))
-    for k, t in enumerate(found, 1):
-        t["no"] = k
-    return found
-
-
-def _nos(nos: Sequence[int]) -> str:
-    nos = sorted(nos)
-    if len(nos) == 1:
-        return f"Sleeve {nos[0]}"
-    runs, a = [], nos[0]
-    for x, y in zip(nos, nos[1:] + [None]):
-        if y != x + 1:
-            runs += [f"{a}"] if a == x else [f"{a} to {x}"] if x - a > 1 else [f"{a}", f"{x}"]
-            a = y
-    return "Sleeves " + (", ".join(runs[:-1]) + " and " + runs[-1] if len(runs) > 1 else runs[0])
-
-
 def _radius(s: dict) -> Optional[float]:
     """The hole's radius; the pipe's own when no hole is sized; None when nothing is."""
     d = s["hole"]["d_in"] or s["pipe_size"]["inches"]
@@ -1519,11 +1423,6 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
                                                   "from_above": floor, "from_below": below if q is not None else None},
                         "dims": dims, "dims_why": why, "tolerance_in": tol, "source": {"sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "below_sheet": q.sheet if q else None},
                         "in_opening": bool(inside), "trouble": [], "confirm": confirm, "doubt": [c for c in ([apart] if apart else []) + doubt]})
-    trouble = _trouble(sleeves, members, ppi, grid)
-    by_no = {s["no"]: s for s in sleeves}
-    for t in trouble:
-        for n in t["sleeve_nos"]:
-            by_no[n]["trouble"].append(t["no"])
     ask = _questions(ask, sleeves, rule, S, floor)
     outlets = O.rows(S, floor, frame, ppi, rule, grid, _up_eighth(math.sqrt((3 * max((_lineup_in(s["reg"], ppi)[0] or 1.0 for s in S.sheets[floor].values() if not s["why_not"]), default=1.0)) ** 2 + (3 * (g_rms or 0.0)) ** 2 + (3 * DRAWN_PT / ppi) ** 2)),
                      sleeves, members, openings)
@@ -1559,9 +1458,9 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
     if lowest:
         notes.append("This is the lowest slab the plans draw: pipes through it go into the ground or the space below, and it is taken as the floor these plans call "
                      f"the {N.said(floor)}.")
-    return _counted(dict(doc, status=status, reason=". ".join(w[0].upper() + w[1:] for w in why) + "." if why else None, tolerance=tol, grids=grid, sleeves=sleeves, frame_members=members, openings=openings,
-                         trouble=trouble, not_read=[t for t in empty["not_read"] if t not in NOT_READ[2:]] if outlets["outlet_counts"]["looked"] else empty["not_read"], other_sheets=empty["other_sheets"], checked=_checked(S, floor, frame, members, no_lines, held), joists=empty["joists"], opening_notes=empty["opening_notes"],
-                         unnamed_sheets=S.unnamed, questions=ask, notes=notes + [L.words(ledger)] * bool(ledger["marks"]), ledger=ledger, **outlets), no)
+    return E.decided(_counted(dict(doc, status=status, reason=". ".join(w[0].upper() + w[1:] for w in why) + "." if why else None, tolerance=tol, grids=grid, sleeves=sleeves, frame_members=members, openings=openings,
+                         trouble=[], not_read=[t for t in empty["not_read"] if t not in NOT_READ[2:]] if outlets["outlet_counts"]["looked"] else empty["not_read"], other_sheets=empty["other_sheets"], checked=_checked(S, floor, frame, members, no_lines, held), joists=empty["joists"], opening_notes=empty["opening_notes"],
+                         unnamed_sheets=S.unnamed, questions=ask, notes=notes + [L.words(ledger)] * bool(ledger["marks"]), ledger=ledger, **outlets), no))
 
 
 def _crossed(S: _Set, floor: str, frame: str) -> Optional[List[Tuple[str, List[List[float]]]]]:
@@ -1755,7 +1654,7 @@ def _counted(doc: dict, no: List[dict]) -> dict:
     no = sorted(no, key=lambda n: (str(n["reason"]), str(n["sheet"]), str(n["tag"]), n["at_sheet_pt"] or [0, 0]))
     s = doc["sleeves"]
     return dict(doc, not_placed=no, counts={"placed": len(s), "sized": sum(1 for x in s if x["hole"]["d_in"]), "to_confirm": sum(1 for x in s if x["confirm"]),
-                                            "trouble": len({n for t in doc["trouble"] for n in t["sleeve_nos"]}), "not_placed": sum(n["count"] for n in no if not n["settled"]), "settled": sum(1 for n in no if n["settled"])})
+                                            "trouble": 0, "not_placed": sum(n["count"] for n in no if not n["settled"]), "settled": sum(1 for n in no if n["settled"])})
 
 
 # ── what the sheets themselves must say (the only step that opens pages) ────

@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
 
@@ -161,6 +162,15 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
         r += 1.5
         f.line(name, (x - r, y), (x + r, y), c)
         f.line(name, (x, y - r), (x, y + r), c)
+    for s in DS.things(doc):                               # ducts and risers, each on a layer of its own
+        layer, colour = DS.LAYER[s["kind"]]
+        name = f.layer(layer if s["sure"] else layer + "-SIZE-TO-CONFIRM", colour, "CONTINUOUS" if s["sure"] else "DASHED")
+        x, y = on(s["at_pt"])
+        q = [(x + a / k, y - b / k) for a, b in s["rel"]]
+        f.ring(name, q)
+        n = len(q)
+        f.line(name, q[0], q[n // 2], RED if s["trouble"] else None)
+        f.line(name, q[n // 4], q[3 * n // 4], RED if s["trouble"] else None)
     for n in doc["not_placed"]:                            # the marks that could not be read: a "?" at each, as on the sheet
         if n.get("mark") and n.get("at_pt"):
             name = f.layer("MARK-NOT-READ", 9)
@@ -188,14 +198,16 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     x1, y1 = at((plan.on[2] + H.AROUND, plan.on[3] + H.AROUND))
     high = 9.0 / k
     say = head + [H.clear_words(doc)[0], *H.not_held(doc), *(f"{x['sheet']} says of openings: \"{x['text']}\"" for x in doc.get("opening_notes") or ()), *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
+                  *(f"TO CONFIRM, {DS.nos(nos)}: {t}." for nos, t in DS.confirms(doc)),
                   f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
-        [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"]), *O.text_lines(doc)]
+        [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")] + [str(s["sheet"]) for s in (doc.get("duct_info") or {}).get("sheets") or () if s["used"]])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"]), *O.text_lines(doc)]
     f.text("DRAFT-NOTE", (x0, y0 + 2 * high), 2 * high, DRAFT)
     from lib.plan_sleeve_pdf import wrap
     rows = [(ln, "DRAFT-NOTE") for t in say for ln in wrap(t, 1.0, 100.0 * 0.5)]
-    rows += [("", None), ("ENGINEER MUST DECIDE. The number in [ ] beside a sleeve is the line here.", "ENGINEER-MUST-DECIDE")] if doc["trouble"] else []
+    trouble = doc["trouble"]
+    rows += [("", None), ("ENGINEER MUST DECIDE. The number in [ ] beside a hole is the line here.", "ENGINEER-MUST-DECIDE")] if trouble else []
     f.layer("ENGINEER-MUST-DECIDE", RED)
-    rows += [(ln if i else f"{t['no']}.  {ln}", "ENGINEER-MUST-DECIDE") for t in doc["trouble"] for i, ln in enumerate(wrap(t["text"], 1.0, 50.0))]
+    rows += [(ln if i else f"{t['no']}.  {ln}", "ENGINEER-MUST-DECIDE") for t in trouble for i, ln in enumerate(wrap(t["text"], 1.0, 50.0))]
     for i, (t, layer) in enumerate(rows):
         if t:
             f.text(layer, (x1 + 2 * high, y0 - 1.7 * high * i), high * 0.8, t)

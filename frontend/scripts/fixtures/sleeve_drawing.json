@@ -30,9 +30,19 @@
 "label": "1st floor",
 "number": "SL-01",
 "placed": 1,
+"no_size": 0,
+"no_service": 0,
 "not_placed": 18,
 "decide": 0,
 "confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
 "checked": true,
 "questions": 3,
 "dimensions": true,
@@ -45,11 +55,21 @@
 "label": "2nd floor",
 "number": "SL-02",
 "placed": 31,
+"no_size": 0,
+"no_service": 0,
 "not_placed": 7,
-"decide": 2,
+"decide": 3,
 "confirm": 0,
+"ducts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
 "checked": true,
-"questions": 5,
+"questions": 7,
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
@@ -60,9 +80,19 @@
 "label": "3rd floor",
 "number": "SL-03",
 "placed": 0,
-"not_placed": 32,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 35,
 "decide": 0,
 "confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
 "checked": false,
 "questions": 0,
 "dimensions": false,
@@ -75,9 +105,19 @@
 "label": "roof",
 "number": "SL-ROOF",
 "placed": 0,
+"no_size": 0,
+"no_service": 0,
 "not_placed": 0,
 "decide": 0,
 "confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
 "checked": false,
 "questions": 0,
 "dimensions": false,
@@ -106,7 +146,10 @@
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"Ducts are read from M-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Sprinkler and standpipe risers are read from SP-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
 "A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
 ],
@@ -138,6 +181,56 @@
 }
 ],
 "decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
+"not_placed": [],
+"settled": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 12 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 8 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"standpipe"
+],
+"sheet": "SP-101",
+"reason": "SP-101 says 4\" UP: it goes only up from here, through the slab above, not this one"
+}
+],
+"confirm": [],
+"sheets": [
+{
+"text": "M-101, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-101, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
 "not_placed": [
 {
 "count": 15,
@@ -225,7 +318,7 @@
 "2": {
 "key": "2",
 "label": "2nd floor",
-"title": "2ND FLOOR PLUMBING SLEEVE PLAN",
+"title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
@@ -233,13 +326,16 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. What was not read is in the notes.",
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The sleeves, the outlets and the holes of ducts and risers were held against one another too. A duct whose hole has no size yet was held at the size of the duct. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added."
+"Ducts are read from M-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Sprinkler and standpipe risers are read from SP-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -265,8 +361,94 @@
 7
 ],
 "certain": true
+},
+{
+"no": 3,
+"text": "Outlet F-3 is within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
+"sleeves": [
+"F-3"
+],
+"certain": true
 }
 ],
+"ducts": {
+"rows": [
+{
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "to confirm",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102 says 4\" DN and 4\" UP, and SP-101, the floor below, draws it at the same place and says 4\" UP",
+"decide": [],
+"confirm": []
+},
+{
+"no": "D-2",
+"service": "duct",
+"kind": "duct",
+"riser": null,
+"size": "12 x 8 in",
+"hole": "to confirm",
+"x": "8'-6\" right of 2",
+"y": "1'-6\" above B",
+"how": "M-102 says 12 x 8 in DN, and M-101, the floor below, draws it at the same place and says 12 x 8 in UP",
+"decide": [],
+"confirm": []
+}
+],
+"counts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there"
+}
+],
+"settled": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "no rule for the size of the hole has been picked"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+},
+{
+"rows": "D-2",
+"text": "how much larger than the duct its hole is, no note says and nobody has picked"
+},
+{
+"rows": "D-2",
+"text": "confirm the size of the hole with the maker of the fire damper"
+}
+],
+"sheets": [
+{
+"text": "M-102, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-102, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
 "not_placed": [
 {
 "count": 3,
@@ -352,6 +534,22 @@
 "service": "vent"
 }
 ]
+},
+{
+"id": "duct:2:fb608ddd67",
+"n": 5,
+"text": "Does the 8 x 8 in duct come up through the 2nd floor slab here?",
+"why": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "duct_rule",
+"n": null,
+"text": "Is the hole for a duct 1 in larger than the duct on every side, on every floor?",
+"why": "no note that could be read says how much larger than a duct its hole is. 1 in on every side is the app's suggestion, not the engineer's; the maker of the fire damper may ask for more",
+"kind": "yes_no",
+"choices": []
 }
 ],
 "answered": [],
@@ -754,7 +952,7 @@
 "known": "12 in rough-in",
 "place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
 "doubt": false,
-"decide": false
+"decide": []
 },
 {
 "no": "F-2",
@@ -766,7 +964,7 @@
 "known": "12 in rough-in",
 "place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
 "doubt": false,
-"decide": false
+"decide": []
 },
 {
 "no": "F-3",
@@ -778,29 +976,23 @@
 "known": "drain mark",
 "place": "the drain mark drawn in the tub on P-102",
 "doubt": false,
-"decide": true
+"decide": [
+3
+]
 }
 ],
 "outlet_groups": [
 {
-"text": "Outlet F-3: Within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
-"decide": true
+"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet"
 },
 {
-"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet",
-"decide": false
+"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it"
 },
 {
-"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it",
-"decide": false
+"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size"
 },
 {
-"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size",
-"decide": false
-},
-{
-"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read",
-"decide": false
+"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read"
 }
 ],
 "outlets_not_placed": [
@@ -832,7 +1024,10 @@
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
 "A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
 ],
@@ -840,6 +1035,34 @@
 "confirm": [],
 "settled": [],
 "decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"FSP-1"
+],
+"sheet": "SP-102",
+"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+}
+],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the 3rd floor was found in the set.",
+"No sprinkler plan of the 3rd floor was found in the set."
+]
+},
 "not_placed": [
 {
 "count": 32,
@@ -879,6 +1102,16 @@
 ],
 "sheet": "P-102",
 "reason": "P-102, the floor below, says it goes up here, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, draws it here without an UP or DN that could be read, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
 }
 ],
 "questions": [],
@@ -908,7 +1141,10 @@
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
 "A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
 ],
@@ -916,6 +1152,25 @@
 "confirm": [],
 "settled": [],
 "decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the roof was found in the set.",
+"No sprinkler plan of the roof was found in the set."
+]
+},
 "not_placed": [],
 "questions": [],
 "answered": [],
@@ -960,9 +1215,19 @@
 "label": "1st floor",
 "number": "SL-01",
 "placed": 1,
+"no_size": 0,
+"no_service": 0,
 "not_placed": 18,
 "decide": 0,
 "confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
 "checked": true,
 "questions": 3,
 "dimensions": true,
@@ -975,11 +1240,21 @@
 "label": "2nd floor",
 "number": "SL-02",
 "placed": 31,
+"no_size": 0,
+"no_service": 0,
 "not_placed": 7,
-"decide": 4,
+"decide": 5,
 "confirm": 0,
+"ducts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 2,
+"not_placed": 1,
+"settled": 0
+},
 "checked": true,
-"questions": 5,
+"questions": 6,
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
@@ -990,9 +1265,19 @@
 "label": "3rd floor",
 "number": "SL-03",
 "placed": 0,
-"not_placed": 32,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 35,
 "decide": 0,
 "confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
 "checked": false,
 "questions": 0,
 "dimensions": false,
@@ -1005,9 +1290,19 @@
 "label": "roof",
 "number": "SL-ROOF",
 "placed": 0,
+"no_size": 0,
+"no_service": 0,
 "not_placed": 0,
 "decide": 0,
 "confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
 "checked": false,
 "questions": 0,
 "dimensions": false,
@@ -1036,7 +1331,10 @@
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"Ducts are read from M-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Sprinkler and standpipe risers are read from SP-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
 "A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
 ],
@@ -1068,6 +1366,56 @@
 }
 ],
 "decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
+"not_placed": [],
+"settled": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 12 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 8 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"standpipe"
+],
+"sheet": "SP-101",
+"reason": "SP-101 says 4\" UP: it goes only up from here, through the slab above, not this one"
+}
+],
+"confirm": [],
+"sheets": [
+{
+"text": "M-101, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-101, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
 "not_placed": [
 {
 "count": 15,
@@ -1155,7 +1503,7 @@
 "2": {
 "key": "2",
 "label": "2nd floor",
-"title": "2ND FLOOR PLUMBING SLEEVE PLAN",
+"title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
 "reason": null,
@@ -1163,13 +1511,16 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. What was not read is in the notes.",
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The sleeves, the outlets and the holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added."
+"Ducts are read from M-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Sprinkler and standpipe risers are read from SP-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -1214,8 +1565,86 @@
 8
 ],
 "certain": true
+},
+{
+"no": 5,
+"text": "Outlet F-3 is within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
+"sleeves": [
+"F-3"
+],
+"certain": true
 }
 ],
+"ducts": {
+"rows": [
+{
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "6\" round",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102 says 4\" DN and 4\" UP, and SP-101, the floor below, draws it at the same place and says 4\" UP",
+"decide": [],
+"confirm": []
+},
+{
+"no": "D-2",
+"service": "duct",
+"kind": "duct",
+"riser": null,
+"size": "12 x 8 in",
+"hole": "14 x 10 in",
+"x": "8'-6\" right of 2",
+"y": "1'-6\" above B",
+"how": "M-102 says 12 x 8 in DN, and M-101, the floor below, draws it at the same place and says 12 x 8 in UP",
+"decide": [],
+"confirm": []
+}
+],
+"counts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 2,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there"
+}
+],
+"settled": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+},
+{
+"rows": "D-2",
+"text": "confirm the size of the hole with the maker of the fire damper"
+}
+],
+"sheets": [
+{
+"text": "M-102, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-102, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
 "not_placed": [
 {
 "count": 3,
@@ -1301,6 +1730,14 @@
 "service": "vent"
 }
 ]
+},
+{
+"id": "duct:2:fb608ddd67",
+"n": 5,
+"text": "Does the 8 x 8 in duct come up through the 2nd floor slab here?",
+"why": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there",
+"kind": "yes_no",
+"choices": []
 }
 ],
 "answered": [],
@@ -1711,7 +2148,7 @@
 "known": "12 in rough-in",
 "place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
 "doubt": false,
-"decide": false
+"decide": []
 },
 {
 "no": "F-2",
@@ -1723,7 +2160,7 @@
 "known": "12 in rough-in",
 "place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
 "doubt": false,
-"decide": false
+"decide": []
 },
 {
 "no": "F-3",
@@ -1735,29 +2172,23 @@
 "known": "drain mark",
 "place": "the drain mark drawn in the tub on P-102",
 "doubt": false,
-"decide": true
+"decide": [
+5
+]
 }
 ],
 "outlet_groups": [
 {
-"text": "Outlet F-3: Within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
-"decide": true
+"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet"
 },
 {
-"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet",
-"decide": false
+"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it"
 },
 {
-"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it",
-"decide": false
+"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size"
 },
 {
-"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size",
-"decide": false
-},
-{
-"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read",
-"decide": false
+"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read"
 }
 ],
 "outlets_not_placed": [
@@ -1789,7 +2220,10 @@
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
 "A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
 ],
@@ -1797,6 +2231,34 @@
 "confirm": [],
 "settled": [],
 "decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"FSP-1"
+],
+"sheet": "SP-102",
+"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+}
+],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the 3rd floor was found in the set.",
+"No sprinkler plan of the 3rd floor was found in the set."
+]
+},
 "not_placed": [
 {
 "count": 32,
@@ -1836,6 +2298,16 @@
 ],
 "sheet": "P-102",
 "reason": "P-102, the floor below, says it goes up here, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, draws it here without an UP or DN that could be read, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
 }
 ],
 "questions": [],
@@ -1865,7 +2337,10 @@
 "opening_notes": [],
 "not_in": [
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
-"PLUMBING ONLY. Ducts, sprinkler and standpipe risers, electrical and fire alarm are not in this drawing: their holes must be added.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
 "A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
 ],
@@ -1873,6 +2348,25 @@
 "confirm": [],
 "settled": [],
 "decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the roof was found in the set.",
+"No sprinkler plan of the roof was found in the set."
+]
+},
 "not_placed": [],
 "questions": [],
 "answered": [],
@@ -1890,7 +2384,7 @@
 "width": 1199,
 "height": 706,
 "pages": 1,
-"title": "2ND FLOOR PLUMBING SLEEVE PLAN",
+"title": "2ND FLOOR SLEEVE PLAN",
 "draft": "DRAFT FOR ENGINEER REVIEW"
 }
 }

@@ -28,9 +28,23 @@ export function sleeveCard({ load, data, running, now }) {
   return {
     tone: data.rule && data.rule.needed ? 'warn' : 'info',
     badge: data.rule && data.rule.needed ? `Draft of ${n(drawn.length, 'floor')}. Pick the hole size.` : `Draft of ${n(drawn.length, 'floor')} for the engineer`,
-    note: ['Plumbing only: no ducts, no sprinkler.', decide ? `${n(decide, 'thing')} an engineer must decide.` : '', when ? `Updated ${when}` : ''].filter(Boolean).join(' '),
+    note: [ductNote(drawn), decide ? `${n(decide, 'thing')} an engineer must decide.` : '', when ? `Updated ${when}` : ''].filter(Boolean).join(' '),
     canOpen: true,
   };
+}
+
+/** The outlets of fixtures and the holes of ducts, sprinkler and standpipe risers have counts of their own: they are never counted as sleeves. */
+export function ductNote(floors) {
+  const outlets = (floors || []).reduce((k, f) => k + (Number(f.outlets) || 0), 0);
+  const read = (floors || []).filter((f) => f.ducts);
+  const pipes = outlets ? `Pipes, ${n(outlets, 'fixture outlet')}` : 'Pipes';
+  if (!read.length) return outlets ? `${pipes}. No ducts, no sprinkler.` : 'Plumbing only: no ducts, no sprinkler.';
+  const holes = read.reduce((k, f) => k + (Number(f.ducts.placed) || 0), 0);
+  return `${pipes}${holes ? `, and ${n(holes, 'hole')} for ducts and sprinkler risers` : '. No hole for a duct or a sprinkler riser could be placed'}.`;
+}
+export function ductLine(c) {
+  if (!c) return '';
+  return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
 }
 
 /** The floors to pick from, and the one that opens first: of those with dimensions and a framing plan to check against (else with sleeves), the one with
@@ -60,8 +74,8 @@ export function wantedSet(data, picked) {
 export function floorLine(f) {
   if (!f) return '';
   if (!f.drawn) return 'No plan could be drawn.';
-  return [n(f.placed, 'sleeve'), f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
-    f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
+  return [f.placed || !((f.ducts && f.ducts.placed) || f.outlets) ? n(f.placed, 'sleeve') : 'No sleeve', f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
+    ductLine(f.ducts), f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
 }
 
 // ── toilets, tubs, showers, floor drains ─────────────────────────────────────

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import re
 from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -565,7 +564,6 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
         out.append({"no": f"F-{k}", "id": "f:" + hashlib.md5(f"{floor}|{f.kind}|{f.at[0]:.0f}|{f.at[1]:.0f}".encode()).hexdigest()[:10], "kind": f.kind, "service": "sanitary",
                     "tag": _tag_text(f.tag), "at_pt": [round(f.at[0], 2), round(f.at[1], 2)], "shape": "round", "size": size, "place_basis": f.how, "basis": f.basis, "doubt": list(f.doubt), "confirm": confirm, "trouble": [], "marks": _marks_of(f, floor, P),
                     "dims": dims, "dims_why": why, "tolerance_in": tolerance, "source": {"sheet": f.sheet}, "in_opening": inside})
-    _troubles(out, sleeves, members, ppi, P)
     listed = [_listed(f.kind, _tag_text(f.tag), f.seen[0]["sheet"], f.mid, f.why, settled=f.settled, marks=_marks_of(f, floor, P)) for f in all_ if f.at is None]
     listed += [_listed(t["kind"], _tag_text(t), t["sheet"], t["at"], f"{t['sheet']} tags a {t['kind']} here ({_tag_text(t)}), and no {t['kind']} could be read beside the tag") for t in F.lone]
     listed += [_listed("floor drain", _tag_text(t), t["sheet"], t["at"], t["reason"]) for t in lost]
@@ -577,7 +575,10 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
                     "at_pt": [round(v, 2) for v in tankless[0].mid], "answer": None})
     if any(o["basis"] == "rough_in" for o in out):
         notes.append("A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.")
-    notes += _wall_notes(F) if F.fixtures or any(v["tags"] for v in F.views) else []
+    if F.fixtures or any(v["tags"] for v in F.views):
+        notes += _wall_notes(F)
+    else:                                                           # looked at and empty is not the same as not looked at
+        notes.append(f"No toilet, tub or shower was found on {_and(sorted({str(v['sheet']) for v in F.views}))}. One that is drawn in another way than the usual is not known: look the plan over.")
     listed.sort(key=lambda n: (_ORDER.get(n["kind"], 9), n["reason"], n["at_pt"] or [0, 0]))
     return {"outlets": out, "outlets_not_placed": listed, "outlet_notes": notes, "questions": ask,
             "outlet_counts": {"looked": True, "placed": len(out), "not_placed": sum(1 for n in listed if not n["settled"]), "by_kind": dict(Counter(o["kind"] for o in out)), "listed_by_kind": dict(Counter(n["kind"] for n in listed if not n["settled"]))}}
@@ -612,27 +613,6 @@ def _wall_notes(F: _Floor) -> List[str]:
     return ["Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
             (f"The sheets tag {_and(what)}. " if what else "") + "A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, "
             "in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."]
-
-
-def _troubles(out: List[dict], sleeves: Sequence[dict], members: Sequence[dict], ppi: float, P) -> None:
-    """What stands in the way of an outlet, said on its own line: a beam, a wall, a column, a pipe's sleeve, another outlet."""
-    if not out:
-        return
-    as_ = [{"no": i, "at_pt": o["at_pt"], "hole": {"d_in": o["size"]["d_in"]}, "pipe_size": {"inches": o["size"]["pipe_in"]}, "tolerance_in": o["tolerance_in"], "trouble": []} for i, o in enumerate(out, 1)]
-    for t in P._trouble(as_, list(members), ppi):
-        if t["kind"] == "sleeve":
-            continue
-        tail = re.sub(r"^Sleeves? [\d, and to]*?\d+ (?:is|are) ", "", t["text"])
-        for n in t["sleeve_nos"]:
-            out[n - 1]["trouble"].append(tail[0].upper() + tail[1:])
-    r = lambda o: (o["hole"]["d_in"] or o["pipe_size"]["inches"] or P.LEAST_HOLE_IN) / 2
-    for i, a in enumerate(as_):
-        for s in sleeves:
-            if math.dist(a["at_pt"], s["at_pt"]) / ppi - r(a) - r(s) <= 1.0:
-                out[i]["trouble"].append(f"Less than 1 in from the hole of pipe {s['no']}: one opening for both, or one of them moves.")
-        for j, b in enumerate(as_):
-            if i != j and math.dist(a["at_pt"], b["at_pt"]) / ppi - r(a) - r(b) <= 1.0:
-                out[i]["trouble"].append(f"Less than 1 in from outlet {out[j]['no']}.")
 
 
 __all__ = ["look", "look_into", "look_again", "wanted", "claim", "rows", "nothing", "on_ground", "size_of", "LEGEND", "ROUGH_IN"]

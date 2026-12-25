@@ -37,7 +37,7 @@ ok(BATH.outlets.some((o) => /12 in rough-in/.test(S.outletLine(o))) && /size to 
 ok(/doc\.outlets_not_placed\.map/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.outlet_notes\.map/.test(read('src/components/SleeveDrawing.jsx')), 'the screen lists what has no place and the notes');
 ok(/2 to confirm/.test(S.floorLine({ drawn: true, placed: 5, decide: 0, confirm: 2 })), 'a floor says how many sleeves are not sure');
 ok(/^97 sleeves, 95 without a size, 90 not known which pipe/.test(S.floorLine({ drawn: true, placed: 97, no_size: 95, no_service: 90 })) && !/without a size|which pipe/.test(S.floorLine({ drawn: true, placed: 5 })), 'the count of a floor never stands without what is missing from it');
-ok(/Plumbing only/.test(card(FIX.ready.list).note), 'the card says that it is plumbing only');
+ok(/^Pipes, 3 fixture outlets, and 2 holes for ducts and sprinkler risers\./.test(card(FIX.ready.list).note), 'the card names the outlets and the ducts beside the pipes');
 ok(S.wantedSet({ sets: [{ track: 'filed' }] }, 'post_co') === null && S.wantedSet({ sets: [{ track: 'filed' }] }, 'filed') === 'filed', 'a set the drawing does not have is never asked for');
 
 ok(S.inchWords(2) === '2 inches' && S.inchWords(1) === '1 inch' && S.inchWords(1.5) === '1 1/2 inches' && S.inchWords(0.5) === '1/2 inch' && S.inchWords(0) === '', 'inches in words');
@@ -62,6 +62,14 @@ ok(!/last sheet of the PDF|Nothing in the way/.test(read('src/components/SleeveD
 ok(S.filePath('2', 'sheet.pdf', 'filed') === 'sleeve-drawings/2/sheet.pdf?set=filed' && S.filePath(null, 'sheet.pdf') === 'sleeve-drawings/all/sheets.pdf' && S.filePath(null, 'schedule.xlsx') === 'sleeve-drawings/all/schedule.xlsx', 'the files\' addresses');
 ok(S.fileNameOf('sleeve-drawings/2/drawing.dxf?set=filed', '2026-12-24') === 'Levelog_sleeves_DRAFT_floor_2_2026-12-24.dxf' && S.fileNameOf('sleeve-drawings/all/sheets.pdf', 'd') === 'Levelog_sleeves_DRAFT_all_floors_d.pdf', 'DRAFT is in every file name');
 ok(S.saveErrorText({ response: { status: 409, data: { detail: 'Somebody else just changed this.' } } }) === 'Somebody else just changed this.' && S.saveErrorText({ response: { status: 500 } }) === 'It was not saved. Try again.', 'a refused save says why');
+
+// the holes of ducts and sprinkler risers: a list and a count of their own
+const D = { placed: 24, not_placed: 1 };
+ok(S.ductNote([{ placed: 5 }]) === 'Plumbing only: no ducts, no sprinkler.' && S.ductNote([]) === S.ductNote(null), 'a reading without them still says plumbing only');
+ok(S.ductNote([{ ducts: D }, { ducts: { placed: 1 } }, {}]) === 'Pipes, and 25 holes for ducts and sprinkler risers.' && /No hole for a duct/.test(S.ductNote([{ ducts: { placed: 0 } }])), 'the card names them apart, and says when none could be placed');
+ok(S.ductLine(D) === '24 duct and riser holes, 1 duct or riser not placed' && S.ductLine({ placed: 0, not_placed: 0 }) === '' && S.ductLine(null) === '', 'their count in words');
+ok(S.floorLine({ drawn: true, placed: 7, ducts: D }) === '7 sleeves, 24 duct and riser holes, 1 duct or riser not placed.' && S.floorLine({ drawn: true, placed: 7 }) === '7 sleeves.' && /^No sleeve, 24 duct/.test(S.floorLine({ drawn: true, placed: 0, ducts: D })), 'the floor counts the sleeves as before, and the ducts beside them');
+ok(/doc\.ducts \? <Ducts/.test(read('src/components/SleeveDrawing.jsx')), 'the screen shows their list');
 
 const own = [S.DRAFT_LINE, S.RULE_TITLE, S.ruleWhy({}), card(FIX.ready.list).badge, S.ruleLine(FIX.ready.list.rule), read('src/components/SleeveDrawing.jsx').replace(/\/\/.*$/gm, '')].join(' ');
 ok(!/\bapproved\b|\bfinal\b|for construction/i.test(own), 'never "approved", "final" or "for construction"');
