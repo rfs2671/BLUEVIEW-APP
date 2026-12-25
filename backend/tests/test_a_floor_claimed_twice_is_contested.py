@@ -89,6 +89,18 @@ def test_the_order_of_the_numbers_settles_it_where_one_level_waits_for_a_sheet()
         assert f"is {K.said_words(K.floors_of(arch[i]['sheet_title']))}, which no other sheet prints" in why[mine[i]["sheet_number"]]
 
 
+@pytest.mark.parametrize("trade", TRADES[:1] + TRADES[2:3], ids=lambda t: t[0])
+def test_a_floor_that_no_sheet_prints_settles_nothing_where_the_numbers_pass_a_sheet_over(trade):
+    """1, 2, (no 103), 5, 5: the 4th floor's own sheet may be the one that is not here, and the last title a copy on a floor above."""
+    letter, first, word = trade
+    for number, settled in ((first + 3, False), (first + 2, True)):
+        arch = [pg("A-101.00", "1ST FLOOR PLAN", 1), pg("A-102.00", "2ND FLOOR PLAN", 2), pg("A-103.00", "3RD FLOOR PLAN", 3),
+                pg(f"A-{number - first + 102}.00", "5TH FLOOR PLAN", 4 if settled else 5), pg(f"A-{number - first + 103}.00", "5TH FLOOR PLAN", 5 if settled else 6)]
+        got, why = pairs(series(letter, first, [1, 2, 3, 5], word), arch)
+        assert not wrong(got) and len(got) == (4 if settled else 3), (got, why)
+        assert settled or "both say 5TH FLOOR; one title may be wrong" in why[f"{letter}-{first + 3}.00"], why
+
+
 def test_where_nothing_settles_it_both_are_refused_with_the_plain_reason():
     arch, mine = series("A", 100, [1, 2, 3, 4]), series("P", 200, [4, 4], "SANITARY ")
     got, why = pairs(mine, arch)

@@ -33,7 +33,7 @@ import functools
 import itertools
 import re
 from collections import defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_sheet_roles as R
 
@@ -858,13 +858,25 @@ def _rightful(group: Sequence[_Claim], run: Sequence[_Claim], missing: Dict[str,
     return next(c for c in group if id(c) == k), {q: lv for q, lv in ways[0].items() if all(w.get(q) == lv for w in ways)}
 
 
+def _sheet_left_out(level: float, run: Sequence[_Claim], group: Sequence[_Claim], used: Set[Tuple[str, int]]) -> bool:
+    """Whether the numbers pass one over where a level stands that no sheet of the set prints (A-103, A-105 round a 4th floor): its own sheet may
+    be the one that is not here, and then the level waits for no other."""
+    under = max((c.num for c in run if c not in group and c.span and c.span[1] < level), default=None)
+    over = min((c.num for c in run if c.span and c.span[0] > level and (under is None or c.num > under)), default=None)
+    if under is None or over is None or under // 100 != over // 100:
+        return False
+    return any((str(under // 100), n % 100) not in used for n in range(under + 1, max(over, max(c.num for c in group)) + 1) if n // 100 == under // 100)
+
+
 def number_contradicts(sheets: Iterable[dict], building: Iterable[dict] = ()) -> Dict[int, str]:
     """{id(sheet): why} for the plan sheets of one trade whose title is not its floor's, or cannot be shown to be: one of two that claim a level
     (see above), and one that stands out of the order of the numbers. `building`: the plans of every trade of the set, which say what levels the
     building has and where its mezzanine stands. What is there today (EXISTING) is a run by itself. The sheet whose claim the numbers bear
     out is not in it; of two that nothing tells apart both are, and with them every sheet the same slip may have moved: those between
     the two and a level no sheet prints."""
+    sheets = list(sheets)
     runs = _runs_of(sheets)
+    used = {(str(int(n[0])), n[1] % 100) for n in (plan_number(p.get("sheet_number")) for p in sheets) if n}
     trades: Dict[str, List[dict]] = defaultdict(list)
     for p in building:
         trades[(disciplines_of(p) or ("",))[0]].append(p)
@@ -888,6 +900,8 @@ def number_contradicts(sheets: Iterable[dict], building: Iterable[dict] = ()) ->
         for group in groups:
             others_at = [(q.num, q.span) for q in run if q.span and q not in group]
             right, at = _rightful(group, run, missing)
+            if right is not None and any(l not in names and missing[l] is not None and _sheet_left_out(missing[l], run, group, used) for l in at.values()):
+                right, at = None, {}
             if right is None and len({c.digit for c in group}) > 1 and not any(
                     _in_order([*others_at, (c.num, (m, m))], 1) for c in group for m in missing.values() if m is not None):
                 continue                                                 # two series that share one floor, and no level waits for a sheet

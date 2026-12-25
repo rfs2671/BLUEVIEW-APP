@@ -389,6 +389,10 @@ def _shifted(laid, told, walls: np.ndarray) -> List[Dict[str, Any]]:
         gain = np.where(left, told["so"][best, i, j] - told["won"][best, i, j], -np.inf)
         k = int(best[np.unravel_index(gain.argmax(), gain.shape)])
         near = left & (np.abs(laid.moves[best] - laid.moves[k]).max(-1) <= 2)
+        gains = (so[:, near] - won[:, near]).sum(1)     # pavers, tiles, a hatch fit as well one step on: no one move is theirs
+        if gains[np.abs(laid.moves - laid.moves[k]).max(1) >= plan_shift.APART_IN].max() >= AS_WELL * gains[k]:
+            left &= ~near
+            continue
         take(near, "", lambda box, k=k: -np.asarray(_how_far(laid, k, box), dtype=float), lambda c, k=k: (told["won"][k], told["so"][k]))
         left &= ~near
     for name, (ok, where, w, s) in told["mirror"].items():
@@ -471,9 +475,11 @@ def held(a, o, t, turned: bool = True) -> Optional[Dict[str, Any]]:
         cell[mine] = whose[mine] = chr(ord("A") + len(parts))
         # how the sheet has it, seen from the plan's: the plan's own place is way * mid - at
         parts.append({"way": g["way"], "by_in": [round(float(v), 1) for v in mid - (way * mid - g["at"])], "box": box, "lines_in": round(g["so"])})
-    for g in _shifted(laid, told, np.char.isdigit(cell) | (cell == UNLIKE)):
+    # an engineer's framing is his own drawing, not the plan again: its bars and beams moved lie on other lines. Its walls are held one by one
+    # (plan_structural), and of what is drawn behind them whole lines alone say that a part stands elsewhere
+    for g in _shifted(laid, told, np.char.isdigit(cell) | (cell == UNLIKE)) if turned else ():
         mine = g["cells"] & ~np.char.isupper(cell)
-        if g["way"] and not turned or mine.sum() < SHIFTED_CELLS:
+        if mine.sum() < SHIFTED_CELLS:
             continue
         way, mid = np.array(WAYS[g["way"]]), (g["box"][:2] + g["box"][2:]) / 2
         by = mid - (way * mid - g["at"])

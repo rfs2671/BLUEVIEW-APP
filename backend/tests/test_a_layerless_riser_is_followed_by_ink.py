@@ -432,14 +432,15 @@ class TypicalFloor(unittest.TestCase):
         self.assertEqual([(p["sheet_number"], fl) for p, _a, fl in got["typical"]],
                          [("P-305.00", ["5", "6", "7"])])
 
-    def test_floors_that_differ_do_not_pair(self):
+    def test_floors_that_differ_pair_only_where_both_print_them(self):
         PS = _ps("pair_by_title_level")
         arch = [self._pg("A-103.00", "THIRD FLOOR PLAN"), self._pg("A-105.00", "PROPOSED 5TH, 6TH FLOOR PLAN")]
         others = [self._pg("P-303.00", "PLUMBING - 3RD FLOOR PLAN"),
                   self._pg("P-305.00", "PLUMBING - 5TH, 6TH, & 7TH FLOOR PLAN")]
         got = PS.pair_by_title_level(others, arch)
-        self.assertNotIn("P-305.00", [p["sheet_number"] for p, _a, _o in got["pairs"]])
-        self.assertTrue(any("same floors" in w for p, w in got["refused"] if p["sheet_number"] == "P-305.00"))
+        # it is laid over the plan of the two floors both print, and the floor that has no plan is refused by name
+        self.assertEqual([fl for p, _a, fl in got["typical"] if p["sheet_number"] == "P-305.00"], [["5", "6"]])
+        self.assertEqual([(p["sheet_number"], lv) for p, lv, _w in got["floors_refused"]], [("P-305.00", "FLOOR_7")])
 
     def test_two_plans_for_the_same_floors_refuse(self):
         PS = _ps("pair_by_title_level")

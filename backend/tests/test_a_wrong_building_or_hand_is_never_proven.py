@@ -258,10 +258,10 @@ def test_the_clash_gates_count_the_series_as_the_pairing_did():
     pipes = pages("P", [f"{n} SANITARY PLAN" for n in ("FIRST FLOOR", "SECOND FLOOR", "THIRD FLOOR", "ROOF", "BULKHEAD")], 1, "2")
     pairs, _below, refused = paired(pipes, arch)
     assert pairs["P-204.00"] == pairs["P-205.00"] == "A-103.00" and not refused and gates(pipes, arch, pairs) == [{}, {}]
-    # a sheet no count explains is still held back by both
+    # a floor two sheets claim, and no level that waits for one of them, is held back by both
     odd = dict(pairs, **{"P-209.00": "A-101.00"})
     more = pipes + [{"sheet_number": "P-209.00", "sheet_title": "SECOND FLOOR SANITARY PLAN"}]
-    assert all("in the series" in g["P-209.00"] for g in gates(more, arch, odd))
+    assert all("P-202.00 and P-209.00 both say 2ND FLOOR; one title may be wrong" in g[n] for g in gates(more, arch, odd) for n in ("P-202.00", "P-209.00"))
 
 
 def test_a_series_that_no_count_explains_is_still_refused():
