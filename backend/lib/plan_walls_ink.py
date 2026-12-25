@@ -1668,6 +1668,13 @@ def walls_its_leaders_reach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[
     named, first = set(), None
     for ld in lds:
         i, how = _attach(dict(tag, leader=ld, end=(ld[2], ld[3])), polys)
+        if i is None and how == "its leader reaches no wall":
+            # ... it turns (lib.plan_walls_unlayered.elbow): the first of its further strokes that reaches a wall
+            for more in (tag.get("elbows") or {}).get(tuple(ld), ()):
+                i, how = _attach(dict(tag, leader=more, end=(more[2], more[3])), polys)
+                if how != "its leader reaches no wall":
+                    ld = more
+                    break
         if i is not None:
             bad = leader_not_on_wall(ld, polys[i])
             if bad:
@@ -1814,6 +1821,7 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         # A GUESS NEVER BEATS A TAG: every wall any of its leaders ends in, crosses or touches is told so
         # (enforce_inference_rules takes back a type a guess gave it)
         lds_ = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+        lds_ += [s_ for ld in lds_ for s_ in (t.get("elbows") or {}).get(tuple(ld), ())]
         reached_: List[int] = []
         if lds_:
             from shapely.geometry import LineString

@@ -413,10 +413,10 @@ def _mismatch_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], nu
             "question": (f"Are these walls type {tag}? {u['lf']:,.0f} ft on {plans} carry tag {tag} and are drawn {drawn} "
                          f"thick; the legend gives {_inches(lg.get('thick_in') or 0)}."),
             "where": ", ".join(sheets),
-            "help": (f"The walls in red carry tag {tag}. They are drawn {drawn} thick, measured between the wall's two face lines; the legend on {lg.get('sheet')} gives type "
-                     f"{tag} as {_inches(lg.get('thick_in') or 0)} ({lg.get('thick_from')}). There is a picture of every plan they "
-                     f"are on: look at each. Yes counts all of them as type {tag}; No counts them with the walls whose type "
-                     f"is not shown."),
+            "help": (f"The walls in red carry tag {tag}. They are drawn {drawn} thick, measured between the wall's two face lines. "
+                     f"The legend on {lg.get('sheet')} says type {tag} is {_inches(lg.get('thick_in') or 0)} thick. "
+                     f"Look at the picture of every plan. Press Yes to count all of these walls as type {tag}. "
+                     f"Press No to count them with the walls whose type is not shown."),
             "finishes": f"Your answer decides {u['lf']:,.0f} ft of wall, on {plans}.",
             "plans": [{"sheet": pg.get("sheet"), "title": pg.get("title"), "lf": pg.get("paired_lf")} for pg in u["pages"]],
             "floors": sheets, "sheets": sheets, "lf": u["lf"], "geometry_hash": u["geometry_hash"],
@@ -600,7 +600,7 @@ def unit_words(u: Dict[str, Any]) -> str:
     if k == "legend_conflict":
         return f"walls tagged {u.get('tag')}, which two sheets define differently: type not known"
     if k == BETWEEN_Q:
-        return (f"a wall on {u['pages'][0].get('sheet')} between walls tagged {' and '.join(u['options'])}: type not "
+        return (f"{'a wall' if int(u.get('walls') or 1) == 1 else str(u['walls']) + ' walls'} on {', '.join(dict.fromkeys(str(pg.get('sheet')) for pg in u['pages']))} between walls tagged {' and '.join(u['options'])}: type not "
                 f"known")
     if k == TAG_Q:
         return (f"tag {u.get('tag')} on {u['pages'][0].get('sheet')}, whose leader ends where walls meet: which wall it "
@@ -963,7 +963,7 @@ def thickness_state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Di
     label = (dict({k: (v if k == TAG_ALL else f"the wall {v}") for k, v in (u.get("options") or {}).items()},
                   **{"": "said none of these walls"}) if u.get("kind") == TAG_Q else
              {"": f"said they are not type {u.get('tag')}"} if u.get("kind") == MISMATCH_Q else
-             {"": "said neither of them"} if u.get("kind") == BETWEEN_Q else None)
+             {"": "said neither of them" if int(u.get("walls") or 1) == 1 else "said neither, or not all one type"} if u.get("kind") == BETWEEN_Q else None)
     evs = events_of(a)
     lists = [frozenset(str(s) for s in e.get("covers") or ()) for e in evs]
     per: Dict[tuple, Dict[str, Any]] = {}
@@ -1265,6 +1265,37 @@ BETWEEN_BUTTONS = {YES: "", NO: "Neither of these", NOT_SURE: "Not sure"}
 
 
 def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The walls between two tags of different types. WALLS OF ONE LOOK ARE ONE QUESTION (2026-12-24), as the walls no tag
+    reaches are: between the same types, filled alike and drawn within ALIKE_IN of one thickness, each in its own picture.
+    The answer is for all of them, resolved wall by wall."""
+    from lib.plan_wall_legend import ALIKE_IN
+    groups: List[List[Dict[str, Any]]] = []
+    for u in sorted(_between_each(wall_rows), key=lambda u: (u["thickness_in"] or 0, u["key"])):
+        g = next((g for g in groups if g[0]["track"] == u["track"] and g[0]["fill"] == u["fill"]
+                  and sorted(g[0]["options"]) == sorted(u["options"])
+                  and abs(float(g[0]["thickness_in"] or 0) - float(u["thickness_in"] or 0)) <= ALIKE_IN), None)
+        g.append(u) if g else groups.append([u])
+    out = []
+    for g in groups:
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        g.sort(key=lambda u: (-u["lf"], u["key"]))
+        a, covers = g[0], sorted(x for u in g for x in u["covers"])
+        key = f"BETWEEN:{'/'.join(sorted(a['options']))}:{min(float(u['thickness_in'] or 0) for u in g):g}" + (f":{a['fill']}" if a["fill"] else "")
+        pages: Dict[str, Dict[str, Any]] = {}
+        for pg in (pg for u in g for pg in u["pages"]):
+            old = pages.setdefault(str(pg.get("page_id") or (pg.get("file_id"), pg.get("page_number"))), dict(pg, paired_lf=0.0))
+            old["paired_lf"] = round(old["paired_lf"] + float(pg["paired_lf"] or 0), 2)
+        tiles = [dict(t, label=f"{t['label']}: picture {i}") for i, t in enumerate((t for u in g for t in u["tiles"]), 1)]
+        out.append(dict(a, id=question_id(a["track"], key), key=key, tiles=tiles, pages=list(pages.values()), walls=len(g),
+                        openings=all(u["openings"] for u in g), lf=round(sum(u["lf"] for u in g), 2), covers=covers,
+                        geometry_hash=hashlib.sha1(repr([key, covers]).encode()).hexdigest()[:16]))
+    out.sort(key=lambda u: (-u["lf"], u["key"]))
+    return out
+
+
+def _between_each(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     for r in wall_rows:
         p = r.get("payload") or {}
@@ -1281,7 +1312,8 @@ def between_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "pages": [{"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "page_id": r.get("page_id"),
                                "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                                "page_number": r.get("page_number"), "paired_lf": float(p.get("lf") or 0)}],
-                    "thickness_in": p.get("thick_in"), "lf": round(float(p.get("lf") or 0), 2), "covers": [sig],
+                    "thickness_in": p.get("thick_in"), "fill": str(p.get("fill") or ""),
+                    "lf": round(float(p.get("lf") or 0), 2), "covers": [sig],
                     "geometry_hash": hashlib.sha1(repr([key, sorted(p["between_types"])]).encode()).hexdigest()[:16]})
     out.sort(key=lambda u: (-u["lf"], u["key"]))
     return out
@@ -1295,25 +1327,30 @@ def between_says(answers: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Tu
 
 def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     st = thickness_state(u, answers)
-    sheet = str(u["pages"][0].get("sheet") or "")
-    tags = list(u["options"])
+    sheets = list(dict.fromkeys(str(pg.get("sheet") or "") for pg in u["pages"]))
+    sheet, tags, n = ", ".join(sheets), list(u["options"]), int(u.get("walls") or 1)
     callout = []
     if st["disputed"]:
         callout.append("; ".join(st["sides"]) + ". These disagree, so the wall is counted as no type until it is "
                        "settled: look at the picture, then answer.")
     by = st["event"] if not st["stale"] else None
     return {"kind": BETWEEN_Q, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
-            "title": f"a wall on {sheet}", "layer": "", "track": u["track"], "tag": "",
+            "title": f"a wall on {sheet}" if n == 1 else f"{n} walls on {sheet}", "layer": "", "track": u["track"], "tag": "",
             "question": (f"The wall in red on {sheet} lies between walls tagged {' and '.join(tags)}"
-                         + (", past doors or windows" if u.get("openings") else "") + ". What type is it?"),
+                         + (", past doors or windows" if u.get("openings") else "") + ". What type is it?" if n == 1 else
+                         f"{n} walls on {sheet} each lie between walls tagged {' and '.join(tags)}: {u['lf']:,.0f} ft. "
+                         "What type are they?"),
             "where": sheet,
-            "help": ("The wall in red is one line with the walls on either side of it"
-                     + (", broken only by doors or windows, " if u.get("openings") else ", ") + f"and those walls are tagged {' and '.join(tags)}. The drawing does not say which one this part is. "
-                     "Pick its type, or press Neither of these."),
+            "help": (("The wall in red is one line with the walls on either side of it"
+                      + (", broken only by doors or windows, " if u.get("openings") else ", ") + f"and those walls are tagged {' and '.join(tags)}. The drawing does not say which one this part is. "
+                      "Pick its type, or press Neither of these.") if n == 1 else
+                     f"Each picture shows one of these walls in red. It is one line with the walls on either side of it, and those "
+                     f"are tagged {' and '.join(tags)}. The drawing does not say which type the red part is. Look at every picture. "
+                     "Your answer is for all of them. If they are not all one type, press Neither, or not all one type."),
             "finishes": f"Your pick counts these {u['lf']:,.0f} ft as the type you pick, as your answer, never as a tag.",
-            "plans": [{"sheet": sheet, "lf": u["lf"]}], "floors": [sheet], "sheets": [sheet], "lf": u["lf"],
-            "choices": [{"value": t, "text": f"Type {t}"} for t in tags], "evidence": [], "prefill": None,
-            "buttons": dict(BETWEEN_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
+            "plans": [{"sheet": pg.get("sheet"), "lf": pg.get("paired_lf")} for pg in u["pages"]], "floors": sheets, "sheets": sheets, "lf": u["lf"],
+            "choices": [{"value": t, "text": f"Type {t}" if n == 1 else f"All of them are type {t}"} for t in tags], "evidence": [], "prefill": None,
+            "buttons": dict(BETWEEN_BUTTONS, **({NO: "Neither, or not all one type"} if n > 1 else {})), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
             "answer": None if (st["disputed"] or not by) else st["answer"],
             "choice": None if (st["disputed"] or not by) else st["choice"],

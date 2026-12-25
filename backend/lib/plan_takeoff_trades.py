@@ -749,7 +749,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 dg["n"] += 1
                 beside[(label, sheet)]["other"] += lf
                 continue
-            if why is None and layered and status == "untyped" and not p.get("proof_by") and lf and lf > 0 and ppi:
+            if why is None and status == "untyped" and (layered and not p.get("proof_by") or p.get("unknown_tags")) and lf and lf > 0 and ppi:
                 # A WALL NO TAG REACHES is never typed by its look: its LF counts under "type not shown", a line of the
                 # floor's total (2026-12-23). A GUESS NEVER BEATS A TAG (lib.plan_walls.guess_never_beats_a_tag): a wall a
                 # tag's leader reaches without settling it is in the floor's total too, on a line of its own that says why

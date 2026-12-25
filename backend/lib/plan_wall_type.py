@@ -140,6 +140,10 @@ class Read:
         legend, stored = p.get("legend"), wt
         if p.get("source") == "unlayered" and p.get("tag_conflict") and p.get("kind") == "wall" and status == "untyped":
             return self._tagged_otherwise(r, p, track)
+        if p.get("gate") and p.get("kind") == "wall" and status == "typed":
+            # THE LAST GATE (lib.plan_wall_gate, 2026-12-24): the tags that reach this wall do not agree on what it is
+            g = p["gate"]
+            return Said("typed", str(wt), g["why"], {"key": g["key"], "say": g["say"], "open": False}, legend=legend)
         if p.get("source") == "unlayered" or p.get("kind") != "wall":
             return Said(status, wt, legend=legend)
         sig = lq.wall_sig(r)

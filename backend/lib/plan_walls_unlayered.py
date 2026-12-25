@@ -1394,6 +1394,75 @@ def diamond_box(group: Sequence[Tuple[float, ...]], fallback: Tuple[float, float
     return b
 
 
+#: a leader turns at most this many times, and its next stroke starts within this many points of where the last one ends
+ELBOW_STROKES_MAX, ELBOW_JOIN_PT = 3, 0.6
+
+
+def elbow(ld: Sequence[float], turns: Dict[Tuple[int, int], List[Tuple[float, float, float, float]]]
+          ) -> List[Tuple[float, float, float, float]]:
+    """A LEADER WITH AN ELBOW (2026-12-24): the strokes it goes on in past its first, each starting where the last ended and
+    not turning back (an arrowhead's do). On a drawing with no layers a wall's line may start at that same place, so it is
+    followed only while exactly ONE stroke goes on, and lib.plan_walls_ink.walls_its_leaders_reach takes it only for a
+    leader whose first stroke reaches no wall."""
+    out: List[Tuple[float, float, float, float]] = []
+    last = tuple(ld)
+    for _n in range(ELBOW_STROKES_MAX):
+        bx, by = last[2], last[3]
+        on = set()
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for q in turns.get((round(bx) + i, round(by) + j), ()):
+                    a, b = (q[:2], q[2:]) if math.dist(q[:2], (bx, by)) <= math.dist(q[2:], (bx, by)) else (q[2:], q[:2])
+                    n0, n1 = math.dist(last[:2], last[2:]), math.dist(a, b)
+                    if math.dist(a, (bx, by)) > ELBOW_JOIN_PT or n1 < 1.0 or n0 <= 0:
+                        continue
+                    if ((bx - last[0]) * (b[0] - a[0]) + (by - last[1]) * (b[1] - a[1])) / (n0 * n1) < -0.25:
+                        continue
+                    on.add((*a, *b))
+        if len(on) != 1:
+            break
+        last = on.pop()
+        out.append(last)
+    return out
+
+
+def _drawing_of(boxes: Sequence[Sequence[float]]):
+    """tag -> the number of the drawing it belongs to: the first whose bounds hold it, else the first one of its leaders ends
+    in (2026-12-24: a tag printed in the margin beside a plan stands outside the drawing's bounds, and names its wall all
+    the same). None: no drawing's."""
+    def at(x: float, y: float) -> Optional[int]:
+        return next((k for k, b in enumerate(boxes) if b[0] <= x <= b[2] and b[1] <= y <= b[3]), None)
+
+    def of(t: Dict[str, Any]) -> Optional[int]:
+        k = at(t["x"], t["y"])
+        lds = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+        for ld in lds if k is None else ():
+            for s in [ld, *(t.get("elbows") or {}).get(tuple(ld), ())]:
+                k = at(s[2], s[3]) if k is None else k
+        return k
+    return of
+
+
+#: a curve this long (points, end to end) is no rounded corner of a diamond
+SWING_MIN_PT = 8.0
+
+
+def is_swing(ld: Sequence[float], more: Sequence[Sequence[float]]) -> bool:
+    """Is a line and what follows it a curve drawn as short strokes: each about as long as the last and turning the same
+    way by less than 45 degrees, three times running."""
+    chain = [tuple(ld)] + [tuple(m) for m in more]
+    if len(chain) < 4:
+        return False
+    turn = []
+    for a, b in zip(chain, chain[1:]):
+        u, w = (a[2] - a[0], a[3] - a[1]), (b[2] - b[0], b[3] - b[1])
+        n0, n1 = math.hypot(*u), math.hypot(*w)
+        if not 0.5 <= n1 / n0 <= 2.0:
+            return False
+        turn.append(math.degrees(math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1])))
+    return all(1.0 < abs(t) < 45.0 for t in turn) and len({t > 0 for t in turn}) == 1
+
+
 def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] as plan_walls.read_tags
     gives them, from geometry alone: a wall-type word with four black
@@ -1406,11 +1475,14 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
         return []
     from scipy.spatial import cKDTree
     diag, axial = [], []
+    curve_ends: List[Tuple[float, float]] = []
     for d in page.drawings:
         c = d.get("colour")
         if d.get("filled") or not c or max(c) > DARK:
             continue
         for it in d["items"]:
+            if it[0] == "c" and math.dist(it[1], it[-1]) > SWING_MIN_PT:
+                curve_ends += [tuple(it[1]), tuple(it[-1])]
             if it[0] != "l":
                 continue
             (x1, y1), (x2, y2) = it[1], it[2]
@@ -1427,6 +1499,11 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
                 axial.append((x1, y1, x2, y2))
     if not diag:
         return []
+    # what a leader may turn into past its first stroke (its own strokes only: read by its ends)
+    turns: Dict[Tuple[int, int], List[Tuple[float, float, float, float]]] = defaultdict(list)
+    for q in sorted(set(axial) | {q[:4] for q in diag}):
+        for pt in {(round(q[0]), round(q[1])), (round(q[2]), round(q[3]))}:
+            turns[pt].append(q)
     D = np.array(diag, dtype=float)
     mid = np.c_[(D[:, 0] + D[:, 2]) / 2, (D[:, 1] + D[:, 3]) / 2]
     dtree = cKDTree(mid)
@@ -1501,10 +1578,16 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
                 if key not in per or (ln, pl) > (per[key][0], tuple(round(z, 2) for z in per[key][1])):
                     per[key] = (ln, ld)
             ranked = [ld for _ln, ld in sorted(per.values(), key=lambda v: (-round(v[0], 3), tuple(round(z, 2) for z in v[1])))]
+            # A DOOR'S LEAF IS NO LEADER (2026-12-24): a line that leaves the diamond where a door's swing also ends (a curve, or
+            # one drawn as a chain of short strokes) is the leaf, however exactly it meets the diamond's corner
+            swing = [ld[:2] for ld in ranked if is_swing(ld, elbow(ld, turns))] + [
+                p for p in curve_ends if any(math.dist(p, ld[:2]) <= 1.0 for ld in ranked)]
+            ranked = [ld for ld in ranked if not any(math.dist(ld[:2], p) <= 1.0 for p in swing)]
             if ranked:
                 leader, end = ranked[0], (ranked[0][2], ranked[0][3])
+        elbows = {ld: more for ld in ranked for more in [elbow(ld, turns)] if more}
         out.append({"text": norm_tag(b[0]), "x": mx, "y": my, "box": box, "leader": leader, "end": end,
-                    "others": ranked[1:]})
+                    "others": ranked[1:], **({"elbows": elbows} if elbows else {})})
     out.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
     return out
 
@@ -1838,6 +1921,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             if not any(abs(t["x"] - lx) < 6 and abs(t["y"] - ly) < 6 for lx, ly in legend_at)]
     out["tags"] = [{"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1)} for t in tags]
     claimed = set()
+    in_drawing = _drawing_of([v.drawing_bbox for v in sheet.viewports])
     all_lines = None
     for k, v in enumerate(sheet.viewports):
         bbox = v.drawing_bbox
@@ -1899,7 +1983,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if not pieces:
             # nothing read here: its tags are listed, and name_what_is_left refuses the drawing by name below
             for ti, t in enumerate(tags):
-                if ti not in claimed and bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]:
+                if ti not in claimed and in_drawing(t) == k:
                     claimed.add(ti)
                     out["unattached"].append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
                                               "why": "no wall could be read in this drawing"})
@@ -1964,18 +2048,16 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if INK:
             from lib import plan_walls_ink as pink
             ink = pink.read_viewport(page, bbox, ppi, legend, boxes,
-                                     [t for ti, t in enumerate(tags) if ti not in claimed
-                                      and bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]],
+                                     [t for ti, t in enumerate(tags) if ti not in claimed and in_drawing(t) == k],
                                      v.title, legend_in)
         for ti, t in enumerate(tags):
             if ink is not None:
-                if bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]:
+                if in_drawing(t) == k:
                     claimed.add(ti)
                 continue
             if ti in claimed:
                 continue
-            x0, y0, x1, y1 = bbox
-            if not (x0 <= t["x"] <= x1 and y0 <= t["y"] <= y1):
+            if in_drawing(t) != k:
                 continue
             claimed.add(ti)
             i, how = pw.attach(t, pieces)
@@ -2187,4 +2269,17 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out["types_on_plan"] = sorted({t["text"] for t in tags if t["text"]})
     for i, w in enumerate(out["walls"], 1):
         w["id"] = i
+    # where each tag's leaders run (lib.plan_wall_gate.facts)
+    undone = {(u["text"], u["x"], u["y"]) for u in out["unattached"]}
+    by_tag = legend.get("by_tag") or {}
+    from lib.plan_walls_ink import norm_tag_text
+    out["leaders"] = []
+    for t in tags:
+        me = {"tag": t["text"], "x": t["x"], "y": t["y"], "state":
+              "unattached" if (t["text"], round(t["x"], 1), round(t["y"], 1)) in undone else
+              "unknown" if by_tag and t["text"] not in by_tag and norm_tag_text(t["text"]) not in by_tag else "named"}
+        lds = ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])
+        out["leaders"] += [dict(me, segs=[tuple(ld)] + [tuple(z) for z in (t.get("elbows") or {}).get(tuple(ld), ())]) for ld in lds]
+        if not lds:
+            out["leaders"].append(dict(me, segs=[], box=tuple(t["box"])))
     return out
