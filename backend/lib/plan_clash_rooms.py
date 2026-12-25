@@ -101,6 +101,9 @@ OBJECT_IN, CROSSING_IN = 150.0, 11.0
 #: the lines across a door opening, off its leaf's hinge (in), on which an outline's reach into it is measured; a reach no more than this, and no
 #: more than the sheets can be off, is the frame's own play
 DOOR_CUTS_IN, DOOR_STOP_IN = (-6.0, -3.0, 0.0, 3.0, 6.0), 3.0
+#: two leaves hinged at the two jambs are one opening when they meet within this (in) and shut towards each other within this (degrees); the wall of
+#: an opening is read so far beside its jambs, and lies no further from the hinges than this (in)
+PAIR_MEET_IN, PAIR_DEG, JAMB_IN, HINGE_OFF_IN = 4.0, 8.0, 4.0, 2.0
 #: a pattern on the slant: at least so many lines at one spacing (in), so far askew of the walls (degrees), looked for so far round a member (in)
 HATCH_LINES, HATCH_IN, HATCH_ASKEW, HATCH_NEAR_IN = 3, (2.0, 72.0), 8.0, 300.0
 #: circles this close stand together and are one place
@@ -2208,6 +2211,68 @@ def in_door(doors: Sequence[dict], poly: Sequence[Sequence[float]], ppi: float) 
     return best
 
 
+def whole_opening(hit: Dict[str, Any], S: np.ndarray, ink: np.ndarray, poly: Sequence[Sequence[float]], ppi: float) -> Dict[str, Any]:
+    """`hit` (in_door) measured in the whole opening and in its wall. Two leaves that shut against each other are ONE opening, from hinge to hinge:
+    one leaf alone is half of it, and half of its width is not what is left. And the opening is as deep as the wall it stands in: "deep_in" is how far
+    the outline would have to move to be out of it, 0 or less when it stands before or behind the wall; None when no wall is read at the jambs."""
+    d = hit["door"]
+    (hx, hy), (tx, ty) = d["hinge"], d["shut"]
+    way = math.degrees(math.atan2(ty - hy, tx - hx))
+    for q in door_swings(S, ink, float(tx), float(ty), ppi):
+        (ax, ay), (bx, by) = q["hinge"], q["shut"]
+        turned = (math.degrees(math.atan2(by - ay, bx - ax)) - way) % 360.0
+        off = math.degrees(math.atan2(ay - hy, ax - hx)) - way
+        if math.dist((bx, by), (tx, ty)) <= PAIR_MEET_IN * ppi and abs(turned - 180.0) <= PAIR_DEG and abs((off + 180.0) % 360.0 - 180.0) <= PAIR_DEG:
+            both = in_door([{**d, "shut": (ax, ay), "leaf_in": math.dist((hx, hy), (ax, ay)) / ppi, "leaves": 2}], poly, ppi)
+            hit = both or hit
+            break
+    d = hit["door"]
+    R = d["leaf_in"] * ppi
+    ux, uy = (d["shut"][0] - hx) / R, (d["shut"][1] - hy) / R
+    faces: List[Tuple[float, float]] = []
+    for u in (-JAMB_IN, d["leaf_in"] + JAMB_IN):
+        got = []
+        for v in np.arange(-WALL_THICK_IN - 1.0, WALL_THICK_IN + 1.5, 1.0):
+            w = in_wall(S, float(hx + (ux * u - uy * v) * ppi), float(hy + (uy * u + ux * v) * ppi), ppi)
+            if w and abs((w["deg"] - math.degrees(math.atan2(uy, ux)) + 90.0) % 180.0 - 90.0) <= 10.0:
+                got.append((float(v), w["thick_in"]))
+        for run in ([got[k] for k in ks] for ks in _runs_of([v for v, _t in got])):
+            if run[0][0] - 1.0 - HINGE_OFF_IN <= 0.0 <= run[-1][0] + 1.0 + HINGE_OFF_IN:
+                mid, thick = (run[0][0] + run[-1][0]) / 2.0, max(t for _v, t in run)
+                faces.append((mid - thick / 2.0, mid + thick / 2.0))
+                break
+    if not faces:
+        return {**hit, "deep_in": None}
+    P = np.array(poly, dtype=float)
+    # only the part of the outline before the opening counts: a long wall may lie beside it too
+    U, V = ((P[:, 0] - hx) * ux + (P[:, 1] - hy) * uy) / ppi, (-(P[:, 0] - hx) * uy + (P[:, 1] - hy) * ux) / ppi
+    v = _between(U, V, 0.0, d["leaf_in"])
+    if not len(v):
+        return {**hit, "deep_in": None}
+    return {**hit, "deep_in": float(min(v.max() - min(a for a, _b in faces), max(b for _a, b in faces) - v.min()))}
+
+
+def _runs_of(vs: Sequence[float]) -> List[List[int]]:
+    """The indexes of values one apart, run by run."""
+    out: List[List[int]] = []
+    for i, v in enumerate(vs):
+        if out and v - vs[i - 1] <= 1.01:
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
+
+
+def _between(U: np.ndarray, V: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    """The V of an outline's corners with U in lo..hi, and of its sides where they pass lo and hi."""
+    out = [float(b) for a, b in zip(U, V) if lo <= a <= hi]
+    for a0, b0, a1, b1 in zip(U, V, np.roll(U, -1), np.roll(V, -1)):
+        for c in (lo, hi):
+            if (a0 - c) * (a1 - c) < 0:
+                out.append(float(b0 + (b1 - b0) * (c - a0) / (a1 - a0)))
+    return np.array(out)
+
+
 def door_item(g: Sequence[Dict[str, Any]], track: Any, status: str, err_in: float, proven: bool) -> dict:
     """One door opening that structural outlines reach into, on every floor it is so."""
     f = min(g, key=lambda q: q["left_in"])
@@ -2222,6 +2287,16 @@ def door_item(g: Sequence[Dict[str, Any]], track: Any, status: str, err_in: floa
            f"The two sheets can be off by about {round(err_in)} in where they are laid over each other. Check on site." if proven else
            "The app could not fully prove how these two sheets line up, so measure the opening on site. Check on site.")
     c = f["at"]
+    if f.get("behind"):
+        # it stands before the wall or behind it: the opening keeps its width, and what the column takes is the floor at the door
+        return M.item(kind=KIND_WIDTH, key=(page.get("page_id"), "door", round(f["mid"][0] / 12), round(f["mid"][1] / 12)), track=track, floors=[q["floor"] for q in g],
+                      sheets=[(f["rows"][0].get("s_sheet") or {}).get("sheet_number"), f.get("arch_sheet"), p_no],
+                      title=f"A {what} stand{'' if ' and ' in what else 's'} just behind a door opening", place=room.replace("In a door", "At a door"),
+                      story=[f"The structural plan draws a {what} close behind this door opening, which is about {drawn} wide on {p_no}. It is not in the opening, but it covers about {_ft(f['takes_in'])} of it from behind.",
+                             "See whether the door and the way through it still work. Check on site."],
+                      status=M.SITE, rank=M.EXIT, crop=M.picture(page["page_id"], p_no, *c, member=f["poly"], members=f["more"], runs=[]),
+                      detail=[(f"Door drawn on {p_no}", "about " + drawn), ("Structural " + what, tags or "no mark read"),
+                              ("The sheets can be off by", f"about {round(err_in)} in" if math.isfinite(err_in) else "not known")])
     return M.item(kind=KIND_WIDTH, key=(page.get("page_id"), "door", round(f["mid"][0] / 12), round(f["mid"][1] / 12)), track=track, floors=[q["floor"] for q in g],
                   sheets=[(f["rows"][0].get("s_sheet") or {}).get("sheet_number"), f.get("arch_sheet"), p_no],
                   title=f"A {what} closes a door opening" if shut else f"A {what} narrows a door opening to about {left}", place=room,
@@ -2603,7 +2678,8 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         if hit and _told_already(ctx, track, str(ref.get("page_id")), poly - np.array(sh["offset"]), hit, sh["ppi"]):
             told += 1                                              # the comparison of the two plans has this very door
         elif hit:
-            in_doors.append({**hit, "rows": [m], "polys": [poly.tolist()], "sheet": sh, "floor": fl, "err": err, "arch_sheet": ref.get("sheet_number")})
+            hit = whole_opening(hit, sh["lines"], ink if ink is not None else sh["lines"], poly.tolist(), sh["ppi"])
+            in_doors.append({**hit, "behind": hit["deep_in"] is not None and hit["deep_in"] <= 0.0, "sure_deep": hit["deep_in"] is None or hit["deep_in"] > err, "rows": [m], "polys": [poly.tolist()], "sheet": sh, "floor": fl, "err": err, "arch_sheet": ref.get("sheet_number")})
         w = narrowing(L, poly.tolist(), sh["ppi"], others)
         if not w and hit:
             continue                                               # measured in the door
@@ -2664,7 +2740,7 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         if all(q["takes_in"] <= min(q["err"], DOOR_STOP_IN) for q in g):
             slight += len(g)                                       # less than a door's own frame, and less than the sheets can be off
             continue
-        it = dict(door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] for q in g) else M.SITE, worst, proven),
+        it = dict(door_item(g, track, M.FLAG if proven and all(q["takes_in"] > q["err"] and q["sure_deep"] for q in g) else M.SITE, worst, proven),
                   _spot=(g[0]["sheet"]["arch"], *g[0]["spot"]))
         near = next((w for w, rows in widths if {id(r) for q in g for r in q["rows"]} <= rows and set(it["floors"]) <= set(w["floors"])), None)
         if near is None:
@@ -2742,13 +2818,13 @@ def _doors_over_floors(hits: Sequence[Dict[str, Any]], beside: Dict[Tuple[str, s
     """One entry per door and floor (every outline that reaches into it together), and the same door on several floors as one place."""
     one: List[Dict[str, Any]] = []
     for h in hits:
-        same = next((q for q in one if q["floor"] == h["floor"] and q["sheet"] is h["sheet"] and math.dist(q["mid"], h["mid"]) <= 12.0 * h["sheet"]["ppi"]), None)
+        same = next((q for q in one if q["floor"] == h["floor"] and q["sheet"] is h["sheet"] and q.get("behind") == h.get("behind") and math.dist(q["mid"], h["mid"]) <= 12.0 * h["sheet"]["ppi"]), None)
         if same is None:
             one.append(h)
             continue
         rows, polys = same["rows"] + h["rows"], same["polys"] + h["polys"]
         both = max((same, h), key=lambda q: q["takes_in"])
-        same.update({k: both[k] for k in ("door", "left_in", "takes_in", "from", "to", "mid", "err")}, rows=rows, polys=polys)
+        same.update({k: both[k] for k in ("door", "drawn_in", "left_in", "takes_in", "from", "to", "mid", "err")}, sure_deep=same["sure_deep"] or h["sure_deep"], rows=rows, polys=polys)
     groups: List[List[Dict[str, Any]]] = []
     for f in one:
         sh = f["sheet"]
@@ -2761,7 +2837,7 @@ def _doors_over_floors(hits: Sequence[Dict[str, Any]], beside: Dict[Tuple[str, s
             ux, uy = (f["door"]["shut"][0] - hx) / (f["door"]["leaf_in"] * sh["ppi"]), (f["door"]["shut"][1] - hy) / (f["door"]["leaf_in"] * sh["ppi"])
             names = [n for sg in (1.0, -1.0) for n in names_seen(shut, f["mid"][0] - sg * uy * 18.0 * sh["ppi"], f["mid"][1] + sg * ux * 18.0 * sh["ppi"], sh["labels"], sh["ppi"])]
             f["room"] = next((n for n in names if EXIT_NAME.search(n)), None)
-        g = next((g for g in groups if all(q["floor"] != f["floor"] for q in g) and math.dist(g[0]["spot"], f["spot"]) <= TOGETHER_IN * sh["ppi"] and abs(g[0]["left_in"] - f["left_in"]) <= 2.0), None)
+        g = next((g for g in groups if g[0].get("behind") == f.get("behind") and all(q["floor"] != f["floor"] for q in g) and math.dist(g[0]["spot"], f["spot"]) <= TOGETHER_IN * sh["ppi"] and abs(g[0]["left_in"] - f["left_in"]) <= 2.0), None)
         groups.append([f]) if g is None else g.append(f)
     return groups
 

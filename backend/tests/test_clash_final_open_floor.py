@@ -1,6 +1,7 @@
 """Pipes and concrete where people walk: what looks like a wall and is none, a patterned floor, and a door opening as a passage of its own.
 
 Every plan is drawn by the test (inches) and its truth is known."""
+import math
 import os
 import sys
 
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from lib import plan_clash_more as M  # noqa: E402
 from lib import plan_clash_rooms as R  # noqa: E402
-from tests.test_clash_pipes_in_open_floor import CORR, column, label, plan, rows_for, run  # noqa: E402
+from tests.test_clash_pipes_in_open_floor import Page, CORR, column, label, plan, rows_for, run  # noqa: E402
 
 CHECKED = {"floors": [{"floor": "1", "track": "t", "status": "checked"}]}
 
@@ -253,3 +254,44 @@ def test_a_row_of_pipes_that_reaches_past_the_door_is_not_called_all_in_the_open
     p = plan(turn=turn)                                             # the door's opening runs from 100 to 136
     found, _unsure = pipes(run(p, rows_for(p, [(x, 6) for x in xs]), [CORR(p)]))
     assert [i["title"] for i in found] == [title]
+
+
+# ── a pair of doors is one opening, and it is as deep as its wall ──────────
+
+def pair_plan(turn=0.0, scale=1.0, wall=5.0):
+    """The room above the corridor is entered through a pair of 32 in leaves, hinged at x 100 and at x 164."""
+    p = Page(turn=turn)
+    p.wall_x(-wall, 0, 480, gaps=[(100, 164)], t=wall)
+    for y in (60, -160, 220):
+        p.wall_x(y, 0, 480)
+    for x in (-5, 480):
+        p.wall_y(x, -160, 225)
+    for hinge, way in ((100, 1), (164, -1)):
+        p.line((hinge, -wall), (hinge, -wall - 32))
+        arc = [(hinge + way * 32 * math.sin(a), -wall - 32 * math.cos(a)) for a in np.linspace(0, math.pi / 2, 13)]
+        p.line(*arc)
+    return p
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0, 180.0])
+@pytest.mark.parametrize("x0, x1, left", [(98, 110, "4 ft 6 in"), (154, 170, "4 ft 6 in"), (126, 138, "2 ft 2 in")])
+def test_a_pair_of_doors_is_one_opening(x0, x1, left, turn):
+    p = pair_plan(turn)
+    items, _ = width(p, [column(p, x0, -20, x1, 0)], [CORR(p)])
+    it, = items
+    assert it["status"] == M.FLAG and it["title"].endswith("about " + left) and "about 5 ft 4 in wide" in it["story"][0], (it["title"], it["story"])
+
+
+@pytest.mark.parametrize("wall", [4.0, 5.0])
+@pytest.mark.parametrize("pair", [False, True])
+@pytest.mark.parametrize("behind", [2.0, 4.0])
+def test_a_column_just_behind_the_wall_is_not_said_to_stand_in_its_door(wall, pair, behind):
+    """It is listed to be looked at, in words that are true: it is not in the opening, and nobody has to move it before the pour."""
+    p = pair_plan(wall=wall)
+    if not pair:
+        p = plan()
+        wall = 5.0
+    items, _ = width(p, [column(p, 98, -wall - behind - 15, 112, -wall - behind)], [CORR(p)])
+    it, = items
+    assert it["status"] == M.SITE and "behind a door opening" in it["title"] and "in this door opening" not in it["note"], it["title"]
+    assert "Check on site." in it["story"][1] and "has to move" not in it["note"]
