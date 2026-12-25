@@ -381,6 +381,15 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         for v in set(re.findall(r'\d{2}(?=["”])', text)) if _RUN_ON.search(text) else ():
             if ("width", o["n"], float(v)) in {e["row"] for e in entries}:
                 held[("width", o["n"], float(v))].append("joined")
+    # ── a door left out because it is not of its mark's size, and is of another's that is counted ──
+    listed = {e["row"][1]: e["row"] for e in entries if e["row"][0] == "mark" and (sizes or {}).get(e["row"][1])}
+    for i, o in enumerate(found if read else ()):
+        its = (sizes or {}).get(o["tags"][0]["text"]) if o["tags"] and i not in taken else None
+        if its and o.get("kind") is None and not o.get("unread") and not o["sliding"] and not o.get("removal") and o["gaps"] \
+                and not dl.drawn_as(o, its):
+            off_by = {m: min(abs(g - sizes[m]) for g in o["gaps"]) for m in listed if dl.drawn_as(o, sizes[m])}
+            for m in (m for m in off_by if off_by[m] == min(off_by.values())):
+                held[listed[m]].append("sized")
     for i, o in enumerate(found if read else ()):           # a second width tag at a door that is counted by neither
         for t in o["tags"][1:] if i not in taken else ():
             if ("width", 1, v := dl.tag_width(t)) in {e["row"] for e in entries}:
@@ -407,6 +416,7 @@ def _why(kind: str, n: int) -> str:
             "bare": f"{n} more {_s(n, 'has', 'have')} no swing and no doorway of this width",
             "mate": f"{n} more may be {_s(n, 'a pair', 'pairs')} of two widths",
             "form": f"{n} of them {_s(n, 'is at a door', 'are at doors')} that could not be read",
+            "sized": f"{n} more door{_s(n, ' of this size has', 's of this size have')} another mark at {_s(n, 'it', 'them')}",
             "second": f"{n} more tag{_s(n, ' of this width stands', 's of this width stand')} at a door that has another",
             "stray": f"{n} more {_s(n, 'has a width', 'have widths')} printed that may be another door's",
             "swap": f"{n} more {_s(n, 'stands', 'stand')} beside a mark that may be {_s(n, 'its own', 'their own')}",

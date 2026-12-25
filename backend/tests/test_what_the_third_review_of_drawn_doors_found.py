@@ -515,6 +515,17 @@ def test_a_width_at_an_unread_door_as_wide_as_two_leaves_is_not_a_single_doors()
     assert (got["tags"], got["proven"]) == (2, 1)
 
 
+def test_a_door_left_out_for_its_size_holds_the_mark_of_that_size():
+    """A wall's number at a door hides the door's own: the mark whose size the door has is no sure number."""
+    from lib import plan_door_ledger as pdl
+    t = _tag("03", 120.0)
+    own, lost = (dict(_door(x, k), gaps=[30.0], drawn_in=30.0) for x, k in ((100.0, t), (700.0, _tag("01", 720.0))))
+    rows = lambda sizes: [(r["row"][1], r["proven"], len(r["why"])) for r in                 # noqa: E731
+                          pdl.of_sheet([own, lost], [_entry(("mark", "03"), t)], read=True, ppi=PPI, sizes=sizes)["rows"]]
+    assert rows({"01": 36.0, "03": 30.0}) == [("03", 1, 1)]
+    assert not rows({"01": 30.0, "03": 30.0})
+
+
 def test_one_number_beside_one_swing_that_is_not_read_is_not_counted():
     from lib import plan_plan_tags as ppt
     tags = [dict(_tag("2", 420.0 * i), shape="round") for i in (1, 2)]
