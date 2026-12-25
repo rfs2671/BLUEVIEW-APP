@@ -383,7 +383,7 @@ const asks = M.bannerFor(nothing, { questions: [{ kind: 'deck_height', answer: n
 ok(asks && asks.words === '1 quick question about wall heights' && asks.primary, 'open wall-height questions have a way in');
 // "See why" opens the floor list itself, whatever else is open; a refused save there never leaves "All done" over a question
 ok(way.see === 'floors' && !asks.see, 'See why asks for the floor list');
-ok(/see=\$\{box\.see\}/.test(read('src/components/PlanQuestionsBanner.jsx')) && /see !== 'floors'/.test(noSlabScreen) && /<NoSlabFloors /.test(noSlabScreen), 'the screen opens it');
+ok(/see=\$\{b\.see\}/.test(read('src/components/PlanQuestionsBanner.jsx')) && /see !== 'floors'/.test(noSlabScreen) && /<NoSlabFloors /.test(noSlabScreen), 'the screen opens it');
 ok(/const pending = open >= 0;/.test(noSlabScreen) && /else if \(pending\) \{\s*cards\.push/.test(noSlabScreen) && /if \(!cards\.length && !waiting\) \{[^}]*doneWords\(data\)/.test(noSlabScreen) && !/floorsFirst/.test(noSlabScreen), 'never "All done" over an open question, however the screen got there');
 ok(/setFinished\(false\);\s*startedFor\.current = '';\s*setLoadState\('failed'\)/.test(noSlabScreen), 'a list that was not read leaves nothing finished');
 ok(/if \(data !== listNow\.current\) return;[^\n]*\n\s*const key = listKey\(data\);/.test(noSlabScreen), 'only the newest list decides where to start: an older one drawn late does not end the visit over a question that just came');
@@ -457,6 +457,8 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   ok(vs[1].rev === 3 && vs[1].evidence_hash === 'e3' && vs[0].rev === undefined && M.withVersion(vs, 1, {})[1].rev === 3 && M.withVersion(vs, -1, { rev: 9 }).every((x) => x.rev !== 9), 'an answer can be corrected from the screen that gave it');
   ok(M.pictureKey({ ...w('a'), picture_hash: 'p1' }) !== M.pictureKey({ ...w('a'), picture_hash: 'p2' }), 'a wall question that stands for other apartments has another picture');
   const b0 = M.bannerFor(null, null, { layers: ll, columns: cl, walls: { questions: [w('a'), { ...w('b'), answer: 'yes' }] } });
+  const beside = M.bannerFor(null, { questions: [], no_slab: [row] }, { columns: cl });
+  ok(beside.primary && /about columns$/.test(beside.words) && beside.also.button === 'See why' && beside.also.see === 'floors' && !b0.also, 'the floors with no slab keep their way in beside other questions');
   ok(b0 && b0.primary && /^3 quick questions about walls and columns$/.test(b0.words) && M.bannerFor(null, null, { layers: ll }).words === '1 quick question about walls' && M.bannerFor(null, null, { layers: null, walls: { questions: [] } }) === null, 'column, layer and wall questions have a way in of their own');
   ok(!/other answers/.test(M.goneDone(1, false).body) && /other answers are saved/.test(M.goneDone(1, true).body) && !/All done/.test(M.goneDone(1, true).title), 'the end does not call that done');
   ok(/tap "Skip"/i.test(M.placesFailWords(r(500))) && !/Try again/.test(M.placesFailWords(r(409))) && /may not be/.test(M.placesFailWords({})), 'the places after a No');

@@ -65,6 +65,8 @@ def why_by_trade(pages: Sequence[dict], wall_refusals: Sequence[str] = (), read:
         "Structure": (on("no structural element could be read", struct) if struct else
                       f"no structural framing plan was found (no S sheet whose title names a floor){tail}"),
     }
+    out["Concrete"] = on("no concrete column, wall or slab could be measured", struct) if struct else out["Structure"]
+    out["Sheetrock"] = walls                            # the board is measured on the walls
     return {_pl.TRADE_NAME[k]: v for k, v in out.items()}
 
 

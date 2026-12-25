@@ -35,6 +35,7 @@ export default function PlanQuestionsBanner({ projectId, allowed, again, onShown
   const shown = !!(box && box.primary);
   useEffect(() => { if (onShown) onShown(shown); }, [shown, onShown]);
   if (!box) return null;
+  const open = (b) => router.push(`/projects/${projectId}/plan-questions${b.see ? `?see=${b.see}` : ''}`);
   return (
     <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
       <View style={styles.row}>
@@ -47,7 +48,13 @@ export default function PlanQuestionsBanner({ projectId, allowed, again, onShown
         </View>
       </View>
       <PlanButton big variant={box.primary ? 'primary' : 'tonal'} title={box.button}
-                  onPress={() => router.push(`/projects/${projectId}/plan-questions${box.see ? `?see=${box.see}` : ''}`)} />
+                  onPress={() => open(box)} />
+      {box.also ? (
+        <>
+          <Text style={[styles.small, { color: colors.text.secondary }]}>{box.also.words}</Text>
+          <PlanButton big variant="tonal" title={box.also.button} onPress={() => open(box.also)} />
+        </>
+      ) : null}
     </GlassCard>
   );
 }

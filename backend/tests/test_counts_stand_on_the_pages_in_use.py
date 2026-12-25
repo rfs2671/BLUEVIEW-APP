@@ -322,9 +322,15 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
     WAYS = ({"job": "failed"}, {"job": None, "next_pages": 2, "next_hash": md5("two")},
             {"job": None, "unkept_hash": md5("two")})
 
+    def test_a_structural_sheet_of_any_title_is_used(self):
+        """The column reader opens every one of them: any may print the column schedule."""
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                self.assertIsNotNone(self.refusal(sheets=[("S-501.00", "BRACED FRAME ISOMETRIC")] * 2, **way))
+
     def test_a_file_no_reading_uses(self):
         for sheet in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
-                      ("S-501.00", "BRACED FRAME ISOMETRIC"), ("E-101.00", "ELECTRICAL FLOOR PLAN")):
+                      ("E-101.00", "ELECTRICAL FLOOR PLAN")):
             for way in self.WAYS:
                 with self.subTest(sheet=sheet, way=way):
                     self.assertIsNone(self.refusal(sheets=[sheet, sheet], **way))

@@ -1161,7 +1161,7 @@ export default function PlanQuestionsScreen() {
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : myNote ? 0.2 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
   // (a slab picture on a laptop leaves room for the first answer under it)
-  const picHeight = phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ ? Math.round(win.height * 0.4) : undefined;
+  const picHeight = phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ || isColumnQuestion(q) || isLayerQuestion(q) ? Math.round(win.height * 0.4) : undefined;
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isColumnQuestion(q) || isLayerQuestion(q) ? versionedNote(q) : withArchitect(q) ? '' : sizeQ ? savedNote(q) : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 

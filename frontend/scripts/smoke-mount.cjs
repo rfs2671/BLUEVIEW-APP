@@ -1094,7 +1094,7 @@ function apiHandler(req, res) {
     });
     return undefined;
   }
-  else if (seen.size && seen.size.alone && /\/(deck-height|wall)-questions(\?|$)/.test(url)) body = { state: 'none', questions: [], no_slab: [], summary: {} };
+  else if (seen.size && seen.size.alone && /\/(deck-height|column|layer|wall)-questions(\?|$)/.test(url)) body = { state: 'none', questions: [], no_slab: [], summary: {} };
   else if (/\/spot-questions(\?|$)/.test(url) && seen.size) {
     const last = (seen.size.posts[seen.size.posts.length - 1] || {}).verdict;
     const other = { ...PLAN_TOOLS.spot_questions.questions[0], number: 2, of: 2 };
@@ -1229,8 +1229,11 @@ function apiHandler(req, res) {
   }
   // IS THIS A COLUMN (backend lib/plan_column_questions.py): one question per place the structural reader could not measure.
   else if (/\/column-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'c1h' };
-  else if (/\/column-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
-  else if (/\/column-questions(\?|$)/.test(url)) body = (current.pt === 'noslab' ? null : PLAN_TOOLS.column_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  else if (/\/column-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    if (seen.flow) seen.flow.columns = true;
+    body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
+  }
+  else if (/\/column-questions(\?|$)/.test(url)) body = (current.pt === 'noslab' || (seen.flow && seen.flow.columns) ? null : PLAN_TOOLS.column_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   // ARE THESE WALLS (backend lib/plan_layer_questions.py): one question per layer per set; none on the fixture projects
   else if (/\/layer-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'l1h' };
   else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
@@ -1656,9 +1659,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(500);
           }
           const ct = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Is this a column?', 'The same place on 2 floors: A-102, A-103', 'Yes, it is a column', 'No, it is not a column', 'Not sure', 'Make the picture bigger']) {
+          for (const w of ['Is this a column?', 'The same place on 2 floors: A-102, A-103', 'Yes, it is a column', 'No, it is not a column', 'Not sure']) {
             if (!ct.includes(w)) errors.push(`column question did not show: ${w}`);
           }
+          if (!(await hasZoom(page))) errors.push('the column question has no way to make the picture bigger');
+          const under = await page.evaluate(() => { const b = document.querySelector('[role="button"][aria-label^="Yes,"]'); return b ? Math.round(b.getBoundingClientRect().bottom - window.innerHeight) : null; });
+          if (under === null || under > 0) errors.push(`column question: "Yes" is not on the first screen (${under})`);
           if (PLAN_TOOLS_NEVER.test(ct)) errors.push(`column question shows jargon: ${(ct.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `column-question-${theme}.png`), fullPage: true });
@@ -1874,7 +1880,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await noPicture('tag', /^(Yes|No),/);
           await bannedWords(page, errors, 'stuck: no picture');
           await grab('stuck-1-no-picture');
-          s.noPicture = /deck-height|wall-questions.*3M/;
+          s.noPicture = /deck-height|column-questions|wall-questions.*3M/;
           await tap('Try again');
           await page.waitForFunction(() => [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40), null, { timeout: 8000 }).catch(() => errors.push('stuck: Try again did not bring the picture'));
           await page.waitForTimeout(1000);
@@ -1889,6 +1895,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await noPicture('slab', /^(Yes, )?\d+(\.\d+)?" slab$|^Another thickness$/);
           await grab('stuck-4-slab-no-picture');
           const sentBefore = s.sent;
+          await tap('Skip this one');
+          // a column question: no Yes or No without its picture
+          await until('Is this a column?');
+          await noPicture('column', /^(Yes|No),/);
+          await grab('stuck-4-column-no-picture');
           await tap('Skip this one');
           // 3. a wall question with no picture: Not sure is allowed, and is refused too
           await until('Do the blue lines cover every wall');
@@ -1913,7 +1924,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(400);
           await tap('Skip this one');
           // the end: every one is still open, and that is what it says
-          await until('You skipped 5 questions.');
+          await until('You skipped 6 questions.');
           await until('one of your answers was saved. The others are still open.');   // the one still on its way is not called open
           const end = await body();
           for (const w of [ 'Answer them now', 'Back to Takeoff & Model']) if (!end.includes(w)) errors.push(`stuck: the end screen did not show ${w}`);
@@ -2038,7 +2049,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (f.sent.join() !== 's38=o1,s5=not_sure') errors.push(`floors: sent ${f.sent.join()}`);
         }
         // ONE NUMBER, WALKED TO THE DONE SCREEN. The fixture asks 2 tag questions, 1 floor question, 3 slab questions (the 2nd floor's
-        // is already answered and is not shown again) and 3 wall questions in ONE flow: 9. Every answer takes exactly one off, "Not
+        // is already answered and is not shown again) and 3 wall questions and 1 column question in ONE flow: 10. Every answer takes exactly one off, "Not
         // sure" too (it is not shown again in this visit); it never goes up. The stub stops listing what was answered yes or no; the last
         // answer reaches the done screen, which says that one was left as Not sure.
         if (route === '/projects/p1/plan-questions') {
@@ -2056,7 +2067,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const walk = [];
           let cur = await readN();
           walk.push(cur.n);
-          if (cur.n !== 9) errors.push(`the first screen says ${cur.n} questions left; the fixture asks 9 (2 tags, 1 floor, 3 slabs, 3 walls)`);
+          if (cur.n !== 10) errors.push(`the first screen says ${cur.n} questions left; the fixture asks 10 (2 tags, 1 floor, 3 slabs, 1 column, 3 walls)`);
           if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push('a second number ("Question N of M") is on the first screen');
           // "Not sure" on the first question: each question is shown once in a visit, so it is not counted again; the end screen says it
           await ready();

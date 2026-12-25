@@ -208,9 +208,12 @@ def test_one_drawing_of_the_roof_and_the_bulkhead_serves_both(title):
     assert not paired["not_apart"]
     pages = the_set(*WHOLE[:3], ("A-104", title), *FRAMES[:3], ("S-104", title.replace("PLAN", "FRAMING PLAN")))
     assert short(pages) == [] and said(pages)["S-104"][0] == "used", lines(pages)
-    # a second framing sheet on that one drawing breaks the numbers' run, and the structure step does not take it
+    # the bulkhead's own framing sheet goes on that one drawing too: the building's order holds, and the structure step takes it
     pages = the_set(*WHOLE[:3], ("A-104", title), *FRAMES, ("S-105", "BULKHEAD FRAMING PLAN"))
-    assert short(pages) == ["S"] and len(lines(pages)) == 1 and "S-105" in lines(pages)[0], lines(pages)
+    from lib.plan_structural import pair_by_level
+    got = {p["s"]["sheet_number"]: p["a"]["sheet_number"] for p in pair_by_level(pages)["pairs"]}
+    assert (got["S-104"], got["S-105"]) == ("A-104", "A-104")
+    assert short(pages) == [] and said(pages)["S-105"][0] == "used", lines(pages)
 
 
 def test_two_drawings_go_by_their_captions_and_none_is_a_refusal_with_that_reason():

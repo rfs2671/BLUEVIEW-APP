@@ -179,7 +179,8 @@ export function openFailWords(errors) {
 
 /** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
  * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
- * have no slab question still get their way in. `more`: the column, layer and wall lists, asked for only when those two have nothing. */
+ * have no slab question still get their way in. `more`: the column, layer and wall lists, asked for only when those two have nothing.
+ * `also`: the way in to those floors beside the column, layer and wall questions. */
 export function bannerFor(spot, deck, more) {
   const small = 'Each one is a picture and a yes or no. It takes a few seconds.';
   const words = bannerWords(spot);
@@ -188,16 +189,16 @@ export function bannerFor(spot, deck, more) {
   if (open) {
     return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
   }
+  const n = noSlabRows(mergeDeck(null, deck)).length;
+  const floors = n ? { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
+    small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' } : null;
   const openIn = (name) => ((((more || {})[name] || {}).questions) || []).filter((q) => !q.answer).length;
   const [columns, walls] = [openIn('columns'), openIn('layers') + openIn('walls')];
   if (columns + walls) {
     return { words: `${columns + walls} quick question${columns + walls === 1 ? '' : 's'} about ${[walls && 'walls', columns && 'columns'].filter(Boolean).join(' and ')}`,
-      small, button: 'Answer the questions', primary: true };
+      small, button: 'Answer the questions', primary: true, also: floors };
   }
-  const n = noSlabRows(mergeDeck(null, deck)).length;
-  if (!n) return sizesBanner(spot);
-  return { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
-    small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' };
+  return floors || sizesBanner(spot);
 }
 
 /** A save was refused because the drawings changed, and the finished screen now has questions it did not: said in
