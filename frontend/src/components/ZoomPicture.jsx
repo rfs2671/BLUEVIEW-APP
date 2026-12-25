@@ -14,10 +14,14 @@ import { zoomWidth, nextZoom, ZOOM_LEVELS } from '../utils/planQuestions';
 // `fitWidth` (a phone): the picture is drawn WHOLE, as big as the space allows, in a box exactly its own shape, so the
 // box is the picture (no grey bands) and the share of the screen's width it takes is what the eye sees. Without it the
 // box is the full width with the picture letterboxed to `maxHeight`, as before.
+//
+// A picture that did not come says so (`failWords`) with a "Try again" button (`onRetry`), and it never tells a person to press
+// anything this part does not draw itself. state 'none': there never was one. `onBroken`: it came, but could not be drawn.
 const DOUBLE_TAP_MS = 320;
 
 // `ref.open()` opens the big view, so a button can sit OUTSIDE the picture (a phone: beside the question, never over the drawing).
-const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title }, ref) {
+const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title,
+  failWords = 'The picture did not load.', onRetry, onBroken }, ref) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
@@ -39,6 +43,14 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
     const now = Date.now();
     if (now - lastTap.current < DOUBLE_TAP_MS) { setZoom((z) => (z > 1 ? 1 : 3)); lastTap.current = 0; } else { lastTap.current = now; }
   };
+  if (state === 'failed' || state === 'none') {
+    return (
+      <View style={[styles.pic, styles.failed, { backgroundColor: colors.border.subtle }, fit ? { minHeight: fit.height } : null]}
+            accessibilityLiveRegion="polite">
+        <Text style={[styles.msg, { color: colors.text.primary }]}>{failWords}</Text>
+        {onRetry ? <PlanButton big variant="tonal" title="Try again" onPress={onRetry} /> : null}
+      </View>);
+  }
   return (
     <View>
       <Pressable
@@ -49,11 +61,9 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
         style={[styles.pic, { backgroundColor: colors.border.subtle }, boxStyle]}
       >
         {ready
-          ? <Image source={{ uri }} style={styles.img} resizeMode="contain" />
-          : state === 'failed'
-            ? <Text style={[styles.msg, { color: colors.text.secondary }]}>The picture did not load. Tap "Not sure", or try again later.</Text>
-            : <View style={styles.wait}><ActivityIndicator color={colors.primary} />
-              <Text style={[styles.msg, { color: colors.text.secondary }]}>Getting the picture...</Text></View>}
+          ? <Image source={{ uri }} style={styles.img} resizeMode="contain" onError={onBroken} />
+          : <View style={styles.wait}><ActivityIndicator color={colors.primary} />
+            <Text style={[styles.msg, { color: colors.text.secondary }]}>Getting the picture...</Text></View>}
       </Pressable>
       {ready && !fit ? <PlanButton big title={bigName} onPress={() => setOpen(true)} style={styles.bigBtn} /> : null}
       <Modal visible={open} animationType="fade" onRequestClose={() => setOpen(false)}>
@@ -83,6 +93,7 @@ export default ZoomPicture;
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   pic: { width: '100%', borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  failed: { paddingHorizontal: spacing.sm, paddingVertical: spacing.md },
   img: { width: '100%', height: '100%' },
   wait: { alignItems: 'center', gap: spacing.sm, padding: spacing.lg },
   msg: { fontSize: 18, lineHeight: 26, textAlign: 'center', padding: spacing.md },

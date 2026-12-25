@@ -1881,6 +1881,18 @@ def _corroborate_below(staged: List[tuple]) -> None:
         got["skipped"] = skipped
 
 
+def _is_shear_wall_schedule(p: dict) -> bool:
+    title = str(p.get("sheet_title") or "").upper()
+    return _K.is_discipline(p, "S") and "SHEAR WALL" in title and "SCHEDULE" in title
+
+
+def takes_sheet(p: dict) -> bool:
+    """A sheet run_track may open: the shear wall schedule, or a plan of either
+    side pair_by_level may pair, whichever series the set numbers its plans in."""
+    return _is_shear_wall_schedule(p) or bool(
+        _K.plan_number(p.get("sheet_number")) and title_levels(p.get("sheet_title"))
+        and (_K.is_discipline(p, "S") or _K.is_discipline(p, "A")))
+
 
 def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
               track: Optional[str] = None, borrowed_from: Optional[str] = None) -> Dict[str, Any]:
@@ -1902,9 +1914,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     hold_notes: List[dict] = []
     for p in pages:
         sn = str(p.get("sheet_number") or "")
-        title = str(p.get("sheet_title") or "").upper()
-        from lib import plan_sheet_kind as K
-        if K.is_discipline(p, "S") and "SHEAR WALL" in title and "SCHEDULE" in title:
+        if _is_shear_wall_schedule(p):
             pg = open_page(p)
             try:
                 got = read_shear_wall_schedule(pg)

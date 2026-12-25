@@ -1,0 +1,447 @@
+"""EVERY PICTURE QUESTION, FROM THE LIST TO ITS PICTURE TO ITS ANSWER, WHATEVER THE DRAWING PRINTS.
+
+What happened (live, 2026-12-23): a wall question's id is built from the drawing's own words. One floor was titled with a
+"/" in it. The app sent it as %2F, the server read it back as "/", no route matched, and the picture AND every answer
+(yes, no, not sure) gave 404. The person pressed several times and could not go on.
+
+This walks EVERY kind of question over the real app (all middleware, a real JWT, only the database and the PDF renderer
+replaced): the list -> the picture -> the answer -> the list again, once for each hard word in HARD, printed as the title,
+the sheet number, the tag, the apartment and the file name.
+
+  A NEW KIND CANNOT BE LEFT OUT  `test_every_question_route_is_walked` reads the routes of the app. A question or picture
+                                 route that is not in KINDS fails here, with what to add.
+  THE LINK ITSELF                every id a list hands out is made of plain letters only, so nothing between the phone and
+                                 the server (which may decode %2F, join "//" or resolve "..") can change it.
+  OLD LISTS                      a screen opened before the update holds the id as it is stored: that still works.
+  ANSWERS ALREADY GIVEN          are stored under the id as it always was, and are still found.
+Run alone: python -m pytest tests/test_every_question_link_works.py
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import io
+import os
+import re
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+
+BACKEND = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+os.environ.setdefault("DB_NAME", "smoke_test")
+os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
+os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+
+import httpx  # noqa: E402
+from bson import ObjectId  # noqa: E402
+from PIL import Image  # noqa: E402
+
+import server  # noqa: E402
+from async_fake_mongo import AsyncFakeDB  # noqa: E402
+from lib import plan_clash as pc  # noqa: E402
+from lib import plan_clash_concrete as pcc  # noqa: E402
+from lib import plan_column_questions as cq  # noqa: E402
+from lib import plan_deck_height as dh  # noqa: E402
+from lib import plan_disagree as pd  # noqa: E402
+from lib import plan_layer_questions as lq  # noqa: E402
+from lib import plan_set_questions as setq  # noqa: E402
+from lib import plan_spot_questions as psq  # noqa: E402
+from lib import plan_wall_confirm as wc  # noqa: E402
+from lib.plan_set_health import COLLECTION as HEALTH  # noqa: E402
+from lib.plan_structural import COLLECTION as STRUCT  # noqa: E402
+import test_column_questions_routes as CR  # noqa: E402
+import wall_confirm_fixture as F  # noqa: E402
+from tests import test_deck_height as U  # noqa: E402
+
+CO, OTHER_CO = "co-links", "co-other"
+PROJ, SISTER, FOREIGN = ObjectId(), ObjectId(), ObjectId()      # SISTER: another job of the same company
+
+#: words a drawing, a file or a person can really hold, each with what breaks a link
+HARD = ["CELLAR", "BULKHEAD / ROOF", "/ROOF/", "A//B", "..", "A/../B", "../../plan-set-questions/x", "WHERE?", "LOT #4", "50% SET",
+        "%2F", "%252F", "A+B", "A & B = C; D", "ÉTAGE Nº 2 “ROOF”", "x/crop", "x/answer", "x/crop/crop", "answer", "back\\slash",
+        "two\nlines", " spaces ", "PLAN 1:50", "{x}", "日本"]
+
+NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+PLAIN = re.compile(r"[A-Za-z0-9_.\-]+")          # what encodeURIComponent leaves as it is: escaped twice, still the same
+
+
+def seg(text) -> str:
+    """One part of a link, exactly as the app writes it (encodeURIComponent)."""
+    return quote(str(text), safe="-_.!~*'()")
+
+
+def _png() -> bytes:
+    b = io.BytesIO()
+    Image.new("RGB", (30, 20), (250, 204, 21)).save(b, "PNG")
+    return b.getvalue()
+
+
+class _Page:
+    def close(self):
+        pass
+
+
+def _upserting(col):
+    plain = col.update_one
+
+    async def go(flt, update, upsert=False, **kw):
+        r = await plain(flt, update, **kw)
+        if r.matched_count == 0 and upsert:
+            col.docs.append({**{k: v for k, v in flt.items() if not k.startswith("$")}, **update.get("$set", {})})
+        return r
+    col.update_one = go
+
+
+# ── what each kind has stored when the drawing prints `word` ────────────────────────────────────────────────────────────
+
+def wall_rows(word):
+    """Apartment `word` and the core on a floor plan whose viewport and title are `word`."""
+    rows = [F.oracle(15, [([f"2A {word}"], 100, 100)]),
+            F.wall(15, 90, 90, status="unproven", lf=30.0, measured="P1A"),
+            F.wall(15, 1500, 90, status="unproven", lf=50.0, thick=12.0, measured="W1")]
+    for r in rows:
+        r["sheet_title"] = word
+        r["payload"]["viewport"] = word
+    return rows
+
+
+def layer_row(word):
+    """A layer named `word` that draws paired faces and is no wall layer by name."""
+    return {"sheet_number": word, "sheet_title": word, "page_id": "p-layer", "file_id": word, "file_hash": word, "page_number": 1,
+            "payload": {"kind": "unlisted_layer", "track": "filed", "layer": word, "paired_lf": 40.0, "n_pieces": 1,
+                        "rect": [0, 0, 100, 20], "pieces": [[0, 0, 100, 20]]}}
+
+
+def column_rows(word):
+    """The structure rows of one place that may be a column, on sheets named `word`."""
+    rows = copy.deepcopy(CR.rows()[1])
+    for r in rows:
+        for p in r.get("pairs") or []:
+            for k in ("s_sheet", "a_sheet"):
+                p[k] = dict(p.get(k) or {}, file_id=word, file_hash=word, page_number=1)
+    return rows
+
+
+CLASH_PAGE = {"page_id": "clash-page", "file_id": "f", "file_hash": "h", "page_number": 1}
+
+
+def clash_items(word):
+    """One place of the list with a picture; its id is a hash, as the checks make them."""
+    return {"items": [{"id": pc._flag_id("filed", word), "track": "filed", "a": word, "b": word, "where": word, "status": "flag",
+                       "crop": {"page_id": CLASH_PAGE["page_id"], "sheet": word, "box": [0, 0, 30, 20], "marks": []}}],
+            "not_checked": [], "summary": {}}
+
+
+def seed_spot(db, pid, word):
+    page = {"file_hash": f"hash {word}", "file_id": word, "file_name": f"{word}.pdf", "page_number": 1, "sheet_title": word}
+    item = {"kind": psq.KIND, "sheet": word, "subject": word, "track": "filed",
+            "detail": "(1 tag symbol(s) read, 2 printed outside tables"}
+    live = {"read": [{"x": 10, "y": 10, "box": [5, 5, 15, 15], "shape": "circle"}], "unseated": [(50, 50)]}
+    db[psq.COLLECTION].docs.append(psq.build_group(pid, item, page, "DOOR", live, now=NOW, company_id=CO))
+
+
+def deck_built(pid, word):
+    slabs = [dict(r, sheet_number=f"{r['sheet_number']} {word}", file_id=word, file_hash=word, page_id=word) for r in U.SLABS]
+    levels = copy.deepcopy(U.LEVELS)
+    for iv in levels["intervals"]:
+        iv["from"] = f"{iv['from']} {word}"
+    types = dh.full_height_types(U.LEGEND)
+    facts = dh.slab_facts(slabs)
+    built = dh.build_questions(pid, levels, facts, types, texts=dh.slab_texts(slabs))
+    built["levels"], built["facts"] = levels, facts
+    return built, types, []
+
+
+def seed_set(db, pid, word):
+    page = {"page_id": word, "page_number": 2, "sheet_number": "", "sheet_title": word, "file_id": word, "file_name": f"{word}.pdf",
+            "file_hash": word}
+    q = setq.detect(pid, "filed", [(page, "not in the plan series")])[0]
+    db[setq.COLLECTION].docs.append({**{k: v for k, v in q.items() if k != "id"}, "_id": q["id"], "project_id": pid,
+                                     "company_id": CO, "code": "Q1", "status": setq.OPEN, "figures": []})
+
+
+def seed_disagreement(db, pid, word):
+    page = {"label": word, "file_id": word, "file_hash": word, "page_number": 1}
+    db[HEALTH].docs.append({**pd._item(pd.KIND_SIZE, word, f"{word} 3'-0\"", "filed", "The two sheets differ.",
+                                       [pd._place(page, [1, 2, 3, 4], word, "flagged")]), "_id": ObjectId(), "project_id": pid})
+
+
+# ── every kind: how it is listed, how the app builds its links, what it sends ───────────────────────────────────────────
+
+class Kind:
+    def __init__(self, listed, rows, picture=None, answer=None, body=None, answered=None, ids=("id",), routes=()):
+        self.listed, self.rows, self.picture, self.answer = listed, rows, picture, answer
+        self.body, self.answered, self.ids, self.routes = body, answered, ids, routes
+
+
+#: an answer names the revision and the evidence it was given on (one answer document per place)
+VERSIONED = lambda q, a="yes": {"answer": a, **{k: q[k] for k in ("geometry_hash", "rev", "evidence_hash")}}
+
+KINDS = {
+    "wall": Kind("wall-questions", "questions",
+                 picture=lambda q: f"wall-questions/{seg(q['id'])}/crop",
+                 answer=lambda q: f"wall-questions/{seg(q['id'])}/answer",
+                 body=VERSIONED,
+                 answered=lambda q: q["answer"] == "yes",
+                 routes=("wall-questions/{question_id}/crop", "wall-questions/{question_id}/answer")),
+    "column": Kind("column-questions", "questions",
+                   picture=lambda q: f"column-questions/{seg(q['id'])}/crop",
+                   answer=lambda q: f"column-questions/{seg(q['id'])}/answer", body=VERSIONED, answered=lambda q: q["answer"] == "yes",
+                   routes=("column-questions/{question_id}/crop", "column-questions/{question_id}/answer")),
+    "layer": Kind("layer-questions", "questions",
+                  picture=lambda q: f"layer-questions/{seg(q['id'])}/crop",
+                  answer=lambda q: f"layer-questions/{seg(q['id'])}/answer", body=VERSIONED, answered=lambda q: q["answer"] == "yes",
+                  routes=("layer-questions/{question_id}/crop", "layer-questions/{question_id}/answer")),
+    "clash": Kind("plan-clash", "items", picture=lambda q: f"plan-clash/{seg(q['id'])}/crop", routes=("plan-clash/{item_id}/crop",)),
+    "slab": Kind("deck-height-questions", "questions",
+                 picture=lambda q: f"deck-height-questions/{seg(q['id'])}/crop?part={q['pictures'][0]['part']}&n={q['pictures'][0]['n']}&k={q['pictures'][0]['k']}",
+                 answer=lambda q: f"deck-height-questions/{seg(q['id'])}/answer",
+                 body=lambda q: {"choice": "not_sure", "evidence": q["evidence"], "floor_revs": q["floor_revs"]},
+                 routes=("deck-height-questions/{question_id}/crop", "deck-height-questions/{question_id}/answer")),
+    "spot": Kind("spot-questions", "questions", ids=("group_id", "spot_id"),
+                 picture=lambda q: f"spot-questions/{seg(q['group_id'])}/{seg(q['spot_id'])}/crop",
+                 answer=lambda q: f"spot-questions/{seg(q['group_id'])}/{seg(q['spot_id'])}/answer",
+                 body=lambda q: {"answer": "yes"},
+                 routes=("spot-questions/{group_id}/{spot_id}/crop", "spot-questions/{group_id}/{spot_id}/answer")),
+    "set": Kind("plan-set-questions", "questions",
+                answer=lambda q: f"plan-set-questions/{seg(q['id'])}/answer",
+                body=lambda q: {"answer": "exclude"},
+                answered=lambda q: q["status"] == setq.ANSWERED,
+                routes=("plan-set-questions/{question_id}/answer", "plan-set-questions/{question_id}/amend")),
+    "disagreement": Kind("drawing-disagreements", "findings", ids=("key",),
+                         picture=lambda q: f"drawing-disagreements/{seg(q['key'])}/{q['places'][0]['n']}/crop",
+                         routes=("drawing-disagreements/{key}/{n}/crop",)),
+}
+
+
+class World:
+    """One company with two jobs, and a job of another company. `word` is printed on every drawing of PROJ."""
+
+    def __init__(self, word="FLOOR PLAN"):
+        self.word, self.db = word, AsyncFakeDB()
+        for pid, co in ((PROJ, CO), (SISTER, CO), (FOREIGN, OTHER_CO)):
+            self.db.projects.docs.append({"_id": pid, "company_id": co, "name": "Tower", "status": "active", "is_deleted": False})
+        self.user = {"_id": ObjectId(), "email": "a@links.test", "name": "Ann", "full_name": "Ann", "company_id": CO, "role": "admin",
+                     "assigned_projects": [str(PROJ), str(SISTER)], "account_status": "approved", "is_deleted": False, "password": "x"}
+        self.db.users.docs.append(self.user)
+        _upserting(self.db[wc.COLLECTION])
+        pid = str(PROJ)
+        self.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": pid, "quote": "x", "created_at": "2026-12-01"})
+        self.walls, self.struct = {pid: wall_rows(word) + [layer_row(word)] + copy.deepcopy(CR.rows()[0])}, {pid: column_rows(word)}
+        seed_spot(self.db, pid, word)
+        seed_set(self.db, pid, word)
+        seed_disagreement(self.db, pid, word)
+
+    async def _rows(self, pid, _collection, **_how):
+        return copy.deepcopy((self.struct if _collection == STRUCT else self.walls).get(str(pid), []))
+
+    async def _deck(self, pid):
+        if str(pid) != str(PROJ):
+            return {"questions": [], "not_asked": [], "why_none": "nothing", "levels": U.LEVELS, "facts": []}, [], []
+        return deck_built(str(pid), self.word)
+
+    def ask(self, method, path, body=None, project=PROJ):
+        async def items(_pid):
+            return [], {}, {}
+
+        async def pages(_pid):
+            return [("filed", [CLASH_PAGE])], {}
+
+        async def clash(pid):
+            return clash_items(self.word) if str(pid) == str(PROJ) else {"items": [], "not_checked": []}
+
+        async def pdf(*_a, **_k):
+            return "unused.pdf"
+
+        async def blockers(_pid):
+            return {}
+        tok = server.create_token(str(self.user["_id"]), self.user["email"], "admin", company_id=CO)
+        server._DECK_BUILT.clear()
+
+        async def go():
+            with patch.object(server, "db", self.db), patch.object(server, "_takeoff_pass_rows", self._rows), \
+                    patch.object(server, "_deck_build", self._deck), patch.object(server, "_spot_current_items", items), \
+                    patch.object(server, "_glyph_pages", pages), patch.object(server, "_clash_payload", clash), \
+                    patch.object(cq, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
+                    patch.object(lq, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
+                    patch.object(pcc, "render_crop", lambda *a, **k: Image.new("RGB", (30, 20))), \
+                    patch.object(server, "_spot_pdf", pdf), \
+                    patch.object(server, "_spot_blockers", blockers), \
+                    patch("lib.plan_page.open_page", lambda *a, **k: _Page()), \
+                    patch.object(wc, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
+                    patch.object(psq, "render_crop", lambda *a, **k: _png()), patch.object(psq, "render_floor", lambda *a, **k: _png()), \
+                    patch.object(pd, "render_place", lambda *a, **k: _png()), \
+                    patch.object(dh, "render_crop_info", lambda *a, **k: (_png(), True)):
+                # httpx's ASGI transport hands the app the DECODED path, as uvicorn does: %2F arrives as "/"
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
+                    return await c.request(method, f"/api/projects/{project}/{path}", headers={"Authorization": f"Bearer {tok}"},
+                                           **({"json": body} if body is not None else {}))
+        return asyncio.run(go())
+
+    def questions(self, kind, project=PROJ):
+        r = self.ask("GET", kind.listed, project=project)
+        assert r.status_code == 200, (kind.listed, r.status_code, r.text[:300])
+        return r.json()[kind.rows]
+
+
+class EveryKindIsWalked(unittest.TestCase):
+    def _walk(self, name):
+        kind = KINDS[name]
+        for word in HARD:
+            with self.subTest(kind=name, printed=word):
+                w = World(word)
+                qs = w.questions(kind)
+                self.assertTrue(qs, "the list is empty: this kind was not walked")
+                bad = []
+                pictured = [q for q in qs if kind.picture and q.get("pictures") != []]      # a slab question may cite no sheet
+                self.assertTrue(pictured or not kind.picture, "no question has a picture: the pictures were not walked")
+                for q in qs:
+                    if q in pictured:
+                        r = w.ask("GET", kind.picture(q))
+                        if r.status_code != 200 or not r.json()["image"].startswith("data:image/png"):
+                            bad.append(("picture", r.status_code, r.text[:80]))
+                    if kind.answer:
+                        r = w.ask("POST", kind.answer(q), kind.body(q))
+                        if r.status_code != 200:
+                            bad.append(("answer", r.status_code, r.text[:80]))
+                self.assertEqual(bad, [], f"{name}: a drawing that prints {word!r} breaks the link")
+                if kind.answered:                       # and the list says so: the answer landed on ITS question
+                    self.assertTrue(all(kind.answered(q) for q in w.questions(kind)))
+
+    def test_wall_questions(self):
+        self._walk("wall")
+
+    def test_column_questions(self):
+        self._walk("column")
+
+    def test_layer_questions(self):
+        self._walk("layer")
+
+    def test_clash_pictures(self):
+        self._walk("clash")
+
+    def test_slab_questions(self):
+        self._walk("slab")
+
+    def test_tag_questions(self):
+        self._walk("spot")
+
+    def test_drawing_set_questions(self):
+        self._walk("set")
+
+    def test_disagreements(self):
+        self._walk("disagreement")
+
+    def test_every_id_a_list_hands_out_is_plain_letters(self):
+        bad = [(name, q[field]) for word in HARD for w in (World(word),) for name, kind in KINDS.items()
+               for q in w.questions(kind) for field in kind.ids if not PLAIN.fullmatch(q[field]) or ".." in q[field]]
+        self.assertEqual(bad, [])
+
+    def test_a_link_escaped_twice_on_the_way_still_works(self):
+        """"%" written as "%25" by something in between changes nothing in an id with nothing to escape."""
+        for word in ("CELLAR", "BULKHEAD / ROOF"):
+            w = World(word)
+            for name, kind in KINDS.items():
+                for q in w.questions(kind):
+                    if kind.picture and q.get("pictures") != []:
+                        with self.subTest(kind=name, printed=word):
+                            self.assertEqual(w.ask("GET", kind.picture(q).replace("%", "%25")).status_code, 200)
+
+    def test_every_question_route_is_walked(self):
+        """Any route of a project that shows a picture of a drawing, or takes an answer to a question, by an id."""
+        found = set()
+        for r in server.app.routes:
+            m = re.match(r"^/api/projects/\{project_id\}/(.+)$", getattr(r, "path", ""))
+            tail = re.sub(r":\w+\}", "}", m.group(1)) if m else ""
+            if "{" in tail and (re.match(r"[a-z0-9-]*(questions?|disagreements)/", tail) or tail.endswith("/crop")):
+                found.add(tail)
+        walked = {t for k in KINDS.values() for t in k.routes}
+        self.assertEqual(found - walked, set(), "a question route no test walks: add its kind to KINDS in this file (and hand "
+                                                "its ids out through lib.question_links if they are made from words)")
+        self.assertEqual(walked - found, set(), "KINDS names a route the app does not have")
+
+
+class TheStoredIdIsUnchanged(unittest.TestCase):
+    def _stored_id(self, w, kind="apartment"):
+        return next(u["id"] for u in wc.questions(w.walls[str(PROJ)], {})["questions"] if u["kind"] == kind)
+
+    def test_an_answer_is_stored_under_the_id_it_always_had(self):
+        w = World("BULKHEAD / ROOF")
+        self.assertEqual(self._stored_id(w), "pg15:filed:BULKHEAD / ROOF:apartment:2A BULKHEAD / ROOF")
+        for q in w.questions(KINDS["wall"]):
+            r = w.ask("POST", KINDS["wall"].answer(q), VERSIONED(q, "no"))
+            self.assertEqual(r.status_code, 200, r.text[:120])
+            self.assertEqual(r.json()["id"], q["id"])
+        self.assertEqual({d["question_id"] for d in w.db[wc.COLLECTION].docs}, {self._stored_id(w), self._stored_id(w, "core")})
+
+    def test_an_answer_given_before_is_still_the_questions_answer_and_can_be_changed(self):
+        w = World("BULKHEAD / ROOF")
+        u = next(u for u in wc.questions(w.walls[str(PROJ)], {})["questions"] if u["kind"] == "core")
+        w.db[wc.COLLECTION].docs.append({"_id": wc.answer_doc_id(PROJ, u["id"]), "rev": 1, **wc.make_answer(PROJ, CO, u, "yes", user_id="u", name="Bo", role="admin", now=NOW)})
+        q = next(q for q in w.questions(KINDS["wall"]) if q["unit"] == "core")
+        self.assertEqual(q["answer"], "yes")
+        r = w.ask("POST", KINDS["wall"].answer(q), VERSIONED(q, "no"))
+        self.assertEqual(r.status_code, 200, r.text[:120])
+        self.assertEqual([d["answer"] for d in w.db[wc.COLLECTION].docs], ["no"])       # the same row, not a second one
+
+    def test_a_screen_opened_before_the_update_still_gets_its_picture_and_its_answer(self):
+        for word in HARD:
+            with self.subTest(printed=word):
+                w = World(word)
+                raw = self._stored_id(w)
+                then = next(q for q in w.questions(KINDS["wall"]) if q["unit"] == "apartment")
+                self.assertEqual(w.ask("GET", f"wall-questions/{seg(raw)}/crop").status_code, 200)
+                self.assertEqual(w.ask("POST", f"wall-questions/{seg(raw)}/answer", VERSIONED(then)).status_code, 200)
+
+
+class NothingElseIsReached(unittest.TestCase):
+    def test_a_question_of_one_job_cannot_be_reached_through_another(self):
+        w = World("BULKHEAD / ROOF")
+        for name, kind in KINDS.items():
+            q = w.questions(kind)[0]
+            for other in (SISTER, FOREIGN):
+                with self.subTest(kind=name, other=other == FOREIGN):
+                    if kind.picture:
+                        self.assertIn(w.ask("GET", kind.picture(q), project=other).status_code, (403, 404))
+                    if kind.answer:
+                        self.assertIn(w.ask("POST", kind.answer(q), kind.body(q), project=other).status_code, (403, 404, 409))
+        for made in (wc, cq, lq):
+            self.assertEqual(w.db[made.COLLECTION].docs, [])
+        self.assertTrue(all(s["answer"] is None for g in w.db[psq.COLLECTION].docs for s in g["spots"]))
+        self.assertTrue(all(q["status"] == setq.OPEN for q in w.db[setq.COLLECTION].docs))
+
+    def test_an_id_nobody_has_is_refused_cleanly(self):
+        w = World("BULKHEAD / ROOF")
+        for word in HARD + ["x/../../../../projects", "wall-takeoff"]:
+            with self.subTest(sent=word):
+                self.assertEqual(w.ask("GET", f"wall-questions/{seg(word)}/crop").status_code, 404)
+                self.assertIn(w.ask("POST", f"wall-questions/{seg(word)}/answer", {"answer": "yes", "geometry_hash": "x"}).status_code, (404, 409))
+        self.assertEqual(w.db[wc.COLLECTION].docs, [])
+
+    def test_a_link_that_takes_slashes_steals_no_other_route(self):
+        """The first route that matches wins: each real path must still be answered by its own."""
+        def goes_to(method, path):
+            from starlette.routing import Match
+            scope = {"type": "http", "method": method, "path": path, "root_path": "", "headers": []}
+            return next((r.endpoint.__name__ for r in server.app.routes if hasattr(r, "endpoint") and r.matches(scope)[0] == Match.FULL), None)
+        base = f"/api/projects/{PROJ}"
+        for method, path, want in (
+                ("GET", "/wall-questions", "list_wall_questions"), ("GET", "/wall-takeoff", "wall_takeoff"),
+                ("GET", "/spot-questions/g/s/crop", "spot_question_crop"), ("POST", "/spot-questions/g/s/answer", "answer_spot_question"),
+                ("POST", "/spot-questions/prepare", "prepare_spot_questions"),
+                ("GET", "/deck-height-questions/q/crop", "deck_height_crop"), ("POST", "/deck-height-questions/q/answer", "answer_deck_height_question"),
+                ("GET", "/drawing-disagreements/k/0/crop", "drawing_disagreement_crop"),
+                ("POST", "/plan-set-questions/q/answer", "answer_plan_set_question"),
+                ("GET", "/wall-questions/a/b/crop", "wall_question_crop"), ("POST", "/wall-questions/a/b/answer", "answer_wall_question")):
+            with self.subTest(path=path):
+                self.assertEqual(goes_to(method, base + path), want)
+
+
+if __name__ == "__main__":
+    unittest.main()

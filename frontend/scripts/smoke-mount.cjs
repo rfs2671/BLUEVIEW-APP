@@ -267,6 +267,14 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=noslab_retry',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
+  '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
+  '/projects/p1/plan-questions?pt=visit',   // one round of every question, then the end, on a slow line too
+  '/projects/p1/plan-questions?pt=ends',    // the end says only what is true: new questions, a change that was lost, a list that did not come
+  // A SET THAT CHANGED AFTER THE READING, with a file that could not be read and one that is not used: said on
+  // Files, on Takeoff & Model and on the questions.
+  '/projects/p1/files?pt=changed',
+  '/projects/p1/plan-tools?pt=changed',
+  '/projects/p1/plan-questions?pt=changed',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -542,11 +550,33 @@ const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
   'We compared 554 door and window sizes'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
-  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
+  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take up to an hour and a half', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
-  reading: ['Reading your drawings', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
+  reading: ['Reading the drawings for Smoke Site', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
 };
+// The drawing files of the changed set (GET drawing-files-status), and the folder listing the Files screen shows.
+const CHANGED_SENTENCE = 'The drawings changed on Dec 22, after these numbers were read.';
+const DRAWING_FILES = {
+  files: [
+    { file_id: 'f1', name: 'Architectural.pdf', state: 'read', label: 'Read, 42 pages', next_step: '', pages: 42, not_used: null },
+    { file_id: 'f2', name: 'Structural.pdf', state: 'failed', label: 'Could not be read: it is locked with a password',
+      next_step: 'Ask whoever sent it for a copy without a password. Add the new copy, then delete this one.', pages: 0, not_used: null },
+    { file_id: 'f3', name: 'Plumbing.pdf', state: 'reading', label: 'Reading', next_step: 'This can take a while. You can leave this screen.', pages: 0, not_used: null },
+    { file_id: 'f4', name: 'Building B.pdf', state: 'partial', label: 'Read 6 of 8 pages. 2 pages could not be opened.', next_step: 'Press Sync to try them again.', pages: 6,
+      not_used: '"Building B.pdf" is not used: "Architectural.pdf" has the same sheet numbers, and "Architectural.pdf" is used instead. If they are two different buildings, keep only this job\'s drawings here.' },
+  ],
+  failed_count: 1,
+  missing_pages: '2 pages of Building B.pdf could not be read. They are not in these numbers.',
+  drawings_changed: { sentence: CHANGED_SENTENCE, on: '2026-12-22T15:00:00+00:00' },
+};
+const DRAWING_LIST = DRAWING_FILES.files.map((f, i) => ({ listed_twice: i === 0, gone_from_dropbox: i === 3, id: f.file_id, name: f.name, path: `/Job/${f.name}`, type: 'file', size: 1048576, modified: '2026-12-20T12:00:00Z', r2_url: 'x', cache_version: 1, source: 'direct_upload' }));
+const CHANGED_MUST_SHOW = {
+  '/projects/p1/files?pt=changed': ['Read, 42 pages', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
+  '/projects/p1/plan-tools?pt=changed': [CHANGED_SENTENCE, 'Update from drawings', '1 file could not be read. It is not in these numbers.', 'Could not be read: it is locked with a password', 'Read, 42 pages', '"Building B.pdf" is not used', 'Drawings read on Dec 3', '2 pages of Building B.pdf could not be read. They are not in these numbers.'],
+  '/projects/p1/plan-questions?pt=changed': [CHANGED_SENTENCE, 'Go to Update from drawings'],
+};
+
 // The Bailey state: said, and never said.
 const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
   'Cannot be made from these drawings. The floor levels could not be read from them, so the floors cannot be stacked into a building.',
@@ -914,6 +944,43 @@ function apiHandler(req, res) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
   }
+  // NOBODY GETS STUCK (?pt=stuck): one question of each kind and two more walls; the pictures and answers named in
+  // seen.stuck fail as they did on the live app (404), get no reply at all (a lost line), or never come back.
+  else if (current.pt === 'stuck' && seen.stuck && /-questions\/.*\/(crop|answer)(\?|$)/.test(url)) {
+    const s = seen.stuck;
+    if (/\/answer/.test(url)) {
+      s.sent += 1;
+      if (s.hang) return undefined;
+      if (s.lost) return req.socket.destroy();
+      if (s.refuse) { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
+      body = { answer: 'yes', provenance: '', reason: '' };
+    } else if (s.noPicture.test(url)) { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
+    else body = { image: WALL_PNG, width: 800, height: 960 };
+  }
+  // ONE ROUND, THEN THE END (?pt=visit, ?pt=ends): a few wall questions, a server that remembers, and a line that is slow or lost on demand.
+  else if (seen.visit && /-questions(\?|$|\/.*\/(crop|answer)(\?|$))/.test(url)) {
+    const v = seen.visit;
+    if (/\/crop/.test(url)) body = { image: WALL_PNG, width: 800, height: 960 };
+    else if (/\/answer/.test(url)) {
+      const id = url.match(/\/(w\d)\/answer/)[1]; let raw = '';
+      if (v.drop) return req.socket.destroy();   // (the browser may send it again by itself: that one is lost too)
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        if (v.noPlaces && JSON.parse(raw).missing_taps) { res.writeHead(500, cors); return res.end('{}'); }
+        v.saved[id] = JSON.parse(raw).answer; v.sent.push(`${id}=${v.saved[id]}`);
+        const slow = v.slow; v.slow = 0;
+        setTimeout(() => { res.writeHead(200, cors); res.end(JSON.stringify({ answer: 'x', provenance: '', reason: '' })); }, slow);
+      });
+      return undefined;
+    } else if (!/wall-questions/.test(url)) body = { state: 'none', questions: [], summary: {} };
+    else if (v.lose) { res.writeHead(v.lose, cors); return res.end('{}'); }
+    else {
+      const q = PLAN_TOOLS.wall_questions.questions[0];
+      if (v.saved.w3 && v.more) v.n = 4;                      // the server has more to ask once these are answered
+      body = { state: 'ready', summary: {}, questions: [1, 2, 3, 4].slice(0, v.n).map((n) => ({ ...q, id: `w${n}`, spot_id: `w${n}`, title: `apartment W${n}`, question: `Are the walls of W${n} covered?`, answer: v.saved[`w${n}`] || null })) };
+      if (v.slowList) { const late = JSON.stringify(body); setTimeout(() => { res.writeHead(200, cors); res.end(late); }, v.slowList); return undefined; }
+    }
+  }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
     body = { image: SPOT_PNG, width: 900 };
@@ -1000,6 +1067,8 @@ function apiHandler(req, res) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
       : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
   }
+  else if (/\/drawing-files-status(\?|$)/.test(url)) body = current.pt === 'changed' ? DRAWING_FILES : { files: [], failed_count: 0, drawings_changed: null };
+  else if (current.pt === 'changed' && /\/dropbox-files(\?|$)/.test(url)) body = DRAWING_LIST;
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
     body = { unread: PLAN_TOOLS.reading_unread, reading: PLAN_TOOLS.reading_running, failed: PLAN_TOOLS.reading_failed }[current.pt] || PLAN_TOOLS.reading;
   }
@@ -1019,6 +1088,10 @@ function apiHandler(req, res) {
   }
   else if (/\/(logbooks|checkins|nfc|site-devices|documents|reports|notifications|annotations|admins|companies)/.test(url)) body = [];
   res.writeHead(200, cors);
+  if (current.pt === 'stuck' && body && Array.isArray(body.questions)) {
+    const open = body.questions.filter((q) => !q.answer);
+    body = { ...body, no_slab: [], questions: /wall-questions/.test(url) ? open : open.slice(0, 1) };
+  }
   if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall)-questions(\?|$)/.test(url)) {
     body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
   }
@@ -1098,6 +1171,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.floorRefused = false;
       seen.listFails = false;
       seen.stored = false;
+      seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
+      seen.visit = /pt=(visit|ends)/.test(route) ? { saved: {}, sent: [], slow: 0, lose: 0, n: 3, more: /pt=ends/.test(route), slowList: 0, drop: false, noPlaces: false } : null;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
@@ -1105,6 +1180,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
+        if ((seen.stuck || seen.visit) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
@@ -1284,10 +1360,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
           }
+          // (the answers can be pressed a moment after a question came up: a second quick tap is not an answer to it)
+          const ready = () => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].filter((e) => /^(Not sure|Yes, )/.test((e.getAttribute('aria-label') || e.textContent || '').trim())); return !b.length || b.every((e) => e.getAttribute('aria-disabled') !== 'true'); }, null, { timeout: 8000 }).catch(() => null);
           // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
             if (now.includes('Floors 3 and 8: how thick is the slab?')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
@@ -1300,7 +1379,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-slab-ask-${theme}.png`), fullPage: true });
           }
           await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
-          await page.waitForTimeout(600);
+          await page.waitForTimeout(500);
           const back = await page.evaluate(() => document.body.innerText || '');
           if (!back.includes('The 2nd floor: how thick is the slab?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
@@ -1311,6 +1390,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
             if (now.includes('Correct?')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
@@ -1327,8 +1407,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(700);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-picture-${theme}.png`), fullPage: true });
           }
+          await ready();
           await page.getByText('Yes, 8" slab', { exact: true }).first().click().catch(() => null);
-          await page.waitForTimeout(600);
+          await page.waitForTimeout(500);
           // the ask for the thickness (what is asked when the app could not be sure, or after a No)
           for (let i = 0; i < 4; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
@@ -1362,6 +1443,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
             if (now.includes('Do the blue lines cover every wall')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
@@ -1434,6 +1516,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
           // "No" -> the optional follow-up: tap where a wall is missing (big markers), or skip. Counts nothing.
           seen.wallPosts = [];
+          await ready();
           await page.getByText('No, some are missing or wrong', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('Tap where a wall is missing'), null, { timeout: 8000 }).catch(() => null);
           const tt = await page.evaluate(() => document.body.innerText || '');
@@ -1466,8 +1549,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!/Question 2 of 3/.test(nx)) errors.push('the next question did not open by itself after the places were sent ("Question 2 of 3")');
             // a 409 (the walls changed since the picture) is SAID, inside the screen, and the question stays
             seen.wallFail = 409;
+            await ready();
             await page.getByText('Yes, all walls are there', { exact: false }).first().click();
-            await page.waitForTimeout(900);
+            await page.waitForTimeout(500);
             seen.wallFail = 0;
             const er = await page.evaluate(() => {
               const e = [...document.querySelectorAll('div,span')].find((x) => x.children.length === 0 && /walls of .* changed/.test(x.textContent || ''));
@@ -1495,6 +1579,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           seen.stored = true;   // from here the lists read back answered, as the server's do after "Not sure"
           for (let i = 0; i < 40; i += 1) {
             if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) break;
+            await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(700);
           }
@@ -1518,6 +1603,179 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await pickThickness(page, errors, 'no-slab picker', { inches: 8, use: true });
           const entered = (seen.deckPosts || []).map((p) => p.choice);
           if (!entered.includes('slab:8')) errors.push(`floors with no slab question: the answer sent was ${JSON.stringify(entered)}, not slab:8`);
+        }
+        if (route === '/projects/p1/plan-questions?pt=stuck') {
+          // Live, 2026-12-23: a picture and every answer to it gave 404, and there was no way past it.
+          const s = seen.stuck;
+          const body = () => page.evaluate(() => document.body.innerText || '');
+          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 8000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`stuck: the screen never showed ${w}`));
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          const tap = (w) => page.getByText(w, { exact: true }).first().click({ timeout: 4000 }).catch(() => errors.push(`stuck: could not tap ${w}`));
+          // every button on the page: can it be pressed, and is it on the screen
+          const buttons = () => page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((b) => {
+            const r = b.getBoundingClientRect();
+            return { t: (b.getAttribute('aria-label') || b.textContent || '').trim(), off: b.getAttribute('aria-disabled') === 'true', w: Math.round(r.width), h: Math.round(r.height), seen: r.top >= 0 && r.bottom <= window.innerHeight };
+          }));
+          const phone = (await page.evaluate(() => window.innerWidth)) < 768;
+          const noPicture = async (what, blocked) => {
+            await until('The picture did not load.');
+            const b = await buttons();
+            const held = b.filter((x) => blocked.test(x.t));
+            if (!held.length || held.some((x) => !x.off)) errors.push(`stuck, ${what}: an answer can be given to a picture that is not there (${JSON.stringify(held)})`);
+            for (const w of ['Try again', 'Skip this one']) {
+              const x = b.find((y) => y.t === w);
+              if (!x || x.off || x.h < 48) errors.push(`stuck, ${what}: no working ${w} (${JSON.stringify(x)})`);
+              else if (phone && !x.seen) errors.push(`stuck, ${what}: ${w} is not on the first screen`);
+            }
+            if (/Tap "Not sure"/.test(await body())) errors.push(`stuck, ${what}: still says to tap Not sure`);
+          };
+          // an answer that was not taken: said beside the buttons, on the screen, over nothing, and the question stays
+          const notTaken = async (what, words) => {
+            await until(words);
+            const g = await page.evaluate(() => {
+              const al = document.querySelector('[role="alert"]'); if (!al) return null;
+              const a = al.getBoundingClientRect();
+              const over = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom - 1 && a.bottom > r.top + 1;
+              const btn = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Yes|No|Not sure|Skip this one)/.test(b.getAttribute('aria-label') || '')).map((b) => b.getBoundingClientRect());
+              return { text: al.textContent, seen: a.top >= 0 && a.bottom <= window.innerHeight, over: [...document.querySelectorAll('[role="button"]')].some((b) => over(b.getBoundingClientRect())),
+                       gap: Math.round(Math.min(...btn.map((r) => r.top)) - a.bottom) };
+            });
+            if (!g || !g.seen || g.over || g.gap < 0 || g.gap > 60) errors.push(`stuck, ${what}: the refusal is not beside the buttons (${JSON.stringify(g)})`);
+            else if (!g.text.includes('Tap "Skip this one"') && !g.text.includes('tap "Skip this one"')) errors.push(`stuck, ${what}: the refusal does not say how to go on`);
+          };
+          // 1. a tag: no picture; Try again brings it; the answer is refused; skip
+          await noPicture('tag', /^(Yes|No),/);
+          await bannedWords(page, errors, 'stuck: no picture');
+          await grab('stuck-1-no-picture');
+          s.noPicture = /deck-height|wall-questions.*3M/;
+          await tap('Try again');
+          await page.waitForFunction(() => [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40), null, { timeout: 8000 }).catch(() => errors.push('stuck: Try again did not bring the picture'));
+          await page.waitForTimeout(1000);
+          await page.locator('[role="button"][aria-label^="Yes,"]').first().click({ timeout: 4000 }).catch(() => errors.push('stuck: Yes cannot be pressed under its picture'));
+          await notTaken('refused', 'The app could not take it.');
+          if (!(await body()).includes('Is this a D36 door?')) errors.push('stuck: the question did not stay after a refusal');
+          await grab('stuck-2-refused');
+          await tap('Skip this one');
+          await until('Skipped. It stays open.');
+          await grab('stuck-3-skipped');
+          // 2. a slab question: no thickness without its picture
+          await noPicture('slab', /^(Yes, )?\d+(\.\d+)?" slab$|^Another thickness$/);
+          await grab('stuck-4-slab-no-picture');
+          const sentBefore = s.sent;
+          await tap('Skip this one');
+          // 3. a wall question with no picture: Not sure is allowed, and is refused too
+          await until('Do the blue lines cover every wall');
+          await noPicture('wall', /^(Yes|No),/);
+          await grab('stuck-5-wall-no-picture');
+          if (s.sent !== sentBefore) errors.push('stuck: a skip sent something to the server');
+          await tap('Not sure');
+          await notTaken('Not sure refused', 'The app could not take it.');
+          await grab('stuck-6-wall-refused');
+          await tap('Skip this one');
+          // 4. the line is lost
+          await until('Question 2 of 3');
+          s.lost = true;
+          await tap('Not sure');
+          await notTaken('line lost', 'The internet may be off.');
+          await grab('stuck-7-line-lost');
+          await tap('Skip this one');
+          // 5. the answer never comes back: skipping does not wait for it
+          await until('Question 3 of 3');
+          s.lost = false; s.hang = true;
+          await tap('Not sure');
+          await page.waitForTimeout(400);
+          await tap('Skip this one');
+          // the end: every one is still open, and that is what it says
+          await until('You skipped 5 questions.');
+          await until('one of your answers was saved. The others are still open.');   // the one still on its way is not called open
+          const end = await body();
+          for (const w of [ 'Answer them now', 'Back to Takeoff & Model']) if (!end.includes(w)) errors.push(`stuck: the end screen did not show ${w}`);
+          if (/All done|Thank you/.test(end)) errors.push('stuck: says All done over skipped questions');
+          await bannedWords(page, errors, 'stuck: end');
+          await grab('stuck-8-end');
+          s.hang = false; s.refuse = false; s.noPicture = /nothing/;
+          await tap('Answer them now');
+          await until('Is this a D36 door?');
+        }
+        if (seen.visit) {
+          const v = seen.visit;
+          const body = () => page.evaluate(() => document.body.innerText || '');
+          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 12000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`visit: the screen never showed ${w}`));
+          const press = (re) => page.evaluate((r) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => new RegExp(r).test((e.getAttribute('aria-label') || e.textContent || '').trim())); const x = b && b.getBoundingClientRect(); return x && { x: x.left + x.width / 2, y: x.top + x.height / 2 }; }, re)
+            .then((at) => (at ? page.mouse.click(at.x, at.y).then(() => at) : errors.push(`visit: no button ${re}`)));
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          const pictureUp = () => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => /^Yes,/.test(e.getAttribute('aria-label') || '')); return b && b.getAttribute('aria-disabled') !== 'true'; }, null, { timeout: 8000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push('visit: Yes never came on'));
+          if (v.more) {
+            const says = async (what, never) => { const t = await body(); if (never.test(t)) errors.push(`ends, ${what}: says ${t.match(never)[0]}`); };
+            const yes = async (n) => { await until(`Are the walls of W${n} covered?`); await pictureUp(); await press('^Yes,'); };
+            // 1. "Skip this one" while the list is read again: never "All done" before it came, and the new question opens by itself
+            await yes(1); await yes(2); v.slowList = 4000; await yes(3);
+            await page.waitForTimeout(900); await press('^Skip this one$');
+            await until('Looking for more questions'); await says('while looking', /All done|Go to the questions/);
+            await grab('ends-1-looking');
+            await until('Are the walls of W4 covered?');
+            v.slowList = 0;
+            // 2. a Yes corrected to No that never arrives: the end names it, with a button to it
+            await yes(4); await until('All done. Thank you.');
+            await press('^Go back to the questions$'); await until('Are the walls of W4 covered?'); await pictureUp();
+            v.drop = true;
+            await press('^No,'); await until('Your answer may not be saved.');
+            v.drop = false;
+            await press('^Skip this one$'); await until('Your change to 1 question was not saved.');
+            await says('a change was lost', /All done|Your answers are saved/);
+            await bannedWords(page, errors, 'ends: a change was lost');
+            await grab('ends-2-change-lost');
+            // 3. the way back works; the places tapped are refused: said there, not over the next question
+            await press('^Change it now$'); await until('Are the walls of W4 covered?'); await pictureUp();
+            await press('^No,'); await until('Tap where a wall is missing');
+            const pic = await page.locator('[aria-label^="The drawing. Tap"]').first().boundingBox();
+            if (pic) await page.mouse.click(pic.x + pic.width / 2, pic.y + pic.height / 2);
+            v.noPlaces = true;
+            await until('1 place marked.'); await press('^Send these places'); await until('The places were not saved. Your No is saved.');
+            if (!(await body()).includes('Tap where a wall is missing')) errors.push('ends: the places were refused, and another screen came up under it');
+            await grab('ends-3-places');
+            await press('^Skip$'); await until('All done. Thank you.');
+            await says('all saved', /not saved|skipped/);
+            // 4. the list is refused (too many calls) after the last answer: not done, and "Try again" brings it
+            v.lose = 429;
+            await press('^Go back to the questions$'); await until('Are the walls of W4 covered?');
+            await press('^Not sure$'); await until('The app could not look for more questions.');
+            await says('no list', /All done|Nothing to ask/);
+            await grab('ends-4-no-list');
+            v.lose = 0;
+            await press('^Try again$'); await until('All done. Thank you.');
+            if (v.sent.join() !== 'w1=yes,w2=yes,w3=yes,w4=yes,w4=no,w4=not_sure') errors.push(`ends: sent ${v.sent.join()}`);
+            await grab('ends-5-done');
+          } else {
+          // 1. a double tap on Yes answers ONE question: nobody confirms a drawing he has not seen
+          await until('Are the walls of W1 covered?'); await pictureUp();
+          const at = await press('^Yes,');
+          await page.waitForTimeout(350);
+          if (at) await page.mouse.click(at.x, at.y);
+          await until('Are the walls of W2 covered?'); await pictureUp();
+          if (v.sent.join() !== 'w1=yes') errors.push(`visit: two taps on Yes sent ${v.sent.join()}`);
+          // 2. a slow Yes, skipped, then corrected to No: No is what stays, on the server and on the screen
+          v.slow = 3000;
+          await press('^Yes,'); await page.waitForTimeout(200);
+          await press('^Skip this one$'); await until('Are the walls of W3 covered?');
+          await press('^Go back one question$'); await until('Are the walls of W2 covered?'); await pictureUp();
+          await press('^No,'); await until('Tap where a wall is missing');
+          await press('^Skip$'); await until('Are the walls of W3 covered?'); await pictureUp();
+          if (v.saved.w2 !== 'no') errors.push(`visit: the corrected No is ${v.saved.w2} on the server (${v.sent.join()})`);
+          await press('^Go back one question$'); await until('No: these walls are not counted.');
+          // 3. the last one skipped: the end names it
+          await press('^Skip this one$'); await until('Are the walls of W3 covered?');
+          await press('^Skip this one$'); await until('You skipped 1 question.');
+          // 4. then "Not sure" on it, and the wall list does not come any more: the end says so, not question 1 again, "All done" or "Nothing to ask"
+          await press('^Answer it now$'); await until('Are the walls of W3 covered?');
+          v.lose = 500;
+          await press('^Not sure$'); await until('The app could not look for more questions.');
+          const end = await body();
+          if (!/1 left as Not sure/.test(end) || /Question \d|All done|Nothing to ask/.test(end)) errors.push('visit: the end does not say what was left as Not sure');
+          await bannedWords(page, errors, 'visit: end');
+          await grab('visit-end');
+          if (v.sent.join() !== 'w1=yes,w2=yes,w2=no,w3=not_sure') errors.push(`visit: sent ${v.sent.join()}`);
+          }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
@@ -1577,7 +1835,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
           await pickThickness(page, errors, 'retry', { inches: 10, use: true });
-          await page.waitForFunction(() => (document.body.innerText || '').includes('The questions did not open'), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('The app could not look for more questions.'), null, { timeout: 20000 }).catch(() => null);
           const f = await page.evaluate(() => document.body.innerText || '');
           if (!f.includes('The drawings could not be read just now.')) errors.push('retry: did not show the reason the server gave');
           await page.getByText('Try again', { exact: true }).first().click().catch(() => errors.push('retry: could not tap Try again'));
@@ -1657,6 +1915,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           });
           if (w.warnBottom == null || w.dlTop == null) errors.push('Quantities: could not find the partial-list warning and Download Excel');
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
+        }
+        if (CHANGED_MUST_SHOW[route]) {
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), CHANGED_MUST_SHOW[route][0], { timeout: 20000 }).catch(() => null);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `changed-${route.split('/')[3].split('?')[0]}-${theme}.png`), fullPage: true });
+          }
         }
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.

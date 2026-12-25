@@ -54,6 +54,8 @@ OPERATOR_ROUTES = {
     ("GET", "/api/admin/notifications"),
     ("POST", "/api/admin/notifications/{notification_id}/resend"),
     ("POST", "/api/admin/migrate-company-data"),
+    # lift one company's daily drawing-page limit (lib.page_budget)
+    ("POST", "/api/admin/plan-page-limit/lift"),
     # PLATFORM-WIDE, so the operator's and nobody else's (security audit A /
     # P3, 2026-10-13). They were on get_admin_seat_user, which admits ANY
     # company's admin: a customer could change or delete a flag for every

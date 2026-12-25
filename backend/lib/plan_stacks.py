@@ -1847,6 +1847,14 @@ def _no_partner(level: str, typical: Dict[Tuple[str, ...], List[dict]], excluded
     return "".join(out) + ("; not compared: " + "; ".join(named) if named else "")
 
 
+def takes_sheet(page: dict) -> bool:
+    """A sheet run_stacks may open: a plumbing plan or riser diagram, or an
+    architectural plan it may pair one with."""
+    if _is_p(page):
+        return is_plan(page) or is_riser_diagram(page)
+    return bool(_series(page.get("sheet_number"))) and _K_is_arch(page) and is_plan(page) and not _K_whole(page)
+
+
 def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[str, Any]:
     """{"pairs": [(other, arch, offset)], "refused": [(other, why)],
     "series": {"P-2": {"offset", "held_by", "of"}},
